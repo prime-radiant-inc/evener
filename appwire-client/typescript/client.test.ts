@@ -26,6 +26,8 @@ import { rpcURLFromLocation } from "./transport";
 import type {
   AttentionChangedPayload,
   InitializeResponse,
+  ThreadHistoryItemsFetchParams,
+  ThreadHistoryItemsFetchResponse,
   ThreadHistoryReadResponse,
   ThreadReadParams,
 } from "./types.gen";
@@ -107,6 +109,29 @@ describe("decodeInitializeResponse", () => {
       navigation: { version: 1, generationId: "test-navigation-generation", sequence: 0 },
     };
     expect(decodeInitializeResponse(response)).toEqual(response);
+  });
+
+  test.each([true, false])("accepts the historyOutlineV1 capability %s", (historyOutlineV1) => {
+    const response = {
+      ...FAKE_INITIALIZE_RESULT,
+      features: { ...FAKE_INITIALIZE_RESULT.features, historyOutlineV1 },
+    };
+    expect(decodeInitializeResponse(response)).toEqual(response);
+  });
+
+  test("leaves historyOutlineV1 undefined when an older handshake omits it", () => {
+    const decoded = decodeInitializeResponse(FAKE_INITIALIZE_RESULT);
+    expect(decoded.features.historyOutlineV1).toBeUndefined();
+    expect(decoded.features.historyOutlineV1).not.toBe(false);
+  });
+
+  test("rejects a malformed historyOutlineV1 capability", () => {
+    expect(() =>
+      decodeInitializeResponse({
+        ...FAKE_INITIALIZE_RESULT,
+        features: { ...FAKE_INITIALIZE_RESULT.features, historyOutlineV1: "yes" },
+      }),
+    ).toThrow();
   });
 
   test.each([true, false])("accepts the v4 keybindings capability %s", (keybindingsSettings) => {
@@ -269,6 +294,35 @@ describe("decodeInitializeResponse", () => {
     ],
   ])("rejects %s", (_name, value) => {
     expect(() => decodeInitializeResponse(value)).toThrow("invalid initialize response");
+  });
+});
+
+describe("threadHistoryItemsFetch", () => {
+  test("sends evener/thread/history/items/fetch and returns the typed response", async () => {
+    const fake = new FakeSocket({ autoInitialize: true });
+    const client = new AppwireClient({ url: "ws://fixture/rpc", socketFactory: () => fake });
+    await connectReady(fake, client);
+    try {
+      const params: ThreadHistoryItemsFetchParams = {
+        ref: "local:lane",
+        incarnation: "inc-1",
+        positions: [{ entry: 3, item: 0 }],
+      };
+      const response: ThreadHistoryItemsFetchResponse = {
+        items: [{ type: "agentMessage", id: "item-3", position: { entry: 3, item: 0 }, text: "hydrated" }],
+        missingPositions: [{ entry: 4, item: 0 }],
+        bootGeneration: "1",
+        epoch: 2,
+      };
+      const pending = client.threadHistoryItemsFetch(params);
+      await flushUntil(() => sentFrames(fake).some((frame) => frame.method === "evener/thread/history/items/fetch"));
+      const frame = lastSentFrame(fake);
+      expect(frame.params).toEqual(params);
+      fake.receive({ id: frame.id, result: response });
+      await expect(pending).resolves.toEqual(response);
+    } finally {
+      client.close();
+    }
   });
 });
 

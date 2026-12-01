@@ -402,6 +402,14 @@ export interface HistoryState {
   /** The recorded turns, in display order, with their items ordered by
    * position. ThreadModel.turns is this plus the overlay. */
   turns: TurnModel[];
+  /** The oldest outline position the held history covers. A bounded outline
+   * read names its own cut here; undefined on a complete read and on a client
+   * that only ever held full reads. */
+  oldestOutlinePosition?: ThreadItemPosition;
+  /** Whether the held outline covers the whole recorded history. A bounded
+   * outline read reports false when older chunks remain on the server; absent
+   * on a full read and on clients predating outline reads. */
+  outlineComplete?: boolean;
 }
 
 // Orders by (entry, item, sub). An item with no position sorts after every
@@ -748,3 +756,125 @@ export interface ThreadModel {
   createdAt?: string;
   updatedAt?: string;
 }
+
+// Shared record shapes for the local transcript cache. The cache is derived
+// storage: a fresh read can always refill it, so these types describe what a
+// cache adapter persists, never a second source of truth.
+
+export type OutlineWriteMode = "replace" | "delta" | "prepend";
+
+/** The history line a write's rows came from. */
+export interface CacheSourceAuthority {
+  readonly bootGeneration: string;
+  readonly epoch: number;
+  readonly incarnation: string;
+  readonly snapshotLength: number;
+}
+
+/** A read's deletion fences: the hub's Clear epoch and the generation of every
+ * ref the write was requested for. A write whose captured fence no longer
+ * matches storage is refused. */
+export interface CacheFence {
+  readonly clearEpoch: number;
+  readonly refGenerations: Readonly<Record<string, number>>;
+}
+
+/** Display scalars cached alongside an outline so an opening can paint before
+ * the network answers. */
+export interface CachedSessionHeader {
+  ref: string;
+  threadId: string;
+  name: string;
+  modelProvider: string;
+  model: string;
+  imageSessionId?: string;
+  olderCursor?: string;
+  savedAt: number;
+}
+
+export interface CacheResolvedIdentity {
+  readonly hubScope: string;
+  readonly hostId: string;
+  readonly sessionId: string;
+  readonly incarnation: string;
+}
+
+export interface CachedSessionMeta {
+  readonly cacheKey: string;
+  readonly hubScope: string;
+  readonly hostId: string;
+  readonly sessionId: string;
+  readonly requestedRefs: readonly string[];
+  readonly resolvedIdentity: CacheResolvedIdentity;
+  readonly incarnation: string;
+  readonly bootGeneration: string;
+  readonly epoch: number;
+  readonly snapshotLength: number;
+  readonly outlineComplete: boolean;
+  readonly oldestOutlinePosition?: ThreadItemPosition;
+  readonly cachedHeader?: CachedSessionHeader;
+  readonly savedAt: number;
+  readonly accessedAt: number;
+  readonly outlineBytes: number;
+  readonly bodyBytes: number;
+}
+
+export interface CachedOutlineItem {
+  readonly transcriptKey: string;
+  readonly position: ThreadItemPosition;
+  readonly version: number;
+  readonly item: ItemModel;
+}
+
+export interface CachedTurnScalars {
+  readonly turnId: string;
+  readonly version?: number;
+  readonly metadata: Omit<TurnModel, "id" | "items">;
+}
+
+export interface CachedItemBody {
+  readonly transcriptKey: string;
+  readonly version: number;
+  readonly item: ItemModel;
+  readonly encodedBytes: number;
+  readonly accessedAt: number;
+}
+
+export interface CachedSessionOutline {
+  readonly meta: CachedSessionMeta;
+  readonly items: readonly CachedOutlineItem[];
+  readonly turns: readonly CachedTurnScalars[];
+}
+
+export interface OutlineCacheWrite {
+  readonly hubScope: string;
+  readonly cacheKey: string;
+  readonly mode: OutlineWriteMode;
+  readonly fence: CacheFence;
+  readonly sourceAuthority: CacheSourceAuthority;
+  /** The snapshot length the write's rows continue from. Required for "delta". */
+  readonly baseSnapshotLength?: number;
+  /** The cut the write expects to prepend in front of. Required for "prepend". */
+  readonly expectedOldestPosition?: ThreadItemPosition;
+  /** The snapshot length the prepend page was read at. Required for "prepend". */
+  readonly pageSnapshotLength?: number;
+  readonly meta: CachedSessionMeta;
+  readonly items: readonly CachedOutlineItem[];
+  readonly turns: readonly CachedTurnScalars[];
+}
+
+/** A cache write's durable outcome. "applied" means the write was accepted;
+ * it also covers an idempotent no-op putBodies whose bodies are already
+ * stored at equal or newer versions. */
+export type CacheWriteOutcome =
+  | "applied"
+  | "ignored"
+  | "stale-fence"
+  | "source-authority"
+  | "incarnation-mismatch"
+  | "predecessor-gap"
+  | "prepend-position"
+  | "page-authority"
+  | "session-missing"
+  | "invalid"
+  | "skipped";

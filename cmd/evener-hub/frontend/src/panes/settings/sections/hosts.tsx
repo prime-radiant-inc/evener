@@ -16,7 +16,7 @@ import {
   rootsFromText,
   rootsToText,
 } from "@evener/appwire-client";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { connectionStore, readyConnectionTransition, useConnectionStore } from "../../../stores/connection";
 import {
@@ -41,6 +41,7 @@ import {
 } from "../../../stores/hostOps";
 import { hostsStore, useHostsStore } from "../../../stores/hosts";
 import { type HubUpdateStoreState, hubUpdateStore, useHubUpdateStore } from "../../../stores/hubUpdate";
+import { fnv1a32 } from "../../../stores/shardedMap";
 import {
   Button,
   Chip,
@@ -666,14 +667,23 @@ function hostFacts(row: HostRow): PropertyListRow[] {
 
 interface HostDiagnosticNoticeProps {
   diagnostic: NormalizedHostDiagnostic | null;
-  /** Stable disclosure identity: one host surface's Technical details is the
-   * same reader choice across re-renders, and a different surface's is not. */
+  /** Stable disclosure identity for the surface: one host surface's Technical
+   * details is the same reader choice across re-renders, and a different
+   * surface's is not. The rendered failure's own identity is appended to it. */
   disclosureId: string;
   /** Optional machine-readable refusal kind carried on InlineNotice as
    * `data-reason` when the notice renders a dialog refusal. */
   reason?: string;
   /** Optional one-click heal control rendered beneath the summary. */
   action?: ReactNode;
+}
+
+/** The failure's own identity: a replacement failure is a different
+ * disclosure (so it starts folded), while re-rendering the same failure keeps
+ * the reader's expansion. Detail can be large, so hash the content rather than
+ * spelling it into the disclosure id. */
+function diagnosticIdentity(code: string, summary: string, detail: string | null): string {
+  return fnv1a32(JSON.stringify([code, summary, detail])).toString(16);
 }
 
 /**
@@ -683,6 +693,10 @@ interface HostDiagnosticNoticeProps {
  * disclosure.
  */
 function HostDiagnosticNotice({ diagnostic, disclosureId, reason, action }: HostDiagnosticNoticeProps) {
+  const identity = useMemo(
+    () => diagnosticIdentity(diagnostic?.code ?? "", diagnostic?.summary ?? "", diagnostic?.detail ?? null),
+    [diagnostic?.code, diagnostic?.summary, diagnostic?.detail],
+  );
   if (diagnostic === null) return null;
   return (
     <div className={CLASS.diagnostic}>
@@ -691,7 +705,7 @@ function HostDiagnosticNotice({ diagnostic, disclosureId, reason, action }: Host
       </InlineNotice>
       {action}
       {diagnostic.detail !== null && (
-        <Disclosure id={disclosureId} summary="Technical details" data-testid={disclosureId}>
+        <Disclosure id={`${disclosureId}:${identity}`} summary="Technical details" data-testid={disclosureId}>
           <CodeBlock text={diagnostic.detail} />
         </Disclosure>
       )}

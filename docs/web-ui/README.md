@@ -16,8 +16,11 @@ Design documentation for the web hub (`cmd/evener-hub`).
   the editorial system (cool neutral paper/ink with an indigo accent, serif reading, a flat
   frame with rounded, quietly raised objects), inline tool/delegate
   grammar and provenance, source coverage, type, space, motion, the cadence instrument,
-  and the widget library under
-  `cmd/evener-hub/frontend/src/widgets/`.
+  the widget library under `cmd/evener-hub/frontend/src/widgets/`, and the
+  [cross-platform shell navigation contract](design-system.md#13-cross-platform-shell-navigation-and-chrome).
+- **[iPhone Duo layouts](../design/mobile/iphone-duo.md)** — Duo cover, inner
+  portrait, and inner landscape chrome, edge-toolbar slot order, and iOS Home
+  Screen standalone viewport support.
 - **[motion.md](motion.md)** — how the web hub moves and why: the four jobs motion may do,
   the six recipes with their tokens, reveals, the three continuous animations, scrolling,
   and the checklist for adding an animation. The reference behind design-system.md §5.
@@ -211,32 +214,43 @@ history recovery remain owned by the existing reader and virtual viewport.
 
 ## Find in session
 
-Find searches the messages of the conversation in a session pane or a
-cascade's active column: what the person typed and what the agent replied. It
-opens from ⌘F / Ctrl+F while that conversation holds the keyboard, from
-**Find in session…** in the session menu, from `/find` in the composer, and by
-choosing a message in the palette's **In session** results, which opens Find
-on the typed words at that message. `/find` is a session command, so the
-palette does not run it: typing it there hands it to the composer, as for
-every session command. The menu row is left out where the viewport is too
-short for the menu to hold it without scrolling (a landscape phone); `/find`
-and the chord remain.
+Find searches the rendered conversation in a session pane or a cascade's active
+column. On desktop headers and single-pane `/thread/{ref}` share links, the
+magnifying-glass trigger opens `FindBar` directly; ordinary touch layouts route
+their session-header and edge-gutter `Search` trigger to the command palette in
+`searchFirst` mode (see
+[Command surfaces](design-system.md#9-command-surfaces-palette-vs-composer) for
+selection rules, inline older-history paging, and `FindBar` handoff). Find also
+opens from ⌘F / Ctrl+F while that conversation holds the keyboard, from `/find`
+in the composer, from the command palette's **In session** results or **Find in
+session** header action, and from **Find in session…** in embedded cascade
+column menus (ordinary session composers omit Find from `Session actions` at
+every viewport height because the header owns inspection, and cascade menus also
+omit it when the viewport is too short for the menu to hold it without
+scrolling; `/find` and the chord remain). `/find` is a session command, so the
+palette does not run it: typing it there hands it to the composer, as for every
+session command.
 
-- **What matches.** A match is one message the conversation shows. Tool calls
-  and their output, thoughts, steers, notes and system notices are not
-  searched, so every match Find counts is one it can land on with the words on
-  screen: a message is never folded, cut short or kept behind a disclosure.
-  Case and the shape of whitespace are ignored; that rule is shared with the
-  phone and the palette (`appwire-client/typescript/findInSession.ts`).
+- **What matches.** A hit is one projected conversation entry the active view
+  renders (`src/panes/session/find/findHits.ts`): user and agent messages,
+  thought summaries (when the display mode shows thinking traces), action-row
+  rationales, steers and notification cards (including raw disclosures), memory
+  refresh indexes, system notices and warnings, and tool call summaries or
+  bodies. Disclosures hiding matching text open automatically before Find lands
+  on the row. Case and the shape of whitespace are ignored; that rule is shared
+  with the phone and the palette (`appwire-client/typescript/findInSession.ts`).
 - **What is searched.** A message as its row shows it
   (`src/panes/session/find/messageText.ts`). A reply is read as its rendered
   Markdown: no formatting marks, a link's label without its address, a
   character reference as the character it shows, code and authored HTML as
   written. A finished Mermaid fence is drawn as a diagram,
   so its source is not searched. A prompt is read as typed.
-- **The palette's In session section** still lists matches in tool output and
-  thoughts as well. Choosing a message hands it to Find; choosing any other row
-  only closes the palette, because Find has nowhere to land for it.
+- **The palette's In session section** searches the active transcript
+  projection (`src/shell/palette/search.ts`), including reasoning summaries
+  only when the active display mode shows them (raw reasoning traces are never
+  searched), and pages older history inline before handing landable hits off to
+  `FindBar` (see [Command surfaces](design-system.md#9-command-surfaces-palette-vs-composer)).
+  A listed row Find cannot land on closes the palette without opening Find.
 - **Order.** Typing lands on the newest loaded match. Enter or the up control
   steps older; Shift+Enter or the down control steps newer. The position counts
   from the newest match, so it does not shift as older pages arrive.
@@ -435,17 +449,25 @@ available until that read lands.
 
 ## Session Overview
 
-Both session action menus offer **Overview** for inspection. It opens the shared
-sidebar on the intended session, retaining that session's category choice.
-The categories are Agents, Jobs, Watches, Tasks and About. About shows session
-details through the shared Details renderer and adds no footer counter.
+Ordinary sessions open **Overview** from the desktop sidebar toggle or footer
+counters and from the touch header or Duo edge-gutter `Overview` control; rail
+row menus and embedded cascade column menus also offer **Overview** (ordinary
+session composers omit Overview from `Session actions` at every viewport height
+because the header and sidebar own inspection). Opening Overview targets the
+intended session and retains that session's category choice.
+The categories are About, Links, Agents, Jobs, Watches and Tasks. About shows session
+details through the shared Details renderer and adds no footer counter; Links lists saved
+session links with Recent/Grouped filtering and local-file Open beside.
 
 `/status` opens About and keeps it open on repeated use. Its completion reads
 “Show session details in Overview” and remains searchable by details and info.
 Saved standalone Details panes remain available. `/tasks` retains its existing
 standalone pane toggle. Footer counters still focus their owning pane
-before selecting their category. A checked desktop session-menu Overview action
+before selecting their category. A checked cascade-menu Overview action
 closes that session's sidebar; the rail action opens the requested session.
+Desktop toggle placement, compact-desktop sizing and rail yield, and mobile or
+Duo edge-gutter Overview presentation follow
+[Cross-platform shell navigation](design-system.md#13-cross-platform-shell-navigation-and-chrome).
 
 Phones use the same sidebar as a full-screen surface. Opening transfers focus
 inside after the menu closes, and Tab stays inside until dismissal. Closing

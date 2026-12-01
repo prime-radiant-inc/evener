@@ -15,7 +15,7 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { clip, isPlainObject, parseArgs, prettyJSON, str } from "@evener/appwire-client";
+import { clip, noteLeft, parseArgs, prettyJSON, str } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { hasNoteText } from "../../chrome/NotesPanel";
@@ -48,17 +48,14 @@ interface NotesParts {
   hasBody: boolean;
 }
 
-// The stored note, when the result carried the tool's own state object.
-function storedNote(raw: unknown): string | undefined {
-  return isPlainObject(raw) ? str(raw, "agentNote") : undefined;
-}
-
-function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): NotesParts {
+function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "error" | "raw">): NotesParts {
   const args = parseArgs(item.argumentsJSON);
-  const rawNote = storedNote(item.raw);
   const argNote = str(args, "note");
-  const noteKnown = rawNote !== undefined || argNote !== undefined;
-  const note = rawNote ?? argNote ?? "";
+  // The note the call left, by the same rule the row's words use (the shared
+  // noteLeft), so body and summary cannot tell different stories.
+  const leftNote = noteLeft(item);
+  const noteKnown = leftNote !== undefined;
+  const note = leftNote ?? "";
   const intent = str(args, "intent");
 
   const consumed = new Set<string>();
@@ -110,7 +107,9 @@ const notesParts = weakMemo(computeParts);
 // it: the argument blocks, the note (stored or argument), a differing intent,
 // and the output when it is painted at all (an unknown note's confirmation, or
 // the repetition nudge a known note keeps).
-function notesBodyTexts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): readonly string[] {
+function notesBodyTexts(
+  item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "error" | "raw">,
+): readonly string[] {
   const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
   const texts: string[] = [];
   if (rawArgs !== undefined) texts.push(prettyJSON(rawArgs) ?? rawArgs);

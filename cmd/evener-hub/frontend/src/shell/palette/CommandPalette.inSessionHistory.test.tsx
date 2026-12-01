@@ -728,3 +728,58 @@ test.each([
     }
   },
 );
+
+test("keeps an arrow-picked row highlighted when older-history search settles with a match", async () => {
+  const user = userEvent.setup();
+  const client = connectReadyFakeClient();
+  const script = scriptPagedSession(
+    client,
+    [
+      wireTurn("recent-newest", "frobnitz in the newest turn"),
+      wireTurn("recent-previous", "frobnitz in the previous turn"),
+    ],
+    ["older page placeholder"],
+  );
+  let releasePage0: () => void = () => {};
+  client.on("thread/turns/list", () => {
+    script.requests += 1;
+    return new Promise((resolve) => {
+      releasePage0 = () =>
+        resolve({
+          data: [wireTurn("old-0", "frobnitz only in older history")],
+          nextCursor: undefined,
+        });
+    });
+  });
+  await hydrateFocusedSession();
+  const request = renderHook(() => useFindRequest(REF, PANE_ID));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  expect(paletteRowsOfKind("insession")).toHaveLength(2);
+  expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+
+  // Start the older-history search, then arrow off its row while page-0 is
+  // still in flight.
+  await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+  await waitFor(() => expect(script.requests).toBe(1));
+  await user.keyboard("{ArrowUp}");
+  expect(screen.getByRole("option", { selected: true }).textContent).toContain("frobnitz in the previous turn");
+
+  await act(async () => {
+    releasePage0();
+  });
+
+  // The older hit lands, but the highlight stays on the arrowed row, so
+  // Enter opens that row rather than the newly loaded older hit.
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(3));
+  expect(screen.getByRole("option", { selected: true }).getAttribute("data-kind")).toBe("insession");
+  await user.keyboard("{Enter}");
+  expect(request.result.current).toMatchObject({ query: "frobnitz", itemId: "recent-previous-item" });
+});

@@ -1179,7 +1179,27 @@ func TestEditFile_BlankLineTolerantUniqueFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("leading or trailing blank line in old_string does not corrupt boundaries", func(t *testing.T) {
+	t.Run("trailing newline in old_string requires a terminator in the file", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		env := NewLocalExecutionEnvironment(dir)
+		orig := "Overview\nVersion 1"
+		if _, err := env.WriteFile("eof.txt", orig); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.EditFile("eof.txt", "Overview\n\nVersion 1\n", "Overview\nVersion 2\n", false); err == nil {
+			t.Fatal("expected failure when the file has no trailing terminator")
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "eof.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file mutated on declined match:\n%q", string(got))
+		}
+	})
+
+	t.Run("leading blank or trailing whitespace-only line in old_string does not corrupt boundaries", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		env := NewLocalExecutionEnvironment(dir)
@@ -1189,7 +1209,7 @@ func TestEditFile_BlankLineTolerantUniqueFallback(t *testing.T) {
 		}
 		for _, old := range []string{
 			"\n}\nfunction boundaryRank(x) {",
-			"}\nfunction boundaryRank(x) {\n",
+			"}\nfunction boundaryRank(x) {\n\t ",
 		} {
 			if _, err := env.EditFile("edge.js", old, "REPLACED", false); err == nil {
 				t.Fatalf("expected failure for boundary-blank old_string %q", old)
@@ -1312,11 +1332,32 @@ func TestEditFile_BlankLineTolerantUniqueFallback(t *testing.T) {
 				want: "z\na\n\nb\n",
 			},
 			{
+				name: "old_string ending with one trailing newline matches without doubling the file's newline",
+				orig: "Overview\nVersion 1\nFooter\n",
+				old:  "Overview\n\nVersion 1\n",
+				new:  "Overview\n\nVersion 2\n",
+				want: "Overview\nVersion 2\nFooter\n",
+			},
+			{
 				name: "CRLF file preserves CRLF endings and blank break",
 				orig: "Overview\r\n\r\nDetails\r\nVersion 1\r\n",
 				old:  "Overview\nDetails\nVersion 1",
 				new:  "Overview\nDetails\nVersion 2",
 				want: "Overview\r\n\r\nDetails\r\nVersion 2\r\n",
+			},
+			{
+				name: "terminator match on a CRLF file keeps CRLF endings",
+				orig: "Overview\r\nVersion 1\r\nFooter\r\n",
+				old:  "Overview\n\nVersion 1\n",
+				new:  "Overview\n\nVersion 2\n",
+				want: "Overview\r\nVersion 2\r\nFooter\r\n",
+			},
+			{
+				name: "terminator match with a new_string that omits the terminator drops one newline",
+				orig: "Overview\nVersion 1\nFooter\n",
+				old:  "Overview\n\nVersion 1\n",
+				new:  "Overview\n\nVersion 2",
+				want: "Overview\nVersion 2Footer\n",
 			},
 			{
 				name: "tab-indented unchanged context keeps real indentation and blank line",

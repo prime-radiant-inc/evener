@@ -33,6 +33,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/llm"
 )
 
 // uploadsSubdir is the per-session directory, under the session's scratch
@@ -112,8 +113,9 @@ func (s *Session) persistInputImages(images []ImageAttachment) []ImageAttachment
 		if out[i].Path != "" {
 			continue // already persisted by an earlier build of the same input
 		}
-		name := sanitizeAttachmentFilename(out[i].Name, out[i].MediaType)
-		staged, err := stageAttachmentBytes(uploadsDir, out[i].Data, out[i].Name, out[i].MediaType, 0)
+		storedName := inlineImageStoredName(out[i].Name, out[i].MediaType, out[i].Data)
+		name := sanitizeAttachmentFilename(storedName, out[i].MediaType)
+		staged, err := stageAttachmentBytes(uploadsDir, out[i].Data, storedName, out[i].MediaType, 0)
 		if err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("persist input attachment %q: %v", name, err)})
 			continue
@@ -421,6 +423,75 @@ func sweepStagedAttachmentTemps(uploadsRoot *os.Root) {
 	}
 }
 
+// inlineImageStoredName returns the filename an inline image is materialized
+// under. The browser composer downsizes and re-encodes an oversized image
+// before sending it, so the attachment's bytes and media type are
+// authoritative while its name may still carry the type it was read from
+// ("shot.png" for bytes now encoded as image/jpeg). The stored extension
+// follows the encoded type, because a download's filename and Content-Type are
+// derived from that extension. A name whose extension already names the same
+// type is kept verbatim, and an omitted media type falls back to the bytes'
+// own image type rather than to the stale extension. Generic file attachments
+// never reach this: their bytes are not re-encoded, so they keep their original
+// name and extension.
+func inlineImageStoredName(origName, mediaType string, data []byte) string {
+	want := attachmentParsedMediaType(mediaType)
+	if want == "" || want == "application/octet-stream" {
+		// Nothing declared that storage can key on: the bytes are the only
+		// authority left, and extension-first detection would pin the stale
+		// name's type instead of theirs.
+		want = sniffedImageMediaType(data)
+		if want == "" {
+			return origName
+		}
+	}
+	stem, ext := splitAttachmentExtension(attachmentBaseName(origName))
+	if ext == "" && strings.HasPrefix(stem, ".") {
+		// splitAttachmentExtension folds an all-extension name (".png") into
+		// the stem; it still names the stored type and nothing else.
+		stem, ext = "", stem
+	}
+	if ext != "" && llm.InferMimeTypeFromPath(ext) == want {
+		return origName
+	}
+	wantExt := attachmentExtensionForMediaType(want)
+	if wantExt == "" {
+		return origName
+	}
+	if stem == "" {
+		return attachmentFallbackName + wantExt
+	}
+	return stem + wantExt
+}
+
+// sniffedImageMediaType returns the media type the image bytes themselves
+// name, or "" when the bytes do not carry a recognizable image magic number.
+func sniffedImageMediaType(data []byte) string {
+	media, _, err := mime.ParseMediaType(http.DetectContentType(data))
+	if err != nil || !llm.IsImageMediaType(media) {
+		return ""
+	}
+	return media
+}
+
+// attachmentParsedMediaType normalizes a declared media type to its bare,
+// lower-cased type, dropping parameters; it returns "" when the value is empty
+// or unparseable.
+func attachmentParsedMediaType(mediaType string) string {
+	media, _, err := mime.ParseMediaType(strings.ToLower(strings.TrimSpace(mediaType)))
+	if err != nil {
+		return ""
+	}
+	return media
+}
+
+// attachmentBaseName strips both path separators and returns the final
+// element, so a client-supplied name never reaches the filesystem with a
+// directory component.
+func attachmentBaseName(origName string) string {
+	return filepath.Base(strings.ReplaceAll(origName, `\`, "/"))
+}
+
 // sanitizeAttachmentFilename derives the stored filename for an attachment:
 // the original basename — both separators stripped — restricted to
 // filesystem-safe ASCII, capped in length, plus the extension the original
@@ -429,9 +500,7 @@ func sweepStagedAttachmentTemps(uploadsRoot *os.Root) {
 // directory, never begins with a dot (so a planted ".staging-*" cannot be
 // impersonated), and never ends in a bare dot or underscore.
 func sanitizeAttachmentFilename(origName, mediaType string) string {
-	base := strings.ReplaceAll(origName, `\`, "/")
-	base = filepath.Base(base)
-	stem, ext := splitAttachmentExtension(base)
+	stem, ext := splitAttachmentExtension(attachmentBaseName(origName))
 	stem = sanitizeAttachmentComponent(stem)
 	ext = sanitizeAttachmentExtension(ext)
 	if stem == "" {
@@ -512,12 +581,25 @@ func truncateAttachmentStem(stem string) string {
 	return strings.TrimRight(stem, "._")
 }
 
-// attachmentExtensionForMediaType maps a MIME type to a canonical extension for
-// a fallback filename, or "" when the platform's MIME table knows none.
+// attachmentExtensionForMediaType maps a MIME type to its canonical extension
+// for a stored filename, or "" when the platform's MIME table knows none. The
+// common image spellings are pinned because the platform table lists several
+// for JPEG (".jfif", ".jpe", ".jpeg", ".jpg") and its first entry is not the
+// name a person expects.
+var canonicalAttachmentExtensions = map[string]string{
+	"image/jpeg": ".jpg",
+	"image/png":  ".png",
+	"image/gif":  ".gif",
+	"image/webp": ".webp",
+}
+
 func attachmentExtensionForMediaType(mediaType string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(mediaType))
 	if trimmed == "" {
 		return ""
+	}
+	if ext, ok := canonicalAttachmentExtensions[trimmed]; ok {
+		return ext
 	}
 	exts, err := mime.ExtensionsByType(trimmed)
 	if err != nil {
@@ -540,8 +622,8 @@ func detectAttachmentMediaType(origName, mediaType string, data []byte) string {
 	if trimmed != "" && trimmed != "application/octet-stream" {
 		return trimmed
 	}
-	base := strings.ReplaceAll(origName, `\`, "/")
-	if ext := filepath.Ext(filepath.Base(base)); ext != "" {
+	base := attachmentBaseName(origName)
+	if ext := filepath.Ext(base); ext != "" {
 		if byExt := mime.TypeByExtension(ext); byExt != "" {
 			return byExt
 		}

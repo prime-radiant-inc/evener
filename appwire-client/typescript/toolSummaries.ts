@@ -51,7 +51,10 @@ export interface ToolSummaryContext {
 }
 
 /** The parts of a step its summary reads. */
-export type ToolStep = Pick<ItemModel, "toolName" | "argumentsJSON" | "output" | "raw" | "description" | "outlineMeta">;
+export type ToolStep = Pick<
+  ItemModel,
+  "toolName" | "argumentsJSON" | "output" | "error" | "raw" | "description" | "outlineMeta"
+>;
 
 /** The family a run's summary counts a step under. */
 export type ToolFamily =

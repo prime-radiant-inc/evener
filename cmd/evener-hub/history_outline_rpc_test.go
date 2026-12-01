@@ -330,7 +330,7 @@ func TestLiveOutlineItemsFetchResolvesFileBackedImages(t *testing.T) {
 		},
 		fetched: appwire.ThreadHistoryItemsFetchResponse{
 			Items: []appwire.ThreadItem{{
-				Type: "commandExecution", ID: "item-1", TranscriptKey: "item-1", ToolName: "read_file",
+				Type: "commandExecution", ID: "item-1", TranscriptKey: "item-1", ToolName: "shell",
 				Status: appwire.TurnStatusCompleted, Position: &position,
 				OutlineMeta: &appwire.ThreadItemOutlineMeta{OutputImagePaths: []string{"shot.png"}},
 			}},
@@ -419,7 +419,7 @@ func TestLiveDeltaOnlyReadSkipsSavedFallbackAndEnrichesChanges(t *testing.T) {
 		BootGeneration: "42", Epoch: 7, DeltaOnly: true,
 		Changes: &appwire.HistoryChanges{Items: []appwire.ThreadItem{{
 			Type: "commandExecution", ID: "change-1", TranscriptKey: "change-1",
-			ToolName: "read_file", Status: appwire.TurnStatusCompleted,
+			ToolName: "shell", Status: appwire.TurnStatusCompleted,
 			OutputImages: []appwire.OutputImage{{
 				Source: "tool-result", SHA: "abc", URL: "/s/" + sessionID + "/images/abc",
 			}},

@@ -39,6 +39,12 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 		hubLaunchBinarySHA256, buildinfo.GitSHA = sha, git
 		return filepath.Join(t.TempDir(), "evener")
 	}
+	requireRevisionLen := func(t *testing.T, n int) {
+		t.Helper()
+		if len(rev) < n {
+			t.Skipf("the test build's vcs.revision is only %d chars, shorter than the %d-char stamp under test", len(rev), n)
+		}
+	}
 
 	t.Run("the running binary's digest changed", func(t *testing.T) {
 		drifted := strings.Repeat("0", 64)
@@ -66,16 +72,73 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 		}
 	})
 
-	t.Run("a short running GitSHA prefix matching the on-disk vcs.revision succeeds", func(t *testing.T) {
-		if len(rev) < 7 {
-			t.Skip("the test build carries no full vcs.revision, so short-SHA matching cannot be exercised here")
+	// A short stamp names the build exactly, whatever the checkout's
+	// core.abbrev produced: 7 characters by default, 6 in a checkout configured
+	// that way. Git never abbreviates below 4.
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{
+		{"a 7-char running GitSHA prefix matching the on-disk vcs.revision succeeds", 7},
+		{"a 6-char running GitSHA prefix matching the on-disk vcs.revision succeeds", 6},
+		{"a 4-char running GitSHA prefix, git's minimum abbreviation, matches the on-disk vcs.revision", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireRevisionLen(t, tc.n)
+			out := withLaunchState(t, runningDigest, rev[:tc.n])
+			if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+				t.Fatalf("ownExecutableBuild with matching %d-char GitSHA %q against vcs.revision %q failed: %v", tc.n, buildinfo.GitSHA, rev, err)
+			}
+			if _, statErr := os.Stat(out); statErr != nil {
+				t.Fatalf("expected staged artifact at %q: %v", out, statErr)
+			}
+		})
+	}
+
+	t.Run("an uppercase running GitSHA prefix matches the on-disk vcs.revision", func(t *testing.T) {
+		requireRevisionLen(t, 6)
+		upper := strings.ToUpper(rev[:6])
+		if upper == rev[:6] {
+			t.Skip("the first six revision characters are digits, so uppercasing cannot exercise case folding")
 		}
-		out := withLaunchState(t, runningDigest, rev[:7])
+		out := withLaunchState(t, runningDigest, upper)
 		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
-			t.Fatalf("ownExecutableBuild with matching 7-char GitSHA %q against vcs.revision %q failed: %v", buildinfo.GitSHA, rev, err)
+			t.Fatalf("ownExecutableBuild with matching uppercase 6-char GitSHA %q against vcs.revision %q failed: %v", buildinfo.GitSHA, rev, err)
 		}
 		if _, statErr := os.Stat(out); statErr != nil {
 			t.Fatalf("expected staged artifact at %q: %v", out, statErr)
+		}
+	})
+
+	t.Run("a running GitSHA shorter than git's 4-char minimum is refused", func(t *testing.T) {
+		requireRevisionLen(t, 3)
+		out := withLaunchState(t, runningDigest, rev[:3])
+		err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
+			t.Fatalf("ownExecutableBuild with a 3-char GitSHA %q = %v, want ErrControllerRestartRequired", rev[:3], err)
+		}
+	})
+
+	t.Run("a 6-char running GitSHA prefix that differs from the on-disk revision is refused", func(t *testing.T) {
+		requireRevisionLen(t, 6)
+		wrong := "0" + rev[1:6]
+		if rev[:1] == "0" {
+			wrong = "1" + rev[1:6]
+		}
+		out := withLaunchState(t, runningDigest, wrong)
+		err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
+			t.Fatalf("ownExecutableBuild with mismatched 6-char GitSHA %q against vcs.revision %q = %v, want ErrControllerRestartRequired", wrong, rev, err)
+		}
+		if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+			t.Fatalf("a commit-drifted artifact was staged at %q", out)
+		}
+	})
+
+	t.Run("an empty running GitSHA stamp relies on the digest check alone", func(t *testing.T) {
+		out := withLaunchState(t, runningDigest, "")
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with an empty GitSHA and a matching running digest failed: %v", err)
 		}
 	})
 }

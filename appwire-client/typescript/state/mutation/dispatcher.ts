@@ -63,6 +63,23 @@ function wireMutationId(record: MutationRecord): string {
   return effectiveWireId(record);
 }
 
+// One status call names one session's journal, so a batch of records splits by
+// the threadId each row was enqueued against. Rows written before the field
+// existed keep the ref-only ask, in their own group. Groups stay in first-seen
+// order so a settled run reads its journals in submission order.
+function groupByThreadId(
+  records: readonly MutationRecord[],
+): readonly { threadId: string | undefined; records: readonly MutationRecord[] }[] {
+  const groups = new Map<string | undefined, MutationRecord[]>();
+  for (const record of records) {
+    const threadId = record.threadId?.trim() || undefined;
+    const group = groups.get(threadId);
+    if (group) group.push(record);
+    else groups.set(threadId, [record]);
+  }
+  return [...groups].map(([threadId, groupRecords]) => ({ threadId, records: groupRecords }));
+}
+
 // The dispatcher always supplies a target ref, so its lookup requires one.
 // That is deliberately narrower than the outbox's ref-less MutationClientLookup
 // (which asks for the runtime's current client): keeping the parameter required
@@ -137,6 +154,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   readonly #requestedRuns = new Map<string, number>();
   readonly #acceptedCopyReplays = new Map<string, Promise<void>>();
   readonly #acceptedCopyReplayAuthority = new Map<string, ReadonlySet<string>>();
+  readonly #acceptedCopyReplayStatusOnly = new Map<string, boolean>();
 
   constructor(storage: MutationOutboxStorage<A>, options: MutationDispatcherOptions<A>) {
     this.#storage = storage;
@@ -201,17 +219,28 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   // "delivered beyond this page" or "cancelled by another client while this
   // one was offline". Replaying the original mutation asks the daemon's
   // journal which one it is; only a terminal projection retires the copy.
-  async reconcileAcceptedCopies(targetRef: string, authoritativeIds: ReadonlySet<string>): Promise<void> {
+  async reconcileAcceptedCopies(
+    targetRef: string,
+    authoritativeIds: ReadonlySet<string>,
+    options?: { statusOnly?: boolean },
+  ): Promise<void> {
     // Two boundaries (a tracked publication and a repository read) can ask for
     // the same ref in the same step. Each replay is a journal round trip, so
     // join the one already running instead of asking twice. A later caller
     // whose snapshot proved more records authoritative still needs its pass,
     // so record the wider set and let the running loop take it next.
+    const statusOnly = options?.statusOnly === true;
     const running = this.#acceptedCopyReplays.get(targetRef);
     if (running) {
       this.#acceptedCopyReplayAuthority.set(targetRef, authoritativeIds);
+      // A joining pass that may replay payloads widens the running one.
+      this.#acceptedCopyReplayStatusOnly.set(
+        targetRef,
+        (this.#acceptedCopyReplayStatusOnly.get(targetRef) ?? true) && statusOnly,
+      );
       return running;
     }
+    this.#acceptedCopyReplayStatusOnly.set(targetRef, statusOnly);
     const replay = this.#reconcileAcceptedCopiesLoop(targetRef, authoritativeIds);
     this.#acceptedCopyReplays.set(targetRef, replay);
     try {
@@ -219,6 +248,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     } finally {
       this.#acceptedCopyReplays.delete(targetRef);
       this.#acceptedCopyReplayAuthority.delete(targetRef);
+      this.#acceptedCopyReplayStatusOnly.delete(targetRef);
     }
   }
 
@@ -242,7 +272,11 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   async #reconcileAcceptedCopiesLoop(targetRef: string, first: ReadonlySet<string>): Promise<void> {
     let ids = first;
     for (;;) {
-      const failed = await this.#reconcileAcceptedCopiesNow(targetRef, ids);
+      const failed = await this.#reconcileAcceptedCopiesNow(
+        targetRef,
+        ids,
+        this.#acceptedCopyReplayStatusOnly.get(targetRef) === true,
+      );
       // A pass whose journal ask failed resolved nothing for the copy it
       // tried: report the failure to the caller (the store's replay memo)
       // rather than resolving as though the replay had settled.
@@ -261,7 +295,11 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     }
   }
 
-  async #reconcileAcceptedCopiesNow(targetRef: string, authoritativeIds: ReadonlySet<string>): Promise<boolean> {
+  async #reconcileAcceptedCopiesNow(
+    targetRef: string,
+    authoritativeIds: ReadonlySet<string>,
+    statusOnly: boolean,
+  ): Promise<boolean> {
     const accepted = await this.#storage.listOptimistic(targetRef).catch(() => "unavailable" as const);
     if (accepted === "unavailable") {
       // A storage read that failed proves nothing either way: report it as a
@@ -300,6 +338,10 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
           if (outcome.remaining.length === 0) return;
           records = outcome.remaining;
         }
+        // A saved session published no live mutation authority, so a payload
+        // replay is unproven there: keep the copy until a live read or a status
+        // receipt settles it. Status-unsupported hubs keep it too.
+        if (statusOnly) return;
         // A legacy hub's journal replay is the only settlement. Skip records
         // carrying a file: no older daemon accepted `type: "file"`, so a
         // replay could never settle one and might refuse the request instead.
@@ -323,29 +365,39 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     let failed = false;
     for (let offset = 0; offset < records.length; offset += MUTATION_STATUS_BATCH_SIZE) {
       const batch = records.slice(offset, offset + MUTATION_STATUS_BATCH_SIZE);
-      try {
-        const result = await request.call(client, "evener/mutation/status", {
-          ref: targetRef,
-          clientMutationIds: batch.map((record) => wireMutationId(record)),
-        });
-        const receipts = mutationStatusReceipts(result);
-        const settled = batch
-          .filter((record) => {
-            const receipt = receipts.get(wireMutationId(record));
-            return (
-              receipt !== undefined &&
-              (receipt.projectionState === "removed" || receipt.projectionState === "reflected")
-            );
-          })
-          .map((record) => record.clientMutationId);
-        if (settled.length > 0) await this.reconcileIdentities(settled);
-      } catch (error) {
-        // A chunk that failed before this one already told the caller to retry,
-        // so the missing method must not hide that failure.
-        if (isMethodNotFound(error)) {
-          return failed ? { kind: "failed" } : { kind: "methodNotFound", remaining: records.slice(offset) };
+      // One call names one session. Clear keeps the client's ref while the
+      // replacement session gets a new ID, so a call carrying only the ref
+      // reads the pre-Clear session's journal; the record's own threadId is
+      // the session that holds its receipt. A batch spanning both (an
+      // unsettled pre-Clear row beside a replacement row) splits into one call
+      // per session rather than settling either from the other's journal.
+      for (const group of groupByThreadId(batch)) {
+        try {
+          const statusParams: Record<string, unknown> = {
+            ref: targetRef,
+            clientMutationIds: group.records.map((record) => wireMutationId(record)),
+          };
+          if (group.threadId !== undefined) statusParams.threadId = group.threadId;
+          const result = await request.call(client, "evener/mutation/status", statusParams);
+          const receipts = mutationStatusReceipts(result);
+          const settled = group.records
+            .filter((record) => {
+              const receipt = receipts.get(wireMutationId(record));
+              return (
+                receipt !== undefined &&
+                (receipt.projectionState === "removed" || receipt.projectionState === "reflected")
+              );
+            })
+            .map((record) => record.clientMutationId);
+          if (settled.length > 0) await this.reconcileIdentities(settled);
+        } catch (error) {
+          // A chunk that failed before this one already told the caller to retry,
+          // so the missing method must not hide that failure.
+          if (isMethodNotFound(error)) {
+            return failed ? { kind: "failed" } : { kind: "methodNotFound", remaining: records.slice(offset) };
+          }
+          failed = true;
         }
-        failed = true;
       }
     }
     return failed ? { kind: "failed" } : { kind: "settled" };
