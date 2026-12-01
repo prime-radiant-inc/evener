@@ -1,3 +1,5 @@
+import { isHighSurrogate } from "@evener/appwire-client";
+
 export function countUtf8Bytes(text: string): number {
   const CHUNK_CODE_UNITS = 4_096;
   const chunk = new Uint8Array(3 * CHUNK_CODE_UNITS);
@@ -7,7 +9,7 @@ export function countUtf8Bytes(text: string): number {
   while (offset < text.length) {
     let end = Math.min(offset + CHUNK_CODE_UNITS, text.length);
     const boundary = text.charCodeAt(end - 1);
-    if (end < text.length && boundary >= 0xd800 && boundary <= 0xdbff) end -= 1;
+    if (end < text.length && isHighSurrogate(boundary)) end -= 1;
     const { read, written } = encoder.encodeInto(text.slice(offset, end), chunk);
     total += written;
     offset += read;

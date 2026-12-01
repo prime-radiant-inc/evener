@@ -91,6 +91,7 @@
     "submitRouting.ts",
     "displayFormat.ts",
     "toolCallText.ts",
+    "surrogates.ts",
     "editDiff.ts",
     "catalogCommands.ts",
     "commandCatalog.ts",

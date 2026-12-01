@@ -1,4 +1,6 @@
 // @vitest-environment node
+
+import { loneSurrogateUnits } from "@evener/appwire-client/testing/loneSurrogates";
 import { expect, test } from "vitest";
 import { formatDurationMs } from "./displayFormat";
 import {
@@ -17,23 +19,6 @@ import {
   tailSlice,
   trailingBracketFooter,
 } from "./toolCallText";
-
-// The surrogate halves in `text` that are not part of a complete pair, so a
-// test can name the exact code unit a cut left orphaned.
-function loneSurrogateUnits(text: string): number[] {
-  const lone: number[] = [];
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
-      else lone.push(code);
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      lone.push(code);
-    }
-  }
-  return lone;
-}
 
 // --- clip ---------------------------------------------------------------
 
