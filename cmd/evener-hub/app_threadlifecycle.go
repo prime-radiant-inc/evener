@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -97,6 +98,7 @@ func hubThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appsour
 
 func spawnRequestForPlan(cfg hubcore.WebConfig, params appwire.ThreadStartParams, plan localSpawnPlan) hubcore.SpawnRequest {
 	return hubcore.SpawnRequest{
+		ACPHarness:    plan.acpHarness,
 		Project:       plan.resolved.Project,
 		Resolved:      plan.resolved,
 		WorkingDir:    plan.workingDir,
@@ -542,36 +544,12 @@ func routeThreadStart(ctx context.Context, sources *appsource.Registry, params a
 			return nil, appwire.ThreadStartParams{}, appwire.InvalidParams(err.Error())
 		}
 	}
-	sourceID := strings.TrimSpace(params.Source)
-	// Forward the normalized routing value, not the verbatim field the lookup
-	// trimmed: a source must not observe surrounding whitespace the hub already
-	// stripped to resolve it. A harness-routed start leaves Source empty, as the
-	// caller sent it, because the harness is the routing field in that case.
+	sourceID := launchSourceID(params)
 	forward := params
 	forward.Source = sourceID
-	if sourceID == "" {
-		sourceID = launchSourceID(params)
-	}
-	// The harness is the caller's backend selection, not a host selector: a
-	// harness value naming a registered non-local source is refused rather than
-	// resolved (or forwarded to a source that would resolve it against its own
-	// registry). The launchSourceID fallback above is retained for every other
-	// harness value (component 06, §"Write contract (session targeting)").
-	if err := refuseHarnessNamingHost(sources, params.Harness); err != nil {
+	if err := checkHarnessInput(params); err != nil {
 		return nil, appwire.ThreadStartParams{}, err
 	}
-	// A harness naming a registered host is refused above for every start, file
-	// or not, so this check speaks only for harness values that name no source:
-	// they are harnesses this hub does not run, and it runs no other backend
-	// that consumes attachments.
-	if err := refuseNonEvenerHarnessFileInput(params); err != nil {
-		return nil, appwire.ThreadStartParams{}, err
-	}
-	// A request that arrived over a peer hub's attach bridge resolves only to
-	// this hub's local state (design §2 "Topology"; component 05, §"The
-	// receiving hub must reject a non-local resolution for a remote-originated
-	// thread/start"), so a preserved harness naming one of this hub's own
-	// configured hosts cannot fan the spawn out to that host.
 	if err := guardRemoteSpawnSource(ctx, sourceID); err != nil {
 		return nil, appwire.ThreadStartParams{}, err
 	}
@@ -588,26 +566,17 @@ func routeThreadStart(ctx context.Context, sources *appsource.Registry, params a
 	return nil, appwire.ThreadStartParams{}, nil
 }
 
-// refuseNonEvenerHarnessFileInput fails a file-bearing start whose harness names
-// no source: the hub consumes attachments only through its own backend, and a
-// harness the hub cannot resolve never reaches one. A harness naming a
-// registered host is refused earlier by the routing rule; a host that does accept
-// files is selected with source, which carries the file through to it.
-// It runs before any spawn or forward, so a rejected start never creates a
-// session for a selection it cannot honour.
-func refuseNonEvenerHarnessFileInput(params appwire.ThreadStartParams) error {
-	if !containsFileInputItem(params.Input) {
-		return nil
-	}
-	if harness := strings.TrimSpace(params.Harness); harness != "" && harnessSourceID(harness) != "local" {
-		return appwire.InvalidParams("file input is unsupported on harness " + harness)
+func checkHarnessInput(params appwire.ThreadStartParams) error {
+	if foreignHarness(params.Harness) {
+		for _, item := range params.Input {
+			if item.Type != "text" {
+				return appwire.InvalidParams("ACP harnesses accept only text input")
+			}
+		}
 	}
 	return nil
 }
 
-// fileInputSupportSource is a source that can prove, without dialing, whether
-// its currently attached peer negotiated file input. A source that cannot
-// answer is treated as unsupported: file input fails closed.
 type fileInputSupportSource interface {
 	FileInputSupportedIfAttached() bool
 }
@@ -620,6 +589,7 @@ func sourceFileInputSupported(source appsource.Source) bool {
 // localSpawnPlan is what a local thread/start spawns with, once every check
 // before the spawn has passed.
 type localSpawnPlan struct {
+	acpHarness string
 	workingDir string
 	resolved   launchconfig.Resolved
 	modelRef   cmdutil.ModelRef
@@ -630,7 +600,7 @@ type localSpawnPlan struct {
 // a caller still waiting. Everything it refuses, it refuses before any session
 // exists.
 func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadStartParams) (localSpawnPlan, error) {
-	if err := refuseNonEvenerHarnessFileInput(params); err != nil {
+	if err := checkHarnessInput(params); err != nil {
 		return localSpawnPlan{}, err
 	}
 	if cfg.Spawner == nil {
@@ -643,6 +613,29 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 			return localSpawnPlan{}, appwire.InvalidParams("cwd: " + err.Error())
 		}
 		workingDir = resolved
+	}
+	if id := strings.TrimSpace(params.Harness); foreignHarness(id) {
+		if params.Model != "" || params.ModelProvider != "" || params.Profile != "" || params.ReasoningEffort != "" || params.NonInteractive != nil || params.Manager || (params.LaunchOverrides != nil && !reflect.ValueOf(*params.LaunchOverrides).IsZero()) {
+			return localSpawnPlan{}, appwire.InvalidParams("ACP harnesses do not accept native launch options")
+		}
+		if _, err := lookupACPProfile(id); err != nil {
+			return localSpawnPlan{}, appwire.Unavailable(err.Error())
+		}
+		// Read launch layers only to detect isolation we cannot enforce. A
+		// checkout cannot change the profile, its process env, or its state root.
+		resolved, err := hubResolveLaunch(hubLaunchConfigRoot(cfg), workingDir, launchconfig.Layer{})
+		if err != nil {
+			return localSpawnPlan{}, err
+		}
+		for _, layer := range resolved.Layers {
+			if (layer.Sandbox != "" && layer.Sandbox != "off") || (layer.SandboxNet != nil && !*layer.SandboxNet) {
+				return localSpawnPlan{}, appwire.InvalidParams("the ACP process cannot enforce the configured native sandbox")
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return localSpawnPlan{}, launchRefusal(err)
+		}
+		return localSpawnPlan{acpHarness: id, workingDir: workingDir, resolved: launchconfig.Resolved{Project: resolved.Project}}, nil
 	}
 	var overrides launchconfig.Layer
 	if params.LaunchOverrides != nil {
@@ -746,38 +739,11 @@ func localSpawnInstanceID(entry rendezvous.Entry, thread appwire.Thread) string 
 	return ""
 }
 
-func launchSourceID(params appwire.ThreadStartParams) string {
-	return harnessSourceID(params.Harness)
-}
+func launchSourceID(params appwire.ThreadStartParams) string { return strings.TrimSpace(params.Source) }
 
-// harnessSourceID resolves a legacy harness value to the source ID it names:
-// "evener" is the hub's own backend and resolves to local, any other non-empty
-// value is read as a source ID, and an empty harness names no source.
-func harnessSourceID(harness string) string {
-	harness = strings.TrimSpace(harness)
-	if harness == "" {
-		return ""
-	}
-	if harness == "evener" {
-		return "local"
-	}
-	return harness
-}
-
-// refuseHarnessNamingHost refuses a harness value that names a registered
-// non-local source: the harness fallback would otherwise resolve it as a source
-// ID and silently retarget the spawn — or forward it to a source that
-// re-resolves it against its own registry. Only the host-naming case is refused
-// (component 06, §"Write contract (session targeting)").
-func refuseHarnessNamingHost(sources *appsource.Registry, harness string) error {
-	sourceID := harnessSourceID(harness)
-	if sourceID == "" || sourceID == "local" {
-		return nil
-	}
-	if _, ok := sources.Source(sourceID); ok {
-		return appwire.InvalidParams(fmt.Sprintf("harness %q names a registered host source; use source to select a host", sourceID))
-	}
-	return nil
+func foreignHarness(id string) bool {
+	id = strings.TrimSpace(id)
+	return id != "" && id != "evener" && id != "local"
 }
 
 // errResumeOwnerExitUnconfirmed refuses a recovery resume while the previous

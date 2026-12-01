@@ -12,6 +12,8 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -72,6 +74,9 @@ func attachRecentModels(cfg hubcore.WebConfig, resp appwire.ModelListResponse) a
 func hubModelListInner(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ModelListParams) (appwire.ModelListResponse, error) {
 	harness := strings.TrimSpace(params.Harness)
 	if harness != "" && harness != "evener" && harness != "local" {
+		if _, err := lookupACPProfile(harness); err == nil {
+			return appwire.ModelListResponse{}, nil
+		}
 		source, err := sourceForModelHarness(sources, harness)
 		if err != nil {
 			return appwire.ModelListResponse{}, err
@@ -731,8 +736,26 @@ func sanitizeModelDiagnostics(diagnostics []appwire.ModelListDiagnostic) []appwi
 	return out
 }
 
-func launchHarnessDescriptors() []appwire.HarnessDescriptor {
-	// Harnesses without a descriptor field for it cannot take file input; only
-	// the hub's own backend consumes file attachments.
-	return []appwire.HarnessDescriptor{{ID: "evener", Label: "evener", Kind: "evener", FileInput: true}}
+func lookupACPProfile(id string) (acpprofile.Profile, error) {
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return acpprofile.Profile{}, err
+	}
+	return acpprofile.Lookup(root, id)
+}
+
+func launchHarnessDescriptors() ([]appwire.HarnessDescriptor, error) {
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return nil, err
+	}
+	profiles, err := acpprofile.Load(root)
+	if err != nil {
+		return nil, err
+	}
+	out := []appwire.HarnessDescriptor{{ID: "evener", Label: "evener", Kind: "evener", FileInput: true}}
+	for _, p := range profiles {
+		out = append(out, appwire.HarnessDescriptor{ID: p.ID, Label: p.Label, Kind: "acp"})
+	}
+	return out, nil
 }

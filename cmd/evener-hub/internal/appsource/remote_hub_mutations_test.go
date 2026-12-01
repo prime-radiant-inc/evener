@@ -161,10 +161,8 @@ func TestRemoteHubMutationWireMethodsAndRefs(t *testing.T) {
 		}},
 	}
 
-	// StartThread's harness is the controller's source selector; it must be
-	// rewritten before forwarding, or the remote hub resolves it as one of its
-	// own source ids and thread creation fails.
-	wantHarness := map[string]string{"StartThread": "evener"}
+	// Only Source selects the destination. Preserve the runtime selector.
+	wantHarness := map[string]string{"StartThread": "host"}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
