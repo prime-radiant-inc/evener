@@ -1,6 +1,7 @@
 package argrepair_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -62,7 +63,7 @@ func FuzzNormalizeWriteArguments(f *testing.F) {
 		// Canonical keys win, and a call that needs no rename keeps every
 		// recorded byte rather than being decoded and re-encoded.
 		canonical := []byte(`{"file_path":` + string(quotedFilename) + `,"content":"canonical","filename":"alias.txt","contents":"alias"}`)
-		if got := argrepair.NormalizeWriteArguments(canonical); string(got) != string(canonical) {
+		if got := argrepair.NormalizeWriteArguments(canonical); !bytes.Equal(got, canonical) {
 			t.Fatalf("canonical arguments rewritten: %q -> %q", canonical, got)
 		}
 	})
