@@ -255,6 +255,21 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			return rendezvous.Entry{}, err
 		}
 	}
+	if req.ACPHarness != "" {
+		profile, err := lookupACPProfile(req.ACPHarness)
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
+		req.RunDir = h.RunDir
+		// Only the AppWire owner receives the hub token. The vendor process
+		// receives the profile's filtered environment from that owner.
+		req.Env = launchconfig.ToEnv(launchconfig.EnvInputs{
+			ParentEnv: profile.Environment(os.Environ()),
+			RunDir:    h.RunDir, StateDir: req.StateDir, HubToken: h.HubToken,
+		})
+		preExec = false
+		return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
+	}
 	resolved, cleanup, err := prepareResolvedForSpawn(req.StateDir, req.Resolved)
 	if err != nil {
 		return rendezvous.Entry{}, err
@@ -477,6 +492,9 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 	}
 	if req.RunDir != "" {
 		args = append(args, "--run-dir", req.RunDir)
+	}
+	if req.ACPHarness != "" {
+		return append(args, "--acp-harness", req.ACPHarness)
 	}
 	if req.PluginRoot != "" {
 		args = append(args, "--plugin-root", req.PluginRoot)

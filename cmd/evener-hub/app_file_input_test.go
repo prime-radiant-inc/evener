@@ -177,11 +177,7 @@ type harnessNamedFileInputSource struct {
 
 func (s *harnessNamedFileInputSource) FileInputSupportedIfAttached() bool { return true }
 
-// A harness value names the caller's backend, not a host, so thread/start must
-// never reach a registered source through it — and carrying a file must not
-// change that refusal. Host selection stays the source field's job: a file's
-// presence cannot make a refused request routable, and a refusal must not
-// depend on whether one is attached.
+// Neither a text start nor an attachment can route through a runtime ID.
 func TestFileInputHarnessNamingRegisteredSourceStaysRefused(t *testing.T) {
 	t.Parallel()
 	refusal := func(t *testing.T, input []appwire.InputItem) error {
@@ -191,7 +187,7 @@ func TestFileInputHarnessNamingRegisteredSourceStaysRefused(t *testing.T) {
 			scriptedAppSource: &scriptedAppSource{id: "h1"},
 		}}
 		registry.Add(source)
-		_, _, err := routeThreadStart(t.Context(), registry, appwire.ThreadStartParams{Harness: "h1", Input: input})
+		_, err := hubThreadStart(t.Context(), hubcore.WebConfig{}, registry, appwire.ThreadStartParams{Harness: "h1", Input: input})
 		if err == nil {
 			t.Fatalf("harness naming the registered source routed (%d files)", len(input))
 		}
@@ -203,9 +199,10 @@ func TestFileInputHarnessNamingRegisteredSourceStaysRefused(t *testing.T) {
 
 	fileless := refusal(t, nil)
 	withFile := refusal(t, []appwire.InputItem{{Type: "file", Name: "a.bin", Data: []byte("a")}})
-	if withFile.Error() != fileless.Error() {
-		t.Fatalf("a file changed the refusal: with file = %v, without = %v", withFile, fileless)
+	if !errors.Is(fileless, errSpawnerNotConfigured) {
+		t.Fatalf("fileless start must stay local: %v", fileless)
 	}
+	assertWireCode(t, withFile, appwire.CodeInvalidParams)
 }
 
 // A host's file-input support is live-only: the retained record of an attached

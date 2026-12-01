@@ -305,6 +305,7 @@ type Spawner interface {
 
 // SpawnRequest carries the per-spawn knobs passed directly from the caller.
 type SpawnRequest struct {
+	ACPHarness    string
 	Project       identifier.Project
 	Resolved      launchconfig.Resolved
 	WorkingDir    string
