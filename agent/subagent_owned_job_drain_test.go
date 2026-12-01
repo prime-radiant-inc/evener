@@ -2538,26 +2538,36 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			cfg := minimalTestSessionConfig(t)
 			cfg.PluginDirs = []string{pluginDir}
 			cfg.testOnly.sandboxProber = bwrapCapableProber(workDir)
-			// afterShell closes when the first request the successor generation
-			// serves arrives, which is how the drive below knows the row it
-			// presented actually started a generation.
-			afterShell := make(chan struct{})
+			// successorStarted closes when a request reaches the provider from a
+			// generation other than the predecessor: the child's done channel
+			// is no longer the one this test captured. The predecessor re-arms
+			// pending attention before it closes its own done channel, so the
+			// successor can start while the predecessor is still running.
+			successorStarted := make(chan struct{})
 			var successorOnce sync.Once
-			var runDoneMu sync.Mutex
-			var runDoneSignal <-chan struct{}
+			var successorMu sync.Mutex
+			var successorChild *subagent
+			var predecessorDone <-chan struct{}
+			var successorDone chan struct{}
 			steps := tc.steps
 			if tc.driveLeftoverAttention {
 				steps = make([]func(llm.Request) llm.Response, len(tc.steps))
 				for i, step := range tc.steps {
 					steps[i] = func(req llm.Request) llm.Response {
-						runDoneMu.Lock()
-						done := runDoneSignal
-						runDoneMu.Unlock()
-						if done != nil {
-							select {
-							case <-done:
-								successorOnce.Do(func() { close(afterShell) })
-							default:
+						successorMu.Lock()
+						child, predecessor := successorChild, predecessorDone
+						successorMu.Unlock()
+						if child != nil && predecessor != nil {
+							child.mu.Lock()
+							done := child.done
+							child.mu.Unlock()
+							if done != predecessor {
+								successorOnce.Do(func() {
+									successorMu.Lock()
+									successorDone = done
+									successorMu.Unlock()
+									close(successorStarted)
+								})
 							}
 						}
 						return step(req)
@@ -2585,9 +2595,10 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			child.mu.Lock()
 			runDone := child.done
 			child.mu.Unlock()
-			runDoneMu.Lock()
-			runDoneSignal = runDone
-			runDoneMu.Unlock()
+			successorMu.Lock()
+			successorChild = child
+			predecessorDone = runDone
+			successorMu.Unlock()
 
 			select {
 			case <-drainClock.drainEntered:
@@ -2660,7 +2671,19 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					t.Fatal("owned shell did not finalize")
 				}
 				parent.driveChildIfNotStopGated(child)
-				waitForOwnedJobDrainGeneration(t, child, afterShell, "leftover attention generation")
+				select {
+				case <-successorStarted:
+				case <-ctx.Done():
+					t.Fatal("leftover attention row drove no successor generation")
+				}
+				successorMu.Lock()
+				done := successorDone
+				successorMu.Unlock()
+				select {
+				case <-done:
+				case <-ctx.Done():
+					t.Fatal("successor generation did not finish")
+				}
 			}
 			if tc.stopAtDrain {
 				if raw, readErr := os.ReadFile(hookLog); readErr == nil {
