@@ -3290,6 +3290,12 @@ describe("unread title", () => {
     expect(flatTitle.getAttribute("data-unread")).toBe("true");
     expect(within(flatTitle).getByTestId("rail-row-unread-label")).toBeTruthy();
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    // A stacked row keeps the hidden label inside its one title span, so the
+    // label adds no grid track (and no gap) to the title button's layout.
+    const titleSpan = flatTitle.querySelector<HTMLElement>(`:scope > span.${railStyles.label}`);
+    expect(titleSpan).not.toBeNull();
+    expect(within(titleSpan as HTMLElement).getByTestId("rail-row-unread-label")).toBeTruthy();
+    expect(flatTitle.querySelector(':scope > [data-testid="rail-row-unread-label"]')).toBeNull();
   });
 
   test("a session with nothing new to read shows no unread title", () => {

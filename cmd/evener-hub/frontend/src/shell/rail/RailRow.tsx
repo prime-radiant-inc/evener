@@ -866,6 +866,11 @@ function SessionTitle({
     if (!row || !rail) return null;
     return { rowRect: row.getBoundingClientRect(), sideRight: rail.getBoundingClientRect().right };
   }, [focusTarget]);
+  const unreadLabel = unread ? (
+    <span data-testid="rail-row-unread-label">
+      <VisuallyHidden>Unread</VisuallyHidden>
+    </span>
+  ) : null;
   return (
     <HoverCard
       label={<SessionContextCard session={session} effectiveState={effectiveState} notStarted={notStarted} />}
@@ -890,12 +895,17 @@ function SessionTitle({
             target?.focus();
           }}
         >
-          {stacked ? <span className={CLASS.label}>{session.title}</span> : session.title}
-          {unread ? (
-            <span data-testid="rail-row-unread-label">
-              <VisuallyHidden>Unread</VisuallyHidden>
+          {stacked ? (
+            <span className={CLASS.label}>
+              {session.title}
+              {unreadLabel}
             </span>
-          ) : null}
+          ) : (
+            <>
+              {session.title}
+              {unreadLabel}
+            </>
+          )}
           {detail}
           {metadata}
         </button>
