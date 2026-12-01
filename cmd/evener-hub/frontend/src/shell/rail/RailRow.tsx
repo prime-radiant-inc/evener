@@ -783,7 +783,14 @@ function SessionContextCard({
           {!tightViewport ? (
             <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
           ) : null}
-          <SessionUsageGroup model={hydrated} now={now} summaryOnly={shortViewport} />
+          {/* Both previews are the card's densest addition, so the usage group
+              compresses to its summary line and Model and Updated keep their
+              place even at a tall-but-ordinary viewport. */}
+          <SessionUsageGroup
+            model={hydrated}
+            now={now}
+            summaryOnly={shortViewport || (humanNote !== "" && agentNote !== "")}
+          />
         </>
       ) : null}
       {!tightViewport && (humanNote !== "" || agentNote !== "") ? (

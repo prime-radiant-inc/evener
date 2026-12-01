@@ -1210,7 +1210,8 @@ describe("session context card hydration", () => {
   test("hovering an unopened session reads metadata via evener/thread/metadata/read without subscribing or touching threadsStore", async () => {
     const ref = "local:a";
     const client = new FakeClient();
-    client.on("evener/thread/metadata/read", ({ ref: readRef }) => detailedThread(readRef));
+    // One note preview keeps the full usage rows this test reads.
+    client.on("evener/thread/metadata/read", ({ ref: readRef }) => detailedThread(readRef, { agentNote: "" }));
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
 
@@ -1267,7 +1268,9 @@ describe("session context card hydration", () => {
     const ref = "local:a";
     const client = new FakeClient();
     connectionStore.setState({ state: "ready", client });
-    threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+    threadsStore.setState({
+      threads: new Map([[ref, hydrateThread(detailedThread(ref, { agentNote: "" }), ref, Date.now())]]),
+    });
     renderRow({ tasks: { total: 2, done: 1 } });
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
@@ -1503,6 +1506,28 @@ describe("session context card notes", () => {
     const notes = within(panel).getByRole("region", { name: "Notes" });
     expect(within(notes).getByTestId("rail-context-agent-note")).toBeTruthy();
     expect(within(notes).queryByTestId("rail-context-human-note")).toBeNull();
+  });
+
+  test("both note previews compact the usage group to its summary line", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref));
+
+    // Two previews are the card's densest addition, so the usage group drops
+    // its full metric rows and keeps the context line.
+    const usage = within(panel).getByRole("region", { name: "Usage" });
+    expect(within(usage).getByTestId("session-details-context")).toBeTruthy();
+    expect(within(usage).queryByTestId("session-details-cost")).toBeNull();
+    expect(within(usage).queryByTestId("session-details-tokens")).toBeNull();
+    expect(within(usage).queryByTestId("session-details-work-time")).toBeNull();
+    expect(within(usage).queryByTestId("session-details-failed-tool-calls")).toBeNull();
+    expect(within(usage).queryByTestId("session-details-queue")).toBeNull();
+  });
+
+  test("a single note preview leaves the full usage rows in the card", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref, { agentNote: "" }));
+
+    const usage = within(panel).getByRole("region", { name: "Usage" });
+    expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
+    expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
   });
 });
 
