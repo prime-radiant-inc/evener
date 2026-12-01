@@ -10,6 +10,7 @@ import {
   notificationTouchesTranscript,
   resolvePendingEscalation,
 } from "./reducer";
+import { isHighSurrogate } from "./surrogates";
 import { itemAt, turnAt } from "./testing/modelAccessors";
 import {
   applyHistory,
@@ -1974,7 +1975,7 @@ test("an oversized warning frame's fallback text never splits a surrogate pair a
   // RAW_WARNING_FRAME_MAX_CHARS, which is exactly what must happen instead of splitting it.
   expect(Array.from(item.text).length).toBeLessThanOrEqual(RAW_WARNING_FRAME_MAX_CHARS);
   const lastUnit = item.text.charCodeAt(item.text.length - 1);
-  expect(lastUnit >= 0xd800 && lastUnit <= 0xdbff).toBe(false);
+  expect(isHighSurrogate(lastUnit)).toBe(false);
 });
 
 // prunedForStringify truncates a field's own string value with its own
