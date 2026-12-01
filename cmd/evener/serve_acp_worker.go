@@ -51,23 +51,6 @@ func (w *acpWorker) Update(_ context.Context, n acp.SessionNotification) error {
 	return w.active.updates.Apply(n.Update)
 }
 
-func (w *acpWorker) receipt(id string, r acpbridge.Receipt, replay bool) appwire.MutationReceipt {
-	disposition := appwire.MutationDispositionApplied
-	if replay {
-		disposition = appwire.MutationDispositionReplayed
-	}
-	return appwire.MutationReceipt{ClientMutationID: id, ThreadID: w.id, InstanceID: w.id, TurnID: r.TurnID, Disposition: disposition, ProjectionState: appwire.MutationProjectionReflected}
-}
-func (w *acpWorker) receipts(keys []string) []appwire.MutationReceipt {
-	var out []appwire.MutationReceipt
-	for _, k := range keys {
-		if r, ok := w.store.Lookup(k); ok {
-			out = append(out, w.receipt(k, r, true))
-		}
-	}
-	return out
-}
-
 func acpWireTurnStatus(status acpbridge.ReceiptStatus) string {
 	switch status {
 	case acpbridge.StatusCompleted:
@@ -116,7 +99,7 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 	if err != nil {
 		return out, acpAdmissionError(err)
 	}
-	out = appwire.TurnStartResponse{Turn: appwire.Turn{ID: r.TurnID, Status: acpWireTurnStatus(r.Status)}, Receipt: w.receipt(p.ClientMutationID, r, !fresh)}
+	out = appwire.TurnStartResponse{Turn: appwire.Turn{ID: r.TurnID, Status: acpWireTurnStatus(r.Status)}, Receipt: r.MutationReceipt(w.id, p.ClientMutationID, !fresh)}
 	if !fresh {
 		return out, nil
 	}
@@ -180,7 +163,7 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 	if err != nil {
 		return out, acpAdmissionError(err)
 	}
-	out.Receipt = w.receipt(p.ClientMutationID, r, !fresh)
+	out.Receipt = r.MutationReceipt(w.id, p.ClientMutationID, !fresh)
 	if fresh && !w.unavailableLocked() && w.active.stop != nil {
 		close(w.active.stop)
 		w.active.stop = nil
