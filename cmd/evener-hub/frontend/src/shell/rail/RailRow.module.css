@@ -96,14 +96,16 @@
  * single "..." and a project row's "+" pair): quiet by default -
  * transparent, borderless, invisible - revealed on row hover/focus so the
  * rail reads as dense and quiet (design bar: Linear/VS Code-quality sidebar)
- * instead of every row showing a permanently-loud bordered button. `.railRow` is
- * a child of the Tree widget's own role=treeitem element, which is what
- * actually receives roving-tabindex focus - so the row carries that focus as
- * data-row-focused (from Tree's row info) and the reveal keys on it, rather
- * than on :focus-within (a descendant-focus check would never match the
- * ANCESTOR treeitem being focused). `:has([data-open="true"])` keys on the
- * Menu trigger's public open-state hook (widgets/menu), keeping a row
- * revealed while ITS OWN menu is open (closing on blur/Escape already
+ * instead of every row showing a permanently-loud bordered button. A
+ * Three-lines session row is the exception - its menu stays visible on every
+ * surface, matching the phone drawer (see .flatSession .actions below).
+ * `.railRow` is a child of the Tree widget's own role=treeitem element,
+ * which is what actually receives roving-tabindex focus - so the row carries
+ * that focus as data-row-focused (from Tree's row info) and the reveal keys
+ * on it, rather than on :focus-within (a descendant-focus check would never
+ * match the ANCESTOR treeitem being focused). `:has([data-open="true"])`
+ * keys on the Menu trigger's public open-state hook (widgets/menu), keeping
+ * a row revealed while ITS OWN menu is open (closing on blur/Escape already
  * reverts it via Menu's own isOpen state); the ancestor selector is scoped
  * to `.actions` so an open menu on one row never reveals another's.
  *
@@ -125,6 +127,14 @@
 .railRow[data-row-focused="true"] .actions,
 .actions:has([data-open="true"]),
 .railRow:hover .actions {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+/* A Three-lines row keeps its menu visible like the phone drawer; hover
+ * never gates it. */
+.flatSession .actions {
   opacity: 1;
   visibility: visible;
   transition-delay: 0s;

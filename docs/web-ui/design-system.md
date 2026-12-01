@@ -575,7 +575,8 @@ actual project name and any host cue. Reserve the status line even when it is em
 Use the question or work from the navigation summary when available, and omit missing
 metadata and its separator. A session that has never run says so in the status line
 instead of showing an age. The flat `Tree` drops the left guides and selected-row lift,
-using a modest selection tint and a separate keyboard focus ring. The menu and
+using a modest selection tint and a separate keyboard focus ring. The menu is
+always visible in Three lines, matching the phone drawer. The menu and
 disclosure remain separate controls.
 
 **Dock tabs, sashes and the status bar.** A dock tab is a pill seated in the tab strip

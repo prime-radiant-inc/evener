@@ -1673,6 +1673,17 @@ describe("unread title weight (RailRow.module.css)", () => {
   });
 });
 
+describe("flat session actions (RailRow.module.css)", () => {
+  // A Three-lines row keeps its menu visible at rest on every surface,
+  // matching the phone drawer; hover never gates it. jsdom evaluates no
+  // cascade, so the pin is on the source.
+  test("a flat session row keeps its actions visible without hover", () => {
+    const flatActions = topRuleBlock(RAIL_CSS, ".flatSession .actions");
+    expect(flatActions).toContain("opacity: 1");
+    expect(flatActions).toContain("visibility: visible");
+  });
+});
+
 describe("touch tap floor (RailRow.module.css, any-pointer: coarse)", () => {
   // shellguard's tap-target pass measures these in a real phone context; these
   // source assertions pin the rules themselves (jsdom evaluates no cascade).
