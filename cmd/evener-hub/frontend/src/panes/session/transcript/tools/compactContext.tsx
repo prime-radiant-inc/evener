@@ -97,7 +97,7 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   // pins any non-empty string), so it renders like any other.
   const noteText = note || undefined;
   const instructionsText = instructions || undefined;
-  const rawArgs = rawArgumentsText(item.argumentsJSON);
+  const rawArgs = rawArgumentsText(item.argumentsJSON, args);
   const output = item.output || undefined;
   return {
     intentText,

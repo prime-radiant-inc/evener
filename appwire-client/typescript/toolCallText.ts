@@ -186,10 +186,14 @@ export function nonblank(value: string | undefined): string | undefined {
 // hiding it: text that decoded to no fields at all (malformed JSON, or a
 // value that is not an object - parseArgs degrades both to an empty map), or,
 // when `paint` is set, any non-blank argument text the body has nothing else
-// to show.
-export function rawArgumentsText(argumentsJSON: string | undefined, paint = false): string | undefined {
+// to show. `args` is the call's arguments as parseArgs read them.
+export function rawArgumentsText(
+  argumentsJSON: string | undefined,
+  args: Record<string, unknown>,
+  paint = false,
+): string | undefined {
   if (argumentsJSON === undefined || argumentsJSON.trim() === "") return undefined;
-  return paint || Object.keys(parseArgs(argumentsJSON)).length === 0 ? argumentsJSON : undefined;
+  return paint || Object.keys(args).length === 0 ? argumentsJSON : undefined;
 }
 
 // str reads a string-typed field off a parsed-args/output object, undefined

@@ -15,7 +15,7 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { agentNoteBody, clip, prettyJSON, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { agentNoteBody, clip, paintedJSONText, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
@@ -84,7 +84,7 @@ function notesBodyTexts(
 ): readonly string[] {
   const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
   const texts: string[] = [];
-  if (rawArgs !== undefined) texts.push(prettyJSON(rawArgs) ?? rawArgs);
+  if (rawArgs !== undefined) texts.push(paintedJSONText(rawArgs));
   if (intentText !== undefined) texts.push(clip(intentText, TOOL_BODY_MAX_CHARS));
   if (noteText !== undefined) texts.push(clip(noteText, TOOL_BODY_MAX_CHARS));
   if (leftovers !== undefined) texts.push(JSON.stringify(leftovers, null, 2));

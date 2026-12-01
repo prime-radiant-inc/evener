@@ -121,9 +121,9 @@ export interface AgentNoteBody {
 // (its description, blank meaning none) does not already say it (the shared
 // intentTextOf), and the arguments a string note and string intent do not
 // consume. A wrong-typed note or intent stays unconsumed, so it surfaces as
-// evidence rather than vanishing.
-function noteArguments(step: Pick<ItemModel, "argumentsJSON" | "description">) {
-  const args = parseArgs(step.argumentsJSON);
+// evidence rather than vanishing. Reads the call's parsed arguments, which
+// the body's other rules share.
+function noteArguments(step: Pick<ItemModel, "description">, args: Record<string, unknown>) {
   const noteArg = str(args, "note");
   const intentArg = str(args, "intent");
   const consumed = new Set<string>();
@@ -142,15 +142,17 @@ export function agentNoteBody(step: HousekeepingStep & Pick<ItemModel, "descript
   const left = noteLeft(step);
   const known = left !== undefined;
   const note = nonblank(left);
-  const { intent, leftovers } = noteArguments(step);
+  const args = parseArgs(step.argumentsJSON);
+  const parts = noteArguments(step, args);
   const output = paintedConfirmation(step.output, known);
-  const showsNothing = note === undefined && intent === undefined && leftovers === undefined && output === undefined;
-  const rawArguments = rawArgumentsText(step.argumentsJSON, !known && showsNothing);
+  // Nothing of the call's own says anything: the arguments have to.
+  const showsNothing =
+    note === undefined && parts.intent === undefined && parts.leftovers === undefined && output === undefined;
+  const rawArguments = rawArgumentsText(step.argumentsJSON, args, !known && showsNothing);
   return {
     known,
     note,
-    ...(intent !== undefined ? { intent } : {}),
-    ...(leftovers !== undefined ? { leftovers } : {}),
+    ...parts,
     ...(rawArguments !== undefined ? { rawArguments } : {}),
     output,
   };

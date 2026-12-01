@@ -18,6 +18,7 @@ import {
 	lineCount,
 	memoryFileTarget,
 	memoryWritePage,
+	paintedJSONText,
 	parseArgs,
 	prettyJSON,
 	readTranscriptEnvelope,
@@ -258,7 +259,7 @@ function notesEvidence(agentNote: AgentNoteBody): Evidence[] {
 		evidence.push({
 			kind: "json",
 			label: "Arguments",
-			text: prettyJSON(agentNote.rawArguments) ?? agentNote.rawArguments,
+			text: paintedJSONText(agentNote.rawArguments),
 		});
 	// The web's whiteboard body clips its Intent and Agent note fields at the
 	// shared body budget; the same heads here keep the notes row bounded on both
