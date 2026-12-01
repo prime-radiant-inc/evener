@@ -781,7 +781,11 @@ test("URL prefill is applied to its project but not replayed over edits on remou
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a&prompt=seed");
   const fake = readyClient();
   const mounted = renderSpawn(fake);
-  await user.type(promptField(), "-edited");
+  // Sync ProseMirror's selection to the end before typing so its 20ms
+  // mount-focus selection sync cannot outrace user.type()'s async click
+  // selectionchange in jsdom and snap the caret back to offset 0.
+  selectEditorText(promptField(), promptField().textContent?.length ?? 0);
+  await user.type(promptField(), "-edited", { skipClick: true });
   mounted.unmount();
   renderSpawn(fake);
   expect(promptField().textContent).toBe("seed-edited");
