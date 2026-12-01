@@ -127,6 +127,8 @@ Claude uses a different wire format. The check served the repository's [Anthropi
 
 In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.
 
+If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start the draft as a native session. Evener remains available if its optional ACP registry is malformed.
+
 Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. Native goals, steering, jobs, delegates, Evener tools, and file attachments are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
 
 Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If the harness will not stop, the worker retires it and records that the outcome is unknown.
