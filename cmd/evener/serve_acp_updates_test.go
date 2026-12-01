@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
 	"primeradiant.com/evener/agent/events"
@@ -136,8 +137,8 @@ func TestACPUpdatesBoundsAndStoreFailure(t *testing.T) {
 	if err := p.Apply(acp.UpdateAgentMessageText("partial")); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Apply(acp.UpdateAgentMessageText(strings.Repeat("a", 4<<20))); err == nil {
-		t.Fatal("oversize stream accepted")
+	if err := p.Apply(acp.UpdateAgentMessageText(strings.Repeat("a", 4<<20))); !errors.Is(err, cause) {
+		t.Fatalf("segment write error: %v", err)
 	}
 	if err := p.Flush(); !errors.Is(err, cause) {
 		t.Fatalf("flush error: %v", err)
@@ -205,7 +206,7 @@ func TestACPUpdatesMessageBoundaries(t *testing.T) {
 func TestACPUpdatesToolLimits(t *testing.T) {
 	count := 0
 	p := newACPUpdates("turn", func(events.SessionEvent) {}, func(string, schema.Turn) error { count++; return nil })
-	for n := range acpCallsPerTurn {
+	for n := range acpPendingCalls {
 		if err := p.Apply(acp.StartToolCall(acp.ToolCallId(strconv.Itoa(n)), "read")); err != nil {
 			t.Fatal(err)
 		}
@@ -219,10 +220,168 @@ func TestACPUpdatesToolLimits(t *testing.T) {
 	if err := p.Apply(block(acpItemBytes)); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Apply(block(acpItemBytes + 1)); !errors.Is(err, errACPItemLimit) {
+	if err := p.Apply(block(acpItemBytes + 1)); err != nil {
 		t.Fatalf("output bound: %v", err)
 	}
-	if err := p.Flush(); err != nil || count != acpCallsPerTurn {
+	if err := p.Flush(); err != nil || count != acpPendingCalls {
 		t.Fatalf("flush: %d calls, %v", count, err)
+	}
+}
+
+func TestACPUpdatesLargeProse(t *testing.T) {
+	var live, saved strings.Builder
+	p := newACPUpdates("turn", func(e events.SessionEvent) {
+		if d, ok := e.Data.(events.AssistantTextDeltaData); ok {
+			if !utf8.ValidString(d.Delta) || len(d.Delta) > acpItemBytes {
+				t.Fatal("invalid or oversized live segment")
+			}
+			live.WriteString(d.Delta)
+		}
+	}, func(_ string, row schema.Turn) error {
+		text := row.Message.Text()
+		if !utf8.ValidString(text) || len(text) > acpItemBytes {
+			t.Fatal("invalid or oversized saved segment")
+		}
+		saved.WriteString(text)
+		return nil
+	})
+	payload := strings.Repeat("界", acpItemBytes)
+	for _, text := range []string{"a", payload, "after"} {
+		if err := p.Apply(acp.UpdateAgentMessageText(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Flush(); err != nil || live.String() != "a"+payload+"after" || saved.String() != live.String() {
+		t.Fatalf("live/saved bytes %d/%d, err %v", live.Len(), saved.Len(), err)
+	}
+}
+
+func TestACPUpdatesLargeToolResults(t *testing.T) {
+	payload := strings.Repeat("界", acpItemBytes/3+2)
+	for _, tc := range []struct {
+		name string
+		end  acp.SessionUpdate
+	}{
+		{"raw", acp.UpdateToolCall("x", acp.WithUpdateRawOutput(map[string]string{"body": payload}), acp.WithUpdateStatus(acp.ToolCallStatusCompleted))},
+		{"rawString", acp.UpdateToolCall("x", acp.WithUpdateRawOutput(payload), acp.WithUpdateStatus(acp.ToolCallStatusCompleted))},
+		{"text", acp.UpdateToolCall("x", acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(payload))}), acp.WithUpdateStatus(acp.ToolCallStatusCompleted))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rows []schema.Turn
+			p := newACPUpdates("turn", func(events.SessionEvent) {}, func(_ string, row schema.Turn) error { rows = append(rows, row); return nil })
+			for _, u := range []acp.SessionUpdate{acp.StartToolCall("x", "read"), tc.end, acp.UpdateAgentMessageText("after")} {
+				if err := p.Apply(u); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := p.Flush(); err != nil || len(rows) != 3 || rows[2].Message.Text() != "after" {
+				t.Fatalf("rows %d, err %v", len(rows), err)
+			}
+			result := rows[1].Message.Content[0].ToolResult
+			output := result.Content.(string)
+			if output == "" || len(output) > acpItemBytes || !utf8.ValidString(output) || strings.HasPrefix(payload, output) || len(result.ToolState) >= len(payload) {
+				t.Fatalf("result lacks bounded, marked observation: output/state bytes %d/%d", len(output), len(result.ToolState))
+			}
+			if tc.name != "raw" && !strings.HasPrefix(output, payload[:6]) {
+				t.Fatal("lost readable text preview")
+			}
+			var state struct {
+				ACP struct {
+					RawOutput        *json.RawMessage
+					RawOutputOmitted bool
+					Status           acp.ToolCallStatus
+				}
+			}
+			if err := json.Unmarshal(result.ToolState, &state); err != nil || state.ACP.RawOutput != nil || state.ACP.RawOutputOmitted != (tc.name != "text") || state.ACP.Status != acp.ToolCallStatusCompleted {
+				t.Fatalf("tool state: %s, err: %v", result.ToolState, err)
+			}
+		})
+	}
+}
+
+func TestACPUpdatesSequentialCompletedCalls(t *testing.T) {
+	var rows []schema.Turn
+	p := newACPUpdates("turn", func(events.SessionEvent) {}, func(_ string, row schema.Turn) error { rows = append(rows, row); return nil })
+	for n := range acpPendingCalls + 3 {
+		id := acp.ToolCallId(strconv.Itoa(n))
+		for _, u := range []acp.SessionUpdate{acp.StartToolCall(id, "read"), acp.UpdateToolCall(id, acp.WithUpdateStatus(acp.ToolCallStatusCompleted), acp.WithUpdateRawOutput(string(id)))} {
+			if err := p.Apply(u); err != nil {
+				t.Fatalf("call %d: %v", n, err)
+			}
+		}
+		if len(rows) != 2*(n+1) || rows[2*n].Message.Content[0].ToolCall.ID != string(id) || rows[2*n+1].Message.Content[0].ToolResult.Content != string(id) {
+			t.Fatalf("call %d: %d rows", n, len(rows))
+		}
+	}
+	for _, u := range []acp.SessionUpdate{acp.StartToolCall("0", "duplicate"), acp.UpdateToolCall("0", acp.WithUpdateStatus(acp.ToolCallStatusFailed)), acp.UpdateAgentMessageText("after")} {
+		if err := p.Apply(u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Flush(); err != nil || len(rows) != 2*(acpPendingCalls+3)+1 || rows[len(rows)-1].Message.Text() != "after" {
+		t.Fatalf("final rows %d, err %v", len(rows), err)
+	}
+}
+
+func TestACPUpdatesBlockedCompletedCallsStayBounded(t *testing.T) {
+	p := newACPUpdates("turn", func(events.SessionEvent) {}, func(string, schema.Turn) error { t.Fatal("row passed open call"); return nil })
+	if err := p.Apply(acp.StartToolCall("open", "read")); err != nil {
+		t.Fatal(err)
+	}
+	for n := range acpPendingCalls - 1 {
+		id := acp.ToolCallId(strconv.Itoa(n))
+		if err := p.Apply(acp.StartToolCall(id, "read", acp.WithStartStatus(acp.ToolCallStatusCompleted))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Apply(acp.StartToolCall("overflow", "read")); !errors.Is(err, errACPItemLimit) {
+		t.Fatalf("blocked calls: %v", err)
+	}
+}
+
+func TestACPUpdatesBlockedProseBoundsToolStart(t *testing.T) {
+	p := newACPUpdates("turn", func(events.SessionEvent) {}, func(string, schema.Turn) error { t.Fatal("row passed open call"); return nil })
+	if err := p.Apply(acp.StartToolCall("open", "read")); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3*acpPendingCalls - 1 {
+		id := acp.MessageId(strconv.Itoa(i))
+		u := acp.UpdateAgentMessageText("text")
+		u.AgentMessageChunk.MessageId = &id
+		if err := p.Apply(u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Apply(acp.StartToolCall("overflow", "read")); !errors.Is(err, errACPItemLimit) {
+		t.Fatalf("blocked rows: %v", err)
+	}
+}
+
+func TestACPUpdatesReplaceLargeToolSnapshot(t *testing.T) {
+	payload := strings.Repeat("界", acpItemBytes/3+1)
+	start := acp.StartToolCall("x", payload, acp.WithStartName(payload), acp.WithStartRawInput(payload), acp.WithStartRawOutput(payload))
+	var rows []schema.Turn
+	p := newACPUpdates("turn", func(events.SessionEvent) {}, func(_ string, row schema.Turn) error { rows = append(rows, row); return nil })
+	for _, u := range []acp.SessionUpdate{start, acp.UpdateToolCall("x", acp.WithUpdateRawOutput("replacement"), acp.WithUpdateStatus(acp.ToolCallStatusCompleted))} {
+		if err := p.Apply(u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows: %d", len(rows))
+	}
+	tool := rows[0].Message.Content[0].ToolCall
+	if len(tool.Name) > acpItemBytes || !utf8.ValidString(tool.Name) || !json.Valid(tool.Arguments) || len(tool.Arguments) >= len(payload) || len(start.ToolCall.RawInput) < len(payload) {
+		t.Fatalf("observed name/input bytes %d/%d, source input %d", len(tool.Name), len(tool.Arguments), len(start.ToolCall.RawInput))
+	}
+	result := rows[1].Message.Content[0].ToolResult
+	var state struct {
+		ACP struct {
+			RawOutput        string
+			RawOutputOmitted bool
+		}
+	}
+	if err := json.Unmarshal(result.ToolState, &state); err != nil || result.Content != "replacement" || result.Content != state.ACP.RawOutput || state.ACP.RawOutputOmitted {
+		t.Fatal("replacement snapshot did not clear omission", err)
 	}
 }
