@@ -60,7 +60,8 @@
 
 import type { ItemModel } from "@evener/appwire-client";
 import { formatDurationMs, formatTokenCount, isLiveCurrentReasoning } from "@evener/appwire-client";
-import { memo, type ReactNode } from "react";
+import { memo, type ReactNode, useEffect } from "react";
+import { layerHydratedItem } from "../../../../stores/bodyHydrator";
 import {
   disclosureScopeForSession,
   thinkingOpenByDefault,
@@ -68,6 +69,7 @@ import {
 } from "../../../../transcriptDisplay/renderContext";
 import { Disclosure, Loader, Markdown, ToolIcon } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { useBodyHydration, useBodyHydratorRevision } from "../bodyHydration";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
 import {
   joinedReasoningParagraphs,
@@ -311,11 +313,13 @@ function CompactThinkBlock({
   isLive,
   disclosureKey,
   defaultOpen,
+  preview,
 }: {
   paragraphs: string[];
   isLive: boolean;
   disclosureKey: string;
   defaultOpen: boolean;
+  preview?: string;
 }) {
   const estimatedTokens = estimateThoughtTokens(paragraphs);
   return (
@@ -340,12 +344,17 @@ function CompactThinkBlock({
           ) : (
             <CompactThoughtSummary>
               Thought
-              {estimatedTokens > 0 && (
+              {estimatedTokens > 0 ? (
                 <>
                   {" · "}
                   <span data-slot="tokens">~{formatTokenCount(estimatedTokens)} tokens</span>
                 </>
-              )}
+              ) : preview ? (
+                <>
+                  {" · "}
+                  <span data-slot="preview">{preview}</span>
+                </>
+              ) : null}
             </CompactThoughtSummary>
           )
         }
@@ -449,22 +458,38 @@ export const ThinkBlock = memo(function ThinkBlock({
     id: displayKey ?? item.id,
     defaultOpen: thinkingOpenByDefault(context.config),
   });
+  // An outlined thought has no preview paragraphs: its disclosure is the
+  // demand for the body. Opening it pins and requests the full reasoning,
+  // the same open-time read the tool and scaffold disclosures make.
+  const hydrator = useBodyHydration();
+  useBodyHydratorRevision(hydrator);
+  const hydratedItem = layerHydratedItem(item, hydrator);
+  const omittedBody = item.bodyOmitted === true;
+  const transcriptKey = item.transcriptKey;
+  useEffect(() => {
+    if (hydrator === undefined || !disclosure.open || transcriptKey === undefined) return;
+    hydrator.pin("disclosure", transcriptKey);
+    if (omittedBody) hydrator.requestItems([item], "disclosure", true);
+    return () => hydrator.unpin("disclosure", transcriptKey);
+  }, [hydrator, disclosure.open, omittedBody, transcriptKey, item]);
   // The compact family: the reasoning content flag is off. Every thinking row
   // is an unfoldable disclosure (collapsed by default at non-full levels, open
   // when "Thinking open by default" is on). Chat filters these entries in the
   // shared projector.
   if (contentFree) {
     const isLive = effectiveCompactLive({ item, turn, live, sessionRef, displayKey, contentFree, contentFreeLive });
-    const paragraphs = joinedReasoningParagraphs(item.reasoningSummaries);
+    const paragraphs = joinedReasoningParagraphs(hydratedItem.reasoningSummaries);
     // Empty settled thoughts render nothing (the full grammar's removal rule);
-    // a live one keeps its label-alone placeholder until the first chunk.
-    if (!isLive && paragraphs.length === 0) return null;
+    // a live one keeps its label-alone placeholder until the first chunk. An
+    // outlined thought keeps its row so the disclosure can fetch the body.
+    if (!isLive && paragraphs.length === 0 && !omittedBody) return null;
     return (
       <CompactThinkBlock
         paragraphs={paragraphs}
         isLive={isLive}
         disclosureKey={disclosure.key}
         defaultOpen={disclosure.fallback}
+        preview={isLive ? "" : (hydratedItem.outlineMeta?.thoughtPreview ?? "")}
       />
     );
   }
@@ -474,7 +499,7 @@ export const ThinkBlock = memo(function ThinkBlock({
   if (redacted) {
     return (
       <RedactedThinkBlock
-        item={item}
+        item={hydratedItem}
         summary={projectedSummary ?? "Thought not shown"}
         disclosureKey={disclosure.key}
         defaultOpen={disclosure.fallback}
@@ -482,10 +507,10 @@ export const ThinkBlock = memo(function ThinkBlock({
     );
   }
   const isLive = (live || item.status === "inProgress") && isCurrentThought(item, turn.items);
-  if (isLive) return <LiveThinkBlock item={item} />;
+  if (isLive) return <LiveThinkBlock item={hydratedItem} />;
 
-  const paragraphs = joinedReasoningParagraphs(item.reasoningSummaries);
-  if (paragraphs.length === 0) return null; // empty thoughts removed
+  const paragraphs = joinedReasoningParagraphs(hydratedItem.reasoningSummaries);
+  if (paragraphs.length === 0 && !omittedBody) return null; // empty thoughts removed
 
   const durationMs = thoughtDurationMs(
     item.startedAt,
@@ -493,7 +518,9 @@ export const ThinkBlock = memo(function ThinkBlock({
     item.observedStartedAt,
     item.observedCompletedAt,
   );
-  const preview = lastMeaningfulThoughtLine(paragraphs, THOUGHT_PREVIEW_MAX_LENGTH);
+  const preview =
+    lastMeaningfulThoughtLine(paragraphs, THOUGHT_PREVIEW_MAX_LENGTH) ||
+    (hydratedItem.outlineMeta?.thoughtPreview ?? "");
   // Open/closed state lives in the shared disclosureStore keyed by session ref
   // plus the round display key (or item id), so an expanded thought survives a
   // remount - and the round-record id change - without colliding with the

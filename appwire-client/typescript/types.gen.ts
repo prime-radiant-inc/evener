@@ -3307,6 +3307,7 @@ export interface OutlineAskUserQuestion {
   header?: string;
   question?: string;
   optionLabels?: string[];
+  multiSelect?: boolean;
 }
 
 export interface OutlineDelegateMeta {

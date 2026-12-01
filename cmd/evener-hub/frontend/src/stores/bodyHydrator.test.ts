@@ -209,6 +209,22 @@ describe("BodyHydrator", () => {
     expect(hydrator.bodyFor(item)?.text).toBe("FROM_CACHE");
   });
 
+  test("treats a cached body older than the requested version as a miss and fetches", async () => {
+    const stale = wireItem(7, "STALE");
+    stale.version = 1;
+    const getBodies = vi.fn(async () => new Map([[stale.transcriptKey ?? "tk7", cachedBody(stale)]]));
+    const { hydrator, calls } = makeHydrator({ port: fakePort({ getBodies }) });
+    const item = bodyOf(wireItem(7, ""));
+
+    hydrator.requestItems([item], "visible");
+    await vi.advanceTimersByTimeAsync(16);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.positions).toEqual([at(7)]);
+    expect(hydrator.bodyFor(item)?.text).toBe("BODY_7");
+  });
+
   test("fetches on a cache miss, persists the result, and hydrates even when the write is refused", async () => {
     const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "session-missing");
     const { hydrator } = makeHydrator({ port: fakePort({ putBodies }) });
@@ -495,5 +511,25 @@ describe("normalizeItemToOutline", () => {
     expect(outline.exitCode).toBe(3);
     expect(outline.output).toBe("");
     expect(outline.bodyOmitted).toBe(true);
+  });
+
+  test("promotes a legacy exit footer only for shell commands", () => {
+    const output = "file contents\n[exit 3]";
+    const read = bodyOf(
+      wireItem(2, "", { type: "commandExecution", toolName: "read_file", argumentsJson: "{}", output }),
+    );
+
+    expect(normalizeItemToOutline(read).exitCode).toBeUndefined();
+
+    const explicit = bodyOf(
+      wireItem(3, "", {
+        type: "commandExecution",
+        toolName: "read_file",
+        argumentsJson: "{}",
+        output,
+        exitCode: 4,
+      }),
+    );
+    expect(normalizeItemToOutline(explicit).exitCode).toBe(4);
   });
 });

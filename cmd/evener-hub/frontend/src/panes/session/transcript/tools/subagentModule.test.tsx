@@ -1730,3 +1730,16 @@ test("deriveQuotes reads outlineMeta.firstSubstantiveLine for a stripped agent m
 
   expect(deriveQuotes([item])).toEqual([{ id: "quoted", text: "Did the thing", msg: true }]);
 });
+
+test("deriveQuotes falls back to outlineMeta.firstSubstantiveLine when the preview is only headings", () => {
+  const item = {
+    id: "quoted_heading",
+    turnId: "turn_1",
+    type: "agentMessage",
+    text: "## Summary\n### Details",
+    bodyOmitted: true,
+    outlineMeta: { firstSubstantiveLine: "Did the thing" },
+  } as unknown as ItemModel;
+
+  expect(deriveQuotes([item])).toEqual([{ id: "quoted_heading", text: "Did the thing", msg: true }]);
+});

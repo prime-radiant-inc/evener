@@ -156,7 +156,7 @@ function refsForItem(item: ItemModel): AskQuestionRef[] {
         header,
         question,
         options: (q.optionLabels ?? []).map((label) => ({ label, detail: "" })),
-        multiSelect: false,
+        multiSelect: q.multiSelect === true,
         bodyOmitted: true,
       });
     });

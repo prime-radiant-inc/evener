@@ -129,8 +129,7 @@ export function deriveQuotes(items: ItemModel[]): Quote[] {
       // ("## Summary", "**Fixed**") is noise on a one-line glance.
       // An outlined message carries its one-line digest beside the stripped
       // body, so the quote survives until the full body is fetched.
-      const source = it.text !== "" ? it.text : (it.outlineMeta?.firstSubstantiveLine ?? "");
-      const text = plainQuoteLine(source);
+      const text = plainQuoteLine(it.text) || plainQuoteLine(it.outlineMeta?.firstSubstantiveLine ?? "");
       if (text !== "") out.push({ id: it.id, text, msg: true, startedAt: it.startedAt, completedAt: it.completedAt });
       continue;
     }

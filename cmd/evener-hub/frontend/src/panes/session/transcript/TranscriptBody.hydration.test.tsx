@@ -180,3 +180,88 @@ test("pins an expanded disclosure for its whole open lifetime, not only while it
   await user.click(screen.getByTestId("tool-row-trigger"));
   await waitFor(() => expect(hydrator.isPinned("disclosure", "tk_tool")).toBe(false));
 });
+
+test("keeps an outlined settled thought's row and hydrates it when its disclosure opens", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  const thought = outlinedItem({
+    id: "thought_1",
+    transcriptKey: "tk_thought",
+    position: { entry: 1, item: 0 },
+    type: "reasoning",
+    text: "",
+    reasoningSummaries: [],
+    outlineMeta: { thoughtPreview: "Pondered the seam" },
+  });
+  const positions: unknown[] = [];
+  fake.on("evener/thread/history/items/fetch", (params) => {
+    positions.push(...params.positions);
+    return {
+      items: params.positions.map((position) => ({
+        ...wireBody(thought, "HYDRATED THOUGHT"),
+        type: "reasoning",
+        position,
+      })),
+    };
+  });
+  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+
+  render(
+    <TranscriptBody
+      model={threadOf([thought])}
+      config={preset("tools")}
+      surface="preview"
+      disclosureScope="scope"
+      hydrator={hydrator}
+    />,
+  );
+
+  const block = await screen.findByTestId("think-block");
+  expect(block.querySelector('[data-slot="preview"]')?.textContent).toBe("Pondered the seam");
+  await user.click(block.querySelector("summary")!);
+  await waitFor(() => expect(positions).toEqual([{ entry: 1, item: 0 }]));
+  expect(await screen.findByText("HYDRATED THOUGHT")).toBeTruthy();
+});
+
+test("hydrates an outlined scaffold disclosure when it opens", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  const notes = outlinedItem({
+    id: "notes_1",
+    transcriptKey: "tk_notes",
+    position: { entry: 1, item: 0 },
+    type: "systemMessage",
+    eventKind: "notes-context",
+    text: "",
+    bodyBytes: 3000,
+  });
+  const notesConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }, { systemEvents: true });
+  const positions: unknown[] = [];
+  fake.on("evener/thread/history/items/fetch", (params) => {
+    positions.push(...params.positions);
+    return {
+      items: params.positions.map((position) => ({
+        ...wireBody(notes, "HYDRATED NOTES"),
+        type: "systemMessage",
+        eventKind: "notes-context",
+        position,
+      })),
+    };
+  });
+  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+
+  render(
+    <TranscriptBody
+      model={threadOf([notes])}
+      config={notesConfig}
+      surface="preview"
+      disclosureScope="scope"
+      hydrator={hydrator}
+    />,
+  );
+
+  const scaffold = await screen.findByTestId("system-notice-scaffold");
+  await user.click(scaffold.querySelector("summary")!);
+  await waitFor(() => expect(positions).toEqual([{ entry: 1, item: 0 }]));
+  expect(await screen.findByText("HYDRATED NOTES")).toBeTruthy();
+});

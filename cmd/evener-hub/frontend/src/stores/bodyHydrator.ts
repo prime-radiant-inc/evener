@@ -62,6 +62,8 @@ export interface BodyHydrationRequest {
 interface PendingBodyRequest {
   position: ThreadItemPosition;
   transcriptKey?: string;
+  /** The item version this request must satisfy; older cached bodies miss. */
+  version?: number;
   priority: BodyHydrationPriority;
   sequence: number;
   /** Deferred positions wait for the next coalescing window, not this flush. */
@@ -291,7 +293,7 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
       const outputBytes = byteLength(item.output ?? "");
       const rawBytes = jsonByteLength(item.raw);
       const argsLimit = item.toolName === "ask_user" ? ASK_USER_ARGS_LIMIT : COMMAND_ARGS_LIMIT;
-      if (item.exitCode === undefined) {
+      if (item.exitCode === undefined && item.toolName === "shell") {
         const promoted = legacyExitCode(item.output);
         if (promoted !== undefined) outline.exitCode = promoted;
       }
@@ -494,12 +496,14 @@ export class BodyHydrator {
       const existing = this.#pending.get(key);
       if (existing !== undefined) {
         if (PRIORITY_RANK[priority] < PRIORITY_RANK[existing.priority]) existing.priority = priority;
+        if ((request.version ?? 0) > (existing.version ?? 0)) existing.version = request.version;
         continue;
       }
       if (this.#residentCovers(request.transcriptKey, request.version)) continue;
       this.#pending.set(key, {
         position: request.position,
         transcriptKey: request.transcriptKey,
+        version: request.version,
         priority,
         sequence: this.#sequence++,
         notBefore: 0,
@@ -638,6 +642,7 @@ export class BodyHydrator {
             if (pending.transcriptKey === undefined) continue;
             const cached = found.get(pending.transcriptKey);
             if (cached === undefined) continue;
+            if ((cached.item.version ?? 0) < (pending.version ?? 0)) continue;
             if (this.#admit(cached.item)) residentChanged.add(cached.item);
             resolved.add(positionKey(pending.position));
             this.#resolve(pending, cached.item);

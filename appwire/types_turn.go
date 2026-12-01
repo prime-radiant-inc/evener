@@ -368,6 +368,7 @@ type OutlineAskUserQuestion struct {
 	Header       string   `json:"header,omitempty"`
 	Question     string   `json:"question,omitempty"`
 	OptionLabels []string `json:"optionLabels,omitempty"`
+	MultiSelect  bool     `json:"multiSelect,omitempty"`
 }
 
 // OutlineNotificationHeader names one notification inside an oversized
