@@ -34,7 +34,7 @@ local session answers from its persisted `mutations/<sessionID>.json` without
 launching a daemon. When the query names a replacement `threadId` beside a ref,
 that thread's journal is the one read: Clear keeps the client's workspace ref
 while the replacement session gets a new ID, so the ref's own thread ID is the
-session the replacement superceded. Unknown ids are omitted, so a client resends
+session the replacement superseded. Unknown ids are omitted, so a client resends
 only what the target does not already know.
 
 ## Voice presentation evidence

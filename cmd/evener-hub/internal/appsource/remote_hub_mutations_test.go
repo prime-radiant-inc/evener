@@ -403,54 +403,39 @@ func TestRemoteHubMutationOutboundThreadTranslation(t *testing.T) {
 // non-empty ThreadID in preference to the ref, so forwarding the ref's suffix
 // there would settle the status query against the wrong session's journal.
 func TestRemoteHubMutationStatusForwardsCallerThreadID(t *testing.T) {
-	t.Run("ref only keeps threadId empty", func(t *testing.T) {
-		source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
-			return scriptedReply{result: appwire.MutationStatusResponse{}}
+	for _, tc := range []struct {
+		name     string
+		threadID string
+		cmid     string
+	}{
+		{"ref only keeps threadId empty", "", "cm-ref-only"},
+		{"explicit threadId is preserved", "replacement", "cm-replacement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
+				return scriptedReply{result: appwire.MutationStatusResponse{}}
+			})
+
+			if _, err := source.MutationStatus(t.Context(), appwire.MutationStatusParams{
+				Ref:               testControllerRef,
+				ThreadID:          tc.threadID,
+				ClientMutationIDs: []string{tc.cmid},
+			}); err != nil {
+				t.Fatalf("MutationStatus: %v", err)
+			}
+
+			var params appwire.MutationStatusParams
+			if err := json.Unmarshal(lastMethodCall(t, calls(), appwire.MethodEvenerMutationStatus), &params); err != nil {
+				t.Fatalf("decode forwarded mutation status params: %v", err)
+			}
+			if params.Ref != testRemoteRef {
+				t.Fatalf("forwarded Ref = %q, want %q", params.Ref, testRemoteRef)
+			}
+			if params.ThreadID != tc.threadID {
+				t.Fatalf("forwarded threadId = %q, want %q", params.ThreadID, tc.threadID)
+			}
 		})
-
-		if _, err := source.MutationStatus(t.Context(), appwire.MutationStatusParams{
-			Ref:               testControllerRef,
-			ClientMutationIDs: []string{"cm-ref-only"},
-		}); err != nil {
-			t.Fatalf("MutationStatus: %v", err)
-		}
-
-		var params appwire.MutationStatusParams
-		if err := json.Unmarshal(lastMethodCall(t, calls(), appwire.MethodEvenerMutationStatus), &params); err != nil {
-			t.Fatalf("decode forwarded mutation status params: %v", err)
-		}
-		if params.Ref != testRemoteRef {
-			t.Fatalf("forwarded Ref = %q, want %q", params.Ref, testRemoteRef)
-		}
-		if params.ThreadID != "" {
-			t.Fatalf("forwarded threadId = %q, want empty; the ref already addresses the session", params.ThreadID)
-		}
-	})
-
-	t.Run("explicit threadId is preserved", func(t *testing.T) {
-		source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
-			return scriptedReply{result: appwire.MutationStatusResponse{}}
-		})
-
-		if _, err := source.MutationStatus(t.Context(), appwire.MutationStatusParams{
-			Ref:               testControllerRef,
-			ThreadID:          "replacement",
-			ClientMutationIDs: []string{"cm-replacement"},
-		}); err != nil {
-			t.Fatalf("MutationStatus: %v", err)
-		}
-
-		var params appwire.MutationStatusParams
-		if err := json.Unmarshal(lastMethodCall(t, calls(), appwire.MethodEvenerMutationStatus), &params); err != nil {
-			t.Fatalf("decode forwarded mutation status params: %v", err)
-		}
-		if params.Ref != testRemoteRef {
-			t.Fatalf("forwarded Ref = %q, want %q", params.Ref, testRemoteRef)
-		}
-		if params.ThreadID != "replacement" {
-			t.Fatalf("forwarded threadId = %q, want the caller's replacement", params.ThreadID)
-		}
-	})
+	}
 }
 
 // TestRemoteHubMutationOutcomeUnknownOnResponseLoss asserts a lost mutation

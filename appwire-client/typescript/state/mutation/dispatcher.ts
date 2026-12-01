@@ -70,15 +70,14 @@ function wireMutationId(record: MutationRecord): string {
 function groupByThreadId(
   records: readonly MutationRecord[],
 ): readonly { threadId: string | undefined; records: readonly MutationRecord[] }[] {
-  const groups = new Map<string, { threadId: string | undefined; records: MutationRecord[] }>();
+  const groups = new Map<string | undefined, MutationRecord[]>();
   for (const record of records) {
     const threadId = record.threadId?.trim() || undefined;
-    const key = threadId ?? "";
-    const group = groups.get(key);
-    if (group) group.records.push(record);
-    else groups.set(key, { threadId, records: [record] });
+    const group = groups.get(threadId);
+    if (group) group.push(record);
+    else groups.set(threadId, [record]);
   }
-  return [...groups.values()];
+  return [...groups].map(([threadId, groupRecords]) => ({ threadId, records: groupRecords }));
 }
 
 // The dispatcher always supplies a target ref, so its lookup requires one.
@@ -349,11 +348,12 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
       // per session rather than settling either from the other's journal.
       for (const group of groupByThreadId(batch)) {
         try {
-          const result = await request.call(client, "evener/mutation/status", {
+          const statusParams: Record<string, unknown> = {
             ref: targetRef,
-            ...(group.threadId === undefined ? {} : { threadId: group.threadId }),
             clientMutationIds: group.records.map((record) => wireMutationId(record)),
-          });
+          };
+          if (group.threadId !== undefined) statusParams.threadId = group.threadId;
+          const result = await request.call(client, "evener/mutation/status", statusParams);
           const receipts = mutationStatusReceipts(result);
           const settled = group.records
             .filter((record) => {

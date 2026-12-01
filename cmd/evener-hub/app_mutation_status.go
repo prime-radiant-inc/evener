@@ -63,6 +63,8 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 // session gets a new ID, so the ref's own thread ID is then the pre-Clear
 // session. The ref still routed the call; it is kept only for the source gate
 // that lets the saved-journal index answer, and that index is this hub's own.
+// Rewriting the ref here is what overrides localPastThreadID's ref-over-threadId
+// precedence (app_threadread.go), which every other cold read still follows.
 func coldReadParams(params appwire.MutationStatusParams) appwire.ThreadReadParams {
 	readParams := appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}
 	if threadID := strings.TrimSpace(params.ThreadID); threadID != "" {
