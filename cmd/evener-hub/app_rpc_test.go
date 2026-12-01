@@ -1302,6 +1302,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodThreadHistoryItemsFetch,
 		appwire.MethodEvenerSessionImage,
 		appwire.MethodEvenerSessionDocument,
+		appwire.MethodEvenerSessionDocumentChunk,
 		appwire.MethodThreadUnsubscribe,
 		appwire.MethodThreadTurnsList,
 		appwire.MethodEvenerSubagentPreview,

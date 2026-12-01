@@ -51,6 +51,23 @@ resumes the session on its own host, the same as a local shut-down session.
 The host's hub owns that lifecycle; the controller does not spawn a daemon on
 the remote machine.
 
+## Documents and downloads
+
+A remote session's document pane is read from the hub that owns the session.
+The preview stays capped at 512 KiB; Download is a separate whole-file
+transfer. The controller asks the owning hub for the file's size and version,
+then streams the bytes the browser reads as bounded chunks of at most 512 KiB,
+so a file larger than the preview cap arrives whole and an explicit download
+never fetches it just to enable the action.
+
+Each chunk reports its offset, the file's size and a version built from the
+file object's identity, change time, size and nanosecond modification time.
+The controller refuses a chunk that is short, misaligned or from another
+version, and the download ends as an incomplete transfer rather than a
+complete-looking file. Filename, media type, `HEAD` and `Range` behave as they
+do for a local download, and a remote download never reads the controller's own
+filesystem.
+
 ## Recovery
 
 The host's hub owns session recovery. The controller reports the host

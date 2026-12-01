@@ -56,11 +56,11 @@ func FileIdentity(info os.FileInfo) string {
 	return ""
 }
 
-// fileChangeIdentity returns a stable identifier for the underlying file
+// FileChangeIdentity returns a stable identifier for the underlying file
 // object's change time (ctime), when the platform's os.FileInfo.Sys()
 // exposes one. It changes on metadata mutation, not just content mutation,
 // so it catches an in-place rewrite that leaves size and mtime unchanged.
-func fileChangeIdentity(info os.FileInfo) string {
+func FileChangeIdentity(info os.FileInfo) string {
 	if info == nil || info.Sys() == nil {
 		return ""
 	}
