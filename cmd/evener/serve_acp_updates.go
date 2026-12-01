@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -177,6 +178,7 @@ func (p *acpUpdates) updateTool(u *acp.SessionToolCallUpdate, c *acpObservedCall
 		content = b.String()
 	}
 	id := string(u.ToolCallId)
+	announce := c.row == nil || name != c.name || title != c.title || !bytes.Equal(input, c.input)
 	if c.row == nil {
 		p.sealText()
 		if err := p.drain(); err != nil {
@@ -197,9 +199,11 @@ func (p *acpUpdates) updateTool(u *acp.SessionToolCallUpdate, c *acpObservedCall
 	}
 	tool := c.row.turn.Message.Content[0].ToolCall
 	tool.Name, tool.Arguments = name, input
-	start := events.New(events.ToolCallStartData{CallID: id, ToolName: name, Description: title, ArgumentsJSON: string(input)})
-	start.Timestamp = c.row.turn.Timestamp
-	p.emit(start)
+	if announce {
+		start := events.New(events.ToolCallStartData{CallID: id, ToolName: name, Description: title, ArgumentsJSON: string(input)})
+		start.Timestamp = c.row.turn.Timestamp
+		p.emit(start)
+	}
 	status, _ := u.Status.Value()
 	if status != acp.ToolCallStatusFailed && status != acp.ToolCallStatusCompleted {
 		return nil

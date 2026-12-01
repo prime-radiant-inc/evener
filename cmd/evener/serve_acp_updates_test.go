@@ -42,7 +42,11 @@ func TestACPUpdatesLiveAndColdOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var settled []appwire.ThreadItem
+	var announcements int
 	p := newACPUpdates(turnID, func(ev events.SessionEvent) {
+		if _, ok := ev.Data.(events.ToolCallStartData); ok {
+			announcements++
+		}
 		for _, ch := range overlay.Event(ev) {
 			if up, ok := ch.Params.(appwire.OverlayUpsertedParams); ok && up.Item.Kind == appwire.OverlayTool && up.Item.Item.Status != appwire.TurnStatusInProgress {
 				settled = append(settled, up.Item.Item)
@@ -70,10 +74,14 @@ func TestACPUpdatesLiveAndColdOrder(t *testing.T) {
 		acp.StartToolCall("b", "second"),
 		acp.UpdateToolCall("b", acp.WithUpdateStatus(acp.ToolCallStatusFailed), acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock("missing"))})),
 		acp.UpdateToolCall("a", acp.WithUpdateStatus(acp.ToolCallStatusInProgress), acp.WithUpdateRawInput(map[string]string{"path": "a.go"}), acp.WithUpdateRawOutput("draft")),
+		acp.UpdateToolCall("a", acp.WithUpdateRawOutput("working")),
 		acp.UpdateToolCall("a", acp.WithUpdateStatus(acp.ToolCallStatusCompleted), acp.WithUpdateRawOutput("final")),
 		acp.UpdateToolCall("unknown", acp.WithUpdateStatus(acp.ToolCallStatusCompleted)),
 		acp.UpdateAgentMessageText("done"),
 	)
+	if announcements != 3 { // Two calls and the additional input observed for a.
+		t.Fatalf("tool announcements: %d", announcements)
+	}
 	if len(settled) != 2 || settled[0].CallID != "b" || settled[0].Status != appwire.TurnStatusFailed || settled[1].CallID != "a" || settled[1].Status != appwire.TurnStatusCompleted || settled[1].ArgumentsJSON != `{"path":"a.go"}` || settled[1].Output != "final" {
 		t.Fatalf("live results: %+v", settled)
 	}
