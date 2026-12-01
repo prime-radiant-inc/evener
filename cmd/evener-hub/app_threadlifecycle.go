@@ -627,10 +627,19 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 		if err != nil {
 			return localSpawnPlan{}, err
 		}
+		// Network egress is a sandbox setting; it has no effect with the mode off.
+		// A checkout can request confinement but cannot waive the host's mode.
+		host := launchconfig.Resolved{Effective: resolved.Layers[launchconfig.LayerGlobal]}
+		host = launchconfig.ApplyRuntimeDefaults(host, os.Getenv, launchconfig.LaunchOptionSchema())
+		needsSandbox := host.Effective.Sandbox != appwire.SandboxOff
 		for _, layer := range resolved.Layers {
-			if (layer.Sandbox != "" && layer.Sandbox != "off") || (layer.SandboxNet != nil && !*layer.SandboxNet) {
-				return localSpawnPlan{}, appwire.InvalidParams("the ACP process cannot enforce the configured native sandbox")
+			if layer.Sandbox != "" && layer.Sandbox != appwire.SandboxOff {
+				needsSandbox = true
+				break
 			}
+		}
+		if needsSandbox {
+			return localSpawnPlan{}, appwire.InvalidParams("the ACP process cannot enforce the configured native sandbox")
 		}
 		if err := ctx.Err(); err != nil {
 			return localSpawnPlan{}, launchRefusal(err)
