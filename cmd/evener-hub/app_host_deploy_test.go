@@ -3407,6 +3407,14 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return "abcdef1234567890", nil }
 		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
 		m.cfg.restartHub = hubRestartWireRequest
+		m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case "/usr/local/bin/evener", "/Users/jesse/.local/bin/evener", "/Users/jesse/.local/share/evener/bin/evener":
+				return "/Users/jesse/.local/share/evener/bin/evener", nil
+			default:
+				return p, nil
+			}
+		}
 		var gotSpec sshconn.DeployTargetSpec
 		m.cfg.deployHostWithSpec = func(_ context.Context, host hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 			gotSpec = spec

@@ -24,10 +24,10 @@ afterEach(() => {
   resetWorkspaceStoreForTests();
 });
 
-function renderFiles(files: ItemFile[] | undefined) {
+function renderFiles(files: ItemFile[] | undefined, options: { inherited?: boolean } = {}) {
   return render(
     <TranscriptRenderProvider sessionRef={session} sourcePaneId="source">
-      <FileAttachmentList files={files} sessionRef={session} />
+      <FileAttachmentList files={files} sessionRef={session} inherited={options.inherited} />
     </TranscriptRenderProvider>,
   );
 }
@@ -96,11 +96,26 @@ test("a staged image over the inline limit opens as a file so the pane reads its
   expect(documentPaneState(document)?.reference.forceFile).toBe(true);
 });
 
+test("an inherited row's staged file renders a non-opening marker, in place of a control that would read the ancestor's scratch", async () => {
+  const user = userEvent.setup();
+  const file: ItemFile = { name: "report.pdf", size: 2048, path: "/scratch/parent/uploads/report.pdf" };
+  renderFiles([file], { inherited: true });
+
+  const marker = screen.getByTestId("file-attachment-chip");
+  expect(marker.dataset.kind).toBe("inherited");
+  expect(marker.textContent).toContain(file.name);
+  expect(screen.queryByTestId("file-attachment-button")).toBeNull();
+
+  await user.click(marker);
+  expect(workspaceStore.getState().panes.filter((pane) => pane.type === "doc")).toHaveLength(0);
+});
+
 test("a pathless pending file renders a non-interactive marker with its name and size", () => {
   const file: ItemFile = { name: "waiting.pdf", size: 512 };
   renderFiles([file]);
 
   const marker = screen.getByTestId("file-attachment-chip");
+  expect(marker.dataset.kind).toBeUndefined();
   expect(marker.textContent).toContain(file.name);
   expect(marker.textContent).toContain(formatBytes(512));
   expect(screen.queryByTestId("file-attachment-button")).toBeNull();

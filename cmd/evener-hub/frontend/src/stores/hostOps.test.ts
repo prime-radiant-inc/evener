@@ -204,6 +204,7 @@ describe("refusal recovery actions", () => {
     expect(planNoTokenAction("refresh-failed", false)).toBe("replan");
     expect(planNoTokenAction("probe-failed", false)).toBe("replan");
     expect(planNoTokenAction("handler-absent", false)).toBe("replan");
+    expect(planNoTokenAction("target-path-mismatch", false)).toBe("replan");
     expect(planNoTokenAction("endpoint-migration", false, true)).toBe("replan");
     expect(planNoTokenAction("endpoint-migration", false, false)).toBe("connect");
     // remnant-open never re-plans and never connects: a re-plan mints nothing
