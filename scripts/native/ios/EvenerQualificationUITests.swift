@@ -299,6 +299,12 @@ final class EvenerQualificationUITests: XCTestCase {
 		dismissKeyboard(app, draggingOn: app.staticTexts["Token (optional)"].firstMatch)
 		tap(app.buttons["hub-continue"], "the Continue row never appeared")
 		let name = app.textFields["Name"]
+		// iOS's save-password sheet can hide the review from the query until
+		// it is answered, so answer it while waiting for the Name field.
+		let reviewShown = Date().addingTimeInterval(tripwire)
+		while Date() < reviewShown && !name.waitForExistence(timeout: 4) {
+			answerSavePasswordSheet(app)
+		}
 		tap(name, "the hub name field never appeared")
 		typeWholeText(app, name, Self.secondHubName, "the second hub name never landed whole") {
 			$0 == Self.secondHubName
