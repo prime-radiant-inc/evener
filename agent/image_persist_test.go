@@ -332,6 +332,28 @@ func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
 		}
 	})
 
+	t.Run("undeclared type follows the bytes", func(t *testing.T) {
+		t.Parallel()
+		sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+		jpeg := validJPEGFixture(t)
+		// A client that omits the media type leaves detection to the name's
+		// extension unless the bytes themselves are consulted.
+		img := ImageAttachment{Data: jpeg, Name: "shot.png"}
+
+		if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+
+		uploads := expectedUploadsDir(t, sess)
+		wantPath := filepath.Join(uploads, "shot.jpg")
+		if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
+			t.Fatalf("image with no declared type not persisted under the bytes' own extension %q: %v", wantPath, err)
+		}
+		if _, err := os.Stat(filepath.Join(uploads, "shot.png")); !os.IsNotExist(err) {
+			t.Errorf("the stale .png name survived the write: %v", err)
+		}
+	})
+
 	t.Run("agreeing name is kept verbatim", func(t *testing.T) {
 		t.Parallel()
 		sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
@@ -346,9 +368,6 @@ func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
 		wantPath := filepath.Join(uploads, "photo.jpeg")
 		if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
 			t.Fatalf("agreeing attachment not persisted under its own name %q: %v", wantPath, err)
-		}
-		if got := sanitizeAttachmentFilename(img.Name, img.MediaType); got != "photo.jpeg" {
-			t.Errorf("stored name = %q, want the original %q", got, "photo.jpeg")
 		}
 	})
 }

@@ -112,7 +112,7 @@ func (s *Session) persistInputImages(images []ImageAttachment) []ImageAttachment
 		if out[i].Path != "" {
 			continue // already persisted by an earlier build of the same input
 		}
-		storedName := inlineImageStoredName(out[i].Name, out[i].MediaType)
+		storedName := inlineImageStoredName(out[i].Name, out[i].MediaType, out[i].Data)
 		name := sanitizeAttachmentFilename(storedName, out[i].MediaType)
 		staged, err := stageAttachmentBytes(uploadsDir, out[i].Data, storedName, out[i].MediaType, 0)
 		if err != nil {
@@ -429,12 +429,20 @@ func sweepStagedAttachmentTemps(uploadsRoot *os.Root) {
 // ("shot.png" for bytes now encoded as image/jpeg). The stored extension
 // follows the encoded type, because a download's filename and Content-Type are
 // derived from that extension. A name whose extension already names the same
-// type is kept verbatim. Generic file attachments never reach this: their
-// bytes are not re-encoded, so they keep their original name and extension.
-func inlineImageStoredName(origName, mediaType string) string {
+// type is kept verbatim, and an omitted media type falls back to the bytes'
+// own image type rather than to the stale extension. Generic file attachments
+// never reach this: their bytes are not re-encoded, so they keep their original
+// name and extension.
+func inlineImageStoredName(origName, mediaType string, data []byte) string {
 	want := attachmentParsedMediaType(mediaType)
-	if want == "" {
-		return origName
+	if want == "" || want == "application/octet-stream" {
+		// Nothing declared that storage can key on: the bytes are the only
+		// authority left, and extension-first detection would pin the stale
+		// name's type instead of theirs.
+		want = sniffedImageMediaType(data)
+		if want == "" {
+			return origName
+		}
 	}
 	base := filepath.Base(strings.ReplaceAll(origName, `\`, "/"))
 	stem, ext := splitAttachmentExtension(base)
@@ -448,6 +456,19 @@ func inlineImageStoredName(origName, mediaType string) string {
 		return origName
 	}
 	return stem + wantExt
+}
+
+// sniffedImageMediaType returns the media type the image bytes themselves
+// name, or "" when the bytes do not carry a recognizable image magic number.
+func sniffedImageMediaType(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	media, _, err := mime.ParseMediaType(http.DetectContentType(data))
+	if err != nil || !strings.HasPrefix(media, "image/") {
+		return ""
+	}
+	return media
 }
 
 // attachmentParsedMediaType normalizes a declared media type to its bare,
