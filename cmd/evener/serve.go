@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -29,7 +28,7 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/componentlog"
-	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/commitprovenance"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/llm"
@@ -409,6 +408,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	deps.serveDiag = diagOut
 	fs := deps.newFlagSet("serve", flag.ExitOnError)
 	lf := registerLaunchFlags(fs)
+	acpHarness := fs.String("acp-harness", "", "start an installed ACP harness by host profile ID")
 	addr := fs.String("addr", "127.0.0.1:9131", "listen address")
 	runDirFlag := fs.String("run-dir", "", "override rendezvous run directory")
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
@@ -464,6 +464,47 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err := deps.ensureConfigDirs(); err != nil {
 		return err
 	}
+	wd, sd, project, err := serveWorkspace(deps, lf)
+	if err != nil {
+		return err
+	}
+	runDir, err := serveRunDirectory(*runDirFlag)
+	if err != nil {
+		return err
+	}
+	resuming := *lf.resume != "" || *lf.resumeLast
+	var resumedMeta schema.SessionMeta
+	if resuming {
+		resumedMeta, err = deps.resolveMeta(sd, *lf.resume, *lf.resumeLast)
+		if err != nil {
+			return err
+		}
+		if *lf.resume == "" && *lf.resumeLast && resumedMeta.IsSubagent {
+			if root, ok := latestResumableRootMeta(sd); ok {
+				resumedMeta = root
+			}
+		}
+		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
+			return err
+		}
+		profile, err := acpbridge.ProfileForSession(sd, resumedMeta.ID)
+		if err != nil {
+			return err
+		}
+		if *acpHarness != "" && *acpHarness != profile {
+			return errors.New("cannot change harness when resuming a thread")
+		}
+		*acpHarness = profile
+	}
+	if *acpHarness != "" {
+		if err := validateACPLaunch(fs); err != nil {
+			return err
+		}
+		if resuming {
+			wd = resumedMeta.EnvInfo.WorkingDir
+		}
+		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize)
+	}
 	resolvePlugins := deps.resolvePlugins
 	if resolvePlugins == nil {
 		resolvePlugins = func(ctx context.Context, explicit []string, enabled *[]string) (plugins.LaunchPluginResolution, error) {
@@ -506,15 +547,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 	defer stopPprof()
 
-	// Resolve working directory.
-	wd := *lf.workDir
-	if wd == "" {
-		var err error
-		wd, err = deps.getwd()
-		if err != nil {
-			return fmt.Errorf("cannot determine working directory: %w", err)
-		}
-	}
 	if deps.reclaimScratch != nil {
 		deps.reclaimScratch(wd)
 	}
@@ -532,49 +564,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		return err
 	}
 
-	// Resolve state directory.
-	// Priority: --state-dir flag > EVENER_STATE_DIR env > XDG-computed default.
-	var project identifier.Project
-	sd := *lf.stateDir
-	if sd == "" {
-		sd = envvars.EVENERStateDir.Getenv()
-	}
-	if sd == "" {
-		var err error
-		project, sd, err = cmdutil.DefaultProjectStateDir(wd)
-		if err != nil {
-			return fmt.Errorf("resolve project state: %w", err)
-		}
-	}
-	// Rendezvous ownership must identify the same state files regardless of the
-	// hub's working directory, including when serve accepts a relative path.
-	absoluteStateDir, stateDirErr := filepath.Abs(sd)
-	if stateDirErr != nil {
-		return fmt.Errorf("resolve absolute state directory: %w", stateDirErr)
-	}
-	sd = absoluteStateDir
-	resuming := *lf.resume != "" || *lf.resumeLast
-	var resumedMeta schema.SessionMeta
-	if resuming {
-		var metaErr error
-		resumedMeta, metaErr = deps.resolveMeta(sd, *lf.resume, *lf.resumeLast)
-		if metaErr != nil {
-			return metaErr
-		}
-		// An implicit --resume-last that lands on a delegate resolves to the
-		// newest resumable root, so a recently-touched delegate does not make it
-		// useless; an explicit id is still refused below.
-		if *lf.resume == "" && *lf.resumeLast && resumedMeta.IsSubagent {
-			if root, ok := latestResumableRootMeta(sd); ok {
-				resumedMeta = root
-			}
-		}
-		// Refuse a bare delegate resume before any session is reserved (#4442);
-		// refuseBareDelegateResume carries the rationale.
-		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
-			return err
-		}
-	}
 	resumeProvider := ""
 	resumeModel := ""
 	if resuming {
@@ -597,17 +586,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 
 	// Create LLM client and session.
-	// Resolved before the session and listener exist, so a missing state home
-	// fails the launch with nothing to unwind.
-	runDir := *runDirFlag
-	if runDir == "" {
-		runDir = envvars.EVENERRunDir.Getenv()
-	}
-	if runDir == "" {
-		if runDir, err = rendezvous.DefaultDir(); err != nil {
-			return fmt.Errorf("resolve runtime directory: %w", err)
-		}
-	}
 	client, closeClient, err := deps.newClient(sd, logOut)
 	if err != nil {
 		return err
@@ -1044,29 +1022,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// Start HTTP server.
 	serveLogf(diagOut, live.session().ID(), "listening on %s", listener.Addr())
 
-	spawnedBy := "user"
-	if envvars.EVENERHubSpawned.Getenv() == "1" {
-		spawnedBy = "hub"
-	}
-	rvEntry := rendezvous.Entry{
-		PID:          os.Getpid(),
-		Address:      listener.Addr().String(),
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws://" + listener.Addr().String() + "/rpc",
-		SourceID:     "local",
-		ThreadID:     live.session().ID(),
-		SessionID:    live.session().ID(),
-		WorkspaceRef: workspaceRef,
-		InstanceID:   live.session().ID(),
-		WorkingDir:   wd,
-		StateDir:     sd,
-		Agent:        *lf.agentName,
-		Model:        modelRef.Model,
-		Provider:     modelRef.Provider,
-		HubToken:     hubToken,
-		StartedAt:    time.Now().UTC(),
-		SpawnedBy:    spawnedBy,
-	}
+	rvEntry := serveOwnerEntry(listener, live.session().ID(), workspaceRef, wd, sd, hubToken)
+	rvEntry.Agent, rvEntry.Model, rvEntry.Provider = *lf.agentName, modelRef.Model, modelRef.Provider
 	// retirementLoopDone is closed when the idle-retirement goroutine (started
 	// only after a successful rendezvous registration) returns. Nil means no
 	// loop was started, so the shutdown path has nothing to join.
@@ -1096,16 +1053,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		}()
 	}
 
-	httpSrv := &http.Server{
-		Handler:           srv,
-		ReadHeaderTimeout: daemonHTTPReadHeaderTimeout,
-		IdleTimeout:       daemonHTTPIdleTimeout,
-	}
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		<-ctx.Done()
-		_ = httpSrv.Close()
+	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, func() {
 		<-inputLoopDone
 		// The idle-retirement loop is not part of the HTTP server or the input
 		// loop, so nothing above waits for it. Join it here: a serve that
@@ -1115,15 +1063,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			<-retirementLoopDone
 		}
 		live.closeForShutdown()
-	}()
-
-	if err := deps.serveHTTP(httpSrv, listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		cancel()
-		<-shutdownDone
-		return err
-	}
-	<-shutdownDone
-	return nil
+	})
 }
 
 // removeRendezvousAtShutdown spends rendezvousRemovalAttempts on remove,

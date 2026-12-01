@@ -1,0 +1,246 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/server"
+)
+
+type acpRun struct {
+	id      string
+	updates *acpUpdates
+	done    chan struct{}
+}
+
+type acpWorker struct {
+	ctx            context.Context
+	id             string
+	store          *acpbridge.Store
+	srv            *server.Server
+	mu             sync.Mutex // Serializes admission, observed items, and the terminal boundary.
+	child          *acpclient.Session
+	active         *acpRun
+	dead           bool
+	pending        map[string]*acpPendingPermission
+	nextPermission uint64
+	wg             sync.WaitGroup
+}
+
+func (w *acpWorker) emit(event events.SessionEvent) {
+	event.SessionID = w.id
+	w.srv.RecordAppEvent(event)
+}
+
+func (w *acpWorker) Update(_ context.Context, n acp.SessionNotification) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active == nil {
+		return nil
+	}
+	return w.active.updates.Apply(n.Update)
+}
+
+func (w *acpWorker) receipt(id string, r acpbridge.Receipt, replay bool) appwire.MutationReceipt {
+	disposition := appwire.MutationDispositionApplied
+	if replay {
+		disposition = appwire.MutationDispositionReplayed
+	}
+	return appwire.MutationReceipt{ClientMutationID: id, ThreadID: w.id, InstanceID: w.id, TurnID: r.TurnID, Disposition: disposition, ProjectionState: appwire.MutationProjectionReflected}
+}
+func (w *acpWorker) receipts(keys []string) []appwire.MutationReceipt {
+	var out []appwire.MutationReceipt
+	for _, k := range keys {
+		if r, ok := w.store.Lookup(k); ok {
+			out = append(out, w.receipt(k, r, true))
+		}
+	}
+	return out
+}
+
+func acpWireTurnStatus(status string) string {
+	switch status {
+	case "completed":
+		return appwire.TurnStatusCompleted
+	case "interrupted", "uncertain":
+		return appwire.TurnStatusInterrupted
+	case "failed":
+		return appwire.TurnStatusFailed
+	default:
+		return appwire.TurnStatusInProgress
+	}
+}
+
+func acpAdmissionError(err error) error {
+	if errors.Is(err, acpbridge.ErrBusy) || errors.Is(err, acpbridge.ErrConflict) {
+		return appwire.Conflict(err.Error())
+	}
+	return err
+}
+
+func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+	var out appwire.TurnStartResponse
+	parts := make([]string, 0, len(p.Input))
+	for _, item := range p.Input {
+		if item.Type != "text" || len(item.Mentions) != 0 {
+			return out, appwire.InvalidParams("this ACP harness accepts plain text only")
+		}
+		parts = append(parts, item.Text)
+	}
+	if p.ExpectedAskRevision != nil || p.ExpectedAskBootGeneration != "" {
+		return out, appwire.InvalidParams("this thread does not accept native answers")
+	}
+	text := strings.Join(parts, "\n")
+	payload, err := json.Marshal(p.Input)
+	if err != nil {
+		return out, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.unavailableLocked() {
+		if _, known := w.store.Lookup(p.ClientMutationID); !known {
+			return out, appwire.Unavailable("the ACP harness is unavailable; saved history is readable")
+		}
+	}
+	r, fresh, err := w.store.Begin(p.ClientMutationID, text, payload)
+	if err != nil {
+		return out, acpAdmissionError(err)
+	}
+	out = appwire.TurnStartResponse{Turn: appwire.Turn{ID: r.TurnID, Status: acpWireTurnStatus(r.Status)}, Receipt: w.receipt(p.ClientMutationID, r, !fresh)}
+	if !fresh {
+		return out, nil
+	}
+	run := &acpRun{id: r.TurnID, updates: newACPUpdates(r.TurnID, w.emit, w.store.Append), done: make(chan struct{})}
+	w.active = run
+	w.srv.SetProcessingTurn(run.id)
+	w.emit(events.New(events.ExecutionStartedData{TurnID: run.id}))
+	results, err := w.child.StartPrompt(w.ctx, text)
+	if err != nil {
+		w.settleLocked(run, acpclient.PromptResult{Err: err})
+		return out, nil
+	}
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		result := <-results
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.settleLocked(run, result)
+	}()
+	return out, nil
+}
+
+func (w *acpWorker) unavailableLocked() bool { return w.dead || w.child == nil || w.ctx.Err() != nil }
+
+func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
+	status, reason := "completed", string(result.Reason)
+	if err := run.updates.Flush(); err != nil || result.Err != nil {
+		status, reason = "uncertain", "The harness stopped before its outcome was confirmed. Check the workspace before sending more work."
+	} else {
+		switch result.Reason {
+		case acp.StopReasonEndTurn:
+		case acp.StopReasonCancelled:
+			status = "interrupted"
+		default:
+			status = "failed"
+		}
+	}
+	err := w.store.Finish(run.id, status, reason)
+	if err != nil {
+		status = "uncertain"
+	}
+	if status == "uncertain" {
+		w.dead = true
+		w.srv.SetACPHarnessFailure("The last turn's outcome is unknown. Check the workspace. Start a new thread to continue.")
+	}
+	w.emit(events.New(events.ExecutionEndedData{TurnID: run.id, Status: acpWireTurnStatus(status)}))
+	w.active = nil
+	close(run.done)
+	w.srv.SetProcessing(false)
+}
+
+func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+	var out appwire.TurnInterruptResponse
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	id := ""
+	if w.active != nil {
+		id = w.active.id
+	}
+	r, fresh, err := w.store.Interrupt(p.ClientMutationID, id)
+	if err != nil {
+		return out, acpAdmissionError(err)
+	}
+	out.Receipt = w.receipt(p.ClientMutationID, r, !fresh)
+	if !fresh {
+		return out, nil
+	}
+	if w.unavailableLocked() {
+		return out, nil
+	}
+	// A confirmed receipt records admission, not the vendor's eventual stop reason.
+	timeout, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err = w.child.Cancel(timeout)
+	cancel()
+	child := w.child
+	run := w.active
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		if err == nil {
+			timer := time.NewTimer(5 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-run.done:
+				return
+			case <-w.ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
+		w.mu.Lock()
+		retire := w.active == run
+		if retire {
+			w.dead = true
+		}
+		w.mu.Unlock()
+		if retire {
+			_ = child.Close()
+		}
+	}()
+	return out, nil
+}
+
+func (w *acpWorker) observeExit(child *acpclient.Session) {
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		<-child.Done()
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !w.dead && w.active == nil && w.ctx.Err() == nil {
+			w.srv.SetACPHarnessFailure("The harness exited. Saved history is available; start a new thread to continue.")
+		}
+		w.dead = true
+	}()
+}
+
+func (w *acpWorker) close() {
+	w.mu.Lock()
+	w.dead = true
+	child := w.child
+	w.mu.Unlock()
+	if child != nil {
+		_ = child.Close()
+	}
+	w.wg.Wait()
+}
