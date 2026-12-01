@@ -98,6 +98,7 @@ func TestHubIntegrationRunMatchesBudget(t *testing.T) {
 	// member that changes number without this test changing is a rebaseline that
 	// landed in one place only.
 	want := map[string]float64{
+		"TestACPHubRestartReattachesOwner":                                   30,
 		"TestHostDeployFilesystemSafety":                                     30,
 		"TestHubRPCThreadListServesRemoteHostWhoseAttachOutlastsLocalBudget": 30,
 		"TestValidateDeployBinaryAcceptsAGenuineEvenerArtifact":              30,
