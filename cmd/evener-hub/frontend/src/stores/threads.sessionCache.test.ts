@@ -36,6 +36,7 @@ import {
   clearCachedSessions,
   countCachedSessions,
   markCacheSessionsDeleted,
+  putThreadModel,
   resetThreadsStoreForTests,
   settleEntryTranscriptForTests,
   threadsStore,
@@ -441,13 +442,93 @@ describe("cached shell load seam", () => {
         .find((item) => item.transcriptKey === seeded.items[0]?.transcriptKey);
       expect(restoredItem?.position).toEqual(seeded.items[0]?.position);
       expect(restoredItem?.version).toBe(seeded.items[0]?.version);
-      // A complete durable outline answers the opening outright: the restored
-      // display is the recorded window, so no network history read is owed.
+      // A complete durable outline still confirms against the source so live
+      // session fields arrive; the cached window paints before the read lands.
       const reads = recoveredClient.calls.filter((call) => call.method === "thread/read");
-      expect(reads).toHaveLength(0);
+      expect(reads).toHaveLength(1);
+      expect((reads[0]?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toEqual({
+        incarnation: INCARNATION,
+        length: 40,
+      });
     } finally {
       await deleteIndexedDatabase(recoverName);
       await deleteIndexedDatabase(stalledName);
+    }
+  });
+
+  it("a complete cached outline still reads live session fields from the source", async () => {
+    const name = `session-cache-live-fields-${crypto.randomUUID()}`;
+    const port = new IndexedDBTranscriptCachePort({ databaseName: name });
+    setTranscriptCachePortForTests(port);
+    const ref = "local:live-fields";
+    await seedSession(port, ref);
+    const skills = [
+      {
+        name: "cascade-source",
+        description: "test skill",
+        disableModelInvocation: false,
+        userInvocable: true,
+        available: true,
+      },
+    ];
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        const response = readResponse(params.ref ?? ref, params.requestGeneration);
+        response.thread.evener.diagnostics = { skills };
+        return response;
+      });
+    });
+    try {
+      await threadsStore.getState().ensureThread(ref);
+      const call = fake.calls.find((c) => c.method === "thread/read");
+      expect(call).toBeDefined();
+      expect((call?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toEqual({
+        incarnation: INCARNATION,
+        length: 40,
+      });
+      expect(threadsStore.getState().threads.get(ref)?.skills).toEqual(skills);
+    } finally {
+      await deleteIndexedDatabase(name);
+    }
+  });
+
+  it("a display painted from the durable cache still confirms against the source", async () => {
+    const name = `session-cache-cache-painted-${crypto.randomUUID()}`;
+    const port = new IndexedDBTranscriptCachePort({ databaseName: name });
+    setTranscriptCachePortForTests(port);
+    const ref = "local:cache-painted";
+    await seedSession(port, ref);
+    const skills = [
+      {
+        name: "cascade-source",
+        description: "test skill",
+        disableModelInvocation: false,
+        userInvocable: true,
+        available: true,
+      },
+    ];
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        const response = readResponse(params.ref ?? ref, params.requestGeneration);
+        response.thread.evener.diagnostics = { skills };
+        return response;
+      });
+    });
+    try {
+      // A background watcher paints the complete outline before the pane's
+      // foreground claim starts. The cached model carries bodies but no live
+      // status, and it cannot answer live-only session fields.
+      const opened = await openCachedOutline(fake, ref);
+      if (opened?.model === undefined) throw new Error("cached outline produced no model");
+      putThreadModel(ref, opened.model);
+      expect(threadsStore.getState().threads.get(ref)?.history).toBeDefined();
+      expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("");
+      await threadsStore.getState().ensureThread(ref);
+      const call = fake.calls.find((c) => c.method === "thread/read");
+      expect(call).toBeDefined();
+      expect(threadsStore.getState().threads.get(ref)?.skills).toEqual(skills);
+    } finally {
+      await deleteIndexedDatabase(name);
     }
   });
 });

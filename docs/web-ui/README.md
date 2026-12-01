@@ -311,19 +311,21 @@ is the browser's single owner of recorded-history ingestion and persistence; it
 writes the session outline, turn scalars and item bodies to the
 `evener-session-cache` IndexedDB through
 [`IndexedDBTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts).
-A cached outline opens without a confirming read; the hydrator restores the
-bodies its rows need in batches. Older history beyond the cached outline comes
-from the source. Releasing the last foreground reader reclaims ended bodies
-under the existing resident and pending byte budgets. A local reopen restores
-the required range, including complete tool payloads and explicit-empty bodies,
-while a newer accepted version wins over the opening cut. A second foreground
-owner shares the established reader without opening again.
+A cached outline paints before the confirming read; the hydrator restores the
+bodies its rows need in batches while the read supplies live session fields.
+Older history beyond the cached outline comes from the source. Releasing the
+last foreground reader reclaims ended bodies under the existing resident and
+pending byte budgets. A local reopen restores the required range, including
+complete tool payloads and explicit-empty bodies, while a newer accepted
+version wins over the opening cut. A second foreground owner shares the
+established reader without opening again.
 
 The thread store owns the bounded local-opening hold and automatic source
-recovery. A complete cached outline needs no activation read; usable retained
-bodies may also avoid a read under the existing authority rules even without a
-committed snapshot. Body restoration alone creates no currentness or server
-cursor. Missing required bodies or metadata that cannot be reconstructed from
+recovery. A complete cached outline paints without waiting on the source read;
+usable retained bodies may also avoid a read under the existing authority rules
+even without a committed snapshot. Body restoration alone creates no currentness
+or server cursor. Missing required bodies or metadata that cannot be
+reconstructed from
 retained history, failed writes and opening deadline expiry fall back to source
 recovery. An established view, whose last accepted local open still holds with
 no invalidation since, restores on remount without that deadline: the local

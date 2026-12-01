@@ -430,13 +430,14 @@ That re-decision waits for an active reader, the pane's document visible and
 its view and reader readable, the same state that gates paging activation, so
 a mounted pane whose reader is away adds no demand for a page nobody can see.
 
-Reopen honors an explicit older-page demand. A caught-up pane whose cached
-outline is complete needs no activation `thread/read`; zero activation reads is
-the assertion for a healthy fixture. A reopen with missing older history may
-fetch it through the retained server cursor or position-based paging, and a
-usable cached snapshot or dropped opening work requires reconciliation. A
-rendered retained-items flag alone does not prove a usable snapshot: the sync's
-cached-open verdict and opening cut decide whether a recovery read is owed.
+Reopen honors an explicit older-page demand. A caught-up pane paints its cached
+outline before the confirming read; the read still runs to supply live session
+fields and to confirm or extend the stored window. A reopen with missing older
+history may fetch it through the retained server cursor or position-based
+paging, and a usable cached snapshot or dropped opening work requires
+reconciliation. A rendered retained-items flag alone does not prove a usable
+snapshot: the sync's cached-open verdict and opening cut decide whether a
+recovery read is owed.
 
 While a healthy reopen's local restore is pending, a notice-only display of
 historical notices over released bodies stays withheld (preserving the recorded

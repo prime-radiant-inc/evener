@@ -12,6 +12,7 @@ import {
   ErrorInstanceRenamePersisted,
   ErrorInvalidHostField,
   ErrorMarketplaceRemoveApplied,
+  ErrorOutlineUnsupported,
   ErrorTranscriptHistoryFailed,
   ErrorTranscriptIndexLocked,
   ErrorTranscriptIndexRebuilding,
@@ -25,6 +26,7 @@ import {
   isHubLaunchError,
   isInstanceRemoveApplied,
   isMethodNotFound,
+  isOutlineUnsupportedError,
   isSocketDroppedError,
   isTranscriptHistoryFailedError,
   isTranscriptIndexLockedError,
@@ -74,6 +76,18 @@ test("wireRejectionPayload returns undefined for a non-WireError, or when decode
 function goErrorInfo(name: string): string {
   return goConstantValue(appwireErrorsGo, name, "appwire/errors.go");
 }
+
+test("isOutlineUnsupportedError matches the hub's typed outline refusal", () => {
+  // The binding: the Go constant's value is what this module matches on.
+  expect(ErrorOutlineUnsupported).toBe(goErrorInfo("ErrorOutlineUnsupported"));
+  expect(
+    isOutlineUnsupportedError(new WireError("no outline", -32602, { evenerErrorInfo: ErrorOutlineUnsupported })),
+  ).toBe(true);
+  expect(
+    isOutlineUnsupportedError(new WireError("stale", -32602, { evenerErrorInfo: "transcriptItemCursorStale" })),
+  ).toBe(false);
+  expect(isOutlineUnsupportedError(new Error("boom"))).toBe(false);
+});
 
 test("hostFieldError reads the blamed input off the hub's own discriminant", () => {
   // The binding: the Go constant's value is what this module matches on.

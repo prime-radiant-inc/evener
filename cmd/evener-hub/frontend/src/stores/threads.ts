@@ -56,6 +56,7 @@ import {
   hydrateThread,
   type InputAttachment,
   invalidateHistory,
+  isOutlineUnsupportedError,
   isStaleCursorError,
   issueLatestWindowRead,
   isTranscriptHistoryFailedError,
@@ -158,12 +159,14 @@ import {
   deleteOutlineCacheRefs,
   hasOutlineSession,
   hydrateOmittedAskUser,
+  noteOutlineUnsupported,
   OUTLINE_ITEM_LIMIT,
   openCachedOutline,
   outlineDeltaDiscarded,
   outlineHydratorFor,
   outlineProtocolEnabled,
   outlineReadParams,
+  outlineReadsDisabled,
   prefetchOlderOutlineChunk,
   resetOutlineTranscriptSyncForTests,
   setOutlineRepairRequester,
@@ -3778,13 +3781,14 @@ function threadReadParams(
   requestGeneration?: number,
   heldSnapshot?: SnapshotIdentity,
 ) {
-  if (outlineProtocolEnabled(client)) return outlineReadParams(ref, includeTurns, requestGeneration, heldSnapshot);
+  if (outlineProtocolEnabled(client) && !outlineReadsDisabled(ref))
+    return outlineReadParams(ref, includeTurns, requestGeneration, heldSnapshot);
   return {
     includeTurns,
     itemsView: "full",
     itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE,
     ...(requestGeneration !== undefined ? { requestGeneration } : {}),
-    ...(heldSnapshot ? { heldSnapshot } : {}),
+    ...(heldSnapshot !== undefined && !outlineReadsDisabled(ref) ? { heldSnapshot } : {}),
   } as const;
 }
 
@@ -4032,10 +4036,14 @@ async function readThreadHydration(
       );
     } catch (err) {
       if (signal?.aborted) throw err;
-      if (!shouldRetryWithoutHeldSnapshot(held, err)) throw err;
+      const outlineUnsupported = isOutlineUnsupportedError(err);
+      if (!outlineUnsupported && !shouldRetryWithoutHeldSnapshot(held, err)) throw err;
       // Logical retirement removes this operation before its issued request's
       // physical slot settles. Its still-live signal cannot authorize a retry.
       if (signal?.aborted || (tracked && pendingThreadHydrations.get(ref) !== pending)) throw err;
+      // The serving peer cannot answer an outline view. Stay in the legacy
+      // full view for this ref, in this and every later read.
+      if (outlineUnsupported) noteOutlineUnsupported(ref);
       response = await readThreadForgettingConfirmed(
         ref,
         lease,
@@ -4143,15 +4151,15 @@ async function readThreadHydration(
   // overlay slots or replaying their already-represented deltas.
   const fixtureNotifications = pending.notifications.slice();
   const cutModel = withoutResolvedEscalations(ref, pending, model);
-  if (outlineOpen !== undefined && outlineProtocolEnabled(client)) {
+  if (outlineProtocolEnabled(client)) {
     const stillValid = () => !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref);
     void commitOutlineRead({
       client,
       ref,
       model: cutModel,
       response,
-      fence: outlineOpen.fence,
-      ...(outlineOpen.session === undefined
+      ...(outlineOpen === undefined ? {} : { fence: outlineOpen.fence }),
+      ...(outlineOpen?.session === undefined
         ? {}
         : { cachedKey: outlineOpen.session.cacheKey, requestedRefs: outlineOpen.session.requestedRefs }),
       stillValid,
@@ -4294,7 +4302,7 @@ function oldestHeldPosition(model: ThreadModel | undefined): ThreadItemPosition 
 }
 
 function olderItemsParams(ref: string, cursor: string, client?: AppwireClientLike) {
-  if (client !== undefined && outlineProtocolEnabled(client)) {
+  if (client !== undefined && outlineProtocolEnabled(client) && !outlineReadsDisabled(ref)) {
     return { ref, cursor, itemsView: "outline", itemLimit: OUTLINE_ITEM_LIMIT } as const;
   }
   return { ref, cursor, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE } as const;
@@ -5692,6 +5700,16 @@ function settleCacheLifetimeAfterHydration(ref: string): void {
 function needsClearLifetimeReconciliation(ref: string): boolean {
   const lifetime = threadsStore.getState().cacheLifetimes.get(ref);
   return lifetime?.clearSuppressed === true && lifetime.freshForegroundLifetime === true && heldCountsAtStore(ref);
+}
+
+// A model assembled from the durable cache carries no live status yet
+// (transcriptCache.ts's threadModelFromCache writes the empty type); every
+// model confirmed by a read or a status frame carries a real one. The
+// difference decides whether a display still owes the source a confirming
+// read: the cache cannot answer live-only session fields such as skills and
+// capabilities.
+function displayConfirmedLive(model: ThreadModel | undefined): boolean {
+  return model !== undefined && model.status.type !== "";
 }
 
 // Final release removes every part of the lifetime, but only after the
@@ -7872,24 +7890,31 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // foreground lifetime over a cache-backed display still owes a
       // confirming read: the model may be a background-pruned projection, and
       // the load seam below reconciles it with the durable outline. An
-      // ordinary live model is its own display and needs no re-read.
+      // ordinary live model is its own display and needs no re-read, but a
+      // cache-painted model carries no live status and cannot answer
+      // live-only session fields such as skills.
       if (count > 0) return;
-      if (!hasOutlineSession(ref)) return;
-      // A live-hydrated display already holds its window; the durable
-      // outline only matters when background pruning replaced bodies with
-      // identity rows that the local restore has to paint back.
-      if (
-        displayed.history !== undefined &&
-        !displayed.history.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item)))
-      ) {
-        return;
+      if (displayConfirmedLive(displayed)) {
+        if (!hasOutlineSession(ref)) return;
+        // A live-hydrated display already holds its window; the durable
+        // outline only matters when background pruning replaced bodies with
+        // identity rows that the local restore has to paint back.
+        if (
+          displayed.history !== undefined &&
+          !displayed.history.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item)))
+        ) {
+          return;
+        }
       }
     }
     // The local restore (spec, "The load seam"): durable outline rows paint the
-    // window before the read. A complete outline answers the opening outright;
-    // an incomplete one leaves the ordinary confirming read to extend it. A
-    // clear-suppressed ref owes an authoritative read instead, and a cache row
-    // from another incarnation cannot answer this display.
+    // window before the read. A display that already carries a live session
+    // model can take its bodies from a complete outline without another read.
+    // A fresh open still confirms against the source, because the outline does
+    // not carry live-only session fields such as skills and capabilities. An
+    // incomplete outline always leaves the ordinary confirming read to extend
+    // it. A clear-suppressed ref owes an authoritative read instead, and a
+    // cache row from another incarnation cannot answer this display.
     if (!needsClearLifetimeReconciliation(ref) && !inflightHydrates.has(ref) && client.state === "ready") {
       // A fresh foreground lifetime over a background-pruned projection holds
       // that projection's overlay back until the durable rows restore the
@@ -7918,11 +7943,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         const current = threadsStore.getState().threads.get(ref);
         const holdsOpenedWindow =
           current !== undefined &&
+          displayConfirmedLive(current) &&
           opened?.model !== undefined &&
           current.history?.incarnation === opened.model.history?.incarnation &&
           current.history?.length === opened.model.history?.length;
         const openedModel =
-          opened?.session?.outlineComplete === true && (current === undefined || pruned || holdsOpenedWindow)
+          opened?.session?.outlineComplete === true && current !== undefined && (pruned || holdsOpenedWindow)
             ? opened.model
             : undefined;
         const sameIncarnation =
@@ -7934,28 +7960,28 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         const holds = foregroundHolds(ref);
         const deleted = threadsStore.getState().deletedRefs.has(ref);
         const suppressed = outlineWritesSuppressed(ref);
-        if (openedModel !== undefined && sameIncarnation && !deleted && !suppressed) {
+        const releaseHeldOverlay = () => {
           const held = heldBackgroundOverlays.get(ref);
-          heldBackgroundOverlays.delete(ref);
-          if (sameGeneration && holds > 0) {
-            putThreadModel(ref, current === undefined ? openedModel : mergeCachedOutline(current, openedModel, held));
-          } else if (held !== undefined) {
-            // Another ensure claim (or the pane's release) superseded this one
-            // while the cache lookup ran. The ref's current owner restores the
-            // same durable rows; a read here would fetch content the complete
-            // outline already holds. Only the withheld background overlay
-            // still belongs to this display.
-            const withheld = threadsStore.getState().threads.get(ref);
-            if (withheld?.history !== undefined) putThreadModel(ref, withDisplay(withheld, withheld.history, held));
-          }
-          return;
-        }
-        const held = heldBackgroundOverlays.get(ref);
-        if (held !== undefined) {
+          if (held === undefined) return;
           heldBackgroundOverlays.delete(ref);
           const withheld = threadsStore.getState().threads.get(ref);
           if (withheld?.history !== undefined) putThreadModel(ref, withDisplay(withheld, withheld.history, held));
+        };
+        // A claim superseded while the cache lookup ran no longer owns the
+        // ref: the newer claim (or the release) restores the same durable
+        // rows and owns the read. Only the withheld background overlay still
+        // belongs to this display.
+        if (!sameGeneration || holds === 0) {
+          releaseHeldOverlay();
+          return;
         }
+        if (current !== undefined && openedModel !== undefined && sameIncarnation && !deleted && !suppressed) {
+          const held = heldBackgroundOverlays.get(ref);
+          heldBackgroundOverlays.delete(ref);
+          putThreadModel(ref, mergeCachedOutline(current, openedModel, held));
+          return;
+        }
+        releaseHeldOverlay();
       } finally {
         if (openingToken !== undefined) settleLocalOpening(ref, openingToken);
       }

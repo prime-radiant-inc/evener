@@ -296,8 +296,31 @@ export interface OutlineSession {
 
 const sessions = new Map<string, OutlineSession>();
 const inFlightWrites = new Set<Promise<unknown>>();
+// A session adopted without a cache lookup has no fence to write under; an
+// epoch no store can hold makes every write attempt a refusal, so the session
+// serves the hydrator and the display only.
+const NO_CACHE_FENCE: CacheFence = { clearEpoch: -1, refGenerations: {} };
 /** The newest chunk the reader crossed the midpoint for, per ref. */
 const olderPrefetchFor = new Map<string, string>();
+// A ref whose serving peer refused an outline view keeps to the legacy full
+// window for this page's connection, cache and paging included.
+const outlineFallbackRefs = new Set<string>();
+
+/** Records that a ref's serving peer cannot answer outline views. */
+export function noteOutlineUnsupported(ref: string): void {
+  outlineFallbackRefs.add(ref);
+  const session = sessions.get(ref);
+  if (session === undefined) return;
+  clearPendingLive(session);
+  session.hydrator.close();
+  sessions.delete(ref);
+  olderPrefetchFor.delete(ref);
+}
+
+/** Whether this page has learned the ref's peer needs full-view reads. */
+export function outlineReadsDisabled(ref: string): boolean {
+  return outlineFallbackRefs.has(ref);
+}
 
 function trackWrite<T>(work: Promise<T>): Promise<T> {
   inFlightWrites.add(work);
@@ -366,16 +389,17 @@ export async function openCachedOutline(
   options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
 ): Promise<OutlineOpen | undefined> {
   if (client === undefined || !outlineProtocolEnabled(client)) return undefined;
+  if (outlineReadsDisabled(ref)) return undefined;
   const port = currentTranscriptCachePort();
   const hubScope = transcriptCacheHubScope();
   const captured = await withTimeout(
-    port.getSessionByRef(hubScope, ref),
+    port.getSessionByRef(hubScope, ref).catch(() => undefined),
     OUTLINE_OPEN_LOOKUP_MS,
     undefined as { fence: CacheFence; session?: CachedSessionOutline } | undefined,
   );
   if (captured === undefined) return undefined;
   const liveFence = await withTimeout(
-    port.readFence(hubScope, [ref]),
+    port.readFence(hubScope, [ref]).catch(() => undefined),
     OUTLINE_OPEN_LOOKUP_MS,
     undefined as CacheFence | undefined,
   );
@@ -535,7 +559,7 @@ async function putOutlineSafely(write: OutlineCacheWrite): Promise<CacheWriteOut
 function ensureSession(input: {
   client: AppwireClientLike;
   ref: string;
-  fence: CacheFence;
+  fence?: CacheFence;
   authority: CacheSourceAuthority;
   cacheKey?: string;
   requestedRefs?: readonly string[];
@@ -553,7 +577,7 @@ function ensureSession(input: {
     current.incarnation === input.authority.incarnation &&
     (input.cacheKey === undefined || current.cacheKey === input.cacheKey)
   ) {
-    current.fence = input.fence;
+    if (input.fence !== undefined) current.fence = input.fence;
     current.authority = input.authority;
     current.held = { incarnation: input.authority.incarnation, length: input.authority.snapshotLength };
     current.cacheWritten = input.cacheWritten ?? current.cacheWritten;
@@ -587,7 +611,7 @@ function ensureSession(input: {
     incarnation: input.authority.incarnation,
     requestedRefs: input.requestedRefs ?? [input.ref],
     threadId: input.threadId,
-    fence: input.fence,
+    fence: input.fence ?? NO_CACHE_FENCE,
     held: { incarnation: input.authority.incarnation, length: input.authority.snapshotLength },
     authority: input.authority,
     cacheWritten: input.cacheWritten ?? false,
@@ -816,6 +840,8 @@ function deltaItemCount(response: ThreadReadResponse): number {
   let count = 0;
   for (const turn of response.thread.turns ?? []) count += (turn.items ?? []).length;
   for (const turn of response.changes?.turns ?? []) count += (turn.items ?? []).length;
+  // The hub's outline delta carries changed items flat, outside a turn.
+  count += response.changes?.items?.length ?? 0;
   return count;
 }
 
@@ -840,7 +866,7 @@ export interface OutlineCommitInput {
   ref: string;
   model: ThreadModel;
   response: ThreadReadResponse;
-  fence: CacheFence;
+  fence?: CacheFence;
   cachedKey?: string;
   requestedRefs?: readonly string[];
   stillValid?: () => boolean;
@@ -853,6 +879,7 @@ export function commitOutlineRead(input: OutlineCommitInput): Promise<OutlineCom
 
 async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
   if (!outlineProtocolEnabled(input.client)) return undefined;
+  if (outlineReadsDisabled(input.ref)) return undefined;
   const authority = authorityOf(input.response);
   if (authority === undefined) return undefined;
   if (historyFallback(input.response)) return undefined;
@@ -917,7 +944,9 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
     items,
     turns: (input.model.history?.turns ?? []).map(turnScalarOf),
   };
-  const outcome = await putOutlineSafely(replace);
+  // Without a captured fence there is no durable row this read may replace;
+  // the in-memory session still serves the hydrator and the display.
+  const outcome = input.fence === undefined ? "session-missing" : await putOutlineSafely(replace);
   if (outcome === "applied") {
     session.cacheWritten = true;
     session.cacheSnapshotLength = authority.snapshotLength;
@@ -964,8 +993,12 @@ export function captureOutlineHistory(
       // tool item routinely carries its output and arguments without text.
       const completeBody = item.bodyOmitted !== true && !itemIsIdentityOnly(item);
       if (completeBody && item.transcriptKey !== undefined && item.ephemeralFlush !== true) {
-        session.hydrator.remember([item], { pin: "liveWrite" });
-        if (queueLiveWrites && item.position !== undefined && isNew(item)) {
+        // A pin belongs to a body admitted for a pending live write; the
+        // write path pins and releases it. Pinning an ordinary read's bodies
+        // would exempt them from eviction with no writer to release them.
+        const queuedForWrite = queueLiveWrites && item.position !== undefined && isNew(item);
+        session.hydrator.remember([item], queuedForWrite ? { pin: "liveWrite" } : {});
+        if (queuedForWrite) {
           session.pending.items.set(item.transcriptKey, item);
           queued.push(item);
         }
@@ -1117,16 +1150,15 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
   const session = sessions.get(ref);
   if (session === undefined || session.outlineComplete || session.oldest === undefined) return undefined;
   if (suppressionReader(ref)) return undefined;
-  const response = await session.client.request("thread/read", {
+  const response = await session.client.request("thread/turns/list", {
     ref,
-    includeTurns: true,
     itemsView: "outline",
     itemLimit: OUTLINE_ITEM_LIMIT,
-    fetchCursor: cursor,
+    cursor,
   });
   return writeOlderOutlinePage(session, {
-    data: response.thread.turns ?? [],
-    ...(response.olderCursor === undefined ? {} : { nextCursor: response.olderCursor }),
+    data: response.data,
+    ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
     bootGeneration: response.bootGeneration,
     epoch: response.epoch,
     snapshot: response.snapshot,
@@ -1173,7 +1205,9 @@ export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
   const omitted: ItemModel[] = [];
   for (const turn of model.history?.turns ?? []) {
     for (const item of turn.items) {
-      if (item.type !== "ask_user" || item.bodyOmitted !== true) continue;
+      // The producer emits an ask_user call as a commandExecution item whose
+      // toolName is "ask_user"; a pending call's body is the tool arguments.
+      if (item.toolName !== "ask_user" || item.bodyOmitted !== true) continue;
       if (item.transcriptKey !== undefined && session.hydrator.bodyFor(item) !== undefined) continue;
       omitted.push(item);
     }
@@ -1241,6 +1275,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   }
   sessions.clear();
   olderPrefetchFor.clear();
+  outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;
   suppressionReader = () => false;

@@ -319,6 +319,7 @@ export {
   isInstanceRemoveApplied,
   isInstanceRenamePersisted,
   isMethodNotFound,
+  isOutlineUnsupportedError,
   isSocketDroppedError,
   isStaleCursorError,
   isTranscriptHistoryFailedError,
