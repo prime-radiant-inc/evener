@@ -14,7 +14,10 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/appwire/appwiretest"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
@@ -148,6 +151,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	if got := pending(); got.RequestID != offer.RequestID || !slices.Equal(got.Options, offer.Options) {
 		t.Fatalf("restarted hub changed pending permission: before=%+v after=%+v", offer, got)
 	}
+	checkACPPermissionNavigation(ctx, t, client, ref, owner, appwire.ThreadStatusActive, true)
 	answer := func() error {
 		return client.Request(ctx, appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{Ref: ref, RequestID: offer.RequestID, OptionID: approve}, nil)
 	}
@@ -162,6 +166,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 		b, err := os.ReadFile(marker)
 		return err == nil && string(b) == "from-vendor"
 	})
+	checkACPPermissionNavigation(ctx, t, client, ref, owner, appwire.ThreadStatusIdle, false)
 	awaitEcho(t, first.Turn.ID, text)
 	replay := start()
 	if replay.Disposition != appwire.MutationDispositionReplayed || replay.ClientMutationID != params.ClientMutationID || replay.Thread.Evener.Ref != ref || replay.Thread.Evener.InstanceID != owner || replay.Turn.ID != first.Turn.ID || workerPID(t) != pid {
@@ -229,6 +234,66 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 			t.Fatalf("vendor dispatches after reinstall: %q, err=%v", b, err)
 		}
 	})
+}
+
+func checkACPPermissionNavigation(ctx context.Context, t *testing.T, client *appwire.Client, ref, owner, state string, pending bool) {
+	t.Helper()
+	type resource struct {
+		Metadata hubapi.NavigationManifest `json:"metadata"`
+		Entities []struct {
+			Value hubapi.NavigationSessionSummary `json:"value"`
+		} `json:"entities"`
+	}
+	read := func(kind, section string) resource {
+		t.Helper()
+		resp, err := appwiretest.NavigationRead(ctx, client, appwire.NavigationReadParams{RepresentationVersion: 3, Resource: kind, Section: section})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data resource
+		if err := json.Unmarshal(resp.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	var live hubapi.NavigationSessionSummary
+	testwait.UntilSeen(t, "live ACP navigation row in "+state, func() (bool, string) {
+		for _, entity := range read("section", "live").Entities {
+			if row := entity.Value; row.Ref == ref {
+				live = row
+				return row.Live && row.State == state, row.State
+			}
+		}
+		return false, "session absent"
+	})
+	needsYou := read("section", "needs_you").Entities
+	count := read("manifest", "").Metadata.AttentionSummary.NeedsYou
+	if pending {
+		if count != 1 || len(needsYou) != 1 || needsYou[0].Value.Ref != ref || !needsYou[0].Value.ApprovalPending {
+			t.Fatalf("waiting ACP owner: needs-you count=%d rows=%+v", count, needsYou)
+		}
+	} else if count != 0 || len(needsYou) != 0 {
+		t.Fatalf("answered ACP owner: needs-you count=%d rows=%+v", count, needsYou)
+	}
+	peer := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) { return client, nil })
+	listed, err := peer.ListThreads(ctx, appwire.ThreadListParams{IncludeSubagents: true})
+	if err != nil || len(listed.Data) != 1 {
+		t.Fatalf("connected list: rows=%d err=%v", len(listed.Data), err)
+	}
+	row := listed.Data[0]
+	if row.Source != "peer" || row.Evener.InstanceID != owner || row.Status.Type != state || len(row.Evener.PendingACPPermissions) != 0 || len(row.Evener.PendingEscalations) != 0 {
+		t.Fatalf("connected owner: source=%s instance=%s status=%s acp=%d native=%d", row.Source, row.Evener.InstanceID, row.Status.Type, len(row.Evener.PendingACPPermissions), len(row.Evener.PendingEscalations))
+	}
+	projection := remoteNavigationProjection(t, listed.Data)
+	for _, s := range []hubapi.NavigationSessionSummary{live, navigationProjectedSummary(t, projection, row.Evener.Ref)} {
+		if !s.Live || s.State != state || s.ApprovalPending != pending || s.AskPending || s.Question != nil || s.ApprovalTool != "" || s.ApprovalTarget != "" {
+			t.Fatalf("ACP row %s: state=%s approval_pending=%t ask_pending=%t question=%v tool=%q target=%q; want approval_pending=%t alone", s.Ref, s.State, s.ApprovalPending, s.AskPending, s.Question, s.ApprovalTool, s.ApprovalTarget, pending)
+		}
+	}
+	remoteCount, remoteRows := projection.Manifest().AttentionSummary.NeedsYou, projection.NeedsYouPage(0, 1).Sessions
+	if slices.Contains(row.Status.ActiveFlags, "waitingOnApproval") != pending || remoteCount != count || len(remoteRows) != len(needsYou) {
+		t.Fatalf("connected owner: flags=%v needs-you count=%d rows=%d; want pending=%t", row.Status.ActiveFlags, remoteCount, len(remoteRows), pending)
+	}
 }
 
 // The caller retries the identical start after the host signs in, then replays

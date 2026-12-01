@@ -35,6 +35,13 @@ func TestACPPermissionReadAndReply(t *testing.T) {
 		if !reflect.DeepEqual(read.Thread.Evener.PendingACPPermissions, want) {
 			t.Fatalf("snapshot %+v want %+v", read.Thread.Evener.PendingACPPermissions, want)
 		}
+		var list appwire.ThreadListResponse
+		if err := client.Request(ctx, appwire.MethodThreadList, appwire.ThreadListParams{IncludeSubagents: true, StatusOnly: true}, &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Data) != 1 || list.Data[0].Evener.Ref != ref || !reflect.DeepEqual(list.Data[0].Evener.PendingACPPermissions, want) || len(list.Data[0].Evener.PendingEscalations) != 0 {
+			t.Fatalf("owner status list did not separate ACP permissions from native escalations: %+v", list.Data)
+		}
 	}
 	check([]appwire.ACPPermission{card})
 	var got [][2]string
