@@ -217,6 +217,25 @@ describe("the agent's note", () => {
 		expect(painted.join("\n")).not.toContain("Agent note recorded.");
 		expect(painted.join("\n")).not.toContain('"note"');
 	});
+
+	it("paints a set note's own text and line breaks, not the raw arguments", () => {
+		const note = "Mission: ship the note body.\nNow: drawing it.\nNext: hand it to the web.";
+		const detail = activityDetail({
+			id: "note-2",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			argumentsJSON: JSON.stringify({ note }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).toContain(note);
+		expect(painted.join("\n")).not.toContain("Agent note recorded.");
+		expect(painted.join("\n")).not.toContain("{");
+	});
 });
 
 describe("a step's images", () => {
