@@ -703,9 +703,14 @@ function SessionContextCard({
   const now = useRailNow();
   const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
   const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
+  const isMobile = useIsMobile();
   // Short viewports halve each note preview's clamp so the notes group fits
   // the space the card already trims its other details to.
   const noteClamp: 1 | 2 = shortViewport ? 1 : 2;
+  // A phone drawer is short at its normal shape, so its card keeps the
+  // workspace facts - Branch is one there - while the desktop card treats
+  // project-location detail as droppable at short heights.
+  const desktopShort = shortViewport && !isMobile;
   const hydrated = useHoverThreadModel(session.ref, session.offline !== true && host?.online !== false);
   const notesReadable = hydrated !== undefined && canReadSharedNotes(hydrated);
   const humanNote = notesReadable && hasNoteText(hydrated.humanNote) ? hydrated.humanNote : "";
@@ -810,15 +815,15 @@ function SessionContextCard({
           ) : null}
         </SessionAboutGroup>
       ) : null}
-      {/* Workspace identity and pin placement are machine details: they drop
-          at the same short-viewport rung as Directory, Session ID, Role, Tier,
-          and Started, and stay in Overview About. */}
+      {/* Workspace identity and pin placement drop with the machine-detail
+          family on a short desktop card and stay in Overview About; the phone
+          drawer keeps them because its short height is its normal shape. */}
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
-          !shortViewport && project ? sessionDetailRow("Project", project) : null,
-          !shortViewport && branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
+          !desktopShort && project ? sessionDetailRow("Project", project) : null,
+          !desktopShort && branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
@@ -835,7 +840,7 @@ function SessionContextCard({
           !shortViewport && hydrated?.manager
             ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" })
             : null,
-          !shortViewport && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
+          !desktopShort && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
           !shortViewport && startedAt
             ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })

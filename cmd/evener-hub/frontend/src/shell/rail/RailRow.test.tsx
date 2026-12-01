@@ -1400,7 +1400,7 @@ describe("session context card hydration", () => {
   });
 
   test("a landscape phone viewport keeps an enriched card to title, status, context ring, and core facts", () => {
-    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY]);
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY, MOBILE_QUERY]);
     try {
       const ref = "local:a";
       threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
@@ -1421,15 +1421,16 @@ describe("session context card hydration", () => {
       expect(within(panel).getByText("Fix flaky test")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
       expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
+      expect(within(panel).getByText("Client")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
       expect(within(panel).getByText("3m")).toBeTruthy();
 
-      // Goal, Activity grid, secondary workspace/pin rows, and deep accounting
-      // stay in Overview About on tight viewports so full titles remain unclipped.
-      expect(within(panel).queryByText("prime-radiant")).toBeNull();
-      expect(within(panel).queryByText("Pinned")).toBeNull();
-      expect(within(panel).queryByTestId("session-details-branch")).toBeNull();
+      // Goal, Activity grid, and deep accounting stay in Overview About on
+      // tight viewports so full titles remain unclipped; the phone drawer keeps
+      // its workspace facts and pin placement.
       expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-jobs")).toBeNull();
@@ -1439,6 +1440,24 @@ describe("session context card hydration", () => {
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
       expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
       expect(within(panel).queryByTestId("session-details-id")).toBeNull();
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  test("a short phone drawer keeps the workspace and pin rows a short desktop card trims", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, MOBILE_QUERY]);
+    try {
+      const ref = "local:a";
+      threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+      renderRow({ project: "prime-radiant", pin_section_id: "sec_1", updated_at: minutesAgo(3) });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      // A phone drawer is short at its normal shape, so its card keeps the
+      // workspace facts and pin placement a short desktop card drops for room.
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
+      expect(within(panel).getByText("Client")).toBeTruthy();
     } finally {
       restoreViewport();
     }
