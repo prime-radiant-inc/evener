@@ -242,7 +242,39 @@ func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback probe missing a native system include stays untouched", func(t *testing.T) {
+	t.Run("fallback probe missing a native system include mentioning StrictHostKeyChecking stays untouched", func(t *testing.T) {
+		for _, line := range []string{"StrictHostKeyChecking ask\n", "StrictHostKeyChecking=ask\n"} {
+			dropIn := filepath.Join(t.TempDir(), "strict.conf")
+			if err := os.WriteFile(dropIn, []byte(line), 0o600); err != nil {
+				t.Fatalf("write drop-in: %v", err)
+			}
+			m, fr, _ := attachUnderGateManager(t, Options{})
+			base := fr.runFn
+			fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+				if isSSHConfigDump(argv) {
+					if logPath := sshConfigLogPath(argv); logPath != "" {
+						if slices.Contains(argv, "-F") {
+							_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\n"), 0o600)
+						} else {
+							_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\ndebug1: Reading configuration data "+dropIn+"\r\n"), 0o600)
+						}
+					}
+					if slices.Contains(argv, "-F") {
+						return []byte("stricthostkeychecking accept-new\n"), nil
+					}
+					return []byte("stricthostkeychecking ask\n"), nil
+				}
+				return base(ctx, argv, stdin)
+			}
+			if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			requireNoHostKeyOverride(t, "missed strict drop-in", append(fr.recordedRuns(), fr.recordedStarts()...))
+		}
+	})
+
+	t.Run("fallback probe missing an unreadable native include stays untouched", func(t *testing.T) {
+		missingDropIn := filepath.Join(t.TempDir(), "unreadable.conf")
 		m, fr, _ := attachUnderGateManager(t, Options{})
 		base := fr.runFn
 		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
@@ -251,7 +283,7 @@ func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
 					if slices.Contains(argv, "-F") {
 						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\n"), 0o600)
 					} else {
-						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\ndebug1: Reading configuration data /etc/ssh/ssh_config.d/strict.conf\r\n"), 0o600)
+						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\ndebug1: Reading configuration data "+missingDropIn+"\r\n"), 0o600)
 					}
 				}
 				if slices.Contains(argv, "-F") {
@@ -264,7 +296,44 @@ func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
 		if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
-		requireNoHostKeyOverride(t, "missed native system include", append(fr.recordedRuns(), fr.recordedStarts()...))
+		requireNoHostKeyOverride(t, "unreadable missed drop-in", append(fr.recordedRuns(), fr.recordedStarts()...))
+	})
+
+	t.Run("fallback probe missing a SendEnv-only native drop-in still allows accept-new", func(t *testing.T) {
+		dropIn := filepath.Join(t.TempDir(), "sendenv.conf")
+		if err := os.WriteFile(dropIn, []byte("# comment mentioning StrictHostKeyChecking\nSendEnv LANG LC_*\n"), 0o600); err != nil {
+			t.Fatalf("write drop-in: %v", err)
+		}
+		m, fr, _ := attachUnderGateManager(t, Options{})
+		base := fr.runFn
+		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if isSSHConfigDump(argv) {
+				if logPath := sshConfigLogPath(argv); logPath != "" {
+					if slices.Contains(argv, "-F") {
+						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\n"), 0o600)
+					} else {
+						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\ndebug1: Reading configuration data "+dropIn+"\r\n"), 0o600)
+					}
+				}
+				if slices.Contains(argv, "-F") {
+					return []byte("stricthostkeychecking accept-new\n"), nil
+				}
+				return []byte("stricthostkeychecking ask\n"), nil
+			}
+			return base(ctx, argv, stdin)
+		}
+		if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		var sawAcceptNew bool
+		for _, argv := range fr.recordedRuns() {
+			if sshRemoteCommand(argv) == "uname -s" && strictHostKeyOption(argv) == "accept-new" {
+				sawAcceptNew = true
+			}
+		}
+		if !sawAcceptNew {
+			t.Fatalf("Ensure did not enable accept-new when missed drop-in only sets SendEnv: %v", fr.recordedRuns())
+		}
 	})
 
 	for _, tc := range []struct {

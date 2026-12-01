@@ -409,17 +409,43 @@ func sshConfigReadFiles(logBytes []byte) map[string]struct{} {
 	return files
 }
 
-// sshConfigFilesCovered reports whether every config file in native was also
-// read by the fallback probe. Any missed file (for example a drop-in loaded via
-// a relative Include in /etc/ssh/ssh_config) causes this to return false so
-// Connect preserves the native policy rather than assuming unset.
+// sshConfigFilesCovered reports whether every config file native ssh -G read
+// was also read by the fallback probe, or else is readable and contains no
+// StrictHostKeyChecking directive. A skipped relative drop-in that only sets
+// unrelated options such as SendEnv still allows enrollment, while an
+// unreadable file or one that sets StrictHostKeyChecking fails closed.
 func sshConfigFilesCovered(native, probe map[string]struct{}) bool {
 	for path := range native {
-		if _, ok := probe[path]; !ok {
+		if _, ok := probe[path]; ok {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || sshConfigFileMentionsStrictHostKeyChecking(data) {
 			return false
 		}
 	}
 	return true
+}
+
+// sshConfigFileMentionsStrictHostKeyChecking reports whether any non-comment
+// directive line in data names StrictHostKeyChecking (with whitespace or '='
+// separation, matching ssh_config(5)).
+func sshConfigFileMentionsStrictHostKeyChecking(data []byte) bool {
+	for line := range strings.SplitSeq(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		end := strings.IndexAny(trimmed, " \t=")
+		keyword := trimmed
+		if end >= 0 {
+			keyword = trimmed[:end]
+		}
+		if strings.EqualFold(strings.Trim(keyword, `"`), "stricthostkeychecking") {
+			return true
+		}
+	}
+	return false
 }
 
 // sshConfigStrictHostKeyChecking returns the lower-cased effective
