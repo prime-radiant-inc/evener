@@ -101,7 +101,9 @@ type HostMessage =
   | { type: "sharePlaced"; path: string; id: string }
   | { type: "editing" | "readingDocument" | "covered"; active: boolean }
   | { type: "shareDocument"; ref: string; path: string; namePath: string }
-  | { type: "haptic"; kind: "light" };
+  | { type: "haptic"; kind: "light" }
+  | { type: "transcriptCacheReq"; docNonce: string; id: string; op: string; payload: unknown }
+  | { type: "transcriptCacheReqChunk"; docNonce: string; id: string; index: number; total: number; data: string };
 
 interface HostWindow extends Window {
   ReactNativeWebView?: { postMessage(json: string): void };
@@ -127,6 +129,10 @@ export function hasIPhoneSessionsToolbar(): boolean {
 
 export function hasIPhonePaneNavigation(): boolean {
   return !!iPhoneHost() && navigator.userAgent.split(/\s+/).includes("EvenerPaneNavigation/1");
+}
+
+export function hasIPhoneSQLiteCache(): boolean {
+  return !!iPhoneHost() && navigator.userAgent.split(/\s+/).includes("EvenerSQLiteCache/1");
 }
 
 function observeToolbar(update: () => void) {

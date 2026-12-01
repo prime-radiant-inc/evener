@@ -1,7 +1,7 @@
 import { cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { connectIPhoneHost, useIPhoneShare } from "./iPhoneHost";
+import { connectIPhoneHost, hasIPhoneSQLiteCache, iPhoneHost, useIPhoneShare } from "./iPhoneHost";
 
 const PATH = "/s/local%3Aone";
 const postMessage = vi.fn();
@@ -226,4 +226,27 @@ test("withdraws the share target when the composer releases it and re-announces 
 
   mounted.unmount();
   expect(targets().at(-1)).toEqual({ type: "shareTarget", path: null, from: PATH });
+});
+
+it("requires both native tokens for the SQLite cache", () => {
+  const userAgent = (value: string) => vi.spyOn(navigator, "userAgent", "get").mockReturnValue(value);
+  userAgent("EvenerNative/1 EvenerSQLiteCache/1");
+  expect(hasIPhoneSQLiteCache()).toBe(true);
+  userAgent("EvenerSQLiteCache/1 EvenerNative/1 EvenerSessionHeader/1");
+  expect(hasIPhoneSQLiteCache()).toBe(true);
+  userAgent("EvenerNative/1");
+  expect(hasIPhoneSQLiteCache()).toBe(false);
+  userAgent("EvenerSQLiteCache/1");
+  expect(hasIPhoneSQLiteCache()).toBe(false);
+  userAgent("EvenerNative/1x EvenerSQLiteCache/1");
+  expect(hasIPhoneSQLiteCache()).toBe(false);
+  userAgent("XEvenerSQLiteCache/1 EvenerNative/1");
+  expect(hasIPhoneSQLiteCache()).toBe(false);
+});
+
+it("requires the native host for the SQLite cache even when both tokens are present", () => {
+  vi.stubGlobal("ReactNativeWebView", undefined);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSQLiteCache/1");
+  expect(iPhoneHost()).toBeUndefined();
+  expect(hasIPhoneSQLiteCache()).toBe(false);
 });
