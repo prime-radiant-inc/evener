@@ -28,13 +28,12 @@
 // not a transcript - a different renderer's job. It has its own descriptor
 // (worktreeTool.tsx's findSessionsSummary registration), not this one.
 
-import { clip, readTranscriptEnvelope, readTranscriptSummary } from "@evener/appwire-client";
+import { clip, readTranscriptEnvelope, readTranscriptSummary, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { CodeBlock } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
 import type { ToolRenderProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS } from "./bodies";
 import styles from "./readtranscript.module.css";
 
 const CLASS = {

@@ -9,16 +9,11 @@ import {
   memoryWritePage,
   memoryWriteSummary,
   parseArgs,
+  TOOL_BODY_MAX_CHARS,
 } from "@evener/appwire-client";
 import { Markdown } from "../../../../widgets";
 import { defaultToolBody, registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
-import {
-  EditDiffBody,
-  HeadClippedOutputBody,
-  TailFoldedOutputBody,
-  TOOL_BODY_MAX_CHARS,
-  WriteFileBody,
-} from "./bodies";
+import { EditDiffBody, HeadClippedOutputBody, TailFoldedOutputBody, WriteFileBody } from "./bodies";
 
 function MemoryWriteBody({ item, live }: ToolRenderProps) {
   const args = parseArgs(item.argumentsJSON);

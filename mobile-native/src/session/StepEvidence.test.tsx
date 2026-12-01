@@ -1,6 +1,7 @@
+import { clip, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import type { ReactTestInstance } from "react-test-renderer";
 import { act } from "react-test-renderer";
-import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { describe, expect, it, vi } from "vitest";
 import { render, textOf } from "../renderNative.testkit";
 import { activityDetail } from "../projectedRows";
@@ -280,6 +281,52 @@ describe("the agent's note", () => {
 		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
 		expect(texts(tree.root).map(textOf)).toContain(note);
 		expect(stepEvidence(noted).map((item) => item.kind)).toEqual(["agentNote"]);
+	});
+
+	// A stored note is normalized to the server's 1,000-rune ceiling
+	// (agent/session_notes.go's sessionNoteMaxRunes), but a settled result that
+	// carried no state - a transcript from a daemon that predates it - falls back
+	// to the call's own `note` argument (housekeepingSteps.ts's noteLeft), which
+	// nothing bounds, and the web body clips that fallback too. The row must not
+	// paint the argument's whole text on the phone.
+	it("clips a note longer than the shared body budget, as the web body does", () => {
+		const note = "x".repeat(TOOL_BODY_MAX_CHARS + 10);
+		const detail = activityDetail({
+			id: "note-5",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			argumentsJSON: JSON.stringify({ note }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).not.toContain(note);
+		expect(painted).toContain(clip(note, TOOL_BODY_MAX_CHARS));
+	});
+
+	// The same row's differing intent is the web body's other clipped field
+	// (notesTools.tsx clips its Intent markdown at the same budget), so a long
+	// intent must not paint an unbounded block under the note.
+	it("clips a differing intent longer than the shared body budget, as the web body does", () => {
+		const intent = "y".repeat(TOOL_BODY_MAX_CHARS + 10);
+		const detail = activityDetail({
+			id: "note-6",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			description: "Row words.",
+			argumentsJSON: JSON.stringify({ note: "Mission.", intent }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const markdown = tree.root.findAll((node) => typeof node.props.markdown === "string");
+		expect(markdown.map((node) => node.props.markdown)).not.toContain(intent);
+		expect(markdown.map((node) => node.props.markdown)).toContain(clip(intent, TOOL_BODY_MAX_CHARS));
 	});
 });
 
