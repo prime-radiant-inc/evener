@@ -419,6 +419,7 @@ describe("normalizeItemToOutline", () => {
     const item = bodyOf(wireItem(1, text, { type: "reasoning" }));
     const outline = normalizeItemToOutline(item);
     expect(outline.text).toBe("");
+    expect(outline.reasoningSummaries).toEqual([]);
     expect(outline.bodyOmitted).toBe(true);
     expect(outline.outlineMeta?.thoughtCharCount).toBe(Array.from(text).length);
     expect(outline.outlineMeta?.thoughtPreview).toBe("line");

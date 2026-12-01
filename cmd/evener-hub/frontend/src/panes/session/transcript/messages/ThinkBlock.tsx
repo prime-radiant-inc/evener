@@ -67,7 +67,7 @@ import {
   thinkingOpenByDefault,
   useTranscriptRenderContext,
 } from "../../../../transcriptDisplay/renderContext";
-import { Disclosure, Loader, Markdown, ToolIcon } from "../../../../widgets";
+import { Disclosure, Loader, Markdown, Skeleton, ToolIcon } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { useBodyHydration, useBodyHydratorRevision } from "../bodyHydration";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
@@ -224,10 +224,16 @@ function LiveThoughtBody({ paragraphs }: { paragraphs: string[] }) {
 }
 
 // The settled body wrapper every thinking disclosure unfolds into.
-function ThoughtBody({ paragraphs }: { paragraphs: string[] }) {
+function ThoughtBody({ paragraphs, loading = false }: { paragraphs: string[]; loading?: boolean }) {
   return (
     <div className={CLASS.body} data-message-body="">
-      <TraceBody paragraphs={paragraphs} />
+      {loading ? (
+        <div data-testid="think-block-hydrating">
+          <Skeleton lines={3} />
+        </div>
+      ) : (
+        <TraceBody paragraphs={paragraphs} />
+      )}
     </div>
   );
 }
@@ -242,12 +248,14 @@ function ThoughtDisclosure({
   summary,
   paragraphs,
   compact = false,
+  loading = false,
 }: {
   disclosureKey: string;
   defaultOpen: boolean;
   summary: ReactNode;
   paragraphs: string[];
   compact?: boolean;
+  loading?: boolean;
 }) {
   return (
     <Disclosure
@@ -265,7 +273,7 @@ function ThoughtDisclosure({
         )
       }
     >
-      <ThoughtBody paragraphs={paragraphs} />
+      <ThoughtBody paragraphs={paragraphs} loading={loading} />
     </Disclosure>
   );
 }
@@ -386,9 +394,11 @@ function RedactedThinkBlock({
   defaultOpen: boolean;
 }) {
   const paragraphs = joinedReasoningParagraphs(item.reasoningSummaries);
-  // A failed thought with no text keeps the quiet one-line label: there is
-  // nothing to unfold into.
-  if (paragraphs.length === 0) {
+  // A failed thought that never had a body keeps the quiet one-line label:
+  // there is nothing to unfold into. An outlined thought whose body was
+  // omitted still gets a disclosure so opening it can hydrate the body.
+  const omittedBody = item.bodyOmitted === true;
+  if (paragraphs.length === 0 && !omittedBody) {
     return (
       <div className={CLASS.block} data-testid="think-block" data-redacted="true">
         <CompactThoughtSummary>
@@ -405,6 +415,7 @@ function RedactedThinkBlock({
         compact
         disclosureKey={disclosureKey}
         defaultOpen={defaultOpen}
+        loading={omittedBody && paragraphs.length === 0}
         summary={
           <span data-testid="think-block-redacted" data-message-body="">
             {summary}

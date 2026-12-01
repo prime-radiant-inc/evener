@@ -421,3 +421,44 @@ test("carries multiSelect through the outline fallback for a body-omitted pendin
   expect(refs).toHaveLength(1);
   expect(refs[0]).toMatchObject({ key: "call_1:0", multiSelect: true, bodyOmitted: true });
 });
+
+test("carries option details, why, and the fallback through the outline path", () => {
+  const model: ThreadModel = {
+    askPending: true,
+    turns: [
+      turn("t1", [
+        askItem("i1", "t1", "call_1", {
+          argumentsJSON: undefined,
+          bodyOmitted: true,
+          outlineMeta: {
+            askUser: {
+              questions: [
+                {
+                  header: "H1",
+                  question: "Q1?",
+                  optionLabels: ["A", "B"],
+                  optionDetails: ["The first option.", "The second option."],
+                  multiSelect: true,
+                  why: "It changes the plan.",
+                  ifUnanswered: "Assume A.",
+                },
+              ],
+            },
+          },
+        }),
+      ]),
+    ],
+  } as unknown as ThreadModel;
+
+  const refs = liveAskQuestions(model);
+  expect(refs).toHaveLength(1);
+  expect(refs[0]).toMatchObject({
+    key: "call_1:0",
+    options: [
+      { label: "A", detail: "The first option." },
+      { label: "B", detail: "The second option." },
+    ],
+    why: "It changes the plan.",
+    ifUnanswered: "Assume A.",
+  });
+});

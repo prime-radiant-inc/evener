@@ -328,6 +328,9 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
         meta.thoughtPreview = lastMeaningfulThoughtLine(item.text);
         metaChanged = true;
         outline.text = "";
+        // wireItemToModel also seeds reasoningSummaries from text; leaving it
+        // would keep the full thought in the outline.
+        outline.reasoningSummaries = [];
         outline.bodyOmitted = true;
         outline.bodyBytes = textBytes;
       }

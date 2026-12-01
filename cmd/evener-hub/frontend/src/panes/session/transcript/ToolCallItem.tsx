@@ -335,6 +335,9 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
   const omittedBody = item.bodyOmitted === true;
   const hydratedItem = layerHydratedItem(item, hydrator);
   const hydrating = expanded && omittedBody && hydrator?.bodyFor(item) === undefined;
+  // An outlined delegate already names its child, so the card can mount and
+  // watch immediately; only the receipt text still needs the fetch.
+  const outlinedDelegate = item.outlineMeta?.delegate?.delegateId !== undefined;
   const disclosureTranscriptKey = item.transcriptKey;
   useEffect(() => {
     if (hydrator === undefined || !expanded || disclosureTranscriptKey === undefined) return;
@@ -514,7 +517,7 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
           open, and a collapsed row costs nothing to render. */}
       {expanded && (
         <div id={bodyId} className={CLASS.body} data-testid="tool-call-body">
-          {hydrating ? (
+          {hydrating && !outlinedDelegate ? (
             <ToolBodyPlaceholder />
           ) : (
             <>

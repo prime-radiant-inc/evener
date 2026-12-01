@@ -310,3 +310,44 @@ test("hydrates an outlined memory refresh when its disclosure opens", async () =
   expect(await screen.findByText("HYDRATED INDEX")).toBeTruthy();
   expect(await screen.findByText("MEMORY SOURCE")).toBeTruthy();
 });
+
+test("mounts an outlined delegate card before its receipt hydrates", async () => {
+  const fake = new FakeClient("ready");
+  let resolveFetch: ((value: { items: ThreadItem[] }) => void) | undefined;
+  fake.on(
+    "evener/thread/history/items/fetch",
+    () =>
+      new Promise((resolve) => {
+        resolveFetch = resolve as (value: { items: ThreadItem[] }) => void;
+      }),
+  );
+  const delegate = outlinedItem({
+    id: "delegate_1",
+    transcriptKey: "tk_delegate",
+    position: { entry: 1, item: 0 },
+    type: "commandExecution",
+    toolName: "delegate",
+    output: "",
+    argumentsJSON: undefined,
+    outlineMeta: {
+      delegate: { delegateId: "dlg_child", transcriptRef: "local:child", status: "running" },
+    },
+  });
+  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+
+  render(
+    <TranscriptBody
+      model={threadOf([delegate])}
+      config={preset("tools")}
+      surface="preview"
+      disclosureScope="scope"
+      hydrator={hydrator}
+    />,
+  );
+
+  expect(await screen.findByTestId("subagent-row")).toBeTruthy();
+  expect(screen.queryByTestId("tool-body-hydrating")).toBeNull();
+  await act(async () => {
+    resolveFetch?.({ items: [] });
+  });
+});

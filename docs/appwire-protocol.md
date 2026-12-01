@@ -3217,7 +3217,10 @@ Underlying Go kind: `string` (no struct fields).
 | `header` | string | yes |  |
 | `question` | string | yes |  |
 | `optionLabels` | []string | yes |  |
+| `optionDetails` | []string | yes |  |
 | `multiSelect` | bool | yes |  |
+| `why` | string | yes |  |
+| `ifUnanswered` | string | yes |  |
 
 
 ### `OutlineDelegateMeta`

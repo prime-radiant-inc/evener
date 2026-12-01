@@ -155,8 +155,13 @@ function refsForItem(item: ItemModel): AskQuestionRef[] {
         callId,
         header,
         question,
-        options: (q.optionLabels ?? []).map((label) => ({ label, detail: "" })),
+        options: (q.optionLabels ?? []).map((label, index) => ({
+          label,
+          detail: q.optionDetails?.[index] ?? "",
+        })),
         multiSelect: q.multiSelect === true,
+        why: q.why,
+        ifUnanswered: q.ifUnanswered,
         bodyOmitted: true,
       });
     });
