@@ -733,7 +733,6 @@ function PaletteBody({
     }
     if (olderSearchMatched) {
       if (olderRawMatchId !== null) setRawOlderMatch({ query: trimmedQuery, itemId: olderRawMatchId });
-      userMovedRef.current = false;
       setOlderSearch(null);
       return;
     }
@@ -822,13 +821,20 @@ function PaletteBody({
         userMovedRef.current = false;
         return fallback;
       }
+      // An older-history match settling while its own row was still highlighted
+      // yields to the hit; a row the user picked mid-flight keeps its selection
+      // by identity below instead.
+      if (olderSearchMatched && previousView.items[previous]?.kind === "searchOlder") {
+        userMovedRef.current = false;
+        return fallback;
+      }
       if (!userMovedRef.current) return fallback;
       const preserved = findPreservedActiveIndex(previousView.items, previous, view.items);
       if (preserved >= 0) return preserved;
       userMovedRef.current = false;
       return fallback;
     });
-  }, [view, query, mode, searchFirst, searchPending]);
+  }, [view, query, mode, searchFirst, searchPending, olderSearchMatched]);
 
   function move(dir: number) {
     if (view.items.length === 0) return;
