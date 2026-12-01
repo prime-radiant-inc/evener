@@ -43,7 +43,7 @@ var notShownMetaFields = []string{
 	// Manager is the session's start-time property; the projected thread
 	// carries it, no navigation row does.
 	"Manager",
-	"ProfileID", "CheapModel", "VisionModel", "Config", "Revision",
+	"ProfileID", "ACPHarness", "CheapModel", "VisionModel", "Config", "Revision",
 	"TurnBudgetWarningEmitted", "LastInputTokens", "LastInputMeasuredLen", "LastInputAnchor", "LastInputTarget",
 	"ContextWindow", "ContextWindowSource", "NameSource", "NameUpdatedAt",
 	"DivergenceTurn", "Goal", "PinnedNote", "Skills", "MemorySaveUnavailable", "HumanNote", "AgentNote",
