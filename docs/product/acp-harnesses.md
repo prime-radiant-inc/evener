@@ -5,6 +5,8 @@ Choose the **host** that owns the workspace, then choose an installed **harness*
 ```mermaid
 flowchart LR
   Client[Web or phone] -->|AppWire| Hub[Workspace host's hub]
+  Client -->|AppWire| Controller[Connected hub]
+  Controller -->|AppWire| Hub
   Hub -->|AppWire| Owner[Detached Evener session owner]
   Owner <-->|ACP v1 over stdio| Agent[Installed harness]
 ```
@@ -127,9 +129,11 @@ Claude uses a different wire format. The check served the repository's [Anthropi
 
 In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.
 
-If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start the draft as a native session. Evener remains available if its optional ACP registry is malformed.
+If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start a native session, even if the optional ACP registry is malformed. A text-only draft with Evener already selected can start on the same host if the harness list fails to load. A draft with a different harness or an attachment still needs confirmation from the host.
 
 If the harness asks you to sign in before it creates a conversation, sign in on the workspace host and submit the draft again. If Evener cannot confirm whether the conversation was created, it keeps the outcome uncertain rather than creating a second thread automatically.
+
+When the harness asks permission, the session appears in **Needs You** on both the workspace host and a connected hub. The connected session list says a decision is pending; open the conversation to see the harness's actual choices. The approval indicator clears on both hubs when no request remains.
 
 Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. The web and phone composers accept text only. They pass a leading slash through: `/goal inspect the project` is a prompt for the harness. Use the session menu for Evener actions. If a draft already contains an attachment, it stays visible until you remove it; then you can send the text. Native goals, steering, jobs, delegates, and Evener tools are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
 
@@ -137,6 +141,8 @@ On the phone, Stop takes the place of Send while the harness is working and the 
 
 Long assistant replies are saved in segments. Tool fields larger than 256 KiB are shown as previews or marked as omitted; the harness still receives its original inputs and results. Once a completed tool is saved, it no longer counts against the buffer. If an unfinished tool holds up history, the worker can retain up to 128 tool calls and 384 rows while it waits. Crossing either limit interrupts the harness and preserves the history already written.
 
-The detached owner can keep running while a hub reconnects. You can read a saved thread on the web or phone without starting the harness. Choose **Resume harness** to continue. If its profile or executable is missing, the thread stays readable. Restore the installation on the same host, then choose **Resume harness** again. The native CLI’s `--resume`, `--resume-last`, and `--resume-with` leave ACP sessions untouched. Resuming does not send a parked prompt. Send returns only when the owner can accept a new turn.
+The detached owner can keep running while a hub reconnects. You can read a saved thread on the web or phone without starting the harness. Choose **Resume harness** to continue. If its profile or executable is missing, the thread stays readable. Restore the installation on the same host, then choose **Resume harness** again. The native CLI’s `--resume`, `--resume-last`, and `--resume-with` leave ACP sessions untouched.
+
+Resuming leaves a parked message unsent. Once the owner can accept a new turn, choose **Retry** on that message in the web workspace (including iPhone), or **Send now** in the retained native client. You can also leave the message parked and compose a new one.
 
 If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.

@@ -168,10 +168,8 @@ export interface AttentionChanged {
   level: string;
   askPending?: boolean;
   /**
-   * ApprovalPending is true while the session is blocked on a sandbox
-   * escalation a human must allow or deny (M7). It is why an
-   * escalation-promoted session's Level is needs_you; AskPending is the
-   * question's equivalent.
+   * ApprovalPending means a native sandbox escalation or an ACP permission
+   * needs a decision. AskPending marks an unanswered question.
    */
   approvalPending?: boolean;
   /**
@@ -3112,10 +3110,9 @@ export interface NavigationSessionSummary {
   live: boolean;
   ask_pending?: boolean;
   /**
-   * ApprovalPending is true while the session is blocked on a sandbox
-   * escalation a human must allow or deny (M7). The row keeps its real State
-   * ("active": the escalation blocks mid-turn); the flag says why the session
-   * is in NeedsYou, beside AskPending for a question.
+   * ApprovalPending puts a session waiting on a native sandbox escalation
+   * or an ACP permission in Needs You without changing its State. The
+   * harness's permission options belong to the conversation, not this row.
    */
   approval_pending?: boolean;
   /**
@@ -3813,10 +3810,8 @@ export interface RosterEvent {
   level: string;
   askPending?: boolean;
   /**
-   * ApprovalPending is true while the session is blocked on a sandbox
-   * escalation a human must allow or deny (M7). It is why an
-   * escalation-promoted session's Level is needs_you; AskPending is the
-   * question's equivalent.
+   * ApprovalPending means a native sandbox escalation or an ACP permission
+   * needs a decision. AskPending marks an unanswered question.
    */
   approvalPending?: boolean;
   /**

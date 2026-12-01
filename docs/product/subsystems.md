@@ -284,7 +284,8 @@ presentation and retained-row recovery contracts.
 ## Hub, hosts and sessions
 
 See [ACP harnesses](acp-harnesses.md) for workspace-host profiles, detached
-session ownership, and recovery when a vendor session cannot resume.
+session ownership, permission requests on connected hubs, and recovery when a
+vendor session cannot resume.
 
 | ID and responsibility | Entry points and implementation | State authority and recovery ownership | Owning references |
 | --- | --- | --- | --- |
