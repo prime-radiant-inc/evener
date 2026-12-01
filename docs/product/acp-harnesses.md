@@ -46,7 +46,7 @@ Each ID below works with a single `[[harness]]` table and no `command` override.
 | `claude` | `claude-agent-acp` ([`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp/tree/764fb84f9f668dc1b490aa726ee982c1e53ccd7e), 0.113.0) | Use `claude auth login` or allowlist `ANTHROPIC_API_KEY` for a configured account. | Created a session. A session ID does not prove an authenticated turn. |
 | `codex` | `codex-acp` ([`@agentclientprotocol/codex-acp`](https://github.com/agentclientprotocol/codex-acp/tree/5fa267a01c4a6eae1b26d3852ee2bab84bd37354), 2.12.1 with `@openai/codex` 0.172.0) | Set up the host account with `codex login`. The adapter also supports a preconfigured gateway; see the loopback check below. | Failed at new; Codex requested authentication. |
 
-All five versions negotiated ACP v1. The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics. Only Codex has a measured text turn here: the real adapter and CLI streamed assistant text and returned `end_turn` through Evener against a scripted loopback **provider**. The adapter's [own shell-approval tests](https://github.com/agentclientprotocol/codex-acp/blob/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/shell-approval.test.ts) exercised allow and deny with a real shell command. Those tests used the upstream client. Neither test demonstrates paid inference, tool approval through Evener with a real vendor, or cold restoration for any harness.
+All five versions negotiated ACP v1. The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics. OpenCode, Pi, Claude, and Codex returned assistant text and `end_turn` through Evener against scripted loopback **providers**. The Codex adapter's [own shell-approval tests](https://github.com/agentclientprotocol/codex-acp/blob/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/shell-approval.test.ts) exercised allow and deny with a real shell command using the upstream client. These checks do not demonstrate paid inference, tool approval through Evener with a real vendor, or cold restoration for any harness.
 
 ## Qualify one installation
 
@@ -88,6 +88,30 @@ env -i PATH="$PATH" HOME="$lab/home" XDG_STATE_HOME="$lab/state" \
 ```
 
 Expect `received assistant text and end_turn`. Stop the fixture with Ctrl-C. The temporary directory contains the compiled test and disposable harness state.
+
+### Pi and OpenCode with the same provider
+
+Both passed the same `TestLiveProfile` text check in separate temporary homes. The provider received each configured model ID, and the harness saved the fixture's exact reply in the assistant record. OpenCode made two HTTP requests during its check. To serve every Responses request, replace `s.enqueue(textResponse("Qualification"))` in the fixture command with `s.setResponseHandler(() => textResponse("Qualification"))`.
+
+Use a new temporary `HOME` and registry for each check. Replace `LOOPBACK_URL` below with the fixture's printed `/v1` URL. `loopback-only` is a dummy string; the fixture ignores authentication.
+
+- **Pi:** In `~/.pi/agent/models.json`, register the custom provider below. In `~/.pi/agent/settings.json`, set `{"defaultProvider":"fixture","defaultModel":"pi-fixture-01"}`.
+
+  ```json
+  {"providers":{"fixture":{"baseUrl":"LOOPBACK_URL","api":"openai-responses","apiKey":"loopback-only","models":[{"id":"pi-fixture-01"}]}}}
+  ```
+
+- **OpenCode:** In `~/.config/opencode/opencode.json`, point the built-in OpenAI provider at the fixture. The model ID selects its wire format; no OpenAI account or model is involved.
+
+  ```json
+  {"enabled_providers":["openai"],"model":"openai/gpt-5.2","small_model":"openai/gpt-5.2","provider":{"openai":{"options":{"baseURL":"LOOPBACK_URL","apiKey":"loopback-only"}}}}
+  ```
+
+Use the second-terminal command above with the matching registry ID and `-acp-profile=pi` or `-acp-profile=opencode`. Omit `DEFAULT_AUTH_REQUEST`. Keep the proxy settings and allowlist their names in `env`. For OpenCode, also set `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_DEFAULT_PLUGINS=1`, and `OPENCODE_DISABLE_MODELS_FETCH=1` and allowlist their names. This check needs only the installed programs and the loopback fixture.
+
+### Claude with a local Messages endpoint
+
+Claude uses a different wire format. The check served the repository's [Anthropic Messages SSE response](../../llm/provider_wire_testkit_test.go) at `POST /v1/messages`. In an empty home, the `claude` profile passed `ANTHROPIC_BASE_URL` pointing to that loopback server and `ANTHROPIC_API_KEY=loopback-only`, a placeholder the server ignored. `TestLiveProfile -acp-profile=claude -acp-prompt` reached the fixture twice. The adapter sent the fixture's exact `hello` as an ACP `agent_message_chunk` with text content, followed by `stopReason: end_turn`.
 
 ## Route and recover a thread
 
