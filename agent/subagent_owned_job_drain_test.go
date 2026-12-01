@@ -2349,6 +2349,78 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			wantFinalReport:        `"reported early"`,
 		},
 		{
+			// The first block of a report takes back that draft's prose. A second
+			// block of the same held report reviews the draft it already took
+			// back, so commentary written beside the retry still counts and
+			// the stop is reviewed.
+			name:     "successor_commentary_beside_reblocked_report_fires_hook",
+			decision: `{}`,
+			childStopDecisions: []string{
+				`{}`,
+				`{"decision":"block","reason":"keep looking at the job"}`,
+				`{"decision":"block","reason":"still looking at the job"}`,
+			},
+			steps: []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+				},
+				// A report draft Stop blocks: the draft's prose is taken back.
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("BLOCKED_FIRST_DRAFT", "blocked-draft", `{"message":"checking the job"}`)
+				},
+				// The retry of the same held report carries commentary; Stop
+				// blocks it again, and that is a new thing to review.
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("POST_BLOCK_COMMENTARY", "reblocked-draft", `{"message":"still checking the job"}`)
+				},
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("quiet-after-reblock", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+				},
+			},
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantHookCount:          2,
+			wantStdinSubstring:     "PRE_DRAIN_ASSISTANT_PROOF",
+			wantStdinLast:          `"reason":"complete"`,
+			wantFinalReport:        `"reported early"`,
+		},
+		{
+			// The negative control for the case above: the same re-blocked
+			// report with no commentary beside the retry is not new speech, so
+			// the hook stays silent.
+			name:     "successor_reblocked_report_without_commentary_stays_silent",
+			decision: `{}`,
+			childStopDecisions: []string{
+				`{}`,
+				`{"decision":"block","reason":"keep looking at the job"}`,
+				`{"decision":"block","reason":"still looking at the job"}`,
+			},
+			steps: []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("BLOCKED_FIRST_DRAFT", "blocked-draft", `{"message":"checking the job"}`)
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("", "reblocked-draft", `{"message":"still checking the job"}`)
+				},
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("quiet-after-reblock", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+				},
+			},
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantHookCount:          1,
+			wantFinalReport:        `"reported early"`,
+		},
+		{
 			// The wake re-sends the same short status text with no new report.
 			// It spoke, so the stop is reviewed.
 			name:     "successor_repeats_status_text_fires_hook",

@@ -3208,7 +3208,7 @@ func (s *Session) spokeInRun() bool {
 // markReplyVetoed records that a Stop hook replaced the newest assistant
 // turn's reply, so the prose it carried was never this generation's stop. Only
 // that turn is taken back: a generation that spoke in an earlier round still
-// spoke, and a turn with no text of its own vetoes nothing.
+// spoke.
 func (s *Session) markReplyVetoed() {
 	s.mu.Lock()
 	s.runProse = s.proseBeforeTurn
@@ -3262,6 +3262,13 @@ func (s *Session) clearQuietBoundaryForBatchStop() {
 func (s *Session) blockStopBoundary() {
 	s.mu.Lock()
 	if s.comm.hasAccepted() {
+		// The first block discards the draft it rejects, taking that draft's
+		// prose with it. A later block of the same held reply reviews the
+		// draft already taken back, so commentary written beside the retry is
+		// prose the hook has not seen.
+		if s.comm.phase != commBoundaryStopBlocked {
+			s.runProse = s.proseBeforeTurn
+		}
 		s.comm.phase = commBoundaryStopBlocked
 	}
 	s.mu.Unlock()
