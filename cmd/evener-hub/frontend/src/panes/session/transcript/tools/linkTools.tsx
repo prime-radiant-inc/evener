@@ -113,6 +113,17 @@ function FieldTexts({ parts }: { parts: LinkParts }) {
   );
 }
 
+// The registry appends a repetition nudge after a blank line when the agent
+// makes the same call twice (agent/internal/tool/breaker.go's
+// appendIntervention), and that diagnostic stays painted. The routine "URL
+// added" line repeats what the body already shows, so only the tail is kept.
+function repetitionDiagnostic(output: string | undefined): string | undefined {
+  if (output === undefined) return undefined;
+  const cut = output.indexOf("\n\n");
+  if (cut < 0) return undefined;
+  return output.slice(cut + 2).trim() || undefined;
+}
+
 function AddLinkBody(props: ToolRenderProps) {
   const { item, sessionRef, cwd } = props;
   const parts = partsFor(item, ["url", "label"]);
@@ -121,6 +132,7 @@ function AddLinkBody(props: ToolRenderProps) {
   // and a rejected entry offers no anchor and no file action.
   if (entry === undefined || hasItemFailure(item)) return defaultToolBody(props);
   const filePath = fileURLToPath(entry.url);
+  const diagnostic = repetitionDiagnostic(item.output);
 
   return (
     <div className={CLASS.body}>
@@ -139,6 +151,7 @@ function AddLinkBody(props: ToolRenderProps) {
         {entry.id !== undefined && <span className={CLASS.id}>id: {entry.id}</span>}
       </div>
       <FieldTexts parts={parts} />
+      {diagnostic !== undefined && <div>{diagnostic}</div>}
     </div>
   );
 }
@@ -149,7 +162,10 @@ function AddLinkBody(props: ToolRenderProps) {
 function addBodyTexts(item: ItemModel): readonly string[] {
   const parts = partsFor(item, ["url", "label"]);
   if (parts.entry === undefined || hasItemFailure(item)) return defaultToolBodyTexts(item);
-  return fieldsAndLeftovers(parts, [parts.entry.label, parts.entry.url, parts.entry.id]);
+  const texts = fieldsAndLeftovers(parts, [parts.entry.label, parts.entry.url, parts.entry.id]);
+  const diagnostic = repetitionDiagnostic(item.output);
+  if (diagnostic !== undefined) texts.push(diagnostic);
+  return texts;
 }
 
 function RemoveLinkBody(props: ToolRenderProps) {

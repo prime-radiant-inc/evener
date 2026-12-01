@@ -231,3 +231,31 @@ test("the generic Find path names argument values, never field names", () => {
   expect(joined).toContain("urls/add: url is required");
   expect(joined).not.toMatch(/label/);
 });
+
+test("a repeated add paints the registry's repetition diagnostic and leaves the routine confirmation out", () => {
+  const Body = toolRendererFor("urls_add").body;
+  if (Body === undefined) throw new Error("urls_add has no body");
+  const diagnostic = "urls/add: this link is already in the session's list";
+  const repeated = item({
+    toolName: "urls_add",
+    argumentsJSON: JSON.stringify({ url: "https://example.com/ci/42" }),
+    output: `URL added: Link: https://example.com/ci/42\n\n${diagnostic}`,
+  });
+  render(<Body item={repeated} live={false} />);
+
+  expect(screen.getByText(diagnostic)).toBeTruthy();
+  expect(screen.queryByText(/^URL added:/)).toBe(null);
+});
+
+test("Find lands on a repeated add's diagnostic", () => {
+  const diagnostic = "urls/add: this link is already in the session's list";
+  const texts =
+    toolRendererFor("urls_add").bodyTexts?.(
+      item({
+        toolName: "urls_add",
+        argumentsJSON: JSON.stringify({ url: "https://example.com/ci/42" }),
+        output: `URL added: Link: https://example.com/ci/42\n\n${diagnostic}`,
+      }),
+    ) ?? [];
+  expect(texts).toContain(diagnostic);
+});
