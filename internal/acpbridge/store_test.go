@@ -353,8 +353,10 @@ func TestInterruptRedeliveryNeverTargetsLaterPrompt(t *testing.T) {
 			if _, send, err := s.Interrupt("first", r.TurnID); !errors.Is(err, ErrConflict) || send {
 				t.Fatalf("start ID allowed stop: %v %v", send, err)
 			}
-			if _, send, err := s.Interrupt("stop", "other"); !errors.Is(err, ErrConflict) || send {
-				t.Fatalf("wrong turn allowed stop: %v %v", send, err)
+			for _, wrong := range []string{"", "other"} {
+				if _, send, err := s.Interrupt("stop", wrong); !errors.Is(err, ErrConflict) || send {
+					t.Fatalf("wrong turn allowed stop: %v %v", send, err)
+				}
 			}
 			cancel, send, err := s.Interrupt("stop", r.TurnID)
 			if err != nil || !send || cancel.TurnID != r.TurnID || cancel.Status != "dispatching" {
@@ -381,6 +383,13 @@ func TestInterruptRedeliveryNeverTargetsLaterPrompt(t *testing.T) {
 			if _, send, err := s.Interrupt("fresh", ""); !errors.Is(err, ErrConflict) || send {
 				t.Fatalf("idle stop: %v %v", send, err)
 			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openStore(t, dir)
+			if _, ok := s.Lookup("fresh"); ok {
+				t.Fatal("rejected stop has an acceptance receipt")
+			}
 			second, _, err := s.Begin("second", "second", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -389,6 +398,9 @@ func TestInterruptRedeliveryNeverTargetsLaterPrompt(t *testing.T) {
 				if replay, send, err := s.Interrupt("stop", target); err != nil || send || replay != got {
 					t.Fatalf("retargeted stop: %+v %v %v", replay, send, err)
 				}
+			}
+			if replay, send, err := s.Interrupt("fresh", second.TurnID); !errors.Is(err, ErrConflict) || send {
+				t.Fatalf("retargeted idle stop: %+v %v %v", replay, send, err)
 			}
 			if win := indexed(t, s); len(win.Candidates) != 2 {
 				t.Fatalf("stop introduced history item: %+v", win.Candidates)

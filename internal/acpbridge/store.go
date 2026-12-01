@@ -31,6 +31,7 @@ type ReceiptStatus string
 const (
 	statusAdmitted    ReceiptStatus = "admitted"
 	statusDispatching ReceiptStatus = "dispatching"
+	statusRejected    ReceiptStatus = "rejected"
 	StatusUncertain   ReceiptStatus = "uncertain"
 	StatusCompleted                 = ReceiptStatus(schema.TurnCompleted)
 	StatusInterrupted               = ReceiptStatus(schema.TurnInterrupted)
@@ -107,7 +108,7 @@ func readJournal(stateDir, path, id string) (journal, error) {
 		return j, errors.New("invalid ACP owner identity or active receipt")
 	}
 	for k, a := range j.Receipts {
-		if k == "" || a == nil || identifier.ValidateTurnID(a.TurnID) != nil {
+		if k == "" || a == nil {
 			return j, errors.New("invalid ACP turn identity")
 		}
 		switch a.Method {
@@ -120,8 +121,15 @@ func readJournal(stateDir, path, id string) (journal, error) {
 			if k == j.Active || a.Status == statusAdmitted {
 				return j, errors.New("invalid ACP stop receipt")
 			}
+			// A Stop first seen while idle has no turn and can never acquire one.
+			if a.Status == statusRejected && a.TurnID == "" {
+				continue
+			}
 		default:
 			return j, errors.New("invalid ACP operation")
+		}
+		if identifier.ValidateTurnID(a.TurnID) != nil {
+			return j, errors.New("invalid ACP turn identity")
 		}
 		switch a.Status {
 		case statusAdmitted, statusDispatching, StatusFailed, StatusCompleted, StatusInterrupted, StatusUncertain:
@@ -291,7 +299,7 @@ func (s *Store) Lookup(id string) (Receipt, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := s.disk.Receipts[id]
-	if a == nil || s.fault != nil {
+	if a == nil || a.Status == statusRejected || s.fault != nil {
 		return Receipt{}, false
 	}
 	return a.Receipt, true
@@ -372,18 +380,26 @@ func (s *Store) Interrupt(id, turnID string) (Receipt, bool, error) {
 		return Receipt{}, false, s.fault
 	}
 	if a := s.disk.Receipts[id]; a != nil {
-		if a.Method != appwire.MethodTurnInterrupt {
+		if a.Method != appwire.MethodTurnInterrupt || a.Status == statusRejected {
 			return Receipt{}, false, ErrConflict
 		}
 		return a.Receipt, false, nil
 	}
-	if _, err := s.active(turnID); err != nil || id == "" {
+	if id == "" {
 		return Receipt{}, false, ErrConflict
 	}
 	r := Receipt{Method: appwire.MethodTurnInterrupt, TurnID: turnID, Status: statusDispatching}
+	if turnID == "" && s.disk.Active == "" {
+		r.Status = statusRejected
+	} else if _, err := s.active(turnID); err != nil {
+		return Receipt{}, false, ErrConflict
+	}
 	s.disk.Receipts[id] = &admission{Receipt: r}
 	if err := s.save(); err != nil {
 		return Receipt{}, false, err
+	}
+	if r.Status == statusRejected {
+		return Receipt{}, false, ErrConflict
 	}
 	return r, true, nil
 }
