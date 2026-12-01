@@ -84,19 +84,28 @@ const goalStatus = (step: StepArgs) => {
   return status === "complete" || status === "blocked" ? status : undefined;
 };
 
+// The note a compact_context call passed for key, as its schema declares it:
+// the string it sent; "" for an absent or null argument, the zero value the
+// tool reads; and undefined for anything else, which is a value the registry
+// rejected before the tool ran, so the call cleared nothing.
+const compactNoteArg = (args: Record<string, unknown>, key: string): string | undefined => {
+  const value = args[key];
+  return value === undefined || value === null ? "" : str(args, key);
+};
+
 // Whether a compact_context call only clears its note, as the tool decides it
 // before it prints anything: an empty note, no compaction instructions, and no
 // reload_skills selection (absent or null; any other value, an empty array
-// included, asks for a compaction). As with noteCleared, only arguments that
-// are here can say so.
-const onlyClearsNote = (step: StepArgs) => {
-  if (step.argumentsJSON === undefined) return false;
+// included, asks for a compaction). As with noteCleared, a row that cannot say
+// (no arguments, a wrong-typed note, or a call that failed) reads as the tool's
+// usual action. The tool compares notes with "", not with blank, so a
+// whitespace-only note still asks for a compaction.
+const onlyClearsNote = (step: HousekeepingStep) => {
+  if (step.error !== undefined || step.argumentsJSON === undefined) return false;
   const args = parseArgs(step.argumentsJSON);
-  return (
-    (str(args, "note_to_self") ?? "") === "" &&
-    (str(args, "compaction_instructions") ?? "") === "" &&
-    (args.reload_skills ?? null) === null
-  );
+  const note = compactNoteArg(args, "note_to_self");
+  const instructions = compactNoteArg(args, "compaction_instructions");
+  return note === "" && instructions === "" && (args.reload_skills ?? null) === null;
 };
 
 // Whether a compact_context call only cleared its note: what the tool
