@@ -16,7 +16,14 @@ const transcriptCanonicalStoreMaxBytes = 256 << 20
 type transcriptCanonicalStoreEntry struct {
 	key    string
 	triple string
-	data   []byte
+	// journal names the saved session whose index answered the read that minted
+	// this entry's cursor. A fetch binds the ref the client requested, and that
+	// ref can outlive the session it was minted for (Clear keeps the client's
+	// ref while the replacement session takes a new id), so the fetch opens this
+	// journal instead of re-resolving by ref alone. Empty when the entry came
+	// from a read with no saved journal behind it.
+	journal string
+	data    []byte
 }
 
 // transcriptCanonicalStore retains the exact item encoding that the window
@@ -94,13 +101,25 @@ func (s *transcriptCanonicalStore) remoteToken(key string) (string, bool) {
 	return token, ok
 }
 
+// journalTarget returns the saved journal recorded for a retained entry, so a
+// fetch opens that journal rather than the one the requested ref alone names.
+func (s *transcriptCanonicalStore) journalTarget(key string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	element := s.entries[key]
+	if element == nil {
+		return ""
+	}
+	return element.Value.(*transcriptCanonicalStoreEntry).journal
+}
+
 // putItem retains the canonical encoding of the item a token was minted for.
 // The token must still be the live assignment for the item's identity triple:
 // an eviction between the mint and this call retires the token, and the bytes
 // are dropped rather than repopulating it. A cursor naming a retired token then
 // fails typed stale, as an eviction promises, instead of resuming a different
 // encoding.
-func (s *transcriptCanonicalStore) putItem(token, triple string, item appwire.ThreadItem) error {
+func (s *transcriptCanonicalStore) putItem(token, triple string, item appwire.ThreadItem, journal string) error {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return err
@@ -114,6 +133,9 @@ func (s *transcriptCanonicalStore) putItem(token, triple string, item appwire.Th
 		return nil
 	}
 	s.putLocked(token, triple, data)
+	if element := s.entries[token]; element != nil {
+		element.Value.(*transcriptCanonicalStoreEntry).journal = journal
+	}
 	return nil
 }
 

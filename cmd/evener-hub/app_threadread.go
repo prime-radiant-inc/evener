@@ -400,6 +400,7 @@ func pastThreadTurnsListOwned(
 			candidates, params.ThreadWindowParams, itemLimit,
 			transcriptWindowAppliedBySavedIndex, appitempaging.FetchCursorOriginSavedIndex,
 		)
+		options.JournalTarget = entry.Meta.ID
 		options.CanonicalizeCandidates = func(candidates []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error) {
 			return canonicalizeTranscriptItemCandidatesWith(base, candidates, func(thread appwire.Thread) appwire.Thread {
 				return stampItemPageTurns(cfg, entry, thread)
@@ -530,6 +531,7 @@ func pastEntryItemReadResponseOwned(
 				candidates, params.ThreadWindowParams, itemLimit,
 				transcriptWindowAppliedBySavedIndex, appitempaging.FetchCursorOriginSavedIndex,
 			)
+			options.JournalTarget = entry.Meta.ID
 			options.CanonicalizeCandidates = func(candidates []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error) {
 				return canonicalizeTranscriptItemCandidatesWith(thread, candidates, func(candidateThread appwire.Thread) appwire.Thread {
 					return stampItemPageTurns(cfg, entry, candidateThread)
@@ -1170,20 +1172,29 @@ func pastEntryForRead(cfg hubcore.WebConfig, params appwire.ThreadReadParams) (h
 // leaves that to its owning hub, and an unparseable one leaves it to ordinary
 // source routing — and it names the session when no ThreadID is given.
 func localPastThreadID(params appwire.ThreadReadParams) (string, bool) {
-	threadID := strings.TrimSpace(params.ThreadID)
 	if params.Ref != "" {
 		ref, err := appwire.ParseRef(params.Ref)
 		if err != nil || ref.SourceID != appwire.LocalSourceID {
 			return "", false
 		}
-		if threadID == "" {
-			threadID = ref.ThreadID
-		}
 	}
-	if threadID == "" {
-		return "", false
+	threadID := namedJournalThreadID(params.Ref, params.ThreadID)
+	return threadID, threadID != ""
+}
+
+// namedJournalThreadID is the session one read names: its explicit threadId
+// when it has one, else the thread ID the ref itself carries. The same rule
+// answers which journal a read reached — for this hub's saved index or a
+// peer's — because a ref can outlive the session it was minted for.
+func namedJournalThreadID(ref, threadID string) string {
+	if id := strings.TrimSpace(threadID); id != "" {
+		return id
 	}
-	return threadID, true
+	parsed, err := appwire.ParseRef(ref)
+	if err != nil {
+		return ""
+	}
+	return parsed.ThreadID
 }
 
 func liveThreadCanMergeLocalPast(live appwire.Thread) bool {

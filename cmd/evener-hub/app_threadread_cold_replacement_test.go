@@ -2,6 +2,8 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -277,6 +279,157 @@ func TestColdHistoryItemsFetchReplacementThreadIDWinsOverWorkspaceRef(t *testing
 	}
 	if !slices.Contains(texts, "replacement answer") || slices.Contains(texts, "pre-clear answer") {
 		t.Fatalf("fetched items = %q, want only the replacement journal's answer", texts)
+	}
+}
+
+// coldReplacementWithheldItem is the replacement turn's text: large enough
+// that a bounded page hands the client a truncated item with a fetch cursor.
+var coldReplacementWithheldItem = strings.Repeat("界", 40_000)
+
+// coldReplacementTruncatedFixture seeds the cleared pair with a replacement
+// journal whose only item is too large for a bounded page.
+func coldReplacementTruncatedFixture(t *testing.T) (hubcore.WebConfig, *appsource.Registry) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
+	seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
+	now := time.Unix(1700000000, 0).UTC()
+	seedPastJournal(t, stateDir, coldReplacementThreadID, "", schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5", TurnCount: 2,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+	},
+		execution("turn_big", schema.NewTurn(schema.TurnAssistant, llm.Assistant(coldReplacementWithheldItem))),
+		completedExecution("turn_big"),
+	)
+	sources := appsource.NewRegistry()
+	sources.Add(appsource.NewLocalDaemonSource(appwire.LocalSourceID, func() []rendezvous.Entry { return nil }, nil))
+	return hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}, sources
+}
+
+// coldWindowedTruncatedItem reads one windowed page through operations and
+// returns the truncated item it earned a fetch cursor for.
+func coldWindowedTruncatedItem(t *testing.T, operations *sessionOperations, ref, threadID string) appwire.ThreadReadResponse {
+	t.Helper()
+	read, err := operations.read(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, ThreadID: threadID, IncludeTurns: true, ItemLimit: 1,
+		TurnWindow: &appwire.ThreadTurnWindow{Turn: "turn_big"}, ItemTypes: []string{"agentMessage"}, MessageBytes: 64,
+	}, false)
+	if err != nil {
+		t.Fatalf("windowed cold replacement read: %v", err)
+	}
+	if read.Thread.ID != coldReplacementThreadID {
+		t.Fatalf("cold read served %q, want the replacement session %q", read.Thread.ID, coldReplacementThreadID)
+	}
+	return read
+}
+
+// truncatedItemWithCursor is the page's truncated item and its fetch cursor.
+func truncatedItemWithCursor(t *testing.T, read appwire.ThreadReadResponse) appwire.ThreadItem {
+	t.Helper()
+	for _, item := range flattenTestItems(read.Thread.Turns) {
+		if item.FetchCursor != "" && item.Truncated && item.TruncatedBytes != 0 {
+			return item
+		}
+	}
+	t.Fatalf("windowed cold read page = %+v, want one truncated item carrying a fetch cursor", read.Thread.Turns)
+	return appwire.ThreadItem{}
+}
+
+// coldReplacementTruncatedRead serves one windowed cold read of the
+// replacement journal whose page boundary truncates the session's only item,
+// and returns the session operations that read it (they hold the retained
+// cursor entry), the workspace ref the client keeps, and that item.
+func coldReplacementTruncatedRead(t *testing.T) (*sessionOperations, string, appwire.ThreadItem) {
+	t.Helper()
+	cfg, sources := coldReplacementTruncatedFixture(t)
+	operations := &sessionOperations{cfg: cfg, sources: sources}
+	ref := "local:" + coldPreClearThreadID
+	read := coldWindowedTruncatedItem(t, operations, ref, coldReplacementThreadID)
+	return operations, ref, truncatedItemWithCursor(t, read)
+}
+
+// A truncated item in a cold replacement read is fetchable with the workspace
+// ref alone. Clear keeps the client's ref while the replacement session takes a
+// new id, and a fetch cursor binds the ref the client requested, so the client
+// spends this cursor with the ref it read with and no threadId. The cursor was
+// minted from the replacement journal, so the fetch must open that journal
+// rather than the one the ref alone names.
+func TestColdReplacementTruncatedItemFetchesWithWorkspaceRefAlone(t *testing.T) {
+	operations, ref, item := coldReplacementTruncatedRead(t)
+	fetched := fetchAllItemBytes(t, operations, ref, item.FetchCursor)
+	var restored appwire.ThreadItem
+	if err := json.Unmarshal(fetched, &restored); err != nil {
+		t.Fatalf("fetched bytes are not an item: %v", err)
+	}
+	if restored.Text != strings.TrimSpace(coldReplacementWithheldItem) {
+		t.Fatalf("fetched item text = %d bytes, want the replacement turn's %d withheld bytes", len(restored.Text), len(strings.TrimSpace(coldReplacementWithheldItem)))
+	}
+}
+
+// A controller forwards a ref-only fetch for a truncated item from a cold
+// replacement window. The owning hub resolves its own journal from the
+// workspace ref, which is the pre-Clear journal, so the forwarded reread has
+// to name the replacement the cursor was minted from.
+func TestColdPeerTruncatedItemFetchWithWorkspaceRef(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	peerCfg, peerSources := coldReplacementTruncatedFixture(t)
+	peerHub := newHubAppServer(peerCfg, peerSources)
+	defer peerHub.Shutdown(ctx)
+	peerTransport, err := peerHub.NewInProcessTransport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerClient := appwire.NewClient(peerTransport)
+	peerClient.Start(ctx)
+	defer peerClient.Close()
+	if _, err := peerClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+
+	peerSource := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
+		return peerClient, nil
+	})
+	controllerSources := appsource.NewRegistry()
+	controllerSources.Add(peerSource)
+	controllerCfg := hubcore.WebConfig{}
+	controllerHub := newHubAppServer(controllerCfg, controllerSources)
+	defer controllerHub.Shutdown(ctx)
+	controller := &sessionOperations{
+		cfg: controllerCfg, sources: controllerSources,
+		server: controllerHub, relays: newHubRelay(controllerHub, controllerCfg, controllerSources),
+	}
+
+	ref := "peer:" + coldPreClearThreadID
+	read := coldWindowedTruncatedItem(t, controller, ref, coldReplacementThreadID)
+	item := truncatedItemWithCursor(t, read)
+	fetched := fetchAllItemBytes(t, controller, ref, item.FetchCursor)
+	var restored appwire.ThreadItem
+	if err := json.Unmarshal(fetched, &restored); err != nil {
+		t.Fatalf("fetched bytes are not an item: %v", err)
+	}
+	if restored.Text != strings.TrimSpace(coldReplacementWithheldItem) {
+		t.Fatalf("fetched item text = %d bytes, want the replacement turn's %d withheld bytes", len(restored.Text), len(strings.TrimSpace(coldReplacementWithheldItem)))
+	}
+}
+
+// A cursor minted from one journal is still refused when the fetch opens
+// another: the retained target names the journal, and the cursor's source
+// incarnation must be that journal's, so the fix does not trade the stale
+// check away for the target it added.
+func TestSavedItemFetchRejectsCursorFromAnotherJournal(t *testing.T) {
+	operations, ref, item := coldReplacementTruncatedRead(t)
+	cursor, identity, err := appitempaging.DecodeFetchCursorForRef(item.FetchCursor, ref)
+	if err != nil {
+		t.Fatalf("decode minted fetch cursor: %v", err)
+	}
+	_, err = fetchSavedTranscriptItem(t.Context(), operations.cfg, ref, coldPreClearThreadID, identity, cursor)
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) {
+		t.Fatalf("fetch against the pre-Clear journal: error = %T %v, want a stale cursor", err, err)
+	}
+	if data, ok := wireErr.Data.(appwire.ErrorData); !ok || data.EvenerErrorInfo != appwire.ErrorTranscriptItemCursorStale {
+		t.Fatalf("fetch against the pre-Clear journal: error data = %#v, want stale cursor", wireErr.Data)
 	}
 }
 

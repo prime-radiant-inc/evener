@@ -173,7 +173,10 @@ func continueLiveTranscriptWindowOwned(
 			thread := enrichSourcedThreadImages(source, appwire.Thread{Turns: page.Data})
 			page.Data = thread.Turns
 			if owner != nil {
-				if err := owner.retainRemoteWindowItems(ctx, remote, params.Ref, thread); err != nil {
+				// The page carries no thread identity, so the journal the peer
+				// answered is the one the request named: its threadId when it has
+				// one, else the ref's own thread ID.
+				if err := owner.retainRemoteWindowItems(ctx, remote, params.Ref, namedJournalThreadID(params.Ref, params.ThreadID), thread); err != nil {
 					return appwire.ThreadTurnsListResponse{}, err
 				}
 			}

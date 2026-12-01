@@ -70,7 +70,7 @@ func TestTranscriptCanonicalStoreDuplicateKeyKeepsFirstBytes(t *testing.T) {
 
 func TestTranscriptCanonicalStoreRejectsOversizeItem(t *testing.T) {
 	store := newTranscriptCanonicalStore(1)
-	if err := store.putItem("item", "triple", appwire.ThreadItem{ID: "item"}); err == nil {
+	if err := store.putItem("item", "triple", appwire.ThreadItem{ID: "item"}, ""); err == nil {
 		t.Fatal("oversize canonical item was accepted")
 	}
 	if _, ok := store.get("item"); ok {
@@ -84,7 +84,7 @@ func TestEvictedFetchTokenIsNeverReissued(t *testing.T) {
 	first := store.tokenFor(triple)
 	if err := store.putItem(first, triple, appwire.ThreadItem{
 		ID: "item", Type: "agentMessage", TurnID: "turn-1", Version: 1, Text: "visible",
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := store.borrow(first); !ok {
@@ -110,7 +110,7 @@ func TestRetiredFetchTokenIsNotRevivedByADelayedRetention(t *testing.T) {
 	if _, ok := store.borrow(token); ok {
 		t.Fatal("retained entry survived over the byte budget")
 	}
-	if err := store.putItem(token, triple, appwire.ThreadItem{ID: "delayed", Type: "agentMessage"}); err != nil {
+	if err := store.putItem(token, triple, appwire.ThreadItem{ID: "delayed", Type: "agentMessage"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := store.borrow(token); ok {
