@@ -490,16 +490,22 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 	} else {
 		m.cfg.controllerRestartPending = controllerLaunchDrift
 	}
-	m.cfg.checkChannelTip = func(ctx context.Context, channel string) (string, error) {
-		result, err := selfupdate.Check(ctx, selfupdate.CheckOptions{Channel: channel, CurrentSHA: buildinfo.GitSHA})
-		if err != nil {
-			return "", err
-		}
-		return result.LatestCommit, nil
-	}
+	m.cfg.checkChannelTip = checkPublishedChannelTip
 	m.cfg.restartHub = hubRestartWireRequest
 	m.bootRecords()
 	return m
+}
+
+// checkPublishedChannelTip resolves a published channel's current tip commit on
+// this controller. It is the one implementation behind both the host planner's
+// channel-relative target and sshconn's Ensure installer fallback, so a moved
+// channel is verified the same way whichever path asks.
+func checkPublishedChannelTip(ctx context.Context, channel string) (string, error) {
+	result, err := selfupdate.Check(ctx, selfupdate.CheckOptions{Channel: channel, CurrentSHA: buildinfo.GitSHA})
+	if err != nil {
+		return "", err
+	}
+	return result.LatestCommit, nil
 }
 
 func hubRestartWireRequest(ctx context.Context, client *appwire.Client) (appwire.HubRestartResponse, error) {

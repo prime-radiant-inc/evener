@@ -78,6 +78,19 @@ function key(id: string): string {
 	return `evener.hub.${id}`;
 }
 
+/** The index's hub ids, or null when a present index cannot name hubs. */
+function parseSavedIds(raw: string | null): string[] | null {
+	if (!raw) return [];
+	let ids: unknown;
+	try {
+		ids = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && /^[a-zA-Z0-9-]+$/.test(id))) return null;
+	return ids;
+}
+
 /** Each credential is a separate secure item; the index contains only IDs. */
 export class HubProfiles {
 	constructor(private storage: SecureStorage) {}
@@ -88,21 +101,18 @@ export class HubProfiles {
 		return result;
 	}
 	private async ids(): Promise<string[]> {
-		const raw = await this.storage.getItemAsync(INDEX);
-		if (!raw) return [];
 		// An index that will not parse, and one that parses to anything but a
 		// list of hub ids, are the same thing: neither names a hub anyone could
 		// open. Both read as empty, so list() shows an empty roster and the user
 		// can save a hub again; failing instead would leave an app with a
-		// damaged index no way back in.
-		let ids: unknown;
-		try {
-			ids = JSON.parse(raw);
-		} catch {
-			return [];
-		}
-		if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && /^[a-zA-Z0-9-]+$/.test(id))) return [];
-		return ids;
+		// damaged index no way back in. savedIds() reports the same damage so
+		// the launch sweep leaves pending deletions alone.
+		return parseSavedIds(await this.storage.getItemAsync(INDEX)) ?? [];
+	}
+	/** The saved id index, or null when the stored index cannot be read as a
+	 * list. The launch sweep must not treat an unreadable index as empty. */
+	async savedIds(): Promise<string[] | null> {
+		return parseSavedIds(await this.storage.getItemAsync(INDEX));
 	}
 	private async read(id: string): Promise<(HubProfile & { token: string }) | null> {
 		const raw = await this.storage.getItemAsync(key(id));

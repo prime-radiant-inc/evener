@@ -833,7 +833,7 @@ func publishedChannel(channel string) bool {
 // channelAllowsTipMove reports whether channel publishes mutable tips that may
 // advance between Plan and post-install verification.
 func channelAllowsTipMove(channel string) bool {
-	return channel == "snapshot"
+	return buildinfo.ChannelAllowsTipMove(channel)
 }
 
 func noCrossPlatformSourceMessage(name, goos, goarch string) string {

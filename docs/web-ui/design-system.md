@@ -558,7 +558,9 @@ and a press is `--hover-2`. The selected row, the session the workspace is showi
 onto `--surface-1` with `--shadow-card-ringed` and semibold ink, the one selected-row
 recipe `Tree` and `ListRow` share. `Tree` owns the inset, all three states, the press and
 the nested levels' guide rails (§3); the rail contributes row content only. Section
-headings stay full-bleed above the rows.
+headings stay full-bleed above the rows. On desktop, the session list and transcript
+scroll independently. Rows below the fold, including their unread labels, never
+extend the page or move the composer out of view.
 
 Settings → Appearance → Session list style saves a browser-local choice for the
 current layout: phone, tablet, or desktop. Automatic clears that layout's override.

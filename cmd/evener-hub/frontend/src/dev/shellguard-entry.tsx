@@ -146,6 +146,9 @@ function sessionValue(projectKey: string, projectName: string, index: number) {
       children: [],
     };
   }
+  // An unread title below the fold exercises the scroll boundary with its
+  // screen-reader label mounted, even before anyone scrolls the rail.
+  const unread = projectKey === "p5" && index === 0;
   return {
     ref: `local:${projectKey}-s${index}`,
     host_id: "local",
@@ -154,7 +157,8 @@ function sessionValue(projectKey: string, projectName: string, index: number) {
     project: projectName,
     state: "idle",
     kind: "session",
-    live: false,
+    live: unread,
+    ...(unread && { unseen: true, turn_ended_at: "2026-10-04T23:55:00Z" }),
     tasks: { total: 100, done: 100 },
     children: [],
   };
@@ -791,6 +795,7 @@ function measureShell() {
     },
     shell: shell === null ? null : rect(shell),
     rail: rail === null ? null : rect(rail),
+    unreadTitleTop: railBody?.querySelector('[data-unread="true"]')?.getBoundingClientRect().top ?? null,
     railBody:
       railBody === null
         ? null

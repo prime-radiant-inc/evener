@@ -871,9 +871,12 @@ export {
   clipJobID,
   formatByteCount,
   formatToolDuration,
+  intentTextOf,
+  leftoverArgs,
   lineCount,
   parseArgs,
   parseJSONObject,
+  statedIntentOf,
   str,
   tailFold,
   tailFoldNote,
@@ -935,6 +938,31 @@ export {
   threadModelFromCache,
   threadModelFromCurrentState,
 } from "./transcriptCache";
+export type {
+  AppliedOutlineWrite,
+  BodyWritePlan,
+  BodyWritePlanInput,
+  EvictionBody,
+  EvictionPlan,
+  EvictionPlanInput,
+  EvictionSession,
+  OutlineWritePlan,
+  OutlineWritePlanInput,
+  TranscriptOutlineRow,
+  TranscriptTurnRow,
+} from "./transcriptCachePlanners";
+export {
+  compareOutlineRows,
+  outlineRow,
+  planBodyWrite,
+  planEviction,
+  planOutlineWrite,
+  positionKey,
+  transcriptCacheFence,
+  transcriptCacheKey,
+  transcriptFenceHolds,
+  turnRow,
+} from "./transcriptCachePlanners";
 // TranscriptDisplayConfig (an unused alias of TranscriptDisplayConfigV1) is
 // deliberately absent: the root publishes the wire type of that name from
 // types.gen, which it would shadow.

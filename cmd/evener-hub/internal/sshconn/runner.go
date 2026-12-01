@@ -312,10 +312,121 @@ func evenerCommand(path string) string {
 // rather than a word list, so it is the one argument passed through verbatim: a
 // caller using it hands the remote shell an expression to evaluate on purpose.
 func rawCommandArgv(o Options, h hostreg.Host, remote string) []string {
+	return rawCommandArgvWithOptions(o, h, remote)
+}
+
+func rawCommandArgvWithOptions(o Options, h hostreg.Host, remote string, extraOpts ...string) []string {
 	argv := sshBaseArgv(o)
+	argv = append(argv, extraOpts...)
 	argv = append(argv, sshIdentityArgv(h)...)
 	argv = append(argv, sshDest(h)...)
 	return append(argv, remote)
+}
+
+// acceptNewHostKeyKey marks a context whose first contact may accept a
+// never-seen host key when OpenSSH's effective config leaves
+// StrictHostKeyChecking at its default ("ask"). Only evener/host/attach sets it.
+type acceptNewHostKeyKey struct{}
+
+// WithAcceptNewHostKey marks ctx so an explicit Connect's initial preflight
+// contact may pass -o StrictHostKeyChecking=accept-new when ssh -G reports the
+// default "ask" policy. Explicit ssh_config policies such as
+// StrictHostKeyChecking yes are preserved.
+func WithAcceptNewHostKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, acceptNewHostKeyKey{}, true)
+}
+
+func acceptNewHostKeyFromContext(ctx context.Context) bool {
+	acceptNew, _ := ctx.Value(acceptNewHostKeyKey{}).(bool)
+	return acceptNew
+}
+
+// sshConfigDumpArgv builds the local-only
+// `ssh ... -G -v -E <log> -- <dest>` invocation used to inspect OpenSSH's
+// native effective per-host config and loaded config files without dialing.
+func sshConfigDumpArgv(o Options, h hostreg.Host, logPath string) []string {
+	argv := sshBaseArgv(o)
+	argv = append(argv, "-G")
+	if logPath != "" {
+		argv = append(argv, "-v", "-E", logPath)
+	}
+	argv = append(argv, sshIdentityArgv(h)...)
+	return append(argv, sshDest(h)...)
+}
+
+const sshReadingConfigPrefix = "debug1: Reading configuration data "
+
+// sshConfigReadFiles parses the set of configuration file paths OpenSSH logged
+// as read via `-v -E <log>`.
+func sshConfigReadFiles(logBytes []byte) map[string]struct{} {
+	files := map[string]struct{}{}
+	for line := range strings.SplitSeq(string(logBytes), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if path, ok := strings.CutPrefix(trimmed, sshReadingConfigPrefix); ok {
+			if path = strings.TrimSpace(path); path != "" {
+				files[path] = struct{}{}
+			}
+		}
+	}
+	return files
+}
+
+// sshConfigFilesLeaveHostKeyUnset reports whether every config file OpenSSH
+// loaded is readable and contains no non-comment StrictHostKeyChecking
+// directive. A loaded file that only sets unrelated options such as SendEnv
+// allows first-contact accept-new, while an unreadable file or one naming
+// StrictHostKeyChecking (for example an explicit `StrictHostKeyChecking ask`)
+// fails closed and preserves the operator's policy.
+func sshConfigFilesLeaveHostKeyUnset(loaded map[string]struct{}) bool {
+	for path := range loaded {
+		data, err := os.ReadFile(path)
+		if err != nil || sshConfigFileMentionsStrictHostKeyChecking(data) {
+			return false
+		}
+	}
+	return true
+}
+
+// sshConfigFileMentionsStrictHostKeyChecking reports whether any non-comment
+// directive line in data names StrictHostKeyChecking (with whitespace or '='
+// separation, matching ssh_config(5)).
+func sshConfigFileMentionsStrictHostKeyChecking(data []byte) bool {
+	for line := range strings.SplitSeq(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		end := strings.IndexAny(trimmed, " \t=")
+		keyword := trimmed
+		if end >= 0 {
+			keyword = trimmed[:end]
+		}
+		if strings.EqualFold(strings.Trim(keyword, `"`), "stricthostkeychecking") {
+			return true
+		}
+	}
+	return false
+}
+
+// sshConfigStrictHostKeyChecking returns the lower-cased effective
+// StrictHostKeyChecking value from `ssh -G` output, or "" when absent.
+func sshConfigStrictHostKeyChecking(out []byte) string {
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "stricthostkeychecking") {
+			return strings.ToLower(fields[1])
+		}
+	}
+	return ""
+}
+
+// rawCommandArgvWithHostKey is rawCommandArgv plus accept-new when ctx carries
+// the mark. It never disables verification.
+func rawCommandArgvWithHostKey(ctx context.Context, o Options, h hostreg.Host, remote string) []string {
+	if acceptNewHostKeyFromContext(ctx) {
+		return rawCommandArgvWithOptions(o, h, remote, "-o", "StrictHostKeyChecking=accept-new")
+	}
+	return rawCommandArgv(o, h, remote)
 }
 
 // evenerCommandArgv builds `ssh <opts> -- <dest> <evener> <args...>`. Every word
