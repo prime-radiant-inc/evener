@@ -7,6 +7,7 @@
 // Pure, so the rules live apart from how StepEvidence draws them.
 import {
 	capitalized,
+	clip,
 	delegateSendEarlierLabel,
 	diffStats,
 	editBatchDiffText,
@@ -26,6 +27,7 @@ import {
 	str,
 	toolFamily,
 	toolJSONResult,
+	TOOL_BODY_MAX_CHARS,
 	turns,
 	webFetchResult,
 	worktreeMessage,
@@ -247,7 +249,10 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 // its row's own words saying it.
 function notesEvidence(detail: ActivityDetail, agentNote: AgentNoteBody): Evidence[] {
 	const evidence: Evidence[] = [];
-	if (agentNote.intent !== undefined) evidence.push({ kind: "markdown", title: "Intent", markdown: agentNote.intent });
+	// The web's Intent field clips at the shared body budget; the same head here
+	// keeps the notes row bounded on both surfaces.
+	if (agentNote.intent !== undefined)
+		evidence.push({ kind: "markdown", title: "Intent", markdown: clip(agentNote.intent, TOOL_BODY_MAX_CHARS) });
 	if (agentNote.note !== undefined) evidence.push({ kind: "agentNote", text: agentNote.note });
 	if (agentNote.leftovers !== undefined)
 		evidence.push({

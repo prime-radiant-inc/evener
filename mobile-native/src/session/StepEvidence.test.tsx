@@ -302,6 +302,28 @@ describe("the agent's note", () => {
 		expect(painted).not.toContain(note);
 		expect(painted).toContain(clip(note, TOOL_BODY_MAX_CHARS));
 	});
+
+	// The same row's differing intent is the web body's other clipped field
+	// (notesTools.tsx clips its Intent markdown at the same budget), so a long
+	// intent must not paint an unbounded block under the note.
+	it("clips a differing intent longer than the shared body budget, as the web body does", () => {
+		const intent = "y".repeat(TOOL_BODY_MAX_CHARS + 10);
+		const detail = activityDetail({
+			id: "note-6",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			description: "Row words.",
+			argumentsJSON: JSON.stringify({ note: "Mission.", intent }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const markdown = tree.root.findAll((node) => typeof node.props.markdown === "string");
+		expect(markdown.map((node) => node.props.markdown)).not.toContain(intent);
+		expect(markdown.map((node) => node.props.markdown)).toContain(clip(intent, TOOL_BODY_MAX_CHARS));
+	});
 });
 
 describe("a step's images", () => {
