@@ -855,7 +855,7 @@ func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
 			Header:   stringArg(question, "header"),
 			Question: stringArg(question, "question"),
 		}
-		if multiSelect, ok := question["multiSelect"].(bool); ok {
+		if multiSelect, ok := question["multi_select"].(bool); ok {
 			entry.MultiSelect = multiSelect
 		}
 		if options, ok := question["options"].([]any); ok {

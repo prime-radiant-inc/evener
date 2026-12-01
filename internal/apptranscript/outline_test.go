@@ -319,10 +319,10 @@ func TestStripToOutlineAskUserKeepsLargerArguments(t *testing.T) {
 func TestStripToOutlineAskUserKeepsMultiSelect(t *testing.T) {
 	questions := []map[string]any{
 		{
-			"header":      "Pick",
-			"question":    "Which ones?",
-			"multiSelect": true,
-			"options":     []map[string]string{{"label": "A"}, {"label": "B"}},
+			"header":       "Pick",
+			"question":     "Which ones?",
+			"multi_select": true,
+			"options":      []map[string]string{{"label": "A"}, {"label": "B"}},
 		},
 	}
 	encoded, err := json.Marshal(map[string]any{"questions": questions, "padding": strings.Repeat("p", 17<<10)})

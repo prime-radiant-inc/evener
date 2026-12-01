@@ -265,3 +265,48 @@ test("hydrates an outlined scaffold disclosure when it opens", async () => {
   await waitFor(() => expect(positions).toEqual([{ entry: 1, item: 0 }]));
   expect(await screen.findByText("HYDRATED NOTES")).toBeTruthy();
 });
+
+test("hydrates an outlined memory refresh when its disclosure opens", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  const memory = outlinedItem({
+    id: "memory_1",
+    transcriptKey: "tk_memory",
+    position: { entry: 1, item: 0 },
+    type: "systemMessage",
+    eventKind: "memory-context",
+    text: "",
+    bodyBytes: 3000,
+    raw: { memoryContext: { scope: "project", state: "current", truncated: false, content: "" } },
+  });
+  const positions: unknown[] = [];
+  fake.on("evener/thread/history/items/fetch", (params) => {
+    positions.push(...params.positions);
+    return {
+      items: params.positions.map((position) => ({
+        ...wireBody(memory, "MEMORY SOURCE"),
+        type: "systemMessage",
+        eventKind: "memory-context",
+        position,
+        raw: { memoryContext: { scope: "project", state: "current", truncated: false, content: "HYDRATED INDEX" } },
+      })),
+    };
+  });
+  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+
+  render(
+    <TranscriptBody
+      model={threadOf([memory])}
+      config={preset("tools")}
+      surface="preview"
+      disclosureScope="scope"
+      hydrator={hydrator}
+    />,
+  );
+
+  const row = await screen.findByTestId("memory-context-item");
+  await user.click(row.querySelector("summary")!);
+  await waitFor(() => expect(positions).toEqual([{ entry: 1, item: 0 }]));
+  expect(await screen.findByText("HYDRATED INDEX")).toBeTruthy();
+  expect(await screen.findByText("MEMORY SOURCE")).toBeTruthy();
+});
