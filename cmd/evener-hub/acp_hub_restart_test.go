@@ -2,11 +2,13 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -86,6 +88,33 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 		})
 	}
 	awaitEcho()
+	const permission = "permission"
+	if _, err := client.TurnStart(ctx, appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: owner, ClientMutationID: "second-prompt", Input: []appwire.InputItem{{Type: "text", Text: permission}}}); err != nil {
+		t.Fatalf("start permission turn: %v", err)
+	}
+	marker := filepath.Join(stack.workDir, "tool-marker")
+	pending := func() appwire.ACPPermission {
+		t.Helper()
+		var card appwire.ACPPermission
+		testwait.Until(t, "unanswered vendor permission on the surviving owner", func() bool {
+			row, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref})
+			cards := row.Thread.Evener.PendingACPPermissions
+			if err != nil || row.Thread.Evener.InstanceID != owner || len(cards) != 1 {
+				return false
+			}
+			card = cards[0]
+			return card.RequestID != ""
+		})
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("vendor marker before decision: %v", err)
+		}
+		return card
+	}
+	offer := pending()
+	const approve = "only-once-72"
+	if !slices.ContainsFunc(offer.Options, func(o appwire.ACPPermissionOption) bool { return o.OptionID == approve }) {
+		t.Fatalf("vendor did not offer %q: %+v", approve, offer.Options)
+	}
 	if err := syscall.Kill(stack.pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -110,13 +139,30 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	t.Cleanup(func() { _ = hub.Process.Kill(); _ = hub.Wait() })
 	stack.addr = awaitHubListening(t, log.Name())
 	client = stack.dialRPC(ctx, t)
+	if got := pending(); got.RequestID != offer.RequestID || !slices.Equal(got.Options, offer.Options) {
+		t.Fatalf("restarted hub changed pending permission: before=%+v after=%+v", offer, got)
+	}
+	answer := func() error {
+		return client.Request(ctx, appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{Ref: ref, RequestID: offer.RequestID, OptionID: approve}, nil)
+	}
+	if err := answer(); err != nil {
+		t.Fatalf("resolve surviving permission: %v", err)
+	}
+	var wire appwire.WireError
+	if err := answer(); !errors.As(err, &wire) || wire.Code != appwire.CodeConflict {
+		t.Fatalf("expected duplicate permission conflict, got %v", err)
+	}
+	testwait.Until(t, "approved vendor wrote its marker", func() bool {
+		b, err := os.ReadFile(marker)
+		return err == nil && string(b) == "from-vendor"
+	})
 	awaitEcho()
 	replay := start()
 	if replay.Disposition != appwire.MutationDispositionReplayed || replay.ClientMutationID != params.ClientMutationID || replay.Thread.Evener.Ref != ref || replay.Thread.Evener.InstanceID != owner || replay.Turn.ID != first.Turn.ID || workerPID() != pid {
 		t.Fatalf("restart changed receipt or owner: ref=%q instance=%q turn=%q disposition=%q key=%q", replay.Thread.Evener.Ref, replay.Thread.Evener.InstanceID, replay.Turn.ID, replay.Disposition, replay.ClientMutationID)
 	}
 	count, err := os.ReadFile(filepath.Join(stack.workDir, "prompt-count"))
-	if err != nil || string(count) != text+"\n" {
+	if err != nil || string(count) != text+"\n"+permission+"\n" {
 		t.Fatalf("vendor dispatches = %q: %v", count, err)
 	}
 	if _, err := clientRequest[appwire.EmptyResponse](ctx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
