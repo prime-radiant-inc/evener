@@ -996,6 +996,9 @@ function assertResult(result) {
   // measurement of a loaded shell, not of an empty one that never drew the
   // rail (docs/developing-evener/testing.md's unfalsifiable-fixture trap).
   if (result.treeRows < 120) failures.push(`expected the tall tree in the page, found ${result.treeRows} rows`);
+  if (!(result.unreadTitleTop > result.viewport.height)) {
+    failures.push(`expected an unread session below the viewport, found title at ${result.unreadTitleTop}`);
+  }
   if (!result.railNewSession?.present) failures.push("the rail's New session control did not render");
   if (!result.railNewSession?.primary) {
     failures.push("the rail's New session action lost its accent-filled primary treatment");

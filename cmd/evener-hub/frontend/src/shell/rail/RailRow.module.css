@@ -306,6 +306,8 @@
  * reads as the row's title, and own the width HoverCard's block wrapper gives
  * it. The .label rule above supplies the ellipsis contract. */
 .sessionTitleButton {
+  /* Keep the absolute unread label inside its title as the rail body scrolls. */
+  position: relative;
   display: block;
   width: 100%;
   min-width: 0;
