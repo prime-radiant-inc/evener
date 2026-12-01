@@ -972,47 +972,39 @@ export async function evaluate(send, expression, { timeoutMs = CDP_EVALUATE_TRIP
 }
 
 /**
- * Retire the outgoing document's storage before the next document starts.
+ * Run one measurement in a document of its own browser context, then dispose it.
  *
- * A guard that clears storage with `Page.addScriptToEvaluateOnNewDocument`
- * clears it at the START of the new document, while the outgoing one is still
- * live and still writing: the workspace's layout save is debounced, and it is
- * also flushed on unmount, so a write from the document being replaced lands
- * after that clear and the measured page boots restoring its predecessor's
- * workspace instead of an empty one. Clear now, and stub
- * `Storage.prototype.setItem` so the outgoing document's remaining writes are
- * dropped; the new document gets a fresh realm, and therefore an unstubbed
- * prototype, at navigation. Both steps are best-effort: a document that is
- * already gone has nothing to retire, and the new-document clear still runs.
+ * A measurement must boot from empty storage. Clearing the shared origin
+ * instead is a race: the document being replaced is still live and keeps
+ * writing - the workspace's layout save is debounced, and it is also flushed on
+ * unmount - so its write lands after the clear and the measured page boots by
+ * restoring its predecessor's workspace. A fresh browser context is empty by
+ * construction, and disposing it takes every document it created with it.
  */
-export async function retireDocumentStorage(send) {
+export async function withFreshPage(cdpEndpoint, measure) {
+  const browser = await connectBrowser(cdpEndpoint);
+  let browserContextId;
+  let page;
   try {
-    await evaluate(
-      send,
-      `(() => {
-        try { localStorage.clear(); } catch {}
-        try { sessionStorage.clear(); } catch {}
-        try { Storage.prototype.setItem = () => {}; } catch {}
-      })()`,
-    );
-  } catch (error) {
-    // A page that is mid-teardown has nothing to retire; anything else means the
-    // guard is measuring pages a predecessor can still write to.
-    console.warn(`browser guard: could not retire the outgoing document's storage: ${error.message}`);
+    ({ browserContextId } = (await browser.send("Target.createBrowserContext", { disposeOnDetach: true })).result);
+    const { targetId } = (await browser.send("Target.createTarget", { url: "about:blank", browserContextId })).result;
+    page = await connectPage(cdpEndpoint, targetId);
+    try {
+      return await measure(page);
+    } finally {
+      try {
+        await clearViewportOverride(page.send);
+      } finally {
+        page.close();
+      }
+    }
+  } finally {
+    try {
+      if (browserContextId) await browser.send("Target.disposeBrowserContext", { browserContextId });
+    } finally {
+      browser.close();
+    }
   }
-}
-
-/**
- * Start the next document on empty storage, then register `extraSource` for it.
- * The two halves belong together: retiring the outgoing document's storage
- * now closes the window the start-time clear alone leaves open (see
- * retireDocumentStorage), so a caller must not register one without the other.
- */
-export async function prepareFreshDocument(send, extraSource) {
-  await retireDocumentStorage(send);
-  await send("Page.addScriptToEvaluateOnNewDocument", {
-    source: `try { localStorage.clear(); } catch {}\n${extraSource ?? ""}`,
-  });
 }
 
 /**

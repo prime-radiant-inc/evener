@@ -22,10 +22,9 @@ import {
   evaluate,
   forcePseudoStates,
   navigateTo,
-  openPage,
-  prepareFreshDocument,
   waitForFonts,
   waitForHttp,
+  withFreshPage,
 } from "../browserGuardCdp.mjs";
 import { describeBrowserStartupFailure, startBrowserGuard, waitForBrowserReady } from "../browserGuardProcess.mjs";
 import { Driver } from "../skillguard/run.mjs";
@@ -79,22 +78,16 @@ const BOOT = {
   bootLabel: "the shellguard entry global window.settledShell",
 };
 
-// One page load, one measurement: loads the harness as a new document in the
-// shared tab, with empty localStorage, at `viewport`, waits for it to settle,
-// and returns the parsed result of `expression`. Every measurement below is
-// one call to this - the per-measure differences are the viewport and the
+// One page load, one measurement: loads the harness in a document of its own
+// browser context, with empty localStorage, at `viewport`, waits for it to
+// settle, and returns the parsed result of `expression`. Every measurement below
+// is one call to this - the per-measure differences are the viewport and the
 // expression or page action, nothing else.
-async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expression) {
-  const page = await connectPage(cdpEndpoint, sharedTabId);
-  const { send } = page;
+async function measureOnPage(cdpEndpoint, vitePort, viewport, expression) {
   const hosted = viewport.duoClient === "hosted app";
   const standalone = viewport.duoClient === "Home Screen";
-  try {
-    // Every measurement shares this tab, and the outgoing document can still
-    // save its layout until the navigation replaces it, so retire its storage
-    // before the new document starts on an empty one. The script ends with
-    // this CDP session.
-    await prepareFreshDocument(send);
+  return withFreshPage(cdpEndpoint, async (page) => {
+    const { send } = page;
     if (viewport.fontSize) {
       await send("Page.addScriptToEvaluateOnNewDocument", {
         source: `localStorage.setItem('evener.prefs.fontSize', ${JSON.stringify(viewport.fontSize)});
@@ -293,11 +286,7 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
       }
     }
     return typeof expression === "function" ? await expression(page) : JSON.parse(await evaluate(send, expression));
-  } finally {
-    if (viewport.platform) await send("Emulation.setUserAgentOverride", { userAgent: "" });
-    await clearViewportOverride(send);
-    page.close();
-  }
+  });
 }
 
 async function measureDockResize(page) {
@@ -3862,7 +3851,7 @@ export async function overviewOnPage(cdpEndpoint, vitePort, viewport, theme, chi
   }
 }
 
-async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
+async function measureDuoEdgeGutter(cdpEndpoint, vitePort) {
   const readCenter = (selector) => `(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return null;
@@ -3899,46 +3888,41 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
   };
 
   async function runViewport(viewport, edge, verify) {
-    const page = await connectPage(cdpEndpoint, sharedTabId);
-    const { send } = page;
     const safeLeft = edge === "left" ? `${viewport.safeRight}px` : "0px";
     const safeRight = edge === "right" ? `${viewport.safeRight}px` : "0px";
     const minLeft = edge === "left" ? 0 : viewport.width - viewport.safeRight;
     const maxRight = edge === "left" ? viewport.safeRight : viewport.width;
-    try {
-      await prepareFreshDocument(
-        send,
-        `Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
-          const applySafeEdge = () => {
-            if (document.documentElement) {
-              document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
-              document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
-            }
-          };
-          applySafeEdge();
-          document.addEventListener('readystatechange', applySafeEdge);`,
-      );
-      await send("Emulation.setEmulatedMedia", { features: [{ name: "display-mode", value: "standalone" }] });
-      await applyViewport(send, viewport);
-      await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, BOOT);
-      await evaluate(send, "window.settledShell");
-      await evaluate(
-        send,
-        `document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
-         document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
-         window.dispatchEvent(new Event('resize'));`,
-      );
-      await waitForFonts(send);
-      await settleFiniteAnimations(send);
-      return await verify(send, minLeft, maxRight);
-    } finally {
+    return withFreshPage(cdpEndpoint, async (page) => {
+      const { send } = page;
       try {
-        await send("Emulation.setEmulatedMedia", { features: [] });
+        await send("Page.addScriptToEvaluateOnNewDocument", {
+          source: `Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
+            const applySafeEdge = () => {
+              if (document.documentElement) {
+                document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
+                document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
+              }
+            };
+            applySafeEdge();
+            document.addEventListener('readystatechange', applySafeEdge);`,
+        });
+        await send("Emulation.setEmulatedMedia", { features: [{ name: "display-mode", value: "standalone" }] });
+        await applyViewport(send, viewport);
+        await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, BOOT);
+        await evaluate(send, "window.settledShell");
+        await evaluate(
+          send,
+          `document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
+           document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
+           window.dispatchEvent(new Event('resize'));`,
+        );
+        await waitForFonts(send);
+        await settleFiniteAnimations(send);
+        return await verify(send, minLeft, maxRight);
       } finally {
-        await clearViewportOverride(send);
-        page.close();
+        await send("Emulation.setEmulatedMedia", { features: [] });
       }
-    }
+    });
   }
 
   // 1. Duo outer Home Screen (466x678, 84px right AND left gutter): Sessions
@@ -4353,36 +4337,33 @@ async function main() {
       viteDeadline.clear();
     }
     cdpEndpoint = await waitForBrowserReady(guard);
-    // The measurements share this tab, named by id: Chrome keeps listing a tab
-    // for a moment after /json/close, so "the first listed page" can be the
-    // click-geometry tab just closed, whose socket fails or never answers (#3895).
-    const sharedTab = await openPage(cdpEndpoint, "about:blank");
+    // Each measurement creates its own target in its own browser context, so it
+    // names the tab by id rather than reusing "the first listed page": Chrome
+    // keeps listing a tab for a moment after /json/close, and that listing can be
+    // the click-geometry tab just closed, whose socket fails or never answers (#3895).
     for (const duoClient of ["tab", "Home Screen", "hosted app"]) {
-      await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, { ...DUO_INNER_PORTRAIT, duoClient }, "true");
+      await measureOnPage(cdpEndpoint, vitePort, { ...DUO_INNER_PORTRAIT, duoClient }, "true");
     }
-    await measureDuoEdgeGutter(cdpEndpoint, sharedTab.id, vitePort);
+    await measureDuoEdgeGutter(cdpEndpoint, vitePort);
     console.log(`shellguard click geometry: ${JSON.stringify(await checkMovingControls(cdpEndpoint, clickControl))}`);
     const result = await measureOnPage(
       cdpEndpoint,
-      sharedTab.id,
       vitePort,
       VIEWPORT,
       "(async () => { await window.applyShellNavigationDelta(); const renders = window.measureRailRenderCounts(); return JSON.stringify({ ...window.measureShell(), paneFooters: window.measurePaneFooters(), counts: renders.counts, changedRowID: renders.changedRowID, visibleRowIDs: renders.visibleRowIDs }); })()",
     );
-    const dockResize = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, VIEWPORT, measureDockResize);
-    const floatingDock = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, VIEWPORT, measureFloatingDock);
+    const dockResize = await measureOnPage(cdpEndpoint, vitePort, VIEWPORT, measureDockResize);
+    const floatingDock = await measureOnPage(cdpEndpoint, vitePort, VIEWPORT, measureFloatingDock);
     // Both mobile measurements come from ONE page load of the emulated phone:
     // the sidebar geometry and the tap-floor audit need the same context.
     const mobile = await measureOnPage(
       cdpEndpoint,
-      sharedTab.id,
       vitePort,
       MOBILE_VIEWPORT,
       'JSON.stringify({ sidebar: { ...window.measureMobileSidebar(), railFilter: document.querySelector(\'[role="dialog"] [data-testid="rail-filter"][role="searchbox"][type="text"]\') !== null }, tap: window.measureTapTargets() })',
     );
     const phoneSearchPalette = await measureOnPage(
       cdpEndpoint,
-      sharedTab.id,
       vitePort,
       PHONE_PALETTE_VIEWPORT,
       measurePhoneSearchPalette,
@@ -4393,7 +4374,6 @@ async function main() {
     // row and the wordmark did there.
     const touchMin = await measureOnPage(
       cdpEndpoint,
-      sharedTab.id,
       vitePort,
       TOUCH_DESKTOP_VIEWPORT,
       `JSON.stringify((() => {
@@ -4419,12 +4399,11 @@ async function main() {
     // The focus-scroll guard (#6838): its own page load, because the fixture
     // scrolls the rail and inserts a block above the trigger - neither belongs
     // in the page the page-height measurement above reads.
-    const focusScroll = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, VIEWPORT, measureFocusScroll);
+    const focusScroll = await measureOnPage(cdpEndpoint, vitePort, VIEWPORT, measureFocusScroll);
     const focusScrollFailures = assertFocusScroll(focusScroll);
-    const collapsedDesktop = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, VIEWPORT, measureCollapsedChips);
+    const collapsedDesktop = await measureOnPage(cdpEndpoint, vitePort, VIEWPORT, measureCollapsedChips);
     const collapsedTouchDesktop = await measureOnPage(
       cdpEndpoint,
-      sharedTab.id,
       vitePort,
       TOUCH_DESKTOP_VIEWPORT,
       measureCollapsedChips,
@@ -4433,9 +4412,9 @@ async function main() {
       ...assertCollapsedChips(collapsedDesktop, "collapsed chips 1400px"),
       ...assertCollapsedChips(collapsedTouchDesktop, "collapsed chips 1180px touch"),
     ];
-    const tabletSplit = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, TABLET_VIEWPORT, measureTabletSplit);
+    const tabletSplit = await measureOnPage(cdpEndpoint, vitePort, TABLET_VIEWPORT, measureTabletSplit);
     const tabletSplitFailures = assertTabletSplit(tabletSplit);
-    await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, IPAD_VIEWPORT, measureWideIPad);
+    await measureOnPage(cdpEndpoint, vitePort, IPAD_VIEWPORT, measureWideIPad);
     const {
       pointer,
       narrowest,
