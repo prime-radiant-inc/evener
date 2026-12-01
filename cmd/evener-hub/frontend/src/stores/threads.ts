@@ -7934,9 +7934,16 @@ async function handleReady(
     dispatchReadyEpoch = epoch;
     await runtime.outbox.connectionReady();
     if (options?.replayAcceptedCopies) {
+      // A saved session publishes no live mutation authority, so nothing there
+      // proves a payload replay is safe; its retained copies still deserve the
+      // read-only journal ask, which names each copy's own threadId. A hub
+      // without status v1 has only the payload replay left, so it keeps the
+      // live-authority gate.
+      const savedSessionCanAskStatus = client.initializeResult?.features?.mutationStatusV1 === true;
       for (const ref of replayRefs) {
-        if (!authoritativePublishedRefs.has(ref)) continue;
-        acceptedCopyReplayRefs.add(ref);
+        const authoritative = authoritativePublishedRefs.has(ref);
+        if (authoritative) acceptedCopyReplayRefs.add(ref);
+        else if (!savedSessionCanAskStatus) continue;
         void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
       }
     }
