@@ -598,6 +598,7 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
     askPending: thread.evener.askPending ?? false,
     // Go wire-nullable-array rule: omitempty absent means empty, not missing.
     pendingEscalations: thread.evener.pendingEscalations ?? [],
+    ...(thread.evener.pendingAcpPermissions ? { pendingAcpPermissions: thread.evener.pendingAcpPermissions } : {}),
     activeTurnId: activeTurnIdFromThread(thread),
     queue: thread.evener.queue,
     pendingMutations: thread.evener.pendingMutations ?? [],

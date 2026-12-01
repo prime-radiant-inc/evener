@@ -2285,3 +2285,22 @@ describe("document chips under the agent's messages (spec 8.2)", () => {
 		});
 	});
 });
+
+it("sends the ACP option offered on this phone's session", async () => {
+	const ref = "host:workspace";
+	const served = thread(ref, "active");
+	const selected = { optionId: "permit/one.55", name: "Permit this save", kind: "allow_once" };
+	const permission = {
+		requestId: "boot.22",
+		title: "Save report",
+		options: [{ optionId: "no@5", name: "Skip save", kind: "reject_once" }, selected],
+	};
+	served.evener.pendingAcpPermissions = [permission];
+	const { tree, hub } = await mount(served);
+	const choice = pressable(tree, selected.name);
+	expect(choice).toBeDefined();
+	await act(async () => choice?.props.onPress());
+	expect(hub.requests.filter((row) => row.method === "evener/acp/permission/resolve").map((row) => row.params)).toEqual(
+		[{ ref, requestId: permission.requestId, optionId: selected.optionId }],
+	);
+});

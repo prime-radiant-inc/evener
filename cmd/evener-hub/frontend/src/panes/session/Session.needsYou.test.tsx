@@ -1048,3 +1048,38 @@ test("the phone session opens its live Jobs count from Overview above a composer
   await user.keyboard("{Escape}");
   await waitFor(() => expect(document.activeElement).toBe(overview));
 });
+
+test("live ACP choices submit the offered option to the viewed session", async () => {
+  const fake = connectReadyFakeClient();
+  const pane = attentionSession("acp", "host:workspace");
+  const ref = "host:workspace";
+  fake.on("thread/read", () => attentionRead(ref));
+  const choices: unknown[] = [];
+  fake.on("evener/acp/permission/resolve", (p) => {
+    choices.push(p);
+    return {};
+  });
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  renderAttentionSession(fake, pane);
+  await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
+  const selected = { optionId: "deny/once.9", name: "Skip this save", kind: "reject_once" };
+  const permission = {
+    requestId: "boot.17",
+    title: "Save report",
+    options: [{ optionId: "yes!36", name: "Do this save", kind: "allow_once" }, selected],
+  };
+  const target = { ref, threadId: `thr_${ref}` };
+  act(() =>
+    fake.emitNotification({
+      method: "evener/acp/permissions/changed",
+      params: { ...target, permissions: [permission] },
+    }),
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.pendingAcpPermissions).toEqual([permission]));
+  const button = screen.getByRole("button", { name: selected.name });
+
+  fireEvent.click(button);
+  await waitFor(() => expect(choices).toEqual([{ ref, requestId: permission.requestId, optionId: selected.optionId }]));
+  act(() => fake.emitNotification({ method: "evener/acp/permissions/changed", params: target }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: selected.name })).toBeNull());
+});
