@@ -591,6 +591,16 @@ export {
 } from "./memorySteps";
 export { MERMAID_FORBID_TAGS, MERMAID_SANITIZE_CONFIG } from "./mermaidSecurity";
 export type {
+  CachedItemBody,
+  CachedOutlineItem,
+  CachedSessionHeader,
+  CachedSessionMeta,
+  CachedSessionOutline,
+  CachedTurnScalars,
+  CacheFence,
+  CacheResolvedIdentity,
+  CacheSourceAuthority,
+  CacheWriteOutcome,
   CapabilitySource,
   HistoryState,
   ItemFile,
@@ -598,6 +608,8 @@ export type {
   ItemModel,
   ModelRetryState,
   OlderFrontier,
+  OutlineCacheWrite,
+  OutlineWriteMode,
   ThreadDiagnostics,
   ThreadModel,
   TurnModel,
