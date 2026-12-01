@@ -2,6 +2,7 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -384,30 +385,25 @@ func TestStripToOutlineBinaryAndImages(t *testing.T) {
 		{"edit_file", `{"file_path":"docs/guide.md","old_string":"a","new_string":"b"}`, "edited docs/guide.md -> docs/screenshot.png\n", "docs/guide.md", nil},
 		{"grep", `{"pattern":"screenshot"}`, "docs/guide.md:3: docs/screenshot.png\n", `"screenshot"`, nil},
 		{"web_fetch", `{"url":"https://example.test/guide"}`, "<img src=\"/img/hero.png\">\n", "https://example.test/guide", nil},
-		{"exec_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "", []string{"plot.png"}},
-		{"run_shell_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "", []string{"plot.png"}},
+		{"exec_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "exec_command", []string{"plot.png"}},
+		{"run_shell_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "run_shell_command", []string{"plot.png"}},
 		{"apply_patch", `{"patch":"*** Begin Patch\n*** Add File: plot.txt\n+x\n*** End Patch"}`, "wrote docs/chart.png\n", "plot.txt", []string{"docs/chart.png"}},
 	}
 	for _, m := range cases {
-		got = StripToOutline(appwire.ThreadItem{
+		row := StripToOutline(appwire.ThreadItem{
 			Type:          "commandExecution",
 			ToolName:      m.tool,
 			ArgumentsJSON: m.args,
 			Output:        m.out,
 		})
-		if got.OutlineMeta == nil {
+		if row.OutlineMeta == nil {
 			t.Fatalf("%s OutlineMeta = nil", m.tool)
 		}
-		if len(got.OutlineMeta.OutputImagePaths) != len(m.want) {
-			t.Fatalf("%s OutputImagePaths = %+v, want %v", m.tool, got.OutlineMeta, m.want)
+		if !slices.Equal(row.OutlineMeta.OutputImagePaths, m.want) {
+			t.Fatalf("%s OutputImagePaths = %v, want %v", m.tool, row.OutlineMeta.OutputImagePaths, m.want)
 		}
-		for i, want := range m.want {
-			if got.OutlineMeta.OutputImagePaths[i] != want {
-				t.Fatalf("%s OutputImagePaths = %v, want %v", m.tool, got.OutlineMeta.OutputImagePaths, m.want)
-			}
-		}
-		if m.tgt != "" && got.OutlineMeta.SummaryTarget != m.tgt {
-			t.Fatalf("%s SummaryTarget = %q, want %q", m.tool, got.OutlineMeta.SummaryTarget, m.tgt)
+		if row.OutlineMeta.SummaryTarget != m.tgt {
+			t.Fatalf("%s SummaryTarget = %q, want %q", m.tool, row.OutlineMeta.SummaryTarget, m.tgt)
 		}
 	}
 }

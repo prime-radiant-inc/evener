@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/searchresult"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars"
 )
@@ -1360,19 +1361,13 @@ func joinDetail(target, detail string) string {
 	return target + " · " + detail
 }
 
-// ProducesOutputImages reports whether toolName's result can name image files
-// the call wrote or produced, which is what makes its output text a source of
-// output-image paths. Full history (outputImagesForToolCall) and outline
-// extraction both scope their ScanOutputImagePaths call to this set, so a file
-// tool's preview comes from its own file argument instead of paths its result
-// happens to mention. run_shell_command is the Google surface's wire name for
-// shell, and agent/transcript.ShellToolNames treats it as the same tool.
+// ProducesOutputImages reports whether a tool's result can name files the call
+// produced. Full history (outputImagesForToolCall) and outline extraction both
+// scope their ScanOutputImagePaths call to this, so a file tool's preview comes
+// from its own file argument rather than paths its result happens to mention.
+// ShellToolNames carries the shell-family names, run_shell_command included.
 func ProducesOutputImages(toolName string) bool {
-	switch toolName {
-	case "shell", "exec_command", "run_shell_command", "apply_patch":
-		return true
-	}
-	return false
+	return toolName == "apply_patch" || slices.Contains(transcript.ShellToolNames, toolName)
 }
 
 // ScanOutputImagePaths returns up to limit unique image paths named in tool

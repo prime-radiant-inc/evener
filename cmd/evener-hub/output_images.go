@@ -58,8 +58,8 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 		addArgPath("file_path", "read-file")
 		addArgPath("path", "read-file")
 	}
-	// Output-derived paths come only from tools whose results name files the
-	// call produced; a file tool's preview above stays tied to its argument.
+	// File tools keep the argument-derived preview; only tools that name files
+	// they produced scan their output.
 	if apptranscript.ProducesOutputImages(toolName) {
 		source := outputImageSourceForTool(toolName)
 		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
