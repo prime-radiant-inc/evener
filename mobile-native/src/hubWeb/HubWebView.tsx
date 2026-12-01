@@ -17,13 +17,10 @@ import type { SharePort, WorkspaceShare } from "../share/sharePayload";
 import { Button } from "../sheet/Grouped";
 import { ErrorMessage, useColors } from "../ui";
 import { type ButtonFrame, CreateSessionButton, isButtonFrame } from "./CreateSessionButton";
+import { sharedHubTranscriptCache } from "./hubTranscriptCache";
 import { hubPagePath, hubPageSource } from "./hubWebPolicy";
 import { chunkBase64, type HeicEncoder, prepareSharedFile } from "./shareFilePrep";
-import {
-	type HubTranscriptCacheBackend,
-	createTranscriptCacheBridge,
-	loadHubTranscriptCacheBackend,
-} from "./transcriptCacheBridge";
+import { type HubTranscriptCacheBackend, createTranscriptCacheBridge } from "./transcriptCacheBridge";
 import {
 	type EdgeAction,
 	EdgeSessionToolbar,
@@ -119,7 +116,7 @@ export function HubWebView({
 		() =>
 			createTranscriptCacheBridge({
 				hubId: profile.id,
-				backend: transcriptCacheBackend ?? loadHubTranscriptCacheBackend,
+				backend: transcriptCacheBackend ?? sharedHubTranscriptCache(),
 				postMessage: (message) => web.current?.postMessage(JSON.stringify(message)),
 			}),
 		[profile.id, transcriptCacheBackend],

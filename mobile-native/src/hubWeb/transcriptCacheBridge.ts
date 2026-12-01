@@ -80,33 +80,6 @@ export interface TranscriptCacheBridge {
 	dispose(): void;
 }
 
-interface HubTranscriptCacheModule {
-	HubTranscriptCache?: new () => HubTranscriptCacheBackend;
-	createHubTranscriptCache?: () => HubTranscriptCacheBackend;
-	default?: new () => HubTranscriptCacheBackend;
-}
-
-/**
- * Loads the native SQLite store on the first request. The store module ships in
- * the same slice; tolerating its absence keeps this bridge compilable and
- * testable on its own. A module exporting the class, a factory, or a default
- * class plugs in without an adapter.
- */
-export async function loadHubTranscriptCacheBackend(): Promise<HubTranscriptCacheBackend | undefined> {
-	try {
-		// The native SQLite store module is added by the same slice, so the
-		// specifier stays a runtime string: the bridge compiles and tests before
-		// that module exists, and resolves it on the first request once it does.
-		const specifier = "./hubTranscriptCache";
-		const loaded = (await import(/* @vite-ignore */ specifier)) as HubTranscriptCacheModule;
-		if (typeof loaded.createHubTranscriptCache === "function") return loaded.createHubTranscriptCache();
-		const Constructor = loaded.HubTranscriptCache ?? loaded.default;
-		return Constructor === undefined ? undefined : new Constructor();
-	} catch {
-		return undefined;
-	}
-}
-
 interface InboundChunks {
 	readonly docNonce: string;
 	readonly id: string;

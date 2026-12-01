@@ -228,7 +228,7 @@ test("withdraws the share target when the composer releases it and re-announces 
   expect(targets().at(-1)).toEqual({ type: "shareTarget", path: null, from: PATH });
 });
 
-it("requires both native tokens for the SQLite cache", () => {
+test("requires both native tokens for the SQLite cache", () => {
   const userAgent = (value: string) => vi.spyOn(navigator, "userAgent", "get").mockReturnValue(value);
   userAgent("EvenerNative/1 EvenerSQLiteCache/1");
   expect(hasIPhoneSQLiteCache()).toBe(true);
@@ -244,7 +244,7 @@ it("requires both native tokens for the SQLite cache", () => {
   expect(hasIPhoneSQLiteCache()).toBe(false);
 });
 
-it("requires the native host for the SQLite cache even when both tokens are present", () => {
+test("requires the native host for the SQLite cache even when both tokens are present", () => {
   vi.stubGlobal("ReactNativeWebView", undefined);
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSQLiteCache/1");
   expect(iPhoneHost()).toBeUndefined();

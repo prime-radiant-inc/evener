@@ -1,5 +1,7 @@
 import type { CachedItemBody, CachedSessionMeta, CacheFence, OutlineCacheWrite } from "@evener/appwire-client";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { type AsyncSQLiteDatabase, HubTranscriptCache, type SQLiteParam } from "./hubTranscriptCache";
 import {
 	type HubTranscriptCacheBackend,
 	type TranscriptCacheBridge,
@@ -239,6 +241,42 @@ async function flush(): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function openTestDatabase(): AsyncSQLiteDatabase {
+	const database = new DatabaseSync(":memory:");
+	const adapter: AsyncSQLiteDatabase = {
+		async execAsync(source: string): Promise<void> {
+			database.exec(source);
+		},
+		async getAllAsync<T>(source: string, ...params: SQLiteParam[]): Promise<T[]> {
+			return database.prepare(source).all(...params) as T[];
+		},
+		async getFirstAsync<T>(source: string, ...params: SQLiteParam[]): Promise<T | null> {
+			return (database.prepare(source).get(...params) ?? null) as T | null;
+		},
+		async runAsync(source: string, ...params: SQLiteParam[]): Promise<unknown> {
+			return database.prepare(source).run(...params);
+		},
+		async withExclusiveTransactionAsync(task: (txn: AsyncSQLiteDatabase) => Promise<void>): Promise<void> {
+			database.exec("BEGIN IMMEDIATE");
+			try {
+				await task(adapter);
+				database.exec("COMMIT");
+			} catch (error) {
+				try {
+					database.exec("ROLLBACK");
+				} catch {
+					// A failed rollback must not hide the original fault.
+				}
+				throw error;
+			}
+		},
+		async closeAsync(): Promise<void> {
+			database.close();
+		},
+	};
+	return adapter;
+}
+
 it("handles only transcript cache frame types", () => {
 	const { bridge } = harness({ backend: recorder().backend });
 	expect(bridge.handleMessage({ type: "ready" })).toBe(false);
@@ -448,4 +486,14 @@ it("drops partial requests on reset and stops replying after dispose", async () 
 	disposed.bridge.handleMessage(request("readFence", { refs: [REF] }));
 	await flush();
 	expect(disposed.posted).toHaveLength(0);
+});
+
+it("round-trips through the real SQLite store", async () => {
+	const cache = new HubTranscriptCache({ open: async () => openTestDatabase() });
+	const { bridge, posted } = harness({ backend: cache });
+	bridge.handleMessage(request("readFence", { refs: [REF] }));
+	expect(await waitForReply(posted)).toEqual({ ok: true, result: fenceFor([REF]) });
+	bridge.handleMessage(request("count", {}, NONCE, "req-2"));
+	expect(await waitForReply(posted, NONCE, "req-2")).toEqual({ ok: true, result: { count: 0 } });
+	await cache.close();
 });
