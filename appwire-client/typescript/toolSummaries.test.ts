@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { expect, test } from "vitest";
-import { housekeepingAction } from "./housekeepingSteps";
+import { agentNoteBody, housekeepingAction } from "./housekeepingSteps";
 import { type ToolWireCall, toolWireCwd, toolWireStep } from "./testing/toolWireFixtures";
 import {
   filePathArg,
@@ -778,6 +778,62 @@ test("phrases a housekeeping call as its step line does", () => {
   // tell a clear from a set, so it says what the tool usually does.
   expect(housekeepingAction("notes_agent_set", {})).toBe("updated its note");
   expect(housekeepingAction("compact_context", {})).toBe("asked for a context compaction");
+});
+
+// What a notes_agent_set body shows: the note the call left, as written, and
+// the tool's confirmation only when the body does not already show the note.
+// Both surfaces read this one decision (the web's NotesAgentSetBody and the
+// phone's step evidence), so the two bodies cannot tell different stories.
+test("decides what a notes_agent_set body shows", () => {
+  const note = "Mission.\nNow: working.";
+  const nudge = "You have now made this same call and received the identical result 2 times in a row.";
+
+  // The stored whiteboard leads; the argument copy and the routine
+  // confirmation fall away.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note: "older argument copy" }),
+      output: "Agent note recorded.",
+      raw: { agentNote: note },
+    }),
+  ).toEqual({ known: true, note });
+  // A row whose arguments were not retained still shows what the note says.
+  expect(agentNoteBody({ output: "Agent note recorded.", raw: { agentNote: note } })).toEqual({ known: true, note });
+  // Before the result, the note the call asked to store.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note }) })).toEqual({ known: true, note });
+  // A known note hides the routine confirmation, but not the registry's
+  // repetition nudge after the blank line.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note }),
+      output: `Agent note recorded.\n\n${nudge}`,
+      raw: { agentNote: note },
+    }),
+  ).toEqual({ known: true, note, output: nudge });
+  // A cleared note is a known blank: the row's own words say it, and the body
+  // shows no note and no confirmation.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note: "" }),
+      output: "Agent note recorded.",
+      raw: { agentNote: "" },
+    }),
+  ).toEqual({ known: true });
+  // A whitespace-only note is the clearing value the server normalizes to.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note: "  " }), raw: { agentNote: "" } })).toEqual({
+    known: true,
+  });
+  // An unknown note paints the confirmation, and only that: neither arguments
+  // nor a stored note says what the note now is.
+  expect(agentNoteBody({ output: "Agent note recorded." })).toEqual({
+    known: false,
+    output: "Agent note recorded.",
+  });
+  // A failed call stored nothing, so the note it asked to store is not what
+  // the note now says.
+  expect(
+    agentNoteBody({ argumentsJSON: JSON.stringify({ note: "Drain first." }), error: "invalid arguments" }),
+  ).toEqual({ known: false });
 });
 
 test("update_goal produces distinct summaries across active, unconfigured, and terminal states", () => {

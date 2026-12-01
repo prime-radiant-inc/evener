@@ -1,3 +1,4 @@
+import type { ItemModel } from "@evener/appwire-client";
 import { subagentWireStep } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { type ToolWireCall, toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { describe, expect, it } from "vitest";
@@ -701,5 +702,69 @@ describe("memory step evidence", () => {
 		const evidence = stepEvidence(memory("memory_write", argumentsJSON));
 		expect(evidence.map((entry) => entry.kind)).toEqual(kinds);
 		expect(evidence.at(-1)).toMatchObject({ kind: "output", text: "saved" });
+	});
+});
+
+// A notes_agent_set call's body is what the note now says: the package's
+// agentNoteBody decision (the one the web's NotesAgentSetBody reads), so the
+// phone and the web paint the same thing. The note keeps its own line breaks;
+// the tool's confirmation shows only when the body does not show the note.
+describe("notes_agent_set step evidence", () => {
+	const noteStep = (over: Partial<ItemModel>) =>
+		stepEvidence({
+			label: "notes_agent_set",
+			detail: activityDetail({
+				id: "note",
+				turnId: "turn_1",
+				type: "commandExecution",
+				text: "",
+				toolName: "notes_agent_set",
+				...over,
+			}),
+		});
+
+	it("shows the note a call set, its line breaks kept, not its arguments or confirmation", () => {
+		const note = "Fixing the importer for the reporting team.\nNow: checking the exporter.\nNext: report back.";
+		expect(
+			noteStep({ argumentsJSON: JSON.stringify({ note }), output: "Agent note recorded.", raw: { agentNote: note } }),
+		).toEqual([{ kind: "agentNote", text: note }]);
+	});
+
+	it("shows the stored note on a row whose call's arguments were not retained", () => {
+		const note = "Mission.\nNow: the call item is on an earlier page.";
+		expect(noteStep({ output: "Agent note recorded.", raw: { agentNote: note } })).toEqual([
+			{ kind: "agentNote", text: note },
+		]);
+	});
+
+	it("keeps the registry's repetition nudge after the routine confirmation", () => {
+		const note = "Mission.\nNow: working.";
+		const nudge = "You have now made this same call and received the identical result 2 times in a row.";
+		expect(
+			noteStep({
+				argumentsJSON: JSON.stringify({ note }),
+				output: `Agent note recorded.\n\n${nudge}`,
+				raw: { agentNote: note },
+			}),
+		).toEqual([
+			{ kind: "agentNote", text: note },
+			{ kind: "output", text: nudge, lines: 1 },
+		]);
+	});
+
+	it("shows the confirmation when the row's note is unknown", () => {
+		// A transcript from a daemon that carries neither the call's arguments nor
+		// the stored note: the tool's confirmation is all the row can say.
+		expect(noteStep({ output: "Agent note recorded." })).toEqual([
+			{ kind: "output", text: "Agent note recorded.", lines: 1 },
+		]);
+	});
+
+	it("shows nothing for a call that cleared the note", () => {
+		// The recorded clearing call (agent/testdata/toolwire/calls.json): the
+		// stored empty note is the clear, which the row's own words say.
+		expect(
+			stepEvidence({ label: "notes_agent_set", detail: activityDetail(toolWireStep("call_notes_agent_set")) }),
+		).toEqual([]);
 	});
 });
