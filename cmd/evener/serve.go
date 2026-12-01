@@ -487,7 +487,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
 			return err
 		}
-		profile, err := acpbridge.ProfileForSession(sd, resumedMeta.ID)
+		profile, err := acpbridge.ProfileForSession(sd, resumedMeta)
 		if err != nil {
 			return err
 		}

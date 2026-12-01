@@ -62,18 +62,21 @@ type Store struct {
 	fault error
 }
 
-// ProfileForSession distinguishes a native thread (no marker) from foreign
-// state that cannot be opened. A damaged foreign thread must stay foreign.
-func ProfileForSession(stateDir, id string) (string, error) {
-	dir, err := schema.SessionDir(stateDir, id)
+// ProfileForSession returns the saved owner even when its journal cannot be
+// used. Readers may display that identity; mutations require a nil error.
+func ProfileForSession(stateDir string, meta schema.SessionMeta) (string, error) {
+	dir, err := schema.SessionDir(stateDir, meta.ID)
 	if err != nil {
-		return "", err
+		return meta.ACPHarness, err
 	}
-	j, err := readJournal(stateDir, filepath.Join(dir, "acp.json"), id)
-	if errors.Is(err, os.ErrNotExist) {
+	j, err := readJournal(stateDir, filepath.Join(dir, "acp.json"), meta.ID)
+	if errors.Is(err, os.ErrNotExist) && meta.ACPHarness == "" {
 		return "", nil
 	}
-	return j.Profile, err
+	if err != nil {
+		return meta.ACPHarness, err
+	}
+	return j.Profile, nil
 }
 
 func readJournal(stateDir, path, id string) (journal, error) {
@@ -119,7 +122,7 @@ func readJournal(stateDir, path, id string) (journal, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return j, err
 	}
-	if err == nil && (meta.ID != id || meta.ProfileID != j.Profile || meta.EnvInfo.WorkingDir != j.CWD) {
+	if err == nil && (meta.ID != id || meta.ACPHarness != j.Profile || meta.ProfileID != j.Profile || meta.EnvInfo.WorkingDir != j.CWD) {
 		return j, errors.New("ACP metadata identity mismatch")
 	}
 	return j, nil
@@ -203,7 +206,7 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 	}
 	_, err = os.Lstat(schema.SessionMetaPath(stateDir, id))
 	if errors.Is(err, os.ErrNotExist) {
-		err = schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: id, ProfileID: profile, EnvInfo: schema.EnvironmentInfo{WorkingDir: cwd}, CreatedAt: header.CreatedAt, UpdatedAt: time.Now().UTC()})
+		err = schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: id, ProfileID: profile, ACPHarness: profile, EnvInfo: schema.EnvironmentInfo{WorkingDir: cwd}, CreatedAt: header.CreatedAt, UpdatedAt: time.Now().UTC()})
 	}
 	if err != nil {
 		return err

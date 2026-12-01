@@ -259,9 +259,16 @@ func TestNativeSessionFilesNeverClaimed(t *testing.T) {
 
 func TestProfileForSessionDistinguishesAbsentFromDamagedOwner(t *testing.T) {
 	dir := t.TempDir()
-	profile, err := ProfileForSession(dir, "thread")
+	profile, err := ProfileForSession(dir, schema.SessionMeta{ID: "thread"})
 	if err != nil || profile != "" {
 		t.Fatalf("absent: %q %v", profile, err)
+	}
+	native := schema.SessionMeta{ID: "native", ProfileID: "pi"}
+	if err := schema.SaveSessionMeta(dir, native); err != nil {
+		t.Fatal(err)
+	}
+	if profile, err := ProfileForSession(dir, native); profile != "" || err != nil {
+		t.Fatalf("native with same profile: %q %v", profile, err)
 	}
 	s := openStore(t, dir)
 	if _, _, err := s.Begin("m", "hello", nil); err != nil {
@@ -270,19 +277,27 @@ func TestProfileForSessionDistinguishesAbsentFromDamagedOwner(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	profile, err = ProfileForSession(dir, "thread")
-	if err != nil || profile != "pi" {
-		t.Fatalf("owned: %q %v", profile, err)
-	}
 	meta, err := schema.LoadSessionMeta(dir, "thread")
 	if err != nil {
 		t.Fatal(err)
 	}
+	profile, err = ProfileForSession(dir, meta)
+	if err != nil || profile != "pi" {
+		t.Fatalf("owned: %q %v", profile, err)
+	}
+	meta.ACPHarness = "other"
+	if err := schema.SaveSessionMeta(dir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProfileForSession(dir, meta); err == nil {
+		t.Fatal("accepted conflicting harness")
+	}
+	meta.ACPHarness = "pi"
 	meta.ProfileID = "native"
 	if err := schema.SaveSessionMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ProfileForSession(dir, "thread"); err == nil {
+	if _, err := ProfileForSession(dir, meta); err == nil {
 		t.Fatal("accepted conflicting metadata")
 	}
 	meta.ProfileID = "pi"
@@ -307,9 +322,22 @@ func TestProfileForSessionDistinguishesAbsentFromDamagedOwner(t *testing.T) {
 		if err := os.WriteFile(path, b, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ProfileForSession(dir, "thread"); err == nil {
+		if _, err := ProfileForSession(dir, meta); err == nil {
 			t.Fatal("damaged owner classified as usable")
 		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if profile, err := ProfileForSession(dir, meta); profile != "pi" || err == nil {
+		t.Fatalf("partial foreign restore: profile=%q err=%v", profile, err)
+	}
+	if store, err := Open(dir, "thread", "pi", "/work"); err == nil {
+		_ = store.Close()
+		t.Fatal("reopened archive without its vendor receipts")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing journal replaced: %v", err)
 	}
 }
 
