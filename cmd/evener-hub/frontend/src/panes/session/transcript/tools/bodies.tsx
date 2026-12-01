@@ -25,6 +25,7 @@ import {
   tailSlice,
 } from "@evener/appwire-client";
 import { CodeBlock, DiffBlock } from "../../../../widgets";
+import { clipCodePoints } from "../clipCodePoints";
 import type { ToolRenderProps } from "../toolRenderers";
 
 interface OutputBodyProps {
@@ -95,7 +96,6 @@ export function WriteFileSourceBody({ item, live }: ToolRenderProps) {
     return <WriteFileBody item={item} live={live} />;
   }
   if (content === "") return <div data-empty-source="">Empty file</div>;
-  return (
-    <CodeBlock text={clip(content, TOOL_BODY_MAX_CHARS)} copyText={content} copyLabel="Copy source" fold={false} />
-  );
+  const preview = clipCodePoints(content, TOOL_BODY_MAX_CHARS);
+  return <CodeBlock text={preview} copyText={content} copyLabel="Copy source" fold={false} />;
 }
