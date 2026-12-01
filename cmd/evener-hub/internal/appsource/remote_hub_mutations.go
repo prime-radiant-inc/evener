@@ -127,6 +127,9 @@ func (e remoteNotSentError) Unwrap() []error { return []error{e.wire, e.cause} }
 func (s *RemoteHubSource) StartThread(ctx context.Context, params appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 	remote := params
 	remote.Source = ""
+	if remote.Harness == "" {
+		remote.Harness = "evener"
+	}
 	if params.ClientMutationID == "" {
 		var out appwire.ThreadStartResponse
 		if err := s.call(ctx, appwire.MethodThreadStart, remote, &out); err != nil {
