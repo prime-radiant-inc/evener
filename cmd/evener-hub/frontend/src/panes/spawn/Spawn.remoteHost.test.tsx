@@ -1821,6 +1821,50 @@ test("a failed catalog load leaves the draft's harness and advanced options alon
   expect(draft.fields.getState().advancedValues).toEqual({ agent: { value: "controller-agent" } });
 });
 
+test.each(["fixture", "evener"])("an unavailable ACP draft starts on %s only after recovery", async (chosen) => {
+  const user = setupUser();
+  seedSources(REMOTE_SOURCES);
+  const data = [{ id: "evener", label: "Evener", kind: "evener" }];
+  const fake = readyClient((f) =>
+    f.on("evener/host/request", ({ method }) =>
+      method === "evener/harnesses/list" ? { data: [...data] } : routedDiscoveryDefault(method),
+    ),
+  );
+  const cwd = "/srv/held-acp";
+  const draft = selectSpawnDirectory(cwd);
+  setDraftField(draft, "source", "buildbox");
+  setDraftField(draft, "harness", "fixture");
+  setDraftField(draft, "prompt", "saved task");
+  setDraftField(draft, "model", "openai/gpt-5");
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  renderSpawn(fake);
+  await settled();
+  const start = screen.getByTestId("spawn-submit") as HTMLButtonElement;
+  expect(start.disabled).toBe(true);
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expect(draft.fields.getState()).toMatchObject({ harness: "fixture", prompt: "saved task" });
+  const notice = screen.getByTestId("spawn-host-catalog-error");
+  if (chosen === "fixture") {
+    data.push({ id: chosen, label: "Reviewer", kind: "acp" });
+    await user.click(within(notice).getByRole("button", { name: "Retry" }));
+    expect(routedHostCalls(fake, "evener/harnesses/list")).toHaveLength(2);
+  } else {
+    await user.click(screen.getByText("Advanced"));
+    await user.selectOptions(screen.getByLabelText("Harness"), chosen);
+  }
+  await waitFor(() => expect(start.disabled).toBe(false));
+  await user.click(start);
+  await waitFor(() =>
+    expect(fake.calls.find((c) => c.method === "thread/start")?.params).toMatchObject({
+      source: "buildbox",
+      harness: chosen,
+      cwd,
+      input: [{ type: "text", text: "saved task" }],
+    }),
+  );
+});
+
 // A refused catalog read (the hub's forwarded-read pool was full, or the host
 // was briefly unreachable) is said, beside a Retry that reads both catalogs
 // again: nothing else re-reads them until the host changes.
