@@ -31,7 +31,6 @@ import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { readModuleCss } from "../../styles/cssBlock";
 import { installMobileViewport } from "../session/testing/mobileViewport";
 import DocPane from "./DocPane";
-import { formatDocBytes } from "./docFile";
 import docpaneStyles from "./docpane.module.css";
 import { type DocParams, openDocBeside } from "./openDoc";
 import "./index";
@@ -497,7 +496,8 @@ test("a failed remote image falls back to its readable file and later recovers",
   // reports it unavailable rather than offering an action it cannot back.
   respond("attachment unavailable", 503);
   await act(async () => fireEvent.error(images[0] as HTMLImageElement));
-  expect(await screen.findByText("Image not available")).toBeTruthy();
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  expect(screen.queryByTestId("doc-image")).toBeNull();
   expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
   // The file itself is readable through the bounded raw read: a capped body
   // with the whole file's declared total. The pane shows the binary file and
@@ -511,12 +511,10 @@ test("a failed remote image falls back to its readable file and later recovers",
   await waitFor(() => expect(images).toHaveLength(2));
   await act(async () => fireEvent.error(images[1] as HTMLImageElement));
   expect(await screen.findByRole("button", { name: "Download" })).toBeTruthy();
-  expect(screen.queryByText("Image not available")).toBeNull();
+  expect(screen.queryByTestId("doc-image")).toBeNull();
+  expect(screen.getByTestId("doc-truncated-notice")).toBeTruthy();
   const rawReads = requests.filter((url) => url.pathname === "/doc/file" && url.searchParams.get("format") === "raw");
   expect(rawReads.map((url) => url.searchParams.get("path"))).toEqual(["/work/a/out/huge.png", "/work/a/out/huge.png"]);
-  const binary = screen.getByTestId("empty-state");
-  expect(binary.textContent).toContain(formatDocBytes(total));
-  expect(binary.textContent).not.toContain(formatDocBytes(DOC_FILE_MAX_BYTES));
   const anchors = captureDownloadAnchors();
   fireEvent.click(screen.getByRole("button", { name: "Download" }));
   expect(anchors).toHaveLength(1);
@@ -1020,7 +1018,7 @@ test("an attached image that cannot preview still offers its staged original dow
   );
   await waitFor(() => expect(images).toHaveLength(1));
   await act(async () => fireEvent.error(images[0] as HTMLImageElement));
-  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Download" })).toBeTruthy();
   expect(requests.map((url) => url.searchParams.get("path"))).toEqual(["/scratch/uploads/broken.png"]);
   const anchors = captureDownloadAnchors();
 

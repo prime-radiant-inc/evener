@@ -95,8 +95,14 @@ export function useDocumentRead(
               return;
             }
             if (loaded) {
-              shownImage.current = captured.identity;
+              // A retired probe's load says nothing about what the pane shows.
+              if (canPublish()) shownImage.current = captured.identity;
               publish({ imageGeneration: attempt.generation });
+              resolve("success");
+              return;
+            }
+            // A retired probe must not fetch for a publication it cannot make.
+            if (!canPublish()) {
               resolve("success");
               return;
             }
@@ -106,7 +112,11 @@ export function useDocumentRead(
             // above the image route's own cap. A failed refresh of the image
             // already on screen keeps that image instead.
             if (captured.reference.root === "attached" || shownImage.current !== captured.identity) {
-              void readRawFile().then(resolve);
+              // An image probe carries no HTTP status, so an ordinary image the raw
+              // route has not got yet keeps its paced retries.
+              void readRawFile().then((outcome) =>
+                resolve(captured.reference.root === "attached" || outcome !== "terminal" ? outcome : "transient"),
+              );
               return;
             }
             publish(
