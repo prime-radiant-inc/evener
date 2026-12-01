@@ -26,11 +26,19 @@ import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
 import { controlsFor, recoveryFence } from "../../stores/liveControls";
 import { usePrefsStore } from "../../stores/prefs";
-import { ownerRetainedRef } from "../../stores/recoveryFence";
+import { needsHarnessReconnect, ownerRetainedRef } from "../../stores/recoveryFence";
 import { threadsStore, useThreadsStore } from "../../stores/threads";
 import { transcriptDisplayStore, useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
 import { useThreadClaim } from "../../stores/useThreadModel";
-import { Button, Cadence, EmptyState, InlineNotice, type VirtualListHandle, VisuallyHidden } from "../../widgets";
+import {
+  Button,
+  Cadence,
+  EmptyState,
+  InlineNotice,
+  useToasts,
+  type VirtualListHandle,
+  VisuallyHidden,
+} from "../../widgets";
 import { useOwnedDocument } from "../../widgets/internal/useOwnedDocument";
 import { zoomPaneCoversConversation } from "../zoom/cascadeCoverage";
 import { ACPPermissionCard } from "./ACPPermissionCard";
@@ -869,12 +877,33 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
   return (
     <>
       {showRestartNotice && <RestartRequiredNotice sessionRef={sessionRef} ownerRef={ownerRef} />}
+      {needsHarnessReconnect(model) && <HarnessReconnect key={sessionRef} sessionRef={sessionRef} />}
       {reconciliationFailed && (
         <InlineNotice live="alert" data-testid="message-recovery-pending">
           Message recovery has not completed. Sending will resume after recovery succeeds.
         </InlineNotice>
       )}
     </>
+  );
+}
+
+function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
+  const [pending, setPending] = useState(false);
+  const toasts = useToasts();
+  const reconnect = async () => {
+    setPending(true);
+    try {
+      await threadsStore.getState().reconnectHarness(sessionRef);
+    } catch (error) {
+      toasts.push("error", sessionActionError("Reconnect failed", error));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <Button data-testid="reconnect-harness" disabled={pending} onClick={() => void reconnect()}>
+      Reconnect harness
+    </Button>
   );
 }
 

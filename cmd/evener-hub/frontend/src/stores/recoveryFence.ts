@@ -80,9 +80,23 @@ export interface ResumeOnlySignals {
   mutationStateAuthoritative?: boolean;
 }
 
-export function isResumeOnly(model: Pick<ThreadModel, "resumeOnlyFoldable">, signals: ResumeOnlySignals = {}): boolean {
+type HarnessRecovery = Pick<ThreadModel, "harness" | "resumeRequired">;
+
+export function hasForeignHarness(model: Pick<ThreadModel, "harness">): boolean {
+  return !!model.harness && model.harness !== "evener";
+}
+
+export function needsHarnessReconnect(model: HarnessRecovery): boolean {
+  return hasForeignHarness(model) && model.resumeRequired === true;
+}
+
+export function isResumeOnly(
+  model: Pick<ThreadModel, "resumeOnlyFoldable"> & HarnessRecovery,
+  signals: ResumeOnlySignals = {},
+): boolean {
   return (
     model.resumeOnlyFoldable === true &&
+    !hasForeignHarness(model) &&
     signals.uncertainMessages !== true &&
     signals.stopInFlight !== true &&
     signals.queuedNonSend !== true
@@ -119,11 +133,11 @@ export function ownerRetainedRef(
 // non-send row, an unconfirmed exit, the connection fence, and a draining Stop
 // (the driver waits the drain out) - offers Send.
 export function isSendResumes(
-  model: Pick<ThreadModel, "resumeOnlyFoldable" | "status" | "parentRef">,
+  model: Pick<ThreadModel, "resumeOnlyFoldable" | "status" | "parentRef"> & HarnessRecovery,
   restartObligated: boolean,
   signals: ResumeOnlySignals = {},
 ): boolean {
-  if (!restartObligated) return false;
+  if (!restartObligated || hasForeignHarness(model)) return false;
   if (model.status.type === "restartRequired") return false;
   if (ownerRetainedRef(model, signals.mutationStateAuthoritative === true) !== undefined) return false;
   return !isResumeOnly(model, signals);

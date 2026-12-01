@@ -170,7 +170,13 @@ import {
 } from "./mutationOutboxIndexedDB";
 import { trackProjectionWork } from "./projectionWork";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
-import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
+import {
+  isRecoveryFenced,
+  isResumeOnly,
+  isSendResumes,
+  needsHarnessReconnect,
+  type ResumeOnlySignals,
+} from "./recoveryFence";
 import { createSecureUUID } from "./secureUUID";
 import { adoptSessionActivityBootGeneration } from "./sessionActivity";
 import { entryHistoryKey, type TranscriptResolvedIdentity } from "./sessionCacheSchema";
@@ -416,6 +422,7 @@ export interface ThreadsStoreState {
   // settles; a failure is published to resumeFailures rather than thrown, and
   // the identity-follow effect carries the draft and navigates.
   resumeSession(ref: string): Promise<void>;
+  reconnectHarness(ref: string): Promise<void>;
   releaseThread(ref: string): void;
   releaseThreadAndWait(ref: string): Promise<TranscriptRetirementOutcome | undefined>;
   // Additive, leaner subscription to a child thread for a delegate card's
@@ -6332,6 +6339,7 @@ function publishThreadHydration(
     capabilities: hydrated.capabilities,
     capabilitySource: hydrated.capabilitySource,
     instanceId: hydrated.instanceId,
+    ...(hydrated.harness === undefined ? {} : { harness: hydrated.harness }),
     resumeRequired: hydrated.resumeRequired,
     resumeOnlyFoldable: hydrated.resumeOnlyFoldable,
   });
@@ -8913,6 +8921,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
 
   resumeSession(ref) {
     return resumeFencedForSend(ref);
+  },
+
+  async reconnectHarness(ref) {
+    const model = threadsStore.getState().threads.get(ref);
+    if (!model || !needsHarnessReconnect(model)) return;
+    // Loading saved history must leave queued prompts for an explicit retry.
+    await cancelUnattemptedMutations(ref);
+    const client = await requireReadyClient();
+    await client.resumeThread(ref);
+    await threadsStore.getState().refreshThread(ref);
   },
 
   // A pane whose restored older rows no current-baseline statement validated
