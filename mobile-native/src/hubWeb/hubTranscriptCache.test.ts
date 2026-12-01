@@ -980,6 +980,40 @@ describe("HubTranscriptCache eviction", () => {
 		await test.close();
 	});
 
+	it("plans a body write without reading stored item body JSON", async () => {
+		const test = harness();
+		await seedSession(test.cache, "hub", "inc-1");
+		const fence = await fenceFor(test.cache, "hub", ["thread/1"]);
+		const before = test.statements.length;
+		await test.cache.putBodies("hub", cacheKeyOf("inc-1"), [body("transcript-1-0", 1, 10)], fence, ["thread/1"]);
+		const bodyReads = test.statements
+			.slice(before)
+			.filter((statement) => statement.operation === "all" && /\bitem_bodies\b/.test(statement.source));
+		expect(bodyReads.length).toBeGreaterThan(0);
+		for (const read of bodyReads) {
+			expect(read.source).not.toContain("item_json");
+			expect(read.source).not.toMatch(/\bselect\s+\*/i);
+		}
+		await test.close();
+	});
+
+	it("refreshes the owning session timestamp on a hydrated body write", async () => {
+		const test = harness({ ttlMs: 1_000 });
+		test.now = 1_000;
+		await seedSession(test.cache, "hub", "inc-1");
+		const fence = await fenceFor(test.cache, "hub", ["thread/1"]);
+		test.now = 1_900;
+		expect(
+			await test.cache.putBodies("hub", cacheKeyOf("inc-1"), [body("transcript-1-0", 1, 10)], fence, ["thread/1"]),
+		).toEqual({ outcome: "applied" });
+		// Without the body write's timestamp, the session is past the TTL here
+		// and the next write's eviction sweep would delete it.
+		test.now = 2_500;
+		await seedSession(test.cache, "hub", "inc-2", { sessionId: "session-2" });
+		expect((await test.cache.getSession("hub", cacheKeyOf("inc-1"))).session).toBeDefined();
+		await test.close();
+	});
+
 	it("deletes expired non-active sessions before any held data", async () => {
 		const test = harness({ ttlMs: 1_000 });
 		test.now = 1_000;

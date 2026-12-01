@@ -370,7 +370,7 @@ export function planEviction<Key extends string, Session extends EvictionSession
 
 export interface BodyWritePlanInput {
   readonly bodies: readonly CachedItemBody[];
-  readonly stored: ReadonlyMap<string, CachedItemBody>;
+  readonly stored: ReadonlyMap<string, Pick<CachedItemBody, "version" | "encodedBytes">>;
   readonly maxBytes: number;
 }
 

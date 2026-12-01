@@ -178,6 +178,12 @@ interface BodyRow {
 	item_json: string;
 }
 
+interface StoredBodyRow {
+	transcript_key: string;
+	version: number;
+	encoded_bytes: number;
+}
+
 interface BodyIndexRow {
 	hub_id: string;
 	cache_key: string;
@@ -380,22 +386,17 @@ export class HubTranscriptCache {
 		return rows.map((row) => JSON.parse(row.turn_json) as TranscriptTurnRow);
 	}
 
-	async #bodyRows(database: AsyncSQLiteDatabase, hubId: string, cacheKey: string): Promise<CachedItemBody[]> {
-		const rows = await database.getAllAsync<BodyRow>(
-			"SELECT * FROM item_bodies WHERE hub_id = ? AND cache_key = ?",
+	async #storedBodies(
+		database: AsyncSQLiteDatabase,
+		hubId: string,
+		cacheKey: string,
+	): Promise<Map<string, Pick<CachedItemBody, "version" | "encodedBytes">>> {
+		const rows = await database.getAllAsync<StoredBodyRow>(
+			"SELECT transcript_key, version, encoded_bytes FROM item_bodies WHERE hub_id = ? AND cache_key = ?",
 			hubId,
 			cacheKey,
 		);
-		return rows.map((row) => {
-			const stored = JSON.parse(row.item_json) as CachedItemBody;
-			return {
-				transcriptKey: row.transcript_key,
-				version: row.version,
-				item: stored.item,
-				encodedBytes: row.encoded_bytes,
-				accessedAt: row.accessed_at,
-			};
-		});
+		return new Map(rows.map((row) => [row.transcript_key, { version: row.version, encodedBytes: row.encoded_bytes }]));
 	}
 
 	async #deleteSessionRows(database: AsyncSQLiteDatabase, hubId: string, cacheKey: string): Promise<void> {
@@ -749,9 +750,7 @@ export class HubTranscriptCache {
 						return;
 					}
 					const meta = parseMeta(metaRow);
-					const storedRows = await this.#bodyRows(txn, hubId, cacheKey);
-					const stored = new Map<string, CachedItemBody>();
-					for (const row of storedRows) stored.set(row.transcriptKey, row);
+					const stored = await this.#storedBodies(txn, hubId, cacheKey);
 					const plan = planBodyWrite({ bodies, stored, maxBytes: this.#maxBytes });
 					if (plan.outcome === "skipped") {
 						outcome = "skipped";
@@ -788,7 +787,7 @@ export class HubTranscriptCache {
 						);
 					}
 					const bodyBytes = await this.#sumBodyBytes(txn, hubId, cacheKey);
-					await this.#updateMetaBody(txn, hubId, meta, bodyBytes);
+					await this.#updateMetaBody(txn, hubId, { ...meta, accessedAt: now }, bodyBytes);
 					outcome = "applied";
 				});
 				if (outcome === undefined) throw new Error("transcript cache body write did not complete");
