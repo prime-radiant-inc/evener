@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -341,34 +343,59 @@ func acceptNewHostKeyFromContext(ctx context.Context) bool {
 	return acceptNew
 }
 
-// sshHostKeyProbeConfig asks OpenSSH itself to evaluate the user's and
-// system's ssh_config files first and fall back to accept-new only in a final
-// block, so any explicit StrictHostKeyChecking directive (including "ask",
-// "yes", or "no", even inside Match final) wins ahead of the fallback.
-const sshHostKeyProbeConfig = "Include ~/.ssh/config\nInclude /etc/ssh/ssh_config\nMatch final all\n\tStrictHostKeyChecking accept-new\n"
+// buildSSHHostKeyProbeConfig builds a temporary OpenSSH config that includes
+// includePaths ahead of a trailing `Match final all` accept-new fallback. Any
+// explicit StrictHostKeyChecking directive (including "ask", "yes", or "no",
+// even inside Match final) wins ahead of the fallback.
+func buildSSHHostKeyProbeConfig(includePaths ...string) string {
+	var b strings.Builder
+	for _, p := range includePaths {
+		if p == "" || strings.ContainsAny(p, "\"\r\n") {
+			continue
+		}
+		b.WriteString("Include \"")
+		b.WriteString(p)
+		b.WriteString("\"\n")
+	}
+	b.WriteString("Match final all\n\tStrictHostKeyChecking accept-new\n")
+	return b.String()
+}
 
-// sshConfigDumpArgv builds the local-only `ssh ... -G -F <cfg> -- <dest>`
-// invocation used to inspect whether OpenSSH's effective per-host config left
-// StrictHostKeyChecking unset without dialing.
+// defaultSSHConfigProbePaths returns the controller account's OpenSSH user
+// config path (resolved from the passwd database, matching OpenSSH's own
+// lookup) followed by the system ssh_config.
+func defaultSSHConfigProbePaths() []string {
+	userCfg := "~/.ssh/config"
+	if u, err := user.Current(); err == nil && u.HomeDir != "" {
+		userCfg = filepath.Join(u.HomeDir, ".ssh", "config")
+	}
+	return []string{userCfg, "/etc/ssh/ssh_config"}
+}
+
+// sshConfigDumpArgv builds the local-only `ssh ... -G [-F <cfg>] -- <dest>`
+// invocation used to inspect OpenSSH's effective per-host config without
+// dialing. An empty configPath queries OpenSSH's native user and system config
+// loading (preserving system-mode relative includes under /etc/ssh).
 func sshConfigDumpArgv(o Options, h hostreg.Host, configPath string) []string {
 	argv := sshBaseArgv(o)
-	argv = append(argv, "-G", "-F", configPath)
+	argv = append(argv, "-G")
+	if configPath != "" {
+		argv = append(argv, "-F", configPath)
+	}
 	argv = append(argv, sshIdentityArgv(h)...)
 	return append(argv, sshDest(h)...)
 }
 
-// sshConfigAllowsAcceptNew reports whether the fallback probe's `ssh -G` output
-// resolved StrictHostKeyChecking to "accept-new". Any explicit setting ("ask",
-// "true"/"yes", "no") in ~/.ssh/config or /etc/ssh/ssh_config wins ahead of
-// the probe's trailing fallback and returns false.
-func sshConfigAllowsAcceptNew(out []byte) bool {
+// sshConfigStrictHostKeyChecking returns the lower-cased effective
+// StrictHostKeyChecking value from `ssh -G` output, or "" when absent.
+func sshConfigStrictHostKeyChecking(out []byte) string {
 	for line := range strings.SplitSeq(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && strings.EqualFold(fields[0], "stricthostkeychecking") {
-			return strings.EqualFold(fields[1], "accept-new")
+			return strings.ToLower(fields[1])
 		}
 	}
-	return false
+	return ""
 }
 
 // rawCommandArgvWithHostKey is rawCommandArgv plus accept-new when ctx carries

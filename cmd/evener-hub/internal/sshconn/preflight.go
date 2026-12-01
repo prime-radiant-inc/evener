@@ -508,24 +508,35 @@ func (m *Manager) shouldAcceptNewHostKey(ctx context.Context, host hostreg.Host)
 	if !acceptNewHostKeyFromContext(ctx) {
 		return false
 	}
+	// Query native `ssh -G` (no -F) first so OpenSSH's own user- and
+	// system-mode include resolution (including relative includes under
+	// /etc/ssh) preserves any effective policy other than "ask" (e.g.
+	// "true"/"yes", "no", "accept-new").
+	nativeOut, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, ""), nil)
+	if err != nil || sshConfigStrictHostKeyChecking(nativeOut) != "ask" {
+		return false
+	}
+	// Distinguish OpenSSH's implicit default "ask" from an explicit
+	// `StrictHostKeyChecking ask` by placing a trailing `Match final all`
+	// fallback after the user and system configs.
 	cfgFile, err := os.CreateTemp("", "evener-ssh-config-*")
 	if err != nil {
 		return false
 	}
 	cfgPath := cfgFile.Name()
 	defer func() { _ = os.Remove(cfgPath) }()
-	if _, err := cfgFile.WriteString(sshHostKeyProbeConfig); err != nil {
+	if _, err := cfgFile.WriteString(buildSSHHostKeyProbeConfig(defaultSSHConfigProbePaths()...)); err != nil {
 		_ = cfgFile.Close()
 		return false
 	}
 	if err := cfgFile.Close(); err != nil {
 		return false
 	}
-	out, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, cfgPath), nil)
+	probeOut, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, cfgPath), nil)
 	if err != nil {
 		return false
 	}
-	return sshConfigAllowsAcceptNew(out)
+	return sshConfigStrictHostKeyChecking(probeOut) == "accept-new"
 }
 
 func (m *Manager) runRemoteArgv(ctx context.Context, host hostreg.Host, remote string, argv []string) ([]byte, error) {
