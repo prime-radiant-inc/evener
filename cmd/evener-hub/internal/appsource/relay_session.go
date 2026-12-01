@@ -56,9 +56,6 @@ type relaySession struct {
 	commandOwners  int
 	readParams     appwire.ThreadReadParams
 	recovering     bool
-	// recoveryDirty marks a target recorded since the running pass planned.
-	// The pass owes it another plan; see retireRecoveryLocked.
-	recoveryDirty bool
 	// resyncPending records that the feed listeners are on was interrupted and
 	// has not yet been resumed. The next connection this session installs
 	// publishes one evener/thread/resync ahead of anything that connection
@@ -869,7 +866,6 @@ func (s *relaySession) claimRecoveryLocked() bool {
 // trusting a pass that has already planned. Guarded by s.mu.
 func (s *relaySession) planRecoveryLocked() (plan []appwire.ThreadReadParams, retiring bool) {
 	plan = s.recoveryReadPlanLocked()
-	s.recoveryDirty = false
 	if len(plan) == 0 {
 		s.recovering = false
 		return nil, true
@@ -877,26 +873,15 @@ func (s *relaySession) planRecoveryLocked() (plan []appwire.ThreadReadParams, re
 	return plan, false
 }
 
-// retireRecoveryLocked releases the claim at the end of a pass unless a read
-// recorded a target after this pass planned, and reports whether the pass owes
-// another plan. Guarded by s.mu.
-func (s *relaySession) retireRecoveryLocked() (again bool) {
-	if s.recoveryDirty {
-		s.recoveryDirty = false
-		return true
-	}
-	s.recovering = false
-	return false
-}
-
-// recordRecoveryTargetLocked stores the target a failed read owes recovery and
-// claims the pass that redials it when none is running. Recording and claiming
-// are one step, so no interleaving leaves a recorded target with no pass to
-// resume it. It reports whether the caller must run recoverCanonicalFeed.
-// Guarded by s.mu.
+// recordRecoveryTargetLocked keeps the target of a read that failed before its
+// connection existed, and claims the pass that redials it when none is running.
+// Recording and claiming are one step, so no interleaving leaves a recorded
+// target with no pass to resume it. It reports whether the caller must run
+// recoverCanonicalFeed. Guarded by s.mu.
 func (s *relaySession) recordRecoveryTargetLocked(params appwire.ThreadReadParams) bool {
-	s.readParams = params
-	s.recoveryDirty = true
+	if s.readParams.Ref == "" && s.readParams.ThreadID == "" {
+		s.readParams = params
+	}
 	if s.closed || len(s.listeners) == 0 {
 		return false
 	}
@@ -958,11 +943,8 @@ func (s *relaySession) recoverCanonicalFeed() {
 		}
 		if recovered {
 			s.mu.Lock()
-			again := s.retireRecoveryLocked()
+			s.recovering = false
 			s.mu.Unlock()
-			if again {
-				continue
-			}
 			return
 		}
 		if !backoff {

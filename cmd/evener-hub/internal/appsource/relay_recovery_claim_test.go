@@ -128,45 +128,12 @@ func TestFailedRelayReadStartsRecoveryAfterAnEmptyPlanPass(t *testing.T) {
 	}
 }
 
-// A target recorded while a pass is executing its plan must not be dropped: the
-// pass owes it another plan instead of retiring the claim.
-func TestRecoveryPassReplansForATargetRecordedWhileItRan(t *testing.T) {
-	session := newRelaySessionForTest()
-
-	var plan []appwire.ThreadReadParams
-	var retiring bool
-	withRelaySessionLock(session, func() {
-		session.claimRecoveryLocked()
-		session.readParams = appwire.ThreadReadParams{Ref: "local:thread-1"}
-		plan, retiring = session.planRecoveryLocked()
-	})
-	if retiring || len(plan) != 1 || plan[0].Ref != "local:thread-1" {
-		t.Fatalf("pass planned %+v (retiring=%v), want the stored target", plan, retiring)
-	}
-
-	// While the pass reads that target, another read fails and records one.
-	var again bool
-	withRelaySessionLock(session, func() {
-		session.recordRecoveryTargetLocked(appwire.ThreadReadParams{Ref: "local:thread-2"})
-		again = session.retireRecoveryLocked()
-	})
-	if !again {
-		t.Fatal("a pass must re-plan when a read recorded a target while it ran")
-	}
-	withRelaySessionLock(session, func() {
-		plan, _ = session.planRecoveryLocked()
-	})
-	if len(plan) != 1 || plan[0].Ref != "local:thread-2" {
-		t.Fatalf("re-plan produced %+v, want the target recorded during the pass", plan)
-	}
-}
-
 // A pass that finishes its plan with nothing recorded since releases the claim,
 // so the next session-wide poke starts a fresh pass.
 func TestRecoveryPassRetiresItsClaimWhenNothingWasRecorded(t *testing.T) {
 	session := newRelaySessionForTest()
 
-	var retiring, again, reclaimed bool
+	var retiring, reclaimed bool
 	withRelaySessionLock(session, func() {
 		session.claimRecoveryLocked()
 		session.readParams = appwire.ThreadReadParams{Ref: "local:thread-1"}
@@ -174,14 +141,11 @@ func TestRecoveryPassRetiresItsClaimWhenNothingWasRecorded(t *testing.T) {
 		if retiring {
 			return
 		}
-		again = session.retireRecoveryLocked()
+		session.recovering = false
 		reclaimed = session.claimRecoveryLocked()
 	})
 	if retiring {
 		t.Fatal("a recorded target must plan a read")
-	}
-	if again {
-		t.Fatal("a pass with nothing recorded since its plan must not re-plan")
 	}
 	if !reclaimed {
 		t.Fatal("a completed pass must release the claim")
