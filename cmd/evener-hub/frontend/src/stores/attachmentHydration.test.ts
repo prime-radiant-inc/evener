@@ -259,12 +259,16 @@ describe("AttachmentPreviewUrlCache", () => {
   test("keeps one object URL per presentation id", async () => {
     const { create } = objectUrls();
     const cache = new AttachmentPreviewUrlCache();
-    const first = cache.resolve(attachment({ presentationId: "p1" }));
+    const staged = attachment({ presentationId: "p1" });
+    const first = cache.resolve(staged);
     const again = cache.resolve(attachment({ presentationId: "p1", blob: blobOf("different bytes", "image/png") }));
 
     expect(first).toBe("blob:preview-1");
     expect(again).toBe(first);
     expect(create).toHaveBeenCalledTimes(1);
+    // The bytes a promotion carries must be the ones this URL serves, not a
+    // later staging that happened to reuse the id.
+    expect(cache.blob("p1")).toBe(staged.blob);
   });
 
   test("revokes URLs whose presentation id left the live set, and clear revokes the rest", () => {
@@ -277,12 +281,14 @@ describe("AttachmentPreviewUrlCache", () => {
     cache.retainOnly(new Set(["p2"]));
     expect(revoke).toHaveBeenCalledWith(first);
     expect(revoke).not.toHaveBeenCalledWith(second);
+    expect(cache.blob("p1")).toBeUndefined();
 
     cache.retainOnly(new Set(["p2"]));
     expect(revoke).toHaveBeenCalledTimes(1);
 
     cache.clear();
     expect(revoke).toHaveBeenCalledWith(second);
+    expect(cache.blob("p2")).toBeUndefined();
   });
 
   test("answers undefined for an attachment with no bytes", () => {
