@@ -2,6 +2,7 @@ import {
   configFingerprint,
   createTranscriptProjector,
   formatQuoteBlock,
+  needsHarnessReconnect,
   resolveEffectiveConfig,
   sessionActionError,
 } from "@evener/appwire-client";
@@ -26,7 +27,7 @@ import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
 import { controlsFor, recoveryFence } from "../../stores/liveControls";
 import { usePrefsStore } from "../../stores/prefs";
-import { needsHarnessReconnect, ownerRetainedRef } from "../../stores/recoveryFence";
+import { ownerRetainedRef } from "../../stores/recoveryFence";
 import { threadsStore, useThreadsStore } from "../../stores/threads";
 import { transcriptDisplayStore, useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
 import { useThreadClaim } from "../../stores/useThreadModel";

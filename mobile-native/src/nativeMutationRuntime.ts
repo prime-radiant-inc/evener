@@ -1,7 +1,7 @@
 import { openDatabaseSync } from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import { collectAuthoritativeMutationIds } from "@evener/appwire-client";
+import { collectAuthoritativeMutationIds, needsHarnessReconnect } from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
 	DIRECT_FALLBACK_METHODS,
@@ -32,7 +32,6 @@ import {
 	MutationNotSentError,
 } from "./conversation/state/conversationMutation";
 import { MutationOutboxSQLite, type RecoveryResendCommit } from "./mutationOutboxStorage";
-import { needsHarnessReconnect } from "./session/sendAction";
 import { isSqliteStorageFailure, type SqliteSync } from "./sqliteSync";
 
 export interface NativeMutationRuntimeOptions {

@@ -46,6 +46,7 @@ import {
 	formatQuoteBlock,
 	latestTurnId,
 	mergeDraftText,
+	needsHarnessReconnect,
 	type ModelListResponse,
 	type NavigationSessionSummary,
 	translateAttachmentMarkers,
@@ -183,7 +184,7 @@ import { type FindState, newFind, matchLabel, matchPosition } from "./session/fi
 import { currentLevel, displayForLevel, levelToast } from "./session/detailLevels";
 import { detailLevels } from "./session/nativeDetailLevels";
 import { type OfflineTarget, offlineRequest } from "./outbox/offlineSend";
-import { composerPlaceholder, needsHarnessReconnect, sendAction, sendLabel } from "./session/sendAction";
+import { composerPlaceholder, sendAction, sendLabel } from "./session/sendAction";
 import { NotesBar } from "./session/NotesBar";
 import { type NotesHost, notesHosts } from "./session/NotesSheet";
 import { SessionHeader, useHeaderHiding } from "./session/SessionHeader";

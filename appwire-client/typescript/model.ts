@@ -400,6 +400,15 @@ export function comparePositions(left: ThreadItemPosition | undefined, right: Th
  * `"unknown"` and `"none"` are sentinels the source never returns. */
 export type OlderFrontier = "unknown" | "none" | (string & {});
 
+export function hasForeignHarness(thread: Pick<ThreadModel, "harness">): boolean {
+  return !!thread.harness && thread.harness !== "evener";
+}
+
+/** A saved foreign thread must reconnect before either client may submit a prompt. */
+export function needsHarnessReconnect(thread: Pick<ThreadModel, "harness" | "resumeRequired">): boolean {
+  return hasForeignHarness(thread) && thread.resumeRequired === true;
+}
+
 export interface ThreadModel {
   ref: string;
   servingFacts?: HistoryServingFacts;

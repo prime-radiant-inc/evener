@@ -13,7 +13,9 @@
 
 import {
   BROWSER_SEND_QUEUE_POLICY,
+  hasForeignHarness,
   NO_ACTIVE_TURN,
+  needsHarnessReconnect,
   type SendQueueDecision,
   type SendQueueRecovery,
   type SessionControls,
@@ -21,14 +23,7 @@ import {
   sessionControls,
   type ThreadModel,
 } from "@evener/appwire-client";
-import {
-  hasForeignHarness,
-  isRecoveryFenced,
-  isResumeOnly,
-  isSendResumes,
-  needsHarnessReconnect,
-  type ResumeOnlySignals,
-} from "./recoveryFence";
+import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
 import { sendDrivenModel, threadsStore } from "./threads";
 
 export type SessionControl = keyof SessionControls["reason"];

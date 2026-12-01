@@ -1,4 +1,4 @@
-import type { ThreadModel } from "@evener/appwire-client";
+import { hasForeignHarness, type ThreadModel } from "@evener/appwire-client";
 
 // The recovery fence. A session carrying a restart-blocking
 // obligation (a Stop in flight, or a snapshot the daemon reports as
@@ -81,14 +81,6 @@ export interface ResumeOnlySignals {
 }
 
 type HarnessRecovery = Pick<ThreadModel, "harness" | "resumeRequired">;
-
-export function hasForeignHarness(model: Pick<ThreadModel, "harness">): boolean {
-  return !!model.harness && model.harness !== "evener";
-}
-
-export function needsHarnessReconnect(model: HarnessRecovery): boolean {
-  return hasForeignHarness(model) && model.resumeRequired === true;
-}
 
 export function isResumeOnly(
   model: Pick<ThreadModel, "resumeOnlyFoldable"> & HarnessRecovery,

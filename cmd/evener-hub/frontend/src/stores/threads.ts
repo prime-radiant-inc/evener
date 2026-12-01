@@ -4,6 +4,7 @@ import {
   type ImageMarkerRange,
   isTurnError,
   liveBootGeneration,
+  needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
   TURN_CONTINUATION_TEXT,
@@ -170,13 +171,7 @@ import {
 } from "./mutationOutboxIndexedDB";
 import { trackProjectionWork } from "./projectionWork";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
-import {
-  isRecoveryFenced,
-  isResumeOnly,
-  isSendResumes,
-  needsHarnessReconnect,
-  type ResumeOnlySignals,
-} from "./recoveryFence";
+import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
 import { createSecureUUID } from "./secureUUID";
 import { adoptSessionActivityBootGeneration } from "./sessionActivity";
 import { entryHistoryKey, type TranscriptResolvedIdentity } from "./sessionCacheSchema";

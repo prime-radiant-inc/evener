@@ -22,6 +22,7 @@ import {
   attachmentMarkerKey,
   decideSteerRoute,
   type FileMentionTarget,
+  hasForeignHarness,
   markerText,
   mergeDraftText,
   mergeSlashCommands,
@@ -65,7 +66,7 @@ import {
   recoveryFence,
 } from "../../../stores/liveControls";
 import { prefsStore, usePrefsStore } from "../../../stores/prefs";
-import { hasForeignHarness, type ResumeOnlySignals } from "../../../stores/recoveryFence";
+import type { ResumeOnlySignals } from "../../../stores/recoveryFence";
 import { hasQueuedNonSend, useThreadsStore } from "../../../stores/threads";
 import {
   Button,

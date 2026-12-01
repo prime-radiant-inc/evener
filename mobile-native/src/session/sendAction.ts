@@ -2,6 +2,7 @@
 // connection state, and the recovery action allowed by the session owner.
 import {
 	NATIVE_SEND_QUEUE_POLICY,
+	needsHarnessReconnect,
 	sendQueueGate,
 	type SendQueueRecovery,
 	type ThreadModel,
@@ -11,10 +12,6 @@ import { ownPendingSend, type PendingTurnEntry } from "@evener/appwire-client/st
 export type SendAction = "send" | "queue" | "resume" | "none";
 
 export type SendSource = Pick<ThreadModel, "status" | "capabilities" | "resumeRequired" | "harness">;
-
-export function needsHarnessReconnect(thread: Pick<SendSource, "harness" | "resumeRequired">): boolean {
-	return thread.resumeRequired === true && !!thread.harness && thread.harness !== "evener";
-}
 
 export function nativeSendQueueRecovery(conversation: SendSource): SendQueueRecovery {
 	if (needsHarnessReconnect(conversation)) return { kind: "blocked" };
