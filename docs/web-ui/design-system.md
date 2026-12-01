@@ -1925,8 +1925,12 @@ for the complete per-pose edge map and native bridge behavior.
   WebView (omitting its in-header close control) and delegates its `Hide
   Overview` and `Sessions` edge actions to native `EdgeSessionToolbar` through
   the `IPhoneSessionsToolbar` bridge.
-- **Touch reading and navigation chrome.** Native `EdgeSessionToolbar` remains
-  mounted while non-modal menus open so edge actions never vanish on menu tap.
+- **Touch reading and navigation chrome.** The conversation reader's native
+  `EdgeSessionToolbar` remains mounted while non-modal menus open so reader
+  edge actions stay visible on menu tap, whereas `IPhoneSessionsToolbar` (the
+  Sessions drawer, Overview, launcher, and navigation edge toolbar) yields its
+  native actions while a foreground floating layer such as a session row menu
+  or confirmation owns focus and restores them when that layer closes.
   The scroll-revealed `Add a note...` pill carries an opaque surface with a
   border and shadow so transcript text never bleeds through. Touch Welcome panes
   omit desktop keyboard shortcut hints (`FINE_HOVER_POINTER_QUERY`), and
@@ -1938,15 +1942,15 @@ for the complete per-pose edge map and native bridge behavior.
   backdrops, and mobile Overview `.mobilePortal` span `100dvh` (`100vh`
   fallback). Bounded `side="bottom"` `Sheet` panels keep their own `max-height`
   (`min(480px, 100vh)`) and anchor via `position: absolute` to the bottom edge
-  of the `100dvh` `.scrim`, and the mobile `DirectoryPicker` `.panel` anchors
-  inside the `100dvh` `.scrim` via `position: absolute` with
-  `env(safe-area-inset-top, 0px)`, horizontal safe gutters (`--home-safe-left`
-  and `--home-safe-right`), and `var(--keyboard-inset, 0px)`. Duo inner
-  landscape reclaims the full height (`safe-area-inset-top: 0px`) and inner
-  portrait paints seamlessly from the translucent status cluster down to the
-  physical bottom edge. `useKeyboardInset` measures against the rendered mobile
-  shell element, and top-pinned surfaces (mobile Overview `.head`, `Banner`,
-  and standalone `DirectoryPicker`) reserve `env(safe-area-inset-top, 0px)`.
+  of the `100dvh` `.scrim`; `DirectoryPicker` panel placement follows §3
+  (anchoring inside the `100dvh` `.scrim` with safe-area and keyboard insets at
+  CSS viewport widths up to `899px` and staying centered and bounded at wider
+  widths such as `951×669` Duo landscape). Duo inner landscape reclaims the full
+  height (`safe-area-inset-top: 0px`) and inner portrait paints seamlessly from
+  the translucent status cluster down to the physical bottom edge.
+  `useKeyboardInset` measures against the rendered mobile shell element, and
+  top-pinned surfaces (mobile Overview `.head`, `Banner`, and standalone
+  `<= 899px` `DirectoryPicker`) reserve `env(safe-area-inset-top, 0px)`.
 
 ## Source Serif 4 license notice
 
