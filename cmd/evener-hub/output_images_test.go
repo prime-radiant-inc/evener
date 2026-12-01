@@ -498,3 +498,94 @@ func TestOutputImagesForToolCallRepairableMalformedReadFile(t *testing.T) {
 		t.Fatalf("repairable-malformed read_file should recover thumbnail, got %+v", imgs)
 	}
 }
+
+// countingOutputImageDecodes replaces the arguments decode behind output
+// image enrichment with one that counts every call.
+func countingOutputImageDecodes(t *testing.T) *int {
+	t.Helper()
+	original := outputImageDecodeArguments
+	calls := 0
+	outputImageDecodeArguments = func(argumentsJSON string) map[string]any {
+		calls++
+		return original(argumentsJSON)
+	}
+	t.Cleanup(func() { outputImageDecodeArguments = original })
+	return &calls
+}
+
+func TestOutputImagesForToolCallDecodesArgumentsOnlyForFileTools(t *testing.T) {
+	cwd := t.TempDir()
+	png := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0}
+	writeOutputImageFixture(t, cwd, "plot.png", png)
+
+	tests := []struct {
+		name, tool, args, output string
+		wantDecodes, wantImages  int
+	}{
+		{"write_file", "write_file", `{"file_path":"plot.png"}`, "wrote", 1, 1},
+		{"edit_file", "edit_file", `{"file_path":"plot.png"}`, "updated", 1, 1},
+		{"read_file", "read_file", `{"file_path":"plot.png"}`, "[image: png, 12 bytes]", 1, 1},
+		{"shell", "shell", `{"command":"cat > notes.md <<'EOF'\nhello\nEOF"}`, "created plot.png", 0, 1},
+		{"apply_patch", "apply_patch", `{"patch":"*** Begin Patch"}`, "created plot.png", 0, 1},
+		{"grep", "grep", `{"pattern":"png"}`, "plot.png", 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			decodes := countingOutputImageDecodes(t)
+			imgs := outputImagesForToolCall("01DOC", cwd, tt.tool, tt.args, tt.output)
+			if *decodes != tt.wantDecodes {
+				t.Fatalf("decoded arguments %d times for %s, want %d", *decodes, tt.tool, tt.wantDecodes)
+			}
+			if len(imgs) != tt.wantImages {
+				t.Fatalf("outputImagesForToolCall(%s)=%+v, want %d images", tt.tool, imgs, tt.wantImages)
+			}
+		})
+	}
+}
+
+// TestOutputImagesForToolCallNonFileToolWithMalformedArguments covers the
+// path enrichment now skips: a non-file tool never reads its arguments, so
+// arguments that do not decode at all must not cost a parse or lose the
+// output-derived image.
+func TestOutputImagesForToolCallNonFileToolWithMalformedArguments(t *testing.T) {
+	cwd := t.TempDir()
+	png := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0}
+	writeOutputImageFixture(t, cwd, "plot.png", png)
+	decodes := countingOutputImageDecodes(t)
+
+	imgs := outputImagesForToolCall("01DOC", cwd, "shell", `{command: 'cat > notes.md <<EOF`, "created plot.png")
+	if *decodes != 0 {
+		t.Fatalf("decoded arguments %d times for a shell call, want 0", *decodes)
+	}
+	if len(imgs) != 1 || imgs[0].Source != "shell-path" || imgs[0].Path != "plot.png" || imgs[0].URL == "" {
+		t.Fatalf("outputImagesForToolCall malformed shell=%+v, want one shell-path plot.png descriptor", imgs)
+	}
+}
+
+// heredocShellArguments builds a shell call whose arguments dominate the
+// payload, as a heredoc-heavy call's do.
+func heredocShellArguments() string {
+	var args strings.Builder
+	args.WriteString(`{"command":"cat > notes.md <<'EOF'`)
+	for i := range 2000 {
+		args.WriteString("\nline ")
+		args.WriteString(strconv.Itoa(i))
+	}
+	args.WriteString("\nEOF\n")
+	args.WriteString(`"}`)
+	return args.String()
+}
+
+func BenchmarkOutputImagesForToolCallHeredocShell(b *testing.B) {
+	cwd := b.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "plot.png"), []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, 0o644); err != nil {
+		b.Fatal(err)
+	}
+	arguments := heredocShellArguments()
+	b.ReportAllocs()
+	for b.Loop() {
+		if imgs := outputImagesForToolCall("01DOC", cwd, "shell", arguments, "created plot.png"); len(imgs) != 1 {
+			b.Fatalf("images=%+v, want one", imgs)
+		}
+	}
+}
