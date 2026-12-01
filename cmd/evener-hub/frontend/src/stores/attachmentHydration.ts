@@ -6,6 +6,7 @@ import {
   type InputItem,
   stripClientAttachmentMetadata,
 } from "@evener/appwire-client";
+import type { PendingPreviewAttachment } from "@evener/appwire-client/state/mutation";
 import { HydrationError } from "@evener/appwire-client/state/mutation";
 import nacl from "tweetnacl";
 import type { MutationAttachment, MutationRecord } from "./mutationOutbox";
@@ -213,11 +214,14 @@ export class AttachmentPreviewUrlCache {
     return this.#urls.size;
   }
 
-  resolve(attachment: MutationAttachment): string | undefined {
+  // An attachment that names bytes the cache already served - a promoted row
+  // re-resolving the queue row's own preview - answers with that same URL, so
+  // the identity is enough when the bytes are not staged beside it.
+  resolve(attachment: PendingPreviewAttachment): string | undefined {
     const blob = attachment.blob as Blob | undefined;
-    if (blob === undefined) return undefined;
     const existing = this.#urls.get(attachment.presentationId);
     if (existing !== undefined) return existing;
+    if (blob === undefined) return undefined;
     const url = URL.createObjectURL(blob);
     this.#urls.set(attachment.presentationId, url);
     return url;

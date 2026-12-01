@@ -4765,21 +4765,28 @@ function dehydratedAttachmentRefs(
 }
 
 // A queue preview's image, as the promoted row's own attachment. A row staged
-// on another client has no outbox Blob here, so the preview's data URL is the
-// only copy of its bytes: those bytes ride the promoted input (an item's
-// `data`) so the projection keeps the thumbnail through the promotion's
-// in-flight and refused states. A preview that is not base64-encoded carries
-// no recoverable bytes and keeps its count only.
+// on another client has no outbox Blob here, so the preview is all this client
+// holds of its bytes: an inline data URL's bytes ride the promoted input (an
+// item's `data`) so the projection keeps the thumbnail through the promotion's
+// in-flight and refused states. A preview served from an attachment carries no
+// recoverable bytes, so the attachment's identity rides instead and the
+// promoted row resolves the same preview the queue row already resolved.
 function previewImageRef(image: PendingMessageImage, marker: number): InputAttachment {
   const comma = image.src.startsWith("data:") ? image.src.indexOf(",") : -1;
   const header = comma < 0 ? "" : image.src.slice(5, comma);
   const [mediaType = "", ...parameters] = header.split(";");
+  const inline = comma >= 0 && parameters.includes("base64");
   return {
     marker,
     kind: "image",
     mediaType: mediaType || "image/png",
     ...(image.name === undefined ? {} : { name: image.name }),
-    ...(comma >= 0 && parameters.includes("base64") ? { data: image.src.slice(comma + 1) } : {}),
+    ...(inline
+      ? { data: image.src.slice(comma + 1) }
+      : {
+          ...(image.attachmentRefId === undefined ? {} : { attachmentRefId: image.attachmentRefId }),
+          ...(image.contentSha === undefined ? {} : { contentSha: image.contentSha }),
+        }),
   };
 }
 
@@ -9446,10 +9453,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         ...(sourceMutationId !== undefined ? { sourceMutationId } : {}),
         // display.text is already wire-translated; only the composer's own text
         // needs the marker translator. Local attachments stay dehydrated; a
-        // daemon-supplied preview's inline bytes ride their own items.
+        // daemon-supplied preview's inline bytes ride their own items, and one
+        // with no bytes rides the attachment identity the dehydrated builder
+        // already writes into an item's metadata.
         input: [
           ...buildDehydratedInput(display.text, refs),
-          ...buildInput("", previewRefs),
+          ...previewRefs.flatMap((preview) =>
+            preview.data === undefined && preview.attachmentRefId !== undefined
+              ? buildDehydratedInput("", [preview])
+              : buildInput("", [preview]),
+          ),
           ...buildDehydratedInput("", fileRefs, display.skillNames, display.commandNames),
         ],
       },

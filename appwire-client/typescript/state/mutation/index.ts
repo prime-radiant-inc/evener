@@ -62,6 +62,7 @@ export type {
   PendingMessageImage,
   PendingMessageState,
   PendingMessagesInput,
+  PendingPreviewAttachment,
 } from "./pendingMessages";
 export { projectPendingMessages, transcriptMutationIds } from "./pendingMessages";
 export type {
