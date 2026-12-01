@@ -317,7 +317,7 @@ export default function DocPane({ params, paneId, focused }: PaneProps<DocParams
   // missing field.
   // Only retained-root documents can be rejected by a replacement snapshot:
   // an attached upload's target is outside every served root, so the absence of
-  // a scratch directory (every remote session) says nothing about it.
+  // a scratch directory says nothing about it.
   const targetRejected =
     !retained &&
     !shellOnly &&
