@@ -1673,6 +1673,18 @@ describe("unread title weight (RailRow.module.css)", () => {
       "font-weight: var(--font-weight-bold)",
     );
   });
+
+  test("an unread title inside a selected row steps the selected semibold baseline to bold", () => {
+    // Selection already prints semibold on the row, so the rule must demand
+    // both the selected ARIA state and the unread attribute: a read selected
+    // row keeps the selectable-row recipe's semibold, and an unread
+    // unselected row keeps the base semibold rung.
+    const selectedUnread = topRuleBlock(
+      RAIL_CSS,
+      ':is([aria-selected="true"], [aria-current]:not([aria-current="false"])) .sessionTitleButton[data-unread="true"]',
+    );
+    expect(selectedUnread).toContain("font-weight: var(--font-weight-bold)");
+  });
 });
 
 describe("flat session actions (RailRow.module.css)", () => {

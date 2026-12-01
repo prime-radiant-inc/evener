@@ -327,6 +327,14 @@
   font-weight: var(--font-weight-semibold);
 }
 
+/* A selected row already prints semibold, so an unread title inside one steps
+ * to bold: with no dot carrying unread, that extra rung is what keeps selected
+ * unread apart from selected read. Only the wide non-flat rail needs it - flat
+ * rows and the phone/tablet rail already print unread at bold. */
+:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) .sessionTitleButton[data-unread="true"] {
+  font-weight: var(--font-weight-bold);
+}
+
 /* The drawn host glyph a host group row leads with (RailRow's HostGlyph):
  * a fixed-size inline mark, neutral by design - a host
  * is infrastructure, not triage, so the glyph takes the signal dot's slot
