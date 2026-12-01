@@ -1,4 +1,4 @@
-export default function assert({ rows: [active, quiet], guide, hostWidth, hostRoom }) {
+export default function assert({ rows: [active, quiet], guide, hostWidth, hostRoom, railScroll, labelTravel }) {
   const within = (value, low, high) => value >= low && value <= high;
   if (
     !within(quiet.statusHeight, 1, quiet.height) ||
@@ -13,6 +13,12 @@ export default function assert({ rows: [active, quiet], guide, hostWidth, hostRo
   }
   if (!within(hostWidth, 1, 280) || !within(hostRoom, -1, 280)) {
     return { pass: false, reason: `The remote host does not fit beside a long project name: ${JSON.stringify({ hostWidth, hostRoom })}` };
+  }
+  if (!(railScroll > 0)) {
+    return { pass: false, reason: "The test rail did not scroll" };
+  }
+  if (!within(labelTravel, railScroll - 1, railScroll + 1)) {
+    return { pass: false, reason: `The unread label moved ${labelTravel}px while its row scrolled ${railScroll}px` };
   }
   return { pass: true, reason: "the empty status line keeps the three-line rhythm and the selected row is flat" };
 }

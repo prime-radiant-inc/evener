@@ -5,7 +5,7 @@
 <title>Flat session rows</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="resolved.css">
-<style>body { font-family: var(--font-sans); } .board { width: 280px; }</style>
+<style>body { font-family: var(--font-sans); } .board { width: 280px; height: 80px; overflow-y: auto; }</style>
 </head>
 <body data-font-size="m">
 <div class="board"><div role="tree" class="tree flatTree">
@@ -16,9 +16,11 @@
 // Same Tree, title target and slots as RailRow; only the status content differs.
 const group = document.querySelector(".group");
 for (const [selected, status] of [[true, '<span class="why">Which release branch should we cut from before we publish the preview build?</span>'], [false, ""]]) {
+  const unreadLabel = selected ? '' : ' <span><span class="visuallyHidden">Unread</span></span>';
   group.insertAdjacentHTML("beforeend", `<div role="treeitem" aria-selected="${selected}" class="row">
     <span class="railRow flatSession"><span class="textCol"><span class="titleLine">
-      <button type="button" class="label sessionTitleButton"><span class="label">Compare landing workflows</span><span class="flatStatus">${status}</span><span class="meta flatMeta"><span class="metaText"><span class="time">8m</span> · <span>Release engineering and distribution project</span></span>${selected ? '<span data-host-online="true">buildbox</span>' : ''}</span></button>
+      <button type="button" class="label sessionTitleButton" ${selected ? '' : 'data-unread="true"'}>
+        <span class="label">Compare landing workflows${unreadLabel}</span><span class="flatStatus">${status}</span><span class="meta flatMeta"><span class="metaText"><span class="time">8m</span> · <span>Release engineering and distribution project</span></span>${selected ? '<span data-host-online="true">buildbox</span>' : ''}</span></button>
     </span></span><span class="rightSlot"><span class="actions"><button type="button">⋯</button></span></span></span>
   </div>`);
 }
@@ -34,7 +36,13 @@ window.measure = () => {
   });
   const host = group.querySelector("[data-host-online]").getBoundingClientRect();
   const meta = group.querySelector(".flatMeta").getBoundingClientRect();
-  return { rows, guide: getComputedStyle(group).borderLeftWidth, hostWidth: host.width, hostRoom: meta.right - host.right };
+  const board = document.querySelector(".board");
+  const unread = group.querySelector(".visuallyHidden");
+  board.scrollTop = 0;
+  const before = unread.getBoundingClientRect().top;
+  board.scrollTop = board.scrollHeight;
+  return { rows, guide: getComputedStyle(group).borderLeftWidth, hostWidth: host.width, hostRoom: meta.right - host.right,
+    railScroll: board.scrollTop, labelTravel: before - unread.getBoundingClientRect().top };
 };
 </script>
 </body>

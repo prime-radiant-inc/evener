@@ -12,6 +12,14 @@ assertion group in `run.mjs` or `shellguard-entry.tsx` changes in a way that
 could affect what it actually catches. There is no automated check that this
 file stays current; like overflowguard's copy, it is a manual discipline.
 
+## Offscreen unread session (`measureShell()` / `assertResult()`)
+
+The expanded desktop rail includes an unread session below the viewport. With
+`position: relative` removed from `.sessionTitleButton`, its absolute unread
+label escaped the rail body and the document measured 1889px in a 900px
+viewport. Restoring the declaration kept the document at 900px while the rail
+body still scrolled. Verified 2026-12-01.
+
 ## Focus-triggered scroll on a layout dismissal (`measureFocusScroll()` /
 `assertFocusScroll()`, the `window.focusScrollFixture` harness) - #6838
 
