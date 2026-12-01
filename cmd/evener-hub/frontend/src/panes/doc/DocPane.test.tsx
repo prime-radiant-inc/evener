@@ -170,6 +170,7 @@ test("a text file renders as a copyable code block, with normalized title and an
   const { pane, rerender, unmount } = renderDoc("./src//notes.txt");
   expect((await screen.findByText("plain body line")).closest("pre")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+  expect(screen.queryByRole("radiogroup")).toBeNull();
   expect(screen.getByRole("heading", { name: "notes.txt" })).toBeTruthy();
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/src/notes.txt");
   expect(requests[0]?.searchParams.get("session")).toBe(ref);
@@ -214,6 +215,46 @@ test("a markdown file uses the sanitizing Markdown widget and prose host", async
   const heading = await screen.findByRole("heading", { name: "Heading" });
   expect(heading.tagName).toBe("H1");
   expect(heading.closest(`.${docpaneStyles.markdown}`)).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Rendered" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("radio", { name: "Raw" }).getAttribute("aria-checked")).toBe("false");
+});
+test("Raw shows the exact literal source of the same read and Rendered restores the safe render", async () => {
+  const source = "# Heading\n\nbody with **weight**";
+  respond(source);
+  const { container } = renderDoc("docs/README.md");
+  await screen.findByRole("heading", { name: "Heading" });
+  const reads = requests.length;
+
+  await userEvent.click(screen.getByRole("radio", { name: "Raw" }));
+
+  expect(screen.queryByRole("heading", { name: "Heading" })).toBeNull();
+  expect(container.querySelector("pre")?.textContent).toBe(source);
+  expect(requests).toHaveLength(reads);
+
+  await userEvent.click(screen.getByRole("radio", { name: "Rendered" }));
+
+  expect(await screen.findByRole("heading", { name: "Heading" })).toBeTruthy();
+  expect(requests).toHaveLength(reads);
+});
+test("Raw survives a same-file Reload and a different file starts rendered", async () => {
+  respond("# Alpha\n\nalpha body");
+  const { container } = renderDoc("docs/readme.md");
+  await screen.findByRole("heading", { name: "Alpha" });
+  await userEvent.click(screen.getByRole("radio", { name: "Raw" }));
+  expect(container.querySelector("pre")?.textContent).toBe("# Alpha\n\nalpha body");
+  const reads = requests.length;
+
+  respond("# Beta\n\nbeta body");
+  fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+  await waitFor(() => expect(container.querySelector("pre")?.textContent).toBe("# Beta\n\nbeta body"));
+  expect(screen.getByRole("radio", { name: "Raw" }).getAttribute("aria-checked")).toBe("true");
+  expect(requests).toHaveLength(reads + 1);
+
+  respond("# Gamma\n\ngamma body");
+  await publishCWD("/work/b");
+  expect(await screen.findByRole("heading", { name: "Gamma" })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Rendered" }).getAttribute("aria-checked")).toBe("true");
+  expect(requests.map((request) => request.searchParams.get("path"))).toContain("/work/b/docs/readme.md");
 });
 test("raw HTML is neutralized", async () => {
   respond("before <img src=x onerror=alert(1)> after");
@@ -839,21 +880,22 @@ function expectDownloadAnchor(anchor: HTMLAnchorElement, path: string, name: str
   expect(anchor.getAttribute("download")).toBe(name);
 }
 
-test("a local binary file offers whole-file downloads from the body and the header", async () => {
+test("a local binary file offers one whole-file download above its content", async () => {
   ref = "local:document";
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
-  expect(await screen.findByTestId("doc-download-inline")).toBeTruthy();
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  const buttons = screen.getAllByRole("button", { name: "Download" });
+  expect(buttons).toHaveLength(1);
   const anchors = captureDownloadAnchors();
 
-  fireEvent.click(screen.getByTestId("doc-download-inline"));
-  fireEvent.click(screen.getByTestId("doc-download-header"));
+  fireEvent.click(buttons[0] as HTMLElement);
 
-  expect(anchors).toHaveLength(2);
-  for (const anchor of anchors) expectDownloadAnchor(anchor, "/work/a/out/blob.bin", "blob.bin");
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
 });
 
-test("a local truncated file offers the whole-file download beside its preview", async () => {
+test("a local truncated file keeps one whole-file download above its preview", async () => {
   ref = "local:document";
   respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
     "X-Doc-Truncated": "true",
@@ -861,29 +903,51 @@ test("a local truncated file offers the whole-file download beside its preview",
   });
   renderDoc("logs/huge.log");
   expect(await screen.findByTestId("doc-truncated-notice")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
   const anchors = captureDownloadAnchors();
 
-  fireEvent.click(screen.getByTestId("doc-download-inline"));
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
   expect(anchors).toHaveLength(1);
   expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/logs/huge.log", "huge.log");
 });
 
-test("a remote binary preview never offers the local-only download", async () => {
+test("a host-qualified binary preview downloads through its owning host", async () => {
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
-  expect(screen.queryByTestId("doc-download-inline")).toBeNull();
-  expect(screen.queryByTestId("doc-download-header")).toBeNull();
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
 });
 
-test("a local image's header downloads its original whole-file bytes", async () => {
+test("markdown keeps one whole-file download above the content in both modes", async () => {
+  ref = "local:document";
+  respond("# Heading\n\nbody");
+  renderDoc("docs/README.md");
+  await screen.findByRole("heading", { name: "Heading" });
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Raw" }));
+  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expect(anchors).toHaveLength(2);
+  for (const anchor of anchors) expectDownloadAnchor(anchor, "/work/a/docs/README.md", "README.md");
+});
+
+test("a local image's action area downloads its original whole-file bytes", async () => {
   ref = "local:document";
   renderDoc("out/pic.png", "image");
   await loadImage();
+  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
   const anchors = captureDownloadAnchors();
 
-  fireEvent.click(screen.getByTestId("doc-download-header"));
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
   expect(anchors).toHaveLength(1);
   expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/pic.png", "pic.png");
