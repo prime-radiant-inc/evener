@@ -71,7 +71,10 @@ without opening it.
 - Semibold = `font-weight: var(--font-weight-semibold)` on the title button
   (`RailRow.module.css` `.unreadTitle`), applied in every rail layout
   (Compact, Three lines, flat/mobile); the stacked layout's inner label span
-  inherits it.
+  inherits it. Flat rows and phone-width rails already render every title
+  semibold, so there an unread title steps one rung up to
+  `var(--font-weight-bold)` — the weight delta, not the absolute rung, is
+  the signal.
 - The row is unread when its node carries the Live bands' stamp
   (`node.unseen === true`) or the provided classifier says so; the existing
   `notStarted` gate stays.
