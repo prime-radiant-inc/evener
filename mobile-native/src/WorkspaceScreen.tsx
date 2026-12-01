@@ -14,7 +14,7 @@ import { ErrorMessage } from "./ui";
 const hubs = new HubProfiles(SecureStore);
 type Props = NativeStackScreenProps<Routes, "Workspace"> & {
 	share?: WorkspaceShare;
-	onSharePlaced?(id: string): void;
+	onSharePlaced?(id: string, path: string): void;
 	/** The one App Group directory the app's intake and this workspace read. */
 	sharePort?: SharePort;
 };
