@@ -17,7 +17,7 @@
 // control for the path it rejected.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { hasItemFailure, intentTextOf, leftoverArgs, parseArgs, str } from "@evener/appwire-client";
+import { hasItemFailure, intentDisposition, parseArgs, str } from "@evener/appwire-client";
 import { fileURLToPath } from "@evener/appwire-client/docContent";
 import { CodeBlock } from "../../../../widgets";
 import { isWebHref } from "../../../../widgets/contextcard";
@@ -69,15 +69,6 @@ function entryFor(item: ItemModel, args: Record<string, unknown>): SessionURLEnt
   return entryFromState(item.raw) ?? entryFromArgs(args);
 }
 
-// A string-typed intent is consumed whether it rides the row's intent line,
-// the Intent field, or neither; a wrong-typed one stays in the leftover block
-// so a type mismatch is never hidden.
-function consumed(keys: readonly string[], args: Record<string, unknown>): Set<string> {
-  const into = new Set(keys);
-  if (str(args, "intent") !== undefined) into.add("intent");
-  return into;
-}
-
 interface LinkParts {
   entry: SessionURLEntry | undefined;
   id: string | undefined;
@@ -88,11 +79,12 @@ interface LinkParts {
 function partsFor(item: ItemModel, idKeys: readonly string[]): LinkParts {
   const args = parseArgs(item.argumentsJSON);
   const rawId = isRecord(item.raw) ? nonblank(str(item.raw, "id")) : undefined;
+  const { text: intentText, leftovers } = intentDisposition(item, args, new Set(idKeys));
   return {
     entry: entryFor(item, args),
     id: rawId ?? nonblank(str(args, "id")),
-    intentText: intentTextOf(item, str(args, "intent")),
-    leftovers: leftoverArgs(args, consumed(idKeys, args)),
+    intentText,
+    leftovers,
   };
 }
 

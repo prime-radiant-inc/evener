@@ -868,6 +868,7 @@ export {
   clipJobID,
   formatByteCount,
   formatToolDuration,
+  intentDisposition,
   intentTextOf,
   leftoverArgs,
   lineCount,
