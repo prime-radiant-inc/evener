@@ -14,7 +14,6 @@ import (
 
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
-	"primeradiant.com/evener/internal/selfupdate"
 )
 
 // The deploy flags are validated where they are read (parseHubOptions), so a bad
@@ -485,6 +484,20 @@ func deployBinaryBuild(path string) func(ctx context.Context, goos, goarch, out 
 	}
 }
 
+// minStampLen is git's own abbreviation floor: `git rev-parse --short` never
+// emits fewer than four characters, so a shorter stamp proves nothing about
+// which commit the build came from.
+const minStampLen = 4
+
+// stampNamesRevision reports whether the linker-stamped commit names the
+// build's own vcs.revision. The stamp carries as many hex characters as the
+// checkout's core.abbrev produced — 6 in some configurations — so it is a
+// case-insensitive prefix test with no 7-character floor, unlike the release
+// channel's minimum in selfupdate.CommitIsCurrent.
+func stampNamesRevision(revision, stamped string) bool {
+	return len(stamped) >= minStampLen && len(stamped) <= len(revision) && strings.EqualFold(revision[:len(stamped)], stamped)
+}
+
 // copyDeployBinary verifies and stages one artifact. Nothing is written to out
 // until the artifact has been read and its identity and target confirmed, and
 // every fact is judged from the bytes of the one read — buildinfo included — so
@@ -555,7 +568,7 @@ func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject string
 		}
 	}
 	if buildinfo.GitSHA != "" {
-		if rev := buildSetting(info, "vcs.revision"); rev != "" && !selfupdate.CommitIsCurrent(rev, buildinfo.GitSHA) {
+		if rev := buildSetting(info, "vcs.revision"); rev != "" && !stampNamesRevision(rev, buildinfo.GitSHA) {
 			return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
 		}
 	}
