@@ -365,6 +365,8 @@ type Server struct {
 	// pending sandbox-exemption escalation (M7) to the session, unblocking the
 	// waiting tool-exec goroutine. nil when no session is attached.
 	sandboxEscalationResolveFunc func(escalationID string, approve bool) error
+	acpPermissionResolver        func(string, string) error
+	acpPermissions               []appwire.ACPPermission
 	// delegateStopFunc ends one delegate's current run at the user's request
 	// (S6). nil when no session is attached.
 	delegateStopFunc func(delegateID string) (appwire.DelegateStopOutcome, error)

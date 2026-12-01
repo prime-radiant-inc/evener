@@ -24,6 +24,7 @@ const transcriptHeaderReadBufferBytes = 64 * 1024
 
 func (s *Server) registerAppWireHandlers() {
 	router := s.appServer.Router()
+	appserver.HandleTyped(router, appwire.MethodEvenerACPPermissionResolve, s.handleAppACPPermissionResolve)
 	s.registerSessionActivityHandlers()
 	appserver.HandleTyped(router, appwire.MethodThreadList, s.handleAppThreadList)
 	appserver.HandleThreadHistory(router, s.handleAppThreadRead, s.handleAppThreadTurnsList)
