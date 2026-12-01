@@ -4,7 +4,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Thread, ThreadModel, ThreadReadResponse } from "@evener/appwire-client";
-import { bindArtifactPath, bindFilePath, DOC_FILE_MAX_BYTES } from "@evener/appwire-client/docContent";
+import {
+  bindArtifactPath,
+  bindAttachedFilePath,
+  bindFilePath,
+  DOC_FILE_MAX_BYTES,
+} from "@evener/appwire-client/docContent";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -480,11 +485,40 @@ test("image authenticated generation request, filename, no raw read and zoom beh
   await user.keyboard("{Escape}");
   expect(messages.at(-1)).toEqual({ type: "covered", active: false });
 });
-test("failed image shows an unavailable notice", async () => {
-  renderDoc("out/missing.png", "image");
-  await waitFor(() => expect(images.length).toBe(1));
+test("a failed remote image falls back to its readable file and later recovers", async () => {
+  const total = 9 * 1024 * 1024;
+  renderDoc("out/huge.png", "image");
+  await waitFor(() => expect(images).toHaveLength(1));
+  const attempted = new URL(images[0]?.src ?? "", "http://fixture");
+  expect(attempted.pathname).toBe("/doc/image");
+  expect(attempted.searchParams.get("path")).toBe("/work/a/out/huge.png");
+  // The image route cannot serve the file and the raw route is down: the pane
+  // reports it unavailable rather than offering an action it cannot back.
+  respond("attachment unavailable", 503);
   await act(async () => fireEvent.error(images[0] as HTMLImageElement));
-  expect(screen.getByText("Image not available")).toBeTruthy();
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  expect(screen.queryByTestId("doc-image")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+  // The file itself is readable through the bounded raw read: a capped body
+  // with the whole file's declared total. The pane shows the binary file and
+  // the original whole-file download, not an error.
+  respond(new Uint8Array(DOC_FILE_MAX_BYTES), 200, {
+    "Content-Type": "application/octet-stream",
+    "X-Doc-Truncated": "true",
+    "X-Doc-Total-Size": `${total}`,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+  await waitFor(() => expect(images).toHaveLength(2));
+  await act(async () => fireEvent.error(images[1] as HTMLImageElement));
+  expect(await screen.findByRole("button", { name: "Download" })).toBeTruthy();
+  expect(screen.queryByTestId("doc-image")).toBeNull();
+  expect(screen.getByTestId("doc-truncated-notice")).toBeTruthy();
+  const rawReads = requests.filter((url) => url.pathname === "/doc/file" && url.searchParams.get("format") === "raw");
+  expect(rawReads.map((url) => url.searchParams.get("path"))).toEqual(["/work/a/out/huge.png", "/work/a/out/huge.png"]);
+  const anchors = captureDownloadAnchors();
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/huge.png", "huge.png");
 });
 
 test.each(["main", "secondary"] as const)(
@@ -964,4 +998,31 @@ test("a local image's action area downloads its original whole-file bytes", asyn
 
   expect(anchors).toHaveLength(1);
   expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/pic.png", "pic.png");
+});
+
+// A composer upload's staged target is outside every served root, so a failed
+// image preview falls back to that exact target: the download offered is the
+// original staged file, not the upload's display name in the working directory.
+test("an attached image that cannot preview still offers its staged original download", async () => {
+  respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindAttachedFilePath("/scratch/uploads/broken.png", "broken.png");
+  if (!reference) throw new Error("expected an attached reference");
+  openDocBeside({ session: ref, sourcePaneId, reference });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected real document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  await waitFor(() => expect(images).toHaveLength(1));
+  await act(async () => fireEvent.error(images[0] as HTMLImageElement));
+  expect(await screen.findByRole("button", { name: "Download" })).toBeTruthy();
+  expect(requests.map((url) => url.searchParams.get("path"))).toEqual(["/scratch/uploads/broken.png"]);
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/scratch/uploads/broken.png", "broken.png");
 });
