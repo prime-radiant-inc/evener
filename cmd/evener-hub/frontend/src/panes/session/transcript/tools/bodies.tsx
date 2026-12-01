@@ -17,7 +17,10 @@ import {
   editBatchDiffText,
   editOperationsOf,
   filePathOf,
+  hasItemFailure,
+  isInProgressStatus,
   parseArgs,
+  str,
   tailFold,
   tailSlice,
 } from "@evener/appwire-client";
@@ -81,4 +84,18 @@ export function WriteFileBody({ item }: ToolRenderProps) {
   const output = item.output ?? "";
   if (output === "") return null;
   return <div>{output}</div>;
+}
+
+// WriteFileSourceBody renders a settled success's literal args.content, never
+// disk. Missing or unsettled input keeps the receipt body; empty source is
+// marked; over-budget source clips visibly.
+export function WriteFileSourceBody({ item, live }: ToolRenderProps) {
+  const content = str(parseArgs(item.argumentsJSON), "content");
+  if (content === undefined || live || isInProgressStatus(item.status) || hasItemFailure(item)) {
+    return <WriteFileBody item={item} live={live} />;
+  }
+  if (content === "") return <div data-empty-source="">Empty file</div>;
+  return (
+    <CodeBlock text={clip(content, TOOL_BODY_MAX_CHARS)} copyText={content} copyLabel="Copy source" fold={false} />
+  );
 }

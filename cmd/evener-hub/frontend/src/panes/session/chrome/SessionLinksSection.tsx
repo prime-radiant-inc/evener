@@ -9,7 +9,7 @@ import {
 } from "react";
 import { EmptyState, Eyebrow, Input, isWebHref, SegmentedControl } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { FileOpenBesideButton } from "../transcript/fileOpenBeside";
+import { FileOpenBesideButton, fileBesideReference } from "../transcript/fileOpenBeside";
 import { ActivityTime, type ActivityTimeValue, unixSecondsActivityTime } from "./activityTime";
 import styles from "./sessionlinkssection.module.css";
 
@@ -204,14 +204,10 @@ export function SessionLinksSection({
       );
     }
 
+    const reference = isFileHref(entry.url) ? fileBesideReference(fileURLToPath(entry.url), model.cwd) : undefined;
     const fileAction =
-      sourcePaneId !== undefined && isFileHref(entry.url) ? (
-        <FileOpenBesideButton
-          absPath={fileURLToPath(entry.url)}
-          sessionRef={sessionRef}
-          cwd={model.cwd}
-          sourcePaneId={sourcePaneId}
-        />
+      sourcePaneId !== undefined && reference !== undefined ? (
+        <FileOpenBesideButton reference={reference} sessionRef={sessionRef} sourcePaneId={sourcePaneId} />
       ) : undefined;
 
     return (

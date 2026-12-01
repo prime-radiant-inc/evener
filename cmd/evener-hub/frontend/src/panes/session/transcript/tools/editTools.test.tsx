@@ -1,4 +1,5 @@
 import type { ItemModel } from "@evener/appwire-client";
+import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import rawDiffStyles from "../../../../widgets/diffblock/diffblock.module.css";
@@ -168,6 +169,154 @@ test("write_file: body shows the tool's own confirmation output verbatim", () =>
   const Body = d.body!;
   render(<Body item={item({ toolName: "write_file", output: "wrote 128 bytes to new.ts" })} live={false} />);
   expect(screen.getByText("wrote 128 bytes to new.ts")).toBeTruthy();
+});
+
+test("write_file: the recorded call's body shows the submitted source literally", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const step = toolWireStep("call_write_file");
+  const recorded = JSON.parse(step.argumentsJSON ?? "{}") as { content?: string };
+  const { container } = render(<Body item={step} live={false} />);
+
+  expect(recorded.content).toBeDefined();
+  expect(container.querySelector("pre code")?.textContent).toBe(recorded.content);
+});
+
+test("write_file: a successful empty write is marked empty, distinct from a missing legacy source", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const empty = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "empty.txt", content: "" }),
+        output: "wrote 0 bytes to empty.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+  expect(empty.container.querySelector("[data-empty-source]")).toBeTruthy();
+  expect(empty.container.querySelector("pre")).toBeNull();
+  empty.unmount();
+
+  const legacy = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "empty.txt" }),
+        output: "wrote 0 bytes to empty.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+  expect(legacy.container.querySelector("[data-empty-source]")).toBeNull();
+  expect(legacy.container.querySelector("pre")).toBeNull();
+  expect(legacy.container.textContent).toBe("wrote 0 bytes to empty.txt");
+});
+
+test("write_file: source past the inline budget is clipped visibly", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const content = "x".repeat(8_001);
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "long.txt", content }),
+        output: "wrote 8001 bytes to long.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre code")?.textContent).toBe(`${"x".repeat(8_000)}…`);
+});
+
+test("write_file: a long multiline source shows its first and last lines without a second reveal", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const content = Array.from({ length: 101 }, (_, i) => `line ${i + 1}`).join("\n");
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "long.ts", content }),
+        output: "wrote 101 lines to long.ts",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+
+  const text = container.querySelector("pre code")?.textContent ?? "";
+  expect(text.startsWith("line 1\n")).toBe(true);
+  expect(text.endsWith("\nline 101")).toBe(true);
+});
+
+test("write_file: a failed write does not present its input as saved source", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "secret.ts", content: "secret source" }),
+        error: "permission denied",
+        status: "failed",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre")).toBeNull();
+  expect(container.querySelector("[data-empty-source]")).toBeNull();
+});
+
+test("write_file: an interrupted write does not present its input as saved source", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+        output: "write interrupted",
+        status: "interrupted",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre")).toBeNull();
+  expect(container.querySelector("[data-empty-source]")).toBeNull();
+});
+
+test("write_file: an inProgress write seen without live context still shows no source", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+        status: "inProgress",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre")).toBeNull();
+  expect(container.querySelector("[data-empty-source]")).toBeNull();
+});
+
+test("write_file: a pending call shows no source preview until it settles", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const pending = item({
+    toolName: "write_file",
+    argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+    status: "inProgress",
+  });
+  const view = render(<Body item={pending} live={true} />);
+  expect(view.container.querySelector("pre")).toBeNull();
+
+  view.rerender(<Body item={{ ...pending, status: "completed", output: "wrote 19 bytes to new.ts" }} live={false} />);
+  expect(view.container.querySelector("pre code")?.textContent).toBe("const ready = true;\n");
 });
 
 // --- apply_patch ------------------------------------------------------
