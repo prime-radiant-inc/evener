@@ -23,7 +23,6 @@ import {
   nativeEntryEvidenceExpression,
   preGapConnectionSet,
   readTraceFrames,
-  reconnectReadCarriesText,
   reconnectValidator,
   reduceProducedPeak,
   samplePeaksOnce,
@@ -1213,77 +1212,13 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
     expect([...preGapConnectionSet(evidence)].sort()).toEqual(["conn-1", "conn-2", "conn-3"]);
   });
 
-  test("the replacement's read must itself carry the gap turn", () => {
-    const before = [
-      readRequest("conn-1", 1),
-      readResponse("conn-1", 1, "cur-hist", history),
-      guardClose("conn-1"),
-      readRequest("conn-2", 1),
-      readResponse("conn-2", 1, cursor, history),
-    ];
-    const p = fixture("issue-8154-gap-by-push.jsonl", joinTraced(before));
-    const pushed = targetPagingEvidence("local:t", p);
-    // The replacement read predates the gap turn, which reached the model by
-    // push: the applied model can hold it while no read carried it.
-    expect(reconnectReadCarriesText(pushed, preGapConnectionSet(pushed), gap.text)).toBe(false);
-    writeFileSync(
-      p,
-      joinTraced([...before, readRequest("conn-2", 2), readResponse("conn-2", 2, cursor, gap)]),
-    );
-    const read = targetPagingEvidence("local:t", p);
-    expect(reconnectReadCarriesText(read, preGapConnectionSet(read), gap.text)).toBe(true);
-  });
-
-  test("a read on a pre-gap connection does not count as the replacement's read", () => {
-    const p = fixture(
-      "issue-8154-pre-gap-read-carries-gap.jsonl",
-      joinTraced([
-        readRequest("conn-1", 1),
-        readResponse("conn-1", 1, "cur-hist", history),
-        guardClose("conn-1"),
-        readRequest("conn-1", 2),
-        readResponse("conn-1", 2, cursor, gap),
-        readRequest("conn-2", 1),
-        readResponse("conn-2", 1, cursor, history),
-      ]),
-    );
-    const evidence = targetPagingEvidence("local:t", p);
-    expect(reconnectReadCarriesText(evidence, preGapConnectionSet(evidence), gap.text)).toBe(false);
-  });
-
-  test("a delta read that applies the gap turn counts as the replacement's read", () => {
-    const p = fixture(
-      "issue-8154-delta-carries-gap.jsonl",
-      joinTraced([
-        readRequest("conn-1", 1),
-        readResponse("conn-1", 1, "cur-hist", history),
-        guardClose("conn-1"),
-        readRequest("conn-2", 1),
-        rec({
-          connection: "conn-2",
-          direction: H2B,
-          frame: {
-            id: 1,
-            result: {
-              deltaOnly: true,
-              changes: {
-                turns: [],
-                items: [{ turnId: gap.turnId, id: gap.itemId, type: "assistant", text: gap.text }],
-              },
-            },
-          },
-        }),
-      ]),
-    );
-    const evidence = targetPagingEvidence("local:t", p);
-    expect(reconnectReadCarriesText(evidence, preGapConnectionSet(evidence), gap.text)).toBe(true);
-  });
-
-  test("a gap turn pushed over the subscription is not a read", () => {
+  test("the driver accepts a gap turn pushed over the subscription", () => {
     // The driver's offline emulation does not close an established socket
     // (run.mjs's Chrome setup), so a replacement dialled after the close keeps
     // its subscription: the hub can deliver the gap turn through
     // history/updated while the replacement has only read the history window.
+    // The pane recovers, and the Go owner's raw-trace readWindowContainsText
+    // check is what requires a read to have carried the turn.
     const before = [
       readRequest("conn-1", 1),
       readResponse("conn-1", 1, "cur-hist", history),
@@ -1309,11 +1244,7 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
       cursor: domain.cursor,
       domain,
     });
-    // The pane recovered through the subscription and the reconnect validator
-    // accepts it: this is the run the read check must still reject, and the Go
-    // owner's own trace check (readWindowContainsText) rejects it too.
     expect(check.reconnected).toBe(true);
     expect(check.appliedMatches).toBe(true);
-    expect(reconnectReadCarriesText(evidence, preGapConnectionSet(evidence), gap.text)).toBe(false);
   });
 });

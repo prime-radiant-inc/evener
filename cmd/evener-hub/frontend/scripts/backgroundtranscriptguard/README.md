@@ -89,9 +89,10 @@ those (its `conn-N` accept order). A replacement connection the app opens while
 the socket is still online therefore still counts as the reconnect, while a
 read actually served from a pre-gap connection still fails. The driver polls
 for the hub's close record, because that record is written after the browser
-has already observed the loss, and it requires a read on the replacement
-connection itself to carry the turn the client missed: a push-delivered turn
-does not prove the reconnect read caught up.
+has already observed the loss. That a read on the replacement connection
+carried the missed turn, rather than a push over the subscription, is checked
+on the raw trace by the Go owner (`readWindowContainsText` in
+`background_transcripts_browser_test.go`).
 
 ### Reading placement acceptance
 

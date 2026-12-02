@@ -2091,7 +2091,6 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   if (reconnectCheck.appliedMatches) driver.reactions.observe(applied.waitedMs);
   const reconnectTraceAfter = traceBytes();
   const reconnectedHasGap = domainContent(reconnectDomain).includes(GAP_SENTINEL);
-  const reconnectReadCarriedGap = reconnectReadCarriesText(reconnect, preGapConnections, GAP_SENTINEL);
   driver.milestone("reconnected-latest-window", {
     traceBefore: reconnectTraceBefore,
     traceAfter: reconnectTraceAfter,
@@ -2099,7 +2098,6 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     newReads: reconnectCheck.newReads,
     cursorAfter: reconnect.lastReadOlderCursor,
     hasGap: reconnectedHasGap,
-    readCarriesGap: reconnectReadCarriedGap,
   });
   if (!reconnectCheck.reconnected) {
     throw new Error("reconnect produced no new target authoritative read on a new connection");
@@ -2110,14 +2108,12 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     );
   }
   if (!reconnectedHasGap) throw new Error("the reconnect replacement window does not contain the gap turn");
-  // The model can receive the gap turn by push; only a read carrying it proves
-  // the replacement connection's authoritative read caught the client up. The
-  // Go owner requires the same read in the raw trace (readWindowContainsText in
-  // background_transcripts_browser_test.go), so this can only reject a run the
-  // test would reject anyway.
-  if (!reconnectReadCarriedGap) {
-    throw new Error("no target read on the replacement connection carries the gap turn");
-  }
+  // That a READ carried the missed turn, rather than a push over the
+  // subscription, is the Go owner's check on the raw trace
+  // (readWindowContainsText in background_transcripts_browser_test.go); a
+  // connection filter here cannot add to it, because this journey holds one
+  // page and creates the gap turn only after the hub records the old socket's
+  // close, so every read carrying that turn is already a post-gap read.
   // Page back to the formerly loaded later-page row and validate the produced
   // range in order with no duplicates. The row is checked in the RESTORED MODEL
   // (present + ordered), not by DOM visibility: after paging the whole history
@@ -3161,21 +3157,6 @@ async function waitForPreGapBoundary({ driver, readEvidence, timeoutMs = 5000, n
   return { preGapConnections, preGapReads };
 }
 
-// reconnectReadCarriesText reports whether a read on a post-gap connection
-// returned the text, in a window turn's items or, for a v5 delta read, in the
-// changes it applied. A push-delivered turn says nothing about the read: only a
-// read that itself carries the turn proves the replacement connection's
-// authoritative read caught the client up.
-function reconnectReadCarriesText(evidence, preGapConnections, text) {
-  const windows = evidence?.readResponseWindows ?? [];
-  const changes = evidence?.readResponseChanges ?? [];
-  return (evidence?.readConnections ?? []).some((connection, index) => {
-    if (preGapConnections.has(connection)) return false;
-    const items = [...(windows[index] ?? []).flatMap((turn) => turn.items ?? []), ...(changes[index]?.items ?? [])];
-    return domainContent({ items }).includes(text);
-  });
-}
-
 // scrollToTopAndWaitPage scrolls the real port to the top and waits until a NEW
 // target history page has been issued, returning updated evidence.
 async function scrollToTopAndWaitPage(driver, ref, beforePages, timeoutMs = 60000) {
@@ -3704,7 +3685,6 @@ export {
   readTraceFrames,
   reconnectPagedRange,
   reconnectPagedRangeValidator,
-  reconnectReadCarriesText,
   reconnectValidator,
   reduceProducedPeak,
   renderedOutputExpr,
