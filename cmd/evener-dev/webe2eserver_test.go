@@ -277,3 +277,17 @@ func TestInitE2EWorkspaceIgnoresAmbientGitDir(t *testing.T) {
 		t.Fatalf("ambient GIT_DIR %q was touched by git init (err=%v)", decoyGitDir, err)
 	}
 }
+
+func TestExtractDaemonPIDsMatchesLaunchAndSessionLines(t *testing.T) {
+	hubLog := strings.Join([]string{
+		"[hub] evener-hub dev listening on 127.0.0.1:4183 (run_dir=/tmp/run)",
+		"[hub] daemon launch pid=1001",
+		"[hub] daemon session=033z7k96Nj0LLiLImAqa9s pid=1001 log=/tmp/run/logs/daemon-033z7k96Nj0LLiLImAqa9s.log",
+		"[hub] daemon launch pid=1002",
+		"[hub] daemon session=01JRESUME pid=1003 log=/tmp/run/logs/daemon-01JRESUME.log",
+	}, "\n") + "\n"
+	got := extractDaemonPIDs(hubLog)
+	if want := []int{1001, 1002, 1003}; !slices.Equal(got, want) {
+		t.Fatalf("extractDaemonPIDs = %v, want %v", got, want)
+	}
+}

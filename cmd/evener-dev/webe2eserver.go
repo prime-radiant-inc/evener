@@ -410,15 +410,28 @@ func stopProcess(proc *os.Process, done <-chan struct{}, grace time.Duration) {
 	}
 }
 
-var e2eDaemonPIDPattern = regexp.MustCompile(`\bdaemon session=\S+ pid=(\d+)\b`)
+var e2eDaemonPIDPattern = regexp.MustCompile(`\bdaemon (?:launch|session=\S+) pid=(\d+)\b`)
 
-func reapHubDaemons(hubLog string) {
-	var live []*os.Process
+func extractDaemonPIDs(hubLog string) []int {
+	seen := make(map[int]struct{})
+	var pids []int
 	for _, match := range e2eDaemonPIDPattern.FindAllStringSubmatch(hubLog, -1) {
 		pid, err := strconv.Atoi(match[1])
 		if err != nil {
 			continue
 		}
+		if _, ok := seen[pid]; ok {
+			continue
+		}
+		seen[pid] = struct{}{}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+func reapHubDaemons(hubLog string) {
+	var live []*os.Process
+	for _, pid := range extractDaemonPIDs(hubLog) {
 		if proc, err := os.FindProcess(pid); err == nil {
 			_ = proc.Signal(syscall.SIGTERM)
 			live = append(live, proc)
