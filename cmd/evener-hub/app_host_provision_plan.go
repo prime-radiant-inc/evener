@@ -131,6 +131,9 @@ func (p *hubHostProvisioner) Plan(ctx context.Context, params appwire.HostProvis
 
 	localRead.Wait()
 	resp.Warnings = append(resp.Warnings, localWarnings...)
+	if supportsBundle {
+		p.supplementBundleInventory(ctx, remote, local, &inventory, &resp.Warnings)
+	}
 	resp.Items = planItems(local, inventory, supportsBundle)
 	sortPlanItems(resp.Items)
 	return resp, nil
@@ -150,6 +153,14 @@ type planInventory struct {
 	// supportsBundle reports whether the host serves the provisioning bundle,
 	// so an item only a bundle can create is never promised on an older host.
 	supportsBundle bool
+	// systemPromptErr and appendPromptModeErr are supplementary prompt-mode read
+	// failures, each scoped to the prompt rows its ambiguous mode left
+	// unmatchable.
+	systemPromptErr, appendPromptModeErr string
+	// unmatchedCredErr is why the supplementary instance listing failed, so a
+	// credential the bundle inventory never matched cannot claim the host lacks
+	// the instance that would resolve it.
+	unmatchedCredErr string
 }
 
 // inspectRemote reads the host's secret-free inventory over the attach bridge.
@@ -188,6 +199,127 @@ func populateBundleReadErrors(inv *planInventory) {
 			inv.commandsErr = warning
 		}
 	}
+}
+
+// supplementBundleInventory fills what an older HostProvisionV1 inspect omits:
+// prompt modes and addressable implicit providers. Each read fails soft, and
+// neither is sent when its gap is absent.
+func (p *hubHostProvisioner) supplementBundleInventory(
+	ctx context.Context,
+	remote *appsource.RemoteHubSource,
+	local planLocalState,
+	inventory *planInventory,
+	warnings *[]string,
+) {
+	launch := inventory.LaunchGlobal != nil &&
+		inventory.readErrors[appwire.ProvisionCategoryLaunchDefaults] == "" &&
+		((local.launch.SystemPromptMode == "inline" && inventory.LaunchGlobal.SystemPromptMode == "") ||
+			(local.launch.SystemPromptAppendMode == "inline" && inventory.LaunchGlobal.SystemPromptAppendMode == ""))
+	auth := inventory.readErrors[appwire.ProvisionCategoryCredentials] == "" &&
+		supplementaryAuthNeeded(local, inventory)
+	if !launch && !auth {
+		return
+	}
+	var wg sync.WaitGroup
+	var launchErr, authErr error
+	if launch {
+		wg.Go(func() { launchErr = p.supplementLaunchModes(ctx, remote, local, inventory) })
+	}
+	if auth {
+		wg.Go(func() { authErr = p.supplementAuthSummaries(ctx, remote, inventory) })
+	}
+	wg.Wait()
+	// The warnings are assembled in a fixed order after the reads join, so the
+	// concurrent fan-out cannot reorder the plan's reasons.
+	if launchErr != nil {
+		*warnings = append(*warnings, fmt.Sprintf("launch prompt mode: %v", launchErr))
+	}
+	if authErr != nil {
+		*warnings = append(*warnings, fmt.Sprintf("instance list: %v", authErr))
+	}
+}
+
+// supplementaryAuthNeeded reports whether the controller holds a credential or
+// signed-in Codex instance the bundle inventory never matched: an older
+// inspector could have omitted the implicit provider that resolves it.
+func supplementaryAuthNeeded(local planLocalState, inventory *planInventory) bool {
+	if local.creds != nil {
+		for _, name := range local.creds.Names() {
+			if value, ok := local.creds.Get(name); ok && classifyStoredCredential(value) != credKindUnrecognized {
+				return true
+			}
+		}
+	}
+	known := make(map[string]bool, len(inventory.Auth))
+	for _, entry := range inventory.Auth {
+		known[strings.ToLower(strings.TrimSpace(entry.Instance))] = true
+	}
+	if local.layer != nil {
+		for name := range local.layer.Providers {
+			known[strings.ToLower(name)] = true
+		}
+	}
+	for _, instance := range local.listing.Instances {
+		if instance.Auth == registry.AuthOAuthOpenAICodex && instance.HasStoredOAuth &&
+			!known[strings.ToLower(strings.TrimSpace(instance.Name))] {
+			return true
+		}
+	}
+	return false
+}
+
+// supplementLaunchModes copies only the closed prompt mode enums an older
+// inspector omitted; the host's paths and prompt text never leave it.
+func (p *hubHostProvisioner) supplementLaunchModes(
+	ctx context.Context,
+	remote *appsource.RemoteHubSource,
+	local planLocalState,
+	inventory *planInventory,
+) error {
+	var layer appwire.LaunchConfigLayer
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerLaunchGetLayer,
+		appwire.LaunchConfigGetLayerParams{CWD: "/", Layer: "global"}, &layer); err != nil {
+		reason := fmt.Sprintf("the host's prompt mode could not be read: %v", err)
+		if local.launch.SystemPromptMode == "inline" && inventory.LaunchGlobal.SystemPromptMode == "" {
+			inventory.systemPromptErr = reason
+		}
+		if local.launch.SystemPromptAppendMode == "inline" && inventory.LaunchGlobal.SystemPromptAppendMode == "" {
+			inventory.appendPromptModeErr = reason
+		}
+		return err
+	}
+	if inventory.LaunchGlobal.SystemPromptMode == "" {
+		inventory.LaunchGlobal.SystemPromptMode = layer.SystemPromptMode
+	}
+	if inventory.LaunchGlobal.SystemPromptAppendMode == "" {
+		inventory.LaunchGlobal.SystemPromptAppendMode = layer.SystemPromptAppendMode
+	}
+	return nil
+}
+
+// supplementAuthSummaries appends the instance summaries an older inspector
+// omitted, keeping every entry it already reported.
+func (p *hubHostProvisioner) supplementAuthSummaries(
+	ctx context.Context,
+	remote *appsource.RemoteHubSource,
+	inventory *planInventory,
+) error {
+	var listing appwire.InstanceListResponse
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, &listing); err != nil {
+		inventory.unmatchedCredErr = fmt.Sprintf("the host's instance list could not be read: %v", err)
+		return err
+	}
+	known := make(map[string]bool, len(inventory.Auth))
+	for _, entry := range inventory.Auth {
+		known[strings.ToLower(strings.TrimSpace(entry.Instance))] = true
+	}
+	for _, summary := range provisionAuthSummaries(listing) {
+		if key := strings.ToLower(strings.TrimSpace(summary.Instance)); !known[key] {
+			known[key] = true
+			inventory.Auth = append(inventory.Auth, summary)
+		}
+	}
+	return nil
 }
 
 // remoteRead sends one read RPC through the shared per-host dispatch seam and

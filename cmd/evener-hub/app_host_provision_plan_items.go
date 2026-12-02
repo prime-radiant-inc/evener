@@ -82,6 +82,10 @@ func markPlanUnchanged(item appwire.ProvisionPlanItem) appwire.ProvisionPlanItem
 	return item
 }
 
+// planRedactedWireConflict explains why a matching wire digest is not proof
+// the entries are equal: the digest omits credential and secret URL values.
+const planRedactedWireConflict = "non-secret fields match, but omitted credential or URL values could differ; enable overwrite to replace"
+
 // planProviders compares the controller's authored providers.toml entries with
 // the host's digests. The returned map names, case-folded, every authored
 // provider the plan would add, so a credential can depend on it.
@@ -118,7 +122,15 @@ func planProviders(local planLocalState, inspect planInventory) ([]appwire.Provi
 			case err != nil:
 				item = markPlanSkip(item, err.Error())
 			case digest == hostDigest.SHA256:
-				item = markPlanUnchanged(item)
+				redacted, redactedErr := hostprovision.ProviderDigestRedacted(name, provider)
+				switch {
+				case redactedErr != nil:
+					item = markPlanSkip(item, redactedErr.Error())
+				case redacted || hostDigest.HasAuthoredCredential:
+					item = markPlanConflict(item, planRedactedWireConflict)
+				default:
+					item = markPlanUnchanged(item)
+				}
 			default:
 				item = markPlanConflict(item, "the host already defines a different entry for this provider")
 			}
@@ -154,7 +166,15 @@ func planProviders(local planLocalState, inspect planInventory) ([]appwire.Provi
 			case err != nil:
 				item = markPlanSkip(item, err.Error())
 			case inspect.ProviderGlobsSHA256 == digest:
-				item = markPlanUnchanged(item)
+				redacted, redactedErr := hostprovision.TopGlobsDigestRedacted(local.layer.TopGlobs)
+				switch {
+				case redactedErr != nil:
+					item = markPlanSkip(item, redactedErr.Error())
+				case redacted:
+					item = markPlanConflict(item, planRedactedWireConflict)
+				default:
+					item = markPlanUnchanged(item)
+				}
 			case inspect.ProviderGlobsSHA256 != "":
 				item = markPlanConflict(item, "the host already defines different top-level model globs")
 			}
@@ -242,6 +262,7 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 	seen := make(map[string]bool, len(names))
 	var items []appwire.ProvisionPlanItem
 	readFailure := inspect.readErrors[appwire.ProvisionCategoryCredentials]
+	unmatchedFailure := inspect.unmatchedCredErr
 	for _, name := range names {
 		key := strings.ToLower(name)
 		seen[key] = true
@@ -271,6 +292,11 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 			item.DependsOn = append(item.DependsOn, "provider:"+provider)
 		}
 		remoteEntry, matched := remote[key]
+		if !matched && unmatchedFailure != "" && providerAdds[key] == "" {
+			item = markPlanSkip(item, unmatchedFailure)
+			items = append(items, item)
+			continue
+		}
 		scheme := targetAuthScheme(local, remoteEntry, matched, key, providerAdds)
 		ineligible := credentialSchemeIneligible(kind, scheme)
 		switch {
@@ -319,6 +345,8 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 		switch {
 		case readFailure != "":
 			item = markPlanSkip(item, readFailure)
+		case !matched && unmatchedFailure != "" && providerAdds[key] == "":
+			item = markPlanSkip(item, unmatchedFailure)
 		case matched && remoteEntry.AuthScheme == registry.AuthOAuthOpenAICodex:
 			// The target already resolves a Codex instance under this name.
 			if remoteEntry.HasStoredOAuth || remoteEntry.ActiveSource == "oauth" {
@@ -613,6 +641,11 @@ func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.P
 			items = append(items, item)
 			continue
 		}
+		if reason := inspect.promptModeErr(field.name); reason != "" {
+			item = markPlanSkip(item, reason)
+			items = append(items, item)
+			continue
+		}
 		remoteValue := field.get(remote)
 		switch {
 		case field.name == "env":
@@ -638,6 +671,18 @@ func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.P
 		items = append(items, markPlanSkip(item, "host-local path fields stay on this controller"))
 	}
 	return items
+}
+
+// promptModeErr names why one portable prompt field cannot be planned: the
+// supplementary read that would have reported the host's mode failed.
+func (inv planInventory) promptModeErr(field string) string {
+	switch field {
+	case "system_prompt_mode", "system_prompt_text":
+		return inv.systemPromptErr
+	case "system_prompt_append_mode", "system_prompt_append_text":
+		return inv.appendPromptModeErr
+	}
+	return ""
 }
 
 // planLaunchPromptText compares one inline prompt text with the host's prompt
@@ -717,6 +762,9 @@ type planDigestEntry struct {
 	digest    string
 	digestErr error
 	advisory  func() string
+	// redacted marks a digest whose scrub omitted a credential or secret URL
+	// value, so a wire digest match cannot prove the entry is unchanged.
+	redacted bool
 }
 
 // planDigestItems compares one user-file family's entries with host digests.
@@ -732,6 +780,8 @@ func planDigestItems(entries []planDigestEntry, remote map[string]string, unavai
 			item = markPlanSkip(item, unavailable)
 		case entry.digestErr != nil:
 			item = markPlanSkip(item, entry.digestErr.Error())
+		case remote[entry.label] == entry.digest && entry.redacted:
+			item = markPlanConflict(item, planRedactedWireConflict)
 		case remote[entry.label] == entry.digest:
 			item = markPlanUnchanged(item)
 		case remote[entry.label] != "":
@@ -767,7 +817,11 @@ func planUserFiles(local planLocalState, inspect planInventory) []appwire.Provis
 	mcpEntries := make([]planDigestEntry, 0, len(local.mcpServers))
 	for _, name := range slices.Sorted(maps.Keys(local.mcpServers)) {
 		digest, err := hostprovision.MCPServerWireDigest(local.mcpServers[name])
-		mcpEntries = append(mcpEntries, planDigestEntry{label: name, kind: "mcp", digest: digest, digestErr: err,
+		redacted, redactedErr := hostprovision.MCPServerDigestRedacted(local.mcpServers[name])
+		if err == nil {
+			err = redactedErr
+		}
+		mcpEntries = append(mcpEntries, planDigestEntry{label: name, kind: "mcp", digest: digest, digestErr: err, redacted: redacted,
 			advisory: func() string { return mcpServerAdvisory(local.mcpServers[name]) }})
 	}
 	skillEntries := make([]planDigestEntry, 0, len(local.skills))

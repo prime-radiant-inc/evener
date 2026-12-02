@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // The local fixtures seed these values so a plan response can be scanned for
@@ -81,11 +82,19 @@ type provisionPlanFixture struct {
 func newProvisionPlanFixture(t *testing.T, online bool, inspect appwire.HostProvisionInspectResponse) *provisionPlanFixture {
 	t.Helper()
 	client, calls, _ := newScriptedAdminClient(t, func(method string, _ json.RawMessage) hostAdminReply {
-		if method != appwire.MethodEvenerHostProvisionInspect {
-			refusal := appwire.InvalidParams("unexpected remote method " + method)
-			return hostAdminReply{wireErr: &refusal}
+		switch method {
+		case appwire.MethodEvenerHostProvisionInspect:
+			return hostAdminReply{result: inspect}
+		case appwire.MethodEvenerLaunchGetLayer:
+			return hostAdminReply{result: appwire.LaunchConfigLayer{}}
+		case appwire.MethodEvenerInstanceList:
+			// The supplementary credential read repeats what the inventory
+			// already reported, so each fixture's hand-built Auth entries stay
+			// authoritative and a host that omits nothing gains nothing.
+			return hostAdminReply{result: appwire.InstanceListResponse{}}
 		}
-		return hostAdminReply{result: inspect}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
 	})
 	return newProvisionPlanFixtureWithRemote(t, online, client, calls, nil)
 }
@@ -1653,4 +1662,259 @@ func TestProvisionPlan_DoesNotBlockLocalRequestsOnSameConnection(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("plan never answered after its remote inspect was released")
 	}
+}
+
+// TestProvisionPlan_RedactedWireDigestMatchAllowsOverwrite pins that a matching
+// redacted wire digest cannot prove an entry is unchanged: the digest omits
+// credential and secret URL values, so a provider, top-level model glob, or MCP
+// server that scrubbed something must stay overwritable instead of collapsing
+// to an unselectable unchanged row.
+func TestProvisionPlan_RedactedWireDigestMatchAllowsOverwrite(t *testing.T) {
+	const (
+		providerSecret = "providers-literal-secret-sentinel"
+		globSecret     = "top-glob-header-secret-sentinel"
+		mcpSecret      = "mcp-env-secret-sentinel"
+	)
+	const providersTOML = `schema = 2
+
+[models."*secret-model*"]
+headers = { Authorization = "Bearer ` + globSecret + `" }
+
+[models."*plain-model*"]
+headers = { X-Tenant = "tenant-a" }
+
+[providers.lunaroute]
+base = "openai"
+api_key = "` + providerSecret + `"
+
+[providers.claude]
+base = "anthropic"
+`
+	var inspect appwire.HostProvisionInspectResponse
+	client, calls, _ := newScriptedAdminClient(t, func(method string, _ json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerHostProvisionInspect:
+			return hostAdminReply{result: inspect}
+		case appwire.MethodEvenerInstanceList:
+			return hostAdminReply{result: appwire.InstanceListResponse{}}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	})
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, nil)
+
+	tomlPath := filepath.Join(filepath.Dir(fixture.configRoot), "providers.toml")
+	if err := os.WriteFile(tomlPath, []byte(providersTOML), 0o600); err != nil {
+		t.Fatalf("author providers.toml: %v", err)
+	}
+	mcpRaw := json.RawMessage(`{"command":"run","env":{"TOKEN":"` + mcpSecret + `"}}`)
+	if err := os.WriteFile(filepath.Join(fixture.configRoot, "mcp.json"), []byte(`{"mcpServers":{"local":`+string(mcpRaw)+`}}`), 0o600); err != nil {
+		t.Fatalf("author mcp.json: %v", err)
+	}
+	layer, _, err := registry.ReadConfigFile(tomlPath)
+	if err != nil {
+		t.Fatalf("read authored providers.toml: %v", err)
+	}
+
+	providerDigest, err := hostprovision.ProviderDigest("lunaroute", layer.Providers["lunaroute"])
+	if err != nil {
+		t.Fatalf("digest authored provider: %v", err)
+	}
+	plainDigest, err := hostprovision.ProviderDigest("claude", layer.Providers["claude"])
+	if err != nil {
+		t.Fatalf("digest plain provider: %v", err)
+	}
+	globDigest, err := hostprovision.TopGlobsDigest(layer.TopGlobs)
+	if err != nil {
+		t.Fatalf("digest authored globs: %v", err)
+	}
+	mcpDigest, err := hostprovision.MCPServerWireDigest(mcpRaw)
+	if err != nil {
+		t.Fatalf("digest authored mcp server: %v", err)
+	}
+	inspect = freshPlanInspect()
+	inspect.Providers = []appwire.ProvisionProviderDigest{
+		{Name: "lunaroute", SHA256: providerDigest},
+		{Name: "claude", SHA256: plainDigest},
+	}
+	inspect.ProviderGlobsSHA256 = globDigest
+	inspect.MCPServers = []appwire.ProvisionDigestEntry{{Name: "local", SHA256: mcpDigest}}
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	wantOverwritable := func(id string) {
+		t.Helper()
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanConflict {
+			t.Fatalf("%s action = %q, want conflict against a redacted wire digest match", id, item.Action)
+		}
+		if !item.CanSelect || item.DefaultSelected || !item.CanOverwrite || item.DefaultOverwrite {
+			t.Fatalf("%s = selectable %v default %v overwrite %v defaultOverwrite %v, want opt-in",
+				id, item.CanSelect, item.DefaultSelected, item.CanOverwrite, item.DefaultOverwrite)
+		}
+	}
+	wantUnchanged := func(id string) {
+		t.Helper()
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanUnchanged || item.CanSelect {
+			t.Fatalf("%s = %+v, want unchanged when no value was redacted", id, item)
+		}
+	}
+	wantOverwritable("provider:lunaroute")
+	wantOverwritable("provider-globs")
+	wantOverwritable("mcp:local")
+	wantUnchanged("provider:claude")
+
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	body := string(raw)
+	for name, value := range map[string]string{
+		"provider wire digest": providerDigest,
+		"plain wire digest":    plainDigest,
+		"top glob wire digest": globDigest,
+		"mcp wire digest":      mcpDigest,
+		"provider secret":      providerSecret,
+		"top glob secret":      globSecret,
+		"mcp env secret":       mcpSecret,
+	} {
+		if strings.Contains(body, value) {
+			t.Fatalf("plan response carries the %s", name)
+		}
+	}
+}
+
+// TestProvisionPlan_OlderBundleInspectSupplementedForPromptModesAndImplicitCreds
+// pins the supplement for a target that advertises HostProvisionV1 but whose
+// inspect omits prompt modes and addressable implicit providers: the planner
+// reads launch/getLayer and instance/list itself, never lets the host's prompt
+// path or text travel, and degrades only the ambiguous rows when those reads
+// fail.
+func TestProvisionPlan_OlderBundleInspectSupplementedForPromptModesAndImplicitCreds(t *testing.T) {
+	const (
+		promptPath   = "/secret/host/prompt.md"
+		remotePrompt = "remote prompt text must not travel"
+		localLaunch  = `model = "gpt-x"
+sandbox = "none"
+system_prompt_mode = "inline"
+system_prompt_text = "controller prompt"
+system_prompt_append_mode = "inline"
+system_prompt_append_text = "controller append"
+`
+	)
+	build := func(t *testing.T, failSupplement bool) *provisionPlanFixture {
+		t.Helper()
+		inspect := freshPlanInspect()
+		inspect.LaunchGlobal = &appwire.LaunchConfigLayer{}
+		inspect.Auth = []appwire.ProvisionAuthSummary{}
+		layer := appwire.LaunchConfigLayer{
+			SystemPromptMode: "file",
+			SystemPromptFile: promptPath,
+			SystemPromptText: remotePrompt,
+		}
+		listing := appwire.InstanceListResponse{AvailableProviders: []appwire.ProviderDescriptor{{
+			ID: "openai", Auth: "api-key", Implicit: true,
+			Setup: &appwire.InstanceEntry{Name: "openai", Auth: "api-key", ActiveSource: "none"},
+		}}}
+		client, calls, _ := newScriptedAdminClient(t, func(method string, _ json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerHostProvisionInspect:
+				return hostAdminReply{result: inspect}
+			case appwire.MethodEvenerLaunchGetLayer:
+				if failSupplement {
+					refusal := appwire.InternalError("launch layer unavailable")
+					return hostAdminReply{wireErr: &refusal}
+				}
+				return hostAdminReply{result: layer}
+			case appwire.MethodEvenerInstanceList:
+				if failSupplement {
+					refusal := appwire.InternalError("instance list unavailable")
+					return hostAdminReply{wireErr: &refusal}
+				}
+				return hostAdminReply{result: listing}
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		})
+		fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, nil)
+		if err := os.WriteFile(filepath.Join(fixture.configRoot, "launch.toml"), []byte(localLaunch), 0o600); err != nil {
+			t.Fatalf("author inline launch.toml: %v", err)
+		}
+		if err := fixture.creds.Set("openai", planAPIKeySecret); err != nil {
+			t.Fatalf("seed openai key: %v", err)
+		}
+		return fixture
+	}
+
+	t.Run("supplemented", func(t *testing.T) {
+		fixture := build(t, false)
+		resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		if !resp.RemoteSupportsBundle {
+			t.Fatal("a supplemented bundle host reported RemoteSupportsBundle=false")
+		}
+		items := planItemsByID(resp.Items)
+		for _, id := range []string{"launch:system_prompt_mode", "launch:system_prompt_text"} {
+			item := wantPlanItem(t, items, id)
+			if item.Action != appwire.ProvisionPlanConflict || !item.CanSelect || item.DefaultSelected || !item.CanOverwrite || item.DefaultOverwrite {
+				t.Fatalf("%s = %+v, want an opt-in conflict from the supplemented file-backed mode", id, item)
+			}
+		}
+		openai := wantPlanItem(t, items, "cred:openai")
+		if openai.Action != appwire.ProvisionPlanAdd || !openai.DefaultSelected || !openai.CanSelect {
+			t.Fatalf("cred:openai = %+v, want a selected add from the supplementary instance list", openai)
+		}
+		sent := make(map[string]bool, len(fixture.calls()))
+		for _, call := range fixture.calls() {
+			sent[call.method] = true
+		}
+		for _, method := range []string{appwire.MethodEvenerLaunchGetLayer, appwire.MethodEvenerInstanceList} {
+			if !sent[method] {
+				t.Fatalf("plan never sent %s", method)
+			}
+		}
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatalf("marshal plan: %v", err)
+		}
+		for _, leaked := range []string{promptPath, remotePrompt} {
+			if strings.Contains(string(raw), leaked) {
+				t.Fatalf("plan response carries the host's prompt value %q", leaked)
+			}
+		}
+	})
+
+	t.Run("supplementary read failure", func(t *testing.T) {
+		fixture := build(t, true)
+		resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		items := planItemsByID(resp.Items)
+		for _, id := range []string{
+			"launch:system_prompt_mode", "launch:system_prompt_text",
+			"launch:system_prompt_append_mode", "launch:system_prompt_append_text",
+			"cred:openai",
+		} {
+			item := wantPlanItem(t, items, id)
+			if item.Action != appwire.ProvisionPlanSkip || item.CanSelect || item.DefaultSelected {
+				t.Fatalf("%s = %+v, want an unselectable skip after the supplementary read failed", id, item)
+			}
+		}
+		for _, id := range []string{"launch:model", "launch:sandbox", "provider:lunaroute", "mcp:local"} {
+			item := wantPlanItem(t, items, id)
+			if item.Action != appwire.ProvisionPlanAdd || !item.DefaultSelected || !item.CanSelect {
+				t.Fatalf("%s = %+v, want a healthy add beside the failed supplementary read", id, item)
+			}
+		}
+		if len(resp.Warnings) == 0 {
+			t.Fatal("failed supplementary reads produced no warnings")
+		}
+	})
 }
