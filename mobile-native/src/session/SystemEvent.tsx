@@ -5,7 +5,7 @@
 // chevron and opens to what it says.
 import { SymbolView } from "expo-symbols";
 import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { type LayoutChangeEvent, Pressable, Text, View } from "react-native";
 import { scaledType } from "../design/tokens";
 import { useReadingType } from "../display/displayContext";
 import { allowFontScaling, useColors, useTextScale } from "../ui";
@@ -27,6 +27,7 @@ export function SystemEvent({
 	hint,
 	expanded,
 	onToggle,
+	onBodyLayout,
 	prose = false,
 	children,
 }: {
@@ -39,6 +40,9 @@ export function SystemEvent({
 	onToggle: () => void;
 	/** Render the event line in the agent-message prose role rather than 13pt sans. */
 	prose?: boolean;
+	/** Where the opened body starts in this event, so a caller measuring its
+	 * children can place them against the transcript cell. */
+	onBodyLayout?: (y: number) => void;
 	/** What opens under a labelled event, when it isn't plain text. */
 	children?: ReactNode;
 }) {
@@ -86,7 +90,13 @@ export function SystemEvent({
 				<View style={{ flex: 1, minWidth: 0 }}>{line}</View>
 			</Pressable>
 			{label && expanded ? (
-				<View testID="system-event-body" style={{ paddingLeft: 16, gap: 4 }}>
+				<View
+					testID="system-event-body"
+					style={{ paddingLeft: 16, gap: 4 }}
+					{...(onBodyLayout === undefined
+						? {}
+						: { onLayout: (event: LayoutChangeEvent) => onBodyLayout(event.nativeEvent.layout.y) })}
+				>
 					{children ?? (
 						<Text allowFontScaling={allowFontScaling} style={quiet}>
 							{text}

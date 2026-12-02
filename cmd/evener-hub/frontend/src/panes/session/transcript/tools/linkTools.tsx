@@ -22,7 +22,7 @@ import { fileURLToPath } from "@evener/appwire-client/docContent";
 import { CodeBlock } from "../../../../widgets";
 import { isWebHref } from "../../../../widgets/contextcard";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { FileOpenBesideButton } from "../fileOpenBeside";
+import { FileOpenBesideButton, fileBesideReference } from "../fileOpenBeside";
 import { defaultToolBody, defaultToolBodyTexts, registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import { WriteFileBody } from "./bodies";
 import styles from "./linktools.module.css";
@@ -124,6 +124,7 @@ function AddLinkBody(props: ToolRenderProps) {
   // and a rejected entry offers no anchor and no file action.
   if (entry === undefined || hasItemFailure(item)) return defaultToolBody(props);
   const filePath = fileURLToPath(entry.url);
+  const reference = fileBesideReference(filePath, cwd);
   const diagnostic = repetitionDiagnostic(item.output);
 
   return (
@@ -137,8 +138,8 @@ function AddLinkBody(props: ToolRenderProps) {
         ) : (
           <span className={CLASS.url}>{entry.url}</span>
         )}
-        {filePath !== "" && sessionRef !== undefined && (
-          <FileOpenBesideButton absPath={filePath} sessionRef={sessionRef} cwd={cwd} />
+        {reference !== undefined && sessionRef !== undefined && (
+          <FileOpenBesideButton reference={reference} sessionRef={sessionRef} />
         )}
         {entry.id !== undefined && <span className={CLASS.id}>id: {entry.id}</span>}
       </div>

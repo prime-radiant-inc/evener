@@ -392,6 +392,88 @@ func TestToolStateIsKeyedByTheHistoryKeyTheAssistantRecordTeaches(t *testing.T) 
 	none(t, o.Event(events.New(events.ToolCallEndData{ToolName: "shell", CallID: "c_1"})))
 }
 
+func TestASettledSuccessfulWriteFileOverlayShowsTheRecoveredSource(t *testing.T) {
+	raw := `{"file_path":"notes.txt","content":"hello"`
+	o := newOverlay()
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+	started := upserted(t, one(t, o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_1", ArgumentsJSON: raw}))))
+	if started.Item.ArgumentsJSON != raw {
+		t.Fatalf("start argumentsJson = %q, want the recorded bytes", started.Item.ArgumentsJSON)
+	}
+	ended := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_1", Output: "wrote 5 bytes to notes.txt"}))))
+	var args struct {
+		Path    string  `json:"file_path"`
+		Content *string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(ended.Item.ArgumentsJSON), &args); err != nil || args.Path != "notes.txt" || args.Content == nil || *args.Content != "hello" {
+		t.Fatalf("settled write argumentsJson = %q, want the recovered literal source", ended.Item.ArgumentsJSON)
+	}
+}
+
+func TestWriteFileOverlayKeepsItsRecordedArgumentsOutsideRecoverableSuccess(t *testing.T) {
+	raw := `{"file_path":"notes.txt","content":"hello"`
+	o := newOverlay()
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+	o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_1", ArgumentsJSON: raw}))
+	failed := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_1", Error: "permission denied"}))))
+	if failed.Item.ArgumentsJSON != raw {
+		t.Fatalf("failed write argumentsJson = %q, want the recorded bytes", failed.Item.ArgumentsJSON)
+	}
+	sourceless := `{"file_path":"notes.txt"`
+	o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_2", ArgumentsJSON: sourceless}))
+	missing := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_2"}))))
+	if missing.Item.ArgumentsJSON != sourceless {
+		t.Fatalf("sourceless write argumentsJson = %q, want the recorded bytes", missing.Item.ArgumentsJSON)
+	}
+	alias := `{"filename":"notes.txt","contents":"hello"}`
+	o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_3", ArgumentsJSON: alias}))
+	failedAlias := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_3", Error: "permission denied"}))))
+	if failedAlias.Item.ArgumentsJSON != alias {
+		t.Fatalf("failed alias write argumentsJson = %q, want the recorded bytes", failedAlias.Item.ArgumentsJSON)
+	}
+	sourcelessAlias := `{"filename":"notes.txt"}`
+	o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_4", ArgumentsJSON: sourcelessAlias}))
+	missingAlias := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_4"}))))
+	if missingAlias.Item.ArgumentsJSON != sourcelessAlias {
+		t.Fatalf("sourceless alias write argumentsJson = %q, want the recorded bytes", missingAlias.Item.ArgumentsJSON)
+	}
+}
+
+func TestASettledWriteFileOverlayShowsAcceptedAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		raw         string
+		wantPath    string
+		wantContent string
+		wantIntent  string
+	}{
+		{"contents and filename", `{"filename":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"contents and filepath", `{"filepath":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"contents and path", `{"path":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"empty contents", `{"filename":"notes.txt","contents":""}`, "notes.txt", "", ""},
+		{"canonical wins over alias", `{"file_path":"notes.txt","content":"canonical","contents":"alias"}`, "notes.txt", "canonical", ""},
+		{"literal and intent survive", `{"filename":"notes.txt","contents":"a<b>&c","intent":"write the note"}`, "notes.txt", "a<b>&c", "write the note"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := newOverlay()
+			o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+			o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_1", ArgumentsJSON: tc.raw}))
+			ended := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_1", Output: "wrote 5 bytes to notes.txt"}))))
+			var args struct {
+				Path    string  `json:"file_path"`
+				Content *string `json:"content"`
+				Intent  string  `json:"intent"`
+			}
+			if err := json.Unmarshal([]byte(ended.Item.ArgumentsJSON), &args); err != nil || args.Path != tc.wantPath || args.Content == nil || *args.Content != tc.wantContent {
+				t.Fatalf("settled alias write argumentsJson = %q", ended.Item.ArgumentsJSON)
+			}
+			if args.Intent != tc.wantIntent {
+				t.Fatalf("argumentsJson %q lost unrelated intent %q", ended.Item.ArgumentsJSON, tc.wantIntent)
+			}
+		})
+	}
+}
+
 func TestAToolWithNoKnownHistoryKeyIsKeyedByItsCallID(t *testing.T) {
 	o := newOverlay()
 	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))

@@ -363,6 +363,23 @@ test("still escapes authored raw HTML carrying data-label attributes", () => {
   expect(container.textContent).toContain('<div data-label="spoofed">text</div>');
 });
 
+// Long paths and URLs must be able to break inside a table cell (data-long-token
+// drives overflow-wrap: anywhere in markdown.module.css). Short code tokens stay
+// untagged so their column keeps its word-level min-content width.
+test("tags long inline code and link labels for in-cell wrapping and leaves short tokens untagged", () => {
+  const source = [
+    "| # | File | Evidence |",
+    "| - | ---- | -------- |",
+    "| `9520a74` | `cmd/evener-hub/frontend/src/widgets/markdown/markdown.module.css` | [https://github.com/prime-radiant-inc/evener/blob/main/README.md](https://github.com/prime-radiant-inc/evener/blob/main/README.md) |",
+    "| `ok` | [Authentication configuration guide](https://example.com/auth) | plain prose |",
+  ].join("\n");
+  const { container } = render(<Markdown source={source} />);
+  const codes = Array.from(container.querySelectorAll("tbody code"));
+  expect(codes.map((code) => code.hasAttribute("data-long-token"))).toEqual([false, true, false]);
+  const links = Array.from(container.querySelectorAll("tbody a"));
+  expect(links.map((link) => link.hasAttribute("data-long-token"))).toEqual([true, false]);
+});
+
 // --- windowed live path: link definitions across the split ------------------
 // Past the live-window threshold the live path may serve the head from cache
 // and re-parse only the tail - but a link definition on either side of the

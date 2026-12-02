@@ -19,7 +19,14 @@
 <!-- Reproduces the Markdown widget's real DOM for GFM tables:
      1) 5-column report table (reflows below 559px, tabular at 700px),
      2) 8-column benchmark table (reflows below 559px, tabular at 700px),
-     3) 2-column entity-chip table (stays tabular at all widths with chip contained). -->
+     3) 2-column entity-chip table (stays tabular at all widths with chip contained),
+     4) 2-column location table whose cells hold a long path in inline code and a
+        long URL in a link (stays tabular; tokens must wrap inside their cell),
+     5) 2-column report table whose short revision code sits under a narrow `#`
+        header beside a competing prose Evidence cell (the revision must stay
+        on one line),
+     6) 2-column table whose multiword link label sits under the same narrow
+        header (its words must keep their word-level width). -->
 <main class="fixtures"></main>
 
 <template id="fixture-template">
@@ -89,6 +96,92 @@
   </section>
 </template>
 
+<!-- Long unbroken tokens: a deep repo path in inline code and a long URL in a
+     link. Both are 2-column tables, so they stay tabular at every width. -->
+<template id="long-token-template">
+  <div class="tableWrap" data-long-wrap>
+    <table>
+      <thead>
+        <tr>
+          <th align="left">File</th>
+          <th align="left">State</th>
+          <th align="left">What it is</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td align="left" data-long-code
+            ><code class="inlineCode" data-long-token=""
+              >cmd/evener-hub/frontend/src/panes/session/transcript/messages/AgentMarkdown.incrementalEnhancement.test.tsx</code
+            ></td
+          >
+          <td align="left" data-short-code><code class="inlineCode">ok</code></td>
+          <td align="left" data-long-prose>the markdown table column width contract</td>
+        </tr>
+        <tr>
+          <td align="left" data-long-link
+            ><a
+              href="https://github.com/prime-radiant-inc/evener/blob/main/cmd/evener-hub/frontend/src/widgets/markdown/markdown.module.css"
+              data-long-token=""
+              target="_blank"
+              rel="noopener noreferrer"
+              >https://github.com/prime-radiant-inc/evener/blob/main/cmd/evener-hub/frontend/src/widgets/markdown/markdown.module.css</a
+            ></td
+          >
+          <td align="left"><code class="inlineCode">ok</code></td>
+          <td align="left">the same table rules on the main branch</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</template>
+
+<!-- A short revision token under a narrow header with competing prose beside
+     it: auto layout starves this column if the token's min-content collapses. -->
+<template id="revision-template">
+  <div class="tableWrap" data-revision-wrap>
+    <table>
+      <thead>
+        <tr>
+          <th align="left">#</th>
+          <th align="left">Evidence</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td align="left"><code class="inlineCode">9520a74</code></td>
+          <td align="left">the roborev combined review names the exact head after the layout guard case lands</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</template>
+
+<!-- A multiword link label under a narrow header: tagging the whole label
+     would lower the column's min-content below its longest word. -->
+<template id="label-template">
+  <div class="tableWrap" data-label-wrap>
+    <table>
+      <thead>
+        <tr>
+          <th align="left">#</th>
+          <th align="left">Evidence</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td align="left"
+            ><a href="https://example.com/auth" target="_blank" rel="noopener noreferrer"
+              >Authentication configuration guide</a
+            ></td
+          >
+          <td align="left">the guide covers the hub and the agent in enough detail to wrap over several lines at phone width, including the session list, the composer, and every pane the phone shell renders</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</template>
+
 <!-- The entity chip as EntityText renders it into a 2-column table cell. -->
 <template id="entity-chip-template">
   <div class="tableWrap" data-entity-wrap>
@@ -120,6 +213,9 @@
 <script>
 const fixtures = __LAYOUTGUARD_WIDTH_MATRIX__;
 const template = document.querySelector("#fixture-template");
+const longTokenTemplate = document.querySelector("#long-token-template");
+const revisionTemplate = document.querySelector("#revision-template");
+const labelTemplate = document.querySelector("#label-template");
 const entityChipTemplate = document.querySelector("#entity-chip-template");
 const fixtureRoot = document.querySelector(".fixtures");
 for (const spec of fixtures) {
@@ -130,7 +226,12 @@ for (const spec of fixtures) {
   fixture.querySelector("[data-pane]").style.width = `${spec.width}px`;
   fixture
     .querySelector("[data-root]")
-    .append(entityChipTemplate.content.cloneNode(true));
+    .append(
+      longTokenTemplate.content.cloneNode(true),
+      revisionTemplate.content.cloneNode(true),
+      labelTemplate.content.cloneNode(true),
+      entityChipTemplate.content.cloneNode(true),
+    );
   fixtureRoot.append(fragment);
 }
 
@@ -182,6 +283,82 @@ function measureTable(wrap, paneBox) {
   };
 }
 
+// One rect per rendered line: the line count and per-fragment right edges prove
+// whether a long token wrapped inside its column instead of widening it.
+function lineRectsOf(node) {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const rects = [...range.getClientRects()];
+  const boxes = rects.length ? rects : [node.getBoundingClientRect()];
+  return {
+    lines: new Set(rects.map((r) => Math.round(r.top))).size,
+    maxRight: Math.max(...boxes.map((r) => r.right)),
+    maxWidth: Math.max(...boxes.map((r) => r.width)),
+  };
+}
+
+function tokenGeometry(cell, token) {
+  const rects = lineRectsOf(token);
+  // Probes live inside the cell, not body: .inlineCode is sized in em of the
+  // table's own font context, and a body-level probe measures a different em.
+  const nowrapWidthOf = (text) => {
+    const probe = token.cloneNode(true);
+    probe.textContent = text;
+    probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";
+    cell.appendChild(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return width;
+  };
+  const text = token.textContent.trim();
+  const longestRun = text.split(/\s+/).reduce((longest, run) => (run.length > longest.length ? run : longest), "");
+  const cellBox = cell.getBoundingClientRect();
+  const cellStyle = getComputedStyle(cell);
+  return {
+    lines: rects.lines,
+    maxRight: rects.maxRight,
+    width: rects.maxWidth,
+    nowrapWidth: nowrapWidthOf(text),
+    longestRunWidth: nowrapWidthOf(longestRun),
+    cellWidth: cellBox.width,
+    cellContentWidth:
+      cellBox.width - (parseFloat(cellStyle.paddingLeft) || 0) - (parseFloat(cellStyle.paddingRight) || 0),
+    cellRight: cellBox.right,
+  };
+}
+
+function proseGeometry(cell) {
+  const rects = lineRectsOf(cell);
+  const cellBox = cell.getBoundingClientRect();
+  return {
+    maxRight: rects.maxRight,
+    width: cellBox.width,
+    right: cellBox.right,
+  };
+}
+
+function measureTokenTable(wrap) {
+  const table = wrap.querySelector("table");
+  const wrapBox = wrap.getBoundingClientRect();
+  const tableBox = table.getBoundingClientRect();
+  const firstCell = table.querySelector("tbody td");
+  return {
+    ch: chOf(firstCell),
+    wrapClientWidth: wrap.clientWidth,
+    wrapScrollWidth: wrap.scrollWidth,
+    wrapRight: wrapBox.right,
+    tableWidth: tableBox.width,
+    tableRight: tableBox.right,
+    colWidths: [...table.querySelectorAll("thead th")].map((c) => c.getBoundingClientRect().width),
+    cells: [...table.querySelectorAll("tbody td")].map((cell) => {
+      const token = cell.querySelector("code, a");
+      return token
+        ? { token: tokenGeometry(cell, token), prose: null }
+        : { token: null, prose: proseGeometry(cell) };
+    }),
+  };
+}
+
 window.measure = () =>
   [...document.querySelectorAll(".fixture")].map((fixture) => {
     const pane = fixture.querySelector("[data-pane]").getBoundingClientRect();
@@ -198,6 +375,9 @@ window.measure = () =>
       plain,
       wide,
       entity,
+      long: measureTokenTable(fixture.querySelector("[data-long-wrap]")),
+      revision: measureTokenTable(fixture.querySelector("[data-revision-wrap]")),
+      label: measureTokenTable(fixture.querySelector("[data-label-wrap]")),
       chipWidth: chip.width,
       chipRight: chip.right,
       chipCellRight: chipCellBox.right,

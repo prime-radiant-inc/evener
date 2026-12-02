@@ -1,8 +1,10 @@
 package apptranscript
 
 import (
+	"encoding/json"
 	"sort"
 
+	"primeradiant.com/evener/agent/argrepair"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -826,6 +828,9 @@ func MergeThreadItems(existing, incoming appwire.ThreadItem) appwire.ThreadItem 
 	if incoming.ArgumentsJSON == "" {
 		incoming.ArgumentsJSON = existing.ArgumentsJSON
 	}
+	// The model's bytes stay on the durable record; the settled item carries
+	// the display form of a successful write_file.
+	incoming.ArgumentsJSON = SettledToolArguments(incoming.ToolName, incoming.Status, incoming.Error, incoming.ArgumentsJSON)
 	if incoming.Description == "" {
 		incoming.Description = existing.Description
 	}
@@ -870,4 +875,30 @@ func MergeThreadItems(existing, incoming appwire.ThreadItem) appwire.ThreadItem 
 		incoming.ConversationProvenance.SourceItemID = incoming.ID
 	}
 	return incoming
+}
+
+// writtenSourceArguments returns a successful write_file's display arguments
+// when they name a content string; every other case keeps the recorded bytes.
+func writtenSourceArguments(raw string) string {
+	if argrepair.ValidateRawArguments([]byte(raw)) != nil {
+		return raw
+	}
+	repaired := argrepair.NormalizeWriteArguments([]byte(raw))
+	var source struct {
+		Content *string `json:"content"`
+	}
+	if err := json.Unmarshal(repaired, &source); err != nil || source.Content == nil {
+		return raw
+	}
+	return string(repaired)
+}
+
+// SettledToolArguments returns the arguments a settled tool item displays. A
+// completed, successful write_file carries the literal source argrepair
+// recovered from the recorded bytes; every other call keeps those bytes.
+func SettledToolArguments(toolName, status, errText, argumentsJSON string) string {
+	if toolName != "write_file" || status != appwire.TurnStatusCompleted || errText != "" {
+		return argumentsJSON
+	}
+	return writtenSourceArguments(argumentsJSON)
 }

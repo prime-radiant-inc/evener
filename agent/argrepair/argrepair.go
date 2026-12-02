@@ -7,6 +7,9 @@
 package argrepair
 
 import (
+	"bytes"
+	"encoding/json"
+
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 )
@@ -30,4 +33,28 @@ func RepairJSON(raw []byte) []byte {
 // projection side can apply the same validation the live path uses.
 func ValidateRawArguments(arguments []byte) error {
 	return tool.ValidateRawArguments(arguments)
+}
+
+// NormalizeWriteArguments heals malformed write_file arguments and renames the
+// aliases the dispatcher accepts to their canonical keys; nothing else changes.
+func NormalizeWriteArguments(raw []byte) []byte {
+	if !json.Valid(raw) {
+		if raw = RepairJSON(raw); !json.Valid(raw) {
+			return raw
+		}
+	}
+	args := map[string]any{}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&args) != nil {
+		return raw
+	}
+	if len(repair.NormalizeAliases(tool.DefWriteFile().Parameters, args)) == 0 {
+		return raw
+	}
+	normalized, err := json.Marshal(args)
+	if err != nil {
+		return raw
+	}
+	return normalized
 }

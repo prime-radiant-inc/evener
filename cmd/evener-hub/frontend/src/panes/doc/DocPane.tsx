@@ -12,7 +12,7 @@ import {
   type FileReference,
   rebindFileReference,
 } from "@evener/appwire-client/docContent";
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { usePaneVisible } from "../../shell/paneVisibility";
@@ -29,6 +29,7 @@ import {
   InlineNotice,
   Markdown,
   PaneScaffold,
+  SegmentedControl,
   Skeleton,
   ZoomableMedia,
 } from "../../widgets";
@@ -44,7 +45,8 @@ const CLASS = {
   image: requireClass(styles.image, "docpane.module.css", "image"),
   lightboxImg: requireClass(styles.lightboxImg, "docpane.module.css", "lightboxImg"),
   notice: requireClass(styles.notice, "docpane.module.css", "notice"),
-  noticeText: requireClass(styles.noticeText, "docpane.module.css", "noticeText"),
+  caption: requireClass(styles.caption, "docpane.module.css", "caption"),
+  actions: requireClass(styles.actions, "docpane.module.css", "actions"),
 };
 
 const ERROR_COPY: Record<DocFileErrorKind, { title: string; hint: string }> = {
@@ -70,48 +72,88 @@ function downloadDocument(url: string, filename: string): void {
   anchor.remove();
 }
 
-function DownloadButton({ url, filename, testId }: { url: string; filename: string; testId: string }) {
+type DocView = "rendered" | "raw";
+
+function DocActions({
+  downloadURL,
+  filename,
+  view,
+  onViewChange,
+  remote,
+}: {
+  downloadURL: string;
+  filename: string;
+  view?: DocView;
+  onViewChange?: (view: DocView) => void;
+  remote: boolean;
+}) {
+  const downloadHelpId = useId();
   return (
-    <Button variant="secondary" size="sm" data-testid={testId} onClick={() => downloadDocument(url, filename)}>
-      Download
-    </Button>
+    <div className={CLASS.actions} data-testid="doc-actions">
+      {view !== undefined && onViewChange !== undefined && (
+        <SegmentedControl<DocView>
+          label="Document view"
+          hideLabel
+          size="sm"
+          value={view}
+          options={[
+            { value: "rendered", label: "Rendered" },
+            { value: "raw", label: "Raw" },
+          ]}
+          onChange={onViewChange}
+        />
+      )}
+      <Button
+        variant="secondary"
+        size="sm"
+        data-testid="doc-download"
+        aria-describedby={remote ? downloadHelpId : undefined}
+        onClick={() => downloadDocument(downloadURL, filename)}
+      >
+        Download
+      </Button>
+      {remote && (
+        <span className={CLASS.caption} id={downloadHelpId}>
+          On older hubs, update Evener on the session's host to download files.
+        </span>
+      )}
+    </div>
   );
 }
 
-function DocFileView({ content, path, downloadURL }: { content: DocFileContent; path: string; downloadURL?: string }) {
-  // The whole-file download beside the preview belongs to the two views that
-  // cannot show the file: a binary body, or the capped head of a larger file.
-  const inlineDownload =
-    downloadURL !== undefined && (content.binary || content.truncated) ? (
-      <div className={CLASS.notice}>
-        <DownloadButton url={downloadURL} filename={filenameOf(path)} testId="doc-download-inline" />
-      </div>
-    ) : undefined;
-  if (content.binary) {
-    return (
-      <>
-        <EmptyState
-          title="Binary file not shown"
-          hint={`${filenameOf(path)} (${formatDocBytes(content.totalBytes ?? content.sizeBytes)})`}
-        />
-        {inlineDownload}
-      </>
-    );
-  }
+type DocFileViewProps = { content: DocFileContent; path: string; downloadURL: string; remote: boolean };
+
+function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
+  // Rendered | Raw belongs to a format this pane renders as prose. The mode is
+  // local to this document view, so a different file starts rendered while a
+  // same-file refresh keeps the reader's choice.
+  const [view, setView] = useState<DocView>("rendered");
+  const markdown = !content.binary && isMarkdownPath(path);
   return (
     <>
+      <DocActions
+        downloadURL={downloadURL}
+        filename={filenameOf(path)}
+        view={markdown ? view : undefined}
+        onViewChange={markdown ? setView : undefined}
+        remote={remote}
+      />
       {content.truncated && (
         <div className={CLASS.notice} data-testid="doc-truncated-notice">
           <Chip tone="attention">Truncated</Chip>
-          <span className={CLASS.noticeText}>
+          <span className={CLASS.caption}>
             {content.totalBytes !== undefined
               ? `Showing the first ${formatDocBytes(DOC_FILE_MAX_BYTES)} of ${formatDocBytes(content.totalBytes)}.`
               : `Showing the first ${formatDocBytes(DOC_FILE_MAX_BYTES)}.`}
           </span>
         </div>
       )}
-      {inlineDownload}
-      {isMarkdownPath(path) ? (
+      {content.binary ? (
+        <EmptyState
+          title="Binary file not shown"
+          hint={`${filenameOf(path)} (${formatDocBytes(content.totalBytes ?? content.sizeBytes)})`}
+        />
+      ) : markdown && view === "rendered" ? (
         <div className={CLASS.markdown}>
           <Markdown source={content.text} />
         </div>
@@ -150,24 +192,25 @@ function BoundDocument({
   const read = useDocumentRead(params.session, reference, reopen, visible);
   const hasContent = read.content !== undefined || read.imageGeneration !== undefined;
   // Cross-host file reads provide a capped preview. The image route delivers
-  // its complete bytes, and the hub can download any local file in full.
+  // its complete bytes. Download always goes through the owning host, which
+  // serves the whole file even when only a preview was read here.
   const local = hostIdOf(params.session) === LOCAL_HOST;
   const canShare = hasContent && (local || read.imageGeneration !== undefined);
-  // A remote hub serves only a capped preview, so a whole-file download would
-  // quietly hand back a truncated body under a download name. Offer it only
-  // where the hub runs the file's own host.
-  const downloadURL = local ? docDownloadURL(browserDocPort.origin, params.session, reference.readTarget) : undefined;
+  const downloadURL = docDownloadURL(browserDocPort.origin, params.session, reference.readTarget, reference.path);
   let body: ReactNode;
   if (params.kind === "image" && read.imageGeneration) {
     body = (
-      <DocImageView
-        key={JSON.stringify([params.session, reference])}
-        path={reference.path}
-        src={docImageReadURL(browserDocPort.origin, params.session, reference.readTarget, read.imageGeneration)}
-      />
+      <>
+        <DocActions downloadURL={downloadURL} filename={filenameOf(reference.path)} remote={!local} />
+        <DocImageView
+          key={JSON.stringify([params.session, reference])}
+          path={reference.path}
+          src={docImageReadURL(browserDocPort.origin, params.session, reference.readTarget, read.imageGeneration)}
+        />
+      </>
     );
   } else if (read.content)
-    body = <DocFileView content={read.content} path={reference.path} downloadURL={downloadURL} />;
+    body = <DocFileView content={read.content} path={reference.path} downloadURL={downloadURL} remote={!local} />;
   else if (read.errorKind) {
     const copy = ERROR_COPY[read.errorKind];
     body =
@@ -215,14 +258,9 @@ function BoundDocument({
         ) : undefined
       }
       actions={
-        <>
-          {downloadURL !== undefined && hasContent && (
-            <DownloadButton url={downloadURL} filename={filenameOf(reference.path)} testId="doc-download-header" />
-          )}
-          <Button size="sm" variant="quiet" onClick={read.reload}>
-            Reload
-          </Button>
-        </>
+        <Button size="sm" variant="quiet" onClick={read.reload}>
+          Reload
+        </Button>
       }
     >
       {hasContent && read.notice && <InlineNotice>{read.notice}</InlineNotice>}
@@ -293,7 +331,7 @@ export default function DocPane({ params, paneId, focused }: PaneProps<DocParams
   // missing field.
   // Only retained-root documents can be rejected by a replacement snapshot:
   // an attached upload's target is outside every served root, so the absence of
-  // a scratch directory (every remote session) says nothing about it.
+  // a scratch directory says nothing about it.
   const targetRejected =
     !retained &&
     !shellOnly &&

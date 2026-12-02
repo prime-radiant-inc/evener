@@ -511,6 +511,77 @@ it("preserves a document's share name and releases workspace alert holds with th
 	expect(held.size).toBe(0);
 });
 
+it("routes an explicit Download through the native whole-file share, while the in-pane action stays Open in", async () => {
+	const profile = { id: "desk", name: "Desk", origin: "https://desk.example" };
+	const tree = render(
+		<HubWebView profile={profile} token="saved" initialPath="/" onPath={vi.fn()} onHubMenu={vi.fn()} />,
+	);
+	onTestFinished(() => {
+		act(() => tree.unmount());
+	});
+	const view = () => tree.root.findByType("WebView" as never);
+	native.share.mockClear();
+	act(() =>
+		view().props.onShouldStartLoadWithRequest({
+			url: profile.origin + "/doc/file?format=download&session=local%3Aone&path=docs%2Fchart.png",
+			isTopFrame: true,
+			navigationType: "click",
+		}),
+	);
+	await settle();
+	expect(native.share).toHaveBeenLastCalledWith({
+		origin: profile.origin,
+		token: "saved",
+		sessionRef: "local:one",
+		path: "docs/chart.png",
+		namePath: "docs/chart.png",
+		explicitDownload: true,
+	});
+
+	native.share.mockClear();
+	act(() =>
+		view().props.onShouldStartLoadWithRequest({
+			url:
+				profile.origin +
+				"/doc/file?format=download&session=local%3Aone&path=uploads%2Freport-cfb8a6b9.csv&name=report.csv",
+			isTopFrame: true,
+			navigationType: "click",
+		}),
+	);
+	await settle();
+	expect(native.share).toHaveBeenLastCalledWith({
+		origin: profile.origin,
+		token: "saved",
+		sessionRef: "local:one",
+		path: "uploads/report-cfb8a6b9.csv",
+		namePath: "report.csv",
+		explicitDownload: true,
+	});
+
+	native.share.mockClear();
+	act(() =>
+		view().props.onMessage({
+			nativeEvent: {
+				url: profile.origin + "/",
+				data: JSON.stringify({
+					type: "shareDocument",
+					ref: "local:one",
+					path: "docs/chart.png",
+					namePath: "chart.png",
+				}),
+			},
+		}),
+	);
+	await settle();
+	expect(native.share).toHaveBeenCalledWith({
+		origin: profile.origin,
+		token: "saved",
+		sessionRef: "local:one",
+		path: "docs/chart.png",
+		namePath: "chart.png",
+	});
+});
+
 it("routes the active native session controls back to their pane and gives the header back when it closes", async () => {
 	const profile = { id: "e983b944-6ad8-408a-b80a-f004b6a00cf8", name: "Desk", origin: "https://desk.example" };
 	const postMessage = vi.fn();

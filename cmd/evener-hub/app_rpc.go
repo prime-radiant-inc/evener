@@ -1502,6 +1502,10 @@ func registerThreadHandlers(
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionDocument, func(ctx context.Context, params appwire.SessionDocumentParams) (appwire.SessionDocumentResponse, error) {
 		return sessionDocumentFromHub(ctx, cfg, sources, params)
 	})
+	// evener/session/documentDownloadChunk answers one bounded window per request.
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionDocumentChunk, func(ctx context.Context, params appwire.SessionDocumentChunkParams) (appwire.SessionDocumentChunkResponse, error) {
+		return sessionDocumentChunkFromHub(ctx, cfg, sources, params)
+	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerMutationStatus, func(ctx context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
 		return hubMutationStatus(ctx, cfg, sources, params)
 	})

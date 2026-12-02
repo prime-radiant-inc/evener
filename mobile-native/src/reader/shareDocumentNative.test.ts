@@ -28,17 +28,23 @@ vi.mock("expo-file-system", () => ({
 			// adapter asks for an idempotent create rather than an exists check.
 			this.folders.push(JSON.stringify(options));
 		}
+		list() {
+			return [];
+		}
+		delete() {}
 	},
 	File: class {
 		uri: string;
+		exists = true;
 		constructor(directory: { uri: string }, name: string) {
 			this.uri = `${directory.uri}/${name}`;
 		}
+		delete() {}
 		static downloadFileAsync(url: string, destination: { uri: string }, options: { headers: Record<string, string> }) {
 			harness.downloads.push({ url, destination, headers: options.headers });
 			// Held open so a test can start a second share while this one runs.
 			return new Promise((resolve) => {
-				harness.release.push(() => resolve({ uri: destination.uri }));
+				harness.release.push(() => resolve(destination));
 			});
 		}
 	},
@@ -94,6 +100,26 @@ describe("shareSessionDocument", () => {
 		},
 	);
 
+	it.each([
+		["local:abc", "docs/chart.png"],
+		["elsewhere:abc", "out/chart.png"],
+	] as const)(
+		"downloads an explicit Download for %s %s through the whole-file route under its original name",
+		async (sessionRef, path) => {
+			const { shareSessionDocument } = await import("./shareDocumentNative");
+			const sharing = shareSessionDocument({ ...target(path), sessionRef, explicitDownload: true });
+			await settle();
+			harness.release.shift()?.();
+			await settle();
+			harness.sheet.shift()?.();
+			await sharing;
+			const url = new URL(harness.downloads[0]?.url ?? "");
+			expect(url.pathname).toBe("/doc/file");
+			expect(url.searchParams.get("format")).toBe("download");
+			expect(harness.downloads[0]?.destination.uri.split("/").at(-1)).toBe("chart.png");
+		},
+	);
+
 	it("gives two same-named files different cache destinations", async () => {
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 		const first = shareSessionDocument(target("public/report.pdf"));
@@ -110,6 +136,52 @@ describe("shareSessionDocument", () => {
 		await second;
 		const [a, b] = harness.downloads.map((download) => download.destination.uri);
 		expect(a).not.toBe(b);
+	});
+
+	it("offers same-named uploads under their display name without sharing a cache destination", async () => {
+		const { shareSessionDocument } = await import("./shareDocumentNative");
+		const first = shareSessionDocument({
+			...target("uploads/report-cfb8a6b9.csv"),
+			namePath: "report.csv",
+			explicitDownload: true,
+		});
+		await settle();
+		harness.release.shift()?.();
+		await settle();
+		harness.sheet.shift()?.();
+		await first;
+		const second = shareSessionDocument({
+			...target("uploads/report-0d4e1f2a.csv"),
+			namePath: "report.csv",
+			explicitDownload: true,
+		});
+		await settle();
+		harness.release.shift()?.();
+		await settle();
+		harness.sheet.shift()?.();
+		await second;
+		const [a, b] = harness.downloads.map((download) => download.destination.uri);
+		expect(a?.split("/").at(-1)).toBe("report.csv");
+		expect(b?.split("/").at(-1)).toBe("report.csv");
+		expect(a).not.toBe(b);
+		const url = new URL(harness.downloads[0]?.url ?? "");
+		expect(url.searchParams.get("path")).toBe("uploads/report-cfb8a6b9.csv");
+		expect(url.searchParams.get("name")).toBe("report.csv");
+	});
+
+	it("keeps the ordinary URL and cache destination for a non-explicit staged attachment", async () => {
+		const { shareSessionDocument } = await import("./shareDocumentNative");
+		const sharing = shareSessionDocument({ ...target("uploads/report-cfb8a6b9.csv"), namePath: "report.csv" });
+		await settle();
+		harness.release.shift()?.();
+		await settle();
+		harness.sheet.shift()?.();
+		await sharing;
+		const download = harness.downloads[0];
+		expect(download?.destination.uri).toBe("file:///cache/evener-share/local_abc-report.csv");
+		const url = new URL(download?.url ?? "");
+		expect(url.searchParams.get("path")).toBe("uploads/report-cfb8a6b9.csv");
+		expect(url.searchParams.has("name")).toBe(false);
 	});
 
 	it("waits for the first sheet to close before downloading the second", async () => {

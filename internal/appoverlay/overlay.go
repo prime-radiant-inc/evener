@@ -618,6 +618,7 @@ func (o *Overlay) endTool(data events.ToolCallEndData) []Change {
 	}
 	item.Status = apptranscript.SettledToolStatus(data.Error != "")
 	item.Error = data.Error
+	item.ArgumentsJSON = apptranscript.SettledToolArguments(item.ToolName, item.Status, item.Error, item.ArgumentsJSON)
 	item.PrevalOnly = data.PrevalOnly
 	item.Raw = data.ToolState
 	item.ExitCode = apptranscript.ExitCodeFromToolState(data.ToolState)
