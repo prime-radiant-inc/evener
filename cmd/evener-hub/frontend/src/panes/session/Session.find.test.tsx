@@ -12,6 +12,7 @@ import { ClientProvider } from "../../shell/clientContext";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { BODY_HYDRATOR_BATCH_MS } from "../../stores/bodyHydrator";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -147,6 +148,15 @@ function pressFind(): KeyboardEvent {
 }
 
 const marked = () => document.querySelector(`[${FIND_CURRENT_ATTRIBUTE}]`);
+
+// The hydrator batches ordinary requests for BODY_HYDRATOR_BATCH_MS, so a
+// request queued by a render reaches the wire after that window: let it pass
+// before counting reads.
+async function drainHydrationWindow(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, BODY_HYDRATOR_BATCH_MS * 4));
+  });
+}
 
 // The outline mount the hydration tests share: one outline turn holding the
 // given items, a scripted body read, and the session pane focused.
@@ -380,11 +390,13 @@ test("a body that hydrates after the words are typed becomes matchable without a
     await screen.findByTestId("transcript-virtual-list");
     // A folded tool run requests no body until its disclosure opens, so any
     // request here is one a search path issued.
+    await drainHydrationWindow();
     expect(callsTo(fake, "evener/thread/history/items/fetch")).toBe(0);
     pressFind();
     const field = screen.getByRole("searchbox");
     fireEvent.change(field, { target: { value: "typedbeforehydrate" } });
     await waitFor(() => expect(screen.getByTestId("find-bar").getAttribute("data-find-count")).toBe("0"));
+    await drainHydrationWindow();
     expect(callsTo(fake, "evener/thread/history/items/fetch")).toBe(0);
 
     // The reader opens the call after the words were typed; the hydrator's
@@ -409,6 +421,7 @@ test("a body that hydrates after the words are typed becomes matchable without a
     });
 
     await waitFor(() => expect(screen.getByTestId("find-bar").getAttribute("data-find-count")).toBe("1"));
+    await drainHydrationWindow();
     expect(callsTo(fake, "evener/thread/history/items/fetch")).toBe(0);
   } finally {
     resetOutlineTranscriptSyncForTests();

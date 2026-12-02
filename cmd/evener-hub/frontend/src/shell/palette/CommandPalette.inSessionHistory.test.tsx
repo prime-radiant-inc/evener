@@ -17,6 +17,7 @@ import { useFindInSession } from "../../panes/session/find/useFindInSession";
 import { transcriptRowsForProjection } from "../../panes/session/transcript/TranscriptBody";
 import { resetTranscriptPagingForTests, useTranscript } from "../../panes/session/transcript/useTranscript";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { BODY_HYDRATOR_BATCH_MS } from "../../stores/bodyHydrator";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -99,6 +100,15 @@ async function hydrateFocusedSession(): Promise<void> {
   await threadsStore.getState().ensureThread(REF);
   // Keep a real foreground hold through the test so the store retains bodies.
   expect(threadsStore.getState().threads.get(REF)).toBeDefined();
+}
+
+// The hydrator batches ordinary requests for BODY_HYDRATOR_BATCH_MS, so a
+// request queued by a keystroke reaches the wire after that window: let it
+// pass before counting reads.
+async function drainHydrationWindow(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, BODY_HYDRATOR_BATCH_MS * 4));
+  });
 }
 
 function FindHarness() {
@@ -844,6 +854,7 @@ test("Command Palette In session finds text beyond an outline preview once hydra
   expect(paletteRowsOfKind("insession")).toHaveLength(0);
   // Typing never reads a body or a page: the outline already loaded is all
   // the search scans.
+  await drainHydrationWindow();
   expect(callsTo(client, "evener/thread/history/items/fetch")).toBe(0);
 
   // Hydrate the body into the session's BodyHydrator while the palette is open.
@@ -868,9 +879,12 @@ test("Command Palette In session finds text beyond an outline preview once hydra
   // extended query lists nothing, and neither keystroke reads the wire.
   await user.type(screen.getByRole("combobox"), "x");
   await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(0));
+  await drainHydrationWindow();
   expect(callsTo(client, "evener/thread/history/items/fetch")).toBe(0);
   await user.keyboard("{Backspace}");
   await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  await drainHydrationWindow();
+  expect(callsTo(client, "evener/thread/history/items/fetch")).toBe(0);
 
   // Selecting the hydrated In-session match hands off to Find on that item.
   await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
