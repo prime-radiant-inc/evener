@@ -3565,6 +3565,43 @@ test("a reversal that arrives with a measurement height change still reveals Not
     // the change is not the reader's travel and must not swallow it.
     scroll(scroller.scrollTop - 16);
     await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
+
+    // A row above the reader can measure shorter than its estimate while the
+    // reader reverses upward: the browser re-anchors the offset by the shrink,
+    // so that event's step and its height change agree in direction and size.
+    // The finger's recorded upward direction tells this step from a measurement
+    // landing the reader, and only the part the step exceeds the correction by
+    // is travel. Both events below carry a correction, so the pair shows the
+    // subtraction rather than the offset: 6px of finger keeps the chrome
+    // tucked, and 2px more reaches the documented 8px reveal threshold.
+    let extent = 2356;
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => extent });
+    scroll(300);
+    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).not.toBeNull());
+    expect(bar.getAttribute("data-collapsed")).toBe("true");
+    fireEvent.touchStart(scroller, { touches: [{ clientY: 300 }] });
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 340 }] });
+    // 50px of offset from 44px of shrink and 6px of finger.
+    extent = 2312;
+    scroll(250);
+    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
+    expect(bar.getAttribute("data-collapsed")).toBe("true");
+    // 42px more offset, again 40px of it layout, brings the finger to 8px.
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 341 }] });
+    extent = 2272;
+    scroll(208);
+    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
+    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
+
+    // That recorded direction outlives the finger through momentum, so a row
+    // measuring TALLER is still a pure re-anchor when the step is exactly its
+    // size: nothing but the measurement moved the offset, and content loading
+    // must not tuck the chrome under a direction the reader is no longer using.
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 300 }] });
+    extent = 2320;
+    scroll(256);
+    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
+    expect(notes.closest("[data-notes-hidden]")).toBeNull();
     host.unmount();
   } finally {
     topNotesStore.getState().resetForTests();
