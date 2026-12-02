@@ -417,7 +417,6 @@ it("falls back to misses when the backend reports storage failures", async () =>
   await expect(harnessed.port.deleteSessionsByRefs(HUB, [REF])).resolves.toBeUndefined();
   expect(await harnessed.port.clear(HUB)).toEqual({ committed: false, epoch: 0 });
   expect(await harnessed.port.count(HUB)).toBeUndefined();
-  expect(harnessed.nativeFrames.some((frame) => frame.storageFailure === true)).toBe(true);
 });
 
 it("turns a refused bridge reply into a cache miss", async () => {
@@ -431,7 +430,6 @@ it("turns a refused bridge reply into a cache miss", async () => {
       id: request.id,
       ok: false,
       error: "refused",
-      storageFailure: true,
     }),
   );
   expect((await pending).size).toBe(0);

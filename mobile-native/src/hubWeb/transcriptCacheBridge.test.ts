@@ -222,7 +222,6 @@ function envelopeOf(
 	if (single.ok !== undefined) envelope.ok = single.ok;
 	if (single.result !== undefined) envelope.result = single.result;
 	if (single.error !== undefined) envelope.error = single.error;
-	if (single.storageFailure !== undefined) envelope.storageFailure = single.storageFailure;
 	return envelope;
 }
 
@@ -427,7 +426,7 @@ it("rejects a single chunk that cannot fit in the pending buffer", async () => {
 	const { bridge, posted } = harness({ backend: recorded.backend, maxPendingChunkBytes: 64 });
 	bridge.handleMessage(chunkFrame(NONCE, ID, 0, 2, "x".repeat(100)));
 	const reply = await waitForReply(posted);
-	expect(reply).toMatchObject({ ok: false, storageFailure: true });
+	expect(reply).toMatchObject({ ok: false });
 	expect(typeof reply.error).toBe("string");
 	expect(recorded.calls).toHaveLength(0);
 });
@@ -438,16 +437,16 @@ it("rejects a mismatched total, an out of range index, and invalid JSON", async 
 	bridge.handleMessage(chunkFrame(NONCE, "mismatch", 0, 2, '{"op":"readFence",'));
 	bridge.handleMessage(chunkFrame(NONCE, "mismatch", 1, 3, '{"payload":{"refs":[]}}'));
 	const mismatch = await waitForReply(posted, NONCE, "mismatch");
-	expect(mismatch).toMatchObject({ ok: false, storageFailure: true });
+	expect(mismatch).toMatchObject({ ok: false });
 	bridge.handleMessage(chunkFrame(NONCE, "range", 2, 2, "{}"));
 	const range = await waitForReply(posted, NONCE, "range");
-	expect(range).toMatchObject({ ok: false, storageFailure: true });
+	expect(range).toMatchObject({ ok: false });
 	bridge.handleMessage(chunkFrame(NONCE, "json", 0, 1, "not json"));
 	const invalid = await waitForReply(posted, NONCE, "json");
-	expect(invalid).toMatchObject({ ok: false, storageFailure: true });
+	expect(invalid).toMatchObject({ ok: false });
 	bridge.handleMessage(request("bogus", {}));
 	const unknown = await waitForReply(posted, NONCE, ID);
-	expect(unknown).toMatchObject({ ok: false, storageFailure: true });
+	expect(unknown).toMatchObject({ ok: false });
 	expect(recorded.calls).toHaveLength(0);
 });
 
@@ -460,7 +459,7 @@ it("reports a backend failure as a non fatal storage envelope", async () => {
 	const { bridge, posted } = harness({ backend: recorded.backend });
 	bridge.handleMessage(request("getBodies", { cacheKey: "cache-key", keys: ["key"] }));
 	const reply = await waitForReply(posted);
-	expect(reply).toMatchObject({ ok: false, storageFailure: true, error: "sqlite is unavailable" });
+	expect(reply).toMatchObject({ ok: false, error: "sqlite is unavailable" });
 });
 
 it("drops partial requests on reset and stops replying after dispose", async () => {

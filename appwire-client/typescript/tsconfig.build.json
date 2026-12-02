@@ -125,6 +125,7 @@
     "transcriptProjector.ts",
     "retryEligibility.ts",
     "transcriptCache.ts",
+    "transcriptCacheFrames.ts",
     "transcriptCachePlanners.ts",
     "olderFrontier.ts",
     "transcriptHistory.ts",

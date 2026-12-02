@@ -1,13 +1,15 @@
-import type {
-	CachedItemBody,
-	CachedSessionOutline,
-	CacheFence,
-	CacheWriteOutcome,
-	OutlineCacheWrite,
+import {
+	TRANSCRIPT_CACHE_MAX_CHUNK_BYTES,
+	chunkFrames,
+	chunkKey,
+	utf8Length,
+	type CachedItemBody,
+	type CachedSessionOutline,
+	type CacheFence,
+	type CacheWriteOutcome,
+	type OutlineCacheWrite,
 } from "@evener/appwire-client";
 
-/** The largest UTF-8 byte length a single bridge frame may have. */
-export const TRANSCRIPT_CACHE_MAX_CHUNK_BYTES = 256 * 1024;
 /** How long a partial inbound chunk buffer survives without a new chunk. */
 export const TRANSCRIPT_CACHE_CHUNK_TTL_MS = 30_000;
 /** The most partial inbound request bytes the bridge buffers at once. */
@@ -15,18 +17,6 @@ export const TRANSCRIPT_CACHE_MAX_PENDING_CHUNK_BYTES = 8 * 1024 * 1024;
 
 /** A protocol sanity bound on the frames one request may use. */
 const MAX_CHUNKS_PER_REQUEST = 8_192;
-
-const REQUEST_OPS: ReadonlySet<string> = new Set([
-	"readFence",
-	"getSessionByRef",
-	"getSession",
-	"putOutline",
-	"getBodies",
-	"putBodies",
-	"deleteSessionsByRefs",
-	"clear",
-	"count",
-]);
 
 /**
  * The native SQLite store behind the bridge. Every operation takes the trusted
@@ -76,8 +66,6 @@ export interface TranscriptCacheBridge {
 }
 
 interface InboundChunks {
-	readonly docNonce: string;
-	readonly id: string;
 	readonly total: number;
 	readonly data: Map<number, string>;
 	bytes: number;
@@ -89,7 +77,6 @@ interface ReplyEnvelope {
 	readonly ok: boolean;
 	readonly result?: unknown;
 	readonly error?: string;
-	readonly storageFailure?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -119,57 +106,6 @@ function requiredFence(value: unknown): CacheFence {
 		throw new Error("invalid fence");
 	}
 	return value as unknown as CacheFence;
-}
-
-/** The UTF-8 byte length of `text`, without allocating an encoded copy. */
-function utf8Length(text: string): number {
-	let bytes = 0;
-	for (let index = 0; index < text.length; ) {
-		const codePoint = text.codePointAt(index) ?? 0;
-		bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
-		index += codePoint > 0xffff ? 2 : 1;
-	}
-	return bytes;
-}
-
-/** Splits a string into pieces whose UTF-8 encoding fits `maxBytes`. */
-function splitUtf8(text: string, maxBytes: number): string[] {
-	const chunks: string[] = [];
-	let start = 0;
-	let bytes = 0;
-	for (let index = 0; index < text.length; ) {
-		const codePoint = text.codePointAt(index) ?? 0;
-		const size = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
-		if (index > start && bytes + size > maxBytes) {
-			chunks.push(text.slice(start, index));
-			start = index;
-			bytes = 0;
-		}
-		bytes += size;
-		index += codePoint > 0xffff ? 2 : 1;
-	}
-	if (start < text.length) chunks.push(text.slice(start));
-	return chunks;
-}
-
-/** Builds chunk frames whose serialized UTF-8 bytes each fit `maxBytes`. */
-function chunkFrames(
-	text: string,
-	maxBytes: number,
-	frame: (data: string, index: number, total: number) => Record<string, unknown>,
-): Record<string, unknown>[] {
-	let budget = maxBytes;
-	for (;;) {
-		const pieces = splitUtf8(text, budget);
-		const frames = pieces.map((data, index) => frame(data, index, pieces.length));
-		if (frames.every((value) => utf8Length(JSON.stringify(value)) <= maxBytes)) return frames;
-		budget = Math.floor(budget / 2);
-		if (budget < 1) throw new Error("transcript cache frame budget exhausted");
-	}
-}
-
-function chunkKey(docNonce: string, id: string): string {
-	return JSON.stringify([docNonce, id]);
 }
 
 function messageOf(error: unknown): string {
@@ -259,7 +195,7 @@ class Bridge implements TranscriptCacheBridge {
 		const id = data.id;
 		if (typeof docNonce !== "string" || docNonce === "" || typeof id !== "string" || id === "") return;
 		const op = data.op;
-		if (typeof op !== "string" || !REQUEST_OPS.has(op)) {
+		if (typeof op !== "string") {
 			this.#sendError(docNonce, id, "unknown operation");
 			return;
 		}
@@ -311,8 +247,6 @@ class Bridge implements TranscriptCacheBridge {
 				return;
 			}
 			buffer = {
-				docNonce,
-				id,
 				total,
 				data: new Map(),
 				bytes: 0,
@@ -355,12 +289,7 @@ class Bridge implements TranscriptCacheBridge {
 			this.#sendError(docNonce, id, "invalid chunk payload");
 			return;
 		}
-		if (
-			!isRecord(parsed) ||
-			typeof parsed.op !== "string" ||
-			!REQUEST_OPS.has(parsed.op) ||
-			!isRecord(parsed.payload)
-		) {
+		if (!isRecord(parsed) || typeof parsed.op !== "string" || !isRecord(parsed.payload)) {
 			this.#sendError(docNonce, id, "invalid chunk payload");
 			return;
 		}
@@ -398,7 +327,7 @@ class Bridge implements TranscriptCacheBridge {
 	}
 
 	#sendError(docNonce: string, id: string, message: string): void {
-		this.#send(docNonce, id, { ok: false, error: message, storageFailure: true });
+		this.#send(docNonce, id, { ok: false, error: message });
 	}
 
 	#sweepExpired(now: number): void {
