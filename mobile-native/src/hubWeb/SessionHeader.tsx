@@ -88,6 +88,13 @@ export type SessionsToolbar =
 			search?: boolean;
 	  };
 
+/** The count a control's badge shows: capped where the web Badge widget
+ * caps (99+), so the pill keeps a fixed footprint while the spoken label
+ * carries the true count. */
+function badgeCount(count: number): string {
+	return count > 99 ? "99+" : String(count);
+}
+
 interface HeaderProps {
 	header: SessionHeaderState;
 	palette: Palette;
@@ -184,12 +191,17 @@ export function SessionHeader({ header, glass, palette, onAction }: HeaderProps 
 				onPress={() => onAction(header.id, action)}
 				style={({ pressed }) => [styles.button, { opacity: pressed ? 0.55 : 1 }]}
 			>
-				<SymbolView name={symbol} size={19} weight="semibold" tintColor={palette.inkHi} />
-				{count > 0 && (
-					<Text style={[styles.badge, { color: palette.attentionInk, backgroundColor: palette.attentionBg }]}>
-						{count}
-					</Text>
-				)}
+				<View>
+					<SymbolView name={symbol} size={19} weight="semibold" tintColor={palette.inkHi} />
+					{count > 0 && (
+						<Text
+							allowFontScaling={false}
+							style={[styles.badge, { color: palette.attentionInk, backgroundColor: palette.attentionBg }]}
+						>
+							{badgeCount(count)}
+						</Text>
+					)}
+				</View>
 			</Pressable>
 		);
 	}
@@ -270,9 +282,24 @@ const styles = StyleSheet.create({
 		justifyContent: "center",
 		minWidth: 44,
 		minHeight: 44,
-		flexDirection: "row",
-		gap: 3,
 		paddingHorizontal: 9,
 	},
-	badge: { fontSize: 12, fontWeight: "700", borderRadius: radius.capsule, overflow: "hidden", paddingHorizontal: 4 },
+	// The needs-you count rides the icon's top-right corner the way the web
+	// IconButton's cornerBadge does (iconbutton.module.css): a 20px capsule
+	// overhanging the glyph box, not an inline pill that widens the control.
+	badge: {
+		position: "absolute",
+		top: -4,
+		right: -4,
+		minWidth: 20,
+		height: 20,
+		alignItems: "center",
+		justifyContent: "center",
+		paddingHorizontal: 4,
+		borderRadius: radius.capsule,
+		overflow: "hidden",
+		fontSize: 12,
+		fontWeight: "500",
+		fontVariant: ["tabular-nums"],
+	},
 });

@@ -6,7 +6,7 @@ import { AlertCenter, type HoldKind } from "../alerts/alertCenter";
 import { AlertsContext } from "../alerts/alertsContext";
 import { alertPreferences } from "../alerts/nativeAlertPreferences";
 import { paletteFor } from "../design/tokens";
-import { alertRequests, render, settle, systemGlass } from "../renderNative.testkit";
+import { alertRequests, pressable, render, settle, systemGlass } from "../renderNative.testkit";
 import { createShareIntake } from "../share/shareIntake";
 import { completeShare, pendingShares } from "../share/sharePayload";
 import { share as payload, sharePort } from "../share/shareTestkit";
@@ -682,6 +682,52 @@ it("routes the active native session controls back to their pane and gives the h
 	expect(toolbar()?.headerShown).toBe(false);
 	expect(tree.root.findAllByProps({ accessibilityRole: "header" })).toHaveLength(0);
 	expect(tree.root.findAllByType("StatusBar" as never)).toHaveLength(0);
+});
+
+it("rides the needs-you count on the control's top-right corner like the web top bar's badge", async () => {
+	const profile = { id: "corner-badge", name: "Desk", origin: "https://desk.example" };
+	const postMessage = vi.fn();
+	const tree = render(
+		<HubWebView profile={profile} token="hello" initialPath="/" onPath={vi.fn()} onHubMenu={vi.fn()} />,
+		{ createNodeMock: (element) => (element.type === "WebView" ? { postMessage } : null) },
+	);
+	const view = tree.root.findByType("WebView" as never);
+	const message = (payload: unknown) =>
+		act(() =>
+			view.props.onMessage({
+				nativeEvent: { url: profile.origin + "/", data: JSON.stringify(payload) },
+			}),
+		);
+	const publish = (header: unknown) => message({ type: "sessionHeader", header });
+	const header = {
+		id: "pane1",
+		title: "Build notes",
+		leading: "sessions",
+		needsYou: 3,
+		collapsed: false,
+		height: 61,
+	};
+	publish(header);
+	await settle();
+	const control = pressable(tree, "Sessions, 3 need you");
+	expect(control).toBeDefined();
+	const badge = control?.findAllByType("Text" as never)[0];
+	// The web IconButton badge rides the icon's top-right corner
+	// (iconbutton.module.css .cornerBadge) as a 20px capsule whose display caps
+	// at 99+ (Badge's COUNT_CAP) while the spoken label keeps the real count.
+	// It anchors to the icon's own box, so it hugs the glyph the way the web
+	// badge does, not the outer 44px touch target.
+	expect(String(badge?.parent?.type)).toBe("View");
+	expect(badge?.props.style).toMatchObject(
+		expect.arrayContaining([
+			expect.objectContaining({ position: "absolute", top: -4, right: -4, minWidth: 20, height: 20 }),
+		]),
+	);
+	publish({ ...header, needsYou: 0 });
+	expect(pressable(tree, "Sessions")?.findAllByType("Text" as never)).toHaveLength(0);
+	publish({ ...header, needsYou: 120 });
+	const capped = pressable(tree, "Sessions, 120 need you");
+	expect(capped?.findAllByType("Text" as never)[0]?.props.children).toBe("99+");
 });
 
 it("keeps sidebar.leading in the same edge slot across all five toolbar modes and supports list plus and overview", () => {
