@@ -64,6 +64,7 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 			continue
 		}
 		pending.Input = cloneClientMutationInput(pending.Input)
+		pendingFileInputSizes(pending.Input, snapshot.Journal[id].Files)
 		pending.QueueEntryIDs = append([]string(nil), pending.QueueEntryIDs...)
 		pendingByID[id] = pending
 	}
@@ -82,11 +83,13 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 			continue
 		}
 		record := snapshot.Journal[entry.ClientMutationID]
+		input := cloneClientMutationInput(entry.Input)
+		pendingFileInputSizes(input, record.Files)
 		pendingByID[entry.ClientMutationID] = appwire.PendingMutation{
 			Actor:            wireSessionActor(record.Actor),
 			ClientMutationID: entry.ClientMutationID,
 			Method:           record.Method,
-			Input:            cloneClientMutationInput(entry.Input),
+			Input:            input,
 			ExecutionState:   record.ExecutionState,
 			QueueEntryIDs:    []string{entry.ID},
 			ProjectionState:  record.ProjectionState,
@@ -1188,8 +1191,8 @@ func rewriteAttachedMarkersInText(text string, mentions []appwire.InputMention, 
 }
 
 // clientMutationFileInputItems describes the given attachments as the
-// {type:"file"} items a pending-input projection carries: name, media type, and
-// marker only, never bytes or a path.
+// {type:"file"} items a pending-input projection carries: name, media type,
+// staged byte size, and marker, never bytes or a path.
 func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputItem {
 	if len(files) == 0 {
 		return nil
@@ -1197,12 +1200,37 @@ func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputIt
 	items := make([]appwire.InputItem, 0, len(files))
 	for _, file := range files {
 		item := appwire.InputItem{Type: "file", Name: file.Name, MediaType: file.MediaType}
+		item.Metadata = map[string]string{"size": strconv.FormatInt(file.Size, 10)}
 		if file.Marker > 0 {
-			item.Metadata = map[string]string{"marker": strconv.Itoa(file.Marker)}
+			item.Metadata["marker"] = strconv.Itoa(file.Marker)
 		}
 		items = append(items, item)
 	}
 	return items
+}
+
+// pendingFileInputSizes records each durable attachment's staged byte size on
+// the pending {type:"file"} item that describes it. A client's own wire input
+// drops size as local outbox identity, so a projection echoing that input
+// would leave another client's pending chip with no size to state. Items and
+// attachments pair in the order they were staged.
+func pendingFileInputSizes(input []appwire.InputItem, files []schema.AttachedFile) {
+	next := 0
+	for i := range input {
+		if input[i].Type != "file" {
+			continue
+		}
+		if next >= len(files) {
+			return
+		}
+		metadata := input[i].Metadata
+		if metadata == nil {
+			metadata = make(map[string]string, 1)
+			input[i].Metadata = metadata
+		}
+		metadata["size"] = strconv.FormatInt(files[next].Size, 10)
+		next++
+	}
 }
 
 // sanitizedFileInputItems returns copies of the {type:"file"} items in input
