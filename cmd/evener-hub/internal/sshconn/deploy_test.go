@@ -1054,7 +1054,7 @@ func TestDeployDoesNotBuildFromAnUnconfiguredWorkingDirectory(t *testing.T) {
 	// The push path specifically: with no build source configured it must not
 	// build from the working-directory checkout. (deploy would take the installer
 	// fallback here.)
-	_, err := m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil)
+	_, err := m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil, false)
 	if err == nil {
 		t.Fatal("deploy succeeded with no configured build source")
 	}

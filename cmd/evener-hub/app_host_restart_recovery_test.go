@@ -330,9 +330,13 @@ func TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart(t *testing.
 				dropBridgeAfterVerify: true,
 			}
 			m, manager, store, host := newEndpointHub(t, runner, buildinfo.Version)
-			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			ch, err := manager.Ensure(t.Context(), host.Name)
+			if err != nil {
 				t.Fatalf("initial Ensure: %v", err)
 			}
+			runner.mu.Lock()
+			runner.onDrop = func() { _ = ch.Close() }
+			runner.mu.Unlock()
 			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
 			if err != nil || plan.HostPlanPlanned == nil {
 				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
@@ -353,13 +357,10 @@ func TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart(t *testing.
 					t.Fatalf("reconnect Ensure while pending deployment awaits in-place restart: %v", err)
 				}
 			}
-			restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+			restart := admitRestartWhenGateFree(t, m, appwire.HostRestartParams{
 				Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
 				OperationID: "recover-inplace-" + name,
 			})
-			if err != nil {
-				t.Fatalf("Restart admission: %v", err)
-			}
 			m.cfg.opsWG.Wait()
 			assertOpState(t, store, restart.ID, hostops.StateComplete)
 			runner.assertState(t, 1, 1, 0, 1, endpointBuildB, endpointStartB)
@@ -532,9 +533,13 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 			host.EvenerPath = launcher
 			m, manager, store, host := newEndpointHubForHost(t, host, runner, nil)
 
-			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			ch, err := manager.Ensure(t.Context(), host.Name)
+			if err != nil {
 				t.Fatalf("initial Ensure: %v", err)
 			}
+			runner.mu.Lock()
+			runner.onDrop = func() { _ = ch.Close() }
+			runner.mu.Unlock()
 			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
 			if err != nil || plan.HostPlanPlanned == nil {
 				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
@@ -564,13 +569,10 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 					t.Fatalf("install.sh runs after reconnect = %d, want 1 (reconnect should attach without mutating)", installsAfterReconnect)
 				}
 			}
-			restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+			restart := admitRestartWhenGateFree(t, m, appwire.HostRestartParams{
 				Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
 				OperationID: "recover-release-install-" + name,
 			})
-			if err != nil {
-				t.Fatalf("Restart admission: %v", err)
-			}
 			m.cfg.opsWG.Wait()
 			assertOpState(t, store, restart.ID, hostops.StateComplete)
 			runner.assertState(t, 0, 0, 0, 1, "v1.0.0", endpointStartB)
@@ -670,13 +672,10 @@ func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing
 			// Compatible predecessor is attached while deployment remains pending.
 			runner.assertState(t, 1, 1, 0, 0, endpointBuildA, endpointStartA)
 
-			restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+			restart := admitRestartWhenGateFree(t, m, appwire.HostRestartParams{
 				Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
 				OperationID: "finish-after-inflight-drop",
 			})
-			if err != nil {
-				t.Fatalf("Restart admission: %v", err)
-			}
 			m.cfg.opsWG.Wait()
 			assertOpState(t, store, restart.ID, hostops.StateComplete)
 			runner.assertState(t, 1, 1, tc.wantStarts, tc.wantInPlace, endpointBuildB, tc.wantStartStamp)
@@ -1178,6 +1177,187 @@ func TestDeployRefusesUnmatchableCustomBasenameAndPassesConfirmedTarget(t *testi
 	})
 }
 
+// TestDeployOnlyPushCreatesMissingImplicitDefaultDirAndKeepsExplicitRefusal
+// proves that a deploy-only push targeting the confirmed implicit default
+// (~/.local/bin/evener, unset evener_path) creates ~/.local/bin via mkdir -p
+// and writes to ~/.local/bin/evener rather than rejecting the missing directory
+// or falling back to SSH PATH, while an explicitly configured evener_path with
+// a missing parent directory still refuses without mkdir.
+func TestDeployOnlyPushCreatesMissingImplicitDefaultDirAndKeepsExplicitRefusal(t *testing.T) {
+	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+
+	const (
+		customCanary    = "/opt/evener-canary"
+		defaultLauncher = "/home/ops/.local/bin/evener"
+		pathBinary      = "/usr/local/bin/evener"
+	)
+
+	t.Run("unset evener_path deploy-only push creates missing ~/.local/bin and writes confirmed target", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:        endpointBuildB,
+			runningVersion:     endpointBuildB,
+			startedAt:          endpointStartA,
+			restartSupported:   true,
+			pathEvener:         pathBinary,
+			launchPath:         customCanary,
+			resolvedLaunchPath: customCanary,
+			missingLocalBinDir: true,
+			resolvePaths: map[string]string{
+				pathBinary: pathBinary,
+			},
+		}
+		host := deployTestHost()
+		host.EvenerPath = ""
+		m, manager, store, host := newEndpointHubForHost(t, host, runner, buildinfo.Version)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanPlanned == nil || plan.Plan.RestartFollows {
+			t.Fatalf("deploy-only Plan = (%+v, %v), want planned with RestartFollows=false", plan, err)
+		}
+		if plan.Plan.TargetPath != defaultLauncher {
+			t.Fatalf("Plan.TargetPath = %q, want %q", plan.Plan.TargetPath, defaultLauncher)
+		}
+		deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+			Name: host.Name, Token: plan.Token, OperationID: "deploy-only-create-default-dir",
+		})
+		if err != nil {
+			t.Fatalf("Deploy admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		assertOpState(t, store, deploy.ID, hostops.StateComplete)
+		runner.mu.Lock()
+		wrotePath, mkdirDirs := runner.lastWriteTarget, append([]string(nil), runner.mkdirDirs...)
+		runner.mu.Unlock()
+		if wrotePath != defaultLauncher {
+			t.Fatalf("pushed write target = %q, want %q (must never substitute SSH PATH %q)", wrotePath, defaultLauncher, pathBinary)
+		}
+		if len(mkdirDirs) != 1 || mkdirDirs[0] != "/home/ops/.local/bin" {
+			t.Fatalf("mkdirDirs = %v, want [/home/ops/.local/bin]", mkdirDirs)
+		}
+	})
+
+	t.Run("explicit evener_path with missing parent dir refuses without mkdir", func(t *testing.T) {
+		const explicitMissing = "/opt/missing/bin/evener"
+		runner := &endpointRemoteRunner{
+			diskVersion:        endpointBuildB,
+			runningVersion:     endpointBuildB,
+			startedAt:          endpointStartA,
+			restartSupported:   true,
+			launchPath:         explicitMissing,
+			resolvedLaunchPath: explicitMissing,
+			resolvePaths: map[string]string{
+				explicitMissing: explicitMissing,
+			},
+		}
+		host := deployTestHost()
+		host.EvenerPath = explicitMissing
+		m, manager, store, host := newEndpointHubForHost(t, host, runner, buildinfo.Version)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanPlanned == nil {
+			t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+		}
+		deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+			Name: host.Name, Token: plan.Token, OperationID: "explicit-missing-dir",
+		})
+		if err != nil {
+			t.Fatalf("Deploy admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		assertOpState(t, store, deploy.ID, hostops.StateFailed)
+		runner.mu.Lock()
+		mkdirCount := len(runner.mkdirDirs)
+		runner.mu.Unlock()
+		if mkdirCount != 0 {
+			t.Fatalf("mkdir called %d times for explicit evener_path, want 0", mkdirCount)
+		}
+		runner.assertState(t, 0, 0, 0, 0, endpointBuildB, endpointStartA)
+	})
+}
+
+// TestStandaloneRestartOnRunningV0334HubUsesAppWireRestart proves that
+// standalone Restart on a running v0.3.34-style hub (unset evener_path, no
+// pending deployment, evener/host/running omits launchPath and restartSupported)
+// tries evener/hub/restart over AppWire and verifies the successor, while a
+// peer that truly lacks evener/hub/restart (or has an explicit evener_path
+// override without executable-match evidence) still surfaces OldRemoteBinary.
+func TestStandaloneRestartOnRunningV0334HubUsesAppWireRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		evenerPath         string
+		serveHubRestartRPC bool
+		wantState          hostops.State
+		wantCode           string
+		wantInPlace        int
+		wantStart          string
+	}{
+		{
+			name:               "running v0.3.34 hub with unset evener_path restarts via AppWire",
+			evenerPath:         "",
+			serveHubRestartRPC: true,
+			wantState:          hostops.StateComplete,
+			wantInPlace:        1,
+			wantStart:          endpointStartB,
+		},
+		{
+			name:               "running hub lacking evener/hub/restart still reports OldRemoteBinary",
+			evenerPath:         "",
+			serveHubRestartRPC: false,
+			wantState:          hostops.StateFailed,
+			wantCode:           appwire.HostDiagnosticCodeOldRemoteBinary,
+			wantInPlace:        0,
+			wantStart:          endpointStartA,
+		},
+		{
+			name:               "explicit evener_path keeps executable-match guard without probe metadata",
+			evenerPath:         "/opt/evener/bin/evener",
+			serveHubRestartRPC: true,
+			wantState:          hostops.StateFailed,
+			wantCode:           appwire.HostDiagnosticCodeOldRemoteBinary,
+			wantInPlace:        0,
+			wantStart:          endpointStartA,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &endpointRemoteRunner{
+				diskVersion:           "v0.3.34",
+				runningVersion:        "v0.3.34",
+				startedAt:             endpointStartA,
+				defaultLauncher:       "/home/ops/.local/bin/evener",
+				restartSupported:      false,
+				omitLaunchPathOnProbe: true,
+				serveHubRestartRPC:    tc.serveHubRestartRPC,
+			}
+			host := deployTestHost()
+			host.EvenerPath = tc.evenerPath
+			m, manager, store, host := newEndpointHubForHost(t, host, runner, func() string { return "v0.3.34" })
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			restart := admitRestartWhenGateFree(t, m, appwire.HostRestartParams{
+				Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
+				OperationID: "restart-v0334-" + tc.name,
+			})
+			m.cfg.opsWG.Wait()
+			record := assertOpState(t, store, restart.ID, tc.wantState)
+			if tc.wantCode != "" {
+				if record.Result == nil || record.Result.Diagnostic == nil || record.Result.Diagnostic.Code != tc.wantCode {
+					t.Fatalf("record.Result = %+v, want diagnostic %q", record.Result, tc.wantCode)
+				}
+			} else if record.Result == nil || !record.Result.OK {
+				t.Fatalf("record.Result = %+v, want OK:true", record.Result)
+			}
+			runner.assertState(t, 0, 0, 0, tc.wantInPlace, "v0.3.34", tc.wantStart)
+		})
+	}
+}
+
 func exitCodeErr(t *testing.T, code int) error {
 	t.Helper()
 	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
@@ -1302,6 +1482,10 @@ type endpointRemoteRunner struct {
 	lastInstallBindir     string
 	lastInstallRef        string
 	lastWriteTarget       string
+	mkdirDirs             []string
+	missingLocalBinDir    bool
+	serveHubRestartRPC    bool
+	onDrop                func()
 	missing               bool
 	missingError          error
 	launchError           error
@@ -1379,8 +1563,14 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 		out := fmt.Appendf(nil, `{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, appwire.ProtocolVersion, r.diskVersion)
 		if r.dropBridgeAfterVerify && r.writes > 0 {
 			r.dropBridgeAfterVerify = false
+			onDrop := r.onDrop
 			for _, s := range r.streams {
 				_ = s.Kill()
+			}
+			if onDrop != nil {
+				r.mu.Unlock()
+				onDrop()
+				r.mu.Lock()
 			}
 		}
 		return out, nil
@@ -1389,8 +1579,28 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 			return nil, r.missingError
 		}
 		return nil, nil
-	case strings.Contains(command, "test -d /opt/evener/bin"), strings.Contains(command, "test -d /home/ops/.local/bin"):
+	case strings.Contains(command, "mkdir -p "):
+		if _, rest, ok := strings.Cut(remote, "mkdir -p "); ok {
+			dir := strings.Trim(strings.TrimSpace(rest), "'\"")
+			r.mkdirDirs = append(r.mkdirDirs, dir)
+			if dir == "/home/ops/.local/bin" {
+				r.missingLocalBinDir = false
+			}
+		}
 		return nil, nil
+	case strings.Contains(command, "test -d "):
+		if strings.Contains(remote, "/opt/evener/bin") {
+			return nil, nil
+		}
+		if strings.Contains(remote, "/home/ops/.local/bin") && !r.missingLocalBinDir {
+			return nil, nil
+		}
+		return nil, errors.New("exit status 1")
+	case strings.Contains(command, `if [ -e "$p" ] || [ -L "$p" ]; then exit 1; fi`):
+		if strings.Contains(remote, "/home/ops/.local/bin/evener") && !r.missingLocalBinDir {
+			return []byte("/home/ops/.local/bin/evener\n"), nil
+		}
+		return nil, errors.New("exit status 1")
 	case strings.Contains(command, `"${HOME-}/.local/bin/evener"`):
 		if r.defaultLauncher != "" {
 			return []byte(r.defaultLauncher + "\n"), nil
@@ -1410,6 +1620,9 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 				}
 			}
 		}
+		if strings.Contains(remote, "/home/ops/.local/bin/evener") && r.writes == 0 {
+			return nil, errors.New("exit status 42")
+		}
 		return []byte("/opt/evener/bin/evener\n"), nil
 	case strings.Contains(command, "EVENER_SHARE_BINDIR="):
 		r.installs++
@@ -1427,8 +1640,14 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 		r.lastInstallBindir = extractEnv("BINDIR")
 		r.lastInstallRef = extractEnv("EVENER_INSTALL_VERSION")
 		if r.installs == 1 && r.failFirstInstall {
+			onDrop := r.onDrop
 			for _, s := range r.streams {
 				_ = s.Kill()
+			}
+			if onDrop != nil {
+				r.mu.Unlock()
+				onDrop()
+				r.mu.Lock()
 			}
 			return nil, errors.New("ssh transport dropped mid-install")
 		}
@@ -1562,7 +1781,7 @@ func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshc
 				response = appwire.ResponseMessage(msg.Request.ID, resp)
 			case appwire.MethodEvenerHubRestart:
 				r.mu.Lock()
-				if !r.restartSupported {
+				if !r.restartSupported && !r.serveHubRestartRPC {
 					r.mu.Unlock()
 					response = appwire.ErrorMessage(msg.Request.ID, appwire.MethodNotFound(msg.Request.Method))
 					break

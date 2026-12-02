@@ -35,7 +35,11 @@ const buildinfoPkg = "primeradiant.com/evener/buildinfo"
 // mutable tip moved ahead of this controller, and PredecessorStartedAt seeds
 // the predecessor start time for post-restart verification.
 type DeployTargetSpec struct {
-	TargetPath           string
+	TargetPath string
+	// CreateTargetDir authorizes mkdir -p for TargetPath's parent directory
+	// when TargetPath is the confirmed implicit default (~/.local/bin/evener)
+	// for a host with unset evener_path. Explicit evener_path leaves this false.
+	CreateTargetDir      bool
 	ExpectedVersion      string
 	ExpectedGitSHA       string
 	AllowChannelTip      bool
@@ -449,7 +453,7 @@ func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts P
 		return nil
 	}
 	if m.WillPush(facts) {
-		target, err := m.deployPush(ctx, host, facts, guardedWrite, retainedTarget)
+		target, err := m.deployPush(ctx, host, facts, guardedWrite, retainedTarget, spec.CreateTargetDir)
 		return deployOutcome{target: target}, err
 	}
 	if retainedTarget != nil {
@@ -538,7 +542,7 @@ func (m *Manager) ownExecutableCannotServe(facts Preflight) bool {
 // on a fresh host that target is the installer default ~/.local/bin/evener, and
 // discarding it left the manager probing the literal `evener`, which the
 // non-interactive PATH cannot resolve.
-func (m *Manager) deployPush(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string) (string, error) {
+func (m *Manager) deployPush(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string, createTargetDir bool) (string, error) {
 	var target string
 	var err error
 	if retainedTarget != nil {
@@ -546,7 +550,7 @@ func (m *Manager) deployPush(ctx context.Context, host hostreg.Host, facts Prefl
 		// Its beforeWrite callback repeats that proof after staging the binary.
 		target, err = m.resolveDeployOrCreateTarget(ctx, host, *retainedTarget)
 	} else {
-		target, err = m.deployTarget(ctx, host, facts)
+		target, err = m.deployTargetWithCreate(ctx, host, facts, createTargetDir)
 	}
 	if err != nil {
 		return "", err
@@ -694,6 +698,10 @@ func checkRunTarget(hostName, p string) error {
 // default ~/.local/bin/evener. A not-yet-installed file is a creatable target,
 // so a push deploy can provision a fresh host.
 func (m *Manager) deployTarget(ctx context.Context, host hostreg.Host, facts Preflight) (string, error) {
+	return m.deployTargetWithCreate(ctx, host, facts, false)
+}
+
+func (m *Manager) deployTargetWithCreate(ctx context.Context, host hostreg.Host, facts Preflight, createTargetDir bool) (string, error) {
 	if p := host.EvenerPath; p != "" {
 		// Before even the directory probe: a run target that cannot serve a hub
 		// is refused with no remote command at all (checkRunTarget).
@@ -701,9 +709,15 @@ func (m *Manager) deployTarget(ctx context.Context, host hostreg.Host, facts Pre
 			return "", err
 		}
 		dir := path.Dir(p)
-		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "test -d "+shellquote.RemoteWord(dir)), nil)
-		if err != nil {
-			return "", fmt.Errorf("%w: host %q evener_path directory %q does not exist: %w: %s", ErrDeploy, host.Name, dir, err, tail(out))
+		if createTargetDir {
+			if out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "mkdir -p "+shellquote.RemoteWord(dir)), nil); err != nil {
+				return "", fmt.Errorf("%w: host %q create install directory %q: %w: %s", ErrDeploy, host.Name, dir, err, tail(out))
+			}
+		} else {
+			out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "test -d "+shellquote.RemoteWord(dir)), nil)
+			if err != nil {
+				return "", fmt.Errorf("%w: host %q evener_path directory %q does not exist: %w: %s", ErrDeploy, host.Name, dir, err, tail(out))
+			}
 		}
 		// A push deploy must be able to provision a fresh host: an evener_path
 		// whose file has not been installed yet is a creatable target, not an

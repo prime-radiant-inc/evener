@@ -932,8 +932,12 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if err != nil {
 		return err
 	}
+	createImplicitDefaultDir := strings.TrimSpace(entry.EvenerPath) == "" &&
+		targetPath != "" && facts.Home != "" &&
+		sameCleanPath(targetPath, path.Join(facts.Home, ".local", "bin", "evener"))
 	spec := sshconn.DeployTargetSpec{
 		TargetPath:           targetPath,
+		CreateTargetDir:      createImplicitDefaultDir,
 		ExpectedVersion:      plan.targetVersion,
 		PredecessorStartedAt: plan.beforeProbe.ProcessStartTime,
 	}
@@ -977,7 +981,7 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 		plan.beforeProbe.ResolvedLaunchPath,
 		plan.strategy != appwire.HostDeployStrategyRemoteInstaller && canUseInPlacePush,
 	) {
-		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, verifyTarget, beforeMutation); err != nil {
+		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, verifyTarget, beforeMutation, false); err != nil {
 			return err
 		} else if dispatched {
 			return nil
@@ -1075,7 +1079,7 @@ func isRequestNotSent(err error) bool {
 // SSH fallback intact; accepted or ambiguous requests wait for channel loss and
 // report an uncertain outcome without blind SSH fallback when the bridge stays
 // open.
-func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, plan *opPlan, entry hostreg.Host, facts sshconn.Preflight, checkPath string, beforeMutation func() error) (bool, error) {
+func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, plan *opPlan, entry hostreg.Host, facts sshconn.Preflight, checkPath string, beforeMutation func() error, allowMissingProbeMetadata bool) (bool, error) {
 	if m.cfg.restartHub == nil {
 		return false, nil
 	}
@@ -1083,7 +1087,7 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, plan
 	if !attached || client == nil {
 		return false, nil
 	}
-	if !plan.beforeProbe.RestartSupported {
+	if !allowMissingProbeMetadata && !plan.beforeProbe.RestartSupported {
 		return false, nil
 	}
 	lost, ok := m.liveChannelLost(entry)
@@ -1252,8 +1256,8 @@ func (r *opRun) restartProbedHost(plan *opPlan, probe hubcore.HostRuntimeProbe, 
 	} else {
 		targetMatches = m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath)
 	}
-	if probeSupportsInPlaceRestart(probe) && !targetMatches &&
-		(strings.TrimSpace(entry.EvenerPath) != "" || plan.recoveredTarget != "") {
+	hasExplicitTarget := strings.TrimSpace(entry.EvenerPath) != "" || plan.recoveredTarget != ""
+	if probeSupportsInPlaceRestart(probe) && !targetMatches && hasExplicitTarget {
 		wantTarget := strings.TrimSpace(entry.EvenerPath)
 		if plan.recoveredTarget != "" {
 			wantTarget = plan.recoveredTarget
@@ -1261,13 +1265,21 @@ func (r *opRun) restartProbedHost(plan *opPlan, probe hubcore.HostRuntimeProbe, 
 		return fmt.Errorf("%w: host %q is running a hub from %q, which does not match target %q; update evener_path in Host Settings or stop the running hub before restarting",
 			errTargetPathMismatch, entry.Name, inPlaceTarget, wantTarget)
 	}
+	// Older hubs such as v0.3.34 implement evener/hub/restart but omit
+	// launchPath and restartSupported from evener/host/running. For a
+	// standalone Restart of a verified attached endpoint with no explicit
+	// evener_path override and no pending deployment target, try the AppWire
+	// restart RPC directly and fall back if the peer reports it unsupported.
+	allowMissingProbeMetadata := !hasExplicitTarget && plan.targetVersion == "" &&
+		inPlaceTarget == "" && !probe.RestartSupported
 	if m.cfg.restartHub != nil && m.cfg.channelLost != nil &&
-		inPlaceTarget != "" && probe.RestartSupported &&
-		targetMatches {
+		((inPlaceTarget != "" && probe.RestartSupported && targetMatches) || allowMissingProbeMetadata) {
 		if facts, ok := m.attachedFactsFor(entry.Name); ok {
 			if m.cfg.checkInstalledProtocol != nil {
 				checkHost := entry
-				checkHost.EvenerPath = inPlaceTarget
+				if inPlaceTarget != "" {
+					checkHost.EvenerPath = inPlaceTarget
+				}
 				stagedVersion, err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts)
 				if err != nil {
 					return err
@@ -1276,7 +1288,7 @@ func (r *opRun) restartProbedHost(plan *opPlan, probe hubcore.HostRuntimeProbe, 
 					plan.targetVersion = stagedVersion
 				}
 			}
-			if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, facts, inPlaceTarget, beforeMutation); err != nil {
+			if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, facts, inPlaceTarget, beforeMutation, allowMissingProbeMetadata); err != nil {
 				return err
 			} else if dispatched {
 				return nil

@@ -2943,7 +2943,7 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		}
 	})
 
-	t.Run("falls back to SSH restart when live probe omits launch path or restartSupported is false", func(t *testing.T) {
+	t.Run("falls back to SSH restart when modern probe advertises restartSupported=false", func(t *testing.T) {
 		entry := deployTestHost()
 		entry.EvenerPath = ""
 		configPath := deployTestConfigPath(t, entry)
@@ -2953,6 +2953,47 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			lost: make(chan struct{}),
 			respond: func(string, json.RawMessage) (any, error) {
 				return appwire.HubRestartResponse{Restarting: true}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		counters := &deployCounters{}
+		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			restartVersion: "v1.0.0",
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: "/opt/evener/bin/evener", RestartSupported: false},
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: "/opt/evener/bin/evener", RestartSupported: false},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
+		})
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+		live, _ := registry.Get(entry.Name)
+		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+			Name: entry.Name, OperationID: "op-no-launch", Generation: live.Generation, IncarnationID: live.IncarnationID,
+		})
+		if err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		waitOperationState(t, store, response.ID, hostops.StateComplete)
+		if script.called(appwire.MethodEvenerHubRestart) {
+			t.Fatal("evener/hub/restart ran when modern probe reported restartSupported=false")
+		}
+		if counters.restarts.Load() != 1 {
+			t.Fatalf("SSH restarts = %d, want 1", counters.restarts.Load())
+		}
+	})
+
+	t.Run("falls back to SSH restart when probe omits metadata and evener/hub/restart is absent", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.EvenerPath = ""
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(method string, _ json.RawMessage) (any, error) {
+				return nil, appwire.MethodNotFound(method)
 			},
 		}
 		client := newScriptedHubClient(t, script)
@@ -2970,14 +3011,14 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		m.cfg.restartHub = hubRestartWireRequest
 		live, _ := registry.Get(entry.Name)
 		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-no-launch", Generation: live.Generation, IncarnationID: live.IncarnationID,
+			Name: entry.Name, OperationID: "op-no-launch-method-not-found", Generation: live.Generation, IncarnationID: live.IncarnationID,
 		})
 		if err != nil {
 			t.Fatalf("Restart: %v", err)
 		}
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
-		if script.called(appwire.MethodEvenerHubRestart) {
-			t.Fatal("evener/hub/restart ran when live probe omitted launch path")
+		if !script.called(appwire.MethodEvenerHubRestart) {
+			t.Fatal("evener/hub/restart was not attempted when probe omitted metadata on unset evener_path")
 		}
 		if counters.restarts.Load() != 1 {
 			t.Fatalf("SSH restarts = %d, want 1", counters.restarts.Load())
