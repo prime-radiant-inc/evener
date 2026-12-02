@@ -289,19 +289,19 @@ func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 		strconv.Quote("transcript-read-model-v19:"+schemaID+":format"+strconv.Itoa(formatVersion)))
 
 	reopened := openIndex(t, path, dir)
-	if reopened.rebuilds != 1 {
-		t.Fatalf("builds = %d, want the old-projection sidecar rebuilt, not served", reopened.rebuilds)
-	}
 	window, err := reopened.Outline(10, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
+	rebuiltNotification := notificationOutlineItem(t, window.Candidates)
+	assertWatchDeliveryWarning(t, "rebuilt", rebuiltNotification.OutlineMeta)
 	outlined = writeItem(t, window.Candidates)
 	if outlined.OutlineMeta == nil || outlined.OutlineMeta.SummaryTarget != "notes.txt" {
 		t.Fatalf("rebuilt outline target = %+v, want notes.txt", outlined.OutlineMeta)
 	}
-	rebuiltNotification := notificationOutlineItem(t, window.Candidates)
-	assertWatchDeliveryWarning(t, "rebuilt", rebuiltNotification.OutlineMeta)
+	if reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the old-projection sidecar rebuilt, not served", reopened.rebuilds)
+	}
 	expanded, err := reopened.CandidateAt(*outlined.Position)
 	if err != nil {
 		t.Fatal(err)

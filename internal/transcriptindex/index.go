@@ -39,7 +39,10 @@ const (
 	// A file tool whose arguments named no file no longer stores the tool name
 	// as its summary target, so an older outline would keep offering it as a
 	// path.
-	projectionID = "transcript-read-model-v19"
+	// A failed watch delivery's tone in a stored outline would otherwise stay
+	// neutral, so an older outline would keep presenting the missed delivery
+	// as routine.
+	projectionID = "transcript-read-model-v20"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).
