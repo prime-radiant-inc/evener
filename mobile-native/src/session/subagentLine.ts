@@ -50,7 +50,7 @@ function stateFromRow(row: Activity): SubagentLine["state"] {
  * first line. Undefined when it has neither. */
 export function delegateTitle(delegate: EvenerDelegateInfo | undefined): string | undefined {
 	const task = delegate?.task?.split("\n")[0]?.trim();
-	return delegate?.description?.trim() || task || undefined;
+	return (delegate ? statedIntentOf(delegate) : undefined) || task || undefined;
 }
 
 function titleOf(row: Activity, delegate: EvenerDelegateInfo | undefined): string {
