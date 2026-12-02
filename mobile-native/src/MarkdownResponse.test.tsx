@@ -3,7 +3,6 @@ import type { Thread, SessionActivityReadParams } from "@evener/appwire-client";
 import type { ComponentProps, ReactNode } from "react";
 import { createElement } from "react";
 import { act } from "react-test-renderer";
-import { lexer } from "marked";
 import { threadActivityFixture } from "./subagents/sessionActivityTestUtils";
 import { ConversationScreen } from "./screens";
 import { NativeConversationSessionsProvider } from "./session/NativeConversationSessionsProvider";
@@ -13,6 +12,7 @@ import * as Clipboard from "expo-clipboard";
 import { DisplayProvider } from "./display/displayContext";
 import { DisplayPreferences } from "./display/displayPreferences";
 import { MarkdownResponse } from "./MarkdownResponse";
+import { emittedURLs } from "./markdownTestUtils";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { alertRequests, keyboard, render, screenConnection, unmountMountedTrees } from "./renderNative.testkit";
 import { withTestID } from "./markerTestUtils";
@@ -334,17 +334,6 @@ afterEach(() => {
 	unmountMountedTrees();
 	keyboard.reset();
 });
-function emittedURLs(markdown: string): string[] {
-	const urls: string[] = [];
-	function visit(tokens: ReturnType<typeof lexer>) {
-		for (const token of tokens) {
-			if (token.type === "link") urls.push(token.href);
-			if ("tokens" in token && token.tokens) visit(token.tokens as ReturnType<typeof lexer>);
-		}
-	}
-	visit(lexer(markdown));
-	return urls;
-}
 function prose(tree: ReturnType<typeof render>) {
 	return tree.root.findByType("EnrichedMarkdownText" as never);
 }

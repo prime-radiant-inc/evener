@@ -343,7 +343,7 @@ export function TimelineItem({
 			if (item.label === "ask_user") {
 				const questions = askRowQuestions(item);
 				if (questions) {
-					content = <QuestionHistory questions={questions} answer={answerFor?.(item.id)} />;
+					content = <QuestionHistory questions={questions} answer={answerFor?.(item.id)} fileContext={fileContext} />;
 					break;
 				}
 			}

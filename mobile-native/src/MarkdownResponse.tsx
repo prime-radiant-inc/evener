@@ -80,12 +80,16 @@ export const MarkdownResponse = memo(function MarkdownResponse({
 	accessibilityActions,
 	onAccessibilityAction,
 	fileContext,
+	roles,
 }: {
 	markdown: string;
 	selectable?: boolean;
 	accessibilityActions?: AccessibilityActionInfo[];
 	onAccessibilityAction?: (event: AccessibilityActionEvent) => void;
 	fileContext?: NativeFileOpenContext;
+	/** The text roles to draw in; the transcript's when unset. A host that is
+	 * not a reading surface passes its own, so block markdown fits its card. */
+	roles?: MarkdownRoles;
 }) {
 	const colors = useColors();
 	// useColors returns a new object each render, but every color in it comes
@@ -93,8 +97,8 @@ export const MarkdownResponse = memo(function MarkdownResponse({
 	const reading = useReadingType();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the palette, as above
 	const style = useMemo(
-		() => markdownStyle(colors, { body: reading.agentProse, headings: TRANSCRIPT_HEADINGS }),
-		[colors.palette, reading],
+		() => markdownStyle(colors, roles ?? { body: reading.agentProse, headings: TRANSCRIPT_HEADINGS }),
+		[colors.palette, reading, roles],
 	);
 	const segments = useMemo(() => splitNativeSegments(markdown), [markdown]);
 	const rendered = useMemo(

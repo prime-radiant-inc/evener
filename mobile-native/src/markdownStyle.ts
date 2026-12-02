@@ -29,6 +29,12 @@ export interface MarkdownRoles {
 	headings: readonly [TextRole, TextRole, TextRole];
 }
 
+/** The roles for a surface where no block outranks its body text: every
+ * heading reads at the body role. */
+export function cappedRoles(body: TextRole): MarkdownRoles {
+	return { body, headings: [body, body, body] };
+}
+
 export function markdownStyle(colors: ReturnType<typeof useColors>, roles: MarkdownRoles): MarkdownStyle {
 	const body = {
 		...roles.body,

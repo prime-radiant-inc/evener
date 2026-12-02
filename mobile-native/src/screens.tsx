@@ -3999,6 +3999,7 @@ function ConversationScreenView({
 									}}
 									error={answerError}
 									composerFocus={composerFocus}
+									fileContext={fileContext}
 								/>
 							) : null}
 						</View>

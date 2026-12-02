@@ -7,7 +7,10 @@ import { useState } from "react";
 import { act, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDestination } from "../draftRepository";
+import { MarkdownResponse } from "../MarkdownResponse";
+import { emittedURLs, markdownSources, markdownSurfaces } from "../markdownTestUtils";
 import type { QuestionSelections } from "../questionAnswers";
+import type { NativeFileOpenContext } from "../reader/markdownFileReferences";
 import { AccessibilityInfo } from "react-native";
 import { markers, withTestID } from "../markerTestUtils";
 import {
@@ -24,7 +27,19 @@ import {
 import { QuestionDock } from "./QuestionDock";
 import { useQuestionDraft } from "./useQuestionDraft";
 
-vi.mock("react-native", async () => (await import("../renderNative.testkit")).nativeModuleMock());
+// The phone's Dynamic Type multiplier, as iOS reports it.
+const viewport = vi.hoisted(() => ({ fontScale: 1 }));
+vi.mock("react-native", async () => {
+	const mock = (await import("../renderNative.testkit")).nativeModuleMock();
+	return {
+		...mock,
+		useWindowDimensions: () => ({ fontScale: viewport.fontScale, scale: 2, width: 390, height: 844 }),
+	};
+});
+vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
+vi.mock("react-native-enriched-markdown", async () =>
+	(await import("../renderNative.testkit")).enrichedMarkdownModuleMock(),
+);
 
 // The device's question drafts, in memory: the same four calls
 // draftRepository.ts makes against SQLite.
@@ -58,6 +73,7 @@ vi.mock("../nativeDrafts", () => {
 });
 
 beforeEach(() => {
+	viewport.fontScale = 1;
 	saved.questions.clear();
 	saved.positions.clear();
 	saved.readsFail = false;
@@ -82,6 +98,8 @@ const question = (key: string, header: string, labels: string[], recommended?: s
 
 const two = [question("q1", "Flags", ["Keep them", "Drop them"]), question("q2", "Tests", ["Run them", "Skip them"])];
 
+const MARKDOWN_QUESTION = "Run `pnpm test` and **keep** the list:\n\n- first item\n- second _item_";
+
 function mount(
 	questions: AskQuestionRef[],
 	{
@@ -89,7 +107,14 @@ function mount(
 		folded = false,
 		error = null,
 		composerFocused = false,
-	}: { ready?: boolean; folded?: boolean; error?: string | null; composerFocused?: boolean } = {},
+		fileContext,
+	}: {
+		ready?: boolean;
+		folded?: boolean;
+		error?: string | null;
+		composerFocused?: boolean;
+		fileContext?: NativeFileOpenContext;
+	} = {},
 ) {
 	const composerFocus = composerFocusedAs(composerFocused);
 	const onSend = vi.fn<(selections: QuestionSelections) => void>();
@@ -113,6 +138,7 @@ function mount(
 				onSend={onSend}
 				error={error}
 				composerFocus={composerFocus}
+				fileContext={fileContext}
 			/>
 		);
 	}
@@ -242,6 +268,62 @@ describe("the question dock (spec 8.4)", () => {
 		expect(pressable(tree, "Drop them, Recommended")?.props.accessibilityState).toMatchObject({ disabled: true });
 		act(() => send?.props.onPress());
 		expect(onSend).not.toHaveBeenCalled();
+	});
+});
+
+describe("a question written in markdown", () => {
+	const written = (over: Partial<AskQuestionRef> = {}): AskQuestionRef => ({
+		...question("q1", "Flags", ["Keep them", "Drop them"]),
+		question: MARKDOWN_QUESTION,
+		...over,
+	});
+
+	it("draws the question through the pipeline the transcript uses", () => {
+		const { tree } = mount([written()]);
+		const transcript = render(<MarkdownResponse markdown={MARKDOWN_QUESTION} />);
+		expect(markdownSources(tree)).toEqual(markdownSources(transcript));
+	});
+
+	it("keeps block markdown inside the card's type scale", () => {
+		const { tree } = mount([written()]);
+		const style = markdownSurfaces(tree)[0]?.props.markdownStyle;
+		expect(style.paragraph.fontSize).toBe(17);
+		for (const heading of ["h1", "h2", "h3"] as const) {
+			expect(style[heading].fontSize).toBeLessThanOrEqual(style.paragraph.fontSize);
+			expect(style[heading].lineHeight).toBeLessThanOrEqual(style.paragraph.lineHeight);
+		}
+	});
+
+	it("grows the question's leading with Dynamic Type", () => {
+		viewport.fontScale = 1.5;
+		const { tree } = mount([written()]);
+		const style = markdownSurfaces(tree)[0]?.props.markdownStyle;
+		// The markdown view scales the glyph itself; the leading has to follow it.
+		expect(style.paragraph.fontSize).toBe(17);
+		expect(style.paragraph.lineHeight).toBe(36);
+	});
+
+	it("keeps the options under the question, and lets you choose one", () => {
+		const { tree } = mount([written()]);
+		expect(optionLabels(tree)).toEqual(["Keep them", "Drop them"]);
+		press(tree, "Keep them");
+		expect(pressable(tree, "Keep them")?.props.accessibilityState).toMatchObject({ checked: true });
+	});
+
+	it("opens a file link through the session's files", () => {
+		const openFile = vi.fn();
+		const { tree } = mount([written({ question: "Read [the plan](docs/plan.md) first." })], {
+			fileContext: { cwd: "/work/a", openFile },
+		});
+		const surface = markdownSurfaces(tree)[0];
+		const url = emittedURLs(surface.props.markdown as string)[0];
+		act(() => surface.props.onLinkPress({ url }));
+		expect(openFile).toHaveBeenCalledWith({
+			path: "docs/plan.md",
+			cwd: "/work/a",
+			readTarget: "/work/a/docs/plan.md",
+			provenance: "relative",
+		});
 	});
 });
 
