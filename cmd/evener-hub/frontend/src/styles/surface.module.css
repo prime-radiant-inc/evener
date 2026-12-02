@@ -147,45 +147,6 @@
   gap: var(--space-2);
 }
 
-/* --- the summary tiles -----------------------------------------------
- * The two tiles under a page's primary task - a directory that is itself a
- * button and a status card that is not - share one inner layout: a row with
- * a field seat, a text column that takes the slack, a medium headline, and a
- * caption. Consumers compose these and add only their own surface, padding,
- * and interaction, so the pair cannot drift apart. */
-.summaryTile {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  color: var(--ink-hi);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
-  line-height: var(--line-height-ui);
-  text-align: left;
-}
-
-.summaryText {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  gap: var(--space-1);
-}
-
-.summaryHeadline {
-  font-weight: var(--font-weight-medium);
-  overflow-wrap: anywhere;
-}
-
-.summaryCaption {
-  color: var(--ink-mid);
-  font-size: var(--font-size-caption);
-  overflow-wrap: anywhere;
-}
-
 /* Calls and folded summaries share an inset so their kind icons line up. */
 .toolRowInsets {
   --tool-card-inset: var(--space-3);
@@ -201,20 +162,6 @@
 .toolRunSegment[data-tool-card="last"],
 .toolRunSegment[data-tool-card="only"] {
   padding-bottom: var(--rhythm-item);
-}
-
-/* --- the field seat --------------------------------------------------
- * The rounded --field square a glyph sits on: a tile's leading box,
- * --field-seat-size square, centring its glyph. */
-.fieldSeat {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: var(--field-seat-size);
-  height: var(--field-seat-size);
-  border-radius: var(--radius-control);
-  background: var(--field);
 }
 
 /* --- the docked sidebar --------------------------------------------------

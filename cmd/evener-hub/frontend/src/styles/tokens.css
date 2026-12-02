@@ -187,10 +187,6 @@
   --speaker-gap: 10px; /* deliberately off the 4px grid: measured rhythm */
   --speaker-gutter: 34px;
 
-  /* The field seat: the rounded --field square a glyph sits on
-   * (styles/surface.module.css), one full step. */
-  --field-seat-size: var(--space-6);
-
   /* The radius ladder: soft, not bubbly. Each step is the corner of one kind
    * of object, so a nested box takes the step below its container. The page
    * frame (PaneScaffold), tables and side sheets stay square; the bottom

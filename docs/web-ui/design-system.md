@@ -823,9 +823,6 @@ grid; unchanged by the re-theme). `--space-half` (2px) is the one step below the
 hairline inset inside a pill or a tight two-line stack. It is written by name, never as
 arithmetic on `--space-1`.
 
-`--field-seat-size` (32px) sizes the field seat, the rounded `--field` square a glyph
-sits on: a summary tile's leading box. It is one recipe in `styles/surface.module.css`.
-
 Button shape follows its content across the website, Home Screen app and native app.
 An icon alone sits in a circle. A label, with or without an icon, sits in a capsule.
 The resting fill, pressed feedback and focus ring follow the same outline. This
@@ -1653,17 +1650,15 @@ inside the sheet rather than create a second picker implementation.
 
 New session leads with the task. In order: the question as the page's
 display heading, the provider notice when no provider is ready, the task card
-(the shared `PromptCard`, raised), then two summary tiles, working directory
-and effective access, side by side while each keeps a readable width and
-stacked below that, and last the secondary settings as quiet disclosure rows.
-The tiles share one layout: a field seat holding the glyph (ToolIcon `folder`
-and `shield`), a text column, and the action at the trailing edge, on a
-`--radius-pane` `--surface-1` surface with a hairline and `--shadow-card`.
-The directory tile is itself the button that opens the directory picker, so it
-composes the shared grouped surface; the access tile is a status region, an
-outlined `Card` holding its own Change button. Advanced options is a
-`Disclosure`. Three keycap hints sit under the form as a centred row
-(`ShortcutList layout="inline"`).
+(the shared `PromptCard`, raised), then working directory and effective access
+as direct rows (quiet rows on the desktop form, grouped settings rows on the
+phone), and last the secondary settings as quiet disclosure rows. The directory
+row is itself the button that opens the shared directory picker. On the desktop
+form the effective-access row is a disclosure whose live region re-announces a
+changed access mode; on the phone the grouped Access mode row opens a bottom
+`Sheet` for choosing the requested mode.
+Advanced options is a `Disclosure`. Three keycap hints sit under the form as a
+centred row (`ShortcutList layout="inline"`).
 
 Loading treatment follows the honest-liveness rule. A first-turn skeleton may
 reserve the shape of the response only after a send or active first turn and
