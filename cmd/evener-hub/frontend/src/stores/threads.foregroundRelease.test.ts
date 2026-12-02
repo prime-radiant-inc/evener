@@ -5,20 +5,20 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { resetConnectionStoreForTests } from "./connection";
-import { productionEntryTranscriptForTests, setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { putThreadModel, resetThreadsStoreForTests, threadsStore } from "./threads";
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `foreground-release-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 afterEach(() => {
   resetThreadsStoreForTests();
@@ -48,9 +48,8 @@ describe("useThreadsStore.releaseThread", () => {
     expect(threadsStore.getState().threads.has("ref_a")).toBe(true); // pane 2 still open
 
     threadsStore.getState().releaseThread("ref_a"); // pane 2 leaves
-    // R36: the finite final owner retains this same model until its terminal read.
-    expect(threadsStore.getState().threads.has("ref_a")).toBe(true);
-    await vi.waitFor(() => expect(threadsStore.getState().threads.has("ref_a")).toBe(false));
+    // v5: the last release retires the owner and drops the model synchronously.
+    expect(threadsStore.getState().threads.has("ref_a")).toBe(false);
   });
 
   test("session and panel lifecycle claims survive close and remount reordering until the final reference releases", async () => {
@@ -71,9 +70,8 @@ describe("useThreadsStore.releaseThread", () => {
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
 
     threadsStore.getState().releaseThread("ref_a"); // remounted session is the last reference
-    // R36: the finite final owner retains this same model until its terminal read.
-    expect(threadsStore.getState().threads.has("ref_a")).toBe(true);
-    await vi.waitFor(() => expect(threadsStore.getState().threads.has("ref_a")).toBe(false));
+    // v5: the last release retires the owner and drops the model synchronously.
+    expect(threadsStore.getState().threads.has("ref_a")).toBe(false);
   });
 
   test("releasing an untracked ref is a harmless no-op", () => {
@@ -90,12 +88,8 @@ describe("useThreadsStore.releaseThread", () => {
     expect(fake.calls.filter((call) => call.method === "thread/unsubscribe")).toHaveLength(0);
 
     threadsStore.getState().releaseThread("ref_a"); // last pane leaves
-    let unsubscribes = fake.calls.filter((call) => call.method === "thread/unsubscribe");
-    // R36: shared membership remains held until the finite final owner settles.
-    expect(unsubscribes).toHaveLength(0);
-    expect(unsubscribes[0]?.params).toBeUndefined();
-    await vi.waitFor(() => expect(threadsStore.getState().threads.has("ref_a")).toBe(false));
-    unsubscribes = fake.calls.filter((call) => call.method === "thread/unsubscribe");
+    const unsubscribes = fake.calls.filter((call) => call.method === "thread/unsubscribe");
+    expect(threadsStore.getState().threads.has("ref_a")).toBe(false);
     expect(unsubscribes).toHaveLength(1);
     expect(unsubscribes[0]?.params).toMatchObject({ ref: "ref_a" });
   });
@@ -104,32 +98,21 @@ describe("useThreadsStore.releaseThread", () => {
     const fake = connectFakeClient();
     fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a");
-    const repository = productionEntryTranscriptForTests("ref_a").repository;
-    expect(repository).toBeDefined();
-    if (!repository) throw new Error("ordinary acquisition published no repository");
-    const retire = vi.spyOn(repository, "retire");
-    const cancelRetirement = vi.spyOn(repository, "cancelRetirement");
     threadsStore.getState().releaseThread("ref_a");
-    expect(retire).toHaveBeenCalledTimes(1);
-
-    await threadsStore.getState().ensureThread("ref_a");
-    const reads = fake.calls.filter((call) => call.method === "thread/read");
-    expect(reads).toHaveLength(2);
-    expect(reads[0]?.params).toMatchObject({ subscribe: true });
-    // R36: the same-connection re-claim cancels retirement, membership never ended.
-    expect(reads[1]?.params).toMatchObject({ subscribe: false });
-    expect(cancelRetirement).toHaveBeenCalledTimes(1);
-    expect(await retire.mock.results[0]?.value).toEqual({ kind: "cancelled" });
-    expect(productionEntryTranscriptForTests("ref_a").repository).toBe(repository);
-    expect(fake.calls.filter((call) => call.method === "thread/unsubscribe")).toHaveLength(0);
-    // The second final release starts its own finite read, not a second subscription.
-    threadsStore.getState().releaseThread("ref_a");
-    // R36: no unsubscribe occurs at this same synchronous final-release point.
-    expect(fake.calls.filter((call) => call.method === "thread/unsubscribe")).toHaveLength(0);
-    expect(retire).toHaveBeenCalledTimes(2);
-    expect(await retire.mock.results[1]?.value).toEqual({ kind: "saved" });
     expect(threadsStore.getState().threads.has("ref_a")).toBe(false);
     expect(fake.calls.filter((call) => call.method === "thread/unsubscribe")).toHaveLength(1);
+
+    await threadsStore.getState().ensureThread("ref_a");
+    expect(threadsStore.getState().threads.has("ref_a")).toBe(true);
+    const reads = fake.calls.filter((call) => call.method === "thread/read");
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    expect(reads[0]?.params).toMatchObject({ subscribe: true });
+    // A re-claimed ref joins a fresh subscription for its new membership.
+    expect(reads[1]?.params).toMatchObject({ subscribe: true });
+    // The second final release ends the new membership on the wire.
+    threadsStore.getState().releaseThread("ref_a");
+    expect(threadsStore.getState().threads.has("ref_a")).toBe(false);
+    expect(fake.calls.filter((call) => call.method === "thread/unsubscribe")).toHaveLength(2);
   });
 });
 

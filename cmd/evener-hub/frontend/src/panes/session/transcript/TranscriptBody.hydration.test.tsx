@@ -1,5 +1,5 @@
 import type { ItemModel, ThreadItem, ThreadModel, TranscriptDisplayConfigV1 } from "@evener/appwire-client";
-import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
+import { makeTranscriptDisplayConfig, markItemTextOmitted } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -93,6 +93,42 @@ test("hydrates oversized disclosure-less messages inside the visible window and 
     render(
       <TranscriptBody
         model={threadOf([message, collapsedTool])}
+        config={preset("tools")}
+        surface="live"
+        disclosureScope="scope"
+        listRef={listRef}
+        hydrator={hydrator}
+      />,
+    );
+    await act(async () => external.notify());
+    await waitFor(() => expect(positions).toEqual([{ entry: 1, item: 0 }]));
+    expect(await screen.findByText("HYDRATED")).toBeTruthy();
+  } finally {
+    external.restore();
+  }
+});
+
+test("hydrates a layout-restored message that records its omitted text client-side", async () => {
+  const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [800] }));
+  try {
+    const fake = new FakeClient("ready");
+    const positions: unknown[] = [];
+    fake.on("evener/thread/history/items/fetch", (params) => {
+      positions.push(...params.positions);
+      return { items: params.positions.map((position) => wireBody(outlinedItem({ position }), "HYDRATED")) };
+    });
+    const hydrator = new BodyHydrator({
+      client: fake,
+      incarnation: "inc_1",
+      threadId: "thread_hydration",
+      ref: "preview:hydration",
+    });
+    const message = markItemTextOmitted(outlinedItem({ type: "userMessage", text: "" }));
+    delete (message as { bodyOmitted?: boolean }).bodyOmitted;
+    const listRef = createRef<VirtualListHandle>();
+    render(
+      <TranscriptBody
+        model={threadOf([message])}
         config={preset("tools")}
         surface="live"
         disclosureScope="scope"

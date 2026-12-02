@@ -12,7 +12,9 @@ import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { resetOutlineTranscriptSyncForTests, setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
+import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import { resetDisclosureStoreForTests } from "../../widgets/disclosure/disclosureStore";
 import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
@@ -265,4 +267,80 @@ test("a popout holding only a dormant session still opens Find in that popout", 
   mounted.unmount();
   openerTarget.remove();
   frame.remove();
+});
+
+test("Find searches hydrated body text beyond an outline preview once resident", async () => {
+  setTranscriptCachePortForTests(new MemoryTranscriptCachePort());
+  const fullText = `Outline preview opening. ${"padding ".repeat(80)}tailphrase beyond preview`;
+  const fake = connectReadyFakeClient((client) => {
+    client.scriptHandshake({
+      serverInfo: { name: "outline-fake", version: "0.0.0" },
+      protocolVersion: 1,
+      sourceId: "outline-test",
+      features: { historyOutlineV1: true },
+    } as never);
+  });
+  fake.on("thread/read", () => ({
+    thread: testThread("ref_a", {
+      turns: [
+        {
+          id: "turn_1",
+          status: "completed",
+          itemsView: "outline",
+          items: [
+            {
+              id: "turn_1-agentMessage",
+              turnId: "turn_1",
+              type: "agentMessage",
+              text: "Outline preview opening.",
+              bodyOmitted: true,
+              transcriptKey: "key_msg_1",
+              position: { entry: 1, item: 0 },
+              version: 1,
+              status: "completed",
+            },
+          ],
+        },
+      ],
+    }),
+    bootGeneration: "1",
+    epoch: 1,
+    snapshot: { incarnation: "inc-1", length: 1 },
+  }));
+  fake.on("evener/thread/history/items/fetch", () => ({
+    items: [
+      {
+        id: "turn_1-agentMessage",
+        turnId: "turn_1",
+        type: "agentMessage",
+        text: fullText,
+        transcriptKey: "key_msg_1",
+        position: { entry: 1, item: 0 },
+        version: 1,
+        status: "completed",
+      },
+    ],
+  }));
+  workspaceStore.setState({
+    panes: [{ id: "p1", type: "session", params: { ref: "ref_a" }, slot: "main" }],
+    focusedPaneId: "p1",
+  });
+  try {
+    render(
+      <ClientProvider client={fake}>
+        <Session params={{ ref: "ref_a" }} paneId="p1" focused />
+      </ClientProvider>,
+    );
+    // Wait until the visible message hydrates its full text on screen.
+    await screen.findByText(/tailphrase beyond preview/);
+
+    pressFind();
+    const field = screen.getByRole("searchbox");
+    fireEvent.change(field, { target: { value: "tailphrase beyond preview" } });
+
+    await waitFor(() => expect(screen.getByTestId("find-bar").getAttribute("data-find-count")).toBe("1"));
+    await waitFor(() => expect(marked()?.textContent).toContain("tailphrase beyond preview"));
+  } finally {
+    resetOutlineTranscriptSyncForTests();
+  }
 });

@@ -22,7 +22,7 @@ import {
 } from "@evener/appwire-client/state/mutation";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
-import { AttachmentPreviewUrlCache } from "../../../../stores/attachmentHydration";
+import { attachmentPreviewUrls } from "../../../../stores/attachmentHydration";
 import { isOwnMutationRecord } from "../../../../stores/mutationClientIdentity";
 import type {
   MutationAttachment,
@@ -96,12 +96,6 @@ const pendingTurnsStore = createPendingTurnsStore<MutationAttachment>({
   // message (consumedQueueEntriesFor's own registry contract).
   consumedQueueEntries: consumedQueueEntriesFor,
 });
-
-// One object URL per staged attachment, shared by every pending row that
-// renders it. The projection asks for a URL while it builds a row; the cache's
-// subscriber drops a URL the moment its presentation id leaves the outbox,
-// optimistic and recovery maps, so a delivered row's blob does not outlive it.
-const attachmentPreviewUrls = new AttachmentPreviewUrlCache();
 
 function liveAttachmentPresentationIds(): ReadonlySet<string> {
   const ids = new Set<string>();

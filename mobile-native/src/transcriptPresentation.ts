@@ -1,6 +1,8 @@
 import {
+	ACTION_SUMMARY_UNAVAILABLE,
 	contentVectorForConfig,
 	sessionTokens,
+	statedIntentOf,
 	tokenUnitLabel,
 	type EvenerUsage,
 	type SessionTokens,
@@ -87,12 +89,10 @@ export interface NativeTranscriptPresentation {
 	showDuration: boolean;
 }
 
-const ACTION_SUMMARY_UNAVAILABLE = "Action summary unavailable";
-
 function actionSummary(item: Extract<MobileTimelineItem, { kind: "activity" }>): string {
 	// The step's own words when it has no rationale: the one path to them
 	// (projectedRows builds them with the package's toolStepSummary).
-	return item.detail.description?.trim() || item.detail.summary || ACTION_SUMMARY_UNAVAILABLE;
+	return statedIntentOf(item.detail) ?? (item.detail.summary || ACTION_SUMMARY_UNAVAILABLE);
 }
 
 // An activity that is running or failed is attention-worthy. Notice criticality

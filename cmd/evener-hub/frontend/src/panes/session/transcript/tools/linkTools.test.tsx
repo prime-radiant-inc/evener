@@ -331,3 +331,15 @@ test("an unlabelled add links the summary only when the stored URL is exactly th
   });
   expect(toolRendererFor("urls_add").summaryLink?.(step)).toBe("https://example.com/ci/42");
 });
+
+test("a string intent is consumed by the Intent field while a wrong-typed one stays leftover evidence", () => {
+  const textsFor = (args: Record<string, unknown>) =>
+    toolRendererFor("urls_add").bodyTexts?.(item({ toolName: "urls_add", argumentsJSON: JSON.stringify(args) })) ?? [];
+
+  const shown = textsFor({ url: "https://example.com/ci/42", intent: "Recording the CI run." });
+  expect(shown).toContain("Recording the CI run.");
+  expect(shown.filter((text) => text.includes('"intent"'))).toEqual([]);
+
+  const wrongTyped = textsFor({ url: "https://example.com/ci/42", intent: 7 });
+  expect(wrongTyped.some((text) => text.includes('"intent": 7'))).toBe(true);
+});

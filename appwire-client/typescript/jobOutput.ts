@@ -1,4 +1,5 @@
 import { CODE_UNAVAILABLE, WireError } from "./errors";
+import { isHighSurrogate, isLowSurrogate } from "./surrogates";
 import type { JobOutputPage } from "./types.gen";
 
 const MAX_PAGE_BYTES = 65536;
@@ -19,7 +20,7 @@ function encodeUTF8(data: string, count: number): Uint8Array | null {
   let offset = 0;
   for (const scalar of data) {
     const point = scalar.codePointAt(0);
-    if (point === undefined || (point >= 0xd800 && point <= 0xdfff)) return null;
+    if (point === undefined || isHighSurrogate(point) || isLowSurrogate(point)) return null;
     const width = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
     if (width > count - offset) return null;
     if (width === 1) {

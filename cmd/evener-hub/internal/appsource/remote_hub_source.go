@@ -1129,9 +1129,14 @@ func (s *RemoteHubSource) FetchHistoryItems(ctx context.Context, params appwire.
 // read path. The controller's fetch cursor never crosses the remote boundary:
 // its source identity and addressed position are resolved here, after actor,
 // authorship, ref, and image routes have their controller-visible spellings.
+// journal names the peer session that answered the read which minted the
+// cursor; the cursor binds the requested ref, and that ref can outlive the
+// session it was minted for, so the reread names the journal instead of
+// letting the ref alone pick one.
 func (s *RemoteHubSource) FetchTranscriptItem(
 	ctx context.Context,
 	ref string,
+	journal string,
 	identity appitempaging.CursorIdentity,
 	cursor appitempaging.FetchCursor,
 ) (appwire.SessionFetchResponse, error) {
@@ -1139,7 +1144,7 @@ func (s *RemoteHubSource) FetchTranscriptItem(
 	if !ok {
 		return appwire.SessionFetchResponse{}, appwire.TranscriptItemCursorStale()
 	}
-	readParams := appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFragment), ItemLimit: appwire.TranscriptItemPageLimit}
+	readParams := appwire.ThreadReadParams{Ref: ref, ThreadID: journal, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFragment), ItemLimit: appwire.TranscriptItemPageLimit}
 	response, err := s.ReadThread(ctx, readParams)
 	if err != nil {
 		return appwire.SessionFetchResponse{}, err

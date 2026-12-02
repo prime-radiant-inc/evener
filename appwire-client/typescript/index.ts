@@ -319,6 +319,7 @@ export {
   isInstanceRemoveApplied,
   isInstanceRenamePersisted,
   isMethodNotFound,
+  isOutlineUnsupportedError,
   isSocketDroppedError,
   isStaleCursorError,
   isTranscriptHistoryFailedError,
@@ -664,7 +665,6 @@ export {
   retryEligibility,
 } from "./retryEligibility";
 export type {
-  PluginComponentsReadArgs,
   PluginPreviewLoadState,
   PluginPreviewReadArgs,
   ScopedHostReadInputs,
@@ -674,7 +674,6 @@ export type {
 } from "./scopedHostRead";
 export {
   createScopedHostReadStore,
-  pluginComponentsReadInputs,
   pluginPreviewReadInputs,
   SCOPED_HOST_READ_DEBOUNCE_MS,
 } from "./scopedHostRead";
@@ -795,6 +794,7 @@ export {
   sessionControls,
   TURN_RUNNING,
 } from "./submitRouting";
+export { isHighSurrogate, isLowSurrogate } from "./surrogates";
 export { ERROR_EVENT_KIND, echoesTurnError, isErrorEvent, systemEventWords } from "./systemEventCopy";
 export type { TaskCounts, TaskRow, TaskStatus, TaskStatusValue } from "./taskListData";
 export { isKnownTaskStatus, parseTaskListData, taskAggregateLabel, taskSettledCount } from "./taskListData";
@@ -870,11 +870,13 @@ export {
   clipJobID,
   formatByteCount,
   formatToolDuration,
+  intentDisposition,
   intentTextOf,
   leftoverArgs,
   lineCount,
   parseArgs,
   parseJSONObject,
+  rawArgumentsText,
   statedIntentOf,
   str,
   TOOL_BODY_MAX_CHARS,
@@ -884,6 +886,7 @@ export {
   trailingBracketFooter,
 } from "./toolCallText";
 export {
+  paintedJSONText,
   prettyJSON,
   type ShellOutput,
   shellOutput,
@@ -1057,6 +1060,7 @@ export {
   pruneBackgroundHistoryBodies,
   readDisposition,
   readWindowBounds,
+  withDisplay,
   withOlderFrontier,
 } from "./transcriptHistory";
 export {

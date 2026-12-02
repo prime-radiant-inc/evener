@@ -8,6 +8,14 @@ describe("transcript payload budget", () => {
     expect(countUtf8Bytes("🙂")).toBe(4);
   });
 
+  test("counts a surrogate pair straddling a chunk boundary as one whole pair", () => {
+    // The pair's high half is the 4096th code unit, the last one a naive chunk
+    // would keep, so the counter must step back one unit rather than let
+    // encodeInto see a lone high half and the next chunk a lone low half.
+    const text = `${"a".repeat(4095)}😀${"b".repeat(4096)}`;
+    expect(countUtf8Bytes(text)).toBe(new TextEncoder().encode(text).byteLength);
+  });
+
   test("refuses unencodable payload and over-budget reservations", () => {
     expect(encodedPayloadBytes(undefined)).toBe(Number.POSITIVE_INFINITY);
     const budget = new TranscriptPayloadBudget(10);

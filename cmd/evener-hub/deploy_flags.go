@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/selfupdate"
 )
 
 // The deploy flags are validated where they are read (parseHubOptions), so a bad
@@ -489,12 +491,12 @@ func deployBinaryBuild(path string) func(ctx context.Context, goos, goarch, out 
 // which commit the build came from.
 const minStampLen = 4
 
-// stampNamesRevision reports whether the linker-stamped commit names the
+// stampPrefixesRevision reports whether the linker-stamped commit names the
 // build's own vcs.revision. The stamp carries as many hex characters as the
-// checkout's core.abbrev produced — 6 in some configurations — so it is a
-// case-insensitive prefix test with no 7-character floor, unlike the release
-// channel's minimum in selfupdate.CommitIsCurrent.
-func stampNamesRevision(revision, stamped string) bool {
+// checkout's core.abbrev produced — 6 in some configurations, 4 at git's
+// minimum — so it is a case-insensitive prefix test with no 7-character floor,
+// unlike the release channel's minimum in selfupdate.CommitIsCurrent.
+func stampPrefixesRevision(revision, stamped string) bool {
 	return len(stamped) >= minStampLen && len(stamped) <= len(revision) && strings.EqualFold(revision[:len(stamped)], stamped)
 }
 
@@ -537,7 +539,8 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 	// startup launch digest was captured, refuse any byte mismatch on disk; also
 	// refuse any buildinfo commit mismatch against buildinfo.GitSHA. When the
 	// startup launch digest is unavailable, drift detection relies on the commit
-	// check alone.
+	// check alone, and that check holds a short stamp to this controller's own
+	// revision rather than the prefix alone.
 	if art.ownExecutable {
 		if err := launchBinaryDrift(data, info, art.subject()); err != nil {
 			return fmt.Errorf("%w: %w", sshconn.ErrControllerRestartRequired, err)
@@ -556,20 +559,43 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 	return nil
 }
 
+// hubBuildRevision is this process's own full vcs.revision, read once at start.
+// It is what an unpinned artifact's revision must equal to be the build this
+// controller is running; a build that embedded no revision leaves it empty.
+var hubBuildRevision = ownBuildRevision()
+
+// ownBuildRevision returns the vcs.revision this build embedded, or "".
+func ownBuildRevision() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	return buildSetting(info, "vcs.revision")
+}
+
 // launchBinaryDrift reports whether data is no longer the executable this
 // controller is running: a different pinned digest or a different build commit.
 // An absent pin or commit carries no proof of drift. subject names the file in
-// the refusal.
+// the refusal. A short stamp cannot name a commit on its own, so it is held to
+// this controller's own revision: a matching startup pin attests the bytes
+// outright, and without one a different revision that shares the stamp is the
+// foreign build the stamp cannot tell apart.
 func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject string) error {
-	if hubLaunchBinarySHA256 != "" {
+	pinned := hubLaunchBinarySHA256 != ""
+	if pinned {
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != hubLaunchBinarySHA256 {
 			return fmt.Errorf("%s is no longer the executable this controller is running", subject)
 		}
 	}
 	if buildinfo.GitSHA != "" {
-		if rev := buildSetting(info, "vcs.revision"); rev != "" && !stampNamesRevision(rev, buildinfo.GitSHA) {
-			return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
+		if rev := buildSetting(info, "vcs.revision"); rev != "" {
+			switch {
+			case !stampPrefixesRevision(rev, buildinfo.GitSHA):
+				return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
+			case !pinned && len(buildinfo.GitSHA) < selfupdate.MinCurrentSHALen && hubBuildRevision != "" && !strings.EqualFold(hubBuildRevision, rev):
+				return fmt.Errorf("%s was built from commit %s, but this controller's %d-character stamp %s cannot tell that commit from this controller's own %s", subject, rev, len(buildinfo.GitSHA), buildinfo.GitSHA, hubBuildRevision)
+			}
 		}
 	}
 	return nil
@@ -616,7 +642,7 @@ func launchPathDrifted(rawPath string) bool {
 	return false
 }
 
-// buildSetting reads one buildinfo setting (GOOS/GOARCH) from a Go artifact.
+// buildSetting reads one buildinfo setting from a Go artifact.
 func buildSetting(info *stdbuildinfo.BuildInfo, key string) string {
 	for _, s := range info.Settings {
 		if s.Key == key {

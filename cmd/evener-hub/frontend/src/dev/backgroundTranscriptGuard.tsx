@@ -2,7 +2,7 @@
 // The real app imports its unchanged ordinary stores after the budget boundary is set.
 // No ref selects a fixture route, and no separate transcript database is created.
 import type { TranscriptDisplayConfigV1, ViewportClass } from "@evener/appwire-client";
-import { WireError } from "@evener/appwire-client";
+import { itemIsIdentityOnly, WireError } from "@evener/appwire-client";
 import { installBackgroundTranscriptOptionsForTests } from "../stores/backgroundTranscriptOptions";
 import { SESSION_CACHE_DATABASE_NAME, SESSION_CACHE_DATABASE_VERSION } from "../stores/sessionCacheSchema";
 
@@ -63,6 +63,7 @@ try {
   await import("../main");
   const threads = await import("../stores/threads");
   const routes = await import("../stores/entryTranscriptRoutes");
+  const outline = await import("../stores/outlineTranscriptSync");
   const connection = await import("../stores/connection");
   const workspace = await import("../shell/workspace");
   if (displayDocument) {
@@ -130,6 +131,25 @@ try {
       settled: threads.settleBackgroundTranscriptsForTests,
       entrySettled: (ref: string) => threads.settleEntryTranscriptForTests(ref),
       model: (ref: string) => threads.threadsStore.getState().threads.get(ref),
+      outline: (ref: string) => {
+        const session = outline.outlineSessionForTests(ref);
+        if (session === undefined) return null;
+        return {
+          cacheWritten: session.cacheWritten,
+          cacheSnapshotLength: session.cacheSnapshotLength,
+          storedSnapshotLength: session.storedAuthority.snapshotLength,
+          outlineComplete: session.outlineComplete,
+          oldest: session.oldest ?? null,
+          headerOverlayKeys: session.header?.overlay === undefined ? null : Object.keys(session.header.overlay).length,
+          headerOverlayNotices:
+            session.header?.overlay === undefined
+              ? null
+              : Object.values(session.header.overlay).filter((entry) => entry.kind === "notice").length,
+        };
+      },
+      // A background model keeps only an item's identity (pruneBackgroundHistoryBodies
+      // marks its text omitted); the reader observes that as a bodyless row.
+      identityOnly: (item: Parameters<typeof itemIsIdentityOnly>[0]) => itemIsIdentityOnly(item),
       entryCacheDatabase: SESSION_CACHE_DATABASE_NAME,
       entryCacheVersion: SESSION_CACHE_DATABASE_VERSION,
       connectionState: () => connection.connectionStore.getState().state,
@@ -137,11 +157,8 @@ try {
       // binding the app uses. The shared write admission covers every entry
       // repository writing through the real cache, so its retained bytes are
       // the bounded shared budget the sustained workload is charged against.
-      entryAdmission: (ref: string) => {
-        const route = routes.productionEntryTranscriptForTests(ref);
-        const repository = route.repository;
-        if (!repository) return null;
-        const admission = repository.getAdmissionSnapshotForTesting();
+      entryAdmission: () => {
+        const admission = outline.getOutlineAdmissionSnapshotForTests();
         return {
           retainedBytes: admission.retainedBytes,
           retainedIdentities: admission.retainedIdentities,
@@ -150,26 +167,33 @@ try {
         };
       },
       entryRoute: (ref: string) => {
-        const route = routes.productionEntryTranscriptForTests(ref);
+        const session = outline.outlineSessionForTests(ref);
         const store = threads.threadsStore.getState().threads.get(ref);
         const items = (store?.turns ?? []).flatMap((turn) => turn.items ?? []);
         return {
-          present: route.repository !== undefined,
-          historyKey: route.historyKey ?? null,
+          present: session !== undefined,
+          historyKey: session?.cacheKey ?? null,
           storeModelPresent: store !== undefined,
           localOpening: routes.isEntryTranscriptLocalOpening(ref),
           storeItemCount: items.length,
           storeNonEmptyItems: items.filter((item) => (item.text ?? "") !== "" || (item.output ?? "") !== "").length,
-          lastLocalOpenStatus: route.lastLocalOpenStatus ?? null,
+          olderPageKey: routes.olderTranscriptPageKey(ref) ?? null,
+          outlineComplete: session?.outlineComplete ?? null,
+          hydratorPresent: session?.hydrator !== undefined,
         };
       },
-      // Read-only recovery state: why a local open does or does not report
-      // "current" for the entry route, measured rather than inferred.
+      // Read-only recovery state: what the outline session last committed for
+      // the ref, measured rather than inferred.
       entryRecovery: (ref: string) => {
-        const route = routes.productionEntryTranscriptForTests(ref);
-        const repository = route.repository;
-        if (!repository) return { repositoryPresent: false };
-        return { repositoryPresent: true, ...repository.getRecoveryStateForTesting() };
+        const session = outline.outlineSessionForTests(ref);
+        if (session === undefined) return { sessionPresent: false };
+        return {
+          sessionPresent: true,
+          cacheWritten: session.cacheWritten,
+          cacheSnapshotLength: session.cacheSnapshotLength,
+          outlineComplete: session.outlineComplete,
+          oldest: session.oldest ?? null,
+        };
       },
     }),
   });

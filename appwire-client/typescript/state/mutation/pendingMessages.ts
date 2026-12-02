@@ -55,8 +55,8 @@ export interface PendingMessageImage {
   src: string;
   name?: string;
   // The attachment the served preview came from. A row promoted from another
-  // client's queue carries this identity instead of bytes, so the promoted row
-  // resolves the same preview the queue row already resolved.
+  // client's queue names it instead of carrying bytes inline, so the promoted
+  // row resolves the same preview the queue row already resolved.
   attachmentRefId?: string;
   contentSha?: string;
 }

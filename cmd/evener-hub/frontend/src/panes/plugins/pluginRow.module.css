@@ -32,6 +32,11 @@
   min-width: 0;
 }
 
-.details {
-  align-self: flex-start;
+/* The candidate's contents and load warnings below its switch, aligned with
+ * the switch's label the way a detail body used to be. */
+.inlineBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-5);
 }

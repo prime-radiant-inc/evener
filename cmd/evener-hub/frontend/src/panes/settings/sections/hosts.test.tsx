@@ -1463,6 +1463,38 @@ test("a failed deploy states its reason on the list row and announces it, sheet 
   }
 });
 
+test("reopening a host sheet after journal retention clears the cached failure everywhere", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta" })] }));
+  fake.on("evener/host/operations", () => ({ operations: [] }));
+  // The failure the store loaded before journal retention passed the record and
+  // its tombstone: the sheet's own re-hydrate is the only reader left to ask.
+  hostOpsStore.setState({
+    operations: {
+      beta: {
+        id: "op-1",
+        clientOperationId: "client-op-1",
+        kind: "deploy",
+        state: "failed",
+        generation: 1,
+        incarnationId: "inc-1",
+        progress: [],
+        fetched: true,
+        result: { ok: false, message: "deploy failed" },
+      },
+    },
+  });
+  render(<HostsSection sectionId="hosts" />);
+  await waitFor(() => expect(listAnnouncements()).toEqual(["beta:operation-failed"]));
+
+  const sheet = await openHost("beta");
+  await waitFor(() => expect(listAnnouncements()).toEqual(["beta:operation-unavailable"]));
+  // Neither the row's meta line nor the sheet still presents the outcome the
+  // hub no longer answers for.
+  expect(listRowFor("beta").textContent).not.toContain("deploy failed");
+  expect(within(sheet).queryByText("deploy failed")).toBeNull();
+});
+
 test("a stopped operation read is announced at the list level, sheet closed", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {

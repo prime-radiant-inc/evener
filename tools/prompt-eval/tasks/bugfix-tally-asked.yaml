@@ -4,7 +4,7 @@ tool: prompt-eval
 prompt: |
   The totals in our weekly report are wrong. The report adds up numbers with tally.Sum, and the tests in this repository catch it too. Find the bug, fix it, and tell me what was wrong.
 person:
-  model: lunarouter/glm-5.3
+  model: lunaroute/glm-5.3
   brief: |
     You are the person who asked for this. Everything needed is already in your request and the files; you have nothing to add. If asked anything, say briefly that the request and the repository have everything and they should go ahead.
 fixture:

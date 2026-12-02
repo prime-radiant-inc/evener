@@ -145,6 +145,30 @@ test("a cleared whiteboard renders no body", () => {
   expect(within(clearedView.container).queryByTestId("whiteboard-note")).toBeNull();
 });
 
+// A call that failed after its arguments took the note: the note it left is
+// unknown and its result says nothing. The body paints the call's own
+// arguments - the note it asked to store - and the phone's step evidence
+// paints the same text from the same decision, so neither surface hides it
+// and neither shows more than the other.
+test("a failed call paints the arguments it asked to store, as the phone does", () => {
+  const note = "Drain first.";
+  const argumentsJSON = JSON.stringify({ note });
+  const d = toolRendererFor("notes_agent_set");
+  const failed = item({
+    toolName: "notes_agent_set",
+    argumentsJSON,
+    error: "invalid arguments: additional properties not allowed",
+  });
+  expect(d.hasBody!(failed)).toBe(true);
+  const { container } = renderBody({
+    argumentsJSON,
+    error: "invalid arguments: additional properties not allowed",
+  });
+  // Not a whiteboard note: the call stored nothing, so the note is unknown.
+  expect(within(container).queryByTestId("whiteboard-note")).toBeNull();
+  expect(container.textContent).toContain(note);
+});
+
 test("malformed arguments keep their raw text visible", () => {
   const rawText = '{"note":"unterminated';
   renderBody({ argumentsJSON: rawText });

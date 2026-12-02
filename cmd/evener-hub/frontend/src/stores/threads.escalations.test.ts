@@ -5,27 +5,21 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { resetConnectionStoreForTests } from "./connection";
-import { productionEntryTranscriptForTests, setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
-import { SessionEntryCache } from "./sessionEntryCache";
-import {
-  acquireBackgroundThread,
-  clearCachedSessions,
-  resetThreadsStoreForTests,
-  settleEntryTranscriptForTests,
-  threadsStore,
-} from "./threads";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
+import { clearCachedSessions, resetThreadsStoreForTests, settleEntryTranscriptForTests, threadsStore } from "./threads";
 import { ConflictError } from "./threadsErrors";
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `foreground-escalations-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 afterEach(() => {
   resetThreadsStoreForTests();
@@ -342,42 +336,6 @@ describe("useThreadsStore.resolveEscalation", () => {
     expect(pendingIds()).toEqual([]);
   });
 
-  // A response that arrived before the resolve is still being adopted (it waits
-  // on cache authorities) when a newer read confirms the id gone.
-  test("a response awaiting adoption does not bring back a resolve a newer read confirmed", async () => {
-    const fake = connectFakeClient();
-    let reads = 0;
-    fake.on("thread/read", (params) => {
-      reads += 1;
-      const requestGeneration = (params as { requestGeneration?: number }).requestGeneration;
-      return reads === 2 ? readCarrying(["esc_1"], requestGeneration) : readCarrying([], requestGeneration);
-    });
-    fake.on("evener/sandbox/escalation/resolve", () => ({}));
-    await threadsStore.getState().ensureThread("ref_a");
-
-    let releaseAuthority: (generation: number) => void = () => {};
-    const entered = new Promise<void>((resolve) => {
-      vi.spyOn(cache, "getHistoryGeneration").mockImplementationOnce(() => {
-        resolve();
-        return new Promise<number>((release) => {
-          releaseAuthority = release;
-        });
-      });
-    });
-    const tracked = threadsStore.getState().refreshThread("ref_a");
-    await entered;
-    await threadsStore.getState().resolveEscalation("ref_a", "esc_1", true);
-    const published: string[][] = [];
-    const unsubscribe = threadsStore.subscribe(() => published.push(pendingIds() ?? []));
-    await threadsStore.getState().watchThread("ref_a", { includeTurns: true });
-    releaseAuthority(0);
-    await tracked;
-    unsubscribe();
-
-    expect(published.flat()).not.toContain("esc_1");
-    expect(pendingIds()).toEqual([]);
-  });
-
   // Reads are answered concurrently, so a read issued after the confirming one
   // can still carry a snapshot taken before the daemon dropped the escalation.
   test("a later-issued read answered after a confirming read does not bring the resolve back", async () => {
@@ -406,56 +364,6 @@ describe("useThreadsStore.resolveEscalation", () => {
     await tracked;
 
     expect(pendingIds()).toEqual([]);
-  });
-
-  // The repository's own end-of-round reconciliation read is no hydration, so
-  // only the in-flight read count keeps a confirmed id until it is answered.
-  test("a repository-owned end read answered after a confirming read does not bring the resolve back", async () => {
-    const fake = connectFakeClient();
-    let answerEnd: (response: ThreadReadResponse) => void = () => {};
-    let reads = 0;
-    fake.on("thread/read", (params) => {
-      reads += 1;
-      if (reads === 1) return threadWithEscalation("ref_a", "esc_1");
-      const requestGeneration = (params as { requestGeneration?: number }).requestGeneration;
-      if (reads === 2)
-        return new Promise<ThreadReadResponse>((resolve) => {
-          answerEnd = (response) => resolve({ ...response, requestGeneration });
-        });
-      return readCarrying([], requestGeneration);
-    });
-    fake.on("evener/sandbox/escalation/resolve", () => ({}));
-    const owner = acquireBackgroundThread("ref_a");
-    await owner.ready;
-    await settleEntryTranscriptForTests("ref_a");
-    fake.emitNotification({
-      method: "overlay/upserted",
-      params: {
-        ref: "ref_a",
-        threadId: "thr_ref_a",
-        item: {
-          key: "tool:old",
-          kind: "tool",
-          roundId: "r1",
-          historyKey: "old-tool",
-          turnId: "turn_1",
-          anchor: { entry: 2, item: 0 },
-          item: { id: "old-tool", type: "commandExecution", turnId: "turn_1", status: "inProgress", output: "" },
-        },
-      },
-    } as never);
-    fake.emitNotification({
-      method: "overlay/end",
-      params: { ref: "ref_a", threadId: "thr_ref_a", roundId: "r1" },
-    } as never);
-    await vi.waitFor(() => expect(reads).toBe(2));
-    await threadsStore.getState().resolveEscalation("ref_a", "esc_1", true);
-    await threadsStore.getState().watchThread("ref_a", { includeTurns: true });
-    answerEnd(readCarrying(["esc_1"], undefined));
-    await settleEntryTranscriptForTests("ref_a");
-
-    expect(productionEntryTranscriptForTests("ref_a").repository?.getSnapshot()?.pendingEscalations).toEqual([]);
-    await owner.release();
   });
 
   test("a superseded read answered after the resolve is still discarded", async () => {
@@ -565,29 +473,36 @@ describe("useThreadsStore.resolveEscalation", () => {
         commitClear = resolve;
       });
       const originalClear = cache.clear.bind(cache);
-      vi.spyOn(cache, "clear").mockImplementation(async () => {
+      vi.spyOn(cache, "clear").mockImplementation(async (...args) => {
         await heldClear;
-        return originalClear();
+        return originalClear(...args);
       });
       const clearing = clearCachedSessions();
       await threadsStore.getState().resolveEscalation("ref_a", "esc_1", true);
       commitClear();
       expect(await clearing).toEqual({ committed: true });
+      // The Clear retires the tab's in-memory cache; the shell then re-reads
+      // the mounted ref. That refresh is still on the wire when the frame or
+      // the goal response lands.
+      const refresh = threadsStore.getState().refreshThread("ref_a");
       await vi.waitFor(() => expect(reads).toBe(2));
 
+      // A live status frame or a goal response can land in the window between
+      // the committed Clear and the shell's re-read. Neither may revive the
+      // acknowledged escalation.
       if (arrival === "a status frame") {
         fake.emitNotification({
           method: "thread/status/changed",
           params: { threadId: "thr_ref_a", ref: "ref_a", status: { type: "active", activeFlags: [] } },
         } as never);
-        expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("active");
       } else {
         fake.on("goal/set", () => ({ started: true }));
         await threadsStore.getState().setGoal("ref_a", "ship it");
-        expect(threadsStore.getState().threads.get("ref_a")?.goal?.objective).toBe("ship it");
       }
       expect(threadsStore.getState().threads.get("ref_a")?.pendingEscalations).toEqual([]);
       answerRefresh(threadWithEscalation("ref_a", "esc_1"));
+      await refresh;
+      expect(threadsStore.getState().threads.get("ref_a")?.pendingEscalations).toEqual([]);
     },
   );
 

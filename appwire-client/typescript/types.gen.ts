@@ -3594,6 +3594,12 @@ export interface PluginLaunchCandidate {
   commandCount: number;
   hookCount: number;
   mcpCount: number;
+  /**
+   * Components is the candidate's loaded inventory, carried with the preview
+   * so the launcher renders names and warnings without a second read. An
+   * older hub omits it; an empty object is a loadable plugin with none.
+   */
+  components?: PluginComponents;
 }
 
 export interface PluginListResponse {

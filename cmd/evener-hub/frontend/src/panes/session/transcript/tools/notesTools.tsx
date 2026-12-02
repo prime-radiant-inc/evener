@@ -15,13 +15,13 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { agentNoteBody, clip, parseArgs, prettyJSON, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { agentNoteBody, clip, paintedJSONText, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import styles from "./notestools.module.css";
-import { Field, rawArgsText, weakMemo } from "./toolFields";
+import { Field, weakMemo } from "./toolFields";
 
 const CLASS = {
   note: requireClass(styles.note, "notestools.module.css", "note"),
@@ -38,9 +38,10 @@ interface NotesParts {
   // The arguments neither the note nor the intent consumes; absent when there
   // are none.
   leftovers: Record<string, unknown> | undefined;
-  // Untouched argument text when it decoded to no fields at all (malformed
-  // JSON, or not an object - parseArgs degrades both to an empty map), so the
-  // body never hides evidence the generic renderer would show.
+  // Untouched argument text the body paints when it would otherwise show
+  // nothing (a failed call's arguments), or that decoded to no fields at all
+  // (malformed JSON, or not an object), so the body never hides evidence the
+  // generic renderer would show.
   rawArgs: string | undefined;
   // The tool's confirmation, only when no note was known: a rendered note is
   // the update, and a cleared note is already its own row summary.
@@ -54,7 +55,7 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   // row's words and the phone's evidence read too (the shared agentNoteBody),
   // so no surface can tell another story.
   const noteBody = agentNoteBody(item);
-  const rawArgs = rawArgsText(item.argumentsJSON, parseArgs(item.argumentsJSON));
+  const rawArgs = noteBody.rawArguments;
   const leftovers = noteBody.leftovers;
 
   return {
@@ -83,7 +84,7 @@ function notesBodyTexts(
 ): readonly string[] {
   const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
   const texts: string[] = [];
-  if (rawArgs !== undefined) texts.push(prettyJSON(rawArgs) ?? rawArgs);
+  if (rawArgs !== undefined) texts.push(paintedJSONText(rawArgs));
   if (intentText !== undefined) texts.push(clip(intentText, TOOL_BODY_MAX_CHARS));
   if (noteText !== undefined) texts.push(clip(noteText, TOOL_BODY_MAX_CHARS));
   if (leftovers !== undefined) texts.push(JSON.stringify(leftovers, null, 2));

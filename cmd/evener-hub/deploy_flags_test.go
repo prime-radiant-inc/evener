@@ -28,16 +28,12 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 		t.Fatalf("read the artifact's build info: %v", err)
 	}
 	rev := buildSetting(info, "vcs.revision")
+	// The artifact is this controller's own build, so its revision is the one
+	// the drift guard compares against.
+	withRunningRevision(t, rev)
 	runningDigest, err := launchBinaryDigest(artifact)
 	if err != nil {
 		t.Fatalf("hash the artifact: %v", err)
-	}
-	withLaunchState := func(t *testing.T, sha, git string) string {
-		t.Helper()
-		origSHA, origGit := hubLaunchBinarySHA256, buildinfo.GitSHA
-		t.Cleanup(func() { hubLaunchBinarySHA256, buildinfo.GitSHA = origSHA, origGit })
-		hubLaunchBinarySHA256, buildinfo.GitSHA = sha, git
-		return filepath.Join(t.TempDir(), "evener")
 	}
 	requireRevisionLen := func(t *testing.T, n int) {
 		t.Helper()
@@ -74,7 +70,10 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 
 	// A short stamp names the build exactly, whatever the checkout's
 	// core.abbrev produced: 7 characters by default, 6 in a checkout configured
-	// that way. Git never abbreviates below 4.
+	// that way. Git never abbreviates below 4. These artifacts live under the
+	// test root, outside any checkout, so the short cases here name the running
+	// revision, which this test sets to the artifact's own; the near-miss is
+	// TestShortBuildStampNamesOneCommit's.
 	for _, tc := range []struct {
 		name string
 		n    int
@@ -141,6 +140,105 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 			t.Fatalf("ownExecutableBuild with an empty GitSHA and a matching running digest failed: %v", err)
 		}
 	})
+}
+
+// withLaunchState replaces the controller's launch state for one test: the
+// pinned digest and the linker-stamped commit the drift check compares against,
+// restored when the test ends. It returns the staging path a deploy writes.
+func withLaunchState(t *testing.T, sha, git string) string {
+	t.Helper()
+	origSHA, origGit := hubLaunchBinarySHA256, buildinfo.GitSHA
+	t.Cleanup(func() { hubLaunchBinarySHA256, buildinfo.GitSHA = origSHA, origGit })
+	hubLaunchBinarySHA256, buildinfo.GitSHA = sha, git
+	return filepath.Join(t.TempDir(), "evener")
+}
+
+// TestShortBuildStampNamesOneCommit pins the own-executable drift guard's
+// reading of a short linker stamp (#8141). Below the release channel's
+// seven-character floor, a stamp proves identity only while it names the
+// revision this controller runs: another revision sharing the prefix is drift,
+// not a match. A stamp naming the running revision still deploys, and a build
+// that embedded no revision keeps the prefix rule.
+func TestShortBuildStampNamesOneCommit(t *testing.T) {
+	artifact := evenerArtifact(t)
+	info, err := stdbuildinfo.ReadFile(artifact)
+	if err != nil {
+		t.Fatalf("read the artifact's build info: %v", err)
+	}
+	revision := buildSetting(info, "vcs.revision")
+	if len(revision) <= minStampLen {
+		t.Skipf("the test build's vcs.revision is %q, too short for a %d-character near-miss", revision, minStampLen)
+	}
+	stamp := revision[:minStampLen]
+
+	t.Run("a four-character stamp another revision shares is drift", func(t *testing.T) {
+		out := withLaunchState(t, "", stamp)
+		withRunningRevision(t, nearMissRevision(revision))
+		err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
+			t.Fatalf("ownExecutableBuild with the %d-character stamp %q for an artifact built from another revision sharing it = %v, want ErrControllerRestartRequired", minStampLen, stamp, err)
+		}
+		if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+			t.Fatalf("a near-miss artifact was staged at %q", out)
+		}
+	})
+
+	t.Run("a four-character stamp naming the running revision deploys", func(t *testing.T) {
+		out := withLaunchState(t, "", stamp)
+		// The artifact sits outside any checkout, so this is also the build whose
+		// checkout has since moved: the embedded revisions still agree.
+		withRunningRevision(t, revision)
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the %d-character stamp %q naming the running revision failed: %v", minStampLen, stamp, err)
+		}
+	})
+
+	t.Run("a short stamp deploys when its digest is the startup pin", func(t *testing.T) {
+		out := withLaunchState(t, artifactDigest(t, artifact), stamp)
+		// The pin attests the bytes, so a foreign running revision sharing the
+		// stamp cannot refuse them.
+		withRunningRevision(t, nearMissRevision(revision))
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the %d-character stamp %q and a matching startup pin failed: %v", minStampLen, stamp, err)
+		}
+	})
+
+	t.Run("a build that embedded no revision keeps the prefix rule", func(t *testing.T) {
+		out := withLaunchState(t, "", stamp)
+		withRunningRevision(t, "")
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the %d-character stamp %q and no running revision failed: %v", minStampLen, stamp, err)
+		}
+	})
+}
+
+// withRunningRevision replaces the controller's own build revision for one test,
+// restored when it ends.
+func withRunningRevision(t *testing.T, revision string) {
+	t.Helper()
+	orig := hubBuildRevision
+	t.Cleanup(func() { hubBuildRevision = orig })
+	hubBuildRevision = revision
+}
+
+// artifactDigest returns the digest the startup pin records for artifact.
+func artifactDigest(t *testing.T, artifact string) string {
+	t.Helper()
+	digest, err := launchBinaryDigest(artifact)
+	if err != nil {
+		t.Fatalf("hash the artifact: %v", err)
+	}
+	return digest
+}
+
+// nearMissRevision returns a revision sharing revision's first four characters
+// but differing later: the foreign build a short stamp cannot tell apart.
+func nearMissRevision(revision string) string {
+	next := "0"
+	if revision[minStampLen] == '0' {
+		next = "1"
+	}
+	return revision[:minStampLen] + next + revision[minStampLen+1:]
 }
 
 // TestParseHubOptionsRejectsMissingDeployBinary pins that a bad -deploy-binary

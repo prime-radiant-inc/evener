@@ -20,9 +20,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { accessibleName } from "../../accessibleNameTestUtils";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
-import { existingEntryRoute, resetEntryTranscriptRoutesForTests } from "../../stores/entryTranscriptRoutes";
+import { resetEntryTranscriptRoutesForTests } from "../../stores/entryTranscriptRoutes";
 import { selectRailModel } from "../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { outlineSessionForTests } from "../../stores/outlineTranscriptSync";
 import { activityDetailsThread } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { blockBody, mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
@@ -1231,7 +1232,7 @@ describe("session context card hydration", () => {
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
 
-    expect(existingEntryRoute(ref)).toBeUndefined();
+    expect(outlineSessionForTests(ref)).toBeUndefined();
     const button = screen.getByRole("button", { name: "Fix flaky test" });
     const panel = hoverForTooltip(button);
 
@@ -1267,7 +1268,7 @@ describe("session context card hydration", () => {
     expect(threadReadParams(client)).toHaveLength(0);
     expect(client.calls.some((call) => call.method === "thread/unsubscribe")).toBe(false);
     expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false);
-    expect(existingEntryRoute(ref)).toBeUndefined();
+    expect(outlineSessionForTests(ref)).toBeUndefined();
 
     fireEvent.mouseLeave(button);
   });

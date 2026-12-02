@@ -1,5 +1,10 @@
-import type { MarketplaceCatalogPlugin, PluginComponents, PluginEntry } from "@evener/appwire-client";
-import { render, screen } from "@testing-library/react";
+import type {
+  MarketplaceCatalogPlugin,
+  PluginComponents,
+  PluginEntry,
+  PluginLaunchCandidate,
+} from "@evener/appwire-client";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
@@ -172,39 +177,175 @@ test("a category without a description has no leading metadata separator", () =>
   expect(document.querySelector('[data-kind="plugin-meta"]')?.textContent).toBe(CATALOG.category);
 });
 
-test("launcher mode preserves Switch selection and separate Details with registered-hook totals", async () => {
+const LAUNCHER_COMPONENTS: PluginComponents = {
+  skills: ["brainstorm", "debug", "plan"],
+  agents: ["helper"],
+  commands: ["commit"],
+  hooks: [
+    { event: "PreToolUse", count: 3 },
+    { event: "PostToolUse", count: 2 },
+  ],
+  mcpServers: ["github", "sentry"],
+};
+
+function launcherCandidate(overrides: Partial<PluginLaunchCandidate> = {}): PluginLaunchCandidate {
+  return {
+    name: "launch-fixture",
+    version: "2.0.0",
+    source: "directory",
+    path: "/fixture",
+    selected: false,
+    skillCount: 3,
+    agentCount: 1,
+    commandCount: 1,
+    hookCount: 5,
+    mcpCount: 2,
+    components: LAUNCHER_COMPONENTS,
+    ...overrides,
+  };
+}
+
+function launcherRow(): HTMLElement {
+  const row = document.querySelector('[data-kind="plugin-row"][data-mode="launcher"]');
+  if (!(row instanceof HTMLElement)) throw new Error("no launcher row renders");
+  return row;
+}
+
+/** The switch's own described element: the only metadata assistive tech reads
+ * for the control. Component names must not appear inside it. */
+function switchDescription(name: string): HTMLElement {
+  const control = screen.getByRole("switch", { name });
+  const describedBy = control.getAttribute("aria-describedby");
+  const description = describedBy === null ? null : document.getElementById(describedBy);
+  if (!(description instanceof HTMLElement)) throw new Error("the switch has no description");
+  return description;
+}
+
+test("a launcher row keeps one top-level switch and lists contents beneath it", async () => {
   const user = userEvent.setup();
   const onToggleSelected = vi.fn();
-  const onOpen = vi.fn();
   render(
     <LauncherPluginRow
-      candidate={{
-        name: "launch-fixture",
-        source: "directory",
-        path: "/fixture",
-        selected: false,
-        skillCount: 3,
-        agentCount: 0,
-        commandCount: 1,
-        hookCount: 5,
-        mcpCount: 2,
-      }}
+      candidate={launcherCandidate()}
       selected={false}
       removeOnly={false}
       onToggleSelected={onToggleSelected}
-      onOpen={onOpen}
     />,
   );
-  expect(document.querySelector('[data-kind="plugin-row"]')?.getAttribute("data-mode")).toBe("launcher");
+
+  const row = launcherRow();
+  expect(within(row).getAllByRole("switch")).toHaveLength(1);
+  expect(within(row).queryByRole("button", { name: /details/i })).toBeNull();
+
+  const description = switchDescription("launch-fixture");
+  expect(description.textContent).toContain("v2.0.0");
+  // The contents are a sibling of the switch, not part of its description.
+  for (const kind of ["skills", "agents", "commands", "hooks", "mcpServers"]) {
+    const contents = row.querySelector(`[data-kind="${kind}"]`);
+    expect(contents, kind).toBeTruthy();
+    expect(description.contains(contents)).toBe(false);
+  }
+  expect(description.textContent).not.toContain("brainstorm");
+  // The hook row's badge counts registered hooks, not events.
+  expect(row.querySelector('[data-kind="hooks"]')?.textContent).toContain("5");
+
+  await user.click(screen.getByRole("switch", { name: "launch-fixture" }));
+  expect(onToggleSelected).toHaveBeenCalledWith(true);
+});
+
+test("expanding more than eight names keeps the keyboard inside the row", async () => {
+  const user = userEvent.setup();
+  const nineSkills = Array.from({ length: 9 }, (_, i) => `skill-0${i + 1}`);
+  render(
+    <LauncherPluginRow
+      candidate={launcherCandidate({ components: { skills: nineSkills } })}
+      selected
+      removeOnly={false}
+      onToggleSelected={() => {}}
+    />,
+  );
+  const row = launcherRow();
+  const expander = within(row).getByRole("button", { name: "+1 more" });
+  expander.focus();
+  await user.keyboard("{Enter}");
+  expect(expander.isConnected).toBe(false);
+  expect(row.contains(document.activeElement)).toBe(true);
+  expect(row.querySelector('[data-kind="skills"]')?.textContent).toContain(nineSkills[8]);
+});
+
+test("load warnings render below the switch without an alert role", () => {
+  render(
+    <LauncherPluginRow
+      candidate={launcherCandidate({ components: { warnings: ["warning-sentinel"] } })}
+      selected
+      removeOnly={false}
+      onToggleSelected={() => {}}
+    />,
+  );
+  const notice = document.querySelector('[data-reason="load-warnings"]');
+  expect(notice).toBeTruthy();
+  expect(notice?.getAttribute("role")).toBeNull();
+  expect(notice?.textContent).toContain("warning-sentinel");
+  expect(switchDescription("launch-fixture").contains(notice)).toBe(false);
+});
+
+test("a manifest-only inventory reads as componentless instead of falling back to counts", () => {
+  render(
+    <LauncherPluginRow
+      candidate={launcherCandidate({ components: {} })}
+      selected
+      removeOnly={false}
+      onToggleSelected={() => {}}
+    />,
+  );
+  const counts = document.querySelector('[data-kind="plugin-counts"]');
+  expect(counts).toBeTruthy();
+  expect(counts?.textContent?.trim()).not.toBe("");
+  expect(counts?.textContent?.match(/\d+/g)).toBeNull();
+  expect(document.querySelectorAll('[data-kind="skills"], [data-kind="hooks"], [data-kind="mcpServers"]')).toHaveLength(
+    0,
+  );
+});
+
+test("an older hub that omits components keeps its counts fallback", () => {
+  render(
+    <LauncherPluginRow
+      candidate={launcherCandidate({ components: undefined })}
+      selected
+      removeOnly={false}
+      onToggleSelected={() => {}}
+    />,
+  );
   expect(document.querySelector('[data-kind="plugin-counts"]')?.textContent?.match(/\d+/g)).toEqual([
     "3",
+    "1",
     "1",
     "5",
     "2",
   ]);
-  await user.click(screen.getByRole("button", { name: "Details" }));
-  expect(onOpen).toHaveBeenCalledOnce();
-  expect(onToggleSelected).not.toHaveBeenCalled();
+  expect(document.querySelectorAll('[data-kind="skills"], [data-kind="hooks"], [data-kind="mcpServers"]')).toHaveLength(
+    0,
+  );
+});
+
+test("remove-only disables the switch for an unselected plugin", async () => {
+  const user = userEvent.setup();
+  const onToggleSelected = vi.fn();
+  const { rerender } = render(
+    <LauncherPluginRow
+      candidate={launcherCandidate()}
+      selected={false}
+      removeOnly
+      onToggleSelected={onToggleSelected}
+    />,
+  );
+  expect((screen.getByRole("switch", { name: "launch-fixture" }) as HTMLButtonElement).disabled).toBe(true);
   await user.click(screen.getByRole("switch", { name: "launch-fixture" }));
-  expect(onToggleSelected).toHaveBeenCalledWith(true);
+  expect(onToggleSelected).not.toHaveBeenCalled();
+
+  rerender(
+    <LauncherPluginRow candidate={launcherCandidate()} selected removeOnly onToggleSelected={onToggleSelected} />,
+  );
+  await user.click(screen.getByRole("switch", { name: "launch-fixture" }));
+  expect(onToggleSelected).toHaveBeenCalledWith(false);
 });

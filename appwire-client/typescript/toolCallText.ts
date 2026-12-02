@@ -10,12 +10,16 @@
 // state parses item.raw at its own domain boundary.
 import { formatDurationMs } from "./displayFormat";
 import { isPlainObject } from "./plainObject";
+import { isHighSurrogate, isLowSurrogate } from "./surrogates";
 
-// clip is a head-truncation: text at or under `max` passes through
-// unchanged; over budget, keeps the first `max` chars and appends a single
-// ellipsis character.
+// clip is a head-truncation: text at or under `max` passes through unchanged;
+// over budget, keeps at most the first `max` chars and appends a single
+// ellipsis character. A surrogate pair the cut would split is dropped whole,
+// so the body can hold `max`-1 units there.
 export function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max)}…`;
+  if (text.length <= max) return text;
+  const cut = isHighSurrogate(text.charCodeAt(max - 1)) ? max - 1 : max;
+  return `${text.slice(0, cut)}…`;
 }
 
 // The one budget for a tool call's expanded body text (issue #4015). The web's
@@ -34,15 +38,14 @@ export function clipJobID(jobID: string): string {
   return `${jobID.slice(0, prefixLength)}…${suffix}`;
 }
 
-// tailSlice keeps the LAST `max` chars, advancing the cut point by one when
-// it would otherwise land inside a UTF-16 surrogate pair (dropping the
-// orphaned low surrogate rather than rendering U+FFFD). Used for shell/read's
+// tailSlice keeps the LAST `max` chars, advancing the cut one unit when the
+// kept run would start on a low surrogate whose high half was cut away
+// (dropping the half rather than rendering it alone). Used for shell/read's
 // live streaming tail and the tail-fold on success.
 export function tailSlice(text: string, max: number): string {
   if (text.length <= max) return text;
   let cut = text.length - max;
-  const code = text.charCodeAt(cut);
-  if (code >= 0xdc00 && code <= 0xdfff) cut += 1;
+  if (isLowSurrogate(text.charCodeAt(cut))) cut += 1;
   return text.slice(cut);
 }
 
@@ -177,9 +180,41 @@ export function leftoverArgs(
   return leftovers;
 }
 
+/** The intent argument's disposition beside a body's own pretty blocks: `text`
+ * is what the body paints (see intentTextOf), and `leftovers` is what neither
+ * the blocks nor the intent consume. A string intent is consumed whether it
+ * painted or rode the row's line - a blank one is consumed and painted
+ * nowhere - while a wrong-typed intent stays a leftover. `consumed` holds the
+ * keys the body's own blocks already took; `skip` is leftoverArgs' escape for
+ * an absent-shaped value the tool treats as not provided. */
+export function intentDisposition(
+  step: { description?: string },
+  args: Record<string, unknown>,
+  consumed: ReadonlySet<string>,
+  skip?: (key: string, value: unknown) => boolean,
+): { text: string | undefined; leftovers: Record<string, unknown> } {
+  const intent = str(args, "intent");
+  const keys = intent === undefined ? consumed : new Set([...consumed, "intent"]);
+  return { text: intentTextOf(step, intent), leftovers: leftoverArgs(args, keys, skip) };
+}
+
 // nonblank keeps a string that has more than whitespace, else undefined.
 export function nonblank(value: string | undefined): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+// A call's untouched argument text, for a body that paints it rather than
+// hiding it: text that decoded to no fields at all (malformed JSON, or a
+// value that is not an object - parseArgs degrades both to an empty map), or,
+// when `paint` is set, any non-blank argument text the body has nothing else
+// to show. `args` is the call's arguments as parseArgs read them.
+export function rawArgumentsText(
+  argumentsJSON: string | undefined,
+  args: Record<string, unknown>,
+  paint = false,
+): string | undefined {
+  if (argumentsJSON === undefined || argumentsJSON.trim() === "") return undefined;
+  return paint || Object.keys(args).length === 0 ? argumentsJSON : undefined;
 }
 
 // str reads a string-typed field off a parsed-args/output object, undefined

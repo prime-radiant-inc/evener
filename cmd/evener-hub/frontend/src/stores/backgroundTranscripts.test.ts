@@ -1,5 +1,14 @@
 import "fake-indexeddb/auto";
-import type { NavigationReadParams, NavigationReadResponse, NavigationSessionSummary } from "@evener/appwire-client";
+import type {
+  CachedSessionMeta,
+  CacheFence,
+  NavigationReadParams,
+  NavigationReadResponse,
+  NavigationSessionSummary,
+  OutlineCacheWrite,
+  ThreadItem,
+} from "@evener/appwire-client";
+import { wireItemToModel } from "@evener/appwire-client";
 import {
   type BackgroundLivePages,
   NAVIGATION_SECTION_LIMIT,
@@ -14,12 +23,17 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type BackgroundTranscriptsOwner, eligibleLiveRefs, startBackgroundTranscripts } from "./backgroundTranscripts";
 import { connectionStore } from "./connection";
-import { productionEntryTranscriptForTests, setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "./navigation/store";
-import { SessionEntryCache } from "./sessionEntryCache";
-import { holdNextWriteTransaction } from "./testing/stalledIndexedDB";
-import * as threads from "./threads";
+import {
+  outlineCacheKey,
+  resetOutlineTranscriptSyncForTests,
+  setTranscriptCachePortForTests,
+  settleOutlineWritesForTests,
+  transcriptCacheHubScope,
+} from "./outlineTranscriptSync";
 import { resetThreadsStoreForTests, threadsStore } from "./threads";
+import type { TranscriptCachePort } from "./transcriptCachePort";
 
 const GENERATION = "generation_test";
 const REPLACEMENT_GENERATION = "generation_replacement";
@@ -54,7 +68,17 @@ interface World {
 let world: World;
 let sequence: number;
 let fake: FakeClient;
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
+let outlinePort: RecordingOutlinePort;
+const HUB = transcriptCacheHubScope();
+
+class RecordingOutlinePort extends IndexedDBTranscriptCachePort {
+  readonly writes: string[] = [];
+  override async putOutline(write: OutlineCacheWrite) {
+    this.writes.push(write.mode);
+    return super.putOutline(write);
+  }
+}
 
 // A held overview page: the next read of `holdOffset` blocks on `holdGate`
 // until releaseHeldPage(), so a test can interleave an invalidation or a
@@ -149,8 +173,32 @@ async function navigationRead(params: NavigationReadParams): Promise<NavigationR
   );
 }
 
-function connectFake(capabilityVersion = 1): FakeClient {
+function outlineInitialize() {
+  return {
+    serverInfo: { name: "outline-fake", version: "0.0.0" },
+    protocolVersion: 1,
+    sourceId: "outline-test",
+    features: {
+      threadList: false,
+      threadTurnsList: true,
+      turnStart: false,
+      turnSteer: false,
+      threadClear: false,
+      threadShutdown: false,
+      forkFromTurn: false,
+      tasks: false,
+      transcriptList: false,
+      modelList: false,
+      directoryComplete: false,
+      auth: false,
+      historyOutlineV1: true,
+    },
+  };
+}
+
+function connectFake(capabilityVersion = 1, outline = false): FakeClient {
   const client = new FakeClient("ready");
+  if (outline) client.scriptHandshake(outlineInitialize() as never);
   client.on("evener/navigation/read", navigationRead);
   client.on("thread/read", (params) => ({
     ...currentRead(params.ref ?? "local:root"),
@@ -165,6 +213,68 @@ function connectFake(capabilityVersion = 1): FakeClient {
     readVersions: [3],
   });
   return client;
+}
+
+function cachedMeta(cacheKey: string, ref: string, outlineComplete = true): CachedSessionMeta {
+  return {
+    cacheKey,
+    hubScope: HUB,
+    hostId: HUB,
+    sessionId: ref,
+    requestedRefs: [ref],
+    resolvedIdentity: { hubScope: HUB, hostId: HUB, sessionId: ref, incarnation: "inc-1" },
+    incarnation: "inc-1",
+    bootGeneration: "1",
+    epoch: 1,
+    snapshotLength: 40,
+    outlineComplete,
+    cachedHeader: {
+      ref,
+      threadId: `thr_${ref}`,
+      name: "Cached",
+      modelProvider: "fake",
+      model: "fake-model",
+      savedAt: 1,
+    },
+    savedAt: 1,
+    accessedAt: 1,
+    outlineBytes: 0,
+    bodyBytes: 0,
+  };
+}
+
+// A fence-verified cached outline whose snapshot matches currentRead's.
+async function seedCachedOutline(port: TranscriptCachePort, ref: string, outlineComplete = true): Promise<CacheFence> {
+  const fence = await port.readFence(HUB, [ref]);
+  const cacheKey = outlineCacheKey(HUB, ref, "inc-1");
+  const item = wireItemToModel({
+    id: "item_cached",
+    turnId: "turn_0",
+    type: "agentMessage",
+    text: "cached hello",
+    position: { entry: 1, item: 0 },
+    transcriptKey: "key_cached",
+    version: 1,
+  } as ThreadItem);
+  const write: OutlineCacheWrite = {
+    hubScope: HUB,
+    cacheKey,
+    mode: "replace",
+    fence,
+    sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: "inc-1", snapshotLength: 40 },
+    meta: cachedMeta(cacheKey, ref, outlineComplete),
+    items: [
+      {
+        transcriptKey: "key_cached",
+        position: { entry: 1, item: 0 },
+        version: 1,
+        item: { ...item, transcriptKey: "key_cached", position: { entry: 1, item: 0 }, version: 1 },
+      },
+    ],
+    turns: [{ turnId: "turn_0", version: 1, metadata: {} as never }],
+  };
+  expect(await port.putOutline(write)).toBe("applied");
+  return fence;
 }
 
 function invalidate(revision: number): void {
@@ -217,126 +327,6 @@ async function disposeOwner(owner: BackgroundTranscriptsOwner): Promise<void> {
   await disposed;
 }
 
-// Waits for an OBSERVED boundary, failing loudly if it never arrives: a
-// FakeClient round trip settles within microtasks, so a bounded drain is
-// enough, but silently returning on expiry would let a stalled owner pass.
-async function awaitObserved(done: () => boolean, what: string, maxTurns = 400): Promise<void> {
-  for (let turn = 0; turn < maxTurns; turn += 1) {
-    if (done()) return;
-    await Promise.resolve();
-  }
-  throw new Error(`observed boundary not reached: ${what}`);
-}
-
-// Retain a primary failure while still reporting a cleanup failure beside it.
-function combineTestAndCleanupErrors(primary: unknown, cleanup: unknown): unknown {
-  if (primary === undefined) return cleanup;
-  return new AggregateError([primary, cleanup], "test body and cleanup both failed");
-}
-
-// A one-shot hold over local:a's first finite-final-read entry write, not its
-// initial ingestion. `disarm()` stops any
-// FUTURE hold from being armed; cleanup must call it before disposal can start
-// a fresh flush. A hold armed after cleanup began is recorded and signalled, so
-// a failure proof can detect an orphaned hold and release it rather than
-// hanging the suite.
-function holdFirstWrite(cache: SessionEntryCache) {
-  let held: ReturnType<typeof holdNextWriteTransaction> | undefined;
-  let consumed = false;
-  let disarmed = false;
-  let cleanupBegan = false;
-  let signalArmedDuringCleanup: (() => void) | undefined;
-  const armedDuringCleanup = new Promise<void>((resolve) => {
-    signalArmedDuringCleanup = resolve;
-  });
-  let signalWriteEntered: (() => void) | undefined;
-  const writeEntered = new Promise<void>((resolve) => {
-    signalWriteEntered = resolve;
-  });
-  const realPut = cache.commitBatch.bind(cache);
-  const spy = vi.spyOn(cache, "commitBatch").mockImplementation(async (batch) => {
-    const finalReadStarted =
-      fake.calls.filter((call) => call.method === "thread/read" && (call.params as { ref?: string }).ref === "local:a")
-        .length > 1;
-    if (
-      !disarmed &&
-      !consumed &&
-      finalReadStarted &&
-      batch.historyKey === productionEntryTranscriptForTests("local:a").historyKey
-    ) {
-      consumed = true;
-      held = holdNextWriteTransaction(["transcriptItems", "transcriptTurns", "transcriptCoverage", "transcriptMeta"]);
-      signalWriteEntered?.();
-      if (cleanupBegan) signalArmedDuringCleanup?.();
-    }
-    return realPut(batch);
-  });
-  return {
-    writeEntered,
-    armedDuringCleanup,
-    consumed: () => consumed,
-    held: () => held,
-    clear() {
-      held = undefined;
-    },
-    beginCleanup() {
-      cleanupBegan = true;
-    },
-    disarm() {
-      disarmed = true;
-    },
-    release() {
-      held?.release();
-      held = undefined;
-    },
-    restore() {
-      spy.mockRestore();
-    },
-  };
-}
-
-// The shared failure-safe cleanup the success scenario and the failure proofs
-// exercise: disarm future holds FIRST, release the current hold, then retire
-// acceptance and join the real owner disposal AND its already-retired release
-// work. releaseAbsent() moves a disappeared lease out of the owner map into
-// releaseWork, which dispose() does not join but settled() does.
-async function runReappearanceCleanup(
-  hold: ReturnType<typeof holdFirstWrite>,
-  owner: BackgroundTranscriptsOwner,
-  restore: () => void,
-): Promise<void> {
-  hold.beginCleanup();
-  hold.disarm();
-  hold.release();
-  try {
-    await owner.dispose();
-    await owner.settled();
-  } finally {
-    restore();
-  }
-}
-
-// Run the shared cleanup, converting the defect (a hold armed during teardown
-// that cleanup never releases) into a clear failure: detect the orphan, release
-// it so cleanup can finish, then throw, rather than hanging the suite.
-async function runReappearanceCleanupSafely(
-  hold: ReturnType<typeof holdFirstWrite>,
-  owner: BackgroundTranscriptsOwner,
-  restore: () => void,
-): Promise<void> {
-  const cleanup = runReappearanceCleanup(hold, owner, restore);
-  const outcome = await Promise.race([
-    cleanup.then(() => "cleanup" as const),
-    hold.armedDuringCleanup.then(() => "armed" as const),
-  ]);
-  if (outcome === "armed") {
-    hold.release();
-    await cleanup;
-    throw new Error("reappearance cleanup armed an unreleased write hold during teardown");
-  }
-  await cleanup;
-}
-
 // A single terminal page whose read fails.
 function failPage(): Map<number, PageSpec | "fail"> {
   return new Map([[0, "fail"]]);
@@ -352,37 +342,6 @@ function livePageHas(ref: string): boolean {
   return false;
 }
 
-// A thread read carrying one recorded, positioned turn, so the hydrated model
-// has versioned history and its release drains a real cache write.
-function versionedRead(ref: string, requestGeneration: number | undefined) {
-  const base = currentRead(ref);
-  base.thread.status = { type: "idle" };
-  delete base.thread.evener.activeTurnId;
-  base.overlay = [];
-  delete base.olderCursor;
-  base.snapshot = { incarnation: "inc-1", length: 1 };
-  base.thread.turns = [
-    {
-      id: "turn_1",
-      itemsView: "full",
-      status: "completed",
-      version: 1,
-      items: [
-        {
-          type: "agentMessage",
-          id: "turn_1-item-0",
-          transcriptKey: "apptranscript-item-v2:turn_1:0:0",
-          turnId: "turn_1",
-          position: { entry: 0, item: 0 },
-          version: 1,
-          text: "recorded",
-        },
-      ],
-    },
-  ];
-  return { ...base, requestGeneration };
-}
-
 // A single-terminal-page roster: page 0 holds `rows`, and `remaining` says
 // whether a later page exists. The owner advances by row count, so a page
 // that is not terminal must have at least one row.
@@ -394,12 +353,14 @@ beforeEach(() => {
   connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
   resetThreadsStoreForTests();
   resetNavigationStoreForTests();
-  cache = new SessionEntryCache({
+  resetOutlineTranscriptSyncForTests();
+  outlinePort = new RecordingOutlinePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `bg-roster-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  cache = outlinePort;
+  setTranscriptCachePortForTests(outlinePort);
   world = { generation: GENERATION, revision: 1, pages: new Map() };
   sequence = 0;
   holdOffset = null;
@@ -414,6 +375,7 @@ beforeEach(() => {
 afterEach(() => {
   resetNavigationStoreForTests();
   resetThreadsStoreForTests();
+  resetOutlineTranscriptSyncForTests();
   cache.close();
 });
 
@@ -678,277 +640,6 @@ describe("startBackgroundTranscripts", () => {
     expect(threadUnsubRefs()).toEqual(["local:b"]);
 
     await owner.dispose();
-  });
-
-  test("a reappearance during a held real release re-acquires the ref before the write settles", async () => {
-    world.pages = onePage([liveRow("local:a")]);
-    fake = connectFake();
-    // Open real entry storage before arming the final-release transaction hold.
-    await cache.count();
-    // Every current read carries the same positioned recorded turn, so the
-    // finite final read reaches a real entry write rather than a metadata-only cut.
-    fake.on("thread/read", (params) => versionedRead(params.ref ?? "local:a", params.requestGeneration));
-
-    // Observe the real background thread lease acquisitions as a call-through
-    // wrapper: the reappearance below must call acquireBackgroundThread again,
-    // which the roster-publication predicate livePageHas() cannot prove.
-    const realAcquire = threads.acquireBackgroundThread;
-    const acquired: string[] = [];
-    const acquireSpy = vi.spyOn(threads, "acquireBackgroundThread").mockImplementation((ref) => {
-      acquired.push(ref);
-      return realAcquire(ref);
-    });
-    const acquisitionsOf = (ref: string) => acquired.filter((candidate) => candidate === ref).length;
-
-    const owner = startBackgroundTranscripts(navigationStore);
-    // Hold the first real release write through a call-through put spy: the
-    // real IndexedDB readwrite transaction is armed, and the real put runs.
-    const hold = holdFirstWrite(cache);
-
-    let primaryError: unknown;
-    try {
-      await owner.settled();
-      expect(threadReadRefs()).toEqual(new Set(["local:a"]));
-      // A resident model makes release drain a final cache write we can hold.
-      expect(productionEntryTranscriptForTests("local:a").baseline).toBeDefined();
-      expect(productionEntryTranscriptForTests("local:a").model).toBeDefined();
-      expect(threadsStore.getState().threads.get("local:a")?.history?.incarnation).toBeDefined();
-      const acquisitionsBeforeRelease = acquisitionsOf("local:a");
-
-      // a leaves Live; the coherent sweep starts a's final release, which
-      // blocks on the real held cache write.
-      world.pages = onePage([liveRow("local:b")]);
-      invalidate(2);
-      await hold.writeEntered;
-      const write = hold.held();
-      if (!write) throw new Error("release never entered a real cache write");
-      // The held transaction's own complete event is the release-entered
-      // boundary: the write is durably done yet still in flight for the
-      // release that awaits it.
-      await write.reached;
-      expect(threadUnsubRefs()).toEqual([]);
-
-      // a reappears while the real write is still held: the fresh coherent
-      // sweep must re-claim it through a real background thread lease
-      // acquisition before the write can settle.
-      world.pages = onePage([liveRow("local:a"), liveRow("local:b")]);
-      invalidate(3);
-      await awaitObserved(
-        () => acquisitionsOf("local:a") > acquisitionsBeforeRelease,
-        "real local:a re-acquisition while the release write is held",
-      );
-
-      // Release the hold, then let the real cleanup settle and assert the
-      // old release dropped nothing and the literal content survived once.
-      write.release();
-      hold.clear();
-      await owner.settled();
-      expect(threadUnsubRefs()).toEqual([]);
-      const survived = threadsStore.getState().threads.get("local:a");
-      expect(survived).toBeDefined();
-      const serialized = JSON.stringify(survived?.history);
-      expect(serialized).toContain("recorded");
-      expect(serialized.split("recorded").length - 1).toBe(1);
-      const key = productionEntryTranscriptForTests("local:a").historyKey;
-      if (!key) throw new Error("reappeared ordinary owner lost its history identity");
-      const recorded = JSON.stringify(await cache.getLatest(key, 10));
-      expect(recorded).toContain("recorded");
-      expect(recorded.split("recorded").length - 1).toBe(1);
-    } catch (error) {
-      primaryError = error;
-    } finally {
-      let cleanupError: unknown;
-      try {
-        await runReappearanceCleanupSafely(hold, owner, () => {
-          hold.restore();
-          acquireSpy.mockRestore();
-        });
-      } catch (error) {
-        cleanupError = error;
-      }
-      if (cleanupError !== undefined) primaryError = combineTestAndCleanupErrors(primaryError, cleanupError);
-    }
-    if (primaryError !== undefined) throw primaryError;
-  });
-
-  test("a failure before the first release write cleans up without arming an orphan hold", async () => {
-    world.pages = onePage([liveRow("local:a")]);
-    fake = connectFake();
-    await cache.count();
-    fake.on("thread/read", (params) => versionedRead(params.ref ?? "local:a", params.requestGeneration));
-    const hold = holdFirstWrite(cache);
-    const owner = startBackgroundTranscripts(navigationStore);
-
-    let primaryError: unknown;
-    try {
-      await owner.settled();
-      expect(threadReadRefs()).toEqual(new Set(["local:a"]));
-      // A resident, versioned model exists, so disposal would drain a real
-      // cache write; no release write has been held yet.
-      expect(productionEntryTranscriptForTests("local:a").baseline).toBeDefined();
-      expect(productionEntryTranscriptForTests("local:a").model).toBeDefined();
-      expect(threadsStore.getState().threads.get("local:a")?.history?.incarnation).toBeDefined();
-      expect(hold.consumed()).toBe(false);
-      throw new Error("injected early failure before the first release write");
-    } catch (error) {
-      primaryError = error;
-    } finally {
-      let cleanupError: unknown;
-      try {
-        await runReappearanceCleanupSafely(hold, owner, () => hold.restore());
-      } catch (error) {
-        cleanupError = error;
-      }
-      if (cleanupError !== undefined) primaryError = combineTestAndCleanupErrors(primaryError, cleanupError);
-    }
-
-    // The injected failure survives cleanup unchanged, and cleanup armed no
-    // orphan hold (otherwise runReappearanceCleanupSafely would have thrown).
-    expect(primaryError).toBeInstanceOf(Error);
-    expect((primaryError as Error).message).toContain("injected early failure before the first release write");
-    expect(hold.consumed()).toBe(false);
-
-    // A following healthy operation must own and hydrate a ref the failed owner
-    // never touched: with that owner disposed, a real local:healthy wire read and
-    // versioned resident model is attributable only to the new owner.
-    // (threadReadRefs() is cumulative, so a fresh ref is the oracle.)
-    world.pages = onePage([liveRow("local:healthy")]);
-    invalidate(10);
-    const healthy = startBackgroundTranscripts(navigationStore);
-    try {
-      await healthy.settled();
-      expect(threadReadRefs().has("local:healthy")).toBe(true);
-      expect(threadsStore.getState().threads.get("local:healthy")?.history?.incarnation).toBeDefined();
-      expect(productionEntryTranscriptForTests("local:healthy").baseline).toBeDefined();
-      expect(productionEntryTranscriptForTests("local:healthy").model).toBeDefined();
-    } finally {
-      await healthy.dispose();
-      await healthy.settled();
-    }
-  });
-
-  test("a failure after the held release entry joins the already-retired release before teardown", async () => {
-    world.pages = onePage([liveRow("local:a")]);
-    fake = connectFake();
-    await cache.count();
-    fake.on("thread/read", (params) => versionedRead(params.ref ?? "local:a", params.requestGeneration));
-
-    // Observe the real lease acquisitions and capture the disappeared lease's
-    // real release promise: releaseAbsent() moves that lease out of the owner
-    // map into releaseWork, which dispose() does not join but settled() does.
-    const realAcquire = threads.acquireBackgroundThread;
-    const acquired: string[] = [];
-    let retiredLeaseSeen = false;
-    let retiredReleaseSettled = false;
-    const acquireSpy = vi.spyOn(threads, "acquireBackgroundThread").mockImplementation((ref) => {
-      acquired.push(ref);
-      const lease = realAcquire(ref);
-      if (ref === "local:a" && !retiredLeaseSeen) {
-        retiredLeaseSeen = true;
-        const realRelease = lease.release.bind(lease);
-        vi.spyOn(lease, "release").mockImplementation(() => {
-          const promise = realRelease();
-          promise.then(
-            () => {
-              retiredReleaseSettled = true;
-            },
-            () => {
-              retiredReleaseSettled = true;
-            },
-          );
-          return promise;
-        });
-      }
-      return lease;
-    });
-    const acquisitionsOf = (ref: string) => acquired.filter((candidate) => candidate === ref).length;
-
-    const hold = holdFirstWrite(cache);
-    const owner = startBackgroundTranscripts(navigationStore);
-    // Track FULFILLMENT of the real settled() promise (not just invocation), so
-    // the restoration-boundary snapshot below can prove the retired release was
-    // joined before observers were restored. The body resets the flags before
-    // injecting the failure, so only the cleanup's call is observed.
-    let settledFulfilled = false;
-    let settledRejected = false;
-    const realSettled = owner.settled.bind(owner);
-    const settledSpy = vi.spyOn(owner, "settled").mockImplementation(() => {
-      const promise = realSettled();
-      promise.then(
-        () => {
-          settledFulfilled = true;
-        },
-        () => {
-          settledRejected = true;
-        },
-      );
-      return promise;
-    });
-
-    let settledFulfilledAtRestore: boolean | undefined;
-    let settledRejectedAtRestore: boolean | undefined;
-    let retiredReleaseSettledAtRestore: boolean | undefined;
-    let primaryError: unknown;
-    try {
-      await owner.settled();
-      expect(threadReadRefs()).toEqual(new Set(["local:a"]));
-      expect(productionEntryTranscriptForTests("local:a").baseline).toBeDefined();
-      expect(productionEntryTranscriptForTests("local:a").model).toBeDefined();
-      const acquisitionsBeforeRelease = acquisitionsOf("local:a");
-
-      // a leaves Live; the coherent sweep starts a's final release, which
-      // blocks on the real held cache write.
-      world.pages = onePage([liveRow("local:b")]);
-      invalidate(2);
-      await hold.writeEntered;
-      const write = hold.held();
-      if (!write) throw new Error("release never entered a real cache write");
-      await write.reached;
-      expect(threadUnsubRefs()).toEqual([]);
-
-      // a reappears while the real write is still held: a fresh coherent sweep
-      // re-claims it before the write can settle.
-      world.pages = onePage([liveRow("local:a"), liveRow("local:b")]);
-      invalidate(3);
-      await awaitObserved(
-        () => acquisitionsOf("local:a") > acquisitionsBeforeRelease,
-        "real local:a re-acquisition while the release write is held",
-      );
-
-      // Inject the failure AFTER the held-release/disappearance boundary and
-      // before the success path's settled() join.
-      settledFulfilled = false;
-      settledRejected = false;
-      throw new Error("injected failure after the held release entry");
-    } catch (error) {
-      primaryError = error;
-    } finally {
-      let cleanupError: unknown;
-      try {
-        await runReappearanceCleanupSafely(hold, owner, () => {
-          // Snapshot the real completion state at the restoration boundary,
-          // before restoring spies can mask an unjoined release.
-          settledFulfilledAtRestore = settledFulfilled;
-          settledRejectedAtRestore = settledRejected;
-          retiredReleaseSettledAtRestore = retiredReleaseSettled;
-          hold.restore();
-          acquireSpy.mockRestore();
-          settledSpy.mockRestore();
-        });
-      } catch (error) {
-        cleanupError = error;
-      }
-      if (cleanupError !== undefined) primaryError = combineTestAndCleanupErrors(primaryError, cleanupError);
-    }
-
-    expect(primaryError).toBeInstanceOf(Error);
-    expect((primaryError as Error).message).toContain("injected failure after the held release entry");
-    // At the restoration boundary the real settled() had already fulfilled (not
-    // rejected) and the removed lease's real release had settled: cleanup joined
-    // the retired release work before observers were restored.
-    expect(settledFulfilledAtRestore).toBe(true);
-    expect(settledRejectedAtRestore).toBe(false);
-    expect(retiredReleaseSettledAtRestore).toBe(true);
   });
 
   test("a reappearance after a release re-acquires the retired ref", async () => {
@@ -1480,6 +1171,80 @@ describe("startBackgroundTranscripts", () => {
       releaseHeldPage();
       if (owner) await disposeOwner(owner);
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("background outline warm-up", () => {
+  test("reads and persists the fence-verified outline for a Live peer", async () => {
+    const REF = "local:outline-warm";
+    world.pages = onePage([liveRow(REF)]);
+    // A complete row answers the background owner locally; the refresh read
+    // (with the held snapshot) is what an incomplete row still needs.
+    await seedCachedOutline(outlinePort, REF, false);
+    outlinePort.writes.length = 0;
+    fake = connectFake(1, true);
+    const owner = startBackgroundTranscripts(navigationStore);
+    try {
+      await owner.settled();
+      await settleOutlineWritesForTests();
+      const read = fake.calls.find(
+        (call) => call.method === "thread/read" && (call.params as { ref?: string }).ref === REF,
+      );
+      expect(read?.params).toMatchObject({
+        itemsView: "outline",
+        includeTurns: true,
+        itemLimit: 1000,
+        heldSnapshot: { incarnation: "inc-1", length: 40 },
+      });
+      expect(outlinePort.writes.length).toBeGreaterThan(0);
+      expect((await outlinePort.getSessionByRef(HUB, REF)).session).toBeDefined();
+      expect(threadsStore.getState().threads.get(REF)).toBeDefined();
+    } finally {
+      await owner.dispose();
+    }
+  });
+
+  test("a complete cached outline paints immediately and subscribes with heldSnapshot during background warm-up", async () => {
+    const REF = "local:outline-complete";
+    world.pages = onePage([liveRow(REF)]);
+    await seedCachedOutline(outlinePort, REF);
+    outlinePort.writes.length = 0;
+    fake = connectFake(1, true);
+    const owner = startBackgroundTranscripts(navigationStore);
+    try {
+      await owner.settled();
+      await settleOutlineWritesForTests();
+      const read = fake.calls.find(
+        (call) => call.method === "thread/read" && (call.params as { ref?: string }).ref === REF,
+      );
+      expect(read?.params).toMatchObject({
+        subscribe: true,
+        itemsView: "outline",
+        includeTurns: true,
+        heldSnapshot: { incarnation: "inc-1", length: 40 },
+      });
+      expect(threadsStore.getState().threads.get(REF)).toBeDefined();
+    } finally {
+      await owner.dispose();
+    }
+  });
+
+  test("clear suppression blocks background warm-up writes", async () => {
+    const REF = "local:outline-suppressed";
+    world.pages = onePage([liveRow(REF)]);
+    await seedCachedOutline(outlinePort, REF);
+    outlinePort.writes.length = 0;
+    threadsStore.setState({ cacheLifetimes: new Map([[REF, { suppressed: true }]]) });
+    fake = connectFake(1, true);
+    const owner = startBackgroundTranscripts(navigationStore);
+    try {
+      await owner.settled();
+      await settleOutlineWritesForTests();
+      expect(outlinePort.writes).toHaveLength(0);
+      expect((await outlinePort.getSessionByRef(HUB, REF)).session).toBeDefined();
+    } finally {
+      await owner.dispose();
     }
   });
 });

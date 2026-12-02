@@ -17,15 +17,15 @@ import (
 
 const defaultAPIURL = "https://api.github.com"
 
-// minCurrentSHALen is the shortest CurrentSHA that may claim to be current:
-// release builds stamp a 7-char ShortCommit (see .goreleaser.yml), and
-// anything shorter matches exponentially more full SHAs. See Check.
-const minCurrentSHALen = 7
+// MinCurrentSHALen is the shortest CurrentSHA that may claim to be current:
+// release builds stamp a 7-char ShortCommit (see .goreleaser.yml), and anything
+// shorter matches exponentially more SHAs. See Check.
+const MinCurrentSHALen = 7
 
 // CommitIsCurrent reports whether current names latest, using the same short
 // commit prefix rule Check applies to a running build.
 func CommitIsCurrent(latest, current string) bool {
-	return current != "" && len(current) >= minCurrentSHALen && strings.HasPrefix(latest, current)
+	return current != "" && len(current) >= MinCurrentSHALen && strings.HasPrefix(latest, current)
 }
 
 // snapshotVersionAsset is the file the release workflow stamps with the

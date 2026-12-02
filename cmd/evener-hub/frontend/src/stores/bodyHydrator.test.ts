@@ -9,7 +9,14 @@ import type {
   ThreadItem,
   ThreadItemPosition,
 } from "@evener/appwire-client";
-import { parseMemoryContext, wireItemToModel } from "@evener/appwire-client";
+import {
+  itemIsIdentityOnly,
+  itemTextPresence,
+  markItemIdentityOnly,
+  markItemTextOmitted,
+  parseMemoryContext,
+  wireItemToModel,
+} from "@evener/appwire-client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   BODY_HYDRATOR_MAX_BATCH,
@@ -361,6 +368,29 @@ describe("BodyHydrator", () => {
 });
 
 describe("normalizeItemToOutline", () => {
+  test("keeps the omitted-text and identity-only markers on a bodyless skeleton", () => {
+    const item = markItemIdentityOnly(markItemTextOmitted(bodyOf(wireItem(1, ""))));
+    const outline = normalizeItemToOutline(item);
+
+    expect(itemTextPresence(outline)).toBe("omitted");
+    expect(itemIsIdentityOnly(outline)).toBe(true);
+  });
+
+  test("keeps a pruned command skeleton marked body-omitted", () => {
+    const item = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "read_file",
+        argumentsJson: "",
+        output: "",
+        bodyOmitted: true,
+      }),
+    );
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.bodyOmitted).toBe(true);
+  });
+
   test("strips an oversized agent message to a 512-byte preview plus the first substantive line", () => {
     const text = `${"# Heading\n\n"}${"word ".repeat(4000)}`;
     const item = bodyOf(wireItem(1, text));
@@ -532,5 +562,37 @@ describe("normalizeItemToOutline", () => {
       }),
     );
     expect(normalizeItemToOutline(explicit).exitCode).toBe(4);
+  });
+
+  test("layerHydratedItem preserves overlay-owned streaming output, status, and images on a running tool row", () => {
+    const hydrator = new BodyHydrator({
+      client: { threadHistoryItemsFetch: async () => ({ items: [] }) },
+      incarnation: "inc-1",
+    });
+    const recordedBody = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "run_shell_command",
+        callId: "call_1",
+        argumentsJson: JSON.stringify({ command: "make test" }),
+        output: "stale recorded output",
+        status: "inProgress",
+      }),
+    );
+    hydrator.remember([recordedBody]);
+    const liveOverlayRow: ItemModel = {
+      ...normalizeItemToOutline(recordedBody),
+      overlayKey: "tool:call_1",
+      output: "live streaming chunk 1\nchunk 2",
+      status: "inProgress",
+      outputImages: [{ src: "blob:live-frame", name: "live.png" }],
+    };
+
+    const layered = layerHydratedItem(liveOverlayRow, hydrator);
+    expect(layered.argumentsJSON).toBe(JSON.stringify({ command: "make test" }));
+    expect(layered.overlayKey).toBe("tool:call_1");
+    expect(layered.output).toBe("live streaming chunk 1\nchunk 2");
+    expect(layered.status).toBe("inProgress");
+    expect(layered.outputImages).toEqual([{ src: "blob:live-frame", name: "live.png" }]);
   });
 });

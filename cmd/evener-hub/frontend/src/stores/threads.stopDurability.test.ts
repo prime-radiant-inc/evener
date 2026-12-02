@@ -12,12 +12,12 @@ import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { IDBUpgradeError } from "./idbConnection";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import type { MutationOutboxRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { blockedUpgradeRequest, wedgeDatabaseOpens } from "./testing/stalledIndexedDB";
 import {
   installHydrationRetrySchedulerForTests,
@@ -52,7 +52,7 @@ let scheduledHydrationRetries: ScheduledHydrationRetry[] = [];
 
 let restoreHydrationRetryScheduler: (() => void) | null = null;
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 
 beforeEach(async () => {
   resetConnectionStoreForTests();
@@ -71,12 +71,12 @@ beforeEach(async () => {
   // The original mutation-database reset runs only on this imported fake IDB.
   expect(indexedDB).toBeInstanceOf(IDBFactory);
   await deleteMutationDatabase();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `session-actions-entry-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 
 afterEach(() => {
@@ -921,93 +921,6 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
         return recoveries.every((record) => record.method !== "turn/promoteQueuedAsSteer");
       });
       expect(wakeups).toContainEqual({ version: 1, targetRef: "ref_a" });
-      storage.close();
-    } finally {
-      uninstallChannel();
-    }
-  });
-
-  // The repository-read half of the same settle. A released pane's final read
-  // is accepted history too, so its retire must announce like the storage-hook
-  // and live-frame settles above: siblings cache the row it deleted with no
-  // local retire to clear it. The evidence arrives in this read alone - the
-  // model published before the press holds no delivery - so the read is the
-  // only boundary that can retire the row, and only a settle that removed
-  // something owes the wake.
-  test("a repository read that retires the refused promote broadcasts the cross-tab wakeup", async () => {
-    const wakeups: string[] = [];
-    const uninstallChannel = installMutationBroadcastChannelForTests(() => {
-      const channel = new EventTarget();
-      return Object.assign(channel, {
-        postMessage(message: unknown) {
-          const wakeup = message as { version?: number; targetRef?: string };
-          if (wakeup.version === 1 && typeof wakeup.targetRef === "string") wakeups.push(wakeup.targetRef);
-        },
-        close() {},
-      });
-    });
-    try {
-      const { storage, fake } = await hydratedFallbackTarget({
-        indexedDB: new IDBFactory(),
-        databaseName: "evener-mutation-outbox-promote-repository-read-wakeup",
-      });
-      // The delivery the released pane's final read will carry: the drain's
-      // recorded item holds the refused promote's source as lineage.
-      fake.on("thread/read", () =>
-        readResponse("ref_a", {
-          turns: [
-            {
-              id: "turn_1",
-              status: "completed",
-              itemsView: "full",
-              items: [
-                {
-                  id: "item_1",
-                  turnId: "turn_1",
-                  type: "userMessage",
-                  text: "queued message",
-                  status: "completed",
-                  clientMutationId: "drain_consumer",
-                  conversationInputIds: ["client:queue_source"],
-                },
-              ],
-            },
-          ],
-          evener: {
-            ref: "ref_a",
-            capabilities: CAPABILITIES,
-            mutationStateAuthoritative: true,
-            queue: { revision: 9, depth: 0, ids: [] },
-          },
-        }),
-      );
-      // A refused promote as another tab left it: a shared recovery row this
-      // tab never minted, so nothing local can settle it.
-      const refused = await storage.enqueueIntent({
-        targetRef: "ref_a",
-        method: "turn/promoteQueuedAsSteer",
-        payload: {
-          ref: "ref_a",
-          index: 0,
-          expectedEntryId: "entry_1",
-          input: [{ type: "text", text: "queued message" }],
-        },
-        attachments: [],
-        optimisticDisplay: { text: "queued message", sourceMutationId: "queue_source" },
-      });
-      await storage.transferToRecovery(refused.clientMutationId, "rejected");
-      expect((await storage.listRecovery("ref_a")).map((record) => record.method)).toEqual([
-        "turn/promoteQueuedAsSteer",
-      ]);
-      // The release is what issues the final read, and that read is the only
-      // boundary holding the delivery evidence.
-      wakeups.length = 0;
-      await threadsStore.getState().releaseThreadAndWait("ref_a");
-      await flushUntilArrived("the released pane's read to retire the recovery", async () => {
-        const recoveries = await storage.listRecovery("ref_a");
-        return recoveries.every((record) => record.method !== "turn/promoteQueuedAsSteer");
-      });
-      expect(wakeups).toEqual(["ref_a"]);
       storage.close();
     } finally {
       uninstallChannel();

@@ -152,7 +152,16 @@ cap, truncated beyond that cursor limit and elided by the content budget. The
 record names whether to continue within the same view or re-read a wider view.
 
 Window and item cursors are hub-owned and bind the requested ref, source
-incarnation and projection. Window continuations retain the original selection
+incarnation and projection. The requested ref is what a client sends with a
+cursor and what the binding check compares; it can outlive the session it was
+minted for, because Clear keeps the client's ref while the replacement session
+takes a new id, so a saved item's retained entry also records the session whose
+journal answered the read that minted its cursor. A local fetch opens that
+journal, a forwarded fetch names it to the owning hub, and the requested ref
+still selects the owner. A read that named no thread of its own records none, so
+its fetch stays ref-only and the owning hub resolves its stable ref itself —
+including a cleared ref onto its live replacement. Window continuations retain
+the original selection
 and bounds. A settled truncated item can carry a version-fenced fetch cursor.
 Before measuring or truncating a Manager window, the hub applies its visible image
 and file-route enrichment once and retains that exact canonical item JSON in a
@@ -375,27 +384,29 @@ retired together.
 
 ## Browser transcript cache
 
-The browser keeps an entry-oriented cache of recorded history: one repository
-per session accepts recorded updates, publishes them to open panes immediately,
-and owns their asynchronous IndexedDB writes (the
-[`TranscriptRepository`](../../cmd/evener-hub/frontend/src/stores/transcriptRepository.ts)
-implementation). The server transcript stays authoritative; the cache is
-derived storage that a fresh server read can always refill. There is no
-competing blob writer — a legacy whole-session cache that predates entry
-storage is discarded on the schema upgrade rather than migrated, and its
-sessions refetch from the server. Entry-sized writes exist so a browser never
-restores and rewrites a whole-session model to record one update.
+The browser keeps an outline-oriented cache of recorded history: one record per
+session holds the session header, the outline of turns and items, and
+separately hydrated item bodies. The
+[outline sync seam](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
+accepts recorded updates, publishes them to open panes, and owns the
+asynchronous IndexedDB writes through
+[`IndexedDBTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts).
+The server transcript stays authoritative; the cache is derived storage that a
+fresh server read can always refill. Nothing from the v4 entry cache is
+migrated: the schema upgrade to v5 discards its stores and their sessions
+refetch from the server. The outline is written per snapshot while item bodies
+hydrate in batches, so a browser never rewrites a live session model to record
+one update.
 
-Publication precedes persistence. `accept` folds a recorded update into the
-published model synchronously, then queues the entry-sized write; a reader sees
-new history before the database commit. Cached coverage claims advance only
-after a commit, which records the committed certificate, coverage boundary and
-read id together, so a crash between publication and commit leaves coverage
-honest and the server refetch refills the local cache. Publication also
-survives cache failures that persistence cannot: an accepted update whose
-bodies no longer fit the cache is refused for caching while the published model
-keeps its content, and an oversize recorded window takes the one exclusive
-immediate batch rather than starting an unbounded write.
+Publication precedes persistence. An accepted update folds into the published
+model synchronously, then queues the cache write; a reader sees new history
+before the database commit. A snapshot is readable only while its fence matches
+the current Clear epoch and ref generation, so a crash between publication and
+commit leaves the server refetch to refill the cache. Publication also survives
+cache failures that persistence cannot: an accepted update whose bodies no
+longer fit the cache is refused for caching while the published model keeps its
+content, and an oversize recorded window takes the one exclusive immediate
+batch rather than starting an unbounded write.
 
 Residency budgets bound completed work, not the live session. The pending
 resync buffer and the shared write admission queue
@@ -413,32 +424,32 @@ lookup deadline settles them; retirement (`retireHydration`) cancels queued
 work and resolves the owner's wait early, but never promises immediate release
 of a server read already executing.
 
-Older-page demand is a live-UI promise. A reader's older-page request uses
-contiguous cached coverage first (the repository's local continuation, fenced
-by source revision and certified coverage), then an existing server cursor or
-supported position-based request for missing ranges. The paging scheduler
-(`HistoryPaging` in
+Older-page demand is a live-UI promise. The sync prefetches the next older
+outline chunk when the first visible row crosses the oldest loaded chunk's
+midpoint, deduplicated per chunk, so a reader usually asks for a page the cache
+already holds; beyond the cached outline the request uses an existing server
+cursor or a supported position-based request for missing ranges. The paging
+scheduler (`HistoryPaging` in
 [`historyPaging.ts`](../../appwire-client/typescript/historyPaging.ts)) and the
-pane's load-older control are part of the guarantee, not just the repository
-and store beneath them: a null scheduling key or a hidden control makes
-genuine cached bodies unreachable. The store's tagged scheduling key
+pane's load-older control are part of the guarantee, not just the sync and
+store beneath them: a null scheduling key or a hidden control makes genuine
+cached bodies unreachable. The store's tagged scheduling key
 (`olderTranscriptPageKey`) never goes onto the wire. A settled page that adds
-no height — its rows hidden by the active detail level — moves no observed
+no height, its rows hidden by the active detail level, moves no observed
 geometry, so the load-older control re-decides its short-page predicate from
 the advanced scheduling key instead of waiting for a resize that never comes.
-That re-decision waits for an active reader — the pane's document visible and
-its view and reader readable, the same state that gates paging activation — so
+That re-decision waits for an active reader, the pane's document visible and
+its view and reader readable, the same state that gates paging activation, so
 a mounted pane whose reader is away adds no demand for a page nobody can see.
 
-Reopen honors an explicit older-page demand. A caught-up pane with healthy
-durable coverage needs no activation `thread/read` — zero activation reads is
-the assertion for a healthy fixture (`openEntryTranscript` resolves from local
-bodies) — but a reopen with missing older history may fetch it through the
-retained server cursor or position-based paging, and incomplete local coverage
-or dropped opening work requires reconciliation. A rendered retained-items
-flag alone does not prove healthy durable coverage: the repository's recovery
-verdict (`openLocal`'s status and the opening-cut certificate) decides whether
-a recovery read is owed.
+Reopen honors an explicit older-page demand. A caught-up pane paints its cached
+outline before the confirming read; the read still runs to supply live session
+fields and to confirm or extend the stored window. A reopen with missing older
+history may fetch it through the retained server cursor or position-based
+paging, and a usable cached snapshot or dropped opening work requires
+reconciliation. A rendered retained-items flag alone does not prove a usable
+snapshot: the sync's cached-open verdict and opening cut decide whether a
+recovery read is owed.
 
 While a healthy reopen's local restore is pending, a notice-only display of
 historical notices over released bodies stays withheld (preserving the recorded

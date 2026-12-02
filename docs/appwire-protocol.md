@@ -3578,6 +3578,7 @@ Underlying Go kind: `string` (no struct fields).
 | `commandCount` | int |  |  |
 | `hookCount` | int |  |  |
 | `mcpCount` | int |  |  |
+| `components` | \*[appwire.PluginComponents](#plugincomponents) | yes |  |
 
 
 ### `PluginListResponse`

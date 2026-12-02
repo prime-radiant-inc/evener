@@ -3,8 +3,9 @@
 // renderers read it to request a body when a disclosure opens or a live row
 // needs one. A renderer outside a provider simply sees no hydrator, which is
 // the pre-hydration behavior.
-import { createContext, type ReactNode, useCallback, useContext, useSyncExternalStore } from "react";
-import type { BodyHydrator } from "../../../stores/bodyHydrator";
+import type { ThreadModel } from "@evener/appwire-client";
+import { createContext, type ReactNode, useCallback, useContext, useMemo, useSyncExternalStore } from "react";
+import { type BodyHydrator, layerHydratedTurns } from "../../../stores/bodyHydrator";
 
 const BodyHydrationContext = createContext<BodyHydrator | undefined>(undefined);
 
@@ -32,4 +33,41 @@ export function useBodyHydratorRevision(hydrator: BodyHydrator | undefined): num
   );
   const snapshot = useCallback(() => hydrator?.revision ?? 0, [hydrator]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/**
+ * Layers resident hydrated bodies onto a thread model without mutating either.
+ * Returns the original reference when no item had a resident body to layer.
+ */
+export function hydrateThreadModel(model: ThreadModel, hydrator: BodyHydrator | undefined): ThreadModel {
+  if (hydrator === undefined) return model;
+  const turns = layerHydratedTurns(model.turns, hydrator);
+  const historyTurns = model.history === undefined ? undefined : layerHydratedTurns(model.history.turns, hydrator);
+  const turnsChanged = turns !== model.turns;
+  const historyChanged = model.history !== undefined && historyTurns !== model.history.turns;
+  if (!turnsChanged && !historyChanged) return model;
+  return {
+    ...model,
+    turns,
+    ...(model.history === undefined || historyTurns === undefined
+      ? {}
+      : { history: { ...model.history, turns: historyTurns } }),
+  };
+}
+
+/**
+ * Layers resident hydrated bodies onto a thread model and re-derives whenever
+ * the session's hydrator revision advances, so transcript rendering, Find, and
+ * the command palette read one shared hydrated view.
+ */
+export function useHydratedThreadModel(
+  model: ThreadModel | undefined,
+  hydrator: BodyHydrator | undefined,
+): ThreadModel | undefined {
+  const revision = useBodyHydratorRevision(hydrator);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: hydration revision invalidates layering while the hydrator reference stays stable
+  return useMemo(
+    () => (model === undefined ? undefined : hydrateThreadModel(model, hydrator)),
+    [model, hydrator, revision],
+  );
 }

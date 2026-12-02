@@ -21,7 +21,7 @@
 import type { ItemModel } from "./model";
 import { isPlainObject } from "./plainObject";
 import type { StepWords } from "./stepWords";
-import { capitalized, intentTextOf, leftoverArgs, nonblank, parseArgs, str } from "./toolCallText";
+import { capitalized, intentDisposition, nonblank, parseArgs, rawArgumentsText, str } from "./toolCallText";
 
 /** The parts of a housekeeping step its words read. */
 export type HousekeepingStep = Pick<ItemModel, "argumentsJSON" | "output" | "error" | "raw">;
@@ -89,8 +89,9 @@ function paintedConfirmation(output: string | undefined, noteKnown: boolean): st
 /**
  * What a notes_agent_set step's body shows: the note the call left, as
  * written, when it has text; the call's intent when it says something the
- * row's line does not; the arguments neither of those consumes; and the
- * tool's confirmation only when the body does not already show the note. Both
+ * row's line does not; the arguments neither of those consumes; the call's
+ * own arguments when the body would otherwise show nothing; and the tool's
+ * confirmation only when the body does not already show the note. Both
  * clients read this one decision (the web's NotesAgentSetBody and the phone's
  * step evidence), so the two bodies cannot tell different stories.
  */
@@ -100,31 +101,31 @@ export interface AgentNoteBody {
   /** The note the call left, as written, when it has text. */
   note?: string;
   /** The call's intent, when it differs from the row's own line (the call's
-   * description); a blank intent, or one the row already states, is
-   * consumed and not repeated. */
+   * description); see intentDisposition for what it consumes. */
   intent?: string;
   /** The arguments the note and a string intent do not consume: keys outside
    * the tool's schema and known keys whose values came in the wrong type.
    * Absent when there are none. */
   leftovers?: Record<string, unknown>;
+  /** The call's own argument text, painted when the body would otherwise hide
+   * it: text that decoded to no fields at all, and a call's arguments when
+   * the note is unknown and nothing else is shown (a failed call's `note`,
+   * which the failure kept from being the note the call left). */
+  rawArguments?: string;
   /** The confirmation to paint; absent when the note itself is shown. */
   output?: string;
 }
 
-// What the call says beyond its note: the `intent` when the row's own line
-// (its description, blank meaning none) does not already say it (the shared
-// intentTextOf), and the arguments a string note and string intent do not
-// consume. A wrong-typed note or intent stays unconsumed, so it surfaces as
-// evidence rather than vanishing.
-function noteArguments(step: Pick<ItemModel, "argumentsJSON" | "description">) {
-  const args = parseArgs(step.argumentsJSON);
+// What the call says beyond its note: the intent argument's disposition and
+// the arguments a string note does not consume (the package's
+// intentDisposition). A wrong-typed note stays unconsumed, so it surfaces as
+// evidence rather than vanishing. Reads the call's parsed arguments, which
+// the body's other rules share.
+function noteArguments(step: Pick<ItemModel, "description">, args: Record<string, unknown>) {
   const noteArg = str(args, "note");
-  const intentArg = str(args, "intent");
   const consumed = new Set<string>();
   if (noteArg !== undefined) consumed.add("note");
-  if (intentArg !== undefined) consumed.add("intent");
-  const leftovers = leftoverArgs(args, consumed);
-  const intent = intentTextOf(step, intentArg);
+  const { text: intent, leftovers } = intentDisposition(step, args, consumed);
   return {
     ...(intent !== undefined ? { intent } : {}),
     ...(Object.keys(leftovers).length > 0 ? { leftovers } : {}),
@@ -135,11 +136,20 @@ function noteArguments(step: Pick<ItemModel, "argumentsJSON" | "description">) {
 export function agentNoteBody(step: HousekeepingStep & Pick<ItemModel, "description">): AgentNoteBody {
   const left = noteLeft(step);
   const known = left !== undefined;
+  const note = nonblank(left);
+  const args = parseArgs(step.argumentsJSON);
+  const parts = noteArguments(step, args);
+  const output = paintedConfirmation(step.output, known);
+  // Nothing of the call's own says anything: the arguments have to.
+  const showsNothing =
+    note === undefined && parts.intent === undefined && parts.leftovers === undefined && output === undefined;
+  const rawArguments = rawArgumentsText(step.argumentsJSON, args, !known && showsNothing);
   return {
     known,
-    note: nonblank(left),
-    ...noteArguments(step),
-    output: paintedConfirmation(step.output, known),
+    note,
+    ...parts,
+    ...(rawArguments !== undefined ? { rawArguments } : {}),
+    output,
   };
 }
 

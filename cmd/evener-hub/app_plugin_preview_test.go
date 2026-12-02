@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -310,6 +311,54 @@ func TestPluginPreviewControllerMapsFullResolution(t *testing.T) {
 	}
 	if len(resp.SelectionErrors) != 1 || resp.SelectionErrors[0] != (appwire.PluginSelectionError{Name: "missing-fixture", Reason: "no valid plugin candidate"}) {
 		t.Fatalf("mapped selection errors = %+v", resp.SelectionErrors)
+	}
+}
+
+// Preview carries each candidate's loaded inventory, matching exactly what
+// evener/plugin/components answers for the same plugin, and an empty non-nil
+// inventory for a manifest-only plugin.
+func TestPluginPreviewDescribesComponents(t *testing.T) {
+	ctl := newHubPluginsController(t.TempDir(), t.TempDir())
+	fullDir := t.TempDir()
+	writePreviewFixturePlugin(t, fullDir, "preview-fixture", filepath.Join(t.TempDir(), "marker"))
+	bareDir := t.TempDir()
+	hubTestWritePlugin(t, bareDir, "bare-fixture")
+	selected := []string{"preview-fixture", "bare-fixture"}
+	resp, err := ctl.Preview(context.Background(), appwire.PluginPreviewParams{
+		CWD: t.TempDir(),
+		LaunchOverrides: &appwire.LaunchConfigLayer{
+			PluginDirs:     []string{fullDir, bareDir},
+			EnabledPlugins: &selected,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	byName := make(map[string]appwire.PluginLaunchCandidate, len(resp.Plugins))
+	for _, candidate := range resp.Plugins {
+		byName[candidate.Name] = candidate
+	}
+	full := byName["preview-fixture"].Components
+	if full == nil {
+		t.Fatal("preview candidate components = nil, want the loaded inventory")
+	}
+	if !reflect.DeepEqual(full.Skills, []string{"one"}) || !reflect.DeepEqual(full.Agents, []string{"reviewer"}) ||
+		!reflect.DeepEqual(full.Commands, []string{"hello"}) || !reflect.DeepEqual(full.MCPServers, []string{"marker"}) ||
+		!reflect.DeepEqual(full.Hooks, []appwire.PluginHookEvent{{Event: "PreToolUse", Count: 1}}) {
+		t.Fatalf("preview candidate components = %+v", full)
+	}
+	read, err := ctl.Components(context.Background(), appwire.PluginComponentsParams{
+		Targets: []appwire.PluginComponentsTarget{{Path: fullDir}},
+	})
+	if err != nil {
+		t.Fatalf("Components: %v", err)
+	}
+	if len(read.Results) != 1 || !reflect.DeepEqual(full, read.Results[0].Components) {
+		t.Fatalf("preview components = %+v, components read = %+v", full, read.Results)
+	}
+	bare := byName["bare-fixture"].Components
+	if bare == nil || !reflect.DeepEqual(*bare, appwire.PluginComponents{}) {
+		t.Fatalf("manifest-only components = %+v, want an empty non-nil inventory", bare)
 	}
 }
 

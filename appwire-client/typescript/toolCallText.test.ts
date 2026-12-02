@@ -1,4 +1,6 @@
 // @vitest-environment node
+
+import { loneSurrogateUnits } from "@evener/appwire-client/testing/loneSurrogates";
 import { expect, test } from "vitest";
 import { formatDurationMs } from "./displayFormat";
 import {
@@ -7,10 +9,12 @@ import {
   clipJobID,
   formatByteCount,
   formatToolDuration,
+  intentDisposition,
   lineCount,
   parseArgs,
   parseJSONObject,
   str,
+  TOOL_BODY_MAX_CHARS,
   tailFold,
   tailSlice,
   trailingBracketFooter,
@@ -29,6 +33,30 @@ test("clip: text over the limit is head-truncated with an ellipsis", () => {
 
 test("clip: empty string stays empty", () => {
   expect(clip("", 5)).toBe("");
+});
+
+test("clip: a cut that would split a UTF-16 surrogate pair drops the pair whole", () => {
+  // U+1F600 (😀) is D83D DE00. With the pair's high half as the last code unit
+  // the head cut keeps, slicing at 8000 alone would end on D83D.
+  const text = `${"a".repeat(TOOL_BODY_MAX_CHARS - 1)}😀`;
+  const clipped = clip(text, TOOL_BODY_MAX_CHARS);
+  expect(loneSurrogateUnits(clipped)).toEqual([]);
+  // tailSlice drops a split pair rather than keep max+1 units, so clip keeps
+  // max-1: the last kept unit before the ellipsis is the plain 'a', not D83D.
+  const body = clipped.slice(0, -1);
+  expect(body).toHaveLength(TOOL_BODY_MAX_CHARS - 1);
+  expect(body.charCodeAt(body.length - 1)).toBe(0x61);
+});
+
+test("clip: a pair that ends exactly at the cap is kept whole", () => {
+  // U+20000 is D840 DC00: a non-BMP CJK character, cut at the same seam.
+  const pair = String.fromCodePoint(0x20000);
+  const text = `${"a".repeat(TOOL_BODY_MAX_CHARS - 2)}${pair}b`;
+  const clipped = clip(text, TOOL_BODY_MAX_CHARS);
+  expect(loneSurrogateUnits(clipped)).toEqual([]);
+  const body = clipped.slice(0, -1);
+  expect(body).toHaveLength(TOOL_BODY_MAX_CHARS);
+  expect(body.codePointAt(body.length - 2)).toBe(0x20000);
 });
 
 test("clipJobID: same-owner jobs retain their complete distinct suffixes", () => {
@@ -58,6 +86,9 @@ test("tailSlice: a cut that would split a UTF-16 surrogate pair advances by one 
   const text = "x😀"; // "x" + full emoji
   expect(tailSlice(text, 1)).toBe("");
   expect(tailSlice(text, 2)).toBe("😀");
+  // An unpaired low surrogate at the cut has no mate on either side of it, and
+  // is still dropped: the kept run never starts with a lone half.
+  expect(tailSlice("ab\uDC00cdef", 5)).toBe("cdef");
 });
 
 // --- tailFold ---------------------------------------------------------
@@ -199,4 +230,60 @@ test("trailingBracketFooter: undefined when the text doesn't end in a bracket", 
 
 test("trailingBracketFooter: undefined for an empty string", () => {
   expect(trailingBracketFooter("")).toBeUndefined();
+});
+
+// --- intentDisposition -----------------------------------------------------
+
+const NO_CONSUMED_KEYS: ReadonlySet<string> = new Set();
+
+test("intentDisposition: a stated string intent paints, and its key is consumed", () => {
+  const { text, leftovers } = intentDisposition(
+    { description: "Row words." },
+    { intent: "A different reason." },
+    NO_CONSUMED_KEYS,
+  );
+  expect(text).toBe("A different reason.");
+  expect(leftovers).toEqual({});
+});
+
+test("intentDisposition: a blank string intent paints nowhere and is consumed anyway", () => {
+  const { text, leftovers } = intentDisposition({}, { intent: "  " }, NO_CONSUMED_KEYS);
+  expect(text).toBeUndefined();
+  expect(leftovers).toEqual({});
+});
+
+test("intentDisposition: an intent the row already states is consumed, not repeated", () => {
+  const { text, leftovers } = intentDisposition(
+    { description: "Row words." },
+    { intent: " Row words.\n" },
+    NO_CONSUMED_KEYS,
+  );
+  expect(text).toBeUndefined();
+  expect(leftovers).toEqual({});
+});
+
+test("intentDisposition: a wrong-typed intent is not consumed, so it stays evidence", () => {
+  const { text, leftovers } = intentDisposition({}, { intent: 7 }, NO_CONSUMED_KEYS);
+  expect(text).toBeUndefined();
+  expect(leftovers).toEqual({ intent: 7 });
+});
+
+test("intentDisposition: keeps a body's own consumed keys out and other keys in the leftovers", () => {
+  const { text, leftovers } = intentDisposition(
+    {},
+    { note: "Mission.", intent: "Only here.", stray: true },
+    new Set(["note"]),
+  );
+  expect(text).toBe("Only here.");
+  expect(leftovers).toEqual({ stray: true });
+});
+
+test("intentDisposition: skip names a value a body treats as not provided", () => {
+  const { leftovers } = intentDisposition(
+    {},
+    { reload_skills: null },
+    NO_CONSUMED_KEYS,
+    (key, value) => key === "reload_skills" && value === null,
+  );
+  expect(leftovers).toEqual({});
 });

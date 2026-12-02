@@ -13,6 +13,7 @@ import {
   type ThreadReadResponse,
   WireError,
 } from "@evener/appwire-client";
+import { projectPendingMessages } from "@evener/appwire-client/state/mutation";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -22,12 +23,14 @@ import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../shell/workspace";
+import { AttachmentPreviewUrlCache, attachmentPreviewUrls } from "./attachmentHydration";
 import { resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { editHumanNote, syncHumanNote, useHumanNoteDraft } from "./humanNoteDrafts";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import type { MutationRecoveryRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
   emitAtResponseCut,
   markResponseCut,
@@ -59,7 +62,7 @@ import {
 
 let restoreHydrationRetryScheduler: (() => void) | null = null;
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 
 beforeEach(async () => {
   resetConnectionStoreForTests();
@@ -78,12 +81,12 @@ beforeEach(async () => {
   // The original mutation-database reset runs only on this imported fake IDB.
   expect(indexedDB).toBeInstanceOf(IDBFactory);
   await deleteMutationDatabase();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `session-actions-entry-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 
 afterEach(() => {
@@ -2484,6 +2487,97 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
         metadata: { marker: "2", attachmentRefId: "image-2", contentSha: "sha-served" },
       },
     ]);
+  });
+
+  test("promoteQueuedAsSteer carries a served preview's bytes so the row survives a reload", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-served-bytes" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+    // The refused promotion whose row the user presses Steer now on: its input
+    // names the attachment, and the record holds the bytes the queue row's
+    // thumbnail was served from. The projection is what seeds the preview
+    // cache, exactly as the rendered row does.
+    const bytes = new Blob([new Uint8Array([1, 2, 3])], { type: "image/jpeg" });
+    const refused: MutationRecoveryRecord = {
+      version: 1,
+      clientMutationId: "promote-refused",
+      targetRef: "ref_a",
+      method: "turn/promoteQueuedAsSteer",
+      payload: {
+        ref: "ref_a",
+        input: [
+          {
+            type: "image",
+            mediaType: "image/jpeg",
+            name: "queued.png",
+            metadata: { marker: "1", attachmentRefId: "image-1" },
+          },
+        ],
+        clientMutationId: "promote-refused",
+      },
+      attachments: [
+        {
+          presentationId: "image-1",
+          marker: 1,
+          name: "queued.png",
+          mediaType: "image/jpeg",
+          size: bytes.size,
+          blob: bytes,
+        },
+      ],
+      optimisticDisplay: {
+        method: "turn/promoteQueuedAsSteer",
+        input: [
+          {
+            type: "image",
+            mediaType: "image/jpeg",
+            name: "queued.png",
+            metadata: { marker: "1", attachmentRefId: "image-1" },
+          },
+        ],
+      },
+      intentSequence: 0,
+      createdAt: 0,
+      state: "blockedUnknown",
+      recoveryKind: "rejected",
+    };
+    const [refusedRow] = projectPendingMessages({
+      ref: "ref_a",
+      outbox: [],
+      optimistic: [],
+      recovery: [refused],
+      model: undefined,
+      isOwnMutationRecord: () => true,
+      resolveAttachmentPreviewUrl: (candidate) => attachmentPreviewUrls.resolve(candidate),
+    });
+    if (refusedRow === undefined) throw new Error("the refused promote row was not projected");
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      images: refusedRow.images ?? [],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    // The reload: the preview cache starts empty and the refused row's own
+    // bytes left with it, so only the bytes the promoted record staged can
+    // resolve a thumbnail.
+    const [promoted] = await storage.listOutbox("ref_a");
+    expect(promoted?.attachments).toHaveLength(1);
+    expect(promoted?.attachments[0]?.blob).toEqual(bytes);
+    const reloaded = projectPendingMessages({
+      ref: "ref_a",
+      outbox: promoted === undefined ? [] : [promoted],
+      optimistic: [],
+      recovery: [],
+      model: undefined,
+      isOwnMutationRecord: () => true,
+      resolveAttachmentPreviewUrl: (candidate) => new AttachmentPreviewUrlCache().resolve(candidate),
+    });
+
+    expect(reloaded[0]?.images?.[0]?.name).toBe("queued.png");
+    expect(reloaded[0]?.images?.[0]?.src).toMatch(/^blob:/);
   });
 
   test("cancelQueued durably enqueues turn/cancelQueued with {ref, index, expectedEntryId}", async () => {

@@ -85,10 +85,15 @@ bigger or smaller than you expected. The runner writes per-repetition
 `summary.json`.
 
 Probes run with `--sandbox workspace-write` by default, so a probe can write
-only inside its work dir (plus the session's temp and contained caches). Pass
-`--sandbox off` only when a probe genuinely needs the whole host; `read-only`
-and `restricted` are also accepted. An empty value (`--sandbox "$MODE"` with
-`MODE` unset) keeps the safe default rather than reading as off.
+only inside its work dir (plus the session's temp and contained caches). A
+probe with a `person:` block runs `restricted` instead, which also confines
+its reads to that work dir: the task manifest holds the person's brief, and
+`workspace-write` reads anywhere outside the denylist, so a probe could read
+the manifest (and its own answer key) straight out of the operator's checkout.
+Pass `--sandbox off` only when a probe genuinely needs the whole host;
+`read-only` and `restricted` are also accepted, and a mode you name wins over
+both defaults. An empty value (`--sandbox "$MODE"` with `MODE` unset) keeps
+the safe default rather than reading as off.
 
 To test prompt or tool-description improvements without editing the product
 prompt first, pass one or more append files:

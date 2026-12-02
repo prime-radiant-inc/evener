@@ -14,7 +14,7 @@ import { type JSX, type KeyboardEvent, useEffect, useMemo, useRef, useState } fr
 // Import siblings directly, never through the widgets barrel: this module is
 // itself barrel-exported, so importing the barrel here would be a cycle (the
 // same reason collectioneditor imports ../button directly).
-import { DirectoryIcon, DirectoryPicker, type DirectoryPickerProps } from "../directorypicker";
+import { DirectoryPicker, type DirectoryPickerProps } from "../directorypicker";
 import { Listbox, ListboxOption } from "../internal/listbox";
 import { PickerTrigger } from "../internal/pickerTrigger";
 import { requireClass } from "../internal/requireClass";
@@ -28,12 +28,6 @@ const CLASS = {
   trigger: requireClass(styles.pathTrigger, "pathfield.module.css", "pathTrigger"),
   directoryTrigger: requireClass(styles.directoryTrigger, "pathfield.module.css", "directoryTrigger"),
   directoryValue: requireClass(styles.directoryValue, "pathfield.module.css", "directoryValue"),
-  prominentTrigger: requireClass(styles.prominentTrigger, "pathfield.module.css", "prominentTrigger"),
-  prominentSeat: requireClass(styles.prominentSeat, "pathfield.module.css", "prominentSeat"),
-  prominentText: requireClass(styles.prominentText, "pathfield.module.css", "prominentText"),
-  prominentHeadline: requireClass(styles.prominentHeadline, "pathfield.module.css", "prominentHeadline"),
-  prominentCaption: requireClass(styles.prominentCaption, "pathfield.module.css", "prominentCaption"),
-  prominentAction: requireClass(styles.prominentAction, "pathfield.module.css", "prominentAction"),
   triggerValue: requireClass(styles.triggerValue, "pathfield.module.css", "triggerValue"),
   triggerDefault: requireClass(styles.triggerDefault, "pathfield.module.css", "triggerDefault"),
   chevron: requireClass(styles.pathChevron, "pathfield.module.css", "pathChevron"),
@@ -87,12 +81,6 @@ interface PathFieldBaseProps {
    * (spec 3.7) rather than writing it on every browse step. */
   onPanelClose?: (value: string) => void;
   placeholder?: string;
-  /** The prominent variant is the directory tile rather than a form field: a
-   * grouped surface whose headline is the value's basename, whose caption is
-   * the whole path, and whose trailing action reads "Change…". The empty state
-   * uses `ariaLabel` as the headline and `placeholder` as the caption, so a
-   * tile with nothing chosen still says what it is. */
-  variant?: "default" | "prominent";
   disabled?: boolean;
   /** Names the closed trigger for assistive tech. Without it the trigger's
    * whole accessible name is the path it holds, which doesn't say WHICH field
@@ -450,9 +438,7 @@ function FileFieldPanel({
  * The closed state IS the trigger: a control-shaped button holding the current
  * path as plain monospace text plus a chevron, and clicking anywhere on it
  * opens the shared directory dialog or the file completion popover. There is no separate
- * folder/Browse button - the whole field is the affordance. The prominent
- * variant turns that same button into a summary tile instead: basename
- * headline, full path caption, trailing "Change…".
+ * folder/Browse button - the whole field is the affordance.
  */
 export function PathField({
   id,
@@ -464,7 +450,6 @@ export function PathField({
   fallbackDir,
   onPanelClose,
   placeholder,
-  variant = "default",
   disabled = false,
   ariaLabel,
   directory,
@@ -472,12 +457,6 @@ export function PathField({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const shownValue = value === "" ? (placeholder ?? "(default)") : value;
-  const prominent = variant === "prominent";
-  // The prominent tile's headline: the value's basename, or - when nothing is
-  // chosen - the field's own name, which is the only caller-supplied name the
-  // widget has. "/" keeps its own headline: the filesystem root's basename is
-  // empty, but it is a real directory (see withoutTrailingSlash).
-  const headline = value === "" ? (ariaLabel ?? placeholder ?? shownValue) : basename(value) || "/";
 
   // Restore the field trigger on every exit. Directory cancellation reports
   // the committed value; file browsing retains its live-value contract.
@@ -498,29 +477,7 @@ export function PathField({
   // currently holds.
   const name = ariaLabel === undefined ? undefined : `${ariaLabel}: ${shownValue} — browse`;
 
-  const trigger = prominent ? (
-    <button
-      ref={triggerRef}
-      id={id}
-      type="button"
-      className={CLASS.prominentTrigger}
-      disabled={disabled}
-      data-state={value === "" ? "unset" : "chosen"}
-      aria-haspopup={kind === "dir" ? "dialog" : undefined}
-      aria-expanded={kind === "dir" ? open : undefined}
-      aria-label={name}
-      onClick={onClick}
-    >
-      <span className={CLASS.prominentSeat} aria-hidden="true">
-        {kind === "dir" ? <DirectoryIcon /> : <ToolIcon kind="file" size={16} />}
-      </span>
-      <span className={CLASS.prominentText}>
-        <strong className={CLASS.prominentHeadline}>{headline}</strong>
-        <span className={CLASS.prominentCaption}>{shownValue}</span>
-      </span>
-      <span className={CLASS.prominentAction}>Change…</span>
-    </button>
-  ) : (
+  const trigger = (
     <PickerTrigger
       ref={triggerRef}
       id={id}

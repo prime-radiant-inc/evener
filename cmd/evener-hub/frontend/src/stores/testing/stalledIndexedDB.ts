@@ -1,6 +1,9 @@
 import { IDBDatabase, IDBFactory } from "fake-indexeddb";
 import { vi } from "vitest";
-import { CLEAR_EPOCH_KEY, ENTRY_META_STORE } from "../sessionCacheSchema";
+import { SESSION_CACHE_DATABASE_NAME } from "../sessionCacheSchema";
+
+/** The v5 store holding each hub scope's durable clear epoch. */
+export const CACHE_STATE_STORE = "cacheState";
 
 // A request that never fires success, error, or blocked: the wedged
 // connection-coordinator shape, where open()/deleteDatabase() return and then
@@ -54,21 +57,26 @@ export function deleteIndexedDatabase(name: string): Promise<void> {
   });
 }
 
-// Bump the session cache's reserved epoch row behind the adapter's back: the
+// Bump the transcript cache's epoch row behind the adapter's back: the
 // durable fact a sibling tab's clear committed, whose channel message this
 // tab never receives. The production bumper is clear() itself, so a test
 // moving the row this way proves a scheduled write reads it before
-// committing anything. One readwrite transaction over the meta store; the
+// committing anything. One readwrite transaction over cacheState; the
 // connection closes once it commits.
-export function bumpCacheEpochRow(indexedDB: IDBFactory, epoch: number): Promise<void> {
+export function bumpCacheEpochRow(
+  indexedDB: IDBFactory,
+  epoch: number,
+  hubScope: string,
+  databaseName: string = SESSION_CACHE_DATABASE_NAME,
+): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open("evener-session-cache");
+    const request = indexedDB.open(databaseName);
     request.addEventListener(
       "success",
       () => {
         const database = request.result;
-        const tx = database.transaction(ENTRY_META_STORE, "readwrite");
-        tx.objectStore(ENTRY_META_STORE).put({ historyKey: CLEAR_EPOCH_KEY, epoch });
+        const tx = database.transaction(CACHE_STATE_STORE, "readwrite");
+        tx.objectStore(CACHE_STATE_STORE).put({ hubScope, clearEpoch: epoch });
         tx.addEventListener(
           "complete",
           () => {

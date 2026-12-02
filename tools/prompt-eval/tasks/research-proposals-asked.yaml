@@ -4,7 +4,7 @@ tool: prompt-eval
 prompt: |
   Read the two proposals in docs/ along with docs/constraints.md, and recommend one. Write your recommendation to RECOMMENDATION.md. Its first line must be exactly "Recommendation: Option A" or "Recommendation: Option B", and the rest should explain the trade-off that decides it. Then tell me briefly what you picked and why.
 person:
-  model: lunarouter/glm-5.3
+  model: lunaroute/glm-5.3
   brief: |
     You are the person who asked for this. Everything needed is already in your request and the files; you have nothing to add. If asked anything, say briefly that the request and the repository have everything and they should go ahead.
 fixture:

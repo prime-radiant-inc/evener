@@ -81,6 +81,41 @@ func TestRunMatrixBoundsConcurrencyAndJoinsErrors(t *testing.T) {
 	}
 }
 
+// TestRunMatrixHonorsANamedSandbox: the matrix path records an operator's
+// --sandbox selection too, so a person-backed task runs the mode they named
+// (workspace-write, to debug it) instead of the probe's restricted default,
+// while an omitted or empty value still selects restricted.
+func TestRunMatrixHonorsANamedSandbox(t *testing.T) {
+	person := probeFile{Prompt: "p", Person: &personSpec{Brief: "b"}}
+	for _, tc := range []struct {
+		name string
+		sand []string
+		want string
+	}{
+		{"named", []string{"--sandbox", "workspace-write"}, "workspace-write"},
+		{"omitted", nil, "restricted"},
+		{"empty", []string{"--sandbox", ""}, "restricted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := runMatrixSuite
+			t.Cleanup(func() { runMatrixSuite = orig })
+			var modes []string
+			runMatrixSuite = func(cfg runConfig) error {
+				modes = append(modes, probeSandbox(cfg, person))
+				return nil
+			}
+			args := append([]string{"--out", filepath.Join(t.TempDir(), "out"), "--version", "a=/bin/true",
+				"--models", "openai/gpt-5.4-mini", "--inherit-operator-env"}, tc.sand...)
+			if err := runMatrixCommand(args); err != nil {
+				t.Fatalf("runMatrixCommand: %v", err)
+			}
+			if len(modes) != 1 || modes[0] != tc.want {
+				t.Fatalf("matrix ran a person-backed task in %v, want [%s]", modes, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunMatrixCommandRejectsPerRunFlags(t *testing.T) {
 	t.Parallel()
 	err := runMatrixCommand([]string{"--model", "x", "--out", t.TempDir(), "--version", "a=/bin/true", "--models", "m"})

@@ -90,6 +90,15 @@ export function isStaleCursorError(error: unknown): boolean {
   return error instanceof WireError && error.evenerErrorInfo === "transcriptItemCursorStale";
 }
 
+export const ErrorOutlineUnsupported = "outlineUnsupported";
+
+/** Reports the hub's refusal of an outline view a serving peer does not
+ * support (appwire.ErrorOutlineUnsupported), so a caller can retry the read
+ * in the legacy full view instead of failing the open. */
+export function isOutlineUnsupportedError(error: unknown): boolean {
+  return error instanceof WireError && error.evenerErrorInfo === ErrorOutlineUnsupported;
+}
+
 /** Extracts a payload the hub attached to a rejection under `key` when the
  * rejection is the `evenerErrorInfo` kind named, decoded by `decode`
  * (undefined for a malformed or absent payload, the same as a rejection of a

@@ -2,6 +2,7 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -234,6 +235,60 @@ func TestStripToOutlineSteeringNotifications(t *testing.T) {
 	}
 	if len(plainGot.Text) == 0 || strings.HasPrefix(plainGot.Text, "<") {
 		t.Fatalf("plain steering preview = %q", plainGot.Text)
+	}
+}
+
+// TestExtractOutlineMetaRecordedWatchDeliveries pins the outline classifier
+// against the daemon's own recorded notification frames: a watch-send delivery
+// and a job-targeted watch that reports the watched job's nonzero exit are
+// watch notifications, while an unwatched failed job and a failed or exhausted
+// delegate report keep their error tone.
+func TestExtractOutlineMetaRecordedWatchDeliveries(t *testing.T) {
+	raw, err := os.ReadFile("../../agent/testdata/notificationwire/steering.json")
+	if err != nil {
+		t.Fatalf("read notification wire fixture: %v", err)
+	}
+	var records []struct {
+		Case string             `json:"case"`
+		Item appwire.ThreadItem `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatalf("decode notification wire fixture: %v", err)
+	}
+	byCase := make(map[string]appwire.ThreadItem, len(records))
+	for _, rec := range records {
+		byCase[rec.Case] = rec.Item
+	}
+	for _, tc := range []struct {
+		name        string
+		wantType    string
+		wantTone    string
+		wantRoutine bool
+	}{
+		{name: "job-watch-send", wantType: "watch", wantTone: "neutral", wantRoutine: true},
+		{name: "job-watch-exit-nonzero", wantType: "watch", wantTone: "neutral", wantRoutine: true},
+		{name: "job-shell-completed", wantType: "job", wantTone: "success", wantRoutine: true},
+		{name: "job-shell-failed", wantType: "job", wantTone: "error", wantRoutine: false},
+		{name: "delegate-failed-unnamed", wantType: "delegate", wantTone: "error", wantRoutine: false},
+		{name: "delegate-exhausted", wantType: "delegate", wantTone: "error", wantRoutine: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item, ok := byCase[tc.name]
+			if !ok {
+				t.Fatalf("fixture %q missing", tc.name)
+			}
+			meta := ExtractOutlineMeta(item)
+			if meta == nil || len(meta.NotificationHeaders) != 1 || meta.RoutineNotification == nil {
+				t.Fatalf("NotificationHeaders/RoutineNotification = %+v", meta)
+			}
+			header := meta.NotificationHeaders[0]
+			if header.Type != tc.wantType || header.Tone != tc.wantTone {
+				t.Fatalf("header = %+v, want type %q tone %q", header, tc.wantType, tc.wantTone)
+			}
+			if *meta.RoutineNotification != tc.wantRoutine {
+				t.Fatalf("RoutineNotification = %v, want %v", *meta.RoutineNotification, tc.wantRoutine)
+			}
+		})
 	}
 }
 

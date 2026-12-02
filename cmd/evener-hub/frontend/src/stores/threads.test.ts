@@ -26,10 +26,10 @@ import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/to
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import "./humanNoteDrafts";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { holdNextWriteTransaction } from "./testing/stalledIndexedDB";
 import {
   establishedMemberships,
@@ -156,9 +156,9 @@ function connectMutationClient(): FakeClient {
 
 // This suite exercises the ordinary entry route (the route production takes
 // when no fixture or adapter override is installed). Its storage boundary is a
-// fresh real SessionEntryCache over a private fake-IDB database, so no fixture
+// fresh real IndexedDBTranscriptCachePort over a private fake-IDB database, so no fixture
 // can write into a shared database.
-let entryCache: SessionEntryCache;
+let entryCache: IndexedDBTranscriptCachePort;
 
 function mutationReceipt(clientMutationId: string, disposition = "applied") {
   return appliedReceipt(clientMutationId, "thr_ref_a", { disposition });
@@ -190,11 +190,11 @@ beforeEach(async () => {
     };
   });
   await deleteMutationDatabase();
-  entryCache = new SessionEntryCache({
+  entryCache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     databaseName: `ordinary-threads-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(entryCache);
+  setTranscriptCachePortForTests(entryCache);
 });
 
 afterEach(() => {

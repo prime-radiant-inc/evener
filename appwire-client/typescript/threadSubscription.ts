@@ -21,6 +21,12 @@ export interface ThreadSubscriptionLease {
   ensure(): Promise<void>;
   read(params: ThreadSubscriptionReadParams): Promise<ThreadReadResponse>;
   metadata(): ThreadSubscriptionMetadata | null;
+  /**
+   * Marks this lease's pending acquisition as abandoned by its reader. A later
+   * read issues its own subscribe instead of joining that acquisition, even
+   * while other holders keep the membership alive.
+   */
+  retirePendingAcquisition(): void;
   release(): void;
 }
 
@@ -266,6 +272,10 @@ class ThreadSubscriptions {
       },
       read,
       metadata: () => (released || this.client.state !== "ready" ? null : held.metadata),
+      retirePendingAcquisition: () => {
+        if (released) return;
+        if (held.transition) held.retiredEpoch = held.transitionEpoch;
+      },
       release: () => {
         if (released) return;
         released = true;

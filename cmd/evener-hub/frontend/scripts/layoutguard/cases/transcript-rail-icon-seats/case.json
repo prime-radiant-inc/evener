@@ -34,8 +34,7 @@
     ".body": "Every component module defining .body is prefixed via cssClassPrefixes, so resolved.css emits distinct selectors with no collision.",
     ".chevron": "disclosure and toolcallitem are prefixed via cssClassPrefixes; widgets/chevron keeps bare .chevron.",
     ".label": "loader, thinkblock, steeringitem, and toolrungroup are each prefixed via cssClassPrefixes, so resolved.css has no shared .label selector.",
-    ".summary": "disclosure, notificationcard, toolcallitem, and toolrungroup are each prefixed via cssClassPrefixes, so resolved.css has no shared .summary selector.",
-    ".summaryText": "thinkblock is prefixed to think-summaryText via cssClassPrefixes, keeping it distinct from styles/surface.module.css's .summaryText."
+    ".summary": "disclosure, notificationcard, toolcallitem, and toolrungroup are each prefixed via cssClassPrefixes, so resolved.css has no shared .summary selector."
   },
   "viewport": { "width": 1200, "height": 1200, "deviceScaleFactor": 1, "mobile": false },
   "mutation": {
