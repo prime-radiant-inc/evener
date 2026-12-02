@@ -398,6 +398,17 @@ refetch from the server. The outline is written per snapshot while item bodies
 hydrate in batches, so a browser never rewrites a live session model to record
 one update.
 
+Inside the iPhone app, `HubWebView` advertises `EvenerSQLiteCache/1` and
+answers cache frames through a chunked `(docNonce, id)` bridge. When the token
+is present, the outline sync selects
+[`IOSQLiteTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/iosSQLiteTranscriptCache.ts)
+instead of IndexedDB. The port rotates its document nonce on a `pageshow`
+restore, rejecting in-flight work as a clean miss, and a storage fault or the
+5 s bridge deadline is also a miss. The native app owns the store behind the
+bridge: one SQLite database in the backup-excluded
+`transcriptCacheDirectory()`, holding every hub under a single 512 MiB
+two-tier LRU budget that evicts item bodies before whole sessions.
+
 Publication precedes persistence. An accepted update folds into the published
 model synchronously, then queues the cache write; a reader sees new history
 before the database commit. A snapshot is readable only while its fence matches

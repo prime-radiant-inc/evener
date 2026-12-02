@@ -3,7 +3,7 @@
 // behind the same async adapter expo-sqlite satisfies in the app, so the
 // transaction boundaries, fences, authority ordering, and eviction order under
 // test are the ones the phone runs.
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import type {
 	CachedItemBody,
 	CachedOutlineItem,
@@ -23,61 +23,7 @@ import {
 	HubTranscriptCache,
 	type SQLiteParam,
 } from "./hubTranscriptCache";
-
-interface TestDatabase {
-	readonly adapter: AsyncSQLiteDatabase;
-	readonly database: DatabaseSync;
-	readonly statements: TestStatement[];
-}
-
-interface TestStatement {
-	readonly operation: "exec" | "all" | "first" | "run";
-	readonly source: string;
-}
-
-function openTestDatabase(): TestDatabase {
-	const database = new DatabaseSync(":memory:");
-	const statements: TestStatement[] = [];
-	let closed = false;
-	const adapter: AsyncSQLiteDatabase = {
-		async execAsync(source: string): Promise<void> {
-			statements.push({ operation: "exec", source });
-			database.exec(source);
-		},
-		async getAllAsync<T>(source: string, ...params: SQLiteParam[]): Promise<T[]> {
-			statements.push({ operation: "all", source });
-			return database.prepare(source).all(...params) as T[];
-		},
-		async getFirstAsync<T>(source: string, ...params: SQLiteParam[]): Promise<T | null> {
-			statements.push({ operation: "first", source });
-			return (database.prepare(source).get(...params) ?? null) as T | null;
-		},
-		async runAsync(source: string, ...params: SQLiteParam[]): Promise<unknown> {
-			statements.push({ operation: "run", source });
-			return database.prepare(source).run(...params);
-		},
-		async withExclusiveTransactionAsync(task: (txn: AsyncSQLiteDatabase) => Promise<void>): Promise<void> {
-			database.exec("BEGIN IMMEDIATE");
-			try {
-				await task(adapter);
-				database.exec("COMMIT");
-			} catch (error) {
-				try {
-					database.exec("ROLLBACK");
-				} catch {
-					// A failed rollback must not hide the original fault.
-				}
-				throw error;
-			}
-		},
-		async closeAsync(): Promise<void> {
-			if (closed) return;
-			closed = true;
-			database.close();
-		},
-	};
-	return { adapter, database, statements };
-}
+import { type TestStatement, openTestDatabase } from "./hubTranscriptCache.testkit";
 
 interface Harness {
 	database: DatabaseSync;

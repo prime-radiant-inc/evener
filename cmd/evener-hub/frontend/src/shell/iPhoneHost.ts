@@ -129,6 +129,10 @@ export function hasIPhonePaneNavigation(): boolean {
   return !!iPhoneHost() && navigator.userAgent.split(/\s+/).includes("EvenerPaneNavigation/1");
 }
 
+export function hasIPhoneSQLiteCache(): boolean {
+  return !!iPhoneHost() && navigator.userAgent.split(/\s+/).includes("EvenerSQLiteCache/1");
+}
+
 function observeToolbar(update: () => void) {
   window.addEventListener("evener:edge-toolbar", update);
   return () => window.removeEventListener("evener:edge-toolbar", update);

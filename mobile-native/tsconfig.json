@@ -1,6 +1,21 @@
 {
-  "extends": "expo/tsconfig.base",
+  // Inlined from expo/tsconfig.base so this file loads in checkouts without
+  // mobile-native's dependencies: the web unit lane transforms the shared
+  // hubWeb bridge, and Vite treats an extends target it cannot resolve as a
+  // fatal error. Keep these values in step with the installed Expo SDK.
   "compilerOptions": {
+    "allowJs": true,
+    "esModuleInterop": true,
+    "jsx": "react-jsx",
+    "lib": ["DOM", "ESNext"],
+    "module": "preserve",
+    "moduleDetection": "force",
+    "moduleResolution": "bundler",
+    "customConditions": ["react-native"],
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "target": "ESNext",
     "strict": true,
     "types": [
       "node"
@@ -24,5 +39,13 @@
       "@evener/appwire-client/testing/*": ["../appwire-client/typescript/testing/*"],
       "anser": ["./node_modules/anser"]
     }
-  }
+  },
+  "exclude": [
+    "${configDir}/node_modules",
+    "${configDir}/babel.config.js",
+    "${configDir}/metro.config.js",
+    "${configDir}/jest.config.js",
+    "${configDir}/android",
+    "${configDir}/ios"
+  ]
 }

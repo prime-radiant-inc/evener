@@ -69,7 +69,6 @@ export interface TranscriptCachePort {
   readonly kind: "indexeddb" | "ios-sqlite" | "memory";
   readFence(hubScope: string, refs: readonly string[]): Promise<CacheFence>;
   getSessionByRef(hubScope: string, ref: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
-  getSession(hubScope: string, cacheKey: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
   putOutline(write: OutlineCacheWrite): Promise<CacheWriteOutcome>;
   getBodies(hubScope: string, cacheKey: string, keys: readonly string[]): Promise<Map<string, CachedItemBody>>;
   putBodies(
