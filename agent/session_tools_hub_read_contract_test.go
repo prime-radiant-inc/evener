@@ -281,14 +281,20 @@ func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 		name string
 		args string
 		want []string
+		// wantExampleResource pins the resource a refusal example answers
+		// with: the caller's own when the arm accepts it, the schema's
+		// first value when it does not.
+		wantExampleResource string
 	}{
-		{"extra_key", `{"hub":{"mode":"discovery","type":"discovery"}}`, []string{"hub", "type"}},
-		{"wrong_type", `{"hub":{"mode":"discovery","cursor":123}}`, []string{"hub.cursor", "string"}},
-		{"unknown_mode", `{"hub":{"mode":"nope"}}`, []string{"hub.mode", "nope", "discovery"}},
-		{"negative_limit", `{"hub":{"mode":"discovery","limit":-5}}`, []string{"hub.limit", "zero or greater"}},
-		{"missing_mode", `{"hub":{}}`, []string{"hub", "mode"}},
-		{"activity_extra", `{"hub":{"mode":"activity","ref":"local:worker","resource":"summary","bogus":true}}`, []string{"bogus"}},
-		{"tasks_extra", `{"hub":{"mode":"tasks","ref":"local:worker","bogus":true}}`, []string{"bogus"}},
+		{"extra_key", `{"hub":{"mode":"discovery","type":"discovery"}}`, []string{"hub", "type"}, ""},
+		{"wrong_type", `{"hub":{"mode":"discovery","cursor":123}}`, []string{"hub.cursor", "string"}, ""},
+		{"unknown_mode", `{"hub":{"mode":"nope"}}`, []string{"hub.mode", "nope", "discovery"}, ""},
+		{"negative_limit", `{"hub":{"mode":"discovery","limit":-5}}`, []string{"hub.limit", "zero or greater"}, ""},
+		{"missing_mode", `{"hub":{}}`, []string{"hub", "mode"}, ""},
+		{"activity_extra", `{"hub":{"mode":"activity","ref":"local:worker","resource":"summary","bogus":true}}`, []string{"bogus"}, ""},
+		{"activity_keeps_resource", `{"hub":{"mode":"activity","ref":"local:worker","resource":"jobs","bogus":true}}`, []string{"bogus"}, "jobs"},
+		{"activity_invalid_resource", `{"hub":{"mode":"activity","ref":"local:worker","resource":"nope","bogus":true}}`, []string{"hub.resource", "nope"}, "summary"},
+		{"tasks_extra", `{"hub":{"mode":"tasks","ref":"local:worker","bogus":true}}`, []string{"bogus"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := llm.ToolCallData{ID: tc.name, Name: "job_list", Arguments: json.RawMessage(tc.args)}
@@ -312,6 +318,11 @@ func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 			// An example a Manager could resend keeps the qualified ref it
 			// already supplied; rewriting it to a placeholder passes the
 			// schema and then fails ref parsing before dispatch.
+			if tc.wantExampleResource != "" {
+				if got, _ := exampleHub["resource"].(string); got != tc.wantExampleResource {
+					t.Errorf("refusal example resource = %q, want %q", got, tc.wantExampleResource)
+				}
+			}
 			sentRef := suppliedHubRef(t, tc.args)
 			if sentRef == "" {
 				return

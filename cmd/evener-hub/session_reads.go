@@ -37,6 +37,10 @@ const discoveryRosterLimit = 1 << 20
 // so one big roster still answers a page and a cursor.
 const discoveryDefaultPageSize = 100
 
+// discoveryPageMaxJSONBytes leaves room for the Manager response envelope
+// around a discovery page.
+const discoveryPageMaxJSONBytes = managerReadMaxJSONBytes - 4096
+
 func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadListParams) (appwire.SessionDiscovery, error) {
 	builtAtTime := time.Now()
 	builtAt := builtAtTime.UnixMilli()
@@ -72,7 +76,8 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 	if pageLimit <= 0 {
 		pageLimit = discoveryDefaultPageSize
 	}
-	if len(threads.Data) > pageLimit {
+	more := len(threads.Data) > pageLimit
+	if more {
 		threads.Data = threads.Data[:pageLimit]
 		threads.NextCursor = encodeDiscoveryCursor(threads.Data[len(threads.Data)-1])
 	}
@@ -110,7 +115,40 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 			seen[source.ID()] = true
 		}
 	}
+	if params.Limit <= 0 {
+		if err := fitDiscoveryPage(&discovery, more); err != nil {
+			return appwire.SessionDiscovery{}, err
+		}
+	}
 	return discovery, nil
+}
+
+// fitDiscoveryPage trims a default discovery page until the whole answer fits
+// the bounded Manager result, keeping creation order and naming the last kept
+// row as the continuation point. Only a page whose first row alone overruns
+// refuses, so a caller never receives an empty page it cannot advance from.
+func fitDiscoveryPage(discovery *appwire.SessionDiscovery, more bool) error {
+	page := discovery.Threads.Data
+	if len(page) == 0 {
+		return nil
+	}
+	for keep := len(page); keep >= 1; keep-- {
+		discovery.Threads.Data = page[:keep]
+		discovery.Threads.NextCursor = ""
+		if more || keep < len(page) {
+			discovery.Threads.NextCursor = encodeDiscoveryCursor(page[keep-1])
+		}
+		raw, err := json.Marshal(discovery)
+		if err != nil {
+			return err
+		}
+		if len(raw) <= discoveryPageMaxJSONBytes {
+			return nil
+		}
+	}
+	discovery.Threads.Data = page[:0]
+	discovery.Threads.NextCursor = ""
+	return appwire.InvalidRequest("Manager read exceeds bounded result; no data returned")
 }
 
 // discoveryCursor names a position in the discovery order: the creation time

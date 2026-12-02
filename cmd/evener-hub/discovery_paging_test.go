@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -210,5 +211,68 @@ func TestManagerDiscoveryStatusOnlyTrimsRowDetail(t *testing.T) {
 	}
 	if len(slimJSON) >= len(fullJSON) {
 		t.Fatalf("statusOnly row encoded to %d bytes, not smaller than %d", len(slimJSON), len(fullJSON))
+	}
+}
+
+// A default discovery page fits the bounded Manager result: rows drop from
+// the tail until the answer fits, creation order survives, and the cursor
+// names the last row actually returned.
+func TestManagerDiscoveryDefaultPageFitsTheByteCap(t *testing.T) {
+	t.Parallel()
+	rows := []appwire.Thread{
+		discoveryRow("newest", 10, 10, nil),
+		discoveryRow("second", 9, 9, nil),
+	}
+	for i := 8; i >= 1; i-- {
+		row := discoveryRow(fmt.Sprintf("big-%02d", i), int64(i), int64(i), nil)
+		row.Preview = strings.Repeat("x", 100<<10)
+		rows = append(rows, row)
+	}
+	owner, _, caller := discoveryPageFixture(t, rows...)
+
+	first := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{}})
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > managerReadMaxJSONBytes {
+		t.Fatalf("default discovery answer = %d bytes, above the %d bound", len(raw), managerReadMaxJSONBytes)
+	}
+	got := discoveryRowRefs(first.Discover.Threads.Data)
+	if len(got) == 0 || len(got) >= len(rows) {
+		t.Fatalf("fitted page kept %d of %d rows, want a non-empty prefix", len(got), len(rows))
+	}
+	want := discoveryRowRefs(rows)
+	if !reflect.DeepEqual(got, want[:len(got)]) {
+		t.Fatalf("fitted page = %v, want the creation-order prefix %v", got, want[:len(got)])
+	}
+	cursor := first.Discover.Threads.NextCursor
+	if cursor == "" {
+		t.Fatal("fitted page returned no continuation cursor")
+	}
+	second := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Cursor: cursor}})
+	if len(second.Discover.Threads.Data) == 0 {
+		t.Fatal("second discovery page returned no rows")
+	}
+	if gotRef := discoveryRowRefs(second.Discover.Threads.Data)[0]; gotRef != want[len(got)] {
+		t.Fatalf("second page starts at %s, want %s", gotRef, want[len(got)])
+	}
+}
+
+// A first row that alone overruns the bound refuses the read rather than
+// returning an empty page the caller cannot advance from.
+func TestManagerDiscoveryRefusesWhenTheFirstRowCannotFit(t *testing.T) {
+	t.Parallel()
+	row := discoveryRow("huge", 1, 1, nil)
+	row.Preview = strings.Repeat("x", managerReadMaxJSONBytes)
+	owner, _, caller := discoveryPageFixture(t, row)
+
+	_, err := owner.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{}})
+	if err == nil {
+		t.Fatal("a row larger than the Manager bound was accepted")
+	}
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidRequest {
+		t.Fatalf("oversized first row error = %v, want invalid request", err)
 	}
 }

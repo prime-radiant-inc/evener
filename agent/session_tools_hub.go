@@ -599,24 +599,56 @@ func hubListValueMatchesType(value any, want string) bool {
 }
 
 // hubListExample renders the smallest call the arm's own schema accepts, with
-// the repair package's renderer so the example matches the one every other
-// refusal shows. An arm that needs a ref keeps the caller's qualified one:
-// a placeholder satisfies the schema but fails ref parsing before dispatch.
+// the repair package's renderer supplying every field the caller omitted or
+// got wrong. A value the caller supplied and the arm accepts — a listed enum
+// member, the right JSON type, a qualified ref — survives into the example,
+// so resending it asks for what the caller meant rather than a default.
 func hubListExample(arm hubListArm, hub map[string]any) string {
 	rendered := repair.MinimalExample(arm.schema)
-	if _, needsRef := arm.props["ref"]; !needsRef {
-		return `{"hub":` + rendered + `}`
-	}
 	var example map[string]any
 	if err := json.Unmarshal([]byte(rendered), &example); err != nil {
 		return `{"hub":` + rendered + `}`
 	}
-	example["ref"] = usableHubRef(hub["ref"])
+	for field, value := range hub {
+		if field == "mode" || value == nil {
+			continue
+		}
+		declared, ok := arm.props[field]
+		if !ok {
+			continue
+		}
+		if field == "ref" {
+			example[field] = usableHubRef(value)
+			continue
+		}
+		if !hubListValueMatchesType(value, declared.typ) {
+			continue
+		}
+		if number, isNumber := value.(float64); isNumber && declared.typ == "integer" && number < 0 {
+			continue
+		}
+		if text, isText := value.(string); isText && len(declared.enum) > 0 && !slices.Contains(declared.enum, text) {
+			continue
+		}
+		example[field] = value
+	}
+	// A schema placeholder for a ref passes validation but fails ref parsing
+	// before dispatch, so an arm that needs one always shows a resolvable ref.
+	if _, needsRef := arm.props["ref"]; needsRef {
+		if text, _ := example["ref"].(string); !usableHubRefIsRef(text) {
+			example["ref"] = usableHubRef(hub["ref"])
+		}
+	}
 	data, err := json.Marshal(map[string]any{"hub": example})
 	if err != nil {
 		return `{"hub":` + rendered + `}`
 	}
 	return string(data)
+}
+
+func usableHubRefIsRef(text string) bool {
+	_, err := appwire.ParseRef(text)
+	return err == nil
 }
 
 // usableHubRef returns value when it is a qualified source:thread ref, else a
