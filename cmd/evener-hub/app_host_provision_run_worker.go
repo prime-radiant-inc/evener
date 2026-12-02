@@ -91,7 +91,8 @@ var (
 // provisionCallTimeout is the bound for one remote method.
 func provisionCallTimeout(method string) time.Duration {
 	switch method {
-	case appwire.MethodEvenerMarketplaceAdd, appwire.MethodEvenerMarketplaceEdit, appwire.MethodEvenerPluginInstall:
+	case appwire.MethodEvenerMarketplaceAdd, appwire.MethodEvenerMarketplaceEdit,
+		appwire.MethodEvenerMarketplaceRefresh, appwire.MethodEvenerPluginInstall:
 		return provisionPluginFetchTimeout
 	}
 	return provisionRPCTimeout
@@ -105,7 +106,7 @@ func provisionMutatesHost(method string) bool {
 	case appwire.MethodEvenerMarketplaceList, appwire.MethodEvenerPluginList,
 		appwire.MethodEvenerAuthStatus, appwire.MethodEvenerInstanceList,
 		appwire.MethodEvenerSettingsAgentsDocGet, appwire.MethodEvenerLaunchGetLayer,
-		appwire.MethodEvenerHostProvisionInspect:
+		appwire.MethodEvenerHostProvisionInspect, appwire.MethodEvenerMarketplaceRefresh:
 		return false
 	}
 	return true
@@ -893,6 +894,11 @@ func (s *provisionRunState) runPlugins() {
 		localMarketplaces[entry.Name] = entry
 	}
 	blocked := map[string]bool{}
+	// A marketplace added, edited, or refreshed earlier in this run already
+	// carries a current catalog; installs from it reuse that fetch instead of
+	// refreshing again for every missing plugin.
+	freshMarketplaces := map[string]bool{}
+	refreshFailed := map[string]error{}
 	// The host's marketplace registration decides where a plugin install
 	// would come from, so a plugin-only selection reads the list too.
 	var listedMarketplaces appwire.MarketplaceListResponse
@@ -954,6 +960,7 @@ func (s *provisionRunState) runPlugins() {
 				}
 				base.Action = appwire.ProvisionResultAdded
 				remoteMarketplaces[name] = appwire.MarketplaceEntry{Name: name, Source: local.Source}
+				freshMarketplaces[name] = true
 			case reflect.DeepEqual(remote.Source, local.Source):
 				base.Action = appwire.ProvisionResultUnchanged
 			case !selection.Overwrite:
@@ -976,6 +983,7 @@ func (s *provisionRunState) runPlugins() {
 				}
 				base.Action = appwire.ProvisionResultUpdated
 				remoteMarketplaces[name] = appwire.MarketplaceEntry{Name: name, Source: local.Source}
+				freshMarketplaces[name] = true
 			}
 			s.record(base)
 		}
@@ -1061,6 +1069,31 @@ func (s *provisionRunState) runPlugins() {
 				base.Reason = "host marketplace does not match the controller's source"
 				s.record(base)
 				continue
+			}
+			// An install reads the host's existing checkout, which may predate
+			// the plugin. Refreshing the matching marketplace once pulls the
+			// current catalog; a second missing plugin from the same
+			// marketplace reuses it, and a failed refresh fails fast instead of
+			// stalling on another fetch.
+			if !freshMarketplaces[marketplace] {
+				if prevErr, alreadyFailed := refreshFailed[marketplace]; alreadyFailed {
+					base.Action = appwire.ProvisionResultFailed
+					base.Reason = prevErr.Error()
+					s.record(base)
+					continue
+				}
+				var refreshed appwire.MarketplaceListResponse
+				if err := s.call(appwire.MarketplaceNameParams{Name: marketplace}, appwire.MethodEvenerMarketplaceRefresh, &refreshed); err != nil {
+					base.Action = appwire.ProvisionResultFailed
+					base.Reason = err.Error()
+					s.record(base)
+					refreshFailed[marketplace] = err
+					if s.failed(err) {
+						return
+					}
+					continue
+				}
+				freshMarketplaces[marketplace] = true
 			}
 			var resp appwire.PluginListResponse
 			params := appwire.PluginRefParams{Plugin: plugin, Marketplace: marketplace}
@@ -1438,89 +1471,84 @@ func (s *provisionRunState) runMCPAndCommands(userRoot string) {
 
 // runSkillBatches reads each selected skill and sends it in the smallest number
 // of bundle writes that keeps every batch at or under SkillBatchTargetBytes.
-// Progress is flushed after each batch, so a long skill transfer is visible
-// while it runs.
+// Each batch is sent, and its encoded payload released, before the next skill
+// is read, so only one batch's bytes are live and a skill that lands while the
+// host answers a batch still travels in the next one. Progress is flushed after
+// each batch, so a long skill transfer is visible while it runs.
 func (s *provisionRunState) runSkillBatches(userRoot string) {
 	selections := s.selectionsWithPrefix("skill:")
 	if len(selections) == 0 {
 		return
 	}
-	type pendingSkill struct {
-		selection appwire.ProvisionSelection
-		payload   appwire.ProvisionSkillPayload
-		size      int
-	}
-	var pending []pendingSkill
-	for _, selection := range selections {
-		if s.stop() {
-			return
-		}
-		name := strings.TrimPrefix(selection.ID, "skill:")
-		want := appwire.ProvisionItemResult{
-			ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
-		}
-		files, err := hostprovision.ReadUserSkillFiles(userRoot, name)
-		if err != nil {
-			s.record(appwire.ProvisionItemResult{
-				ID: selection.ID, Category: want.Category, Label: name,
-				Action: appwire.ProvisionResultFailed, Reason: err.Error(),
-			})
-			continue
-		}
-		payload := appwire.ProvisionSkillPayload{Name: name, Overwrite: selection.Overwrite}
-		size := 0
-		for _, file := range files {
-			encoded := base64.StdEncoding.EncodeToString(file.Content)
-			payload.Files = append(payload.Files, appwire.ProvisionSkillFile{
-				RelPath:       file.RelPath,
-				ContentBase64: encoded,
-				Executable:    file.Executable,
-			})
-			size += len(encoded) + len(file.RelPath) + 64
-		}
-		pending = append(pending, pendingSkill{selection: selection, payload: payload, size: size})
-	}
-	for len(pending) > 0 {
-		if s.stop() {
-			return
-		}
-		batchSize := 0
-		count := 0
-		for count < len(pending) {
-			next := pending[count].size
-			if count > 0 && batchSize+next > hostprovision.SkillBatchTargetBytes {
-				break
-			}
-			batchSize += next
-			count++
-		}
-		batch := pending[:count]
-		pending = pending[count:]
-		params := appwire.HostProvisionApplyConfigParams{}
-		var expected []appwire.ProvisionItemResult
-		for _, entry := range batch {
-			params.Skills = append(params.Skills, entry.payload)
-			expected = append(expected, appwire.ProvisionItemResult{
-				ID: entry.selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: entry.payload.Name,
-			})
-		}
+	var batch []appwire.ProvisionSkillPayload
+	var expected []appwire.ProvisionItemResult
+	batchSize := 0
+	// sendBatch writes the pending batch and releases it before the caller
+	// reads another skill. It returns true when the run must stop.
+	sendBatch := func() bool {
+		params := appwire.HostProvisionApplyConfigParams{Skills: batch}
+		wants := expected
+		count := len(batch)
+		batch, expected, batchSize = nil, nil, 0
 		results, err := s.applyConfig(params)
 		if err != nil {
-			for _, want := range expected {
+			for _, want := range wants {
 				s.record(appwire.ProvisionItemResult{
 					ID: want.ID, Category: want.Category, Label: want.Label,
 					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
 				})
 			}
 			if s.failed(err) || s.stop() {
-				return
+				return true
 			}
 			s.flush()
+			return false
+		}
+		s.applyResults(wants, results)
+		s.progress = append(s.progress, fmt.Sprintf("skills: batch of %d applied", count))
+		s.flush()
+		return false
+	}
+	for _, selection := range selections {
+		if s.stop() {
+			return
+		}
+		name := strings.TrimPrefix(selection.ID, "skill:")
+		files, err := hostprovision.ReadUserSkillFiles(userRoot, name)
+		if err != nil {
+			s.record(appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
+				Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+			})
 			continue
 		}
-		s.applyResults(expected, results)
-		s.progress = append(s.progress, fmt.Sprintf("skills: batch of %d applied", len(batch)))
-		s.flush()
+		// The encoded size is known before any base64 string is allocated, so
+		// a full batch is sent instead of encoding the next batch's first skill.
+		size := 0
+		for _, file := range files {
+			size += base64.StdEncoding.EncodedLen(len(file.Content)) + len(file.RelPath) + 64
+		}
+		if len(batch) > 0 && batchSize+size > hostprovision.SkillBatchTargetBytes {
+			if sendBatch() {
+				return
+			}
+		}
+		payload := appwire.ProvisionSkillPayload{Name: name, Overwrite: selection.Overwrite}
+		for _, file := range files {
+			payload.Files = append(payload.Files, appwire.ProvisionSkillFile{
+				RelPath:       file.RelPath,
+				ContentBase64: base64.StdEncoding.EncodeToString(file.Content),
+				Executable:    file.Executable,
+			})
+		}
+		batch = append(batch, payload)
+		expected = append(expected, appwire.ProvisionItemResult{
+			ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
+		})
+		batchSize += size
+	}
+	if len(batch) > 0 && !s.stop() {
+		sendBatch()
 	}
 }
 

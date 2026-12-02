@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1797,4 +1798,195 @@ func TestProvisionWorker_SkillBatchTimeoutContinuesLaterBatches(t *testing.T) {
 			t.Fatalf("skill batches sent = %d, want only the batch the dropped channel killed", batches)
 		}
 	})
+}
+
+// seedRunPluginRegistry replaces the fixture's installed-plugin registry with
+// the named plugins from marketplace m, so a worker test controls exactly
+// which plugins the host already has.
+func seedRunPluginRegistry(t *testing.T, fixture *provisionPlanFixture, names ...string) {
+	t.Helper()
+	root := fixture.provisioner.plugins.mgr.Root
+	const entry = `{"installPath":%q,"version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"github","repo":"owner/repo"}}`
+	plugins := make([]string, 0, len(names))
+	for _, name := range names {
+		installPath := filepath.Join(root, "plugins", name)
+		if err := os.MkdirAll(installPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		plugins = append(plugins, fmt.Sprintf("%q:[%s]", name+"@m", fmt.Sprintf(entry, installPath)))
+	}
+	body := `{"version":2,"plugins":{` + strings.Join(plugins, ",") + `}}`
+	if err := os.WriteFile(filepath.Join(root, "installed_plugins.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestProvisionWorker_RefreshesExistingMarketplaceOnceBeforeInstallingMissingPlugins
+// pins the stale-catalog repair: a plugin install reads the host's existing
+// checkout, so a marketplace registered with the controller's own source is
+// refreshed once before the first missing plugin from it is installed, and the
+// refreshed catalog serves every later plugin from that marketplace. An
+// already-installed plugin never causes a refresh.
+func TestProvisionWorker_RefreshesExistingMarketplaceOnceBeforeInstallingMissingPlugins(t *testing.T) {
+	source := appwire.MarketplaceSourceInput{Kind: "github", Repo: "owner/repo"}
+	handle := func(refreshed *atomic.Bool) func(string, json.RawMessage) hostAdminReply {
+		return func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerMarketplaceList:
+				return hostAdminReply{result: appwire.MarketplaceListResponse{Marketplaces: []appwire.MarketplaceEntry{
+					{Name: "m", Source: source},
+				}}}
+			case appwire.MethodEvenerPluginList:
+				return hostAdminReply{result: appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
+					{Plugin: "existing", Marketplace: "m", Enabled: true},
+				}}}
+			case appwire.MethodEvenerMarketplaceRefresh:
+				var name appwire.MarketplaceNameParams
+				if err := json.Unmarshal(params, &name); err != nil {
+					t.Errorf("decode marketplace/refresh: %v", err)
+				}
+				if name.Name != "m" {
+					t.Errorf("marketplace/refresh named %q, want m", name.Name)
+				}
+				refreshed.Store(true)
+				return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+			case appwire.MethodEvenerPluginInstall:
+				var ref appwire.PluginRefParams
+				if err := json.Unmarshal(params, &ref); err != nil {
+					t.Errorf("decode plugin/install: %v", err)
+				}
+				// The host's clone only carries the new catalog entries after
+				// a refresh; before one the install reads as an unknown plugin.
+				if !refreshed.Load() {
+					refusal := appwire.InvalidParams("unknown plugin " + ref.Plugin)
+					return hostAdminReply{wireErr: &refusal}
+				}
+				return hostAdminReply{result: appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
+					{Plugin: ref.Plugin, Marketplace: ref.Marketplace, Enabled: true},
+				}}}
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+	}
+
+	t.Run("a stale catalog is refreshed once for every missing plugin", func(t *testing.T) {
+		var refreshed atomic.Bool
+		fixture, _ := newProvisionWorkerFixture(t, handle(&refreshed))
+		seedRunPluginRegistry(t, fixture, "existing", "new-a", "new-b")
+		record := runProvisionSelections(t, fixture, "worker-marketplace-refresh", []appwire.ProvisionSelection{
+			{ID: "plugin:existing@m"},
+			{ID: "plugin:new-a@m"},
+			{ID: "plugin:new-b@m"},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		for id, want := range map[string]appwire.ProvisionResultAction{
+			"plugin:existing@m": appwire.ProvisionResultUnchanged,
+			"plugin:new-a@m":    appwire.ProvisionResultAdded,
+			"plugin:new-b@m":    appwire.ProvisionResultAdded,
+		} {
+			if item := recordItem(t, report, id); item.Action != want {
+				t.Fatalf("%s action = %q, want %q (reason %q)", id, item.Action, want, item.Reason)
+			}
+		}
+		var refreshCalls, installCalls []int
+		for i, call := range fixture.calls() {
+			switch call.method {
+			case appwire.MethodEvenerMarketplaceRefresh:
+				refreshCalls = append(refreshCalls, i)
+			case appwire.MethodEvenerPluginInstall:
+				installCalls = append(installCalls, i)
+			case appwire.MethodEvenerPluginUpgrade:
+				t.Fatalf("the worker upgraded an already-installed plugin: %+v", call)
+			}
+		}
+		if len(refreshCalls) != 1 {
+			t.Fatalf("evener/marketplace/refresh calls = %d, want exactly one for this marketplace", len(refreshCalls))
+		}
+		if len(installCalls) != 2 {
+			t.Fatalf("evener/plugin/install calls = %d, want one per missing plugin", len(installCalls))
+		}
+		if refreshCalls[0] > installCalls[0] {
+			t.Fatalf("the refresh (call %d) came after the first install (call %d)", refreshCalls[0], installCalls[0])
+		}
+	})
+
+	t.Run("an already-installed plugin alone never refreshes", func(t *testing.T) {
+		var refreshed atomic.Bool
+		fixture, _ := newProvisionWorkerFixture(t, handle(&refreshed))
+		seedRunPluginRegistry(t, fixture, "existing")
+		record := runProvisionSelections(t, fixture, "worker-marketplace-refresh-installed", []appwire.ProvisionSelection{
+			{ID: "plugin:existing@m"},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		if item := recordItem(t, record.Provision, "plugin:existing@m"); item.Action != appwire.ProvisionResultUnchanged {
+			t.Fatalf("plugin:existing@m action = %q, want unchanged (reason %q)", item.Action, item.Reason)
+		}
+		if methodIndex(fixture.calls(), appwire.MethodEvenerMarketplaceRefresh) >= 0 {
+			t.Fatal("the worker refreshed a marketplace for a plugin that was already installed")
+		}
+	})
+}
+
+// TestProvisionWorker_SkillBatchesStreamBeforeReadingLaterSkills pins the
+// streaming batch loop: each batch is sent, and its payload released, before
+// the next skill is read, so a skill that lands while the host answers batch
+// one still travels in batch two.
+func TestProvisionWorker_SkillBatchesStreamBeforeReadingLaterSkills(t *testing.T) {
+	var configRoot string
+	staging := t.TempDir()
+	seedOversizedSkills(t, staging, "stream-3")
+	staged := filepath.Join(staging, "skills", "stream-3")
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		if method != appwire.MethodEvenerHostProvisionApplyConfig {
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		var applied appwire.HostProvisionApplyConfigParams
+		if err := json.Unmarshal(params, &applied); err != nil {
+			t.Errorf("decode applyConfig: %v", err)
+		}
+		var names []string
+		for _, skill := range applied.Skills {
+			names = append(names, skill.Name)
+		}
+		if reflect.DeepEqual(names, []string{"stream-0", "stream-1"}) {
+			// The host answers batch one by delivering stream-3, which the
+			// worker may only discover if it has not read every skill yet.
+			if err := os.Rename(staged, filepath.Join(configRoot, "skills", "stream-3")); err != nil {
+				t.Errorf("deliver stream-3: %v", err)
+			}
+		}
+		var results []appwire.ProvisionItemResult
+		for _, skill := range applied.Skills {
+			results = append(results, workerResult("skill:"+skill.Name, appwire.ProvisionCategoryUserFiles,
+				skill.Name, appwire.ProvisionResultAdded))
+		}
+		return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: results}}
+	}
+	fixture, _ := newProvisionWorkerFixture(t, handle)
+	configRoot = fixture.configRoot
+	selections := seedOversizedSkills(t, configRoot, "stream-0", "stream-1", "stream-2")
+	selections = append(selections, appwire.ProvisionSelection{ID: "skill:stream-3"})
+
+	record := runProvisionSelections(t, fixture, "worker-skill-batch-streaming", selections)
+	if record.State != hostops.StateComplete {
+		t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if report.Added != 4 {
+		t.Fatalf("report = %+v, want all four skills added", report)
+	}
+	for _, name := range []string{"stream-0", "stream-1", "stream-2", "stream-3"} {
+		if item := recordItem(t, report, "skill:"+name); item.Action != appwire.ProvisionResultAdded {
+			t.Fatalf("skill:%s action = %q, want added (reason %q)", name, item.Action, item.Reason)
+		}
+	}
 }
