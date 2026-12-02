@@ -1291,6 +1291,7 @@ func (r *opRun) restartProbedHost(plan *opPlan, probe hubcore.HostRuntimeProbe, 
 // that records no failure — so a failed probe or restart cannot strand it.
 func (r *opRun) attachFirstRestart(plan *opPlan, beforeMutation func() error) error {
 	m, id, entry := r.m, r.id, r.work.entry
+	attachedNow := false
 	if _, attached := m.attachedClient(entry); !attached {
 		h, err := m.attachOperationChannel(r.ctx, id, entry,
 			"attach-first: the host had no usable attached channel, so the restart attaches it under the held host gate", true)
@@ -1301,6 +1302,18 @@ func (r *opRun) attachFirstRestart(plan *opPlan, beforeMutation func() error) er
 		}
 		if err != nil {
 			return err
+		}
+		attachedNow = true
+	}
+	if attachedNow && m.cfg.channelBootstrapped != nil {
+		if startedAt, bootstrapped := m.cfg.channelBootstrapped(entry.Name); bootstrapped {
+			// Starting a stopped hub satisfied Restart: no predecessor process
+			// existed to replace, and verify() confirms the freshly started
+			// hub's health, build, and startup identity.
+			plan.startedAt = startedAt
+			plan.restartFollows = false
+			m.recordProgress(id, "the stopped hub was started and attached; verifying")
+			return nil
 		}
 	}
 	// Restart has no pre-operation probe step of its own (no token, no

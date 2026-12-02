@@ -344,12 +344,14 @@ func (m *Manager) ClearPendingRestartForOperation(name string, holder hostops.Ho
 	return nil
 }
 
-// RetainStartupRecoveryForOperation converts an unverified in-place restart
-// into a start intent, so the supervisor's reconnect loop recovers an ad-hoc
-// hub that crashed instead of stranding it. For a standalone in-place restart
-// with no prior deployment intent, it records an entry-bound start intent when
-// expectedVersion is known, and remains a no-op when expectedVersion is empty
-// so reconnect never wedges on an unprovable build label.
+// RetainStartupRecoveryForOperation clears the in-place dispatch marker when
+// verification of an in-place restart fails. When a deployment intent is
+// already pending, it preserves that verified deployment intent (so reconnect
+// attaches to a still-running compatible predecessor and explicit Restart
+// completes in place, while a stopped endpoint recovers through
+// startStoppedHub). For a standalone in-place restart with no prior intent, it
+// records an entry-bound start intent when expectedVersion is known, and
+// remains a no-op when expectedVersion is empty.
 func (m *Manager) RetainStartupRecoveryForOperation(host hostreg.Host, holder hostops.Holder, expectedVersion string, beforeMutation func() error) error {
 	if !m.hostGateHeldBy(host.Name, holder) {
 		return fmt.Errorf("%w: host %q; retaining startup recovery requires the caller's hold", hostops.ErrGateNotHeld, host.Name)
@@ -368,8 +370,6 @@ func (m *Manager) RetainStartupRecoveryForOperation(host hostreg.Host, holder ho
 		}
 		return nil
 	}
-	pending.start = true
-	pending.deployment = false
 	pending.inPlaceDispatched = false
 	if pending.expectedVersion == "" && expectedVersion != "" {
 		pending.expectedVersion = expectedVersion
@@ -443,7 +443,7 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 			return result, nil
 		}
 	}
-	started, err := m.startStoppedHub(restartCtx, host, facts, version, pin, binding, false)
+	started, _, err := m.startStoppedHub(restartCtx, host, facts, version, pin, binding, false)
 	if err != nil {
 		return result, err
 	}

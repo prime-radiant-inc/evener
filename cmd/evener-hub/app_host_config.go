@@ -268,6 +268,10 @@ type hostManagerConfig struct {
 	// applies, as Ensure's explicit attach) from the reconnect-shaped reattach
 	// (false: never start a hub).
 	attachUnderGate func(ctx context.Context, entry hostreg.Host, holder hostops.Holder, explicit bool) (func() bool, error)
+	// channelBootstrapped reports whether the currently attached channel was
+	// published by starting a stopped hub (and its verified process start time).
+	// Nil when no sshconn Manager is wired.
+	channelBootstrapped func(name string) (time.Time, bool)
 	// opsCtx is the controller-lifetime context the deploy/restart workers run
 	// under (created on first use), opsCancel cancels it, and opsWG is the
 	// workers' wait group the shutdown path waits on. opsMu guards the lazy
@@ -440,6 +444,13 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 				return nil, false
 			}
 			return channel.Lost(), true
+		}
+		m.cfg.channelBootstrapped = func(name string) (time.Time, bool) {
+			channel, ok := manager.ChannelIfAttached(name)
+			if !ok || channel == nil {
+				return time.Time{}, false
+			}
+			return channel.Bootstrapped()
 		}
 		m.cfg.recoverDeployment = manager.RecoverDeploymentForRestart
 		// attachUnderGate is the operation-owned reattach (§6 seam (d)): the

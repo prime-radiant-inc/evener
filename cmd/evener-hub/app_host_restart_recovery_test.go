@@ -573,6 +573,166 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 	}
 }
 
+// TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers proves that
+// when an in-flight evener/hub/restart drops SSH before the remote hub acts on
+// it and reattach times out, RetainStartupRecoveryForOperation clears only the
+// dispatch marker and preserves the verified deployment intent:
+//   - when the compatible predecessor is still running on reconnect, Ensure
+//     attaches cleanly without ErrEndpointMigration and explicit Restart
+//     completes the deployment in place via evener/hub/restart;
+//   - when the remote hub crashed/stopped instead, reconnect recovers it via
+//     startStoppedHub.
+func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing.T) {
+	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+
+	for _, tc := range []struct {
+		name           string
+		crashOnDrop    bool
+		wantStarts     int
+		wantInPlace    int
+		wantStartStamp string
+	}{
+		{
+			name:           "predecessor still running attaches on reconnect and completes via Restart",
+			crashOnDrop:    false,
+			wantStarts:     0,
+			wantInPlace:    1,
+			wantStartStamp: endpointStartB,
+		},
+		{
+			name:           "stopped hub recovers via startStoppedHub on reconnect",
+			crashOnDrop:    true,
+			wantStarts:     1,
+			wantInPlace:    0,
+			wantStartStamp: endpointStartB,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &endpointRemoteRunner{
+				diskVersion:           endpointBuildA,
+				runningVersion:        endpointBuildA,
+				startedAt:             endpointStartA,
+				restartSupported:      true,
+				dropBeforeInPlaceExec: true,
+				crashOnInPlaceDrop:    tc.crashOnDrop,
+			}
+			m, manager, store, host := newEndpointHub(t, runner, buildinfo.Version)
+			m.cfg.probeTimeout = 20 * time.Millisecond
+			m.cfg.restartDropTimeout = 50 * time.Millisecond
+
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("initial Ensure: %v", err)
+			}
+			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+			if err != nil || plan.HostPlanPlanned == nil {
+				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+			}
+			deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+				Name: host.Name, Token: plan.Token, OperationID: "inflight-drop-" + tc.name,
+			})
+			if err != nil {
+				t.Fatalf("Deploy admission: %v", err)
+			}
+			m.cfg.opsWG.Wait()
+			assertOpState(t, store, deploy.ID, hostops.StateFailed)
+
+			// SSH returns after the reattach window expired.
+			runner.mu.Lock()
+			runner.blockBridge = false
+			runner.mu.Unlock()
+
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("reconnect Ensure after failed in-place verification: %v", err)
+			}
+			if tc.crashOnDrop {
+				runner.assertState(t, 1, 1, tc.wantStarts, tc.wantInPlace, endpointBuildB, tc.wantStartStamp)
+				return
+			}
+			// Compatible predecessor is attached while deployment remains pending.
+			runner.assertState(t, 1, 1, 0, 0, endpointBuildA, endpointStartA)
+
+			restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+				Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
+				OperationID: "finish-after-inflight-drop",
+			})
+			if err != nil {
+				t.Fatalf("Restart admission: %v", err)
+			}
+			m.cfg.opsWG.Wait()
+			assertOpState(t, store, restart.ID, hostops.StateComplete)
+			runner.assertState(t, 1, 1, tc.wantStarts, tc.wantInPlace, endpointBuildB, tc.wantStartStamp)
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("post-settlement Ensure: %v", err)
+			}
+		})
+	}
+}
+
+// TestRestartOnStoppedDetachedHubStartsOnceWithoutReplacement proves that
+// explicit Restart on a detached stopped hub (including v0.3.34-style builds
+// whose evener/host/running omits launchPath and restartSupported) starts it
+// once, attaches cleanly, and completes OK:true without trying to replace the
+// freshly started process, while an already-running detached hub still goes
+// through in-place replacement.
+func TestRestartOnStoppedDetachedHubStartsOnceWithoutReplacement(t *testing.T) {
+	t.Run("stopped v0.3.34-style hub starts once and completes Restart", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:           "v0.3.34",
+			runningVersion:        "",
+			startedAt:             "",
+			restartSupported:      false,
+			omitLaunchPathOnProbe: true,
+		}
+		m, manager, store, host := newEndpointHub(t, runner, func() string { return "v0.3.34" })
+
+		restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+			Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
+			OperationID: "restart-stopped-v0334",
+		})
+		if err != nil {
+			t.Fatalf("Restart admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		record := assertOpState(t, store, restart.ID, hostops.StateComplete)
+		if record.Result == nil || !record.Result.OK {
+			t.Fatalf("record.Result = %+v, want OK:true", record.Result)
+		}
+		if !manager.Attached(host.Name) {
+			t.Fatal("host is not attached after starting stopped hub via Restart")
+		}
+		runner.assertState(t, 0, 0, 1, 0, "v0.3.34", endpointStartA)
+	})
+
+	t.Run("already-running detached hub still performs in-place replacement", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:      endpointBuildA,
+			runningVersion:   endpointBuildA,
+			startedAt:        endpointStartA,
+			restartSupported: true,
+		}
+		m, manager, store, host := newEndpointHub(t, runner, func() string { return endpointBuildA })
+
+		restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+			Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
+			OperationID: "restart-running-detached",
+		})
+		if err != nil {
+			t.Fatalf("Restart admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		record := assertOpState(t, store, restart.ID, hostops.StateComplete)
+		if record.Result == nil || !record.Result.OK {
+			t.Fatalf("record.Result = %+v, want OK:true", record.Result)
+		}
+		if !manager.Attached(host.Name) {
+			t.Fatal("host is not attached after in-place Restart")
+		}
+		runner.assertState(t, 0, 0, 0, 1, endpointBuildA, endpointStartB)
+	})
+}
+
 func exitCodeErr(t *testing.T, code int) error {
 	t.Helper()
 	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
@@ -660,6 +820,10 @@ type endpointRemoteRunner struct {
 	failFirstWrite        bool
 	failFirstInstall      bool
 	dropBridgeAfterVerify bool
+	dropBeforeInPlaceExec bool
+	crashOnInPlaceDrop    bool
+	blockBridge           bool
+	omitLaunchPathOnProbe bool
 	restartSupported      bool
 	builds                int
 	writes                int
@@ -840,8 +1004,9 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshconn.Stdio, error) {
 	r.mu.Lock()
 	present := r.runningVersion != ""
+	blocked := r.blockBridge
 	r.mu.Unlock()
-	if !present {
+	if !present || blocked {
 		return nil, errors.New("no listener")
 	}
 	inR, inW := io.Pipe()
@@ -872,12 +1037,16 @@ func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshc
 			case appwire.MethodEvenerHostRunning:
 				r.mu.Lock()
 				lp := r.launchPath
-				if lp == "" {
+				if lp == "" && !r.omitLaunchPathOnProbe {
 					lp = "/opt/evener/bin/evener"
 				}
 				rlp := r.resolvedLaunchPath
-				if rlp == "" {
+				if rlp == "" && !r.omitLaunchPathOnProbe {
 					rlp = lp
+				}
+				if r.omitLaunchPathOnProbe {
+					lp = ""
+					rlp = ""
 				}
 				resp := appwire.HostRunningResponse{
 					BuildRevision:      r.runningVersion,
@@ -895,6 +1064,16 @@ func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshc
 					r.mu.Unlock()
 					response = appwire.ErrorMessage(msg.Request.ID, appwire.MethodNotFound(msg.Request.Method))
 					break
+				}
+				if r.dropBeforeInPlaceExec {
+					r.dropBeforeInPlaceExec = false
+					r.blockBridge = true
+					if r.crashOnInPlaceDrop {
+						r.runningVersion, r.startedAt = "", ""
+					}
+					r.mu.Unlock()
+					_ = stdio.Kill()
+					return
 				}
 				current := r.runningVersion
 				r.inPlaceRestarts++

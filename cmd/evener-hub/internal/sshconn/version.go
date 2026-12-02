@@ -212,48 +212,51 @@ func (m *Manager) startExecutableTarget(ctx context.Context, host hostreg.Host) 
 // a lost SSH reply), it clears pending state and returns that running identity
 // without launching a second hub. If an older hub is still running and cannot
 // restart in place over AppWire, it refuses with ErrEndpointMigration rather
-// than scraping process tables to kill it.
-func (m *Manager) startStoppedHub(ctx context.Context, host hostreg.Host, facts Preflight, expectVersion, expectPin string, binding *effectBinding, allowAlreadyRunning bool) (hubIdentity, error) {
+// than scraping process tables to kill it. startedFresh reports whether this
+// call started a stopped hub (or waited for a starting/pending start to finish)
+// rather than accepting an already-running hub.
+func (m *Manager) startStoppedHub(ctx context.Context, host hostreg.Host, facts Preflight, expectVersion, expectPin string, binding *effectBinding, allowAlreadyRunning bool) (hubIdentity, bool, error) {
 	if err := m.checkEffectBinding(binding); err != nil {
-		return hubIdentity{}, err
+		return hubIdentity{}, false, err
 	}
 	report, err := m.resolveHostEndpoint(ctx, host, facts)
 	if err != nil {
-		return hubIdentity{}, err
+		return hubIdentity{}, false, err
 	}
 	if report.State != "stopped" {
 		running, known := identityFromReport(report)
 		pending := m.pendingRestart(host.Name)
 		if known && pending.completedBy(running, facts) {
 			m.clearPendingRestart(host.Name)
-			return running, nil
+			return running, true, nil
 		}
 		if allowAlreadyRunning && report.State == "running" && known &&
 			(expectVersion == "" || running.version == expectVersion) &&
 			hubBuildSHAMatches(running.gitSHA, expectPin) {
-			return running, nil
+			return running, false, nil
 		}
 		if report.State == "starting" {
 			// The selected hub is already starting up. Never spawn a duplicate
 			// process or terminate reconnect with ErrEndpointMigration; poll
 			// until running or return a retryable ErrRestart retaining pending state.
-			return m.waitStartedHub(ctx, host, facts, expectVersion, expectPin)
+			started, waitErr := m.waitStartedHub(ctx, host, facts, expectVersion, expectPin)
+			return started, waitErr == nil, waitErr
 		}
 		if report.State == "running" {
-			return hubIdentity{}, fmt.Errorf("%w: %w: host %q hub is already running and does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host",
+			return hubIdentity{}, false, fmt.Errorf("%w: %w: host %q hub is already running and does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host",
 				ErrEndpointMigration, ErrRestart, host.Name)
 		}
-		return hubIdentity{}, fmt.Errorf("%w: host %q endpoint state is %q, not stopped", ErrRestart, host.Name, report.State)
+		return hubIdentity{}, false, fmt.Errorf("%w: host %q endpoint state is %q, not stopped", ErrRestart, host.Name, report.State)
 	}
 
 	if addr := explicitHostAddr(m.opts, host); addr != "" {
 		if _, err := hubendpoint.ParseListenAddr(addr); err != nil {
-			return hubIdentity{}, fmt.Errorf("%w: host %q bootstrap listener: %w", ErrHostAddr, host.Name, err)
+			return hubIdentity{}, false, fmt.Errorf("%w: host %q bootstrap listener: %w", ErrHostAddr, host.Name, err)
 		}
 	}
 	target, err := m.startExecutableTarget(ctx, host)
 	if err != nil {
-		return hubIdentity{}, err
+		return hubIdentity{}, false, err
 	}
 	cmd := detachedStartCommand(hubBootstrapArgv(m.opts, host, target))
 
@@ -271,18 +274,19 @@ func (m *Manager) startStoppedHub(ctx context.Context, host hostreg.Host, facts 
 		next.binding = binding
 	}
 	if err := m.checkEffectBinding(next.binding); err != nil {
-		return hubIdentity{}, err
+		return hubIdentity{}, false, err
 	}
 	m.storePendingRestart(host.Name, next)
 
 	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, cmd), nil)
 	if ctx.Err() != nil {
-		return hubIdentity{}, ctx.Err()
+		return hubIdentity{}, false, ctx.Err()
 	}
 	if err != nil {
-		return hubIdentity{}, fmt.Errorf("%w: host %q start hub: %w: %s", ErrRestart, host.Name, err, tail(out))
+		return hubIdentity{}, false, fmt.Errorf("%w: host %q start hub: %w: %s", ErrRestart, host.Name, err, tail(out))
 	}
-	return m.waitStartedHub(ctx, host, facts, expectVersion, expectPin)
+	started, waitErr := m.waitStartedHub(ctx, host, facts, expectVersion, expectPin)
+	return started, waitErr == nil, waitErr
 }
 
 // waitStartedHub polls `evener hub endpoint --json` until the started hub
@@ -318,7 +322,6 @@ func (m *Manager) waitStartedHub(ctx context.Context, host hostreg.Host, facts P
 // restartHub settles a pending start/restart or starts a stopped hub via the
 // endpoint-only helper. A live hub that cannot be restarted in place over
 // AppWire is refused with ErrEndpointMigration rather than killed over SSH.
-func (m *Manager) restartHub(ctx context.Context, host hostreg.Host, facts Preflight, expectVersion, expectPin string) error {
-	_, err := m.startStoppedHub(ctx, host, facts, expectVersion, expectPin, m.pendingRestart(host.Name).binding, false)
-	return err
+func (m *Manager) restartHub(ctx context.Context, host hostreg.Host, facts Preflight, expectVersion, expectPin string) (hubIdentity, bool, error) {
+	return m.startStoppedHub(ctx, host, facts, expectVersion, expectPin, m.pendingRestart(host.Name).binding, false)
 }

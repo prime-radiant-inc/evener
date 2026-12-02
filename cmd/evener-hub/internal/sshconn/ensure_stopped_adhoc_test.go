@@ -86,7 +86,7 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 			// operations.go documents. Only that outer durable admission is omitted.
 			var err error
 			if mode == "recorded-bootstrap-command" {
-				err = m.bootstrapHub(t.Context(), host, facts, "dev", "")
+				_, _, err = m.bootstrapHub(t.Context(), host, facts, "dev", "")
 			} else {
 				_, err = m.RestartForOperation(t.Context(), host, facts, nil)
 			}

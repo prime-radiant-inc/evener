@@ -134,12 +134,12 @@ func TestStartStoppedHubEndpointOnly(t *testing.T) {
 		facts := endpointTestFacts()
 		facts.Version = "v1.0.0"
 
-		got, err := m.startStoppedHub(t.Context(), host, facts, "v1.0.0", "", nil, false)
+		got, fresh, err := m.startStoppedHub(t.Context(), host, facts, "v1.0.0", "", nil, false)
 		if err != nil {
 			t.Fatalf("startStoppedHub: %v", err)
 		}
-		if got.version != "v1.0.0" || ep.starts != 1 {
-			t.Fatalf("got=%+v starts=%d, want v1.0.0 and 1 start", got, ep.starts)
+		if got.version != "v1.0.0" || !fresh || ep.starts != 1 {
+			t.Fatalf("got=%+v fresh=%t starts=%d, want v1.0.0 fresh=true and 1 start", got, fresh, ep.starts)
 		}
 		wantCmd := detachedStartCommand([]string{"/opt/evener/bin/evener", "hub", "--config", "/srv/hub.toml", "--addr", "127.0.0.1:9191"})
 		if startCmd != wantCmd {
@@ -159,7 +159,7 @@ func TestStartStoppedHubEndpointOnly(t *testing.T) {
 		m := newTestManager(t, testRegistry(t, host), fr, Options{
 			sleep: func(context.Context, time.Duration) error { return nil },
 		})
-		_, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "new-build", "", nil, false)
+		_, _, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "new-build", "", nil, false)
 		if !errors.Is(err, ErrEndpointMigration) || !errors.Is(err, ErrRestart) || !isTerminal(err) {
 			t.Fatalf("startStoppedHub(running) err = %v, want terminal ErrEndpointMigration + ErrRestart", err)
 		}
@@ -175,7 +175,7 @@ func TestStartStoppedHubEndpointOnly(t *testing.T) {
 		m := newTestManager(t, testRegistry(t, host), fr, Options{})
 		facts := endpointTestFacts()
 		facts.HubEndpointSchema = 0
-		_, err := m.startStoppedHub(t.Context(), host, facts, "dev", "", nil, true)
+		_, _, err := m.startStoppedHub(t.Context(), host, facts, "dev", "", nil, true)
 		if !errors.Is(err, ErrEndpointMigration) {
 			t.Fatalf("startStoppedHub(pre-endpoint) err = %v, want ErrEndpointMigration", err)
 		}
@@ -188,7 +188,7 @@ func TestStartStoppedHubEndpointOnly(t *testing.T) {
 		ep := modelEndpoint(t, fr, "dev", "")
 		ep.stopped = true
 		m := newTestManager(t, testRegistry(t, host), fr, Options{})
-		_, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "dev", "", nil, true)
+		_, _, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "dev", "", nil, true)
 		if !errors.Is(err, ErrHostAddr) || ep.starts != 0 {
 			t.Fatalf("startStoppedHub(bad addr) = (err=%v, starts=%d), want ErrHostAddr and 0 starts", err, ep.starts)
 		}
@@ -212,7 +212,7 @@ func TestStartStoppedHubEndpointOnly(t *testing.T) {
 		m := newTestManager(t, testRegistry(t, host), fr, Options{
 			sleep: func(context.Context, time.Duration) error { return nil },
 		})
-		_, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "v1.0.0", "", nil, true)
+		_, _, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "v1.0.0", "", nil, true)
 		if !errors.Is(err, ErrRestart) {
 			t.Fatalf("startStoppedHub(timeout) err = %v, want ErrRestart", err)
 		}
@@ -228,9 +228,9 @@ func TestStartStoppedHubEndpointOnly(t *testing.T) {
 		ep.stopped = false
 		m := newTestManager(t, testRegistry(t, host), fr, Options{})
 		m.setPendingStart(host.Name, detachedStartCommand([]string{host.EvenerPath, "hub"}), "v1.0.0", "", nil)
-		got, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "v1.0.0", "", nil, false)
-		if err != nil || got.version != "v1.0.0" || ep.starts != 0 || m.pendingRestart(host.Name).active() {
-			t.Fatalf("settle pending start = (%+v, err=%v, starts=%d, pending=%+v)", got, err, ep.starts, m.pendingRestart(host.Name))
+		got, fresh, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "v1.0.0", "", nil, false)
+		if err != nil || !fresh || got.version != "v1.0.0" || ep.starts != 0 || m.pendingRestart(host.Name).active() {
+			t.Fatalf("settle pending start = (%+v, fresh=%t, err=%v, starts=%d, pending=%+v)", got, fresh, err, ep.starts, m.pendingRestart(host.Name))
 		}
 	})
 }

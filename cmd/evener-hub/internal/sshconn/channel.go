@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
@@ -45,6 +46,12 @@ type Channel struct {
 	// exits. An attach-handoff reads it to avoid starting a second loop for a
 	// channel that already has one.
 	supervised atomic.Bool
+	// bootstrapped records that the attach attempt which published this channel
+	// started a stopped (or waited out a starting) hub rather than attaching to
+	// an already-running process. Written once before publish, never mutated.
+	bootstrapped bool
+	// bootstrappedAt is the verified process start time of that started hub.
+	bootstrappedAt time.Time
 }
 
 // Client returns the initialized AppWire client over this channel.
@@ -52,6 +59,13 @@ func (c *Channel) Client() *appwire.Client { return c.client }
 
 // Transport returns the StreamTransport carrying AppWire over ssh stdio.
 func (c *Channel) Transport() appwire.Transport { return c.transport }
+
+// Bootstrapped reports whether the attach attempt that published this channel
+// started a stopped hub (or waited for one already starting), alongside its
+// verified start time when reported by the remote endpoint.
+func (c *Channel) Bootstrapped() (time.Time, bool) {
+	return c.bootstrappedAt, c.bootstrapped
+}
 
 // Preflight returns the host facts learned before attaching: GOOS/GOARCH,
 // HOME, and the resolved config/state roots. The value owns its slice, so a

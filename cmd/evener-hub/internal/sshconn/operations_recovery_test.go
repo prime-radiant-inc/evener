@@ -439,8 +439,8 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 	if err := m.RetainStartupRecoveryForOperation(host, holder, "tipsha1234", nil); err != nil {
 		t.Fatal(err)
 	}
-	if pending := m.pendingRestart(host.Name); !pending.start || pending.deployment || pending.inPlaceDispatched || !pending.active() {
-		t.Fatalf("after RetainStartupRecoveryForOperation: %+v, want start recovery retained and the deployment cleared", pending)
+	if pending := m.pendingRestart(host.Name); !pending.deployment || !pending.restart || pending.start || pending.inPlaceDispatched || !pending.active() {
+		t.Fatalf("after RetainStartupRecoveryForOperation: %+v, want verified deployment intent retained with only inPlaceDispatched cleared", pending)
 	}
 	if err := m.ClearPendingRestartForOperation(host.Name, holder); err != nil {
 		t.Fatal(err)

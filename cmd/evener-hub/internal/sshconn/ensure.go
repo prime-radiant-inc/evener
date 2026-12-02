@@ -527,6 +527,8 @@ type ensureAttempt struct {
 	runningKnown     bool
 	liveIncompatible bool
 	deploy, restart  bool
+	startedHub       hubIdentity
+	startedFresh     bool
 
 	// finish settles the durable operation record this attempt opened (nil when
 	// none is open). A deploy-only attempt settles it at the end of its deploy
@@ -858,13 +860,17 @@ func (a *ensureAttempt) runRestartLeg() error {
 	if pending.active() {
 		version, pin = pending.expectedVersion, pending.expectedGitSHA
 	}
-	restartErr := m.restartHub(restartCtx, host, facts, version, pin)
+	started, fresh, restartErr := m.restartHub(restartCtx, host, facts, version, pin)
 	cancelRestart()
 	if restartErr != nil {
 		// The record stayed open through the leg, so the leg's failure is
 		// recorded on it — never a `complete` record for an operation that
 		// did not finish.
 		return restartErr
+	}
+	if fresh {
+		a.startedHub = started
+		a.startedFresh = true
 	}
 	a.finishRecord(nil)
 	if !a.deploy {
@@ -905,10 +911,14 @@ func (a *ensureAttempt) bootstrapAndAttach() (*Channel, error) {
 		if a.deploy {
 			startVersion, startPin = expectedServedBuild(facts, expected)
 		}
-		bootErr := m.bootstrapHub(startCtx, host, facts, startVersion, startPin)
+		started, fresh, bootErr := m.bootstrapHub(startCtx, host, facts, startVersion, startPin)
 		cancelStart()
 		if bootErr != nil {
 			return nil, bootErr
+		}
+		if fresh {
+			a.startedHub = started
+			a.startedFresh = true
 		}
 	}
 	// The host keeps the build it has: nothing installed this controller's, and the
@@ -918,13 +928,17 @@ func (a *ensureAttempt) bootstrapAndAttach() (*Channel, error) {
 		m.logf("sshconn: host %s runs build %q, controller is %q; attaching anyway (a protocol-compatible host need not run this controller's build, and no deploy path replaced it)", host.Name, facts.Version, expected)
 	}
 	m.stateEvent(host.Name, StateAttaching)
-	return m.attach(a.ctx, host, facts)
+	ch, err := m.attach(a.ctx, host, facts)
+	if err == nil && a.startedFresh {
+		ch.bootstrapped = true
+		ch.bootstrappedAt = a.startedHub.startedAt
+	}
+	return ch, err
 }
 
 // bootstrapHub starts only an explicitly requested, resolver-verified stopped root.
-func (m *Manager) bootstrapHub(ctx context.Context, host hostreg.Host, facts Preflight, expectedVersion, expectedGitSHA string) error {
-	_, err := m.startStoppedHub(ctx, host, facts, expectedVersion, expectedGitSHA, nil, true)
-	return err
+func (m *Manager) bootstrapHub(ctx context.Context, host hostreg.Host, facts Preflight, expectedVersion, expectedGitSHA string) (hubIdentity, bool, error) {
+	return m.startStoppedHub(ctx, host, facts, expectedVersion, expectedGitSHA, nil, true)
 }
 
 // deployRequired reports whether a stopped installation needs this controller's
