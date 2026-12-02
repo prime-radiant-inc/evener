@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )
@@ -250,20 +251,15 @@ func renderE2EProvidersConfig(baseURL string) ([]byte, error) {
 }
 
 func writeServerInfo(path string, info webE2EServerInfo) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create info-file dir: %w", err)
 	}
 	data, err := json.MarshalIndent(info, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal info-file: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+	if err := fsatomic.WriteWithoutSync(path, append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("write info-file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename info-file: %w", err)
 	}
 	return nil
 }

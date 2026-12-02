@@ -58,6 +58,16 @@ try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 960 } });
   const page = await context.newPage();
   const secret = "3a".repeat(32);
+  const EVENT_TIMEOUT_MS = 30_000;
+  const withTimeout = (promise, label, ms = EVENT_TIMEOUT_MS) => {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms waiting for ${label}`)), ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
   const openFixture = async () => {
     await page.goto(`http://127.0.0.1:${vitePort}/devicepairingguard.html`);
     await page.waitForFunction(() => Boolean(window.devicePairingGuard));
@@ -101,7 +111,7 @@ try {
     await click("Create invitation");
     await wait("Play setup sound");
     await click("Play setup sound");
-    await page.evaluate(() => window.devicePairingGuard.firstAudioStarted);
+    await withTimeout(page.evaluate(() => window.devicePairingGuard.firstAudioStarted), "firstAudioStarted");
     await click("Stop sound");
     await wait("Play setup sound");
     assert.equal(await page.evaluate(() => window.devicePairingGuard.nodes.every((n) => n.context.state === "closed")), true);
@@ -264,9 +274,9 @@ try {
   await wait(`Codes match — approve ${phone.comparison}`);
   await page.evaluate(() => window.devicePairingGuard.holdApproval());
   await click(`Codes match — approve ${phone.comparison}`);
-  await page.evaluate(() => window.devicePairingGuard.approvalReceived);
+  await withTimeout(page.evaluate(() => window.devicePairingGuard.approvalReceived), "approvalReceived");
   await click("Close setup");
-  await page.evaluate(() => window.devicePairingGuard.drain());
+  await withTimeout(page.evaluate(() => window.devicePairingGuard.drain()), "drain()");
   const approved = await claim();
   assert.equal(approved.state, "approved", "closing setup must preserve an approval with a lost acknowledgement");
   assert.deepEqual(pairing.openPairingEnvelope(phone, approved.envelope), {
