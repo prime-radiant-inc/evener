@@ -416,7 +416,7 @@ func defineRunFlags(fs *flag.FlagSet, cfg *runConfig, systemPromptAppend *cmduti
 	// anywhere the operator can: one wrote a CSV into the directory holding the
 	// operator's repositories (#3724). Pass --sandbox off for a task that needs
 	// the whole host.
-	fs.StringVar(&cfg.sandbox, "sandbox", defaultSandboxMode, "sandbox `mode`: workspace-write (default), off, read-only, or restricted; person-backed probes default to restricted, whose reads stay inside the probe's work tree (a named mode wins; applies to both harnesses; off lets probes write anywhere the operator can)")
+	fs.StringVar(&cfg.sandbox, "sandbox", defaultSandboxMode, "sandbox `mode`: workspace-write (default), off, read-only, or restricted; person-backed probes default to restricted because the task manifest carries the person's brief, so their reads stay inside the probe's work tree (a named mode wins; applies to both harnesses; off lets probes write anywhere the operator can)")
 	fs.StringVar(&cfg.sandboxNet, "sandbox-net", "on", "sandbox network egress `on|off` (default on; only applies with a non-off --sandbox mode)")
 	fs.BoolVar(&cfg.inheritOperatorEnv, "inherit-operator-env", false, "debugging only: restore the operator's real skills and plugins instead of running hermetic (#3227)")
 }
