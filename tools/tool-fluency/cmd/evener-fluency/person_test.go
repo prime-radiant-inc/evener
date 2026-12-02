@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,6 +75,114 @@ func TestCliProbeArgsAddsAskResponderWhenPersonSet(t *testing.T) {
 		}
 		t.Errorf("run dir holds %v, want only work/", names)
 	}
+}
+
+// TestAskResponderCommandDeliversAMultilineBriefAsOneArgument runs the command
+// the harness hands to the agent, through the same `sh -c` the runner uses, and
+// records the responder's own argv. The command is a shell word list, so a
+// brief that is not quoted survives only by luck: staging-config's brief spans
+// lines and contains an apostrophe, and an unquoted word split there would hand
+// respond a truncated brief — a quieter version of #8001's leak, since the
+// person would then answer from the opening line alone.
+func TestAskResponderCommandDeliversAMultilineBriefAsOneArgument(t *testing.T) {
+	probe := decodeTaskStrict(t, filepath.Join(promptEvalTasksDir, "staging-config.yaml"))
+	if probe.Person == nil {
+		t.Fatal("staging-config has no person block")
+	}
+	brief := probe.Person.Brief
+	if !strings.Contains(brief, "\n") || !strings.Contains(brief, "'") {
+		t.Fatalf("the fixture brief needs a newline and an apostrophe to exercise quoting, got %q", brief)
+	}
+
+	// The stub stands in for this binary's respond subcommand and records the
+	// argv it was actually given, plus whatever arrived on stdin.
+	stubDir := t.TempDir()
+	argvPath := filepath.Join(stubDir, "argv")
+	stdinPath := filepath.Join(stubDir, "stdin")
+	stub := filepath.Join(stubDir, "evener-fluency")
+	stubBody := "#!/bin/sh\n: > \"$ARGV_OUT\"\n" +
+		"for a in \"$@\"; do printf '%s\\0' \"$a\" >> \"$ARGV_OUT\"; done\n" +
+		"cat > \"$STDIN_OUT\"\n"
+	if err := os.WriteFile(stub, []byte(stubBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := evenerFluencyExecutablePath
+	t.Cleanup(func() { evenerFluencyExecutablePath = old })
+	evenerFluencyExecutablePath = func() (string, error) { return stub, nil }
+
+	dir := t.TempDir()
+	res := probeResult{WorkDir: filepath.Join(dir, "work")}
+	if err := os.MkdirAll(res.WorkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args, err := cliProbeArgs(runConfig{model: "lunaroute/glm-5.3"}, probe, res)
+	if err != nil {
+		t.Fatalf("cliProbeArgs: %v", err)
+	}
+	idx := -1
+	for i, a := range args {
+		if a == "--ask-responder" {
+			idx = i
+		}
+	}
+	if idx == -1 || idx+1 >= len(args) {
+		t.Fatalf("args = %#v, want --ask-responder followed by a command", args)
+	}
+
+	cmd := exec.Command("sh", "-c", args[idx+1])
+	cmd.Env = append(os.Environ(), "ARGV_OUT="+argvPath, "STDIN_OUT="+stdinPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run the ask-responder command through sh -c: %v\n%s", err, out)
+	}
+
+	argv := splitNUL(t, argvPath)
+	// --brief travels as exactly one argument, byte-identical to the harness's
+	// brief and part of the same argv, so the flag count is exact.
+	wantArgv := []string{
+		"respond",
+		"--brief", brief,
+		"--model", "lunaroute/glm-5.3",
+		"--log", filepath.Join(dir, "asks.jsonl"),
+	}
+	if len(argv) != len(wantArgv) {
+		t.Fatalf("responder argv = %q, want %q", argv, wantArgv)
+	}
+	for i := range wantArgv {
+		if argv[i] != wantArgv[i] {
+			t.Errorf("responder argv[%d] = %q, want %q", i, argv[i], wantArgv[i])
+		}
+	}
+	if stdin, err := os.ReadFile(stdinPath); err != nil || len(stdin) != 0 {
+		t.Errorf("responder stdin = %q, %v; the brief travels in argv, not on stdin", stdin, err)
+	}
+
+	// Building and running the responder leaves the run dir as it was: work is
+	// all a sandboxed probe can see of it, and no brief file beside it.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "work" {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		t.Errorf("run dir holds %v, want only work/", names)
+	}
+}
+
+// splitNUL reads the NUL-joined argv a stub responder wrote.
+func splitNUL(t *testing.T, path string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.TrimSuffix(string(raw), "\x00")
+	if joined == "" {
+		return nil
+	}
+	return strings.Split(joined, "\x00")
 }
 
 // TestSandboxedProbeCannotReadAPersonBrief is #8001's regression: a probe runs
