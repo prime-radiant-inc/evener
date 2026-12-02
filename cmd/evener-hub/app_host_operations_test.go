@@ -11,6 +11,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -250,6 +251,67 @@ func TestHostOperationsDetailCarriesTheCompactedMarker(t *testing.T) {
 		if record.Compacted {
 			t.Fatalf("list page carried a compacted record: %+v", record)
 		}
+	}
+
+	// Provision detail reads must carry the stored ProvisionReport through
+	// operationRecordWire both while retained live and after compaction into a
+	// tombstone.
+	provOutcome, err := store.Create(hostops.OperationCreateRequest{
+		ClientOperationID: "op-provision",
+		Host:              "m4",
+		Kind:              hostops.KindProvision,
+		Pair:              hostops.OperationPair{Generation: 2, IncarnationID: "inc-m4"},
+		BootID:            "test-boot",
+		SequenceBefore:    store.Sequence(),
+	})
+	if err != nil {
+		t.Fatalf("Create(provision): %v", err)
+	}
+	wantReport := &appwire.ProvisionReport{
+		Added:        2,
+		Updated:      1,
+		Skipped:      1,
+		ActionNeeded: 1,
+		Items: []appwire.ProvisionItemResult{
+			{
+				ID:           "cred:oai-jrv",
+				Category:     appwire.ProvisionCategoryCredentials,
+				Label:        "oai-jrv",
+				Action:       appwire.ProvisionResultActionNeeded,
+				Reason:       "sign in on host",
+				InstanceName: "oai-jrv",
+			},
+		},
+	}
+	if _, err := store.Transition(provOutcome.Record.ID, hostops.StateRunning, func(r *hostops.Record) {
+		r.Provision = wantReport
+	}); err != nil {
+		t.Fatalf("Transition(provision running): %v", err)
+	}
+	finishSeedOperation(t, store, provOutcome.Record)
+
+	liveProv, err := m.Operations(context.Background(), appwire.HostOperationsParams{Name: "m4", ID: provOutcome.Record.ID})
+	if err != nil {
+		t.Fatalf("Operations(live provision detail): %v", err)
+	}
+	if len(liveProv.Operations) != 1 || liveProv.Operations[0].Compacted {
+		t.Fatalf("live provision detail = %+v, want single non-compacted record", liveProv.Operations)
+	}
+	if !reflect.DeepEqual(liveProv.Operations[0].Provision, wantReport) {
+		t.Fatalf("live provision report = %+v, want %+v", liveProv.Operations[0].Provision, wantReport)
+	}
+
+	// Compact the provision record by completing one more terminal operation.
+	finishSeedOperation(t, store, seedOperationRecord(t, store, "m4", "op-after-provision", 2, "inc-m4"))
+	compactedProv, err := m.Operations(context.Background(), appwire.HostOperationsParams{Name: "m4", ID: provOutcome.Record.ID})
+	if err != nil {
+		t.Fatalf("Operations(compacted provision detail): %v", err)
+	}
+	if len(compactedProv.Operations) != 1 || !compactedProv.Operations[0].Compacted {
+		t.Fatalf("compacted provision detail = %+v, want single compacted replay", compactedProv.Operations)
+	}
+	if !reflect.DeepEqual(compactedProv.Operations[0].Provision, wantReport) {
+		t.Fatalf("compacted provision report = %+v, want %+v", compactedProv.Operations[0].Provision, wantReport)
 	}
 }
 
