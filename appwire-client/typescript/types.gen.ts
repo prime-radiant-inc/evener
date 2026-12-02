@@ -1380,6 +1380,13 @@ export interface FeatureSet {
    * outline item pages, and evener/thread/history/items/fetch.
    */
   historyOutlineV1?: boolean;
+  /**
+   * HostProvisionV1 marks a hub that serves the bridge-only
+   * evener/host/provision/inspect and evener/host/provision/applyConfig
+   * methods, so a controller can provision providers.toml and user files on
+   * it.
+   */
+  hostProvisionV1?: boolean;
 }
 
 export interface FencingEpoch {
@@ -1722,6 +1729,43 @@ export interface HostPlanStaleFacts {
   message: string;
   attached: boolean;
   reason: string;
+}
+
+export interface HostProvisionApplyConfigParams {
+  providersToml?: string;
+  providersOverwrite?: Record<string, boolean>;
+  overwriteDefault?: boolean;
+  overwriteGlobs?: boolean;
+  mcpServers?: ProvisionMCPServerPayload[];
+  skills?: ProvisionSkillPayload[];
+  commands?: ProvisionCommandPayload[];
+}
+
+export interface HostProvisionApplyConfigResponse {
+  results: ProvisionItemResult[];
+}
+
+export interface HostProvisionInspectResponse {
+  configRootAvailable: boolean;
+  providersWritesRefused: boolean;
+  providersDiagnostics?: string[];
+  providersDefault?: string;
+  providers: ProvisionProviderDigest[];
+  providerGlobsSha256?: string;
+  auth: ProvisionAuthSummary[];
+  marketplaces: MarketplaceEntry[];
+  plugins: PluginEntry[];
+  agentsDocExists: boolean;
+  agentsDocSha256?: string;
+  launchGlobal?: LaunchConfigLayer;
+  mcpServers: ProvisionDigestEntry[];
+  skills: ProvisionDigestEntry[];
+  commands: ProvisionDigestEntry[];
+  /**
+   * Warnings reports items the host could not read or describe while still
+   * serving every healthy sibling.
+   */
+  warnings?: string[];
 }
 
 export interface HostPushCredentialsParams {
@@ -3691,6 +3735,27 @@ export interface ProviderDescriptor {
   setup?: InstanceEntry;
 }
 
+export interface ProvisionAuthSummary {
+  instance: string;
+  implicit?: boolean;
+  authScheme?: string;
+  activeSource: string;
+  hasStoredFile?: boolean;
+  hasStoredOAuth?: boolean;
+  configRevision?: string;
+}
+
+export interface ProvisionCommandPayload {
+  name: string;
+  content: string;
+  overwrite?: boolean;
+}
+
+export interface ProvisionDigestEntry {
+  name: string;
+  sha256: string;
+}
+
 export interface ProvisionItemResult {
   id: string;
   category: string;
@@ -3698,6 +3763,18 @@ export interface ProvisionItemResult {
   action: string;
   reason?: string;
   instanceName?: string;
+}
+
+export interface ProvisionMCPServerPayload {
+  name: string;
+  rawJson: unknown;
+  overwrite?: boolean;
+}
+
+export interface ProvisionProviderDigest {
+  name: string;
+  sha256: string;
+  hasAuthoredCredential?: boolean;
 }
 
 export interface ProvisionReport {
@@ -3709,6 +3786,18 @@ export interface ProvisionReport {
   actionNeeded: number;
   items?: ProvisionItemResult[];
   itemsTruncated?: boolean;
+}
+
+export interface ProvisionSkillFile {
+  relPath: string;
+  contentBase64: string;
+  executable?: boolean;
+}
+
+export interface ProvisionSkillPayload {
+  name: string;
+  files: ProvisionSkillFile[];
+  overwrite?: boolean;
 }
 
 export interface QueueState {
@@ -6609,6 +6698,8 @@ export const METHOD_NAMES = [
   "evener/host/operations",
   "evener/host/running",
   "evener/host/pushCredentials",
+  "evener/host/provision/inspect",
+  "evener/host/provision/applyConfig",
   "evener/session/image",
   "evener/session/document",
   "evener/session/documentDownloadChunk",
@@ -7301,6 +7392,8 @@ export interface MethodTypes {
   "evener/host/operations": { params: HostOperationsParams; result: HostOperationsResponse };
   "evener/host/running": { params: HostRunningParams; result: HostRunningResponse };
   "evener/host/pushCredentials": { params: HostPushCredentialsParams; result: HostPushCredentialsResponse };
+  "evener/host/provision/inspect": { params: EmptyParams; result: HostProvisionInspectResponse };
+  "evener/host/provision/applyConfig": { params: HostProvisionApplyConfigParams; result: HostProvisionApplyConfigResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };
   "evener/session/document": { params: SessionDocumentParams; result: SessionDocumentResponse };
   "evener/session/documentDownloadChunk": { params: SessionDocumentChunkParams; result: SessionDocumentChunkResponse };

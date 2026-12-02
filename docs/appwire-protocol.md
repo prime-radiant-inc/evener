@@ -353,6 +353,8 @@ no router (reserved).
 | `evener/host/operations` | hub | [HostOperationsParams](#hostoperationsparams) | [HostOperationsResponse](#hostoperationsresponse) | Reads the operation store's deploy/restart records as one bounded listing, ascending by the controller-assigned id: host-pinned reads echo the effective (generation, incarnationId) pair, unfiltered cross-host reads list each host's current pair, and limit defaults to 50 and caps at 200. Never dials; a remote origin is refused. |
 | `evener/host/running` | hub | [HostRunningParams](#hostrunningparams) | [HostRunningResponse](#hostrunningresponse) | Serves one hub's own running build revision and authoritative health to the controller probing it over an attached session, presenting the caller's required fencing epoch: process start time is present exactly when the hub knows it, and healthy reflects the local restart-required predicate, the owner-set minimum-free-space knob, and the state-root write probe. |
 | `evener/host/pushCredentials` | hub | [HostPushCredentialsParams](#hostpushcredentialsparams) | [HostPushCredentialsResponse](#hostpushcredentialsresponse) | Copies the controller's local provider-instance keys to one named remote host (component 07c): each local store key is joined to the host's own instance by name (the lookup folds case), and the HOST's own spelling of the matched entry is what travels as Provider to evener/auth/status and evener/auth/apiKey/conditionalSet, the host classifies and writes its own store, and each entry reports added/updated/skipped/failed. |
+| `evener/host/provision/inspect` | hub | [EmptyParams](#emptyparams) | [HostProvisionInspectResponse](#hostprovisioninspectresponse) | Serves one host's secret-free provisioning inventory to its controller over the attach bridge: provider and user-file digests, credential-source summaries, plugin and marketplace rows, the personal AGENTS.md digest, and the portable global launch defaults. It admits only the attached controller session. |
+| `evener/host/provision/applyConfig` | hub | [HostProvisionApplyConfigParams](#hostprovisionapplyconfigparams) | [HostProvisionApplyConfigResponse](#hostprovisionapplyconfigresponse) | Merges selected providers.toml entries, global mcp.json servers, user skills, and user commands into the host's own configuration under its local locks, returning secret-free per-item results. It admits only the attached controller session. |
 | `evener/session/image` | hub | [SessionImageParams](#sessionimageparams) | [SessionImageResponse](#sessionimageresponse) | Fetches one image out of the recipient hub's own local session state for the controller's host-qualified image routes (component 05): SHA addresses a replayed transcript image and Path a relative file in the session's current working directory, or an absolute file in that directory or its retained artifacts directory; the sha branch enforces the 8 MiB bound while scanning, and the media type is re-derived from the bytes. Never an HTTP route. |
 | `evener/session/document` | hub | [SessionDocumentParams](#sessiondocumentparams) | [SessionDocumentResponse](#sessiondocumentresponse) | Reads one document out of the recipient hub's own local session state for the controller's host-qualified /doc/file proxy (S7): the path is resolved inside the session's working directory by the local route's rule and refused as pathOutsideSession when it leads out; the answer is the file's first 512 KiB, its true size, the sha256 of the whole file (up to 16 MiB) and its modification time. Never an HTTP route. |
 | `evener/session/documentDownloadChunk` | hub | [SessionDocumentChunkParams](#sessiondocumentchunkparams) | [SessionDocumentChunkResponse](#sessiondocumentchunkresponse) | Serves one bounded window of a document out of the recipient hub's own local session state for the controller's host-qualified format=download route: the path is resolved by the local route's rule and refused as pathOutsideSession when it leads out; each answer names its offset, the file's size, a version token that changes when the file does, and at most 512 KiB of bytes, and an owner that cannot read the whole window refuses instead of answering short. Never an HTTP route. |
@@ -1474,6 +1476,7 @@ Underlying Go kind: `string` (no struct fields).
 | `fileInput` | bool | yes |  |
 | `mutationStatusV1` | bool | yes |  |
 | `historyOutlineV1` | bool | yes |  |
+| `hostProvisionV1` | bool | yes |  |
 
 
 ### `FencingEpoch`
@@ -1873,6 +1876,48 @@ Underlying Go kind: `string` (no struct fields).
 | `message` | string |  |  |
 | `attached` | bool |  |  |
 | `reason` | string |  |  |
+
+
+### `HostProvisionApplyConfigParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `providersToml` | string | yes |  |
+| `providersOverwrite` | map[string]bool | yes |  |
+| `overwriteDefault` | bool | yes |  |
+| `overwriteGlobs` | bool | yes |  |
+| `mcpServers` | [][appwire.ProvisionMCPServerPayload](#provisionmcpserverpayload) | yes |  |
+| `skills` | [][appwire.ProvisionSkillPayload](#provisionskillpayload) | yes |  |
+| `commands` | [][appwire.ProvisionCommandPayload](#provisioncommandpayload) | yes |  |
+
+
+### `HostProvisionApplyConfigResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `results` | [][appwire.ProvisionItemResult](#provisionitemresult) |  |  |
+
+
+### `HostProvisionInspectResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `configRootAvailable` | bool |  |  |
+| `providersWritesRefused` | bool |  |  |
+| `providersDiagnostics` | []string | yes |  |
+| `providersDefault` | string | yes |  |
+| `providers` | [][appwire.ProvisionProviderDigest](#provisionproviderdigest) |  |  |
+| `providerGlobsSha256` | string | yes |  |
+| `auth` | [][appwire.ProvisionAuthSummary](#provisionauthsummary) |  |  |
+| `marketplaces` | [][appwire.MarketplaceEntry](#marketplaceentry) |  |  |
+| `plugins` | [][appwire.PluginEntry](#pluginentry) |  |  |
+| `agentsDocExists` | bool |  |  |
+| `agentsDocSha256` | string | yes |  |
+| `launchGlobal` | \*[appwire.LaunchConfigLayer](#launchconfiglayer) | yes |  |
+| `mcpServers` | [][appwire.ProvisionDigestEntry](#provisiondigestentry) |  |  |
+| `skills` | [][appwire.ProvisionDigestEntry](#provisiondigestentry) |  |  |
+| `commands` | [][appwire.ProvisionDigestEntry](#provisiondigestentry) |  |  |
+| `warnings` | []string | yes |  |
 
 
 ### `HostPushCredentialsParams`
@@ -3688,9 +3733,39 @@ Underlying Go kind: `string` (no struct fields).
 | `setup` | \*[appwire.InstanceEntry](#instanceentry) | yes |  |
 
 
+### `ProvisionAuthSummary`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `instance` | string |  |  |
+| `implicit` | bool | yes |  |
+| `authScheme` | string | yes |  |
+| `activeSource` | string |  |  |
+| `hasStoredFile` | bool | yes |  |
+| `hasStoredOAuth` | bool | yes |  |
+| `configRevision` | string | yes |  |
+
+
 ### `ProvisionCategory`
 
 Underlying Go kind: `string` (no struct fields).
+
+
+### `ProvisionCommandPayload`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `content` | string |  |  |
+| `overwrite` | bool | yes |  |
+
+
+### `ProvisionDigestEntry`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `sha256` | string |  |  |
 
 
 ### `ProvisionItemResult`
@@ -3703,6 +3778,24 @@ Underlying Go kind: `string` (no struct fields).
 | `action` | [appwire.ProvisionResultAction](#provisionresultaction) |  |  |
 | `reason` | string | yes |  |
 | `instanceName` | string | yes |  |
+
+
+### `ProvisionMCPServerPayload`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `rawJson` | jsontext.Value |  |  |
+| `overwrite` | bool | yes |  |
+
+
+### `ProvisionProviderDigest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `sha256` | string |  |  |
+| `hasAuthoredCredential` | bool | yes |  |
 
 
 ### `ProvisionReport`
@@ -3722,6 +3815,24 @@ Underlying Go kind: `string` (no struct fields).
 ### `ProvisionResultAction`
 
 Underlying Go kind: `string` (no struct fields).
+
+
+### `ProvisionSkillFile`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `relPath` | string |  |  |
+| `contentBase64` | string |  |  |
+| `executable` | bool | yes |  |
+
+
+### `ProvisionSkillPayload`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `files` | [][appwire.ProvisionSkillFile](#provisionskillfile) |  |  |
+| `overwrite` | bool | yes |  |
 
 
 ### `QueueState`

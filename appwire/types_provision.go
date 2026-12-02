@@ -1,5 +1,7 @@
 package appwire
 
+import "encoding/json"
+
 // ProvisionCategory names the family a provisioning item belongs to. It is a
 // closed wire vocabulary: every item carries exactly one of these values.
 type ProvisionCategory string
@@ -70,4 +72,109 @@ type ProvisionReport struct {
 	ActionNeeded   int                   `json:"actionNeeded"`
 	Items          []ProvisionItemResult `json:"items,omitempty"`
 	ItemsTruncated bool                  `json:"itemsTruncated,omitempty"`
+}
+
+// ProvisionProviderDigest identifies one authored providers.toml entry by its
+// canonical digest. HasAuthoredCredential says whether the entry itself names
+// a credential source, never what that source is.
+type ProvisionProviderDigest struct {
+	Name                  string `json:"name"`
+	SHA256                string `json:"sha256"`
+	HasAuthoredCredential bool   `json:"hasAuthoredCredential,omitempty"`
+}
+
+// ProvisionAuthSummary is one instance's credential state as the host resolves
+// it. ConfigRevision is the keyed revision a credential write fences against,
+// never a secret value.
+type ProvisionAuthSummary struct {
+	Instance       string `json:"instance"`
+	Implicit       bool   `json:"implicit,omitempty"`
+	AuthScheme     string `json:"authScheme,omitempty"`
+	ActiveSource   string `json:"activeSource"`
+	HasStoredFile  bool   `json:"hasStoredFile,omitempty"`
+	HasStoredOAuth bool   `json:"hasStoredOAuth,omitempty"`
+	ConfigRevision string `json:"configRevision,omitempty"`
+}
+
+// ProvisionDigestEntry identifies one host-owned user-file item (a global
+// MCP server, a skill, or a command) by its deterministic digest.
+type ProvisionDigestEntry struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+}
+
+// HostProvisionInspectResponse is the secret-free inventory a host serves to
+// its controller over the attach bridge. Every digest describes content the
+// host already holds; no raw credential, provider TOML, or MCP server body
+// crosses the wire.
+type HostProvisionInspectResponse struct {
+	ConfigRootAvailable    bool                      `json:"configRootAvailable"`
+	ProvidersWritesRefused bool                      `json:"providersWritesRefused"`
+	ProvidersDiagnostics   []string                  `json:"providersDiagnostics,omitempty"`
+	ProvidersDefault       string                    `json:"providersDefault,omitempty"`
+	Providers              []ProvisionProviderDigest `json:"providers"`
+	ProviderGlobsSHA256    string                    `json:"providerGlobsSha256,omitempty"`
+	Auth                   []ProvisionAuthSummary    `json:"auth"`
+	Marketplaces           []MarketplaceEntry        `json:"marketplaces"`
+	Plugins                []PluginEntry             `json:"plugins"`
+	AgentsDocExists        bool                      `json:"agentsDocExists"`
+	AgentsDocSHA256        string                    `json:"agentsDocSha256,omitempty"`
+	LaunchGlobal           *LaunchConfigLayer        `json:"launchGlobal,omitempty"`
+	MCPServers             []ProvisionDigestEntry    `json:"mcpServers"`
+	Skills                 []ProvisionDigestEntry    `json:"skills"`
+	Commands               []ProvisionDigestEntry    `json:"commands"`
+	// Warnings reports items the host could not read or describe while still
+	// serving every healthy sibling.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// ProvisionMCPServerPayload is one incoming global mcp.json server entry. The
+// raw JSON is merged verbatim; env and header values never come back in a
+// response.
+type ProvisionMCPServerPayload struct {
+	Name      string          `json:"name"`
+	RawJSON   json.RawMessage `json:"rawJson"`
+	Overwrite bool            `json:"overwrite,omitempty"`
+}
+
+// ProvisionSkillFile is one file in an incoming skill directory. Content
+// travels base64-encoded so the payload is JSON-safe.
+type ProvisionSkillFile struct {
+	RelPath       string `json:"relPath"`
+	ContentBase64 string `json:"contentBase64"`
+	Executable    bool   `json:"executable,omitempty"`
+}
+
+// ProvisionSkillPayload is one incoming user skill directory.
+type ProvisionSkillPayload struct {
+	Name      string               `json:"name"`
+	Files     []ProvisionSkillFile `json:"files"`
+	Overwrite bool                 `json:"overwrite,omitempty"`
+}
+
+// ProvisionCommandPayload is one incoming user command file.
+type ProvisionCommandPayload struct {
+	Name      string `json:"name"`
+	Content   string `json:"content"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+}
+
+// HostProvisionApplyConfigParams is the controller's request to merge selected
+// providers.toml entries and user files into the host's own configuration.
+// ProvidersTOML carries canonical registry.MarshalConfig bytes for the selected
+// authored subset only.
+type HostProvisionApplyConfigParams struct {
+	ProvidersTOML      string                      `json:"providersToml,omitempty"`
+	ProvidersOverwrite map[string]bool             `json:"providersOverwrite,omitempty"`
+	OverwriteDefault   bool                        `json:"overwriteDefault,omitempty"`
+	OverwriteGlobs     bool                        `json:"overwriteGlobs,omitempty"`
+	MCPServers         []ProvisionMCPServerPayload `json:"mcpServers,omitempty"`
+	Skills             []ProvisionSkillPayload     `json:"skills,omitempty"`
+	Commands           []ProvisionCommandPayload   `json:"commands,omitempty"`
+}
+
+// HostProvisionApplyConfigResponse is the secret-free per-item outcome of an
+// applyConfig call.
+type HostProvisionApplyConfigResponse struct {
+	Results []ProvisionItemResult `json:"results"`
 }
