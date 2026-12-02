@@ -204,5 +204,17 @@
       "status": "completed",
       "steeringKind": "notification"
     }
+  },
+  {
+    "case": "job-watch-exit-nonzero",
+    "note": "A job-targeted watch delivers the finished job's own identity; the watched job exited 1, so the watch frame carries a nonzero exit.",
+    "item": {
+      "type": "steering",
+      "id": "item_steering_18",
+      "turnId": "turn_1",
+      "text": "\u003cjob-notification job_id=\"job_8\" event=\"command_exited_nonzero\" job_type=\"shell\" description=\"Race detector pass\" status=\"command_exited_nonzero\" reason=\"exit_nonzero\" intent=\"Run the tree tests under -race\" output_bytes=\"96\" exit_code=\"1\" transcript_ref=\"job:job_8\" watch_id=\"watch_1\"\u003e\nJob job_8 command_exited_nonzero. Complete output below.\nexcerpt:\n--- FAIL: TestTreeSettle (0.02s)\n    tree_test.go:88: drain ran before settle\nFAIL\n\u003c/job-notification\u003e",
+      "status": "completed",
+      "steeringKind": "notification"
+    }
   }
 ]

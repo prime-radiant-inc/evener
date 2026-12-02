@@ -46,7 +46,8 @@ export type NotificationWireCase =
   | "job-shell-cancelled"
   | "job-shell-attention"
   | "job-pair"
-  | "job-watch-send";
+  | "job-watch-send"
+  | "job-watch-exit-nonzero";
 
 /** notificationWireItem returns the steering item the daemon sends for one recorded case. */
 export function notificationWireItem(name: NotificationWireCase): ThreadItem {

@@ -451,7 +451,13 @@ func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool
 		kind := elementKind
 		attrs := parseQuotedAttrs(text[match[4]:match[5]])
 		status := strings.ToLower(strings.TrimSpace(envvars.FirstNonEmpty(attrs["status"], attrs["event"])))
-		if status == "watch" || kind == "watch" || kind == "watch-send" {
+		// A watch delivery is a watch whether it names itself by element, by the
+		// watch event, or only by the watch_id the producer stamps on a
+		// job-targeted fire that carries the watched job's own identity.
+		watchDelivery := status == "watch" || status == "watch_send" || status == "watch-send" ||
+			kind == "watch" || kind == "watch-send" ||
+			strings.TrimSpace(attrs["watch_id"]) != ""
+		if watchDelivery {
 			kind = "watch"
 		}
 		switch delegateTerminalOutcome(elementKind, attrs, notificationPayload(text, elementKind, match[1])) {
@@ -508,6 +514,12 @@ func delegateTerminalOutcome(elementKind string, attrs map[string]string, body s
 }
 
 func notificationTone(kind string, attrs map[string]string, status string) string {
+	if kind == "watch" {
+		// A firing watch is the expected outcome even when its frame carries
+		// the watched job's own nonzero exit: the watch delivered, and the
+		// job's ending is what it observed.
+		return "neutral"
+	}
 	switch {
 	case status == "command_exited_nonzero",
 		status == "command_killed",
