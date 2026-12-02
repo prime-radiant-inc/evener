@@ -56,8 +56,6 @@ func MergePortableLaunchLayer(
 		{"sandbox", portable.Sandbox, merged.Sandbox, func(v string) { merged.Sandbox = v }},
 		{"commit_provenance", portable.CommitProvenance, merged.CommitProvenance, func(v string) { merged.CommitProvenance = v }},
 		{"export_atif_provider_handles", portable.ExportATIFProviderHandles, merged.ExportATIFProviderHandles, func(v string) { merged.ExportATIFProviderHandles = v }},
-		{"system_prompt_mode", portable.SystemPromptMode, merged.SystemPromptMode, func(v string) { merged.SystemPromptMode = v }},
-		{"system_prompt_append_mode", portable.SystemPromptAppendMode, merged.SystemPromptAppendMode, func(v string) { merged.SystemPromptAppendMode = v }},
 	} {
 		if !selectedFields[field.name] || strings.TrimSpace(field.local) == "" {
 			continue
@@ -120,45 +118,31 @@ func MergePortableLaunchLayer(
 		}
 	}
 
-	if selectedFields["system_prompt_text"] && strings.TrimSpace(portable.SystemPromptText) != "" {
-		// Inline text replaces a file-backed prompt only under an explicit
-		// overwrite. The path and the legacy append list name files on the
-		// host, so they are cleared together with the switch to inline.
-		switch {
-		case merged.SystemPromptMode == "inline" && merged.SystemPromptText == portable.SystemPromptText:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: ActionUnchanged})
-		case merged.SystemPromptText == "" && merged.SystemPromptMode != "file":
-			merged.SystemPromptText = portable.SystemPromptText
-			merged.SystemPromptMode = "inline"
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: ActionAdded})
-		case overwriteFields["system_prompt_text"]:
-			merged.SystemPromptText = portable.SystemPromptText
-			merged.SystemPromptMode = "inline"
-			merged.SystemPromptFile = ""
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: ActionUpdated})
-		default:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: ActionSkipped, Reason: launchFieldConflictReason})
-		}
+	// A legacy append list and a file path are file-backed state even when the
+	// mode is unset: they name files only the host can read.
+	remotePromptMode := remote.SystemPromptMode
+	if remotePromptMode == "" && remote.SystemPromptFile != "" {
+		remotePromptMode = "file"
 	}
-
-	if selectedFields["system_prompt_append_text"] && strings.TrimSpace(portable.SystemPromptAppendText) != "" {
-		switch {
-		case merged.SystemPromptAppendMode == "inline" && merged.SystemPromptAppendText == portable.SystemPromptAppendText:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: ActionUnchanged})
-		case merged.SystemPromptAppendText == "" && merged.SystemPromptAppendFile == "" && len(merged.SystemPromptAppend) == 0:
-			merged.SystemPromptAppendText = portable.SystemPromptAppendText
+	remoteAppendMode := remote.SystemPromptAppendMode
+	if remoteAppendMode == "" && (remote.SystemPromptAppendFile != "" || len(remote.SystemPromptAppend) > 0) {
+		remoteAppendMode = "file"
+	}
+	outcomes = append(outcomes, mergePromptGroup("system_prompt_mode", "system_prompt_text",
+		remotePromptMode, merged.SystemPromptText, portable.SystemPromptText,
+		selectedFields, overwriteFields, func(text string) {
+			merged.SystemPromptMode = "inline"
+			merged.SystemPromptText = text
+			merged.SystemPromptFile = ""
+		})...)
+	outcomes = append(outcomes, mergePromptGroup("system_prompt_append_mode", "system_prompt_append_text",
+		remoteAppendMode, merged.SystemPromptAppendText, portable.SystemPromptAppendText,
+		selectedFields, overwriteFields, func(text string) {
 			merged.SystemPromptAppendMode = "inline"
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: ActionAdded})
-		case overwriteFields["system_prompt_append_text"]:
-			merged.SystemPromptAppendText = portable.SystemPromptAppendText
-			merged.SystemPromptAppendMode = "inline"
+			merged.SystemPromptAppendText = text
 			merged.SystemPromptAppendFile = ""
 			merged.SystemPromptAppend = nil
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: ActionUpdated})
-		default:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: ActionSkipped, Reason: launchFieldConflictReason})
-		}
-	}
+		})...)
 
 	if selectedFields["env"] && len(portable.Env) > 0 {
 		if merged.Env == nil {
@@ -220,6 +204,61 @@ func planLaunchMerge[T comparable](
 		return LaunchMergeOutcome{Field: field, Action: ActionUpdated}, true
 	default:
 		return LaunchMergeOutcome{Field: field, Action: ActionSkipped, Reason: launchFieldConflictReason}, false
+	}
+}
+
+// mergePromptGroup decides one prompt family's fields together. A mode alone
+// names nothing the host can read, and writing inline text clears the file the
+// host would otherwise read, so the family switches to inline only when both
+// fields are selected, and displaces a file-backed host prompt only when both
+// selected fields carry overwrite.
+func mergePromptGroup(
+	modeField, textField, remoteMode, remoteText, portableText string,
+	selectedFields, overwriteFields map[string]bool, setInline func(text string),
+) []LaunchMergeOutcome {
+	modeSelected := selectedFields[modeField]
+	textSelected := selectedFields[textField]
+	if !modeSelected && !textSelected {
+		return nil
+	}
+	if remoteMode == "inline" {
+		var outcomes []LaunchMergeOutcome
+		if modeSelected {
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: modeField, Action: ActionUnchanged})
+		}
+		if textSelected && strings.TrimSpace(portableText) != "" {
+			switch {
+			case remoteText == portableText:
+				outcomes = append(outcomes, LaunchMergeOutcome{Field: textField, Action: ActionUnchanged})
+			case overwriteFields[textField]:
+				setInline(portableText)
+				outcomes = append(outcomes, LaunchMergeOutcome{Field: textField, Action: ActionUpdated})
+			default:
+				outcomes = append(outcomes, LaunchMergeOutcome{Field: textField, Action: ActionSkipped, Reason: launchFieldConflictReason})
+			}
+		}
+		return outcomes
+	}
+	permitted := modeSelected && textSelected && strings.TrimSpace(portableText) != "" &&
+		(remoteMode == "" || (overwriteFields[modeField] && overwriteFields[textField]))
+	if !permitted {
+		var outcomes []LaunchMergeOutcome
+		if modeSelected {
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: modeField, Action: ActionSkipped, Reason: launchFieldConflictReason})
+		}
+		if textSelected {
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: textField, Action: ActionSkipped, Reason: launchFieldConflictReason})
+		}
+		return outcomes
+	}
+	action := ActionAdded
+	if remoteMode != "" {
+		action = ActionUpdated
+	}
+	setInline(portableText)
+	return []LaunchMergeOutcome{
+		{Field: modeField, Action: action},
+		{Field: textField, Action: action},
 	}
 }
 

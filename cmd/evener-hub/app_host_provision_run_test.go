@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,14 +114,14 @@ func awaitProvisionSignal(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// waitProvisionGateReleased polls the host gate until it is free: the worker
+// waitHostGateReleased polls the host gate until it is free: the worker
 // releases it after it settles the record, so a state check alone does not
 // order the release before this assertion.
-func waitProvisionGateReleased(t *testing.T, fixture *provisionRunFixture) {
+func waitHostGateReleased(t *testing.T, gate hostops.Gate, host string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		release, err := fixture.manager.cfg.gate.TryAcquire(fixture.entry.Name, hostops.Holder{
+		release, err := gate.TryAcquire(host, hostops.Holder{
 			Kind: hostops.HolderManager, Activity: "test",
 		})
 		if err == nil {
@@ -132,6 +133,16 @@ func waitProvisionGateReleased(t *testing.T, fixture *provisionRunFixture) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func waitProvisionGateReleased(t *testing.T, fixture *provisionRunFixture) {
+	t.Helper()
+	waitHostGateReleased(t, fixture.manager.cfg.gate, fixture.entry.Name)
+}
+
+func waitPlanGateReleased(t *testing.T, fixture *provisionPlanFixture) {
+	t.Helper()
+	waitHostGateReleased(t, fixture.manager.cfg.gate, fixture.hostEntry.Name)
 }
 
 // TestProvisionRun_ValidationAndDedupReplay pins the admission refusals and
@@ -386,6 +397,16 @@ func newProvisionWorkerFixture(
 ) (*provisionPlanFixture, string) {
 	t.Helper()
 	client, calls, _ := newScriptedAdminClient(t, handle)
+	return newProvisionWorkerStoreFixture(t, client, calls)
+}
+
+// newProvisionWorkerStoreFixture is the worker fixture over a caller-scripted
+// remote client, so a test that holds one request can still be answered for
+// the requests after it.
+func newProvisionWorkerStoreFixture(
+	t *testing.T, client *appwire.Client, calls func() []hostAdminCall,
+) (*provisionPlanFixture, string) {
+	t.Helper()
 	var storePath string
 	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, nil,
 		func(cfg *hubcore.WebConfig, f *provisionPlanFixture) {
@@ -912,6 +933,228 @@ func TestProvisionWorker_MarketplaceListFailureBlocksPlugins(t *testing.T) {
 	}
 	if item := recordItem(t, report, "plugin:p@m"); item.Action != appwire.ProvisionResultSkipped {
 		t.Fatalf("plugin:p@m action = %q, want skipped", item.Action)
+	}
+}
+
+// TestProvisionWorker_StalledMarketplaceFetchTimesOutAndReleasesGate pins the
+// per-RPC bound on remote work: a fetch the host never answers fails its own
+// item instead of holding the host gate for the controller's lifetime. The
+// provider added before it stays in the report, the plugin that depends on the
+// stalled marketplace is skipped without a dial, and the gate is free again.
+func TestProvisionWorker_StalledMarketplaceFetchTimesOutAndReleasesGate(t *testing.T) {
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFetch := func() { releaseOnce.Do(func() { close(release) }) }
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerHostProvisionApplyConfig:
+			return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: []appwire.ProvisionItemResult{
+				workerResult("provider:lunaroute", appwire.ProvisionCategoryProviders, "lunaroute", appwire.ProvisionResultAdded),
+			}}}
+		case appwire.MethodEvenerMarketplaceList:
+			return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+		case appwire.MethodEvenerMarketplaceAdd:
+			// A host that accepted the request but never answers it.
+			<-release
+			return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+		case appwire.MethodEvenerPluginList:
+			return hostAdminReply{result: appwire.PluginListResponse{}}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+	client, calls, _ := scriptedAdminRemote(t, handle, true)
+	fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
+	// Registered after the fixture so it runs before the fixture's own
+	// cleanup, which waits for the scripted server to drain.
+	t.Cleanup(releaseFetch)
+	previousTimeout := provisionPluginFetchTimeout
+	provisionPluginFetchTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { provisionPluginFetchTimeout = previousTimeout })
+
+	resp, err := fixture.provisioner.Run(context.Background(), appwire.HostProvisionRunParams{
+		Name:          fixture.hostEntry.Name,
+		OperationID:   "worker-stalled-marketplace-fetch",
+		Generation:    fixture.hostEntry.Generation,
+		IncarnationID: fixture.hostEntry.IncarnationID,
+		Selections: []appwire.ProvisionSelection{
+			{ID: "provider:lunaroute"},
+			{ID: "marketplace:m"},
+			{ID: "plugin:p@m"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// A stalled fetch must settle the run on its own bound, so this wait is
+	// deliberately shorter than the ordinary terminal wait.
+	deadline := time.Now().Add(5 * time.Second)
+	var record hostops.Record
+	var ok bool
+	for {
+		record, ok = fixture.store.Record(resp.ID)
+		if ok {
+			switch record.State {
+			case hostops.StateComplete, hostops.StateFailed, hostops.StateInterrupted:
+				goto settled
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("provision operation %s did not settle while a remote fetch stalled; last record = %+v", resp.ID, record)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+settled:
+	if record.State != hostops.StateFailed {
+		t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if item := recordItem(t, report, "provider:lunaroute"); item.Action != appwire.ProvisionResultAdded {
+		t.Fatalf("provider:lunaroute action = %q, want the item completed before the stall retained", item.Action)
+	}
+	if item := recordItem(t, report, "marketplace:m"); item.Action != appwire.ProvisionResultFailed {
+		t.Fatalf("marketplace:m action = %q, want failed", item.Action)
+	}
+	if item := recordItem(t, report, "plugin:p@m"); item.Action != appwire.ProvisionResultSkipped {
+		t.Fatalf("plugin:p@m action = %q, want skipped", item.Action)
+	}
+	if methodIndex(fixture.calls(), appwire.MethodEvenerPluginInstall) >= 0 {
+		t.Fatal("the worker installed a plugin from a marketplace that never applied")
+	}
+	waitPlanGateReleased(t, fixture)
+}
+
+// TestProvisionWorker_SkipsPluginInstallWhenRemoteMarketplaceSourceDiffers
+// pins the source fence on an install: a plugin selected without its
+// marketplace installs only when the host registers that marketplace name with
+// the controller's own source. A marketplace edited earlier in the same run
+// satisfies the fence.
+func TestProvisionWorker_SkipsPluginInstallWhenRemoteMarketplaceSourceDiffers(t *testing.T) {
+	otherSource := appwire.MarketplaceSourceInput{Kind: "github", Repo: "someone-else/repo"}
+	newScriptedHandle := func() func(string, json.RawMessage) hostAdminReply {
+		return func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerMarketplaceList:
+				return hostAdminReply{result: appwire.MarketplaceListResponse{Marketplaces: []appwire.MarketplaceEntry{
+					{Name: "m", Source: otherSource},
+				}}}
+			case appwire.MethodEvenerMarketplaceEdit:
+				return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+			case appwire.MethodEvenerPluginList:
+				return hostAdminReply{result: appwire.PluginListResponse{}}
+			case appwire.MethodEvenerPluginInstall:
+				return hostAdminReply{result: appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
+					{Plugin: "p", Marketplace: "m", Enabled: true},
+				}}}
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+	}
+
+	t.Run("plugin alone is skipped", func(t *testing.T) {
+		fixture, _ := newProvisionWorkerFixture(t, newScriptedHandle())
+		record := runProvisionSelections(t, fixture, "worker-remote-source-mismatch", []appwire.ProvisionSelection{
+			{ID: "plugin:p@m"},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		if item := recordItem(t, report, "plugin:p@m"); item.Action != appwire.ProvisionResultSkipped {
+			t.Fatalf("plugin:p@m action = %q, want skipped (reason %q)", item.Action, item.Reason)
+		}
+		for _, method := range []string{appwire.MethodEvenerPluginInstall, appwire.MethodEvenerMarketplaceEdit} {
+			if methodIndex(fixture.calls(), method) >= 0 {
+				t.Fatalf("the worker dialed %s for a plugin whose remote marketplace source differs", method)
+			}
+		}
+	})
+
+	t.Run("selected marketplace overwrite satisfies the fence", func(t *testing.T) {
+		fixture, _ := newProvisionWorkerFixture(t, newScriptedHandle())
+		record := runProvisionSelections(t, fixture, "worker-remote-source-overwrite", []appwire.ProvisionSelection{
+			{ID: "marketplace:m", Overwrite: true},
+			{ID: "plugin:p@m"},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		if item := recordItem(t, report, "marketplace:m"); item.Action != appwire.ProvisionResultUpdated {
+			t.Fatalf("marketplace:m action = %q, want updated", item.Action)
+		}
+		if item := recordItem(t, report, "plugin:p@m"); item.Action != appwire.ProvisionResultAdded {
+			t.Fatalf("plugin:p@m action = %q, want added", item.Action)
+		}
+		if methodIndex(fixture.calls(), appwire.MethodEvenerPluginInstall) < 0 {
+			t.Fatal("the worker never installed a plugin whose marketplace it had just replaced with the controller's source")
+		}
+	})
+}
+
+// TestProvisionWorker_ExistingPluginFlagsRespectOverwrite pins the flag
+// reconciliation of an already-installed plugin: differing enable and
+// auto-upgrade state is left alone unless the selection asks for an overwrite.
+func TestProvisionWorker_ExistingPluginFlagsRespectOverwrite(t *testing.T) {
+	flagMethods := []string{
+		appwire.MethodEvenerPluginEnable,
+		appwire.MethodEvenerPluginDisable,
+		appwire.MethodEvenerPluginSetAutoUpgrade,
+	}
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerMarketplaceList:
+			return hostAdminReply{result: appwire.MarketplaceListResponse{Marketplaces: []appwire.MarketplaceEntry{
+				{Name: "m", Source: appwire.MarketplaceSourceInput{Kind: "github", Repo: "owner/repo"}},
+			}}}
+		case appwire.MethodEvenerPluginList:
+			return hostAdminReply{result: appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
+				{Plugin: "p", Marketplace: "m", Enabled: false, AutoUpgrade: true},
+			}}}
+		case appwire.MethodEvenerPluginEnable, appwire.MethodEvenerPluginDisable, appwire.MethodEvenerPluginSetAutoUpgrade:
+			return hostAdminReply{result: appwire.PluginListResponse{}}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+
+	for _, tc := range []struct {
+		name        string
+		overwrite   bool
+		wantAction  appwire.ProvisionResultAction
+		wantMutated bool
+	}{
+		{"without overwrite", false, appwire.ProvisionResultSkipped, false},
+		{"with overwrite", true, appwire.ProvisionResultUpdated, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, _ := newProvisionWorkerFixture(t, handle)
+			record := runProvisionSelections(t, fixture, "worker-plugin-flags-"+tc.name, []appwire.ProvisionSelection{
+				{ID: "plugin:p@m", Overwrite: tc.overwrite},
+			})
+			if record.State != hostops.StateComplete {
+				t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+			}
+			report := record.Provision
+			assertCountsMatchItems(t, report)
+			if item := recordItem(t, report, "plugin:p@m"); item.Action != tc.wantAction {
+				t.Fatalf("plugin:p@m action = %q, want %q (reason %q)", item.Action, tc.wantAction, item.Reason)
+			}
+			calls := fixture.calls()
+			mutated := false
+			for _, method := range flagMethods {
+				if methodIndex(calls, method) >= 0 {
+					mutated = true
+				}
+			}
+			if mutated != tc.wantMutated {
+				t.Fatalf("the worker mutated the installed plugin's flags = %v, want %v: %+v", mutated, tc.wantMutated, calls)
+			}
+		})
 	}
 }
 

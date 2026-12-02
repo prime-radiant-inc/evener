@@ -19,7 +19,21 @@ var (
 	gitMkdirAll = os.MkdirAll
 	gitRun      = git
 	gitStdout   = gitStdoutImpl
+
+	// gitCommandTimeout bounds one git invocation whose caller supplied no
+	// deadline of its own. A stalled remote fetch must not hold its caller
+	// open indefinitely.
+	gitCommandTimeout = 2 * time.Minute
 )
+
+// withDefaultGitTimeout gives ctx git's default bound when it has none of its
+// own. A caller's deadline always wins: it is never shortened or replaced.
+func withDefaultGitTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, gitCommandTimeout)
+}
 
 func gitAvailable() bool {
 	_, err := gitLookPath("git")
@@ -27,6 +41,8 @@ func gitAvailable() bool {
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := withDefaultGitTimeout(ctx)
+	defer cancel()
 	// Disable git remote-helper transports that execute arbitrary commands
 	// (ext::/fd::), since URLs may come from untrusted marketplace manifests.
 	full := append([]string{"-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never"}, args...)
@@ -58,6 +74,8 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // gitStdout answers with git's standard output alone, keeping diagnostic
 // writes to standard error (trace lines, warnings) out of the answer.
 func gitStdoutImpl(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := withDefaultGitTimeout(ctx)
+	defer cancel()
 	// Keep the same command shape as git: the transport guards, the same
 	// directory and environment, and the same cancellation behavior.
 	full := append([]string{"-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never"}, args...)

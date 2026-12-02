@@ -10,7 +10,8 @@ import (
 // TestMergePortableLaunchLayer_PreservesRemotePaths pins the merge boundary:
 // only selected portable fields change, and the host's own path lists and
 // file-backed prompt paths survive untouched. Switching a file-backed prompt
-// to inline text is the one deliberate exception, and only under overwrite.
+// to inline text is the one deliberate exception: it takes the mode and the
+// text together, and only under overwrite.
 func TestMergePortableLaunchLayer_PreservesRemotePaths(t *testing.T) {
 	remote := launchconfig.Layer{
 		Model:                  "old-model",
@@ -46,11 +47,13 @@ func TestMergePortableLaunchLayer_PreservesRemotePaths(t *testing.T) {
 	}
 	selected := map[string]bool{
 		"model": true, "env": true, "model_fallbacks": true,
-		"system_prompt_text": true, "system_prompt_append_text": true,
+		"system_prompt_mode": true, "system_prompt_text": true,
+		"system_prompt_append_mode": true, "system_prompt_append_text": true,
 	}
 	overwrite := map[string]bool{
 		"model": true, "env": true,
-		"system_prompt_text": true, "system_prompt_append_text": true,
+		"system_prompt_mode": true, "system_prompt_text": true,
+		"system_prompt_append_mode": true, "system_prompt_append_text": true,
 	}
 
 	merged, outcomes := MergePortableLaunchLayer(remote, local, selected, overwrite)
@@ -135,4 +138,129 @@ func hasLaunchOutcome(outcomes []LaunchMergeOutcome, field, action string) bool 
 		}
 	}
 	return false
+}
+
+// TestMergePortableLaunchLayer_MergesEachPromptFamilyAsAUnit pins the prompt
+// contract: a prompt's mode and text travel together, because the mode alone
+// names nothing the host can read and switching to inline text clears the
+// file-backed prompt it replaces. The legacy file list is file-backed state
+// even without a mode.
+func TestMergePortableLaunchLayer_MergesEachPromptFamilyAsAUnit(t *testing.T) {
+	localAppend := launchconfig.Layer{SystemPromptAppendMode: "inline", SystemPromptAppendText: "local append"}
+	localPrompt := launchconfig.Layer{SystemPromptMode: "inline", SystemPromptText: "local prompt"}
+
+	t.Run("legacy append mode alone is skipped", func(t *testing.T) {
+		remote := launchconfig.Layer{SystemPromptAppend: []string{"/host/append.md"}}
+		merged, outcomes := MergePortableLaunchLayer(remote, localAppend,
+			map[string]bool{"system_prompt_append_mode": true}, nil)
+		if !hasLaunchOutcome(outcomes, "system_prompt_append_mode", ActionSkipped) {
+			t.Fatalf("outcomes = %+v, want the append mode skipped", outcomes)
+		}
+		if merged.SystemPromptAppendMode != "" || !slices.Equal(merged.SystemPromptAppend, []string{"/host/append.md"}) {
+			t.Fatalf("append = mode %q legacy %v, want the host's legacy list untouched",
+				merged.SystemPromptAppendMode, merged.SystemPromptAppend)
+		}
+	})
+
+	t.Run("legacy append mode alone stays skipped under overwrite", func(t *testing.T) {
+		remote := launchconfig.Layer{SystemPromptAppend: []string{"/host/append.md"}}
+		merged, outcomes := MergePortableLaunchLayer(remote, localAppend,
+			map[string]bool{"system_prompt_append_mode": true},
+			map[string]bool{"system_prompt_append_mode": true})
+		if !hasLaunchOutcome(outcomes, "system_prompt_append_mode", ActionSkipped) {
+			t.Fatalf("outcomes = %+v, want the append mode skipped without its text", outcomes)
+		}
+		if !slices.Equal(merged.SystemPromptAppend, []string{"/host/append.md"}) {
+			t.Fatalf("legacy append = %v, want the host's list preserved", merged.SystemPromptAppend)
+		}
+	})
+
+	t.Run("legacy append mode and text switch to inline under overwrite", func(t *testing.T) {
+		remote := launchconfig.Layer{SystemPromptAppend: []string{"/host/append.md"}}
+		merged, outcomes := MergePortableLaunchLayer(remote, localAppend,
+			map[string]bool{"system_prompt_append_mode": true, "system_prompt_append_text": true},
+			map[string]bool{"system_prompt_append_mode": true, "system_prompt_append_text": true})
+		for _, field := range []string{"system_prompt_append_mode", "system_prompt_append_text"} {
+			if !hasLaunchOutcome(outcomes, field, ActionUpdated) {
+				t.Fatalf("outcomes = %+v, want %s updated", outcomes, field)
+			}
+		}
+		if merged.SystemPromptAppendMode != "inline" || merged.SystemPromptAppendText != "local append" ||
+			merged.SystemPromptAppend != nil {
+			t.Fatalf("append = mode %q text %q legacy %v, want inline text with the legacy list cleared",
+				merged.SystemPromptAppendMode, merged.SystemPromptAppendText, merged.SystemPromptAppend)
+		}
+	})
+
+	t.Run("prompt text alone does not displace a file-backed prompt", func(t *testing.T) {
+		remote := launchconfig.Layer{SystemPromptMode: "file", SystemPromptFile: "/host/prompt.md"}
+		merged, outcomes := MergePortableLaunchLayer(remote, localPrompt,
+			map[string]bool{"system_prompt_text": true},
+			map[string]bool{"system_prompt_text": true})
+		if !hasLaunchOutcome(outcomes, "system_prompt_text", ActionSkipped) {
+			t.Fatalf("outcomes = %+v, want the prompt text skipped without its mode", outcomes)
+		}
+		if merged.SystemPromptMode != "file" || merged.SystemPromptFile != "/host/prompt.md" || merged.SystemPromptText != "" {
+			t.Fatalf("prompt = mode %q file %q text %q, want the host's file-backed prompt untouched",
+				merged.SystemPromptMode, merged.SystemPromptFile, merged.SystemPromptText)
+		}
+	})
+
+	t.Run("file-backed prompt switches to inline with both fields under overwrite", func(t *testing.T) {
+		remote := launchconfig.Layer{SystemPromptMode: "file", SystemPromptFile: "/host/prompt.md"}
+		merged, outcomes := MergePortableLaunchLayer(remote, localPrompt,
+			map[string]bool{"system_prompt_mode": true, "system_prompt_text": true},
+			map[string]bool{"system_prompt_mode": true, "system_prompt_text": true})
+		for _, field := range []string{"system_prompt_mode", "system_prompt_text"} {
+			if !hasLaunchOutcome(outcomes, field, ActionUpdated) {
+				t.Fatalf("outcomes = %+v, want %s updated", outcomes, field)
+			}
+		}
+		if merged.SystemPromptMode != "inline" || merged.SystemPromptText != "local prompt" || merged.SystemPromptFile != "" {
+			t.Fatalf("prompt = mode %q text %q file %q, want inline text with the file path cleared",
+				merged.SystemPromptMode, merged.SystemPromptText, merged.SystemPromptFile)
+		}
+	})
+
+	t.Run("file-backed prompt survives a mode and text pair without overwrite", func(t *testing.T) {
+		remote := launchconfig.Layer{SystemPromptMode: "file", SystemPromptFile: "/host/prompt.md"}
+		merged, outcomes := MergePortableLaunchLayer(remote, localPrompt,
+			map[string]bool{"system_prompt_mode": true, "system_prompt_text": true}, nil)
+		for _, field := range []string{"system_prompt_mode", "system_prompt_text"} {
+			if !hasLaunchOutcome(outcomes, field, ActionSkipped) {
+				t.Fatalf("outcomes = %+v, want %s skipped without overwrite", outcomes, field)
+			}
+		}
+		if merged.SystemPromptMode != "file" || merged.SystemPromptFile != "/host/prompt.md" || merged.SystemPromptText != "" {
+			t.Fatalf("prompt = mode %q file %q text %q, want the host's file-backed prompt untouched",
+				merged.SystemPromptMode, merged.SystemPromptFile, merged.SystemPromptText)
+		}
+	})
+
+	t.Run("prompt text alone updates an inline prompt", func(t *testing.T) {
+		remote := launchconfig.Layer{SystemPromptMode: "inline", SystemPromptText: "host prompt"}
+		merged, outcomes := MergePortableLaunchLayer(remote, localPrompt,
+			map[string]bool{"system_prompt_text": true},
+			map[string]bool{"system_prompt_text": true})
+		if !hasLaunchOutcome(outcomes, "system_prompt_text", ActionUpdated) {
+			t.Fatalf("outcomes = %+v, want the prompt text updated", outcomes)
+		}
+		if merged.SystemPromptMode != "inline" || merged.SystemPromptText != "local prompt" {
+			t.Fatalf("prompt = mode %q text %q, want the inline prompt updated", merged.SystemPromptMode, merged.SystemPromptText)
+		}
+	})
+
+	t.Run("empty host prompt takes both fields without overwrite", func(t *testing.T) {
+		merged, outcomes := MergePortableLaunchLayer(launchconfig.Layer{}, localPrompt,
+			map[string]bool{"system_prompt_mode": true, "system_prompt_text": true}, nil)
+		for _, field := range []string{"system_prompt_mode", "system_prompt_text"} {
+			if !hasLaunchOutcome(outcomes, field, ActionAdded) {
+				t.Fatalf("outcomes = %+v, want %s added", outcomes, field)
+			}
+		}
+		if merged.SystemPromptMode != "inline" || merged.SystemPromptText != "local prompt" {
+			t.Fatalf("prompt = mode %q text %q, want the controller's inline prompt",
+				merged.SystemPromptMode, merged.SystemPromptText)
+		}
+	})
 }

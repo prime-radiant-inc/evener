@@ -80,6 +80,36 @@ func (p *hubHostProvisioner) executeProvisionWork(ctx context.Context, work prov
 	state.finish()
 }
 
+var (
+	// provisionRPCTimeout bounds one ordinary read or write to a host.
+	provisionRPCTimeout = 60 * time.Second
+	// provisionPluginFetchTimeout bounds a marketplace or plugin fetch: the
+	// host may clone a repository before it answers.
+	provisionPluginFetchTimeout = 3 * time.Minute
+)
+
+// provisionCallTimeout is the bound for one remote method.
+func provisionCallTimeout(method string) time.Duration {
+	switch method {
+	case appwire.MethodEvenerMarketplaceAdd, appwire.MethodEvenerMarketplaceEdit, appwire.MethodEvenerPluginInstall:
+		return provisionPluginFetchTimeout
+	}
+	return provisionRPCTimeout
+}
+
+// provisionMutatesHost reports whether method changes host state. A timed-out
+// mutation may have applied before its answer was lost, so anything that is not
+// a known read is reported as an unknown outcome rather than a plain refusal.
+func provisionMutatesHost(method string) bool {
+	switch method {
+	case appwire.MethodEvenerMarketplaceList, appwire.MethodEvenerPluginList,
+		appwire.MethodEvenerAuthStatus, appwire.MethodEvenerInstanceList,
+		appwire.MethodEvenerSettingsAgentsDocGet, appwire.MethodEvenerLaunchGetLayer:
+		return false
+	}
+	return true
+}
+
 // provisionRunState is one run's in-memory working set. Nothing here is
 // persisted except through flush's sanitized report and progress lines.
 type provisionRunState struct {
@@ -280,7 +310,19 @@ func (s *provisionRunState) interrupted() bool { return s.ctx.Err() != nil }
 func (s *provisionRunState) stop() bool { return s.interrupted() || s.disconnected }
 
 func (s *provisionRunState) call(params any, method string, out any) error {
-	return s.provisioner.remoteRead(s.ctx, s.remote, method, params, out)
+	callCtx, cancel := context.WithTimeout(s.ctx, provisionCallTimeout(method))
+	defer cancel()
+	err := s.provisioner.remoteRead(callCtx, s.remote, method, params, out)
+	if err == nil {
+		return nil
+	}
+	// The controller's own shutdown still cancels immediately and settles the
+	// run interrupted; only the bound this call added makes a stall a failed
+	// item.
+	if s.ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && provisionMutatesHost(method) {
+		return fmt.Errorf("remote %s timed out; outcome on host is unknown: %w", method, err)
+	}
+	return err
 }
 
 // applyConfig sends one bundle write and indexes the per-item results.
@@ -831,23 +873,27 @@ func (s *provisionRunState) runPlugins() {
 		localMarketplaces[entry.Name] = entry
 	}
 	blocked := map[string]bool{}
-	var remoteMarketplaces appwire.MarketplaceListResponse
+	// The host's marketplace registration decides where a plugin install
+	// would come from, so a plugin-only selection reads the list too.
+	var listedMarketplaces appwire.MarketplaceListResponse
 	var marketplaceListErr error
-	if len(marketplaces) > 0 {
-		if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerMarketplaceList, &remoteMarketplaces); err != nil {
-			for _, selection := range marketplaces {
-				blocked[strings.TrimPrefix(selection.ID, "marketplace:")] = true
-				s.record(appwire.ProvisionItemResult{
-					ID: selection.ID, Category: appwire.ProvisionCategoryPlugins,
-					Label:  strings.TrimPrefix(selection.ID, "marketplace:"),
-					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
-				})
-			}
-			marketplaceListErr = err
-			if s.failed(err) {
-				return
-			}
+	if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerMarketplaceList, &listedMarketplaces); err != nil {
+		for _, selection := range marketplaces {
+			blocked[strings.TrimPrefix(selection.ID, "marketplace:")] = true
+			s.record(appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryPlugins,
+				Label:  strings.TrimPrefix(selection.ID, "marketplace:"),
+				Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+			})
 		}
+		marketplaceListErr = err
+		if s.failed(err) {
+			return
+		}
+	}
+	remoteMarketplaces := make(map[string]appwire.MarketplaceEntry, len(listedMarketplaces.Marketplaces))
+	for _, entry := range listedMarketplaces.Marketplaces {
+		remoteMarketplaces[entry.Name] = entry
 	}
 	if marketplaceListErr == nil {
 		for _, selection := range marketplaces {
@@ -872,7 +918,7 @@ func (s *provisionRunState) runPlugins() {
 				blocked[name] = true
 				continue
 			}
-			remote, found := findMarketplace(remoteMarketplaces.Marketplaces, name)
+			remote, found := remoteMarketplaces[name]
 			switch {
 			case !found:
 				var resp appwire.MarketplaceListResponse
@@ -887,6 +933,7 @@ func (s *provisionRunState) runPlugins() {
 					continue
 				}
 				base.Action = appwire.ProvisionResultAdded
+				remoteMarketplaces[name] = appwire.MarketplaceEntry{Name: name, Source: local.Source}
 			case reflect.DeepEqual(remote.Source, local.Source):
 				base.Action = appwire.ProvisionResultUnchanged
 			case !selection.Overwrite:
@@ -908,6 +955,7 @@ func (s *provisionRunState) runPlugins() {
 					continue
 				}
 				base.Action = appwire.ProvisionResultUpdated
+				remoteMarketplaces[name] = appwire.MarketplaceEntry{Name: name, Source: local.Source}
 			}
 			s.record(base)
 		}
@@ -982,8 +1030,18 @@ func (s *provisionRunState) runPlugins() {
 			continue
 		}
 		remote, found := findPlugin(remotePlugins.Plugins, plugin, marketplace)
-		changed := false
 		if !found {
+			// A host that registers this marketplace name with a different
+			// source would install the plugin from someone else's repository.
+			localMarketplace, hasLocalMarketplace := localMarketplaces[marketplace]
+			remoteMarketplace, hasRemoteMarketplace := remoteMarketplaces[marketplace]
+			if !hasLocalMarketplace || !hasRemoteMarketplace ||
+				!sameMarketplaceSource(localMarketplace.Source, remoteMarketplace.Source) {
+				base.Action = appwire.ProvisionResultSkipped
+				base.Reason = "host marketplace does not match the controller's source"
+				s.record(base)
+				continue
+			}
 			var resp appwire.PluginListResponse
 			params := appwire.PluginRefParams{Plugin: plugin, Marketplace: marketplace}
 			if err := s.call(params, appwire.MethodEvenerPluginInstall, &resp); err != nil {
@@ -996,12 +1054,26 @@ func (s *provisionRunState) runPlugins() {
 				continue
 			}
 			base.Action = appwire.ProvisionResultAdded
-			changed = true
 			// A fresh install is enabled and not auto-upgrading.
 			remote = appwire.PluginEntry{Plugin: plugin, Marketplace: marketplace, Enabled: true}
 			if entry, ok := findPlugin(resp.Plugins, plugin, marketplace); ok {
 				remote = entry
 			}
+		} else {
+			// An installed plugin keeps the host's settings unless the
+			// selection asks to overwrite them.
+			if local.Enabled == remote.Enabled && local.AutoUpgrade == remote.AutoUpgrade {
+				base.Action = appwire.ProvisionResultUnchanged
+				s.record(base)
+				continue
+			}
+			if !selection.Overwrite {
+				base.Action = appwire.ProvisionResultSkipped
+				base.Reason = "host already has this plugin installed with different settings; overwrite was not requested"
+				s.record(base)
+				continue
+			}
+			base.Action = appwire.ProvisionResultUpdated
 		}
 		ok, disconnected := s.reconcilePlugin(plugin, marketplace, local, remote)
 		if disconnected {
@@ -1012,15 +1084,6 @@ func (s *provisionRunState) runPlugins() {
 			base.Reason = "the host refused the plugin state change"
 			s.record(base)
 			continue
-		}
-		if !changed {
-			if local.Enabled != remote.Enabled || local.AutoUpgrade != remote.AutoUpgrade {
-				changed = true
-			}
-			base.Action = appwire.ProvisionResultUnchanged
-			if changed {
-				base.Action = appwire.ProvisionResultUpdated
-			}
 		}
 		s.record(base)
 	}
@@ -1054,15 +1117,6 @@ func (s *provisionRunState) reconcilePlugin(plugin, marketplace string, local, r
 }
 
 func pluginKey(plugin, marketplace string) string { return plugin + "\x00" + marketplace }
-
-func findMarketplace(entries []appwire.MarketplaceEntry, name string) (appwire.MarketplaceEntry, bool) {
-	for _, entry := range entries {
-		if entry.Name == name {
-			return entry, true
-		}
-	}
-	return appwire.MarketplaceEntry{}, false
-}
 
 func findPlugin(entries []appwire.PluginEntry, plugin, marketplace string) (appwire.PluginEntry, bool) {
 	for _, entry := range entries {
