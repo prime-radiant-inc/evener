@@ -1193,6 +1193,27 @@ test("bodyFor reads the full text where the outline left only a preview", () => 
   expect(hits.map((hit) => hit.itemId)).toEqual(["a1"]);
 });
 
+test("a body read at an older version does not hide the newer rendered text", () => {
+  const rows = turnRows("t1", [outlineEntry("a1", 0, { bodyOmitted: false, text: "new output needle", version: 2 })]);
+  const stale = {
+    ...(rows[0] as Extract<TranscriptBodyRow, { kind: "item" }>).entry.item,
+    text: "old needle output",
+    bodyOmitted: false,
+    version: 1,
+  } as ItemModel;
+  // The row is already whole at version 2, so the stale supplied body is not
+  // laid over it and the current text still matches.
+  expect(
+    findHits(rows, "needle", {
+      config: CHAT,
+      bodyFor: () => stale,
+    }).map((hit) => hit.itemId),
+  ).toEqual(["a1"]);
+  // An omitted row at the newer version also refuses the older body.
+  const omitted = turnRows("t1", [outlineEntry("a1", 0, { version: 2 })]);
+  expect(findHits(omitted, "needle", { config: CHAT, bodyFor: () => stale })).toEqual([]);
+});
+
 test("unsearchedBodyItems counts outline bodies the view shows and no layer has read", () => {
   const rows = turnRows("t1", [
     outlineEntry("a1", 0),
@@ -1230,4 +1251,25 @@ test("unsearchedBodyItems counts outline bodies the view shows and no layer has 
   ]);
   // With thinking traces hidden the thought has no words on screen.
   expect(unsearchedBodyItems(rows, CHAT, hydrated).map((pending) => pending.itemId)).toEqual(["a1"]);
+});
+
+test("an ordinary intent row is searchable from its outline, while a delegate brief still reads its body", () => {
+  const shell = intentEntry("c1", "list the sources");
+  const delegate = delegateAction("c2", "investigate the flaky test");
+  const entries = [
+    { ...shell, item: { ...shell.item, bodyOmitted: true } },
+    { ...delegate, item: { ...delegate.item, bodyOmitted: true } },
+  ] as IntentEntry[];
+  const group: TranscriptBodyRow = {
+    kind: "intentGroup",
+    id: "intent-group:intent:c1",
+    turn: { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel,
+    entries,
+    sourceTurnIndex: 0,
+    sourceTurnIndexes: [0],
+    sourceTurnIds: ["t"],
+  };
+  // The shell row's description is in the outline; its stripped output holds
+  // nothing Find searches. The delegate's brief can live in omitted arguments.
+  expect(unsearchedBodyItems([group], COLLAPSED_INTENT).map((pending) => pending.itemId)).toEqual(["c2"]);
 });

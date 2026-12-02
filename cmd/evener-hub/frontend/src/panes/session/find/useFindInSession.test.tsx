@@ -1502,6 +1502,11 @@ test("stepping older reads a body-only match, pins it, and survives a refused ca
   // The refused write changed nothing about the scan or the landing.
   await waitFor(() => expect(putBodies).toHaveBeenCalledTimes(1));
 
+  // Stepping to an inline match releases the body the previous match pinned.
+  hydraNewer();
+  expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: false });
+  expect(hydrator.isPinned("find", "key-a")).toBe(false);
+
   // Changing the words withdraws Find's claim on the body.
   hydraType("other");
   expect(hydrator.isPinned("find", "key-a")).toBe(false);
@@ -1661,6 +1666,96 @@ test("an older outline chunk is read before its bodies are swept, and the new pa
   hydrator.close();
 });
 
+test("an older sweep keeps each scanned body's answer instead of re-reading the scan", async () => {
+  const first = outlineBody("first", "preview first", 0);
+  const second = outlineBody("second", "preview second", 1);
+  const bodies = new Map([
+    ["first", { ...first, text: "nothing first", bodyOmitted: false } as ItemModel],
+    ["second", { ...second, text: "nothing second", bodyOmitted: false } as ItemModel],
+  ]);
+  const script = servingFetch(bodies);
+  const findOlder = vi.fn();
+  const hydrator = hydrationHydrator();
+  const view = render(
+    <HydrationHarness
+      model={hydrationModel([second])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey="page-0"
+      findOlder={findOlder}
+    />,
+  );
+  openHydration();
+  hydraType("needle");
+  expect(state()).toMatchObject({ status: "unsearched", count: 0 });
+
+  hydraOlder();
+  await waitFor(() => expect(findOlder).toHaveBeenCalledTimes(1));
+  view.rerender(
+    <HydrationHarness
+      model={hydrationModel([first, second])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey={null}
+      findOlder={findOlder}
+    />,
+  );
+  await waitFor(() => expect(script.calls).toHaveLength(2));
+  await waitFor(() => expect(state()).toMatchObject({ status: "none", count: 0 }));
+  expect(script.calls[0]).toEqual([second.position]);
+  expect(script.calls[1]).toEqual([first.position]);
+
+  // The scan ended without a match. Its answer is retained per item, so a
+  // second older step does not read the same bodies again.
+  hydraOlder();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  expect(script.calls).toHaveLength(2);
+  hydrator.close();
+});
+
+test("an unanchored older step lands on a new page's inline match before reading an older body", async () => {
+  const recent = outlineBody("recent", "nothing yet", 2, false);
+  const olderBody = outlineBody("older", "preview older", 0);
+  const inline = outlineBody("inline", "needle visible", 1, false);
+  const bodies = new Map([
+    ["older", { ...olderBody, text: "needle in the older body", bodyOmitted: false } as ItemModel],
+  ]);
+  const script = servingFetch(bodies);
+  const findOlder = vi.fn();
+  const hydrator = hydrationHydrator();
+  const view = render(
+    <HydrationHarness
+      model={hydrationModel([recent])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey="page-0"
+      findOlder={findOlder}
+    />,
+  );
+  openHydration();
+  hydraType("needle");
+  expect(state()).toMatchObject({ status: "unsearched", count: 0 });
+
+  hydraOlder();
+  expect(findOlder).toHaveBeenCalledTimes(1);
+  // The page lands with an inline match and an older omitted body. The inline
+  // match reads first, so the body is never fetched to outrank it.
+  view.rerender(
+    <HydrationHarness
+      model={hydrationModel([olderBody, inline, recent])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey={null}
+      findOlder={findOlder}
+    />,
+  );
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true }));
+  expect(script.calls).toEqual([]);
+  hydrator.close();
+});
+
 test("an older step reads only the bodies before the next known hit and lands on it", async () => {
   const five = outlineBody("five", "needle five", 0);
   const ten = outlineBody("ten", "needle ten", 1, false);
@@ -1719,6 +1814,42 @@ test("a newer step reads only the bodies before the next known newer hit and lan
   hydraNewer();
   await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true }));
   expect(script.calls).toEqual([[twelve.position, fifteen.position]]);
+  hydrator.close();
+});
+
+test("a palette handoff for different words cancels the pending sweep", async () => {
+  const oldBody = outlineBody("old", "preview of the body", 0);
+  const freshOne = outlineBody("freshOne", "fresh one", 1, false);
+  const freshTwo = outlineBody("freshTwo", "fresh two", 2, false);
+  let resolveFetch: ((response: ThreadHistoryItemsFetchResponse) => void) | undefined;
+  const fetch = vi.fn(
+    () =>
+      new Promise<ThreadHistoryItemsFetchResponse>((resolve) => {
+        resolveFetch = resolve;
+      }),
+  );
+  const hydrator = hydrationHydrator();
+  render(
+    <HydrationHarness model={hydrationModel([oldBody, freshOne, freshTwo])} hydrator={hydrator} itemsFetch={fetch} />,
+  );
+  openHydration();
+  hydraType("old");
+  expect(state()).toMatchObject({ status: "unsearched", count: 0 });
+  hydraOlder();
+  await waitFor(() => expect(state().status).toBe("searching"));
+
+  act(() => requestFindInSession(REF, { target: "pane_hydration", query: "fresh", itemId: "freshTwo" }));
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true }));
+
+  // The previous sweep's read answers after the handoff. It must not move the
+  // selection the palette named.
+  await act(async () => {
+    resolveFetch?.({ items: [wireOf({ ...oldBody, text: "old in the body", bodyOmitted: false } as ItemModel)] });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true });
+  expect(hydrator.bodyFor(oldBody)).toBeUndefined();
   hydrator.close();
 });
 
@@ -1810,7 +1941,15 @@ test("a typing landing holds body fetches while an explicit disclosure on anothe
   });
   expect(fetchCalls).toEqual([]);
 
-  // An explicit disclosure on another row is a reader action and hydrates.
+  // An automatic disclosure on another row also stays local while the hold
+  // is armed; the reader's input is what releases it.
+  hydrator.requestItems([hidden], "disclosure", true);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  expect(fetchCalls).toEqual([]);
+
+  fireEvent.pointerDown(screen.getByTestId("hydra-port"));
   hydrator.requestItems([hidden], "disclosure", true);
   await waitFor(() => expect(fetchCalls).toEqual([[hidden.position as ThreadItemPosition]]));
   hydrator.close();

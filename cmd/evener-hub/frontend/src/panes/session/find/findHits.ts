@@ -469,7 +469,15 @@ export function unsearchedBodyItems(
   let order = 0;
   for (const { entry, keyOverride, rowIndex } of searchEntries(rows)) {
     const item = entry.item;
-    const unread = item.bodyOmitted === true && bodyIsSearchable(item, config) && bodyFor?.(item) === undefined;
+    // An intent row searches only the description the outline preserves, so a
+    // stripped output body adds no words to Find. A delegate's brief lives in
+    // omitted arguments, so that row still reads its body.
+    const needsBodyForIntent = entry.kind !== "intent" || item.toolName === "delegate";
+    const unread =
+      needsBodyForIntent &&
+      item.bodyOmitted === true &&
+      bodyIsSearchable(item, config) &&
+      bodyFor?.(item) === undefined;
     if (unread) {
       pending.push({
         itemId: entry.kind === "intent" ? entry.sourceItemId : item.id,
@@ -509,8 +517,23 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
   const hits: FindHit[] = [];
   const withBody = (entry: ProjectedEntry): ProjectedEntry => {
     if (view.bodyFor === undefined) return entry;
+    // A row the outline already carries whole is the current recording: a
+    // body read earlier must not put its older text back on the row.
+    if (entry.item.bodyOmitted !== true) return entry;
     const body = view.bodyFor(entry.item);
     if (body === undefined || body === entry.item) return entry;
+    // A scanned body speaks only for the version it was read at. A newer row
+    // version, or a different transcript key, means the body cannot answer
+    // for this row any more.
+    if (body.version !== undefined && entry.item.version !== undefined && body.version < entry.item.version)
+      return entry;
+    if (
+      body.transcriptKey !== undefined &&
+      entry.item.transcriptKey !== undefined &&
+      body.transcriptKey !== entry.item.transcriptKey
+    ) {
+      return entry;
+    }
     const layered = layerBodyOverOutline(entry.item, body);
     return { ...entry, item: layered } as ProjectedEntry;
   };

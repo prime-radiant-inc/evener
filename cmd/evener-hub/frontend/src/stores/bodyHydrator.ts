@@ -441,9 +441,8 @@ export class BodyHydrator {
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
   readonly #listeners = new Set<() => void>();
-  // The Find rows a keystroke landed on, and the window in which their body
-  // reads, plus every automatic viewport read, stay local. See holdFetches.
-  readonly #heldKeys = new Set<string>();
+  // The window in which every automatic body read stays local while a Find
+  // keystroke settles. See holdFetches.
   #holdUntil = 0;
   #bytes = 0;
   #inFlight = 0;
@@ -520,17 +519,14 @@ export class BodyHydrator {
     return this.#pins.get(category)?.has(transcriptKey) === true;
   }
 
-  /** While a Find keystroke lands, body reads for `transcriptKeys` and every
-   * automatic viewport read stay local: the outline preview shows and no items
-   * read fires. Explicit reads on another row still hydrate. */
-  holdFetches(transcriptKeys: readonly string[], ms: number): void {
-    this.#heldKeys.clear();
-    for (const key of transcriptKeys) this.#heldKeys.add(key);
+  /** While a Find keystroke lands, every automatic body read stays local: the
+   * outline preview shows and no items read fires. Explicit reader input
+   * releases the hold before its disclosure asks. */
+  holdFetches(ms: number): void {
     this.#holdUntil = this.#now() + ms;
   }
 
   releaseFetchHold(): void {
-    this.#heldKeys.clear();
     this.#holdUntil = 0;
   }
 
@@ -540,16 +536,11 @@ export class BodyHydrator {
     immediate = false,
   ): void {
     if (this.#closed || requests.length === 0) return;
-    // A typing landing holds automatic reads and the landed rows' disclosure
-    // reads; an explicit disclosure on another row is a reader action.
-    const admitted =
-      this.#now() < this.#holdUntil
-        ? requests.filter(
-            (request) =>
-              immediate && (request.transcriptKey === undefined || !this.#heldKeys.has(request.transcriptKey)),
-          )
-        : requests;
-    if (admitted.length === 0) return;
+    // A mounted row whose disclosure opens by default asks at mount time, not
+    // from reader input. While a typing landing settles, those asks wait for
+    // the reader to act; a real disclosure action releases the hold first.
+    if (this.#now() < this.#holdUntil) return;
+    const admitted = requests;
     if (priority !== "disclosure") this.#dropQueuedOverscan();
     let added = false;
     for (const request of admitted) {
