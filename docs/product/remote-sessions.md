@@ -43,6 +43,13 @@ The controller forwards `model/list` to the owning hub and addresses
 hub's cached list. If its catalog cannot be loaded, Retry asks the same hub;
 the chooser never substitutes the controller's models.
 
+While the owning host is unreachable, the chooser reports that hub as offline
+and withholds the rows it cached from it, because a pick cannot land there.
+The host's return re-reads the catalog from that hub and the rows come back
+without reopening the picker or reloading the page. Only that hub's rows are
+affected; another hub's cached list and the controller's own models keep their
+cache behavior.
+
 ## Sending to a shut-down remote session
 
 A remote session with no running daemon reports `notLoaded`. When its host
