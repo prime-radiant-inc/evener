@@ -266,8 +266,10 @@ func tutorialBrowserLookupEnvironment() []string {
 
 // resolvePlaywrightBrowsersPath resolves Playwright's browser cache directory
 // from pre-isolation caller env using the playwright-core installed under
-// treeDir (e.g. "../../docs-site" or "frontend").
-func resolvePlaywrightBrowsersPath(ctx context.Context, t *testing.T, treeDir string, lookupEnv []string) string {
+// treeDir (e.g. "../../docs-site" or "frontend"). When workDir is non-empty,
+// the lookup runs in that directory so a relative PLAYWRIGHT_BROWSERS_PATH
+// without INIT_CWD resolves against the same directory as the browser runner.
+func resolvePlaywrightBrowsersPath(ctx context.Context, t *testing.T, treeDir, workDir string, lookupEnv []string) string {
 	t.Helper()
 	registryFile, err := filepath.Abs(filepath.Join(treeDir, "node_modules", "playwright-core", "lib", "server", "registry", "index.js"))
 	if err != nil {
@@ -276,6 +278,7 @@ func resolvePlaywrightBrowsersPath(ctx context.Context, t *testing.T, treeDir st
 	// Use the installed Playwright's own registry: defaults, relative paths and
 	// the hermetic "0" setting must resolve exactly as they do before isolation.
 	lookup := exec.CommandContext(ctx, "node", "-e", `process.stdout.write(require(process.argv[1]).registryDirectory)`, registryFile)
+	lookup.Dir = workDir
 	lookup.Env = lookupEnv
 	cache, err := lookup.Output()
 	if err != nil {
@@ -286,7 +289,7 @@ func resolvePlaywrightBrowsersPath(ctx context.Context, t *testing.T, treeDir st
 
 func tutorialDriverEnvironment(ctx context.Context, t *testing.T, root string, lookupEnv []string) []string {
 	t.Helper()
-	cache := resolvePlaywrightBrowsersPath(ctx, t, "../../docs-site", lookupEnv)
+	cache := resolvePlaywrightBrowsersPath(ctx, t, "../../docs-site", "", lookupEnv)
 	return append(tutorialChildEnvironment(t, root), "PLAYWRIGHT_BROWSERS_PATH="+cache)
 }
 

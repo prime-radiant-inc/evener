@@ -16,7 +16,7 @@ import (
 
 func devicePairingBrowserEnv(ctx context.Context, t *testing.T, baseEnv []string, serverURL string, lookupEnv []string) []string {
 	t.Helper()
-	cache := resolvePlaywrightBrowsersPath(ctx, t, "frontend", lookupEnv)
+	cache := resolvePlaywrightBrowsersPath(ctx, t, "frontend", "frontend", lookupEnv)
 	return applyDevicePairingBrowserEnv(baseEnv, serverURL, cache)
 }
 
@@ -109,6 +109,45 @@ func TestDevicePairingBrowserEnvPreservesPlaywrightCache(t *testing.T) {
 	}
 	if !hubtestenv.ContainedIn(testEnv.Root, live["HOME"]) || !hubtestenv.ContainedIn(testEnv.Root, live["XDG_CACHE_HOME"]) {
 		t.Fatalf("HOME/XDG_CACHE_HOME escaped testEnv.Root %q: HOME=%q XDG_CACHE_HOME=%q", testEnv.Root, live["HOME"], live["XDG_CACHE_HOME"])
+	}
+
+	// Relative PLAYWRIGHT_BROWSERS_PATH without INIT_CWD resolves from
+	// cmd/evener-hub/frontend (matching check-device-pairing-browser.mjs's Dir).
+	frontendAbs, err := filepath.Abs("frontend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relEnv := envMap(devicePairingBrowserEnv(t.Context(), t, baseEnv, "http://127.0.0.1:19180", []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + caller,
+		"PLAYWRIGHT_BROWSERS_PATH=relative-browsers",
+	}))
+	wantRel := filepath.Join(frontendAbs, "relative-browsers")
+	if relEnv["PLAYWRIGHT_BROWSERS_PATH"] != wantRel {
+		t.Fatalf("relative PLAYWRIGHT_BROWSERS_PATH = %q, want %q (resolved from frontend dir)", relEnv["PLAYWRIGHT_BROWSERS_PATH"], wantRel)
+	}
+
+	// Explicit INIT_CWD still wins for a relative PLAYWRIGHT_BROWSERS_PATH.
+	initCWDEnv := envMap(devicePairingBrowserEnv(t.Context(), t, baseEnv, "http://127.0.0.1:19180", []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + caller,
+		"INIT_CWD=" + caller,
+		"PLAYWRIGHT_BROWSERS_PATH=relative-browsers",
+	}))
+	wantInitCWD := filepath.Join(caller, "relative-browsers")
+	if initCWDEnv["PLAYWRIGHT_BROWSERS_PATH"] != wantInitCWD {
+		t.Fatalf("relative PLAYWRIGHT_BROWSERS_PATH with INIT_CWD = %q, want %q", initCWDEnv["PLAYWRIGHT_BROWSERS_PATH"], wantInitCWD)
+	}
+
+	// Absolute PLAYWRIGHT_BROWSERS_PATH is preserved verbatim.
+	absCache := filepath.Join(caller, "explicit-browsers")
+	absEnv := envMap(devicePairingBrowserEnv(t.Context(), t, baseEnv, "http://127.0.0.1:19180", []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + caller,
+		"PLAYWRIGHT_BROWSERS_PATH=" + absCache,
+	}))
+	if absEnv["PLAYWRIGHT_BROWSERS_PATH"] != absCache {
+		t.Fatalf("absolute PLAYWRIGHT_BROWSERS_PATH = %q, want %q", absEnv["PLAYWRIGHT_BROWSERS_PATH"], absCache)
 	}
 }
 
