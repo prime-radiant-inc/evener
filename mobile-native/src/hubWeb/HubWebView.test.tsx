@@ -12,6 +12,7 @@ import { completeShare, pendingShares } from "../share/sharePayload";
 import { share as payload, sharePort } from "../share/shareTestkit";
 import { HubWebView } from "./HubWebView";
 import { SHARE_FILE_CHUNK_CHARS } from "./shareFilePrep";
+import type { HubTranscriptCacheBackend } from "./transcriptCacheBridge";
 
 vi.mock("react-native", async () => (await import("../renderNative.testkit")).nativeModuleMock());
 vi.mock("expo-file-system", () => ({ Paths: { appleSharedContainers: {} }, File: class {}, Directory: class {} }));
@@ -52,6 +53,90 @@ function evaluateHubLoadProbe(
 		},
 	);
 }
+
+function cacheBackend(overrides: Partial<HubTranscriptCacheBackend> = {}): HubTranscriptCacheBackend {
+	const unexpected = async (): Promise<never> => {
+		throw new Error("unexpected cache operation");
+	};
+	return {
+		readFence: unexpected,
+		getSessionByRef: unexpected,
+		putOutline: unexpected,
+		getBodies: unexpected,
+		putBodies: unexpected,
+		deleteSessionsByRefs: unexpected,
+		clear: unexpected,
+		count: unexpected,
+		...overrides,
+	};
+}
+
+it("serves transcript cache requests from the trusted hub and drops partial chunks when the content process dies", async () => {
+	const profile = { id: "trusted-hub", name: "Desk", origin: "https://desk.example" };
+	const postMessage = vi.fn();
+	const readFence = vi.fn(async (hubId: string, refs: readonly string[]) => ({
+		clearEpoch: 4,
+		refGenerations: Object.fromEntries(refs.map((ref) => [ref, 2])),
+	}));
+	const tree = render(
+		<HubWebView
+			profile={profile}
+			token=""
+			initialPath="/"
+			onPath={vi.fn()}
+			onHubMenu={vi.fn()}
+			transcriptCacheBackend={cacheBackend({ readFence })}
+		/>,
+		{ createNodeMock: (node) => (node.type === "WebView" ? { postMessage } : null) },
+	);
+	const view = () => tree.root.findByType("WebView" as never);
+	const message = (data: object) =>
+		act(() => view().props.onMessage({ nativeEvent: { url: profile.origin + "/", data: JSON.stringify(data) } }));
+	message({
+		type: "transcriptCacheReq",
+		docNonce: "doc-one",
+		id: "req-1",
+		op: "readFence",
+		payload: { refs: ["session:one"] },
+	});
+	await settle();
+	expect(readFence).toHaveBeenCalledWith(profile.id, ["session:one"]);
+	const replies = () =>
+		postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((data) => data.type === "transcriptCacheRes");
+	expect(replies()).toEqual([
+		{
+			type: "transcriptCacheRes",
+			docNonce: "doc-one",
+			id: "req-1",
+			ok: true,
+			result: { clearEpoch: 4, refGenerations: { "session:one": 2 } },
+		},
+	]);
+
+	const onMessage = view().props.onMessage as (event: { nativeEvent: { url: string; data: string } }) => void;
+	const terminate = view().props.onContentProcessDidTerminate as () => void;
+	const sendAfterTermination = (data: object) =>
+		act(() => onMessage({ nativeEvent: { url: profile.origin + "/", data: JSON.stringify(data) } }));
+	postMessage.mockClear();
+	const chunk = {
+		type: "transcriptCacheReqChunk",
+		docNonce: "doc-two",
+		id: "chunked",
+		index: 0,
+		total: 2,
+		data: '{"op":"readFence","payload":{"refs":["session:two"]}}',
+	};
+	sendAfterTermination(chunk);
+	act(terminate);
+	sendAfterTermination({ ...chunk, index: 1, data: "" });
+	await settle();
+	expect(readFence).toHaveBeenCalledTimes(1);
+	sendAfterTermination(chunk);
+	await settle();
+	expect(readFence).toHaveBeenCalledTimes(2);
+	expect(readFence).toHaveBeenLastCalledWith(profile.id, ["session:two"]);
+	act(() => tree.unmount());
+});
 
 it.each([false, true])("accepts the delivered launcher share once (WebKit has navigated: %s)", async (webNavigated) => {
 	const profile = { id: "desk", name: "Desk", origin: "https://desk.example" };

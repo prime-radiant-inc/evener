@@ -941,6 +941,12 @@ export {
   threadModelFromCache,
   threadModelFromCurrentState,
 } from "./transcriptCache";
+export {
+  chunkFrames,
+  chunkKey,
+  TRANSCRIPT_CACHE_MAX_CHUNK_BYTES,
+  utf8Length,
+} from "./transcriptCacheFrames";
 export type {
   AppliedOutlineWrite,
   BodyWritePlan,

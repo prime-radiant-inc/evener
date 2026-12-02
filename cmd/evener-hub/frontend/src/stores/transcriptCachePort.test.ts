@@ -2,6 +2,7 @@ import type {
   CachedItemBody,
   CachedOutlineItem,
   CachedSessionMeta,
+  CachedSessionOutline,
   CachedTurnScalars,
   CacheFence,
   CacheSourceAuthority,
@@ -36,8 +37,13 @@ interface CacheTestOptions {
 }
 
 interface CacheHarness {
-  readonly port: TranscriptCachePort;
+  readonly port: CachePortWithSessionLookup;
   dispose(): Promise<void>;
+}
+
+/** The storage suites read sessions by key; the port contract no longer carries it. */
+interface CachePortWithSessionLookup extends TranscriptCachePort {
+  getSession(hubScope: string, cacheKey: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
 }
 
 function deleteDatabase(indexedDB: IDBFactory, name: string): Promise<void> {
@@ -189,7 +195,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     for (const harness of opened.splice(0)) await harness.dispose();
   });
 
-  function port(options: CacheTestOptions = {}): TranscriptCachePort {
+  function port(options: CacheTestOptions = {}): CachePortWithSessionLookup {
     const harness = create(options);
     opened.push(harness);
     return harness.port;

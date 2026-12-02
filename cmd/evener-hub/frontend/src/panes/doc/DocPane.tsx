@@ -138,7 +138,7 @@ function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
         onViewChange={markdown ? setView : undefined}
         remote={remote}
       />
-      {content.truncated && (
+      {content.truncated && !content.binary && (
         <div className={CLASS.notice} data-testid="doc-truncated-notice">
           <Chip tone="attention">Truncated</Chip>
           <span className={CLASS.caption}>

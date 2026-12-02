@@ -51,7 +51,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { AnimatePresence, m, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
+import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
 import { openSessionOverview, SessionInspectionActions } from "../../panes/session/chrome/SessionInspectionActions";
 import { readerScrollInput } from "../../panes/session/transcript/flow/useReaderGestures";
 import { returnFromAgentCascade } from "../../panes/zoom/actions";
@@ -182,10 +182,11 @@ const READER_MIN_WIDTH: Record<FontSizePref, number> = { s: 392, m: 392, l: 408,
 
 const BoardPresentContext = createContext(true);
 
-// The tablet persistent board column. AnimatePresence keeps an exiting element
-// mounted on its previous props until the left-edge slide completes, so reading
-// presence from context makes the leaving column inert and yields the single
-// Board toggle immediately on collapse.
+// The tablet persistent board column. With motion, presence keeps an exiting
+// element mounted on its previous props until the left-edge slide completes, so
+// reading presence from context makes the leaving column inert and yields the
+// single Board toggle immediately on collapse. Under reduced motion there is no
+// exit to play, and the column leaves in the closing commit.
 function TabletBoardColumn({
   boardRef,
   boardWidth,
@@ -1244,7 +1245,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       >
         {tabletSplit && (
           <BoardPresentContext.Provider value={boardVisible}>
-            <AnimatePresence initial={false}>
+            <ReducedMotionPresence>
               {boardVisible && (
                 <TabletBoardColumn
                   key="tablet-board"
@@ -1258,7 +1259,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                   onBoardInput={markBoardInput}
                 />
               )}
-            </AnimatePresence>
+            </ReducedMotionPresence>
           </BoardPresentContext.Provider>
         )}
         {/* Keep the same pane slot and scroll listener on both sides of the tablet floor. */}
