@@ -744,12 +744,14 @@ describe("the live overlay", () => {
 
   test("a settled write_file overlay replaces its recorded opener's arguments", () => {
     const historyKey = itemKey("t1", 1);
+    // The recorded opener's JSON is truncated: its object never closes.
+    const openerArguments = '{"file_path":"notes.txt","content":"hello"';
     const opener = item("t1", 1, {
       type: "commandExecution",
       callId: "call_1",
       toolName: "write_file",
       status: "inProgress",
-      argumentsJson: '{"file_path":"notes.txt","content":"hello"',
+      argumentsJson: openerArguments,
     });
     const model = hydrate([turn("t1", 2, [item("t1", 0), opener], "inProgress")], { activeTurnId: "t1" });
     const overlayItem = toolOverlay("t1", "r1", historyKey, "wrote 5 bytes to notes.txt");
@@ -759,6 +761,8 @@ describe("the live overlay", () => {
     const next = applyNotification(model, upserted(overlayItem), NOW);
     const laid = next.turns[0]?.items[1];
     expect(parseArgs(laid?.argumentsJSON)).toMatchObject({ file_path: "notes.txt", content: "hello" });
+    const held = next.history?.turns.flatMap((t) => t.items).find((row) => row.transcriptKey === historyKey);
+    expect(held?.argumentsJSON).toBe(openerArguments);
   });
 
   test("overlay/end drops the round's streams, previews and tools but keeps notices", () => {
