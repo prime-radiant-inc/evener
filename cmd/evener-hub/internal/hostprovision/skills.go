@@ -261,7 +261,7 @@ func ApplyUserSkills(configRoot string, incoming []SkillWrite) ([]UserFileOutcom
 func applySkill(root string, skill SkillWrite) UserFileOutcome {
 	outcome := UserFileOutcome{Name: skill.Name}
 	if err := validateSkillWrite(skill); err != nil {
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = err.Error()
 		return outcome
 	}
@@ -269,12 +269,12 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 	linfo, statErr := os.Lstat(dest)
 	exists := statErr == nil
 	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = statErr.Error()
 		return outcome
 	}
 	if exists && !skill.Overwrite {
-		outcome.Action = actionSkipped
+		outcome.Action = ActionSkipped
 		outcome.Reason = "host already has this skill; overwrite was not requested"
 		return outcome
 	}
@@ -287,18 +287,18 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 	if exists && skill.Overwrite && linfo.Mode()&os.ModeSymlink != 0 {
 		resolved, err := filepath.EvalSymlinks(dest)
 		if err != nil {
-			outcome.Action = actionFailed
+			outcome.Action = ActionFailed
 			outcome.Reason = err.Error()
 			return outcome
 		}
 		sinfo, err := os.Stat(resolved)
 		if err != nil {
-			outcome.Action = actionFailed
+			outcome.Action = ActionFailed
 			outcome.Reason = err.Error()
 			return outcome
 		}
 		if !sinfo.IsDir() {
-			outcome.Action = actionFailed
+			outcome.Action = ActionFailed
 			outcome.Reason = fmt.Sprintf("skill destination %q is not a directory", dest)
 			return outcome
 		}
@@ -309,11 +309,11 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 	// A Git checkout is the user's own work: refuse before .git and its commits go.
 	if exists && skill.Overwrite {
 		if hasGit, err := containsGitMetadata(swapDest); err != nil {
-			outcome.Action = actionFailed
+			outcome.Action = ActionFailed
 			outcome.Reason = err.Error()
 			return outcome
 		} else if hasGit {
-			outcome.Action = actionFailed
+			outcome.Action = ActionFailed
 			outcome.Reason = "skill directory contains git metadata; refusing to overwrite"
 			return outcome
 		}
@@ -321,13 +321,13 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 
 	stage, err := os.MkdirTemp(swapRoot, ".provision-*.tmp")
 	if err != nil {
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = err.Error()
 		return outcome
 	}
 	fail := func(err error) UserFileOutcome {
 		_ = os.RemoveAll(stage)
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = err.Error()
 		return outcome
 	}
@@ -389,9 +389,9 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 		_ = os.RemoveAll(backup)
 	}
 	if exists {
-		outcome.Action = actionUpdated
+		outcome.Action = ActionUpdated
 	} else {
-		outcome.Action = actionAdded
+		outcome.Action = ActionAdded
 	}
 	return outcome
 }

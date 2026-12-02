@@ -62,7 +62,7 @@ func MergePortableLaunchLayer(
 		if !selectedFields[field.name] || strings.TrimSpace(field.local) == "" {
 			continue
 		}
-		outcome, apply := planLaunchMerge(field.name, field.local, field.remote, field.remote != "", selectedFields, overwriteFields)
+		outcome, apply := planLaunchMerge(field.name, field.local, field.remote, field.remote != "", overwriteFields)
 		appendOutcome(outcome, apply, func() { field.set(field.local) })
 	}
 
@@ -82,8 +82,8 @@ func MergePortableLaunchLayer(
 		if !selectedFields[field.name] || field.local == nil {
 			continue
 		}
-		outcome, apply := planLaunchMerge(field.name, *field.local, derefInt(field.remote), field.remote != nil, selectedFields, overwriteFields)
-		appendOutcome(outcome, apply, func() { field.set(cloneInt(field.local)) })
+		outcome, apply := planLaunchMerge(field.name, *field.local, deref(field.remote, 0), field.remote != nil, overwriteFields)
+		appendOutcome(outcome, apply, func() { field.set(clonePtr(field.local)) })
 	}
 
 	for _, field := range []struct {
@@ -101,22 +101,22 @@ func MergePortableLaunchLayer(
 		if !selectedFields[field.name] || field.local == nil {
 			continue
 		}
-		outcome, apply := planLaunchMerge(field.name, *field.local, derefBool(field.remote), field.remote != nil, selectedFields, overwriteFields)
-		appendOutcome(outcome, apply, func() { field.set(cloneBool(field.local)) })
+		outcome, apply := planLaunchMerge(field.name, *field.local, deref(field.remote, false), field.remote != nil, overwriteFields)
+		appendOutcome(outcome, apply, func() { field.set(clonePtr(field.local)) })
 	}
 
 	if selectedFields["model_fallbacks"] && portable.ModelFallbacks != nil {
 		switch {
 		case merged.ModelFallbacks != nil && slices.Equal(*merged.ModelFallbacks, *portable.ModelFallbacks):
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: actionUnchanged})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: ActionUnchanged})
 		case merged.ModelFallbacks == nil:
 			merged.ModelFallbacks = cloneStringSlice(portable.ModelFallbacks)
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: actionAdded})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: ActionAdded})
 		case overwriteFields["model_fallbacks"]:
 			merged.ModelFallbacks = cloneStringSlice(portable.ModelFallbacks)
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: actionUpdated})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: ActionUpdated})
 		default:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: actionSkipped, Reason: launchFieldConflictReason})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: ActionSkipped, Reason: launchFieldConflictReason})
 		}
 	}
 
@@ -126,37 +126,37 @@ func MergePortableLaunchLayer(
 		// host, so they are cleared together with the switch to inline.
 		switch {
 		case merged.SystemPromptMode == "inline" && merged.SystemPromptText == portable.SystemPromptText:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: actionUnchanged})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: ActionUnchanged})
 		case merged.SystemPromptText == "" && merged.SystemPromptMode != "file":
 			merged.SystemPromptText = portable.SystemPromptText
 			merged.SystemPromptMode = "inline"
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: actionAdded})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: ActionAdded})
 		case overwriteFields["system_prompt_text"]:
 			merged.SystemPromptText = portable.SystemPromptText
 			merged.SystemPromptMode = "inline"
 			merged.SystemPromptFile = ""
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: actionUpdated})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: ActionUpdated})
 		default:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: actionSkipped, Reason: launchFieldConflictReason})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: ActionSkipped, Reason: launchFieldConflictReason})
 		}
 	}
 
 	if selectedFields["system_prompt_append_text"] && strings.TrimSpace(portable.SystemPromptAppendText) != "" {
 		switch {
 		case merged.SystemPromptAppendMode == "inline" && merged.SystemPromptAppendText == portable.SystemPromptAppendText:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: actionUnchanged})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: ActionUnchanged})
 		case merged.SystemPromptAppendText == "" && merged.SystemPromptAppendFile == "" && len(merged.SystemPromptAppend) == 0:
 			merged.SystemPromptAppendText = portable.SystemPromptAppendText
 			merged.SystemPromptAppendMode = "inline"
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: actionAdded})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: ActionAdded})
 		case overwriteFields["system_prompt_append_text"]:
 			merged.SystemPromptAppendText = portable.SystemPromptAppendText
 			merged.SystemPromptAppendMode = "inline"
 			merged.SystemPromptAppendFile = ""
 			merged.SystemPromptAppend = nil
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: actionUpdated})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: ActionUpdated})
 		default:
-			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: actionSkipped, Reason: launchFieldConflictReason})
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: ActionSkipped, Reason: launchFieldConflictReason})
 		}
 	}
 
@@ -187,15 +187,15 @@ func MergePortableLaunchLayer(
 				skipped++
 			}
 		}
-		action := actionUnchanged
+		action := ActionUnchanged
 		reason := ""
 		switch {
 		case updated > 0:
-			action = actionUpdated
+			action = ActionUpdated
 		case added > 0:
-			action = actionAdded
+			action = ActionAdded
 		case skipped > 0:
-			action = actionSkipped
+			action = ActionSkipped
 			reason = "the host already sets a different value for an environment key"
 		}
 		outcomes = append(outcomes, LaunchMergeOutcome{Field: "env", Action: action, Reason: reason})
@@ -205,49 +205,32 @@ func MergePortableLaunchLayer(
 }
 
 // planLaunchMerge decides one scalar field's outcome. apply reports whether
-// the local value should be written.
+// the local value should be written. Every caller already skips a field the
+// selection does not name.
 func planLaunchMerge[T comparable](
 	field string, local, remote T, remoteSet bool,
-	selectedFields, overwriteFields map[string]bool,
+	overwriteFields map[string]bool,
 ) (LaunchMergeOutcome, bool) {
-	if !selectedFields[field] {
-		return LaunchMergeOutcome{}, false
-	}
 	switch {
 	case remoteSet && remote == local:
-		return LaunchMergeOutcome{Field: field, Action: actionUnchanged}, false
+		return LaunchMergeOutcome{Field: field, Action: ActionUnchanged}, false
 	case !remoteSet:
-		return LaunchMergeOutcome{Field: field, Action: actionAdded}, true
+		return LaunchMergeOutcome{Field: field, Action: ActionAdded}, true
 	case overwriteFields[field]:
-		return LaunchMergeOutcome{Field: field, Action: actionUpdated}, true
+		return LaunchMergeOutcome{Field: field, Action: ActionUpdated}, true
 	default:
-		return LaunchMergeOutcome{Field: field, Action: actionSkipped, Reason: launchFieldConflictReason}, false
+		return LaunchMergeOutcome{Field: field, Action: ActionSkipped, Reason: launchFieldConflictReason}, false
 	}
 }
 
-func derefInt(value *int) int {
+func deref[T any](value *T, zero T) T {
 	if value == nil {
-		return 0
+		return zero
 	}
 	return *value
 }
 
-func derefBool(value *bool) bool {
-	if value == nil {
-		return false
-	}
-	return *value
-}
-
-func cloneInt(value *int) *int {
-	if value == nil {
-		return nil
-	}
-	copied := *value
-	return &copied
-}
-
-func cloneBool(value *bool) *bool {
+func clonePtr[T any](value *T) *T {
 	if value == nil {
 		return nil
 	}

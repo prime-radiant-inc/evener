@@ -55,11 +55,11 @@ func SubsetProvidersTOML(src *registry.Layer, providers []string, includeDefault
 // Merge action values. They match the wire's ProvisionResultAction vocabulary
 // so a caller can map one to the other without a translation table.
 const (
-	actionAdded     = "added"
-	actionUpdated   = "updated"
-	actionUnchanged = "unchanged"
-	actionSkipped   = "skipped"
-	actionFailed    = "failed"
+	ActionAdded     = "added"
+	ActionUpdated   = "updated"
+	ActionUnchanged = "unchanged"
+	ActionSkipped   = "skipped"
+	ActionFailed    = "failed"
 )
 
 // ProviderMergeOutcome records what MergeProvidersLayer did with one authored
@@ -263,7 +263,7 @@ func HasAuthoredCredential(p registry.Provider) bool {
 // Changed reports whether the outcome wrote the merged file: added and
 // updated rows only.
 func (o ProviderMergeOutcome) Changed() bool {
-	return o.Action == actionAdded || o.Action == actionUpdated
+	return o.Action == ActionAdded || o.Action == ActionUpdated
 }
 
 // MergeProvidersLayer overlays incoming authored entries onto dst and reports
@@ -305,20 +305,20 @@ func MergeProvidersLayer(
 			}
 			switch {
 			case same:
-				outcome.Action = actionUnchanged
+				outcome.Action = ActionUnchanged
 			case !overwrite[name]:
-				outcome.Action = actionSkipped
+				outcome.Action = ActionSkipped
 				outcome.Reason = "host already defines a different entry for this provider"
 			default:
 				merged.Providers[name] = p
-				outcome.Action = actionUpdated
+				outcome.Action = ActionUpdated
 			}
 		} else if activeImplicit[name] != "" && !overwrite[name] {
-			outcome.Action = actionSkipped
+			outcome.Action = ActionSkipped
 			outcome.Reason = "host already resolves this instance from an active implicit source"
 		} else {
 			merged.Providers[name] = p
-			outcome.Action = actionAdded
+			outcome.Action = ActionAdded
 		}
 		outcomes = append(outcomes, outcome)
 	}
@@ -327,15 +327,15 @@ func MergeProvidersLayer(
 		outcome := ProviderMergeOutcome{Kind: "default"}
 		switch {
 		case merged.Default == incoming.Default:
-			outcome.Action = actionUnchanged
+			outcome.Action = ActionUnchanged
 		case merged.Default == "" || overwriteDefault:
-			outcome.Action = actionUpdated
+			outcome.Action = ActionUpdated
 			if merged.Default == "" {
-				outcome.Action = actionAdded
+				outcome.Action = ActionAdded
 			}
 			merged.Default = incoming.Default
 		default:
-			outcome.Action = actionSkipped
+			outcome.Action = ActionSkipped
 			outcome.Reason = "host already sets a different default provider"
 		}
 		outcomes = append(outcomes, outcome)
@@ -349,16 +349,16 @@ func MergeProvidersLayer(
 		}
 		switch {
 		case same:
-			outcome.Action = actionUnchanged
+			outcome.Action = ActionUnchanged
 		case len(merged.TopGlobs) == 0 || overwriteGlobs:
-			outcome.Action = actionUpdated
+			outcome.Action = ActionUpdated
 			if len(merged.TopGlobs) == 0 {
-				outcome.Action = actionAdded
+				outcome.Action = ActionAdded
 			}
 			merged.TopGlobs = make(map[string]registry.Model, len(incoming.TopGlobs))
 			maps.Copy(merged.TopGlobs, incoming.TopGlobs)
 		default:
-			outcome.Action = actionSkipped
+			outcome.Action = ActionSkipped
 			outcome.Reason = "host already defines different top-level model globs"
 		}
 		outcomes = append(outcomes, outcome)

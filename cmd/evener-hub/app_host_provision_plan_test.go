@@ -228,7 +228,8 @@ func newProvisionPlanFixtureWithRemote(
 
 // seedPlanPlugins writes one portable git marketplace with one installed
 // plugin, a second portable marketplace whose plugin is not installed, and one
-// local-directory marketplace, the portability and dependency classes.
+// local-directory marketplace holding its own installed plugin, the
+// portability and dependency classes.
 func seedPlanPlugins(t *testing.T, pluginRoot string) {
 	t.Helper()
 	marketplaces := map[string]any{
@@ -252,7 +253,7 @@ func seedPlanPlugins(t *testing.T, pluginRoot string) {
 	if err := os.WriteFile(filepath.Join(pluginRoot, "known_marketplaces.json"), body, 0o600); err != nil {
 		t.Fatalf("write known_marketplaces.json: %v", err)
 	}
-	registry := `{"version":2,"plugins":{"p@m":[{"installPath":"` + filepath.Join(pluginRoot, "plugins", "p") + `","version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"github","repo":"owner/repo"}}],"q@u":[{"installPath":"` + filepath.Join(pluginRoot, "plugins", "q") + `","version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"github","repo":"owner/unchanged"}}]}}`
+	registry := `{"version":2,"plugins":{"p@m":[{"installPath":"` + filepath.Join(pluginRoot, "plugins", "p") + `","version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"github","repo":"owner/repo"}}],"q@u":[{"installPath":"` + filepath.Join(pluginRoot, "plugins", "q") + `","version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"github","repo":"owner/unchanged"}}],"r@local":[{"installPath":"` + filepath.Join(pluginRoot, "plugins", "r") + `","version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"directory","path":"` + filepath.Join(pluginRoot, "in-place") + `"}}]}}`
 	if err := os.WriteFile(filepath.Join(pluginRoot, "installed_plugins.json"), []byte(registry), 0o600); err != nil {
 		t.Fatalf("write installed_plugins.json: %v", err)
 	}

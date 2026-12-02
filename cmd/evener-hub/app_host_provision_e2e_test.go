@@ -416,6 +416,28 @@ func twoHubSentinelUnder(t *testing.T, root, sentinel string) string {
 	return found
 }
 
+// twoHubSecrets is every value the run handles, so one scan can prove a plan
+// response or a durable record carries none of them.
+func (fx *twoHubProvisionFixture) twoHubSecrets() map[string]string {
+	return map[string]string{
+		"gateway key":    twoHubGatewayKey,
+		"Google key id":  twoHubGoogleKey,
+		"Google key PEM": fx.privateKeyPEM,
+		"Codex token":    twoHubCodexToken,
+		"mcp.json token": twoHubMCPToken,
+	}
+}
+
+// assertNoSecrets fails t when what carries any of the fixture's secrets.
+func assertNoSecrets(t *testing.T, what, text string, secrets map[string]string) {
+	t.Helper()
+	for name, secret := range secrets {
+		if strings.Contains(text, secret) {
+			t.Fatalf("%s carries the %s", what, name)
+		}
+	}
+}
+
 func TestHostProvisionTwoHubE2E(t *testing.T) {
 	fx := newTwoHubProvisionFixture(t)
 
@@ -473,17 +495,7 @@ func TestHostProvisionTwoHubE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal plan: %v", err)
 	}
-	for name, sentinel := range map[string]string{
-		"gateway key":    twoHubGatewayKey,
-		"Google key id":  twoHubGoogleKey,
-		"Google key PEM": fx.privateKeyPEM,
-		"Codex token":    twoHubCodexToken,
-		"mcp.json token": twoHubMCPToken,
-	} {
-		if strings.Contains(string(rawPlan), sentinel) {
-			t.Fatalf("plan response carries the %s", name)
-		}
-	}
+	assertNoSecrets(t, "the plan response", string(rawPlan), fx.twoHubSecrets())
 
 	// Step 2: run every selectable add, opting into the Google credential.
 	var selections []appwire.ProvisionSelection
@@ -626,17 +638,7 @@ func TestHostProvisionTwoHubE2E(t *testing.T) {
 
 	// The durable record holds none of the values the run handled.
 	opsRAW := twoHubReadFile(t, fx.opsStorePath)
-	for name, sentinel := range map[string]string{
-		"gateway key":    twoHubGatewayKey,
-		"Google key id":  twoHubGoogleKey,
-		"Google key PEM": fx.privateKeyPEM,
-		"Codex token":    twoHubCodexToken,
-		"mcp.json token": twoHubMCPToken,
-	} {
-		if strings.Contains(opsRAW, sentinel) {
-			t.Fatalf("operations.json contains the %s", name)
-		}
-	}
+	assertNoSecrets(t, "the durable record", opsRAW, fx.twoHubSecrets())
 
 	// Step 4: a second plan proves the whole flow idempotent: what the run
 	// wrote reads back unchanged, except the two rows that can never be proven

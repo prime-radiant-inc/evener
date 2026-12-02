@@ -107,13 +107,13 @@ func scrubMCPServerForDigest(v any) {
 		}
 	}
 	args, _ := m["args"].([]any)
-	scrubMCPArgs(args)
+	ScrubMCPArgs(args)
 }
 
 var credentialArgFlags = []string{"authorization", "header", "bearer", "token", "secret", "password", "key", "api-key"}
 
-// scrubMCPArgs redacts URL parts, --flag=value credentials, and a bare flag's value.
-func scrubMCPArgs(args []any) {
+// ScrubMCPArgs redacts URL parts, --flag=value credentials, and a bare flag's value.
+func ScrubMCPArgs(args []any) {
 	for i := 0; i < len(args); i++ {
 		text, ok := args[i].(string)
 		if !ok {
@@ -164,39 +164,39 @@ func MergeGlobalMCPServers(configRoot string, incoming []MCPServerUpdate) ([]Use
 		outcome := UserFileOutcome{Name: update.Name}
 		switch {
 		case update.Name == "":
-			outcome.Action = actionFailed
+			outcome.Action = ActionFailed
 			outcome.Reason = "server name is empty"
 		case !json.Valid(update.RawJSON):
-			outcome.Action = actionFailed
+			outcome.Action = ActionFailed
 			outcome.Reason = "server entry is not valid JSON"
 		default:
 			if err := mcpconfig.ValidateServerJSON(update.Name, update.RawJSON); err != nil {
-				outcome.Action = actionFailed
+				outcome.Action = ActionFailed
 				outcome.Reason = err.Error()
 				break
 			}
 			existing, ok := servers[update.Name]
 			if !ok {
 				servers[update.Name] = update.RawJSON
-				outcome.Action = actionAdded
+				outcome.Action = ActionAdded
 				changed = true
 				break
 			}
 			same, err := sameJSON(existing, update.RawJSON)
 			if err != nil {
-				outcome.Action = actionFailed
+				outcome.Action = ActionFailed
 				outcome.Reason = err.Error()
 				break
 			}
 			switch {
 			case same:
-				outcome.Action = actionUnchanged
+				outcome.Action = ActionUnchanged
 			case !update.Overwrite:
-				outcome.Action = actionSkipped
+				outcome.Action = ActionSkipped
 				outcome.Reason = "host already defines a different entry; overwrite was not requested"
 			default:
 				servers[update.Name] = update.RawJSON
-				outcome.Action = actionUpdated
+				outcome.Action = ActionUpdated
 				changed = true
 			}
 		}

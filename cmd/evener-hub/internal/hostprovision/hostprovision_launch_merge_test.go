@@ -85,7 +85,7 @@ func TestMergePortableLaunchLayer_PreservesRemotePaths(t *testing.T) {
 		t.Fatalf("inline append switch = mode %q text %q file %q legacy %v, want inline text with file and legacy list cleared",
 			merged.SystemPromptAppendMode, merged.SystemPromptAppendText, merged.SystemPromptAppendFile, merged.SystemPromptAppend)
 	}
-	if !hasLaunchOutcome(outcomes, "model", actionUpdated) || !hasLaunchOutcome(outcomes, "env", actionUpdated) {
+	if !hasLaunchOutcome(outcomes, "model", ActionUpdated) || !hasLaunchOutcome(outcomes, "env", ActionUpdated) {
 		t.Fatalf("outcomes = %+v, want model and env updated", outcomes)
 	}
 }
@@ -119,11 +119,11 @@ func TestMergePortableLaunchLayer_LeavesConflictsWithoutOverwrite(t *testing.T) 
 	if merged.Env["SHARED"] != "host" || merged.Env["ADD"] != "local" {
 		t.Fatalf("env = %v, want SHARED kept and ADD merged", merged.Env)
 	}
-	if !hasLaunchOutcome(outcomes, "model", actionSkipped) ||
-		!hasLaunchOutcome(outcomes, "system_prompt_text", actionSkipped) {
+	if !hasLaunchOutcome(outcomes, "model", ActionSkipped) ||
+		!hasLaunchOutcome(outcomes, "system_prompt_text", ActionSkipped) {
 		t.Fatalf("outcomes = %+v, want model and prompt text skipped", outcomes)
 	}
-	if !hasLaunchOutcome(outcomes, "env", actionAdded) {
+	if !hasLaunchOutcome(outcomes, "env", ActionAdded) {
 		t.Fatalf("outcomes = %+v, want env reported as added", outcomes)
 	}
 }

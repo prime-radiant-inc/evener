@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
@@ -1024,6 +1025,193 @@ func TestProvisionWorker_OperationsJSONContainsZeroSecrets(t *testing.T) {
 		"Google JSON private key":     privateKeySentinel,
 		"mcp.json token":              planMCPEnvSecret,
 		"private key banner fragment": "BEGIN PRIVATE KEY",
+	} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("operations.json contains the %s", name)
+		}
+	}
+}
+
+// TestProvisionWorker_SkipsDirectDirectoryMarketplaceAndPluginSelection pins
+// that a selection naming a marketplace the controller references in place is
+// refused: its source cannot be reconstructed on another host, and the plugin
+// that comes from it is skipped rather than installed from a path only the
+// controller can see.
+func TestProvisionWorker_SkipsDirectDirectoryMarketplaceAndPluginSelection(t *testing.T) {
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerMarketplaceList:
+			return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+		case appwire.MethodEvenerPluginList:
+			return hostAdminReply{result: appwire.PluginListResponse{}}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+	fixture, _ := newProvisionWorkerFixture(t, handle)
+	record := runProvisionSelections(t, fixture, "worker-directory-marketplace", []appwire.ProvisionSelection{
+		{ID: "marketplace:local", Overwrite: true},
+		{ID: "plugin:r@local", Overwrite: true},
+	})
+	if record.State != hostops.StateComplete {
+		t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	for _, id := range []string{"marketplace:local", "plugin:r@local"} {
+		if item := recordItem(t, report, id); item.Action != appwire.ProvisionResultSkipped {
+			t.Fatalf("%s action = %q, want skipped (reason %q)", id, item.Action, item.Reason)
+		}
+	}
+	for _, method := range []string{
+		appwire.MethodEvenerMarketplaceAdd,
+		appwire.MethodEvenerMarketplaceEdit,
+		appwire.MethodEvenerPluginInstall,
+	} {
+		if methodIndex(fixture.calls(), method) >= 0 {
+			t.Fatalf("the worker dialed %s for a marketplace the controller references in place", method)
+		}
+	}
+}
+
+// TestProvisionWorker_SkipsAbsentOrEmptyLocalAgentsDoc pins that a direct
+// agents-doc selection never overwrites the host's instructions with nothing:
+// a controller with no AGENTS.md, or an empty one, skips the item without
+// reading or writing the host's copy, even when overwrite was requested.
+func TestProvisionWorker_SkipsAbsentOrEmptyLocalAgentsDoc(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, fixture *provisionPlanFixture)
+	}{
+		{
+			name: "absent",
+			prepare: func(t *testing.T, fixture *provisionPlanFixture) {
+				t.Helper()
+				if err := os.Remove(filepath.Join(fixture.configRoot, agent.UserDocFile)); err != nil {
+					t.Fatalf("remove the controller's AGENTS.md: %v", err)
+				}
+			},
+		},
+		{
+			name: "empty",
+			prepare: func(t *testing.T, fixture *provisionPlanFixture) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(fixture.configRoot, agent.UserDocFile), nil, 0o600); err != nil {
+					t.Fatalf("empty the controller's AGENTS.md: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handle := func(method string, params json.RawMessage) hostAdminReply {
+				if method == appwire.MethodEvenerSettingsAgentsDocGet || method == appwire.MethodEvenerSettingsAgentsDocSet {
+					t.Errorf("the worker dialed %s for a controller with no AGENTS.md to send", method)
+				}
+				refusal := appwire.InvalidParams("unexpected remote method " + method)
+				return hostAdminReply{wireErr: &refusal}
+			}
+			fixture, _ := newProvisionWorkerFixture(t, handle)
+			tc.prepare(t, fixture)
+			record := runProvisionSelections(t, fixture, "worker-agents-doc-"+tc.name, []appwire.ProvisionSelection{
+				{ID: "agents-doc", Overwrite: true},
+			})
+			if record.State != hostops.StateComplete {
+				t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+			}
+			report := record.Provision
+			assertCountsMatchItems(t, report)
+			if item := recordItem(t, report, "agents-doc"); item.Action != appwire.ProvisionResultSkipped {
+				t.Fatalf("agents-doc action = %q, want skipped (reason %q)", item.Action, item.Reason)
+			}
+		})
+	}
+}
+
+// TestProvisionWorker_ReportIDsSurviveRedactionAndEscapedSecretsDoNot pins the
+// redaction boundary: an mcp.json server named after its own command keeps its
+// report ID, while the env token the entry carries and a JSON-escaped PEM the
+// host echoes back both stay out of the durable record.
+func TestProvisionWorker_ReportIDsSurviveRedactionAndEscapedSecretsDoNot(t *testing.T) {
+	const mcpToken = "mcp-secret-token"
+	serviceAccount, privateKeyPEM := twoHubServiceAccountJSON(t)
+	escapedKey, err := json.Marshal(privateKeyPEM)
+	if err != nil {
+		t.Fatalf("encode the fixture's private key: %v", err)
+	}
+	escapedKeyText := strings.Trim(string(escapedKey), `"`)
+
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerHostProvisionApplyConfig:
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(params, &applied); err != nil {
+				t.Errorf("decode applyConfig: %v", err)
+			}
+			var results []appwire.ProvisionItemResult
+			for _, server := range applied.MCPServers {
+				results = append(results, workerResult("mcp:"+server.Name, appwire.ProvisionCategoryUserFiles, server.Name, appwire.ProvisionResultAdded))
+			}
+			return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: results}}
+		case appwire.MethodEvenerAuthStatus:
+			return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "none"}}
+		case appwire.MethodEvenerAuthCredentialJsonSet:
+			var applied appwire.AuthCredentialJsonSetParams
+			if err := json.Unmarshal(params, &applied); err != nil {
+				t.Errorf("decode credentialJson/set: %v", err)
+			}
+			// The host parses the document and echoes the key back encoded,
+			// the way a JSON-shaped refusal renders it.
+			var document map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(applied.Value), &document); err != nil {
+				t.Errorf("decode the credential document: %v", err)
+			}
+			var key string
+			if err := json.Unmarshal(document["private_key"], &key); err != nil {
+				t.Errorf("decode the credential's private key: %v", err)
+			}
+			echoed, err := json.Marshal(key)
+			if err != nil {
+				t.Errorf("encode the echoed private key: %v", err)
+			}
+			refusal := appwire.InternalError("the host could not sign with " + string(echoed))
+			return hostAdminReply{wireErr: &refusal}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+	fixture, storePath := newProvisionWorkerFixture(t, handle)
+	if err := fixture.creds.Set("gcp-pem", serviceAccount); err != nil {
+		t.Fatalf("seed service-account credential: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture.configRoot, "mcp.json"),
+		[]byte(`{"mcpServers":{"github":{"command":"github","env":{"TOKEN":"`+mcpToken+`"}}}}`), 0o600); err != nil {
+		t.Fatalf("write the controller's mcp.json: %v", err)
+	}
+	record := runProvisionSelections(t, fixture, "worker-redaction-boundary", []appwire.ProvisionSelection{
+		{ID: "cred:gcp-pem"},
+		{ID: "mcp:github"},
+	})
+	if record.State != hostops.StateFailed {
+		t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if item := recordItem(t, report, "mcp:github"); item.Action != appwire.ProvisionResultAdded {
+		t.Fatalf("mcp:github action = %q, want added (reason %q)", item.Action, item.Reason)
+	}
+	for _, item := range report.Items {
+		if strings.Contains(item.ID, "[redacted]") {
+			t.Fatalf("the report carries a redacted item ID %q: %+v", item.ID, report.Items)
+		}
+	}
+	raw, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read operations.json: %v", err)
+	}
+	for name, secret := range map[string]string{
+		"mcp.json env token":       mcpToken,
+		"JSON-escaped private key": escapedKeyText,
+		"raw private key":          privateKeyPEM,
 	} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("operations.json contains the %s", name)

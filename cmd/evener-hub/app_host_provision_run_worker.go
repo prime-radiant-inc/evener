@@ -16,8 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -49,7 +47,7 @@ func (p *hubHostProvisioner) executeProvisionWork(ctx context.Context, work prov
 	remote, err := p.admin.remoteSourceFor(entry.Name)
 	if err != nil {
 		p.finishProvisionRun(ctx, ops, work.record.ID, appwire.ProvisionReport{},
-			p.sanitizeProvisionReason(err.Error()))
+			scrubTextURLs(err.Error()))
 		return
 	}
 
@@ -94,11 +92,12 @@ type provisionRunState struct {
 	work        provisionWork
 	local       planLocalState
 
-	report       appwire.ProvisionReport
-	progress     []string
-	done         map[string]bool
-	secrets      []string
-	disconnected bool
+	report        appwire.ProvisionReport
+	progress      []string
+	done          map[string]bool
+	secrets       []string
+	sortedSecrets []string
+	disconnected  bool
 
 	remoteInstances     map[string]string
 	remoteInstancesRead bool
@@ -122,9 +121,8 @@ func (s *provisionRunState) finish() {
 }
 
 func (s *provisionRunState) summary() string {
-	bound := hostops.BoundProvisionReport(s.report)
 	return fmt.Sprintf("provisioned %s: %d added, %d updated, %d unchanged, %d skipped, %d failed, %d action needed",
-		s.host, bound.Added, bound.Updated, bound.Unchanged, bound.Skipped, bound.Failed, bound.ActionNeeded)
+		s.host, s.report.Added, s.report.Updated, s.report.Unchanged, s.report.Skipped, s.report.Failed, s.report.ActionNeeded)
 }
 
 // finishProvisionRun settles a run that could not even resolve its host.
@@ -142,14 +140,7 @@ func (p *hubHostProvisioner) finishProvisionRun(
 		p.hosts.recordTerminal(id, hostops.StateInterrupted, false, operationsShutdownNote)
 		return
 	}
-	p.hosts.recordTerminal(id, hostops.StateFailed, false, p.sanitizeProvisionReason(message))
-}
-
-// sanitizeProvisionReason strips known secret values and URL credentials from
-// a message that may reach the durable record. It has no state to consult, so
-// callers that hold credentials use provisionRunState.sanitize instead.
-func (p *hubHostProvisioner) sanitizeProvisionReason(message string) string {
-	return scrubTextURLs(message)
+	p.hosts.recordTerminal(id, hostops.StateFailed, false, scrubTextURLs(message))
 }
 
 // recordUnknownSelections counts selections that name no known item before any
@@ -190,17 +181,16 @@ func provisionCategoryForSelection(id string) (appwire.ProvisionCategory, bool) 
 	return "", false
 }
 
-// record adds one sanitized item and its aggregate count. A second result for
-// the same ID is ignored: one selection has one outcome.
+// record adds one item and its aggregate count. A second result for the same
+// ID is ignored: one selection has one outcome. Only the reason can carry a
+// host's echoed text, so only the reason is redacted; every other field is a
+// validated identifier.
 func (s *provisionRunState) record(item appwire.ProvisionItemResult) {
 	rawID := item.ID
 	if s.done[rawID] {
 		return
 	}
-	item.ID = s.sanitize(item.ID)
-	item.Label = s.sanitize(item.Label)
 	item.Reason = s.sanitize(item.Reason)
-	item.InstanceName = s.sanitize(item.InstanceName)
 	s.done[rawID] = true
 	s.report.Items = append(s.report.Items, item)
 	switch item.Action {
@@ -362,7 +352,7 @@ func (s *provisionRunState) rememberLocalSecrets(local planLocalState) {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		s.rememberJSONSecrets(local.mcpServers[name])
+		s.rememberMCPSecrets(local.mcpServers[name])
 	}
 }
 
@@ -399,50 +389,108 @@ func (s *provisionRunState) rememberCredentialSecrets(value string) {
 	s.rememberJSONSecrets([]byte(value))
 }
 
+// googleCredentialSecretFields name the members of a Google credential JSON
+// document that carry credentials. Its type, client email, project, and token
+// URI identify the credential without being part of it.
+var googleCredentialSecretFields = []string{"private_key", "private_key_id", "client_secret", "refresh_token", "access_token"}
+
 func (s *provisionRunState) rememberJSONSecrets(raw []byte) {
-	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
 		return
 	}
-	var walk func(any)
-	walk = func(value any) {
-		switch typed := value.(type) {
-		case string:
-			s.rememberSecret(typed)
-		case []any:
-			for _, entry := range typed {
-				walk(entry)
-			}
-		case map[string]any:
-			for _, entry := range typed {
-				walk(entry)
+	for _, field := range googleCredentialSecretFields {
+		if value, ok := document[field].(string); ok {
+			s.rememberSecret(value)
+		}
+	}
+}
+
+// rememberMCPSecrets remembers the credentials one mcp.json server entry
+// carries: its env and header values, its URL, and the arguments the digest's
+// own scrubber treats as credentials. Its command and type name the program
+// rather than a secret, so they are never redacted.
+func (s *provisionRunState) rememberMCPSecrets(raw json.RawMessage) {
+	var server map[string]any
+	if err := json.Unmarshal(raw, &server); err != nil {
+		return
+	}
+	for _, field := range []string{"headers", "env"} {
+		values, _ := server[field].(map[string]any)
+		for _, value := range values {
+			if text, ok := value.(string); ok {
+				s.rememberSecret(text)
 			}
 		}
 	}
-	walk(decoded)
+	if rawURL, ok := server["url"].(string); ok {
+		s.rememberSecret(rawURL)
+	}
+	args, _ := server["args"].([]any)
+	scrubbed := append([]any(nil), args...)
+	hostprovision.ScrubMCPArgs(scrubbed)
+	for i, entry := range args {
+		text, ok := entry.(string)
+		if !ok || (i < len(scrubbed) && scrubbed[i] == entry) {
+			continue
+		}
+		s.rememberSecret(text)
+	}
 }
 
+// rememberSecret adds one value, and the JSON-escaped spelling of it, to the
+// redaction set. A host that echoes a value inside JSON text escapes it — a
+// PEM's newlines become \n — so replacing only the raw spelling would leave
+// that copy behind.
 func (s *provisionRunState) rememberSecret(value string) {
 	trimmed := strings.TrimSpace(value)
-	if len(trimmed) < 4 || slices.Contains(s.secrets, trimmed) {
+	if len(trimmed) < 4 {
 		return
 	}
-	s.secrets = append(s.secrets, trimmed)
+	for _, secret := range []string{trimmed, jsonEscaped(trimmed)} {
+		if secret == "" || slices.Contains(s.secrets, secret) {
+			continue
+		}
+		s.secrets = append(s.secrets, secret)
+		s.sortedSecrets = nil
+	}
+}
+
+// jsonEscaped returns value as it appears inside JSON text, or "" when that
+// spelling is the value itself.
+func jsonEscaped(value string) string {
+	quoted, err := json.Marshal(value)
+	if err != nil {
+		return ""
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(string(quoted), `"`), `"`)
+	if inner == value {
+		return ""
+	}
+	return inner
 }
 
 // sanitize replaces known secret values, then strips credentials out of any
-// URL the text carries. Longest values go first so a substring of another
-// secret cannot leave part of it behind.
+// URL the text carries.
 func (s *provisionRunState) sanitize(text string) string {
 	out := text
 	if len(s.secrets) > 0 {
-		ordered := append([]string(nil), s.secrets...)
-		slices.SortFunc(ordered, func(a, b string) int { return len(b) - len(a) })
-		for _, secret := range ordered {
+		for _, secret := range s.orderedSecrets() {
 			out = strings.ReplaceAll(out, secret, "[redacted]")
 		}
 	}
 	return scrubTextURLs(out)
+}
+
+// orderedSecrets returns the redaction set longest-first, so a substring of
+// another secret cannot leave part of it behind. The order is cached and
+// rebuilt only when rememberSecret adds a value.
+func (s *provisionRunState) orderedSecrets() []string {
+	if s.sortedSecrets == nil {
+		s.sortedSecrets = slices.Clone(s.secrets)
+		slices.SortFunc(s.sortedSecrets, func(a, b string) int { return len(b) - len(a) })
+	}
+	return s.sortedSecrets
 }
 
 // scrubTextURLs removes userinfo, query, and fragment from URL-shaped tokens
@@ -751,11 +799,11 @@ func (s *provisionRunState) remoteEndpointFingerprint(name string) string {
 
 func conditionalSetAction(action string) appwire.ProvisionResultAction {
 	switch action {
-	case "added":
+	case appwire.ApiKeyConditionalSetActionAdded:
 		return appwire.ProvisionResultAdded
-	case "updated":
+	case appwire.ApiKeyConditionalSetActionUpdated:
 		return appwire.ProvisionResultUpdated
-	case "skipped":
+	case appwire.ApiKeyConditionalSetActionSkipped:
 		return appwire.ProvisionResultSkipped
 	}
 	return appwire.ProvisionResultFailed
@@ -765,7 +813,10 @@ func conditionalSetAction(action string) appwire.ProvisionResultAction {
 
 // runPlugins reconciles selected marketplaces first, then the selected plugins.
 // A marketplace that failed, or a conflict left skipped without overwrite,
-// skips every plugin that depends on it without dialing.
+// skips every plugin that depends on it without dialing. A marketplace the
+// controller references in place cannot be reconstructed on another host, so
+// it and its plugins are refused rather than registered with a path the host
+// cannot resolve.
 func (s *provisionRunState) runPlugins() {
 	if s.stop() {
 		return
@@ -775,10 +826,13 @@ func (s *provisionRunState) runPlugins() {
 	if len(marketplaces) == 0 && len(plugins) == 0 {
 		return
 	}
+	localMarketplaces := make(map[string]appwire.MarketplaceEntry, len(s.local.marketplaces))
+	for _, entry := range s.local.marketplaces {
+		localMarketplaces[entry.Name] = entry
+	}
 	blocked := map[string]bool{}
 	var remoteMarketplaces appwire.MarketplaceListResponse
-	marketplacesRead := false
-	marketplaceListFailed := false
+	var marketplaceListErr error
 	if len(marketplaces) > 0 {
 		if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerMarketplaceList, &remoteMarketplaces); err != nil {
 			for _, selection := range marketplaces {
@@ -789,19 +843,13 @@ func (s *provisionRunState) runPlugins() {
 					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
 				})
 			}
-			marketplaceListFailed = true
+			marketplaceListErr = err
 			if s.failed(err) {
 				return
 			}
-		} else {
-			marketplacesRead = true
 		}
 	}
-	if marketplacesRead {
-		localMarketplaces := make(map[string]appwire.MarketplaceEntry, len(s.local.marketplaces))
-		for _, entry := range s.local.marketplaces {
-			localMarketplaces[entry.Name] = entry
-		}
+	if marketplaceListErr == nil {
 		for _, selection := range marketplaces {
 			if s.stop() {
 				return
@@ -815,6 +863,13 @@ func (s *provisionRunState) runPlugins() {
 				base.Action = appwire.ProvisionResultFailed
 				base.Reason = "the controller no longer has this marketplace"
 				s.record(base)
+				continue
+			}
+			if !portableMarketplaceKind(local.Source.Kind) {
+				base.Action = appwire.ProvisionResultSkipped
+				base.Reason = "a locally referenced marketplace cannot be provisioned remotely"
+				s.record(base)
+				blocked[name] = true
 				continue
 			}
 			remote, found := findMarketplace(remoteMarketplaces.Marketplaces, name)
@@ -856,15 +911,15 @@ func (s *provisionRunState) runPlugins() {
 			}
 			s.record(base)
 		}
+		s.progress = append(s.progress, fmt.Sprintf("marketplaces: %d selected", len(marketplaces)))
 	}
-	s.progress = append(s.progress, fmt.Sprintf("marketplaces: %d selected", len(marketplaces)))
 	s.flush()
 
 	if len(plugins) == 0 {
 		return
 	}
 	// Without the marketplace list, every plugin is skipped before dialing.
-	if marketplaceListFailed {
+	if marketplaceListErr != nil {
 		for _, selection := range plugins {
 			s.record(appwire.ProvisionItemResult{
 				ID: selection.ID, Category: appwire.ProvisionCategoryPlugins,
@@ -920,6 +975,12 @@ func (s *provisionRunState) runPlugins() {
 			s.record(base)
 			continue
 		}
+		if row, known := localMarketplaces[marketplace]; known && !portableMarketplaceKind(row.Source.Kind) {
+			base.Action = appwire.ProvisionResultSkipped
+			base.Reason = "a locally referenced marketplace cannot be provisioned remotely"
+			s.record(base)
+			continue
+		}
 		remote, found := findPlugin(remotePlugins.Plugins, plugin, marketplace)
 		changed := false
 		if !found {
@@ -962,7 +1023,6 @@ func (s *provisionRunState) runPlugins() {
 			}
 		}
 		s.record(base)
-		s.flush()
 	}
 	s.progress = append(s.progress, fmt.Sprintf("plugins: %d selected", len(plugins)))
 	s.flush()
@@ -1041,13 +1101,22 @@ func (s *provisionRunState) runAgentsDoc() {
 	base := appwire.ProvisionItemResult{
 		ID: "agents-doc", Category: appwire.ProvisionCategoryAgentsDoc, Label: agent.UserDocFile,
 	}
-	local, err := s.agentsDocContent()
+	doc, err := s.provisioner.agentsDoc.Get()
 	if err != nil {
 		base.Action = appwire.ProvisionResultFailed
 		base.Reason = err.Error()
 		s.record(base)
 		return
 	}
+	// An absent or empty document is nothing to provision: writing it would
+	// erase the host's own instructions.
+	if !doc.Exists || doc.Content == "" {
+		base.Action = appwire.ProvisionResultSkipped
+		base.Reason = "the controller has no AGENTS.md to provision"
+		s.record(base)
+		return
+	}
+	local := doc.Content
 	var remote appwire.AgentsDocResponse
 	if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerSettingsAgentsDocGet, &remote); err != nil {
 		base.Action = appwire.ProvisionResultFailed
@@ -1088,17 +1157,6 @@ func (s *provisionRunState) selected(id string) bool {
 		}
 	}
 	return false
-}
-
-func (s *provisionRunState) agentsDocContent() (string, error) {
-	if s.provisioner.agentsDoc == nil {
-		return "", errors.New("the controller's AGENTS.md store is not configured")
-	}
-	doc, err := s.provisioner.agentsDoc.Get()
-	if err != nil {
-		return "", err
-	}
-	return doc.Content, nil
 }
 
 // --- step 5: portable launch defaults ---------------------------------------
@@ -1142,11 +1200,11 @@ func (s *provisionRunState) runLaunchDefaults() {
 		}
 	}
 	merged, outcomes := hostprovision.MergePortableLaunchLayer(launchconfig.FromWire(wire), s.local.launch, selectedFields, overwriteFields)
-	seen := make(map[string]bool, len(outcomes))
+	byField := make(map[string]hostprovision.LaunchMergeOutcome, len(outcomes))
 	changed := false
 	for _, outcome := range outcomes {
-		seen[outcome.Field] = true
-		if outcome.Action == hostprovisionActionAdded || outcome.Action == hostprovisionActionUpdated {
+		byField[outcome.Field] = outcome
+		if outcome.Action == hostprovision.ActionAdded || outcome.Action == hostprovision.ActionUpdated {
 			changed = true
 		}
 	}
@@ -1170,46 +1228,30 @@ func (s *provisionRunState) runLaunchDefaults() {
 		base := appwire.ProvisionItemResult{
 			ID: selection.ID, Category: appwire.ProvisionCategoryLaunchDefaults, Label: field,
 		}
-		if !seen[field] {
+		outcome, ok := byField[field]
+		if !ok {
 			base.Action = appwire.ProvisionResultSkipped
 			base.Reason = "the controller no longer sets this field"
 			s.record(base)
 			continue
 		}
-		found := false
-		for _, outcome := range outcomes {
-			if outcome.Field != field {
-				continue
-			}
-			found = true
-			base.Action = provisionResultAction(outcome.Action)
-			base.Reason = outcome.Reason
-		}
-		if !found {
-			base.Action = appwire.ProvisionResultSkipped
-			base.Reason = "the controller no longer sets this field"
-		}
+		base.Action = provisionResultAction(outcome.Action)
+		base.Reason = outcome.Reason
 		s.record(base)
 	}
 	s.progress = append(s.progress, fmt.Sprintf("launch defaults: %d selected", len(selections)))
 	s.flush()
 }
 
-// The hostprovision merge actions use the wire vocabulary as plain strings.
-const (
-	hostprovisionActionAdded   = "added"
-	hostprovisionActionUpdated = "updated"
-)
-
 func provisionResultAction(action string) appwire.ProvisionResultAction {
 	switch action {
-	case "added":
+	case hostprovision.ActionAdded:
 		return appwire.ProvisionResultAdded
-	case "updated":
+	case hostprovision.ActionUpdated:
 		return appwire.ProvisionResultUpdated
-	case "unchanged":
+	case hostprovision.ActionUnchanged:
 		return appwire.ProvisionResultUnchanged
-	case "skipped":
+	case hostprovision.ActionSkipped:
 		return appwire.ProvisionResultSkipped
 	}
 	return appwire.ProvisionResultFailed
@@ -1280,7 +1322,7 @@ func (s *provisionRunState) runMCPAndCommands(userRoot string) {
 				ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
 			}
 			expected = append(expected, want)
-			content, err := readUserCommandFile(userRoot, name)
+			content, err := hostprovision.ReadUserCommandFile(userRoot, name)
 			if err != nil {
 				s.record(appwire.ProvisionItemResult{
 					ID: selection.ID, Category: want.Category, Label: name,
@@ -1411,29 +1453,4 @@ func userFileLabel(id string) string {
 		return rest
 	}
 	return id
-}
-
-// readUserCommandFile reads one command file within its byte bound. The
-// selection names the command the way the plan and the host's apply both do:
-// by its name, without the .md extension the file on disk carries.
-func readUserCommandFile(userRoot, name string) (string, error) {
-	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
-		return "", errors.New("the command selection names an invalid file")
-	}
-	path := filepath.Join(userRoot, "commands", name+".md")
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("command %q is not a regular file", name)
-	}
-	if info.Size() > hostprovision.MaxCommandFileBytes {
-		return "", fmt.Errorf("command %q exceeds %d bytes", name, hostprovision.MaxCommandFileBytes)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
 }
