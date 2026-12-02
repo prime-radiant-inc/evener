@@ -99,6 +99,9 @@ type provisionRunState struct {
 	done         map[string]bool
 	secrets      []string
 	disconnected bool
+
+	remoteInstances     map[string]string
+	remoteInstancesRead bool
 }
 
 // finish settles the record. Interruption wins over failure, which wins over
@@ -190,14 +193,15 @@ func provisionCategoryForSelection(id string) (appwire.ProvisionCategory, bool) 
 // record adds one sanitized item and its aggregate count. A second result for
 // the same ID is ignored: one selection has one outcome.
 func (s *provisionRunState) record(item appwire.ProvisionItemResult) {
-	if s.done[item.ID] {
+	rawID := item.ID
+	if s.done[rawID] {
 		return
 	}
 	item.ID = s.sanitize(item.ID)
 	item.Label = s.sanitize(item.Label)
 	item.Reason = s.sanitize(item.Reason)
 	item.InstanceName = s.sanitize(item.InstanceName)
-	s.done[item.ID] = true
+	s.done[rawID] = true
 	s.report.Items = append(s.report.Items, item)
 	switch item.Action {
 	case appwire.ProvisionResultAdded:
@@ -228,7 +232,7 @@ func (s *provisionRunState) flush() {
 		record.Provision = &bound
 		now := time.Now().UTC()
 		for _, line := range lines {
-			record.Progress = append(record.Progress, hostops.ProgressEntry{TS: now, Message: line})
+			record.Progress = append(record.Progress, hostops.ProgressEntry{TS: now, Message: s.sanitize(line)})
 		}
 	}); err != nil {
 		s.provisioner.hosts.logf("provision operation %s: could not flush progress: %v", s.id, err)
@@ -693,7 +697,7 @@ func (s *provisionRunState) pushGoogleCredential(
 	params := appwire.AuthCredentialJsonSetParams{
 		Provider:                    name,
 		Value:                       value,
-		ExpectedEndpointFingerprint: "",
+		ExpectedEndpointFingerprint: s.remoteEndpointFingerprint(name),
 	}
 	if err := s.call(params, appwire.MethodEvenerAuthCredentialJsonSet, &resp); err != nil {
 		base.Action = appwire.ProvisionResultFailed
@@ -721,6 +725,28 @@ func (s *provisionRunState) codexInstance(name string) bool {
 		}
 	}
 	return false
+}
+
+// remoteEndpointFingerprint returns the remote host's own fingerprint for this
+// instance. It is keyed by the receiving hub's state key, so only the remote
+// listing can produce the fence credentialJson/set expects.
+func (s *provisionRunState) remoteEndpointFingerprint(name string) string {
+	if !s.remoteInstancesRead {
+		s.remoteInstancesRead = true
+		s.remoteInstances = map[string]string{}
+		var listing appwire.InstanceListResponse
+		if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerInstanceList, &listing); err == nil {
+			for _, descriptor := range listing.AvailableProviders {
+				if descriptor.Setup != nil {
+					s.remoteInstances[strings.ToLower(strings.TrimSpace(descriptor.Setup.Name))] = descriptor.Setup.EndpointFingerprint
+				}
+			}
+			for _, entry := range listing.Instances {
+				s.remoteInstances[strings.ToLower(strings.TrimSpace(entry.Name))] = entry.EndpointFingerprint
+			}
+		}
+	}
+	return s.remoteInstances[strings.ToLower(strings.TrimSpace(name))]
 }
 
 func conditionalSetAction(action string) appwire.ProvisionResultAction {
@@ -752,15 +778,18 @@ func (s *provisionRunState) runPlugins() {
 	blocked := map[string]bool{}
 	var remoteMarketplaces appwire.MarketplaceListResponse
 	marketplacesRead := false
+	marketplaceListFailed := false
 	if len(marketplaces) > 0 {
 		if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerMarketplaceList, &remoteMarketplaces); err != nil {
 			for _, selection := range marketplaces {
+				blocked[strings.TrimPrefix(selection.ID, "marketplace:")] = true
 				s.record(appwire.ProvisionItemResult{
 					ID: selection.ID, Category: appwire.ProvisionCategoryPlugins,
 					Label:  strings.TrimPrefix(selection.ID, "marketplace:"),
 					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
 				})
 			}
+			marketplaceListFailed = true
 			if s.failed(err) {
 				return
 			}
@@ -832,6 +861,19 @@ func (s *provisionRunState) runPlugins() {
 	s.flush()
 
 	if len(plugins) == 0 {
+		return
+	}
+	// Without the marketplace list, every plugin is skipped before dialing.
+	if marketplaceListFailed {
+		for _, selection := range plugins {
+			s.record(appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryPlugins,
+				Label:  pluginSelectionLabel(selection.ID),
+				Action: appwire.ProvisionResultSkipped,
+				Reason: "the host's marketplace list could not be read, so this plugin's marketplace is unknown",
+			})
+		}
+		s.flush()
 		return
 	}
 	var remotePlugins appwire.PluginListResponse

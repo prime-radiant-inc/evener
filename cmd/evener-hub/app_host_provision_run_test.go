@@ -741,6 +741,10 @@ func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testin
 				case "shadowed-key":
 					return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "env:SHADOWED_KEY"}}
 				}
+			case appwire.MethodEvenerInstanceList:
+				return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{
+					Name: "vertex-arc", Auth: "gcp-adc", EndpointFingerprint: "vertex-endpoint-fp",
+				}}}}
 			case appwire.MethodEvenerAuthApiKeyConditionalSet:
 				return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{
 					Action: "skipped", Reason: "the host's environment supplies this credential",
@@ -788,6 +792,10 @@ func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testin
 				jsonSets++
 				if params.Provider != "vertex-arc" || params.Value != planCredentialJSON {
 					t.Fatalf("credentialJson/set = %+v, want the selected vertex-arc JSON", params)
+				}
+				if params.ExpectedEndpointFingerprint != "vertex-endpoint-fp" {
+					t.Fatalf("credentialJson/set ExpectedEndpointFingerprint = %q, want the remote instance's fingerprint %q",
+						params.ExpectedEndpointFingerprint, "vertex-endpoint-fp")
 				}
 			}
 		}
@@ -869,6 +877,41 @@ func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testin
 			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
 		}
 	})
+}
+
+// TestProvisionWorker_MarketplaceListFailureBlocksPlugins pins the
+// category-level dependency: when the host cannot list its marketplaces, the
+// selected plugins are skipped without a plugin list or install call.
+func TestProvisionWorker_MarketplaceListFailureBlocksPlugins(t *testing.T) {
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerMarketplaceList:
+			refusal := appwire.InternalError("the host's marketplace registry could not be read")
+			return hostAdminReply{wireErr: &refusal}
+		case appwire.MethodEvenerPluginList, appwire.MethodEvenerPluginInstall:
+			t.Errorf("the worker dialed %s after the marketplace list failed", method)
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+	fixture, _ := newProvisionWorkerFixture(t, handle)
+	record := runProvisionSelections(t, fixture, "worker-marketplace-list-failure", []appwire.ProvisionSelection{
+		{ID: "marketplace:m"},
+		{ID: "plugin:p@m"},
+	})
+	if record.State != hostops.StateFailed {
+		t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if item := recordItem(t, report, "marketplace:m"); item.Action != appwire.ProvisionResultFailed {
+		t.Fatalf("marketplace:m action = %q, want failed", item.Action)
+	}
+	if item := recordItem(t, report, "plugin:p@m"); item.Action != appwire.ProvisionResultSkipped {
+		t.Fatalf("plugin:p@m action = %q, want skipped", item.Action)
+	}
 }
 
 // TestProvisionWorker_BrokenRemoteProvidersIsolated pins Review Focus #3: a
