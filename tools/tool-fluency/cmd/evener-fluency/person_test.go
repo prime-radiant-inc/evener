@@ -12,15 +12,22 @@ import (
 	"primeradiant.com/evener/cmdutil"
 )
 
+// stubFluencyExecutable points the responder command at a fixed binary path,
+// restored when the test ends.
+func stubFluencyExecutable(t *testing.T) {
+	t.Helper()
+	old := evenerFluencyExecutablePath
+	t.Cleanup(func() { evenerFluencyExecutablePath = old })
+	evenerFluencyExecutablePath = func() (string, error) { return "/path/to/evener-fluency", nil }
+}
+
 // TestCliProbeArgsAddsAskResponderWhenPersonSet: a task with a person: block
 // gets --ask-responder pointed at this binary's own respond subcommand, which
 // carries the person's brief in the command itself. No file is written beside
 // the probe's work dir, so a sandboxed probe cannot read its own answer key
 // out of `..` (#8001).
 func TestCliProbeArgsAddsAskResponderWhenPersonSet(t *testing.T) {
-	oldSelf := evenerFluencyExecutablePath
-	t.Cleanup(func() { evenerFluencyExecutablePath = oldSelf })
-	evenerFluencyExecutablePath = func() (string, error) { return "/path/to/evener-fluency", nil }
+	stubFluencyExecutable(t)
 
 	dir := t.TempDir()
 	res := probeResult{WorkDir: filepath.Join(dir, "work"), StateDir: filepath.Join(dir, "state")}
@@ -85,9 +92,7 @@ func TestSandboxedProbeCannotReadAPersonBrief(t *testing.T) {
 	// cache settings (the same isolation agent/sandbox's live tests use).
 	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
 
-	oldSelf := evenerFluencyExecutablePath
-	t.Cleanup(func() { evenerFluencyExecutablePath = oldSelf })
-	evenerFluencyExecutablePath = func() (string, error) { return "/path/to/evener-fluency", nil }
+	stubFluencyExecutable(t)
 
 	const brief = "The new name is Acme Robotics Ltd."
 	// Not t.TempDir(): each spawn gets a private /tmp, which would hide the
@@ -129,17 +134,15 @@ func TestSandboxedProbeCannotReadAPersonBrief(t *testing.T) {
 
 	// The brief itself is nowhere the sandboxed workspace can read.
 	read, err := env.ExecCommand(ctx, "cat ../person-brief.txt", 5000, "", nil)
-	if err == nil && strings.Contains(read.Stdout, brief) {
-		t.Fatalf("a sandboxed probe read its own brief: %q", read.Stdout)
+	if err == nil {
+		t.Fatalf("a sandboxed probe read a sibling person-brief.txt: %q", read.Stdout)
 	}
 }
 
 // TestCliProbeArgsPrefersPersonModelOverFastCheapModel: an explicit
 // person.model wins over the run's --fast-cheap-model.
 func TestCliProbeArgsPrefersPersonModelOverFastCheapModel(t *testing.T) {
-	oldSelf := evenerFluencyExecutablePath
-	t.Cleanup(func() { evenerFluencyExecutablePath = oldSelf })
-	evenerFluencyExecutablePath = func() (string, error) { return "/path/to/evener-fluency", nil }
+	stubFluencyExecutable(t)
 
 	dir := t.TempDir()
 	res := probeResult{WorkDir: filepath.Join(dir, "work"), StateDir: filepath.Join(dir, "state")}
@@ -159,9 +162,7 @@ func TestCliProbeArgsPrefersPersonModelOverFastCheapModel(t *testing.T) {
 // TestCliProbeArgsDefaultsPersonModelToFastCheapModel: an unset person.model
 // falls back to the run's --fast-cheap-model.
 func TestCliProbeArgsDefaultsPersonModelToFastCheapModel(t *testing.T) {
-	oldSelf := evenerFluencyExecutablePath
-	t.Cleanup(func() { evenerFluencyExecutablePath = oldSelf })
-	evenerFluencyExecutablePath = func() (string, error) { return "/path/to/evener-fluency", nil }
+	stubFluencyExecutable(t)
 
 	dir := t.TempDir()
 	res := probeResult{WorkDir: filepath.Join(dir, "work"), StateDir: filepath.Join(dir, "state")}
@@ -200,9 +201,7 @@ func TestPersonSpecRejectsEmptyBrief(t *testing.T) {
 // bare model meaning "on the main model's provider", but respond --model
 // needs provider/model, so a bare fallback gets the main model's provider.
 func TestCliProbeArgsQualifiesBareFastCheapModel(t *testing.T) {
-	oldSelf := evenerFluencyExecutablePath
-	t.Cleanup(func() { evenerFluencyExecutablePath = oldSelf })
-	evenerFluencyExecutablePath = func() (string, error) { return "/path/to/evener-fluency", nil }
+	stubFluencyExecutable(t)
 
 	dir := t.TempDir()
 	res := probeResult{WorkDir: filepath.Join(dir, "work"), StateDir: filepath.Join(dir, "state")}
