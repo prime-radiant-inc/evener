@@ -53,6 +53,7 @@ import {
   type TranscriptBodyRow,
   transcriptAnchorEntriesForRows,
   transcriptEligibleDisclosureIdsForRows,
+  transcriptFullBaselineDisclosureIdsForRows,
   transcriptRowsForProjection,
 } from "./transcriptRows";
 import { useEntityView } from "./useEntityView";
@@ -375,6 +376,10 @@ export function TranscriptBody({
     () => transcriptEligibleDisclosureIdsForRows(rows, projection),
     [projection, rows],
   );
+  const fullBaselineDisclosureIds = useMemo(
+    () => transcriptFullBaselineDisclosureIdsForRows(rows, projection),
+    [projection, rows],
+  );
   const openers = useMemo(() => exchangeOpenersFor(hydratedModel.turns), [hydratedModel.turns]);
   const closers = useMemo(() => exchangeClosersFor(hydratedModel.turns), [hydratedModel.turns]);
   const agentLabel = modelLabel(model.modelProvider, model.model);
@@ -382,6 +387,7 @@ export function TranscriptBody({
     configFingerprint(config),
     JSON.stringify(projection.metadata),
     eligibleDisclosureIds.join("\0"),
+    fullBaselineDisclosureIds.join("\0"),
     surface,
     sessionRef,
     disclosureScope,
@@ -395,6 +401,7 @@ export function TranscriptBody({
         config,
         projection,
         eligibleDisclosureIds,
+        fullBaselineDisclosureIds,
         surface,
         sessionRef,
         disclosureScope,
@@ -785,6 +792,7 @@ export function TranscriptBody({
       config={config}
       projection={projection}
       eligibleDisclosureIds={eligibleDisclosureIds}
+      fullBaselineDisclosureIds={fullBaselineDisclosureIds}
       surface={surface}
       sessionRef={sessionRef}
       disclosureScope={disclosureScope}

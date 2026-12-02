@@ -776,6 +776,12 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
   });
 }
 
+function disclosureIdsForEntry(entry: ProjectedEntry): string[] {
+  const ids = [stableEntryKey(entry), entry.item.id];
+  if (entry.item.type === "commandExecution") ids.push(`summary:${entry.item.id}`);
+  return ids;
+}
+
 /**
  * The disclosure ids the rendered rows actually own. Full-view's
  * explicit-close baseline resets these, so each row contributes every id its
@@ -795,10 +801,8 @@ export function transcriptEligibleDisclosureIdsForRows(
     seen.add(id);
     ids.push(id);
   };
-  const pushEntry = (entry: Exclude<ProjectedEntry, { kind: "intent" }>) => {
-    push(stableEntryKey(entry));
-    push(entry.item.id);
-    if (entry.item.type === "commandExecution") push(`summary:${entry.item.id}`);
+  const pushEntry = (entry: ProjectedEntry) => {
+    for (const id of disclosureIdsForEntry(entry)) push(id);
   };
   for (const row of rows) {
     switch (row.kind) {
@@ -826,8 +830,45 @@ export function transcriptEligibleDisclosureIdsForRows(
         }
         break;
       }
+      case "quietYieldGroup": {
+        // The group mounts its members inside its own disclosure, which opts
+        // out of every baseline, so its members join Full's open baseline
+        // through the id list below rather than through this inventory.
+        break;
+      }
       default:
         break;
+    }
+  }
+  return ids;
+}
+
+/**
+ * The ids Full's open baseline adds beyond the row inventory: the members of a
+ * quiet-yield group, whose disclosures sit inside a group that opts out of
+ * every baseline. They belong to the open baseline only. Leaving Full
+ * establishes the closed baseline over the inventory, and a thought whose own
+ * preset keeps it open (Custom with "Thinking open by default") must not be
+ * shut by that.
+ */
+export function transcriptFullBaselineDisclosureIdsForRows(
+  rows: readonly TranscriptBodyRow[],
+  projection: TranscriptProjection,
+): readonly string[] {
+  const eligible = new Set(projection.eligibleDisclosureIds);
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  const pushEntry = (entry: ProjectedEntry) => {
+    for (const id of disclosureIdsForEntry(entry)) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+  };
+  for (const row of rows) {
+    if (row.kind !== "quietYieldGroup") continue;
+    for (const entry of row.entries) {
+      if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);
     }
   }
   return ids;
