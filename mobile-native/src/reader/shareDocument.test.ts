@@ -47,41 +47,6 @@ describe("shareDocument", () => {
 		await expect(shareDocument(target, d)).rejects.toBeInstanceOf(ShareUnavailable);
 		expect(d.download).not.toHaveBeenCalled();
 	});
-
-	it("releases the staged copy once the sheet closes", async () => {
-		const release = vi.fn();
-		const d = deps();
-		d.download.mockResolvedValue({ url: "file:///cache/local_abc-onboarding.mp4", release });
-		await shareDocument(target, d);
-		expect(release).toHaveBeenCalledOnce();
-	});
-
-	it("releases the staged copy when the sheet rejects, keeping its error", async () => {
-		const release = vi.fn();
-		const d = deps({
-			share: vi.fn(async () => Promise.reject(new Error("sheet gone"))),
-		});
-		d.download.mockResolvedValue({ url: "file:///cache/local_abc-onboarding.mp4", release });
-		await expect(shareDocument(target, d)).rejects.toThrow("sheet gone");
-		expect(release).toHaveBeenCalledOnce();
-	});
-
-	it("leaves an ordinary share in place when it has no release", async () => {
-		const d = deps();
-		await shareDocument(target, d);
-		expect(d.share).toHaveBeenCalledOnce();
-	});
-
-	it("keeps a failed removal from failing the finished share", async () => {
-		const d = deps();
-		d.download.mockResolvedValue({
-			url: "file:///cache/local_abc-onboarding.mp4",
-			release: () => {
-				throw new Error("busy");
-			},
-		});
-		await expect(shareDocument(target, d)).resolves.toBeUndefined();
-	});
 });
 
 describe("shareFileBaseName", () => {

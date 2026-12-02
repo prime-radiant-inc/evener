@@ -12,7 +12,6 @@ const harness = vi.hoisted(() => ({
 	shared: [] as string[],
 	release: [] as (() => void)[],
 	sheet: [] as (() => void)[],
-	deleted: [] as string[],
 }));
 
 vi.mock("expo-file-system", () => ({
@@ -32,9 +31,7 @@ vi.mock("expo-file-system", () => ({
 		list() {
 			return [];
 		}
-		delete() {
-			harness.deleted.push(this.uri);
-		}
+		delete() {}
 	},
 	File: class {
 		uri: string;
@@ -42,9 +39,7 @@ vi.mock("expo-file-system", () => ({
 		constructor(directory: { uri: string }, name: string) {
 			this.uri = `${directory.uri}/${name}`;
 		}
-		delete() {
-			harness.deleted.push(this.uri);
-		}
+		delete() {}
 		static downloadFileAsync(url: string, destination: { uri: string }, options: { headers: Record<string, string> }) {
 			harness.downloads.push({ url, destination, headers: options.headers });
 			// Held open so a test can start a second share while this one runs.
@@ -76,7 +71,6 @@ beforeEach(() => {
 	harness.shared = [];
 	harness.release = [];
 	harness.sheet = [];
-	harness.deleted = [];
 	vi.resetModules();
 });
 afterEach(() => vi.useRealTimers());
@@ -123,8 +117,6 @@ describe("shareSessionDocument", () => {
 			expect(url.pathname).toBe("/doc/file");
 			expect(url.searchParams.get("format")).toBe("download");
 			expect(harness.downloads[0]?.destination.uri.split("/").at(-1)).toBe("chart.png");
-			const destination = harness.downloads[0]?.destination.uri ?? "";
-			expect(harness.deleted).toEqual([destination, destination.slice(0, destination.lastIndexOf("/"))]);
 		},
 	);
 
@@ -190,7 +182,6 @@ describe("shareSessionDocument", () => {
 		const url = new URL(download?.url ?? "");
 		expect(url.searchParams.get("path")).toBe("uploads/report-cfb8a6b9.csv");
 		expect(url.searchParams.has("name")).toBe(false);
-		expect(harness.deleted).toEqual([]);
 	});
 
 	it("waits for the first sheet to close before downloading the second", async () => {

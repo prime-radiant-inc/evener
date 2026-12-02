@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-/** Lets the queued share reach its next awaited native boundary. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** The cache directory production writes into; harness.root is that directory. */
+const CACHE_URI = "file:///cache";
 
 const harness = vi.hoisted(() => ({
 	root: "",
@@ -18,11 +18,18 @@ const harness = vi.hoisted(() => ({
 	downloads: [] as { url: string; destination: string }[],
 	shared: [] as string[],
 	sheets: [] as { resolve: () => void; reject: (error: Error) => void }[],
+	/** Resolved when the next controlled sheet is ready to be dismissed. */
+	presented: [] as (() => void)[],
 	deleteThrows: false,
 }));
 
 function local(uri: string): string {
-	return join(harness.root, uri.slice("file:///cache/".length));
+	return join(harness.root, uri.slice(`${CACHE_URI}/`.length));
+}
+
+/** Resolves when the share reaches the native sheet, replacing a timer. */
+function sheetPresented(): Promise<void> {
+	return new Promise((resolve) => harness.presented.push(resolve));
 }
 
 vi.mock("expo-file-system", () => {
@@ -78,14 +85,17 @@ vi.mock("expo-file-system", () => {
 			return destination;
 		}
 	}
-	return { Paths: { cache: { uri: "file:///cache" } }, Directory: DiskDirectory, File: DiskFile };
+	return { Paths: { cache: { uri: CACHE_URI } }, Directory: DiskDirectory, File: DiskFile };
 });
 
 vi.mock("expo-sharing", () => ({
 	isAvailableAsync: async () => true,
 	shareAsync: async (url: string) => {
 		harness.shared.push(url);
-		await new Promise<void>((resolve, reject) => harness.sheets.push({ resolve, reject }));
+		await new Promise<void>((resolve, reject) => {
+			harness.sheets.push({ resolve, reject });
+			harness.presented.shift()?.();
+		});
 	},
 }));
 
@@ -113,9 +123,12 @@ beforeEach(() => {
 	harness.downloads = [];
 	harness.shared = [];
 	harness.sheets = [];
+	harness.presented = [];
 	harness.deleteThrows = false;
-	rmSync(join(harness.root, "cache"), { recursive: true, force: true });
-	mkdirSync(join(harness.root, "cache", "evener-share"), { recursive: true });
+	// harness.root is the cache directory itself, so resetting it resets every
+	// path production, the sentinels, and the saved copy share.
+	rmSync(harness.root, { recursive: true, force: true });
+	mkdirSync(harness.root, { recursive: true });
 	vi.resetModules();
 });
 
@@ -125,12 +138,12 @@ describe("shareSessionDocument private-copy lifetime", () => {
 		harness.bodies.push(bytes);
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 
+		const presented = sheetPresented();
 		const sharing = shareSessionDocument(
 			target("uploads/report-cfb8a6b9.csv", { namePath: "report.csv", explicitDownload: true }),
 		);
-		await settle();
+		await presented;
 
-		expect(harness.sheets).toHaveLength(1);
 		const offered = local(harness.downloads[0]?.destination ?? "");
 		expect(harness.shared).toEqual([harness.downloads[0]?.destination]);
 		expect(offered).toBe(join(dirname(offered), "report.csv"));
@@ -146,8 +159,9 @@ describe("shareSessionDocument private-copy lifetime", () => {
 		harness.bodies.push(bytes);
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 
+		const presented = sheetPresented();
 		const sharing = shareSessionDocument(target("reports/quarterly.pdf", { explicitDownload: true }));
-		await settle();
+		await presented;
 		const offered = local(harness.downloads[0]?.destination ?? "");
 		const saved = join(harness.root, "saved", "quarterly.pdf");
 		mkdirSync(dirname(saved), { recursive: true });
@@ -165,8 +179,9 @@ describe("shareSessionDocument private-copy lifetime", () => {
 		harness.bodies.push(bytes);
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 
+		const presented = sheetPresented();
 		const sharing = shareSessionDocument(target("reports/summary.pdf", { explicitDownload: true }));
-		await settle();
+		await presented;
 		const offered = local(harness.downloads[0]?.destination ?? "");
 
 		harness.sheets.shift()?.resolve();
@@ -177,15 +192,17 @@ describe("shareSessionDocument private-copy lifetime", () => {
 
 	it("reclaims its copy when the platform rejects the presentation", async () => {
 		const bytes = body(4);
+		const failure = new Error("presentation rejected");
 		harness.bodies.push(bytes);
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 
+		const presented = sheetPresented();
 		const sharing = shareSessionDocument(target("reports/late.pdf", { explicitDownload: true }));
-		await settle();
+		await presented;
 		const offered = local(harness.downloads[0]?.destination ?? "");
 
-		harness.sheets.shift()?.reject(new Error("no view controller"));
-		await expect(sharing).rejects.toThrow("no view controller");
+		harness.sheets.shift()?.reject(failure);
+		await expect(sharing).rejects.toBe(failure);
 
 		expect(existsSync(offered)).toBe(false);
 	});
@@ -196,16 +213,18 @@ describe("shareSessionDocument private-copy lifetime", () => {
 		harness.bodies.push(firstBytes, secondBytes);
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 
+		const firstPresented = sheetPresented();
 		const first = shareSessionDocument(target("a.mp4", { explicitDownload: true }));
 		const second = shareSessionDocument(target("b.mp4", { explicitDownload: true }));
-		await settle();
+		await firstPresented;
 		expect(harness.downloads).toHaveLength(1);
 		const firstOffered = local(harness.downloads[0]?.destination ?? "");
 		expect(readFileSync(firstOffered).equals(Buffer.from(firstBytes))).toBe(true);
 
+		const secondPresented = sheetPresented();
 		harness.sheets.shift()?.resolve();
 		await first;
-		await settle();
+		await secondPresented;
 
 		expect(harness.downloads).toHaveLength(2);
 		const secondOffered = local(harness.downloads[1]?.destination ?? "");
@@ -222,11 +241,12 @@ describe("shareSessionDocument private-copy lifetime", () => {
 		harness.bodies.push(bytes);
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 
+		const presented = sheetPresented();
 		const sharing = shareSessionDocument({
 			...target("out/chart.png", { namePath: "chart.png" }),
 			sessionRef: "elsewhere:abc",
 		});
-		await settle();
+		await presented;
 		const offered = local(harness.downloads[0]?.destination ?? "");
 
 		harness.sheets.shift()?.resolve();
@@ -237,8 +257,12 @@ describe("shareSessionDocument private-copy lifetime", () => {
 	});
 
 	it("never sweeps an unrelated cache sibling or another transfer's file", async () => {
-		const sibling = join(harness.root, "cache", "evener-share", "sibling.bin");
-		const other = join(harness.root, "cache", "evener-share", "downloads", "another-key", "keep.bin");
+		const shareRoot = local(`${CACHE_URI}/evener-share`);
+		const sibling = join(shareRoot, "sibling.bin");
+		const other = join(shareRoot, "downloads", "another-key", "keep.bin");
+		expect(sibling.startsWith(shareRoot)).toBe(true);
+		expect(other.startsWith(join(shareRoot, "downloads"))).toBe(true);
+		mkdirSync(shareRoot, { recursive: true });
 		writeFileSync(sibling, "sibling");
 		mkdirSync(dirname(other), { recursive: true });
 		writeFileSync(other, "keep");
@@ -246,8 +270,9 @@ describe("shareSessionDocument private-copy lifetime", () => {
 		const bytes = body(8);
 		harness.bodies.push(bytes);
 		const { shareSessionDocument } = await import("./shareDocumentNative");
+		const presented = sheetPresented();
 		const sharing = shareSessionDocument(target("reports/owned.pdf", { explicitDownload: true }));
-		await settle();
+		await presented;
 		const offered = local(harness.downloads[0]?.destination ?? "");
 		const unrelated = join(dirname(offered), "unrelated.bin");
 		writeFileSync(unrelated, "unrelated");
@@ -262,12 +287,11 @@ describe("shareSessionDocument private-copy lifetime", () => {
 	});
 
 	it("does not remove a file the failed transfer never wrote", async () => {
-		harness.bodies.push(new Error("transfer failed"));
+		const failure = new Error("transfer failed");
+		harness.bodies.push(failure);
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 		const destination = join(
-			harness.root,
-			"cache",
-			"evener-share",
+			local(`${CACHE_URI}/evener-share`),
 			"downloads",
 			"local_abc-reports-owned.pdf",
 			"owned.pdf",
@@ -276,22 +300,25 @@ describe("shareSessionDocument private-copy lifetime", () => {
 		writeFileSync(destination, "someone else's");
 
 		const sharing = shareSessionDocument(target("reports/owned.pdf", { explicitDownload: true }));
-		await expect(sharing).rejects.toThrow("transfer failed");
+		await expect(sharing).rejects.toBe(failure);
 
+		expect(local(harness.downloads[0]?.destination ?? "")).toBe(destination);
 		expect(readFileSync(destination, "utf8")).toBe("someone else's");
 	});
 
 	it("reports the sheet's rejection even when cleanup also fails", async () => {
 		const bytes = body(9);
+		const failure = new Error("sheet rejected");
 		harness.bodies.push(bytes);
 		harness.deleteThrows = true;
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 
+		const presented = sheetPresented();
 		const sharing = shareSessionDocument(target("reports/busy.pdf", { explicitDownload: true }));
-		await settle();
-		harness.sheets.shift()?.reject(new Error("sheet gone"));
+		await presented;
+		harness.sheets.shift()?.reject(failure);
 
-		await expect(sharing).rejects.toThrow("sheet gone");
+		await expect(sharing).rejects.toBe(failure);
 	});
 
 	it("does not turn a finished share into a failed download when cleanup fails", async () => {
@@ -300,8 +327,9 @@ describe("shareSessionDocument private-copy lifetime", () => {
 		harness.deleteThrows = true;
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 
+		const presented = sheetPresented();
 		const sharing = shareSessionDocument(target("reports/stuck.pdf", { explicitDownload: true }));
-		await settle();
+		await presented;
 		harness.sheets.shift()?.resolve();
 
 		await expect(sharing).resolves.toBeUndefined();

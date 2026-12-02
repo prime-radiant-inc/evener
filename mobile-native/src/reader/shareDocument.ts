@@ -39,7 +39,7 @@ export interface StagedShare {
 export interface ShareDocumentDeps {
 	/** Whether the platform can share files at all. */
 	available: () => Promise<boolean>;
-	/** Saves the document to a local file and returns its file:// URL. */
+	/** Saves the document to a local file, with how to reclaim it afterwards. */
 	download: (target: DocumentShareTarget) => Promise<StagedShare>;
 	/** Opens the share sheet for a local file:// URL. */
 	share: (url: string) => Promise<void>;
@@ -115,8 +115,8 @@ export async function shareDocument(target: DocumentShareTarget, deps: ShareDocu
 		await deps.share(staged.url);
 	} finally {
 		// The sheet resolves on dismissal, not on a save, so the private copy is
-		// disposable either way. A failed removal is a cache miss, but it must
-		// not replace the sheet's own outcome.
+		// disposable either way; a failed removal must not replace the sheet's
+		// own outcome.
 		try {
 			staged.release?.();
 		} catch {
