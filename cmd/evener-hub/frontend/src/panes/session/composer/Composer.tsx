@@ -19,7 +19,6 @@
 // ever touching the surrounding structure - see each slot's own comment.
 
 import {
-  attachmentMarkerKey,
   decideSteerRoute,
   type FileMentionTarget,
   markerText,
@@ -85,7 +84,7 @@ import { useAskDockPending } from "./askDockPending";
 import { AttachControl } from "./attachments/AttachControl";
 import { filesFromClipboard } from "./attachments/clipboard";
 import { ImagePickerInput } from "./attachments/ImagePickerInput";
-import { type TextEditor, useAttachments } from "./attachments/useAttachments";
+import { stagedIdsOf, type TextEditor, useAttachments } from "./attachments/useAttachments";
 import { CurrentWork } from "./CurrentWork";
 import styles from "./composer.module.css";
 import { consumeComposerFocus, requestComposerFocus, useComposerFocusRequest } from "./composerFocus";
@@ -669,14 +668,13 @@ function ComposerWithSubmission({
     }
     if (source.hasAcceptedFileShare(id)) return;
     if (text.trim()) editText(mergeDraftText(textRef.current, text));
-    const stagedKeys = () =>
-      new Set(source.attachments.getState().items.map((item) => attachmentMarkerKey(item.kind, item.marker)));
-    const before = stagedKeys();
+    const stagedIds = () => new Set(stagedIdsOf(source.attachments.getState().items));
+    const before = stagedIds();
     attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"), {
       insertAt: "end",
     });
-    const keys = new Set([...stagedKeys()].filter((key) => !before.has(key)));
-    source.acceptFileShare(id, sharePath, keys, files.length);
+    const ids = new Set([...stagedIds()].filter((stagedId) => !before.has(stagedId)));
+    source.acceptFileShare(id, sharePath, ids, files.length);
   });
 
   const replaceComposerWithGoalDraft = (objective: string): void => {

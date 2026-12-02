@@ -37,6 +37,7 @@ import { type SetStateAction, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { snapshotBlob, type WebInputAttachment } from "../../../../stores/attachmentHydration";
+import { createSecureUUID } from "../../../../stores/secureUUID";
 import { encodeImage, ImageEncodeError } from "./encodeImage";
 
 const MAX_SOURCE_MEGAPIXELS = Math.floor(MAX_SOURCE_PIXELS / 1_000_000);
@@ -133,6 +134,14 @@ function encodeFailureMessage(fileName: string, error: unknown): string {
 }
 
 export interface PendingAttachment {
+  /** Identity of this staging, minted once when its tile is created. A marker
+   * number is reused as soon as a submitted draft empties the composer, so a
+   * pending iPhone share records the ids of the tiles it staged and settles on
+   * those - never on a number a later, unrelated tile can take. The same id
+   * owns this tile's encode continuation, so both survive a marker move. A
+   * share only records ids it staged itself, so a restored tile never stands in
+   * for one of them. */
+  stagedId?: string;
   marker: number;
   name: string;
   mediaType: string;
@@ -158,16 +167,11 @@ export interface PendingAttachment {
 const PENDING_ATTACHMENT_REFUSAL = "Image attachment is still processing";
 
 // Markers identify text references and may change when recovery merges around
-// a literal marker. Encode continuations instead own this stable item token.
-const operationTokens = new WeakMap<PendingAttachment, symbol>();
-
-function operationToken(item: PendingAttachment): symbol {
-  let token = operationTokens.get(item);
-  if (!token) {
-    token = Symbol("pending attachment");
-    operationTokens.set(item, token);
-  }
-  return token;
+// a literal marker. A staged tile's own id instead names its encode
+// continuation, and rides the object spreads a merge or renumber makes.
+function operationToken(item: PendingAttachment): string {
+  item.stagedId ??= createSecureUUID();
+  return item.stagedId;
 }
 
 // TextEditor is the seam this hook uses to change the composer's text
@@ -296,7 +300,7 @@ export interface UseAttachmentsResult {
 
 export interface QueuedImageEncode {
   generation: number;
-  token: symbol;
+  token: string;
   start: () => Promise<void>;
 }
 
@@ -304,7 +308,7 @@ export function createAttachmentStore() {
   return createStore(() => ({
     items: [] as PendingAttachment[],
     nextMarkerRef: { current: 0 },
-    removedWhilePendingRef: { current: new Set<symbol>() },
+    removedWhilePendingRef: { current: new Set<string>() },
     generationRef: { current: 0 },
     encodeQueueRef: { current: [] as QueuedImageEncode[] },
     encodeInFlightRef: { current: false },
@@ -318,6 +322,20 @@ export function createAttachmentStore() {
 }
 
 export type AttachmentStore = ReturnType<typeof createAttachmentStore>;
+
+/** Whether a staged tile carries bytes a launch persists: a live tile holds a
+ * Blob, a legacy record may hold base64. A tile still encoding carries neither,
+ * so it does not ride the launch and places no share. */
+export function carriesBytes(item: { data?: string; blob?: Blob }): boolean {
+  return item.data !== undefined || item.blob !== undefined;
+}
+
+/** The staging identities among `items`. A tile that carries none - a fixture,
+ * or a restore from before identities existed - names no share and settles
+ * none. */
+export function stagedIdsOf(items: readonly Pick<PendingAttachment, "stagedId">[]): string[] {
+  return items.flatMap((item) => item.stagedId ?? []);
+}
 
 /** The attachments a composition persists, with whichever bytes it holds: a
  * live tile carries a Blob, a legacy record may carry base64. A dataless item
@@ -336,10 +354,7 @@ export function pendingToWebInputAttachments(
   }[],
 ): WebInputAttachment[] {
   return items
-    .filter(
-      (item): item is (typeof items)[number] & ({ data: string } | { blob: Blob }) =>
-        item.data !== undefined || item.blob !== undefined,
-    )
+    .filter((item): item is (typeof items)[number] & ({ data: string } | { blob: Blob }) => carriesBytes(item))
     .map((item) => ({
       marker: item.marker,
       ...(item.kind === undefined ? {} : { kind: item.kind }),
@@ -353,15 +368,16 @@ export function pendingToWebInputAttachments(
     }));
 }
 
-/** Removes every staged tile whose marker is in `markers`, leaving text alone;
- * a removed tile's queued or in-flight encode is retired. */
-export function removeAttachmentsByMarker(store: AttachmentStore, markers: ReadonlySet<number>): void {
-  if (markers.size === 0) return;
+/** Removes the staged tiles a caller names by their per-staging identity.
+ * Identity is what a caller can still name after a submitted draft emptied the
+ * composer and its marker numbers started over. */
+export function removeAttachmentsByStagedId(store: AttachmentStore, stagedIds: ReadonlySet<string>): void {
+  if (stagedIds.size === 0) return;
   const { items, nextMarkerRef, removedWhilePendingRef, encodeQueueRef } = store.getState();
-  const remaining = items.filter((item) => !markers.has(item.marker));
+  const remaining = items.filter((item) => item.stagedId === undefined || !stagedIds.has(item.stagedId));
   if (remaining.length === items.length) return;
   for (const item of items) {
-    if (!markers.has(item.marker) || !item.pending) continue;
+    if (item.stagedId === undefined || !stagedIds.has(item.stagedId) || !item.pending) continue;
     const token = operationToken(item);
     removedWhilePendingRef.current.add(token);
     encodeQueueRef.current = encodeQueueRef.current.filter((queued) => queued.token !== token);
@@ -418,28 +434,11 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
 
   const replaceWithSettled = (nextItems: PendingAttachment[]) => {
     nextMarkerRef.current = nextItems.reduce((highest, item) => Math.max(highest, item.marker), 0);
-    // A recovery merge carries existing staged objects alongside new items.
-    // Preserve operation identity when the merge remaps a staged item's marker.
-    // Current attachments remain the ordered prefix of the merged composition.
+    // A recovery merge carries existing staged objects alongside new items; an
+    // object that rides keeps the id that owns its encode continuation, and a
+    // rebuilt one keeps it in the spread the caller already made.
     const previous = store.getState().items;
-    setItems(
-      nextItems.map((item, index) => {
-        const original = previous.includes(item) ? item : previous[index];
-        let token: symbol | undefined;
-        if (
-          original &&
-          original.name === item.name &&
-          original.mediaType === item.mediaType &&
-          original.data === item.data &&
-          original.pending === item.pending
-        ) {
-          token = operationToken(original);
-        }
-        const retained = previous.includes(item) ? item : { ...item };
-        operationTokens.set(retained, token ?? operationToken(retained));
-        return retained;
-      }),
-    );
+    setItems(nextItems.map((item) => (previous.includes(item) ? item : { ...item })));
   };
 
   const invalidateEncodes = () => {
@@ -495,9 +494,8 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
       moved = true;
     }
     if (!moved) return;
-    // replaceWithSettled matches each item against the one at its own index, so
-    // a moved tile keeps its operation token and therefore its in-flight encode
-    // (and, once settled, its bytes).
+    // The spread carries the tile's id, so a moved tile keeps its in-flight
+    // encode (and, once settled, its bytes).
     replaceWithSettled(assigned);
     // The assigned numbers are this high-water mark now; a later gesture starts
     // above them.
@@ -507,7 +505,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
   interface AcceptedStaging {
     file: File;
     marker: number;
-    token: symbol;
+    token: string;
     kind: AttachmentKind;
   }
 
@@ -515,7 +513,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
    * staged. When the gesture replaced a selection and every attachment in the
    * batch failed, the replaced prose (and its atoms) comes back too. */
   const discardStaged = (
-    token: symbol,
+    token: string,
     selectionBatch: {
       text: string;
       mentions: readonly ComposerMention[];
@@ -606,7 +604,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
       accepted.push({
         file,
         marker: nextMarkerRef.current,
-        token: Symbol("pending attachment"),
+        token: createSecureUUID(),
         kind: admission.kind,
       });
     }
@@ -642,6 +640,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
         start = end = edit.cursor;
         splice.insertedLength += literal.length;
         const item: PendingAttachment = {
+          stagedId: token,
           marker,
           kind,
           name: file.name,
@@ -650,7 +649,6 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
           ...(kind === "file" ? { blob: file } : {}),
           pending: true,
         };
-        operationTokens.set(item, token);
         return item;
       });
       setItems((prev) => [...prev, ...newItems]);
@@ -665,12 +663,12 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
 
       /** Whether this continuation was discarded (reset) or removed by the
        * user while its bytes were being prepared. Consumes a pending removal. */
-      const discarded = (token: symbol): boolean => {
+      const discarded = (token: string): boolean => {
         if (generationRef.current !== generation) return true;
         return removedWhilePendingRef.current.delete(token);
       };
 
-      const settle = (token: symbol, patch: Partial<PendingAttachment>): void => {
+      const settle = (token: string, patch: Partial<PendingAttachment>): void => {
         if (selectionBatch) selectionBatch.keepReplaced = true;
         setItems((prev) =>
           prev.map((item) => (operationToken(item) === token ? { ...item, ...patch, pending: false } : item)),
