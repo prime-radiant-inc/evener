@@ -145,6 +145,21 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		DeliveryID:    "wsd_1",
 	})
 	watchSend.watchSendFrame = "CI finished: 3 checks passed."
+	// A job-targeted watch delivers the finished job's own identity: the
+	// notification starts as the thin generic watch shape and the watch-fire
+	// path stamps the completed job onto it. The watched job here exited 1.
+	watchOnFailedJob := newTestJM(t).watchNotificationFromWatch(&watchConfig{watchID: "watch_1"}, shellFailed.JobID, "output_match: FAIL", nil)
+	watchOnFailedJob = jobFinishedEventIdentity(watchOnFailedJob, events.JobFinishedData{
+		JobID:         shellFailed.JobID,
+		JobType:       shellFailed.JobType,
+		Status:        shellFailed.Status,
+		Reason:        shellFailed.Reason,
+		ExitCode:      shellFailed.ExitCode,
+		OutputBytes:   shellFailed.OutputBytes,
+		TranscriptRef: shellFailed.TranscriptRef,
+		Description:   shellFailed.Description,
+		Intent:        shellFailed.Intent,
+	})
 	completedExcerpt := notificationExcerpt{text: "ok  \tprimeradiant.com/evener/agent\t12.3s", complete: true}
 	failedExcerpt := notificationExcerpt{
 		text:     "--- FAIL: TestTreeSettle (0.02s)\n    tree_test.go:88: drain ran before settle\nFAIL",
@@ -290,6 +305,11 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 			name: "job-watch-send",
 			note: "A watch's send frame delivered on its trigger.",
 			turn: notificationWireReminder(frame(watchSend, notificationExcerpt{})),
+		},
+		{
+			name: "job-watch-exit-nonzero",
+			note: "A job-targeted watch delivers the finished job's own identity; the watched job exited 1, so the watch frame carries a nonzero exit.",
+			turn: notificationWireReminder(frame(watchOnFailedJob, failedExcerpt)),
 		},
 	}
 
