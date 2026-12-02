@@ -982,17 +982,13 @@ export function useTranscriptScroll({
   const restoreViewAnchorAfterMeasurement = useCallback(
     (layout?: CommittedVirtualListLayout) => {
       restorePendingViewAnchor(layout);
-      if (layout) resumeOpening(layout);
-      // A mode change or a committed layout (a taller pane, a rotation, a
-      // reflow) can bring the failure cap into view with no scroll event, so
-      // the same intersection check the scroll listener runs applies here
-      // too. Only a committed layout counts: a measurement callback that
-      // reports none, or a layout superseded before its row offsets landed,
-      // can intersect the cap at its old position while the reflow is still
-      // moving it below the fold.
-      if (!layout?.isCurrent()) return;
-      const port = listRef.current?.getScrollElement();
-      if (port) reconcileErrorAnchor(port);
+      if (layout) {
+        resumeOpening(layout);
+        if (layout.isCurrent() && errorAnchorIndexRef.current !== null) {
+          const port = listRef.current?.getScrollElement();
+          if (port) reconcileErrorAnchor(port);
+        }
+      }
     },
     [restorePendingViewAnchor, resumeOpening, listRef, reconcileErrorAnchor],
   );

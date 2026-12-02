@@ -742,6 +742,38 @@ test("a quiet-yield member the reader closes after entering Full stays closed", 
   expect(quietMember().open).toBe(false);
 });
 
+// Leaving Full must not shut a quiet-yield member the reader never touched: the
+// closed baseline belongs to the disclosures Full itself opened, and a thought
+// whose own preset keeps it open (Custom with "Thinking open by default") is
+// not one of them.
+test("a quiet-yield member the reader never toggled stays open when leaving Full", () => {
+  const fullConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
+  const customConfig = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: true,
+    toolCalls: true,
+    reasoning: true,
+    expandByDefault: false,
+    thinkingOpenByDefault: true,
+  });
+  const turns = [
+    { id: "t1", status: "completed", items: [quietThought, quiet("quiet_1")] },
+    { id: "t2", status: "completed", items: [quiet("quiet_2")] },
+  ] as ThreadModel["turns"];
+  const view = (config: ReturnType<typeof makeTranscriptDisplayConfig>) => (
+    <TranscriptBody model={quietModel(turns)} config={config} surface="preview" disclosureScope="preview:quiet" />
+  );
+  const { rerender } = render(view(fullConfig));
+  const groupSummary = quietGroup().querySelector("summary");
+  if (groupSummary === null) throw new Error("the quiet-yield group rendered no summary");
+  fireEvent.click(groupSummary);
+  expect(quietMember().open).toBe(true);
+
+  rerender(view(customConfig));
+
+  expect(quietMember().open).toBe(true);
+});
+
 test("an expanded tool run keeps the reading call in place when an older page prepends into it", async () => {
   const geometry: {
     width: number;

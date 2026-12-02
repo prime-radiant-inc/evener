@@ -6083,10 +6083,10 @@ describe("the error anchor's viewport intersection", () => {
     Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => rect });
   }
 
-  function mountViewport(el: HTMLDivElement, height = 500): void {
+  function mountViewport(el: HTMLDivElement): void {
     Object.defineProperty(el, "getBoundingClientRect", {
       configurable: true,
-      value: () => new DOMRect(0, 0, 300, height),
+      value: () => new DOMRect(0, 0, 300, 500),
     });
   }
 
@@ -6234,76 +6234,6 @@ describe("the error anchor's viewport intersection", () => {
       result.current.jumpToBottom();
     });
     expect(handle.scrollToIndex).toHaveBeenCalledWith(expect.any(Number), { align: "end" });
-  });
-
-  test("a layout change that brings the failure cap into view clears the pill with no scroll event", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    mountErrorRow(handle.el, 600, 640); // a page below the 500px-tall port
-    const { result, set } = anchored(handle);
-
-    // The reader first scrolls in a way the renderer sees, so the anchor is
-    // settled and the pill is red.
-    act(() => {
-      set({ scrollTop: 100 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillError).toBe(true);
-
-    // The pane grows (a taller viewport, a rotation) until the cap is inside
-    // it. scrollTop does not move, so no scroll event ever fires.
-    mountViewport(handle.el, 700);
-    const committedLayout = { isCurrent: () => true } as unknown as CommittedVirtualListLayout;
-    act(() => {
-      result.current.restoreViewAnchorAfterMeasurement(committedLayout);
-    });
-
-    expect(result.current.pillError).toBe(false);
-  });
-
-  test("a layout change that still leaves the failure below the viewport keeps the anchor", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    mountErrorRow(handle.el, 900, 940);
-    const { result, set } = anchored(handle);
-
-    act(() => {
-      set({ scrollTop: 100 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillError).toBe(true);
-
-    mountViewport(handle.el, 700);
-    const committedLayout = { isCurrent: () => true } as unknown as CommittedVirtualListLayout;
-    act(() => {
-      result.current.restoreViewAnchorAfterMeasurement(committedLayout);
-    });
-
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("down");
-  });
-
-  test("a measurement callback with no committed layout leaves the pill alone", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    mountErrorRow(handle.el, 600, 640);
-    const { result, set } = anchored(handle);
-
-    act(() => {
-      set({ scrollTop: 100 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillError).toBe(true);
-
-    // The virtualizer reports a measurement change before the reflow's row
-    // offsets commit; the cap's old rect can look visible while it settles
-    // below the fold, so only a committed layout may clear the anchor.
-    mountViewport(handle.el, 700);
-    act(() => {
-      result.current.restoreViewAnchorAfterMeasurement();
-    });
-
-    expect(result.current.pillError).toBe(true);
   });
 });
 

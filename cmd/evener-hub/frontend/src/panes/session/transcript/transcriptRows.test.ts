@@ -6,6 +6,7 @@ import {
   transcriptAnchorEntriesForRows,
   transcriptEligibleDisclosureIdsForRows,
   transcriptFirstRowIndexForTurn,
+  transcriptFullBaselineDisclosureIdsForRows,
   transcriptRowsForProjection,
   transcriptSeenDividerRowIndex,
   transcriptSourceTurnRowIndexesForRows,
@@ -509,5 +510,30 @@ describe("transcript row indexes and disclosure ids", () => {
     expect(ids).not.toContain(group.id);
     expect(ids).not.toContain("intent_a");
     expect(ids).not.toContain("intent_b");
+  });
+
+  test("a quiet-yield group's members join Full's open baseline and not the closed one", () => {
+    const thought = item("thought_1", "reasoning", {
+      reasoningSummaries: [["Checking whether the build is still running."]],
+    });
+    const quietA = item("quiet_1", "systemMessage", { eventKind: "quiet_yield" });
+    const quietB = item("quiet_2", "systemMessage", { eventKind: "quiet_yield" });
+    const model = threadWith([turn("turn_1", [thought, quietA]), turn("turn_2", [quietB])]);
+    const projection = projectThread(model, preset("full"));
+    const rows = transcriptRowsForProjection(projection);
+    const group = rows.find((row) => row.kind === "quietYieldGroup");
+    if (group?.kind !== "quietYieldGroup") throw new Error("expected a coalesced quiet-yield group");
+
+    const inventory = transcriptEligibleDisclosureIdsForRows(rows, projection);
+    const openOnly = transcriptFullBaselineDisclosureIdsForRows(rows, projection);
+
+    // The closed baseline is exactly the row inventory. A member in it would
+    // shut a thought whose own preset reopens it when Full is left.
+    expect(inventory).not.toContain("thought_1");
+    expect(inventory).not.toContain("quiet_1");
+    // Full's open baseline reaches the members the group's own disclosure
+    // hides from the inventory.
+    expect(openOnly).toContain("thought_1");
+    expect(openOnly).not.toContain(group.id);
   });
 });
