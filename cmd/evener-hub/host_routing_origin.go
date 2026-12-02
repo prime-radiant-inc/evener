@@ -100,14 +100,38 @@ func guardControllerLocalHosts(ctx context.Context) error {
 // message names the unauthenticated probe so the controller's plan reports it
 // as `probe-failed` rather than as a host that is down.
 func guardAttachedProbeSession(ctx context.Context) error {
-	switch origin := hostRoutingOrigin(ctx); origin {
-	case hostRoutingOriginBridge:
+	origin, ok := requireBridgeOrigin(ctx)
+	if ok {
 		return nil
-	case "":
-		return wireRefusal(appwire.Unavailable, fmt.Errorf("%w: this method is served only over an attached controller session, never to a browser or local request", errProbeUnauthenticated))
-	default:
-		return wireRefusal(appwire.Unavailable, fmt.Errorf("%w: a request with origin %q is not the attached controller session this method serves", errProbeUnauthenticated, origin))
 	}
+	if origin == "" {
+		return wireRefusal(appwire.Unavailable, fmt.Errorf("%w: this method is served only over an attached controller session, never to a browser or local request", errProbeUnauthenticated))
+	}
+	return wireRefusal(appwire.Unavailable, fmt.Errorf("%w: a request with origin %q is not the attached controller session this method serves", errProbeUnauthenticated, origin))
+}
+
+// requireBridgeOrigin reports the request's routing origin and whether it is
+// the attached controller session's bridge origin. It is the shared admission
+// test of the direction-scoped exceptions to the controller-local rule.
+func requireBridgeOrigin(ctx context.Context) (origin string, ok bool) {
+	origin = hostRoutingOrigin(ctx)
+	return origin, origin == hostRoutingOriginBridge
+}
+
+// guardAttachedProvisionSession admits evener/host/config/* only over the
+// attached controller session, mirroring the probe guard's direction rule. Its
+// refusal is InvalidParams naming the method, not the probe's unavailable
+// class: a provisioning request that is not the attached session is a request
+// error, not a probe failure.
+func guardAttachedProvisionSession(ctx context.Context, method string) error {
+	origin, ok := requireBridgeOrigin(ctx)
+	if ok {
+		return nil
+	}
+	if origin == "" {
+		return appwire.InvalidParams(method + " is served only over an attached controller session, never to a browser or local request")
+	}
+	return appwire.InvalidParams(fmt.Sprintf("%s is served only over an attached controller session; request origin %q is not", method, origin))
 }
 
 // errProbeUnauthenticated is guardAttachedProbeSession's refusal.
