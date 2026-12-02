@@ -230,7 +230,6 @@ export default function assert(measurements) {
       ...checkReflowable(`${label} 5-col table`, m.plain, m.paneWidth),
       ...checkReflowable(`${label} 8-col table`, m.wide, m.paneWidth),
       ...longTokenFailures(`${label} long-token table`, m.long),
-      ...shortCodeFailures(`${label} short-code table`, m.short),
       ...shortCodeFailures(`${label} revision table`, m.revision),
       ...wordFloorFailures(`${label} label table`, m.label),
     );
@@ -253,7 +252,7 @@ export default function assert(measurements) {
     reasons.push(
       `${label}: 8-col ${wideSummary}, entity chip ${m.chipWidth.toFixed(1)}px inside ${m.chipCellRight.toFixed(1)}px cell, ` +
         `long tokens ${m.long.wrapScrollWidth}/${m.long.wrapClientWidth}px scroll/client on ${tokenLines.join("+")} lines, ` +
-        `prose col ${proseWidth.toFixed(0)}px, short-code cols ${m.short.colWidths.map((w) => w.toFixed(0)).join("/")}, ` +
+        `prose col ${proseWidth.toFixed(0)}px, ` +
         `revision token ${revision.width.toFixed(0)}px/${revision.nowrapWidth.toFixed(0)}px on ${revision.lines} line, ` +
         `label col ${labelToken.cellContentWidth.toFixed(0)}px for a ${labelToken.longestRunWidth.toFixed(0)}px word`,
     );

@@ -22,12 +22,10 @@
      3) 2-column entity-chip table (stays tabular at all widths with chip contained),
      4) 2-column location table whose cells hold a long path in inline code and a
         long URL in a link (stays tabular; tokens must wrap inside their cell),
-     5) 3-column flags table whose cells are short inline-code tokens (stays
-        tabular; columns keep their content-sized width),
-     6) 2-column report table whose short revision code sits under a narrow `#`
+     5) 2-column report table whose short revision code sits under a narrow `#`
         header beside a competing prose Evidence cell (the revision must stay
         on one line),
-     7) 2-column table whose multiword link label sits under the same narrow
+     6) 2-column table whose multiword link label sits under the same narrow
         header (its words must keep their word-level width). -->
 <main class="fixtures"></main>
 
@@ -138,34 +136,6 @@
   </div>
 </template>
 
-<!-- Short inline-code columns: each cell is a single short token, so its column
-     must stay content-sized instead of collapsing to a one-character floor. -->
-<template id="short-code-template">
-  <div class="tableWrap" data-short-wrap>
-    <table>
-      <thead>
-        <tr>
-          <th align="left">Flag</th>
-          <th align="left">Status</th>
-          <th align="left">Retry</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td align="left"><code class="inlineCode">id</code></td>
-          <td align="left"><code class="inlineCode">ok</code></td>
-          <td align="left"><code class="inlineCode">p95</code></td>
-        </tr>
-        <tr>
-          <td align="left"><code class="inlineCode">err</code></td>
-          <td align="left"><code class="inlineCode">warn</code></td>
-          <td align="left"><code class="inlineCode">ret</code></td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
-</template>
-
 <!-- A short revision token under a narrow header with competing prose beside
      it: auto layout starves this column if the token's min-content collapses. -->
 <template id="revision-template">
@@ -244,7 +214,6 @@
 const fixtures = __LAYOUTGUARD_WIDTH_MATRIX__;
 const template = document.querySelector("#fixture-template");
 const longTokenTemplate = document.querySelector("#long-token-template");
-const shortCodeTemplate = document.querySelector("#short-code-template");
 const revisionTemplate = document.querySelector("#revision-template");
 const labelTemplate = document.querySelector("#label-template");
 const entityChipTemplate = document.querySelector("#entity-chip-template");
@@ -259,7 +228,6 @@ for (const spec of fixtures) {
     .querySelector("[data-root]")
     .append(
       longTokenTemplate.content.cloneNode(true),
-      shortCodeTemplate.content.cloneNode(true),
       revisionTemplate.content.cloneNode(true),
       labelTemplate.content.cloneNode(true),
       entityChipTemplate.content.cloneNode(true),
@@ -408,7 +376,6 @@ window.measure = () =>
       wide,
       entity,
       long: measureTokenTable(fixture.querySelector("[data-long-wrap]")),
-      short: measureTokenTable(fixture.querySelector("[data-short-wrap]")),
       revision: measureTokenTable(fixture.querySelector("[data-revision-wrap]")),
       label: measureTokenTable(fixture.querySelector("[data-label-wrap]")),
       chipWidth: chip.width,

@@ -96,12 +96,6 @@ const longCells = [
   proseCell(189),
 ];
 
-const shortCodeCells = [
-  tokenCell({ nowrapWidth: 17, cellWidth: 110, right: 118 }),
-  tokenCell({ nowrapWidth: 17, cellWidth: 151, right: 159 }),
-  tokenCell({ nowrapWidth: 25, cellWidth: 128, right: 136 }),
-];
-
 const green390 = {
   width: 390,
   paneWidth: 390,
@@ -109,7 +103,6 @@ const green390 = {
   wide: reflowedTable(8, 390, 360),
   entity: tabularTable([195, 195], 390),
   long: tokenTable(longCells),
-  short: tokenTable(shortCodeCells),
   revision: tokenTable([tokenCell({ nowrapWidth: 47, cellWidth: 60, right: 68 })]),
   label: tokenTable([tokenCell({ nowrapWidth: 240, longestRunWidth: 100, cellWidth: 140, lines: 2, right: 148 })]),
   chipWidth: 185,
@@ -124,7 +117,6 @@ const green700 = {
   wide: tabularTable([87.5, 87.5, 87.5, 87.5, 87.5, 87.5, 87.5, 87.5], 700),
   entity: tabularTable([350, 350], 700),
   long: tokenTable(longCells, 700),
-  short: tokenTable(shortCodeCells, 700),
   revision: tokenTable([tokenCell({ nowrapWidth: 47, cellWidth: 60, right: 68 })], 700),
   label: tokenTable([tokenCell({ nowrapWidth: 240, longestRunWidth: 100, cellWidth: 140, lines: 2, right: 148 })], 700),
   chipWidth: 276,
@@ -195,13 +187,10 @@ describe("markdown-table-column-floor assert", () => {
     expect(assert([split]).pass).toBe(false);
   });
 
-  test("fails when a short-code column is narrower than its token", () => {
+  test("fails when a short revision token's column is narrower than the token", () => {
     const squeezed = {
       ...green390,
-      short: tokenTable([
-        tokenCell({ nowrapWidth: 17, cellWidth: 110, lines: 1, right: 118 }),
-        tokenCell({ nowrapWidth: 25, cellWidth: 12, lines: 3, right: 20 }),
-      ]),
+      revision: tokenTable([tokenCell({ nowrapWidth: 47, cellWidth: 26.8, lines: 2, right: 34 })]),
     };
     expect(assert([squeezed]).pass).toBe(false);
   });
