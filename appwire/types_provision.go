@@ -73,8 +73,8 @@ type ProvisionItemResult struct {
 }
 
 // ProvisionReport is the outcome carried on a provision operation record. The
-// aggregate counts are exact even when Items holds only a prefix of the work;
-// ItemsTruncated marks that prefix.
+// aggregate counts are exact even when Items holds only a priority-ranked
+// subset of the work; ItemsTruncated marks that subset.
 type ProvisionReport struct {
 	Added          int                   `json:"added"`
 	Updated        int                   `json:"updated"`

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -587,6 +588,16 @@ func (r Record) FencingEpochValue() (GuardEpoch, bool) {
 	return epoch, epoch.BootID != "" && epoch.OpSeq != 0
 }
 
+// appendProgressEntry appends one timestamped progress line and drops the
+// oldest entries past MaxProgressEntries, so every record's progress list stays
+// bounded however long the operation runs.
+func appendProgressEntry(record *Record, ts time.Time, message string) {
+	record.Progress = append(record.Progress, ProgressEntry{TS: ts, Message: message})
+	if len(record.Progress) > MaxProgressEntries {
+		record.Progress = record.Progress[len(record.Progress)-MaxProgressEntries:]
+	}
+}
+
 // AppendProgress appends one timestamped progress entry to the record and
 // returns the updated record, trimming the oldest entries past
 // MaxProgressEntries in the same write. The record's state is untouched: a
@@ -612,10 +623,7 @@ func (s *Store) AppendProgress(id, message string) (Record, error) {
 	if record.State.Terminal() {
 		return Record{}, fmt.Errorf("%w: record %q is already %q", ErrRecordTerminal, id, record.State)
 	}
-	record.Progress = append(record.Progress, ProgressEntry{TS: nowUTC(), Message: message})
-	if len(record.Progress) > MaxProgressEntries {
-		record.Progress = record.Progress[len(record.Progress)-MaxProgressEntries:]
-	}
+	appendProgressEntry(&record, nowUTC(), message)
 	record.UpdatedAt = nowUTC()
 	if err := validateRecord(record); err != nil {
 		return Record{}, err
@@ -634,10 +642,7 @@ func (s *Store) AppendProgress(id, message string) (Record, error) {
 func (s *Store) TransitionToState(id string, to State, result *Result, progress string) (Record, error) {
 	return s.Transition(id, to, func(r *Record) {
 		if progress != "" {
-			r.Progress = append(r.Progress, ProgressEntry{TS: nowUTC(), Message: progress})
-			if len(r.Progress) > MaxProgressEntries {
-				r.Progress = r.Progress[len(r.Progress)-MaxProgressEntries:]
-			}
+			appendProgressEntry(r, nowUTC(), progress)
 		}
 		if result != nil {
 			r.Result = result
@@ -704,8 +709,8 @@ func (s *Store) interruptInFlight(note string) (int, error) {
 // MaxProvisionReportBytes. Items drop lowest priority first — `failed`, then
 // `action-needed`, `added`, `updated`, and finally `skipped`/`unchanged` — while
 // the aggregate counts stay exact and ItemsTruncated marks a report whose item
-// list is a prefix of the work. A report already within the bound is cloned
-// unchanged.
+// list is a priority-ranked subset of the work. A report already within the
+// bound is cloned unchanged.
 func BoundProvisionReport(report *appwire.ProvisionReport) *appwire.ProvisionReport {
 	if report == nil {
 		return nil
@@ -715,21 +720,20 @@ func BoundProvisionReport(report *appwire.ProvisionReport) *appwire.ProvisionRep
 		return bounded
 	}
 	bounded.ItemsTruncated = true
-	ranked := append([]appwire.ProvisionItemResult(nil), bounded.Items...)
-	slices.SortStableFunc(ranked, func(a, b appwire.ProvisionItemResult) int {
+	// bounded is this call's own clone, so sorting its item slice in place is
+	// safe and avoids a second copy of the list.
+	slices.SortStableFunc(bounded.Items, func(a, b appwire.ProvisionItemResult) int {
 		return provisionItemPriority(a.Action) - provisionItemPriority(b.Action)
 	})
-	kept := make([]appwire.ProvisionItemResult, 0, len(ranked))
-	for _, item := range ranked {
-		candidate := append(append([]appwire.ProvisionItemResult(nil), kept...), item)
+	// Marshaled size grows monotonically with the length of a prefix of the
+	// priority-sorted items, so the largest prefix that fits is found with
+	// O(log N) size probes instead of re-copying and re-marshaling per item.
+	fit := sort.Search(len(bounded.Items), func(k int) bool {
 		probe := *bounded
-		probe.Items = candidate
-		if provisionReportSize(&probe) > MaxProvisionReportBytes {
-			continue
-		}
-		kept = candidate
-	}
-	bounded.Items = kept
+		probe.Items = bounded.Items[:k+1]
+		return provisionReportSize(&probe) > MaxProvisionReportBytes
+	})
+	bounded.Items = bounded.Items[:fit]
 	return bounded
 }
 
@@ -765,8 +769,8 @@ func provisionReportSize(report *appwire.ProvisionReport) int {
 
 // UpdateProvisionReport replaces a running provision record's report with the
 // bounded copy of report and appends one optional progress line, all in one
-// atomic write. Unknown records, terminal records and records of another kind
-// refuse like every other transition.
+// atomic write. Unknown records, terminal records, orphan-unverified records
+// and records of another kind refuse like every other transition.
 func (s *Store) UpdateProvisionReport(id string, report *appwire.ProvisionReport, progressMessage string) (Record, error) {
 	if s == nil {
 		return Record{}, errors.New("hostops: store is not configured")
@@ -786,15 +790,18 @@ func (s *Store) UpdateProvisionReport(id string, report *appwire.ProvisionReport
 	if record.State.Terminal() {
 		return Record{}, fmt.Errorf("%w: record %q is already %q", ErrRecordTerminal, id, record.State)
 	}
+	if record.State == StateOrphanUnverified {
+		// The same rule Store.Transition enforces: a record whose boundary was
+		// never verified resolves only to interrupted, so no run may rewrite it.
+		return Record{}, fmt.Errorf("%w: orphan-unverified record %q carries no run to update",
+			ErrInvalidTransition, id)
+	}
 	if record.Kind != KindProvision {
 		return Record{}, fmt.Errorf("%w: record %q has kind %q, not provision", ErrInvalidRecord, id, record.Kind)
 	}
 	record.Provision = BoundProvisionReport(report)
 	if message := strings.TrimSpace(progressMessage); message != "" {
-		record.Progress = append(record.Progress, ProgressEntry{TS: nowUTC(), Message: message})
-		if len(record.Progress) > MaxProgressEntries {
-			record.Progress = record.Progress[len(record.Progress)-MaxProgressEntries:]
-		}
+		appendProgressEntry(&record, nowUTC(), message)
 	}
 	record.UpdatedAt = nowUTC()
 	if err := validateRecord(record); err != nil {

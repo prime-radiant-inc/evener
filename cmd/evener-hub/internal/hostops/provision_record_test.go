@@ -252,3 +252,107 @@ func TestStoreRejectsOversizedProvisionReportOnLoad(t *testing.T) {
 		t.Fatalf("load refusal = %v, want it classified as ErrStoreCorrupt", err)
 	}
 }
+
+// TestUpdateProvisionReportRefusesOrphanUnverified pins the same rule
+// Store.Transition enforces: an orphan-unverified record resolves only to
+// interrupted, so a running provision report may not rewrite it.
+func TestUpdateProvisionReportRefusesOrphanUnverified(t *testing.T) {
+	store, _ := openTestStore(t)
+	outcome, err := store.Create(OperationCreateRequest{
+		ClientOperationID: "op-prov-orphan",
+		Host:              "h1",
+		Kind:              KindProvision,
+		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
+		BootID:            "test-boot",
+		SequenceBefore:    store.Sequence(),
+	})
+	if err != nil {
+		t.Fatalf("Create(provision): %v", err)
+	}
+	if _, err := store.Transition(outcome.Record.ID, StateOrphanUnverified, nil); err != nil {
+		t.Fatalf("Transition(orphan-unverified): %v", err)
+	}
+	_, err = store.UpdateProvisionReport(outcome.Record.ID, &appwire.ProvisionReport{Added: 1}, "")
+	if !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("UpdateProvisionReport(orphan-unverified) = %v, want errors.Is(ErrInvalidTransition)", err)
+	}
+}
+
+// TestValidateRecordRejectsNegativeProvisionCounts pins the schema rule: every
+// aggregate count is non-negative, so neither a write nor a load admits a
+// report whose counts cannot describe work.
+func TestValidateRecordRejectsNegativeProvisionCounts(t *testing.T) {
+	store, _ := openTestStore(t)
+	base := createTestRecord(t, store, "h1")
+	for _, tc := range []struct {
+		name string
+		set  func(*appwire.ProvisionReport)
+	}{
+		{"added", func(r *appwire.ProvisionReport) { r.Added = -1 }},
+		{"updated", func(r *appwire.ProvisionReport) { r.Updated = -1 }},
+		{"unchanged", func(r *appwire.ProvisionReport) { r.Unchanged = -1 }},
+		{"skipped", func(r *appwire.ProvisionReport) { r.Skipped = -1 }},
+		{"failed", func(r *appwire.ProvisionReport) { r.Failed = -1 }},
+		{"action-needed", func(r *appwire.ProvisionReport) { r.ActionNeeded = -1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := base
+			record.Kind = KindProvision
+			report := &appwire.ProvisionReport{}
+			tc.set(report)
+			record.Provision = report
+			if err := validateRecord(record); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("validateRecord(negative %s count) = %v, want errors.Is(ErrInvalidRecord)", tc.name, err)
+			}
+		})
+	}
+
+	// The load path applies the same rule to a file the store did not write.
+	stamp := time.Now().UTC().Format(time.RFC3339)
+	body := fmt.Sprintf(`{"version":1,"sequence":0,"allocatorHighWaterMark":1,"records":[`+
+		`{"id":"00000000000000000001","clientOperationId":"client-h1","host":"h1","kind":"provision",`+
+		`"state":"pending","generation":7,"incarnationId":"inc-h1",`+
+		`"createdAt":%q,"updatedAt":%q,"hostRemoved":false,"provision":{"added":-1}}]}`, stamp, stamp)
+	path := StorePath(t.TempDir())
+	writeRawStore(t, path, 0o600, body)
+	_, err := loadFS(afero.NewOsFs(), path)
+	if !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("load of a negative provision count = %v, want errors.Is(ErrInvalidRecord)", err)
+	}
+	if !errors.Is(err, ErrStoreCorrupt) {
+		t.Fatalf("load refusal = %v, want it classified as ErrStoreCorrupt", err)
+	}
+}
+
+// TestBoundProvisionReportDropsAnOversizedItemEntirely pins the bound's floor:
+// when even the single highest-priority item exceeds MaxProvisionReportBytes,
+// the bounded report keeps no items, marks the truncation, and stays under the
+// bound.
+func TestBoundProvisionReportDropsAnOversizedItemEntirely(t *testing.T) {
+	report := &appwire.ProvisionReport{
+		Failed: 1,
+		Items: []appwire.ProvisionItemResult{{
+			ID:       "oversized",
+			Category: appwire.ProvisionCategoryProviders,
+			Label:    strings.Repeat("x", MaxProvisionReportBytes+1),
+			Action:   appwire.ProvisionResultFailed,
+		}},
+	}
+	bounded := BoundProvisionReport(report)
+	if !bounded.ItemsTruncated {
+		t.Fatal("ItemsTruncated = false, want true")
+	}
+	if len(bounded.Items) != 0 {
+		t.Fatalf("bounded report kept %d items, want none", len(bounded.Items))
+	}
+	if bounded.Failed != report.Failed {
+		t.Fatalf("Failed = %d, want the exact count %d", bounded.Failed, report.Failed)
+	}
+	raw, err := json.Marshal(bounded)
+	if err != nil {
+		t.Fatalf("marshal the bounded report: %v", err)
+	}
+	if len(raw) > MaxProvisionReportBytes {
+		t.Fatalf("bounded report is %d bytes, over the %d-byte bound", len(raw), MaxProvisionReportBytes)
+	}
+}

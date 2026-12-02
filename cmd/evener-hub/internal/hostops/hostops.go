@@ -419,8 +419,25 @@ func cloneRecord(record Record) Record {
 // schema: every item names a category and action from the closed wire
 // vocabularies, every item string is valid UTF-8 (encoding/json would replace
 // invalid bytes on the way out and a reload would change what the store
-// accepted), and the marshaled report stays under MaxProvisionReportBytes.
+// accepted), every aggregate count is non-negative, and the marshaled report
+// stays under MaxProvisionReportBytes.
 func validateProvisionReport(recordID string, report *appwire.ProvisionReport) error {
+	for _, count := range []struct {
+		value int
+		field string
+	}{
+		{report.Added, "added"},
+		{report.Updated, "updated"},
+		{report.Unchanged, "unchanged"},
+		{report.Skipped, "skipped"},
+		{report.Failed, "failed"},
+		{report.ActionNeeded, "actionNeeded"},
+	} {
+		if count.value < 0 {
+			return fmt.Errorf("%w: record %q carries a negative provision %s count",
+				ErrInvalidRecord, recordID, count.field)
+		}
+	}
 	for _, item := range report.Items {
 		if !item.Category.Valid() {
 			return fmt.Errorf("%w: record %q provision item %q carries category %q",
