@@ -1,8 +1,10 @@
 import { type SFSymbol, SymbolView } from "expo-symbols";
+import { memo, useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { GlassControlGroup } from "../design/GlassControlGroup";
 import { type Palette, radius } from "../design/tokens";
-import { useKeyboardInset } from "./useKeyboardInset";
+import { allowFontScaling } from "../ui";
+import { useKeyboardInset } from "../useKeyboardShown";
 
 export interface SessionHeaderState {
 	id: string;
@@ -55,14 +57,15 @@ const controls = {
 	overview: { action: "overview", ...readerControls.overview },
 	open: { action: "open", ...readerControls.sessions },
 	board: { action: "board", ...readerControls.sessions, label: "Board" },
-	hideSessions: { action: "close", ...readerControls.sessions, label: "Hide Sessions" },
-	hideOverview: { action: "close", ...readerControls.overview, label: "Hide Overview" },
 	newSession: { action: "newSession", symbol: "plus", label: "New session" },
 	hubs: { action: "hubs", symbol: "server.rack", label: "Hubs on this iPhone" },
 	settings: { action: "settings", symbol: "gearshape", label: "Settings" },
 } as const satisfies Record<string, { action: string; symbol: SFSymbol; label: string }>;
 type EdgeControl = keyof typeof controls;
-export type EdgeAction = (typeof controls)[EdgeControl]["action"];
+/** The bridge actions a control can dispatch. `close` belongs to the drawer
+ * and Overview toggles while their surface is open; no control carries it as
+ * its own action. */
+export type EdgeAction = (typeof controls)[EdgeControl]["action"] | "close";
 
 export type SessionsToolbar =
 	| { id: string; mode: "list" }
@@ -77,31 +80,37 @@ export type SessionsToolbar =
 			search?: boolean;
 	  };
 
-/** The count a control's badge shows: capped where the web Badge widget
- * caps (99+), so the pill keeps a fixed footprint while the spoken label
- * carries the true count. */
+/** Where the badge's display caps, the same place the web Badge widget caps
+ * (its COUNT_CAP), so the pill keeps a fixed footprint while the spoken
+ * label carries the true count. */
+const COUNT_CAP = 99;
+
 function badgeCount(count: number): string {
-	return count > 99 ? "99+" : String(count);
+	return count > COUNT_CAP ? `${COUNT_CAP}+` : String(count);
 }
 
 function headerControl(control: EdgeControl, needsYou: number) {
 	const { action, symbol, label } = controls[control];
 	const count = action === "sessions" || action === "open" || action === "board" ? needsYou : 0;
 	const spoken = count ? `${label}, ${count} ${count === 1 ? "needs" : "need"} you` : label;
-	return { action, symbol, label, count, spoken };
+	return { symbol, count, spoken };
 }
 
 /** One control of the header's shared glyph buttons: the SF Symbol, its
  * spoken label, the needs-you count riding the glyph's corner, and, for a
  * surface toggle, the pressed state the Home Screen gutter shows on the
- * same slot. */
-function GlyphControl({
+ * same slot. Memoized on stable props (the bridge's id and action travel as
+ * primitives beside the stable dispatch callback), so the rail and header
+ * re-render only when something they show changes. */
+const GlyphControl = memo(function GlyphControl({
 	symbol,
 	spoken,
 	count,
 	pressed,
 	palette,
-	onPress,
+	id,
+	action,
+	onAction,
 }: {
 	symbol: SFSymbol;
 	spoken: string;
@@ -110,7 +119,9 @@ function GlyphControl({
 	 * the web's aria-pressed toggle; momentary actions leave it unset. */
 	pressed?: boolean;
 	palette: Palette;
-	onPress(): void;
+	id: string | null;
+	action: EdgeAction;
+	onAction(id: string | null, action: EdgeAction): void;
 }) {
 	return (
 		<Pressable
@@ -119,7 +130,7 @@ function GlyphControl({
 			accessibilityState={pressed === undefined ? undefined : { selected: pressed }}
 			accessibilityShowsLargeContentViewer
 			accessibilityLargeContentTitle={spoken}
-			onPress={onPress}
+			onPress={() => onAction(id, action)}
 			style={({ pressed: down }) => [
 				styles.button,
 				pressed ? [styles.toggle, { backgroundColor: palette.inset }] : null,
@@ -130,7 +141,7 @@ function GlyphControl({
 				<SymbolView name={symbol} size={19} weight="semibold" tintColor={palette.inkHi} />
 				{count > 0 && (
 					<Text
-						allowFontScaling={false}
+						allowFontScaling={allowFontScaling}
 						style={[styles.badge, { color: palette.attentionInk, backgroundColor: palette.attentionBg }]}
 					>
 						{badgeCount(count)}
@@ -139,22 +150,24 @@ function GlyphControl({
 			</View>
 		</Pressable>
 	);
-}
+});
 
-/** One slot of the Duo edge rail: the control it renders, the bridge action
- * it dispatches, and — for a surface toggle — whether that surface is open.
- * A toggle carries its closed state too, the way the Home Screen gutter's
- * aria-pressed toggle does; momentary actions leave it unset. The drawer and
- * Overview slots keep the toggle's own icon and label while dispatching
- * their close action. */
+/** One slot of the Duo edge rail: the control it renders and — for a surface
+ * toggle — whether that surface is open. A toggle carries its closed state
+ * too, the way the Home Screen gutter's aria-pressed toggle does; momentary
+ * actions leave it unset. An open toggle dispatches the bridge's close
+ * action while keeping its own icon and label. */
 interface RailSlot {
 	control: EdgeControl;
-	action: EdgeAction;
 	pressed: boolean | undefined;
 }
 
-function slot(control: EdgeControl, action: EdgeAction = controls[control].action, pressed?: boolean): RailSlot {
-	return { control, action, pressed };
+function slot(control: EdgeControl, pressed?: boolean): RailSlot {
+	return { control, pressed };
+}
+
+function slotAction({ control, pressed }: RailSlot): EdgeAction {
+	return pressed ? "close" : controls[control].action;
 }
 
 /** The Duo edge rail's slots, top to bottom — the same order the Home Screen
@@ -168,29 +181,23 @@ function edgeRail(
 	if (!toolbar) {
 		const slots: RailSlot[] = [];
 		if (header?.back || header?.leading === "back") slots.push(slot("back"));
-		slots.push(slot("find"), slot("overview", undefined, false));
-		if (header?.leading === "sessions") slots.push(slot("sessions", undefined, false));
+		slots.push(slot("find"), slot("overview", false));
+		if (header?.leading === "sessions") slots.push(slot("sessions", false));
 		return { slots, needsYou: header?.needsYou ?? 0 };
 	}
 	if (toolbar.mode === "overview")
-		return {
-			slots: [slot("overview", "close", true), slot("sessions", undefined, false)],
-			needsYou: toolbar.needsYou,
-		};
+		return { slots: [slot("overview", true), slot("sessions", false)], needsYou: toolbar.needsYou };
 	if (toolbar.mode === "list")
 		return {
-			slots: [slot("newSession"), slot("hubs"), slot("settings"), slot("sessions", "close", true)],
+			slots: [slot("newSession"), slot("hubs"), slot("settings"), slot("sessions", true)],
 			needsYou: 0,
 		};
 	if (toolbar.mode === "launcher")
-		return {
-			slots: [...(toolbar.search ? [slot("search")] : []), slot("open", undefined, false)],
-			needsYou: 0,
-		};
+		return { slots: [...(toolbar.search ? [slot("search")] : []), slot("open", false)], needsYou: 0 };
 	const slots: RailSlot[] = [];
 	if (toolbar.back) slots.push(slot("back"));
 	if (toolbar.search) slots.push(slot("search"));
-	if (toolbar.destination) slots.push(slot(toolbar.destination, undefined, false));
+	if (toolbar.destination) slots.push(slot(toolbar.destination, false));
 	return { slots, needsYou: toolbar.needsYou };
 }
 
@@ -216,7 +223,7 @@ export function EdgeSessionToolbar({
 	onAction(id: string | null, action: EdgeAction): void;
 }) {
 	const id = sessionsToolbar?.id ?? header?.id ?? null;
-	const { slots, needsYou } = edgeRail(header, sessionsToolbar);
+	const { slots, needsYou } = useMemo(() => edgeRail(header, sessionsToolbar), [header, sessionsToolbar]);
 	const keyboardInset = useKeyboardInset();
 	return (
 		<View
@@ -229,17 +236,19 @@ export function EdgeSessionToolbar({
 			]}
 		>
 			<GlassControlGroup vertical glass={glass} palette={palette}>
-				{slots.map(({ control, action, pressed }) => {
-					const { symbol, count, spoken } = headerControl(control, needsYou);
+				{slots.map((rail) => {
+					const { symbol, count, spoken } = headerControl(rail.control, needsYou);
 					return (
 						<GlyphControl
-							key={control}
+							key={rail.control}
 							symbol={symbol}
 							spoken={spoken}
 							count={count}
-							pressed={pressed}
+							pressed={rail.pressed}
 							palette={palette}
-							onPress={() => onAction(id, action)}
+							id={id}
+							action={slotAction(rail)}
+							onAction={onAction}
 						/>
 					);
 				})}
@@ -263,7 +272,9 @@ export function SessionHeader({ header, glass, palette, onAction }: HeaderProps 
 				spoken={spoken}
 				count={count}
 				palette={palette}
-				onPress={() => onAction(header.id, action)}
+				id={header.id}
+				action={action}
+				onAction={onAction}
 			/>
 		);
 	}

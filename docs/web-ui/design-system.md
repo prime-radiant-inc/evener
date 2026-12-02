@@ -34,9 +34,9 @@ material and stops the transcript renderer.
 The Duo inner display keeps the Board and the reader side by side while there
 is room for both at the chosen text size. When iOS reserves a side edge for
 the status area, the native edge rail or the Home Screen `EdgeGutterRail`
-owns
-the workspace's edge actions, keeping the `sidebar.leading` control anchored in
-the bottom-most slot across reader, Welcome, navigation pages, the Sessions
+owns the workspace's edge actions, keeping the `sidebar.leading` control
+anchored in the bottom-most slot across reader, Welcome, navigation pages,
+the Sessions
 drawer, and Overview (see §13 and the
 [Duo layout guide](../design/mobile/iphone-duo.md)). The composer stays with
 the conversation.

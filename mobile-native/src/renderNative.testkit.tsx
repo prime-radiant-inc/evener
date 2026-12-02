@@ -123,14 +123,9 @@ export const keyboard = (() => {
 		for (const listener of listeners.get(event) ?? []) listener({ endCoordinates: { height: shown } });
 	};
 	let visible = false;
-	let height = 0;
 	return {
 		get visible() {
 			return visible;
-		},
-		/** The height the keyboard last reported, 0 while it is down. */
-		get reportedHeight() {
-			return height;
 		},
 		/** How many listeners are subscribed to `event`. */
 		listening(event: string) {
@@ -140,7 +135,6 @@ export const keyboard = (() => {
 		 * left behind can't carry keyboard state into the next test. */
 		reset() {
 			visible = false;
-			height = 0;
 			listeners.clear();
 		},
 		/** Sends one Keyboard event on its own, as a platform would. */
@@ -153,13 +147,11 @@ export const keyboard = (() => {
 		},
 		show(shown = 291) {
 			visible = true;
-			height = shown;
 			emit("keyboardWillShow", shown);
 			emit("keyboardDidShow", shown);
 		},
 		hide() {
 			visible = false;
-			height = 0;
 			emit("keyboardWillHide", 0);
 			emit("keyboardDidHide", 0);
 		},

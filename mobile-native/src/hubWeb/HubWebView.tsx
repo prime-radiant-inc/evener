@@ -134,10 +134,13 @@ export function HubWebView({
 	const { top, left, right } = useSafeAreaInsets();
 	// A vertical system bar reserves one window edge; landscape cutouts reserve both.
 	// The rail the native app owns spans that reserved edge's width, on its side.
-	const edge =
-		top === 0 && Math.min(left, right) === 0 && Math.max(left, right) >= 44
-			? { side: left >= 44 ? ("left" as const) : ("right" as const), width: Math.max(left, right) }
-			: null;
+	const edge = useMemo(
+		() =>
+			top === 0 && Math.min(left, right) === 0 && Math.max(left, right) >= 44
+				? { side: left >= 44 ? ("left" as const) : ("right" as const), width: Math.max(left, right) }
+				: null,
+		[top, left, right],
+	);
 	const edgeToolbar = edge !== null;
 	const material = JSON.stringify({ type: "material", glass, edgeToolbar });
 	const headerAction = useCallback(

@@ -26,13 +26,15 @@ const native = vi.hoisted(() => ({
  * spoken label, SF Symbol, pressed state, badge text, and press handler. */
 function edgeRailControls(tree: ReactTestRenderer) {
 	const rail = tree.root.findByProps({ testID: "native-edge-rail" });
-	return [...rail.findAll((node) => String(node.type) === "Pressable")].map((node) => ({
-		label: node.props.accessibilityLabel,
-		icon: node.findByType("SymbolView" as never).props.name,
-		selected: node.props.accessibilityState?.selected ?? false,
-		badge: node.findAllByType("Text" as never)[0]?.props.children ?? null,
-		onPress: node.props.onPress,
-	}));
+	return rail
+		.findAll((node) => String(node.type) === "Pressable")
+		.map((node) => ({
+			label: node.props.accessibilityLabel,
+			icon: node.findByType("SymbolView" as never).props.name,
+			selected: node.props.accessibilityState?.selected ?? false,
+			badge: node.findAllByType("Text" as never)[0]?.props.children ?? null,
+			onPress: node.props.onPress,
+		}));
 }
 
 function evaluateHubLoadProbe(
@@ -885,8 +887,7 @@ it("anchors the Duo edge rail beside the reader with the Home Screen gutter's sl
 			width?: number;
 			bottom?: number;
 		}[];
-		const lift = style.find((entry) => entry?.width !== undefined)?.bottom;
-		return lift ?? style.find((entry) => entry?.bottom !== undefined)?.bottom;
+		return style.find((entry) => entry?.width !== undefined)?.bottom;
 	};
 	expect(railBottom()).toBe(12);
 	act(() => keyboard.show(291));
