@@ -3,6 +3,9 @@
 package hostprovision
 
 import (
+	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -28,6 +31,214 @@ func TestUserSkills_RejectsFIFO(t *testing.T) {
 	if len(warnings) == 0 {
 		t.Fatalf("FIFO skill produced no warning")
 	}
+}
+
+func assertSymlinkTarget(t *testing.T, path, want string) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("lstat %s: %v", path, err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("%s was replaced by mode %v", path, info.Mode())
+	}
+	if got, err := os.Readlink(path); err != nil || got != want {
+		t.Fatalf("%s target = %q err=%v, want %q", path, got, err, want)
+	}
+}
+
+// A dangling dotfiles symlink is the user's managed link whose target is
+// unavailable. Publishing at the link would replace the link itself and sever
+// the dotfiles wiring, so both writers refuse and leave the link intact.
+func TestResolveWriteTarget_RefusesDanglingMCPAndCommandSymlinks(t *testing.T) {
+	root := t.TempDir()
+	dotfiles := t.TempDir()
+
+	mcpPath := filepath.Join(root, "mcp.json")
+	mcpTarget := filepath.Join(dotfiles, "mcp.json")
+	if err := os.Symlink(mcpTarget, mcpPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MergeGlobalMCPServers(root, []MCPServerUpdate{{
+		Name:    "linked",
+		RawJSON: json.RawMessage(`{"command":"linked"}`),
+	}}); err == nil {
+		t.Fatalf("MergeGlobalMCPServers over a dangling symlink reported success")
+	}
+	assertSymlinkTarget(t, mcpPath, mcpTarget)
+	if _, err := os.Lstat(mcpTarget); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("mcp.json symlink target was created: err=%v", err)
+	}
+
+	commandsRoot := filepath.Join(root, "commands")
+	if err := os.MkdirAll(commandsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commandPath := filepath.Join(commandsRoot, "hello.md")
+	commandTarget := filepath.Join(dotfiles, "hello.md")
+	if err := os.Symlink(commandTarget, commandPath); err != nil {
+		t.Fatal(err)
+	}
+	outcomes, err := ApplyUserCommands(root, []CommandWrite{{
+		Name:    "hello",
+		Content: "linked command body\n",
+	}})
+	if err != nil {
+		t.Fatalf("ApplyUserCommands: %v", err)
+	}
+	if got := outcomes[0].Action; got != actionFailed {
+		t.Fatalf("command action = %q, want failed", got)
+	}
+	assertSymlinkTarget(t, commandPath, commandTarget)
+	if _, err := os.Lstat(commandTarget); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("command symlink target was created: err=%v", err)
+	}
+}
+
+// Runtime discovery reads a skill's root SKILL.md through a symlink to a
+// regular file. Provisioning accepts exactly that one link and keeps rejecting
+// every other link inside the tree.
+func TestUserSkills_LinkedRootManifestReadAndOtherSymlinksRejected(t *testing.T) {
+	newSkillDir := func(t *testing.T, root, name string) string {
+		t.Helper()
+		dir := filepath.Join(root, "skills", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	requireSkipped := func(t *testing.T, loaded []LocalSkill, warnings []string, name string) {
+		t.Helper()
+		for _, skill := range loaded {
+			if skill.Name == name {
+				t.Errorf("skill %q was loaded with an invalid manifest", name)
+			}
+		}
+		if len(warnings) == 0 {
+			t.Errorf("skill %q was skipped without a warning", name)
+		}
+	}
+
+	t.Run("linked root manifest is read", func(t *testing.T) {
+		root := t.TempDir()
+		dir := newSkillDir(t, root, "linked-manifest")
+		manifestBody := "# linked manifest\n"
+		notesBody := "# notes\n"
+		manifestTarget := filepath.Join(t.TempDir(), "SKILL.md")
+		if err := os.WriteFile(manifestTarget, []byte(manifestBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(notesBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(manifestTarget, filepath.Join(dir, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+
+		loaded, warnings, err := ReadUserSkills(root)
+		if err != nil {
+			t.Fatalf("ReadUserSkills: %v", err)
+		}
+		if len(warnings) != 0 {
+			t.Fatalf("warnings = %v, want none", warnings)
+		}
+		wantDigest := skillDigest([]SkillFile{
+			{RelPath: "SKILL.md", SHA256: SHA256Hex([]byte(manifestBody))},
+			{RelPath: "notes.md", SHA256: SHA256Hex([]byte(notesBody))},
+		})
+		if len(loaded) != 1 || loaded[0].Name != "linked-manifest" {
+			t.Fatalf("loaded = %+v, want the linked-manifest skill", loaded)
+		}
+		if loaded[0].SHA256 != wantDigest {
+			t.Errorf("skill digest = %q, want %q", loaded[0].SHA256, wantDigest)
+		}
+	})
+
+	t.Run("broken manifest symlink is rejected", func(t *testing.T) {
+		root := t.TempDir()
+		dir := newSkillDir(t, root, "broken-manifest")
+		if err := os.Symlink(filepath.Join(t.TempDir(), "missing.md"), filepath.Join(dir, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+		loaded, warnings, err := ReadUserSkills(root)
+		if err != nil {
+			t.Fatalf("ReadUserSkills: %v", err)
+		}
+		requireSkipped(t, loaded, warnings, "broken-manifest")
+	})
+
+	t.Run("manifest symlink to a directory is rejected", func(t *testing.T) {
+		root := t.TempDir()
+		dir := newSkillDir(t, root, "directory-manifest")
+		if err := os.Symlink(t.TempDir(), filepath.Join(dir, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+		loaded, warnings, err := ReadUserSkills(root)
+		if err != nil {
+			t.Fatalf("ReadUserSkills: %v", err)
+		}
+		requireSkipped(t, loaded, warnings, "directory-manifest")
+	})
+
+	t.Run("oversized manifest symlink is rejected", func(t *testing.T) {
+		root := t.TempDir()
+		dir := newSkillDir(t, root, "oversize-manifest")
+		big := filepath.Join(t.TempDir(), "SKILL.md")
+		if err := os.WriteFile(big, make([]byte, MaxSkillFileBytes+1), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(big, filepath.Join(dir, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+		loaded, warnings, err := ReadUserSkills(root)
+		if err != nil {
+			t.Fatalf("ReadUserSkills: %v", err)
+		}
+		requireSkipped(t, loaded, warnings, "oversize-manifest")
+	})
+
+	t.Run("nested manifest symlink is rejected", func(t *testing.T) {
+		root := t.TempDir()
+		dir := newSkillDir(t, root, "nested-symlink")
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# nested"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "SKILL.md")
+		if err := os.WriteFile(target, []byte("# linked"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, "sub", "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+		loaded, warnings, err := ReadUserSkills(root)
+		if err != nil {
+			t.Fatalf("ReadUserSkills: %v", err)
+		}
+		requireSkipped(t, loaded, warnings, "nested-symlink")
+	})
+
+	t.Run("non-manifest symlink is rejected", func(t *testing.T) {
+		root := t.TempDir()
+		dir := newSkillDir(t, root, "extra-symlink")
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# extra"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "extra.md")
+		if err := os.WriteFile(target, []byte("# extra"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, "extra.md")); err != nil {
+			t.Fatal(err)
+		}
+		loaded, warnings, err := ReadUserSkills(root)
+		if err != nil {
+			t.Fatalf("ReadUserSkills: %v", err)
+		}
+		requireSkipped(t, loaded, warnings, "extra-symlink")
+	})
 }
 
 func TestUserCommands_SymlinkIsReadAndBrokenLinksWarn(t *testing.T) {

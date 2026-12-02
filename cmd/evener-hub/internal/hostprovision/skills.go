@@ -136,10 +136,15 @@ func readSkillTree(root string) ([]SkillFile, error) {
 		if entry.IsDir() {
 			return nil
 		}
+		var info fs.FileInfo
 		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("skill contains symlink %q", rel)
+			if rel != "SKILL.md" {
+				return fmt.Errorf("skill contains symlink %q", rel)
+			}
+			info, err = os.Stat(current)
+		} else {
+			info, err = entry.Info()
 		}
-		info, err := entry.Info()
 		if err != nil {
 			return err
 		}

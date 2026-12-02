@@ -2,6 +2,7 @@ package hostprovision
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -20,6 +21,12 @@ func resolveWriteTarget(path string) (string, error) {
 	case err == nil:
 		target = resolved
 	case errors.Is(err, fs.ErrNotExist):
+		linfo, lerr := os.Lstat(path)
+		if lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("dangling symlink %q: target unavailable", path)
+		} else if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
+			return "", lerr
+		}
 	default:
 		return "", err
 	}
