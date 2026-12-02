@@ -49,15 +49,15 @@ func (a ProvisionResultAction) Valid() bool {
 }
 
 // ProvisionPlanAction is what a dry run proposes for one item. It is the
-// closed vocabulary a plan's items carry: "add" and "update" are work the run
-// would do, "unchanged" is already satisfied, "conflict" is held differently
-// and needs overwrite, "skip" is an item this kind of host cannot take, and
-// "action-needed" is work only the operator can do (a device login).
+// closed vocabulary a plan's items carry: "add" is work the run would do,
+// "unchanged" is already satisfied, "conflict" is held differently and needs
+// overwrite, "skip" is an item this kind of host cannot take,
+// "action-needed" is work only the operator can do (a device login), and
+// "requires-upgrade" is an item the attached host is too old to take.
 type ProvisionPlanAction string
 
 const (
 	ProvisionPlanAdd             ProvisionPlanAction = "add"
-	ProvisionPlanUpdate          ProvisionPlanAction = "update"
 	ProvisionPlanUnchanged       ProvisionPlanAction = "unchanged"
 	ProvisionPlanConflict        ProvisionPlanAction = "conflict"
 	ProvisionPlanSkip            ProvisionPlanAction = "skip"

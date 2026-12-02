@@ -50,9 +50,11 @@ func registerHostProvisionHandlers(server *appserver.Server, provisioner *hubHos
 
 // Plan computes the selectable dry run for one host. An unknown name is a
 // params refusal; a configured host that is not attached answers with its live
-// identity and no items, without dialing; an attached host is inventoried
-// through evener/host/provision/inspect and joined against the controller's
-// own state.
+// identity and no items, without dialing. An attached host that serves the
+// provisioning bundle is inventoried through evener/host/provision/inspect; a
+// host that predates it (the handshake omits HostProvisionV1, or the method
+// answers CodeMethodNotFound) is inventoried from the v7 read methods instead,
+// and its provider and user-file items are reported as requiring an upgrade.
 func (p *hubHostProvisioner) Plan(ctx context.Context, params appwire.HostProvisionPlanParams) (appwire.HostProvisionPlanResponse, error) {
 	if err := guardControllerLocalHosts(ctx); err != nil {
 		return appwire.HostProvisionPlanResponse{}, err
@@ -79,35 +81,210 @@ func (p *hubHostProvisioner) Plan(ctx context.Context, params appwire.HostProvis
 	if err != nil {
 		return appwire.HostProvisionPlanResponse{}, err
 	}
-	inspect, err := p.inspectRemote(ctx, remote)
-	if err != nil {
-		return appwire.HostProvisionPlanResponse{}, err
-	}
 	resp.Attached = true
-	resp.Warnings = append(resp.Warnings, inspect.Warnings...)
+	// The handshake seam is the same optional one the attach handler reads.
+	// When it is wired it answers for the attached generation, so a host that
+	// does not serve the provisioning bundle is never sent a method it would
+	// refuse.
+	supportsBundle := true
+	if p.hosts.cfg.handshake != nil {
+		if handshake, ok := p.hosts.cfg.handshake(entry.Name, client); ok {
+			resp.RemoteHubVersion = handshake.ServerInfo.Version
+			supportsBundle = handshake.Features.HostProvisionV1
+		}
+	}
+	var inspect appwire.HostProvisionInspectResponse
+	if supportsBundle {
+		inspect, err = p.inspectRemote(ctx, remote)
+		switch {
+		case err == nil:
+			resp.Warnings = append(resp.Warnings, inspect.Warnings...)
+		case isMethodNotFound(err):
+			// A handshake that omits the feature can belong to a host that
+			// serves the method, and one that advertises it to a host that
+			// does not: both are the same older host, answered below.
+			supportsBundle = false
+		default:
+			return appwire.HostProvisionPlanResponse{}, err
+		}
+	}
+	if !supportsBundle {
+		var legacyWarnings []string
+		inspect, legacyWarnings = p.legacyInventory(ctx, remote)
+		resp.Warnings = append(resp.Warnings, legacyWarnings...)
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf(
+			"host %q does not serve %s, so provider and user-file items require a host upgrade",
+			entry.Name, appwire.MethodEvenerHostProvisionInspect))
+	}
+	resp.RemoteSupportsBundle = supportsBundle
 
-	local, warnings := p.collectLocal(ctx)
-	resp.Warnings = append(resp.Warnings, warnings...)
-	resp.Items = planItems(local, inspect)
+	local, localWarnings := p.collectLocal(ctx)
+	resp.Warnings = append(resp.Warnings, localWarnings...)
+	resp.Items = planItems(local, inspect, supportsBundle)
 	sortPlanItems(resp.Items)
 	return resp, nil
 }
 
 // inspectRemote reads the host's secret-free inventory over the attach bridge.
 func (p *hubHostProvisioner) inspectRemote(ctx context.Context, remote *appsource.RemoteHubSource) (appwire.HostProvisionInspectResponse, error) {
-	rawParams, err := json.Marshal(appwire.EmptyParams{})
-	if err != nil {
-		return appwire.HostProvisionInspectResponse{}, appwire.InternalError(fmt.Sprintf("encode %s params: %v", appwire.MethodEvenerHostProvisionInspect, err))
-	}
-	var raw json.RawMessage
-	if err := remote.AdminCall(ctx, appwire.MethodEvenerHostProvisionInspect, rawParams, &raw); err != nil {
+	var inspect appwire.HostProvisionInspectResponse
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspect); err != nil {
 		return appwire.HostProvisionInspectResponse{}, err
 	}
-	var inspect appwire.HostProvisionInspectResponse
-	if err := json.Unmarshal(raw, &inspect); err != nil {
-		return appwire.HostProvisionInspectResponse{}, appwire.InternalError("decode the host's provisioning inventory: " + err.Error())
-	}
 	return inspect, nil
+}
+
+// remoteRead sends one read RPC through the shared per-host dispatch seam and
+// decodes its result into out.
+func (p *hubHostProvisioner) remoteRead(ctx context.Context, remote *appsource.RemoteHubSource, method string, params any, out any) error {
+	rawParams, err := json.Marshal(params)
+	if err != nil {
+		return appwire.InternalError(fmt.Sprintf("encode %s params: %v", method, err))
+	}
+	var raw json.RawMessage
+	if err := remote.AdminCall(ctx, method, rawParams, &raw); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return appwire.InternalError(fmt.Sprintf("decode %s result: %v", method, err))
+	}
+	return nil
+}
+
+// isMethodNotFound reports whether err is a remote's typed "this hub does not
+// serve that method" answer, as a hub released before the method replies.
+func isMethodNotFound(err error) bool {
+	var wire appwire.WireError
+	return errors.As(err, &wire) && wire.Code == appwire.CodeMethodNotFound
+}
+
+// legacyInventory synthesizes the host inventory a plan needs from the read
+// RPCs an evener-appwire-v7 hub serves. The bundle's own inspect answers all of
+// it in one call; an older host answers the pieces separately, and each piece
+// fails soft: a category the host cannot answer is left empty and the reason
+// travels in the plan's warnings, so one missing method never hides the
+// categories the host does serve.
+func (p *hubHostProvisioner) legacyInventory(ctx context.Context, remote *appsource.RemoteHubSource) (appwire.HostProvisionInspectResponse, []string) {
+	inspect := appwire.HostProvisionInspectResponse{
+		Providers:    []appwire.ProvisionProviderDigest{},
+		Auth:         []appwire.ProvisionAuthSummary{},
+		Marketplaces: []appwire.MarketplaceEntry{},
+		Plugins:      []appwire.PluginEntry{},
+		MCPServers:   []appwire.ProvisionDigestEntry{},
+		Skills:       []appwire.ProvisionDigestEntry{},
+		Commands:     []appwire.ProvisionDigestEntry{},
+	}
+	var warnings []string
+
+	var listing appwire.InstanceListResponse
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, &listing); err != nil {
+		warnings = append(warnings, fmt.Sprintf("instance list: %v", err))
+	} else {
+		inspect.ProvidersWritesRefused = listing.WritesRefused
+		inspect.ProvidersDiagnostics = listing.Diagnostics
+		inspect.Auth = legacyAuthSummaries(listing)
+	}
+
+	var marketplaces appwire.MarketplaceListResponse
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerMarketplaceList, appwire.EmptyParams{}, &marketplaces); err != nil {
+		warnings = append(warnings, fmt.Sprintf("marketplaces: %v", err))
+	} else {
+		inspect.Marketplaces = scrubMarketplaceRows(marketplaces.Marketplaces)
+	}
+
+	var plugins appwire.PluginListResponse
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerPluginList, appwire.EmptyParams{}, &plugins); err != nil {
+		warnings = append(warnings, fmt.Sprintf("plugins: %v", err))
+	} else {
+		inspect.Plugins = plugins.Plugins
+	}
+
+	var doc appwire.AgentsDocResponse
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerSettingsAgentsDocGet, appwire.EmptyParams{}, &doc); err != nil {
+		warnings = append(warnings, fmt.Sprintf("AGENTS.md: %v", err))
+	} else {
+		// Only the digest is kept: the plan never carries the document.
+		inspect.AgentsDocExists = doc.Exists
+		if doc.Exists {
+			inspect.AgentsDocSHA256 = hostprovision.SHA256Hex([]byte(doc.Content))
+		}
+	}
+
+	var layer appwire.LaunchConfigLayer
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerLaunchGetLayer, appwire.LaunchConfigGetLayerParams{CWD: "/", Layer: "global"}, &layer); err != nil {
+		warnings = append(warnings, fmt.Sprintf("launch.toml: %v", err))
+	} else {
+		// Only the portable subset crosses back: the host's own paths, proxy
+		// routes, and secret-bearing env values describe that machine.
+		portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(launchconfig.FromWire(layer)))
+		inspect.LaunchGlobal = &portable
+	}
+	return inspect, warnings
+}
+
+// legacyAuthSummaries converts a v7 instance listing into the credential
+// summaries a plan compares against. Every listed instance is one, and so is
+// every implicit provider the listing advertises: the host resolves that
+// provider id without an authored entry, which is the same fallback the
+// credential push matches on (ProviderDescriptor.Implicit). An explicit
+// instance row wins over the provider descriptor for the same id.
+func legacyAuthSummaries(listing appwire.InstanceListResponse) []appwire.ProvisionAuthSummary {
+	summaries := make([]appwire.ProvisionAuthSummary, 0, len(listing.Instances)+len(listing.AvailableProviders))
+	seen := make(map[string]bool, len(listing.Instances))
+	for _, entry := range listing.Instances {
+		seen[strings.ToLower(strings.TrimSpace(entry.Name))] = true
+		summaries = append(summaries, appwire.ProvisionAuthSummary{
+			Instance:       entry.Name,
+			Implicit:       entry.Implicit,
+			AuthScheme:     entry.Auth,
+			ActiveSource:   entry.ActiveSource,
+			HasStoredFile:  entry.HasStoredFile,
+			HasStoredOAuth: entry.HasStoredOAuth,
+			ConfigRevision: entry.ConfigRevision,
+		})
+	}
+	for _, provider := range listing.AvailableProviders {
+		if !provider.Implicit {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(provider.ID))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		summary := appwire.ProvisionAuthSummary{
+			Instance:   provider.ID,
+			Implicit:   true,
+			AuthScheme: provider.Auth,
+		}
+		if setup := provider.Setup; setup != nil {
+			summary.AuthScheme = setup.Auth
+			summary.ActiveSource = setup.ActiveSource
+			summary.HasStoredFile = setup.HasStoredFile
+			summary.HasStoredOAuth = setup.HasStoredOAuth
+			summary.ConfigRevision = setup.ConfigRevision
+		}
+		summaries = append(summaries, summary)
+	}
+	return summaries
+}
+
+// scrubMarketplaceRows copies marketplace rows with clone-URL credentials
+// stripped, so a registration's secret-bearing URL never reaches a comparison
+// or a response.
+func scrubMarketplaceRows(entries []appwire.MarketplaceEntry) []appwire.MarketplaceEntry {
+	if entries == nil {
+		return nil
+	}
+	out := make([]appwire.MarketplaceEntry, 0, len(entries))
+	for _, entry := range entries {
+		entry.Source.URL = hostprovision.ScrubURL(entry.Source.URL)
+		if strings.Contains(entry.Source.Repo, "://") {
+			entry.Source.Repo = hostprovision.ScrubURL(entry.Source.Repo)
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // planLocalState is the controller state one plan compares against the host.
@@ -210,15 +387,24 @@ func (p *hubHostProvisioner) collectLocal(ctx context.Context) (planLocalState, 
 }
 
 // planItems builds every category's items in the bundle's fixed dependency
-// order.
-func planItems(local planLocalState, inspect appwire.HostProvisionInspectResponse) []appwire.ProvisionPlanItem {
+// order. When the host does not serve the provisioning bundle, the provider
+// and user-file categories cannot be provisioned on it at all: every item
+// there requires an upgrade, and no provider is planned as an add for a
+// credential to depend on.
+func planItems(local planLocalState, inspect appwire.HostProvisionInspectResponse, supportsBundle bool) []appwire.ProvisionPlanItem {
 	providerItems, providerAdds := planProviders(local, inspect)
+	userFileItems := planUserFiles(local, inspect)
+	if !supportsBundle {
+		providerItems = markAllRequiresUpgrade(providerItems)
+		userFileItems = markAllRequiresUpgrade(userFileItems)
+		providerAdds = nil
+	}
 	items := providerItems
 	items = append(items, planCredentials(local, inspect, providerAdds)...)
 	items = append(items, planPlugins(local, inspect)...)
 	items = append(items, planAgentsDoc(local, inspect)...)
 	items = append(items, planLaunchDefaults(local, inspect)...)
-	items = append(items, planUserFiles(local, inspect)...)
+	items = append(items, userFileItems...)
 	return items
 }
 
@@ -231,12 +417,31 @@ func planItem(id string, category appwire.ProvisionCategory, label, kind string,
 	case appwire.ProvisionPlanAdd:
 		item.DefaultSelected = true
 		item.CanSelect = true
-	case appwire.ProvisionPlanUpdate:
-		item.CanSelect = true
 	case appwire.ProvisionPlanConflict:
 		item.CanSelect = true
 		item.CanOverwrite = true
 	}
+	return item
+}
+
+// markAllRequiresUpgrade turns every item into a requires-upgrade row.
+func markAllRequiresUpgrade(items []appwire.ProvisionPlanItem) []appwire.ProvisionPlanItem {
+	for i := range items {
+		items[i] = markPlanRequiresUpgrade(items[i])
+	}
+	return items
+}
+
+// markPlanRequiresUpgrade turns an item into an unselectable requires-upgrade
+// row: the attached host predates the provisioning bundle, so the category
+// this item belongs to cannot be provisioned on it.
+func markPlanRequiresUpgrade(item appwire.ProvisionPlanItem) appwire.ProvisionPlanItem {
+	item.Action = appwire.ProvisionPlanRequiresUpgrade
+	item.DefaultSelected = false
+	item.CanSelect = false
+	item.CanOverwrite = false
+	item.DefaultOverwrite = false
+	item.Reason = "the remote hub does not serve the host provisioning bundle; upgrade it to provision this item"
 	return item
 }
 
@@ -270,7 +475,9 @@ func planProviders(local planLocalState, inspect appwire.HostProvisionInspectRes
 	}
 	remote := make(map[string]appwire.ProvisionProviderDigest, len(inspect.Providers))
 	for _, digest := range inspect.Providers {
-		remote[digest.Name] = digest
+		// The registry resolves provider ids case-insensitively, so an entry
+		// the host spells differently from the author is the same instance.
+		remote[strings.ToLower(digest.Name)] = digest
 	}
 	refusal := ""
 	if inspect.ProvidersWritesRefused {
@@ -283,17 +490,18 @@ func planProviders(local planLocalState, inspect appwire.HostProvisionInspectRes
 	adds := make(map[string]string, len(local.layer.Providers))
 	for _, name := range sortedPlanKeys(local.layer.Providers) {
 		provider := local.layer.Providers[name]
+		hostDigest := remote[strings.ToLower(name)]
 		item := planItem("provider:"+name, appwire.ProvisionCategoryProviders, name, "", appwire.ProvisionPlanAdd)
 		item.Advisory = providerAdvisory(provider)
 		switch {
 		case refusal != "":
 			item = markPlanSkip(item, refusal)
-		case remote[name].SHA256 != "":
+		case hostDigest.SHA256 != "":
 			digest, err := hostprovision.ProviderDigest(name, provider)
 			switch {
 			case err != nil:
 				item = markPlanSkip(item, err.Error())
-			case digest == remote[name].SHA256:
+			case digest == hostDigest.SHA256:
 				item.Action = appwire.ProvisionPlanUnchanged
 				item.DefaultSelected = false
 				item.CanSelect = false
@@ -736,9 +944,11 @@ func planLaunchEnv(item appwire.ProvisionPlanItem, local, remote map[string]stri
 	return item
 }
 
-// launchFieldValue reads one LaunchConfigLayer field by its Go name. The field
-// list above is a closed table, so a rename is a compile-time-visible test
-// failure rather than a silently missing item.
+// launchFieldValue reads one appwire.LaunchConfigLayer field by its Go name.
+// The lookup is reflective, so a renamed or removed field is a runtime panic
+// rather than a compile error: TestProvisionPlan_LaunchFieldsMatchPortableLayerSubset
+// pins every name in planLaunchFields against the struct and against
+// hostprovision.PortableLayerSubset.
 func launchFieldValue(layer appwire.LaunchConfigLayer, field string) any {
 	return reflect.ValueOf(layer).FieldByName(field).Interface()
 }

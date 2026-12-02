@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/plugins"
 )
@@ -82,6 +84,21 @@ func newProvisionPlanFixture(t *testing.T, online bool, inspect appwire.HostProv
 		}
 		return hostAdminReply{result: inspect}
 	})
+	return newProvisionPlanFixtureWithRemote(t, online, client, calls, nil)
+}
+
+// newProvisionPlanFixtureWithRemote is the fixture over a remote the caller
+// scripted. The older-host fallback needs the v7 read methods the bundle
+// fixture refuses, and an optional handshake seam to report the host's
+// features before any call.
+func newProvisionPlanFixtureWithRemote(
+	t *testing.T,
+	online bool,
+	client *appwire.Client,
+	calls func() []hostAdminCall,
+	handshake func(string, *appwire.Client) (appwire.InitializeResponse, bool),
+) *provisionPlanFixture {
+	t.Helper()
 	source := appsource.NewRemoteHubSource("m4", nil, func(context.Context, string) (*appwire.Client, error) {
 		return client, nil
 	})
@@ -104,6 +121,7 @@ func newProvisionPlanFixture(t *testing.T, online bool, inspect appwire.HostProv
 			}
 			return client, true
 		},
+		RemoteHostHandshake: handshake,
 	}, "", hosts, nil)
 	admin := newHubHostAdminController(newRecordingBroadcaster(), hosts, sources)
 
@@ -462,6 +480,394 @@ func TestProvisionPlan_RefusesBridgeOrigin(t *testing.T) {
 	for _, call := range fixture.calls() {
 		if call.method == appwire.MethodEvenerHostProvisionInspect {
 			t.Fatal("refused bridge-originated plan still inspected the host")
+		}
+	}
+}
+
+// legacyPlanRemote is a hub that predates the provisioning bundle: it answers
+// the v7 read methods in answers and refuses evener/host/provision/inspect.
+func legacyPlanRemote(t *testing.T, answers map[string]any) (*appwire.Client, func() []hostAdminCall) {
+	t.Helper()
+	client, calls, _ := newScriptedAdminClient(t, func(method string, _ json.RawMessage) hostAdminReply {
+		result, ok := answers[method]
+		if !ok {
+			refusal := appwire.WireError{Code: appwire.CodeMethodNotFound, Message: "method not found"}
+			return hostAdminReply{wireErr: &refusal}
+		}
+		return hostAdminReply{result: result}
+	})
+	return client, calls
+}
+
+// legacyPlanAnswers is the v7 read surface an older hub serves. The remote
+// spells the instance "Vertex-Arc" although the controller's store key is
+// lower-case, it resolves the implicit provider "poolside" with no credential
+// source, and it holds a different AGENTS.md than the controller.
+func legacyPlanAnswers() map[string]any {
+	return map[string]any{
+		appwire.MethodEvenerInstanceList: appwire.InstanceListResponse{
+			Instances: []appwire.InstanceEntry{
+				{Name: "Vertex-Arc", Auth: "api-key", ActiveSource: "none"},
+			},
+			AvailableProviders: []appwire.ProviderDescriptor{
+				{
+					ID:       "poolside",
+					Auth:     "api-key",
+					Implicit: true,
+					Setup:    &appwire.InstanceEntry{Name: "poolside", Auth: "api-key", ActiveSource: "none"},
+				},
+			},
+		},
+		appwire.MethodEvenerMarketplaceList: appwire.MarketplaceListResponse{Marketplaces: []appwire.MarketplaceEntry{
+			{Name: "m", Source: appwire.MarketplaceSourceInput{Kind: "github", Repo: "owner/repo"}},
+			{Name: "local", Source: appwire.MarketplaceSourceInput{Kind: "directory", Path: "/remote/in-place"}},
+		}},
+		appwire.MethodEvenerPluginList: appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
+			{Plugin: "p", Marketplace: "m", Enabled: true, AutoUpgrade: false},
+		}},
+		appwire.MethodEvenerSettingsAgentsDocGet: appwire.AgentsDocResponse{
+			Path:    "/remote/AGENTS.md",
+			Exists:  true,
+			Content: "remote agents doc\n",
+		},
+		appwire.MethodEvenerLaunchGetLayer: appwire.LaunchConfigLayer{
+			Model:      "gpt-x",
+			Sandbox:    "none",
+			SkillsDirs: []string{"/remote/skills"},
+			TraceFile:  "/remote/trace.jsonl",
+			Env:        map[string]string{"EDITOR": "vim", "HTTPS_PROXY": "http://proxy.internal:3128"},
+		},
+	}
+}
+
+// legacyHandshake is the attach handshake an older hub reports: its version,
+// and no HostProvisionV1 feature.
+func legacyHandshake(version string, provision bool) func(string, *appwire.Client) (appwire.InitializeResponse, bool) {
+	return func(string, *appwire.Client) (appwire.InitializeResponse, bool) {
+		return appwire.InitializeResponse{
+			ServerInfo: appwire.ServerInfo{Version: version},
+			Features:   appwire.FeatureSet{HostProvisionV1: provision},
+		}, true
+	}
+}
+
+// wantRequiresUpgrade fails t unless every named item is an unselectable,
+// non-overwritable requires-upgrade row.
+func wantRequiresUpgrade(t *testing.T, items map[string]appwire.ProvisionPlanItem, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanRequiresUpgrade {
+			t.Fatalf("%s action = %q, want requires-upgrade", id, item.Action)
+		}
+		if item.CanSelect || item.DefaultSelected || item.CanOverwrite || item.DefaultOverwrite {
+			t.Fatalf("%s = selectable %v default %v overwrite %v defaultOverwrite %v, want none",
+				id, item.CanSelect, item.DefaultSelected, item.CanOverwrite, item.DefaultOverwrite)
+		}
+	}
+}
+
+// TestProvisionPlan_OlderRemoteWithoutFeatureDegradesCleanly pins the fallback
+// for a host whose handshake does not advertise HostProvisionV1: the planner
+// never sends inspect, providers and user files require an upgrade, and the
+// categories the v7 reads do answer — credentials matched against the remote
+// instance list, plugins, AGENTS.md, and portable launch defaults — still plan
+// accurately.
+func TestProvisionPlan_OlderRemoteWithoutFeatureDegradesCleanly(t *testing.T) {
+	client, calls := legacyPlanRemote(t, legacyPlanAnswers())
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, legacyHandshake("0.9.0", false))
+	// A key for an implicit provider the older host already resolves.
+	if err := fixture.creds.Set("poolside", planAPIKeySecret); err != nil {
+		t.Fatalf("seed implicit-provider key: %v", err)
+	}
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan(older host): %v", err)
+	}
+	if resp.RemoteSupportsBundle {
+		t.Fatal("older host reported RemoteSupportsBundle=true")
+	}
+	if resp.RemoteHubVersion != "0.9.0" {
+		t.Fatalf("remote hub version = %q, want the handshake's 0.9.0", resp.RemoteHubVersion)
+	}
+	for _, call := range fixture.calls() {
+		if call.method == appwire.MethodEvenerHostProvisionInspect {
+			t.Fatal("a host whose handshake omits HostProvisionV1 was still sent inspect")
+		}
+	}
+
+	items := planItemsByID(resp.Items)
+	wantRequiresUpgrade(t, items,
+		"provider:claude", "provider:local-llm", "provider:lunaroute", "provider:oai-jrv",
+		"provider:vertex-arc", "provider-default",
+	)
+	wantRequiresUpgrade(t, items, "mcp:local", "skill:review", "command:hello")
+
+	// The controller's lower-case key matches the host's mixed-case instance.
+	vertex := wantPlanItem(t, items, "cred:vertex-arc")
+	if vertex.Action != appwire.ProvisionPlanAdd || !vertex.CanSelect {
+		t.Fatalf("cred:vertex-arc = %+v, want a selectable add", vertex)
+	}
+	if len(vertex.DependsOn) != 0 {
+		t.Fatalf("cred:vertex-arc dependsOn = %v, want no provider dependency on a v7 host", vertex.DependsOn)
+	}
+	// A key for an implicit provider the host already resolves.
+	poolside := wantPlanItem(t, items, "cred:poolside")
+	if poolside.Action != appwire.ProvisionPlanAdd || !poolside.CanSelect {
+		t.Fatalf("cred:poolside = %+v, want a selectable add", poolside)
+	}
+	// No instance on the host, and providers cannot be added there, so this
+	// key must not promise anything.
+	lunaroute := wantPlanItem(t, items, "cred:lunaroute")
+	if lunaroute.Action != appwire.ProvisionPlanSkip || lunaroute.CanSelect {
+		t.Fatalf("cred:lunaroute = %+v, want an unselectable skip", lunaroute)
+	}
+
+	if item := wantPlanItem(t, items, "marketplace:m"); item.Action != appwire.ProvisionPlanUnchanged {
+		t.Fatalf("marketplace:m action = %q, want unchanged from the v7 listing", item.Action)
+	}
+	if item := wantPlanItem(t, items, "plugin:p@m"); item.Action != appwire.ProvisionPlanUnchanged {
+		t.Fatalf("plugin:p@m action = %q, want unchanged from the v7 listing", item.Action)
+	}
+	if item := wantPlanItem(t, items, "marketplace:local"); item.Action != appwire.ProvisionPlanSkip {
+		t.Fatalf("marketplace:local action = %q, want an unselectable skip", item.Action)
+	}
+	if item := wantPlanItem(t, items, "agents-doc"); item.Action != appwire.ProvisionPlanConflict {
+		t.Fatalf("agents-doc action = %q, want conflict against the v7 digest", item.Action)
+	}
+	for _, id := range []string{"launch:model", "launch:sandbox", "launch:env"} {
+		if item := wantPlanItem(t, items, id); item.Action != appwire.ProvisionPlanUnchanged {
+			t.Fatalf("%s action = %q, want unchanged from the v7 launch layer", id, item.Action)
+		}
+	}
+	if item := wantPlanItem(t, items, "launch:skills_dirs"); item.Action != appwire.ProvisionPlanSkip {
+		t.Fatalf("launch:skills_dirs action = %q, want an unselectable skip", item.Action)
+	}
+}
+
+// TestProvisionPlan_MethodNotFoundFallback pins the two ways a host that never
+// answered a feature check still degrades: no handshake seam at all, and a
+// handshake that advertises HostProvisionV1 while the method itself answers
+// CodeMethodNotFound. Neither fails the plan.
+func TestProvisionPlan_MethodNotFoundFallback(t *testing.T) {
+	for name, handshake := range map[string]func(string, *appwire.Client) (appwire.InitializeResponse, bool){
+		"no handshake seam":     nil,
+		"advertised but absent": legacyHandshake("1.4.0", true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, calls := legacyPlanRemote(t, legacyPlanAnswers())
+			fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, handshake)
+
+			resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+			if err != nil {
+				t.Fatalf("Plan: %v", err)
+			}
+			if resp.RemoteSupportsBundle {
+				t.Fatal("host answering CodeMethodNotFound reported RemoteSupportsBundle=true")
+			}
+			items := planItemsByID(resp.Items)
+			wantRequiresUpgrade(t, items, "provider:lunaroute")
+			if item := wantPlanItem(t, items, "cred:vertex-arc"); item.Action != appwire.ProvisionPlanAdd || !item.CanSelect {
+				t.Fatalf("cred:vertex-arc = %+v, want a selectable add", item)
+			}
+			// The inspect was attempted, and only then fell back.
+			probed := false
+			for _, call := range fixture.calls() {
+				probed = probed || call.method == appwire.MethodEvenerHostProvisionInspect
+			}
+			if !probed {
+				t.Fatal("plan never asked the host for its provisioning inventory")
+			}
+		})
+	}
+}
+
+// TestProvisionPlan_LegacyInventoryScrubsAndFilters pins the synthesized
+// inventory itself: clone-URL credentials are stripped, host-local launch
+// fields and environment overlays are dropped, and the AGENTS.md answer is
+// reduced to a digest.
+func TestProvisionPlan_LegacyInventoryScrubsAndFilters(t *testing.T) {
+	answers := legacyPlanAnswers()
+	answers[appwire.MethodEvenerMarketplaceList] = appwire.MarketplaceListResponse{Marketplaces: []appwire.MarketplaceEntry{
+		{
+			Name:   "url-source",
+			Source: appwire.MarketplaceSourceInput{Kind: "url", URL: "https://x-access-token:" + planAPIKeySecret + "@github.com/owner/repo"},
+		},
+		{
+			Name:   "repo-source",
+			Source: appwire.MarketplaceSourceInput{Kind: "url", Repo: "https://token:" + planAPIKeySecret + "@github.com/owner/repo"},
+		},
+	}}
+	client, calls := legacyPlanRemote(t, answers)
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, nil)
+	remote, err := fixture.provisioner.admin.remoteSourceFor("m4")
+	if err != nil {
+		t.Fatalf("remoteSourceFor: %v", err)
+	}
+
+	inspect, warnings := fixture.provisioner.legacyInventory(context.Background(), remote)
+	if len(warnings) != 0 {
+		t.Fatalf("healthy legacy host produced warnings: %v", warnings)
+	}
+	if len(inspect.Marketplaces) != 2 {
+		t.Fatalf("legacy marketplaces = %+v, want both rows", inspect.Marketplaces)
+	}
+	if got, want := inspect.Marketplaces[0].Source.URL, hostprovision.ScrubURL(answers[appwire.MethodEvenerMarketplaceList].(appwire.MarketplaceListResponse).Marketplaces[0].Source.URL); got != want {
+		t.Fatalf("legacy marketplace URL = %q, want scrubbed %q", got, want)
+	}
+	for _, entry := range inspect.Marketplaces {
+		if strings.Contains(entry.Source.URL, planAPIKeySecret) || strings.Contains(entry.Source.Repo, planAPIKeySecret) {
+			t.Fatalf("legacy marketplace %q carries its clone credentials", entry.Name)
+		}
+	}
+
+	if inspect.LaunchGlobal == nil {
+		t.Fatal("legacy launch layer missing")
+	}
+	if inspect.LaunchGlobal.TraceFile != "" {
+		t.Fatalf("legacy launch carried host-local trace_file %q", inspect.LaunchGlobal.TraceFile)
+	}
+	if len(inspect.LaunchGlobal.SkillsDirs) != 0 {
+		t.Fatalf("legacy launch carried host-local skills_dirs %v", inspect.LaunchGlobal.SkillsDirs)
+	}
+	if _, ok := inspect.LaunchGlobal.Env["HTTPS_PROXY"]; ok {
+		t.Fatal("legacy launch carried the host's proxy route")
+	}
+	if inspect.LaunchGlobal.Env["EDITOR"] != "vim" {
+		t.Fatalf("legacy launch env = %v, want EDITOR preserved", inspect.LaunchGlobal.Env)
+	}
+
+	if !inspect.AgentsDocExists || inspect.AgentsDocSHA256 != hostprovision.SHA256Hex([]byte("remote agents doc\n")) {
+		t.Fatalf("legacy AGENTS.md = exists %v digest %q, want the remote document's digest", inspect.AgentsDocExists, inspect.AgentsDocSHA256)
+	}
+
+	auth := make(map[string]appwire.ProvisionAuthSummary, len(inspect.Auth))
+	for _, entry := range inspect.Auth {
+		auth[strings.ToLower(entry.Instance)] = entry
+	}
+	if entry, ok := auth["vertex-arc"]; !ok || entry.ActiveSource != "none" {
+		t.Fatalf("legacy auth summaries = %+v, want the host's Vertex-Arc instance", inspect.Auth)
+	}
+	if entry, ok := auth["poolside"]; !ok || !entry.Implicit {
+		t.Fatalf("legacy auth summaries = %+v, want the implicit poolside provider", inspect.Auth)
+	}
+}
+
+// TestProvisionPlan_InspectFailurePropagates pins that only the host's
+// method-not-found answer falls back: a real failure of the inventory read
+// ends the plan instead of being papered over with an empty v7 inventory.
+func TestProvisionPlan_InspectFailurePropagates(t *testing.T) {
+	answers := legacyPlanAnswers()
+	client, calls, _ := newScriptedAdminClient(t, func(method string, _ json.RawMessage) hostAdminReply {
+		if method == appwire.MethodEvenerHostProvisionInspect {
+			refusal := appwire.InvalidParams("inspect rejected the attached session")
+			return hostAdminReply{wireErr: &refusal}
+		}
+		return hostAdminReply{result: answers[method]}
+	})
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, legacyHandshake("1.4.0", true))
+
+	_, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err == nil {
+		t.Fatal("Plan succeeded through a failed inspect, want the failure")
+	}
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+	for _, call := range fixture.calls() {
+		switch call.method {
+		case appwire.MethodEvenerInstanceList, appwire.MethodEvenerLaunchGetLayer:
+			t.Fatalf("a failed inspect still fell back to %s", call.method)
+		}
+	}
+}
+
+// TestProvisionPlan_ProviderDigestLookupFoldsCase pins case-folded provider
+// conflict detection: the registry resolves provider ids case-insensitively,
+// so an authored entry differing from the host's only in case is a conflict,
+// never an add the host would refuse.
+func TestProvisionPlan_ProviderDigestLookupFoldsCase(t *testing.T) {
+	inspect := freshPlanInspect()
+	inspect.Providers = []appwire.ProvisionProviderDigest{
+		{Name: "LUNAROUTE", SHA256: strings.Repeat("a", 64)},
+	}
+	fixture := newProvisionPlanFixture(t, true, inspect)
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	item := wantPlanItem(t, planItemsByID(resp.Items), "provider:lunaroute")
+	if item.Action != appwire.ProvisionPlanConflict {
+		t.Fatalf("provider:lunaroute action = %q, want conflict against the host's LUNAROUTE entry", item.Action)
+	}
+}
+
+// fullyPopulatedLaunchLayer sets every launchconfig.Layer field to a value its
+// portability filters keep, so PortableLayerSubset copies everything it can
+// carry.
+func fullyPopulatedLaunchLayer() launchconfig.Layer {
+	var layer launchconfig.Layer
+	value := reflect.ValueOf(&layer).Elem()
+	typ := value.Type()
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		switch field.Type {
+		case reflect.TypeFor[string]():
+			value.Field(i).SetString("set")
+		case reflect.TypeFor[int]():
+			value.Field(i).SetInt(1)
+		case reflect.TypeFor[*bool]():
+			set := true
+			value.Field(i).Set(reflect.ValueOf(&set))
+		case reflect.TypeFor[*int]():
+			n := 1
+			value.Field(i).Set(reflect.ValueOf(&n))
+		case reflect.TypeFor[[]string]():
+			value.Field(i).Set(reflect.ValueOf([]string{"set"}))
+		case reflect.TypeFor[*[]string]():
+			items := []string{"set"}
+			value.Field(i).Set(reflect.ValueOf(&items))
+		case reflect.TypeFor[map[string]string]():
+			value.Field(i).Set(reflect.ValueOf(map[string]string{"EVENER_LOCKSTEP": "set"}))
+		case reflect.TypeFor[[]launchconfig.MCPServerSpec]():
+			value.Field(i).Set(reflect.ValueOf([]launchconfig.MCPServerSpec{{Name: "set", Command: "set"}}))
+		default:
+			panic("unhandled launchconfig.Layer field " + field.Name + " of type " + field.Type.String())
+		}
+	}
+	// Inline prompt text only travels with its inline mode.
+	layer.SystemPromptMode = "inline"
+	layer.SystemPromptAppendMode = "inline"
+	return layer
+}
+
+// TestProvisionPlan_LaunchFieldsMatchPortableLayerSubset pins the closed
+// planLaunchFields table to hostprovision.PortableLayerSubset: every row names
+// a field the subset carries, and the subset carries no field without a row.
+func TestProvisionPlan_LaunchFieldsMatchPortableLayerSubset(t *testing.T) {
+	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(fullyPopulatedLaunchLayer()))
+	value := reflect.ValueOf(portable)
+	pinned := make(map[string]bool, len(planLaunchFields))
+	for _, field := range planLaunchFields {
+		if pinned[field.field] {
+			t.Fatalf("planLaunchFields names %q twice", field.field)
+		}
+		pinned[field.field] = true
+		if !value.FieldByName(field.field).IsValid() {
+			t.Fatalf("planLaunchFields names %q, which appwire.LaunchConfigLayer does not have", field.field)
+		}
+		if !launchValueSet(launchFieldValue(portable, field.field)) {
+			t.Fatalf("planLaunchFields pins %q, but PortableLayerSubset did not carry it from a fully populated layer", field.field)
+		}
+	}
+	typ := value.Type()
+	for i := 0; i < typ.NumField(); i++ {
+		name := typ.Field(i).Name
+		if pinned[name] {
+			continue
+		}
+		if launchValueSet(value.Field(i).Interface()) {
+			t.Fatalf("PortableLayerSubset carries %q but planLaunchFields has no row for it", name)
 		}
 	}
 }
