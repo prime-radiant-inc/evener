@@ -1002,6 +1002,7 @@ for (const reason of [
   "watch send dropped state failed: boom",
   "watch send pending state failed: boom",
   "watch send evicted: output_match: ready",
+  "watch notification dropped: runaway",
   "output dropped: feed offset regressed from 10 to 5",
 ]) {
   test(`a delivery failure titles Watch delivery failed with warning tone (${reason.split(":")[0]})`, () => {
@@ -2027,6 +2028,25 @@ test("the daemon's other endings parse to their outcomes", () => {
   const [send] = wireNotifications("job-watch-send");
   expect(send).toMatchObject({ type: "watch-send", title: "Watch delivered" });
   expect(send?.outcome).toBeUndefined();
+});
+
+// The recorded send-rail diagnostics: a failed delivery warns on the card
+// exactly as the outline header tones it, and never reads as a routine fire.
+test("recorded failed watch deliveries keep the failure classification", () => {
+  for (const name of [
+    "job-watch-send-failed",
+    "job-watch-output-dropped",
+    "job-watch-attach-scan-skipped",
+    "job-watch-child-unreachable",
+    "job-watch-runaway-dropped",
+  ] as const) {
+    expect(wireNotifications(name)).toMatchObject([{ type: "watch", tone: "warning" }]);
+  }
+  // The drain's fallback frame is a failed job whose reason names the
+  // unreachable child: warning tone and a failed outcome, never routine.
+  expect(wireNotifications("job-record-child-unreachable-failed")).toMatchObject([
+    { type: "job", tone: "warning", outcome: "failed" },
+  ]);
 });
 
 // The title says the same ending the outcome does, in the outcome's words.

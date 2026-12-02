@@ -693,9 +693,10 @@ function notificationTone(attrs: Record<string, string>, communicate: Communicat
 // failed delivery rather than a trigger: the send-rail diagnostics
 // ("watch send failed:", "watch send dropped/pending/stable-enqueue state
 // failed:", "watch send evicted:" — agent's
-// watchSendDiagnosticNotification sites), the feed guard
-// ("output dropped:"), the attach-scan skip ("output_match attach scan
-// skipped:" — completeAttachScan: the watch installs live but its
+// watchSendDiagnosticNotification sites), the runaway guard's dropped
+// notification ("watch notification dropped:" — conditionFireNotificationLocked),
+// the feed guard ("output dropped:"), the attach-scan skip ("output_match
+// attach scan skipped:" — completeAttachScan: the watch installs live but its
 // level-trigger is lost), and the runtime fallback drop
 // ("child unreachable:" — renderUnreachableChildPendingsWithLoaders emits
 // the DiagnosticReason directly, outside the "watch send " family). The
@@ -706,6 +707,7 @@ function notificationTone(attrs: Record<string, string>, communicate: Communicat
 function isWatchDeliveryFailure(reason: string): boolean {
   return (
     reason.startsWith("watch send ") ||
+    reason.startsWith("watch notification dropped:") ||
     reason.startsWith("output dropped:") ||
     reason.startsWith("output_match attach scan skipped:") ||
     reason.startsWith("child unreachable:")
