@@ -1,0 +1,170 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"testing"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
+)
+
+// discoveryPageSource answers thread/list with a fixed roster, so the
+// discovery tests can pin an order and a page boundary no source owns.
+type discoveryPageSource struct {
+	*scriptedAppSource
+	rows []appwire.Thread
+}
+
+func (s *discoveryPageSource) ListThreads(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+	return appwire.ThreadListResponse{Data: append([]appwire.Thread(nil), s.rows...)}, nil
+}
+
+func discoveryPageFixture(t *testing.T, rows ...appwire.Thread) (*sessionOperations, *discoveryPageSource, appwire.ManagerView) {
+	t.Helper()
+	source := &discoveryPageSource{scriptedAppSource: &scriptedAppSource{id: "local"}, rows: rows}
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
+	server := appserver.NewServer(appserver.ServerConfig{})
+	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	return owner, source, appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
+}
+
+func discoveryRow(id string, created, updated int64, diagnostics *appwire.EvenerDiagnostics) appwire.Thread {
+	return appwire.Thread{
+		ID:        id,
+		SessionID: id,
+		Preview:   "preview-" + id,
+		Name:      "name-" + id,
+		CreatedAt: created,
+		UpdatedAt: updated,
+		Source:    "local",
+		Evener:    appwire.EvenerThread{Ref: "local:" + id, Diagnostics: diagnostics},
+	}
+}
+
+func discoveryRowRefs(rows []appwire.Thread) []string {
+	refs := make([]string, len(rows))
+	for i, row := range rows {
+		refs[i] = row.Evener.Ref
+	}
+	return refs
+}
+
+// Discovery pages in creation order rather than update order, so two reads
+// over a roster whose rows keep updating return the same order and the
+// continuation cursor resumes after the page's last row instead of restarting
+// at the top.
+func TestManagerDiscoveryPagesInStableCreatedOrder(t *testing.T) {
+	t.Parallel()
+	owner, source, caller := discoveryPageFixture(t,
+		discoveryRow("alpha", 1000, 9000, nil),
+		discoveryRow("bravo", 3000, 3000, nil),
+		discoveryRow("charlie", 2000, 2000, nil),
+	)
+
+	first := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Limit: 2}})
+	if got, want := discoveryRowRefs(first.Discover.Threads.Data), []string{"local:bravo", "local:charlie"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("first discovery page = %v, want creation order %v", got, want)
+	}
+	cursor := first.Discover.Threads.NextCursor
+	if cursor == "" {
+		t.Fatal("first discovery page returned no continuation cursor")
+	}
+
+	// A row that keeps updating must not move: the page stays diffable and the
+	// cursor it handed out stays valid.
+	source.rows[0].UpdatedAt = 20000
+	again := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Limit: 2}})
+	if got, want := discoveryRowRefs(again.Discover.Threads.Data), []string{"local:bravo", "local:charlie"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("repeated discovery page = %v, want the same order %v", got, want)
+	}
+	if again.Discover.Threads.NextCursor != cursor {
+		t.Fatalf("repeated discovery cursor = %q, want %q", again.Discover.Threads.NextCursor, cursor)
+	}
+
+	second := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Limit: 2, Cursor: cursor}})
+	if got, want := discoveryRowRefs(second.Discover.Threads.Data), []string{"local:alpha"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("second discovery page = %v, want the rows after the cursor %v", got, want)
+	}
+	if second.Discover.Threads.NextCursor != "" {
+		t.Fatalf("last discovery page advertised another cursor: %q", second.Discover.Threads.NextCursor)
+	}
+}
+
+func TestManagerDiscoveryRejectsMalformedCursor(t *testing.T) {
+	t.Parallel()
+	owner, _, caller := discoveryPageFixture(t, discoveryRow("alpha", 1000, 1000, nil))
+	response, err := owner.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Cursor: "not-a-cursor"}})
+	if err == nil {
+		t.Fatalf("malformed discovery cursor was accepted: %+v", response.Discover)
+	}
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
+		t.Fatalf("malformed discovery cursor error = %v, want invalid params", err)
+	}
+}
+
+// statusOnly trims the row detail a full-fleet status read does not need: the
+// preview and title, and every diagnostics facet except the jobs, watches and
+// reduced delegates a liveness probe reads.
+func TestManagerDiscoveryStatusOnlyTrimsRowDetail(t *testing.T) {
+	t.Parallel()
+	diagnostics := &appwire.EvenerDiagnostics{
+		Tools:  []appwire.EvenerToolInfo{{Name: "bash", Source: "core"}},
+		Skills: []appwire.EvenerSkillInfo{{Name: "simplify-code"}},
+		Jobs:   []appwire.EvenerJobInfo{{JobID: "job-1", JobType: "shell", Status: "running", Command: "sleep 100", Intent: "wait"}},
+		Delegates: []appwire.EvenerDelegateInfo{{
+			DelegateID: "delegate-1", ChildSessionID: "child-1", Lifecycle: "running",
+			Task: "a long delegated task", ReportPreview: "a long report",
+		}},
+		Watches: []appwire.EvenerWatchInfo{{ID: "watch-1", Active: true}},
+	}
+	owner, _, caller := discoveryPageFixture(t, discoveryRow("alpha", 1000, 1000, diagnostics))
+
+	full := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{}})
+	slim := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{StatusOnly: true}})
+	if len(full.Discover.Threads.Data) != 1 || len(slim.Discover.Threads.Data) != 1 {
+		t.Fatalf("rows full=%d slim=%d", len(full.Discover.Threads.Data), len(slim.Discover.Threads.Data))
+	}
+	fullRow, slimRow := full.Discover.Threads.Data[0], slim.Discover.Threads.Data[0]
+	if fullRow.Preview == "" || fullRow.Name == "" || fullRow.Evener.Diagnostics == nil || len(fullRow.Evener.Diagnostics.Tools) == 0 {
+		t.Fatalf("untrimmed discovery row lost detail: %+v", fullRow)
+	}
+	if slimRow.Preview != "" || slimRow.Name != "" {
+		t.Fatalf("statusOnly row kept its preview/title: preview=%q name=%q", slimRow.Preview, slimRow.Name)
+	}
+	slimDiagnostics := slimRow.Evener.Diagnostics
+	if slimDiagnostics == nil {
+		t.Fatal("statusOnly row dropped diagnostics entirely")
+	}
+	if len(slimDiagnostics.Tools) != 0 || len(slimDiagnostics.Skills) != 0 {
+		t.Fatalf("statusOnly kept tool/skill catalogs: %+v", slimDiagnostics)
+	}
+	if len(slimDiagnostics.Jobs) != 1 || len(slimDiagnostics.Watches) != 1 || len(slimDiagnostics.Delegates) != 1 {
+		t.Fatalf("statusOnly dropped the status facets: %+v", slimDiagnostics)
+	}
+	delegate := slimDiagnostics.Delegates[0]
+	if delegate.DelegateID != "delegate-1" || delegate.ChildSessionID != "child-1" || delegate.Lifecycle != "running" {
+		t.Fatalf("statusOnly lost a delegate's identity/lifecycle: %+v", delegate)
+	}
+	if delegate.Task != "" || delegate.ReportPreview != "" {
+		t.Fatalf("statusOnly kept a delegate's heavy detail: %+v", delegate)
+	}
+	fullJSON, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slimJSON, err := json.Marshal(slim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slimJSON) >= len(fullJSON) {
+		t.Fatalf("statusOnly row encoded to %d bytes, not smaller than %d", len(slimJSON), len(fullJSON))
+	}
+}

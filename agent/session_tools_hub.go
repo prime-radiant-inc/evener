@@ -62,7 +62,7 @@ func managerReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefini
 				"limit":    map[string]any{"type": "integer"},
 			}},
 		}}
-		def.Description += " Manager hub discovery returns source-qualified sessions and every configured source, including empty hosts, at one builtAt moment. Local roster rows may carry activeTurnId, activeTurnStartedAt, quietForMs, and probeState (fresh or retained); crashed rows remain listed with status.type systemError and crashed true but cannot route live work. Sources reports answered, attempted-failed, skipped-unattached, or not-selected. Disk-index, alias, and remote rows omit local probe facts. Set hub.mode to discovery. Do not combine hub with ordinary job filters."
+		def.Description += " Manager hub discovery returns source-qualified sessions and every configured source, including empty hosts, at one builtAt moment. Local roster rows may carry activeTurnId, activeTurnStartedAt, quietForMs, and probeState (fresh or retained); crashed rows remain listed with status.type systemError and crashed true but cannot route live work. Sources reports answered, attempted-failed, skipped-unattached, or not-selected. Disk-index, alias, and remote rows omit local probe facts. Set hub.mode to discovery. Do not combine hub with ordinary job filters. Discovery rows are ordered by creation time, newest first, then by source-qualified ref, so successive reads are diffable; pass the returned nextCursor to continue after the last row of a page. statusOnly trims each row to its identity and lifecycle state, dropping preview, name, and per-job detail."
 	case "model_list":
 		hub["properties"] = map[string]any{"host": map[string]any{"type": "string"}, "cwd": map[string]any{"type": "string"}, "refresh": map[string]any{"type": "boolean"}}
 		hub["required"] = []string{"host"}
@@ -206,6 +206,9 @@ func (s *Session) composeHubRegistry() {
 		if name == "job_status" {
 			registered.UnmarshalArgs = unmarshalManagerQuestionArguments
 			registered.PreValidate = managerQuestionPrevalidator(registered.PreValidate)
+		}
+		if name == "job_list" {
+			registered.PreValidate = managerListHubPrevalidator(registered.Definition.Parameters, registered.PreValidate)
 		}
 		registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, ok := args["hub"]; ok {
@@ -431,6 +434,190 @@ func hubBranchArgumentNames(params map[string]any) map[string]any {
 	}
 	props, _ := params["properties"].(map[string]any)
 	return props
+}
+
+// managerListHubPrevalidator refuses a job_list hub call by naming the
+// argument that is wrong and showing a call the advertised schema accepts.
+// The generic schema explanation collapses the hub anyOf onto "hub" as a
+// whole, with an empty example, so a caller learns neither what to fix nor
+// what a valid call looks like. Arms and their declared arguments come from
+// the composed definition, so a new hub argument or mode reaches both the
+// refusal and its example without a second hand-maintained list.
+func managerListHubPrevalidator(params map[string]any, previous func(map[string]any) error) func(map[string]any) error {
+	hubSchema, _ := params["properties"].(map[string]any)["hub"].(map[string]any)
+	arms := hubListArms(hubSchema)
+	if len(arms) == 0 {
+		return previous
+	}
+	modes := make([]string, 0, len(arms))
+	for _, arm := range arms {
+		modes = append(modes, arm.mode)
+	}
+	allowed := strings.Join(modes, ", ")
+	return func(args map[string]any) error {
+		if previous != nil {
+			if err := previous(args); err != nil {
+				return err
+			}
+		}
+		raw, present := args["hub"]
+		if !present || raw == nil {
+			return nil
+		}
+		hub, ok := raw.(map[string]any)
+		if !ok {
+			return nil
+		}
+		mode, _ := hub["mode"].(string)
+		arm, found := hubListArmForMode(arms, mode)
+		if !found {
+			if mode == "" {
+				return fmt.Errorf("job_list: hub is missing required argument hub.mode; set hub.mode to one of %s.\nExample: %s", allowed, hubListExample(arms[0]))
+			}
+			return fmt.Errorf("job_list: hub.mode %q is not one of %s.\nExample: %s", mode, allowed, hubListExample(arms[0]))
+		}
+		var extras []string
+		for field, value := range hub {
+			if field == "mode" || value == nil {
+				continue
+			}
+			declared, ok := arm.props[field]
+			if !ok {
+				extras = append(extras, field)
+				continue
+			}
+			if !hubListValueMatchesType(value, declared.typ) {
+				return fmt.Errorf("job_list: hub.%s must be a %s.\nExample: %s", field, declared.typ, hubListExample(arm))
+			}
+			if text, isText := value.(string); isText && len(declared.enum) > 0 && !slices.Contains(declared.enum, text) {
+				return fmt.Errorf("job_list: hub.%s %q is not one of %s.\nExample: %s", field, text, strings.Join(declared.enum, ", "), hubListExample(arm))
+			}
+		}
+		if len(extras) > 0 {
+			slices.Sort(extras)
+			accepted := make([]string, 0, len(arm.props))
+			for field := range arm.props {
+				accepted = append(accepted, field)
+			}
+			slices.Sort(accepted)
+			return fmt.Errorf("job_list: hub does not accept %s for mode %s; hub.%s accepts %s.\nExample: %s",
+				strings.Join(extras, ", "), mode, mode, strings.Join(accepted, ", "), hubListExample(arm))
+		}
+		for _, field := range arm.required {
+			if field == "mode" {
+				continue
+			}
+			if value, ok := hub[field]; ok && value != nil {
+				continue
+			}
+			return fmt.Errorf("job_list: hub is missing required argument hub.%s for mode %s.\nExample: %s", field, mode, hubListExample(arm))
+		}
+		return nil
+	}
+}
+
+type hubListProp struct {
+	typ  string
+	enum []string
+}
+
+type hubListArm struct {
+	mode     string
+	required []string
+	props    map[string]hubListProp
+}
+
+func hubListArms(hubSchema map[string]any) []hubListArm {
+	rawArms, _ := hubSchema["anyOf"].([]any)
+	arms := make([]hubListArm, 0, len(rawArms))
+	for _, raw := range rawArms {
+		armSchema, _ := raw.(map[string]any)
+		props, _ := armSchema["properties"].(map[string]any)
+		arm := hubListArm{required: hubListStrings(armSchema["required"]), props: make(map[string]hubListProp, len(props))}
+		for field, rawProp := range props {
+			propSchema, _ := rawProp.(map[string]any)
+			prop := hubListProp{enum: hubListStrings(propSchema["enum"])}
+			prop.typ, _ = propSchema["type"].(string)
+			arm.props[field] = prop
+			if field == "mode" && len(prop.enum) > 0 {
+				arm.mode = prop.enum[0]
+			}
+		}
+		arms = append(arms, arm)
+	}
+	return arms
+}
+
+func hubListArmForMode(arms []hubListArm, mode string) (hubListArm, bool) {
+	for _, arm := range arms {
+		if arm.mode == mode {
+			return arm, true
+		}
+	}
+	return hubListArm{}, false
+}
+
+func hubListStrings(value any) []string {
+	switch typed := value.(type) {
+	case []string:
+		return typed
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text, ok := item.(string); ok {
+				out = append(out, text)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func hubListValueMatchesType(value any, want string) bool {
+	switch want {
+	case "string":
+		_, ok := value.(string)
+		return ok
+	case "integer":
+		number, ok := value.(float64)
+		return ok && number == float64(int64(number))
+	case "boolean":
+		_, ok := value.(bool)
+		return ok
+	case "array":
+		_, ok := value.([]any)
+		return ok
+	}
+	return true
+}
+
+// hubListExample renders the smallest call the arm's own schema accepts: its
+// mode plus every other required argument, each at its first declared value.
+func hubListExample(arm hubListArm) string {
+	hub := map[string]any{"mode": arm.mode}
+	for _, field := range arm.required {
+		if field == "mode" {
+			continue
+		}
+		declared := arm.props[field]
+		var value any = "..."
+		switch {
+		case len(declared.enum) > 0:
+			value = declared.enum[0]
+		case declared.typ == "integer":
+			value = 0
+		case declared.typ == "boolean":
+			value = false
+		case declared.typ == "array":
+			value = []any{}
+		}
+		hub[field] = value
+	}
+	data, err := json.Marshal(map[string]any{"hub": hub})
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
 }
 
 type managerCreateStage struct {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,6 +268,59 @@ func TestManagerReadContract(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Manager hub argument the schema rejects must come back naming the
+// property and showing a call the schema accepts. The generic
+// `argument "hub" has the wrong type or value. Example: {}` names neither.
+func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
+	t.Parallel()
+	root, _ := managerProviderSchemas(t)
+	registered := root.reg.Get("job_list")
+	for _, tc := range []struct {
+		name string
+		args string
+		want []string
+	}{
+		{"extra_key", `{"hub":{"mode":"discovery","type":"discovery"}}`, []string{"hub", "type"}},
+		{"wrong_type", `{"hub":{"mode":"discovery","cursor":123}}`, []string{"hub.cursor", "string"}},
+		{"unknown_mode", `{"hub":{"mode":"nope"}}`, []string{"hub.mode", "nope", "discovery"}},
+		{"missing_mode", `{"hub":{}}`, []string{"hub", "mode"}},
+		{"activity_extra", `{"hub":{"mode":"activity","ref":"local:worker","resource":"summary","bogus":true}}`, []string{"bogus"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := llm.ToolCallData{ID: tc.name, Name: "job_list", Arguments: json.RawMessage(tc.args)}
+			res := prepareToolCall(call, registered, []string{"job_list"}, "job_list", "communicate", "")
+			if res.PrevalErr == "" {
+				t.Fatalf("%s was accepted", tc.args)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(res.PrevalErr, want) {
+					t.Errorf("refusal does not name %q: %q", want, res.PrevalErr)
+				}
+			}
+			example := hubRefusalExample(t, res.PrevalErr)
+			if _, ok := example["hub"].(map[string]any); !ok {
+				t.Fatalf("refusal example is not a hub call: %v", example)
+			}
+			if err := registered.Schema.Validate(example); err != nil {
+				t.Fatalf("refusal example is not a valid call: %v (%v)", err, example)
+			}
+		})
+	}
+}
+
+func hubRefusalExample(t *testing.T, message string) map[string]any {
+	t.Helper()
+	_, body, ok := strings.Cut(message, "\nExample: ")
+	if !ok {
+		t.Fatalf("refusal has no example call: %q", message)
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &args); err != nil {
+		t.Fatalf("refusal example is not a JSON call: %q", body)
+	}
+	return args
 }
 
 func TestManagerReadContractOrdinarySession(t *testing.T) {

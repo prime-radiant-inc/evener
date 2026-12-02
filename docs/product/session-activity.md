@@ -68,7 +68,12 @@ the activity read carries when the session's tree last moved (`lastMovedAt`).
 Manager discovery is also a shallow read: it lists source-qualified sessions
 and every configured host, even if that host has no sessions or is offline.
 It does not open activity rows, mark a session seen, acknowledge reports or
-expose host credentials. A Manager calls `job_list` with
+expose host credentials. Discovery pages in a stable order: creation time
+newest first, then source-qualified ref, so successive reads stay diffable.
+The row after a page's last one is named by its continuation cursor, and
+`statusOnly` drops a row's preview and title and keeps only the jobs,
+watches and reduced delegate identities a liveness probe reads. A Manager
+calls `job_list` with
 `hub:{mode:"activity",ref,resource:"summary"}` for the existing domain-owned
 summary, or uses `resource:"delegates"`, `"jobs"` or `"watches"` and follows
 each collection's cursor. Each row retains its qualified owner, so a child
