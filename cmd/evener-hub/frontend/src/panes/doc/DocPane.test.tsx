@@ -272,6 +272,8 @@ test("binary file preserves filename and human size notice", async () => {
   renderDoc("out/blob.bin");
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
   expect(screen.getByText(/blob\.bin \(2 KiB\)/)).toBeTruthy();
+  expect(screen.queryByTestId("doc-truncated-notice")).toBeNull();
+  expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
 });
 test.each([
   ["the hub's whole-file total", { "X-Doc-Total-Size": `${3 * 1024 * 1024}` }, /huge\.bin \(3 MiB\)/],
@@ -285,8 +287,12 @@ test.each([
   renderDoc("out/huge.bin");
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
   expect(screen.getByText(label)).toBeTruthy();
+  // The placeholder shows no bytes, so it makes no partial-content claim even
+  // when the hub sent only its capped head.
+  expect(screen.queryByTestId("doc-truncated-notice")).toBeNull();
+  expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
 });
-test("truncated file preserves the 512 KiB cap, true total and partial content", async () => {
+test("a truncated text preview keeps its partial-content notice over the content", async () => {
   respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
     "X-Doc-Truncated": "true",
     "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
@@ -294,7 +300,8 @@ test("truncated file preserves the 512 KiB cap, true total and partial content",
   renderDoc("logs/huge.log");
   expect(await screen.findByText("partial head")).toBeTruthy();
   expect(screen.getByTestId("doc-truncated-notice")).toBeTruthy();
-  expect(screen.getByText("Showing the first 512 KiB of 2 MiB.")).toBeTruthy();
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+  expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
 });
 test("untruncated file shows no truncation notice", async () => {
   respond("small");
@@ -513,7 +520,9 @@ test("a failed remote image falls back to its readable file and later recovers",
   await act(async () => fireEvent.error(images[1] as HTMLImageElement));
   expect(await screen.findByRole("button", { name: "Download" })).toBeTruthy();
   expect(screen.queryByTestId("doc-image")).toBeNull();
-  expect(screen.getByTestId("doc-truncated-notice")).toBeTruthy();
+  // The fallback landed on a binary placeholder: no content bytes are on screen.
+  expect(screen.getByTestId("empty-state")).toBeTruthy();
+  expect(screen.queryByTestId("doc-truncated-notice")).toBeNull();
   const rawReads = requests.filter((url) => url.pathname === "/doc/file" && url.searchParams.get("format") === "raw");
   expect(rawReads.map((url) => url.searchParams.get("path"))).toEqual(["/work/a/out/huge.png", "/work/a/out/huge.png"]);
   const anchors = captureDownloadAnchors();

@@ -129,15 +129,31 @@ function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
   // same-file refresh keeps the reader's choice.
   const [view, setView] = useState<DocView>("rendered");
   const markdown = !content.binary && isMarkdownPath(path);
+  const actions = (
+    <DocActions
+      downloadURL={downloadURL}
+      filename={filenameOf(path)}
+      view={markdown ? view : undefined}
+      onViewChange={markdown ? setView : undefined}
+      remote={remote}
+    />
+  );
+  // A binary placeholder renders no bytes, so it returns before the
+  // partial-content notice a text preview uses to describe its capped head.
+  if (content.binary) {
+    return (
+      <>
+        {actions}
+        <EmptyState
+          title="Binary file not shown"
+          hint={`${filenameOf(path)} (${formatDocBytes(content.totalBytes ?? content.sizeBytes)})`}
+        />
+      </>
+    );
+  }
   return (
     <>
-      <DocActions
-        downloadURL={downloadURL}
-        filename={filenameOf(path)}
-        view={markdown ? view : undefined}
-        onViewChange={markdown ? setView : undefined}
-        remote={remote}
-      />
+      {actions}
       {content.truncated && (
         <div className={CLASS.notice} data-testid="doc-truncated-notice">
           <Chip tone="attention">Truncated</Chip>
@@ -148,12 +164,7 @@ function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
           </span>
         </div>
       )}
-      {content.binary ? (
-        <EmptyState
-          title="Binary file not shown"
-          hint={`${filenameOf(path)} (${formatDocBytes(content.totalBytes ?? content.sizeBytes)})`}
-        />
-      ) : markdown && view === "rendered" ? (
+      {markdown && view === "rendered" ? (
         <div className={CLASS.markdown}>
           <Markdown source={content.text} />
         </div>
