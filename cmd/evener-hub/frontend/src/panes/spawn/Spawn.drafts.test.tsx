@@ -2230,10 +2230,15 @@ test("a project switch keeps a pending shared image on its draft and says so", a
   await settled();
 
   const projectA = completionDraft("/tmp/carry-pending-a");
-  // The tile the share staged while its encode is still in flight.
+  // The tile the share staged while its encode is still in flight, plus a
+  // caption-only share whose text has nowhere to wait for that encode.
   act(() => {
     projectA.fields.setState({
-      pendingShares: [{ id: "pending-share", text: null, start: null, markers: [1], complete: true }],
+      prompt: "draft text\n\nshared caption",
+      pendingShares: [
+        { id: "caption-share", text: "shared caption", start: 12, markers: [], complete: true },
+        { id: "pending-share", text: null, start: null, markers: [1], complete: true },
+      ],
     });
     projectA.attachments.setState({
       items: [{ marker: 1, name: "shared.png", mediaType: "image/png", kind: "image", pending: true }],
@@ -2250,7 +2255,12 @@ test("a project switch keeps a pending shared image on its draft and says so", a
   });
   expect(projectA.attachments.getState().items).toMatchObject([{ marker: 1, name: "shared.png", pending: true }]);
   const projectB = completionDraft("/tmp/carry-pending-b");
-  expect(projectB.fields.getState()).toMatchObject({ pendingShares: [] });
+  // The pending file keeps its draft, but its caption's text is not a file:
+  // leaving it behind would strand text the person already has in hand.
+  expect(projectB.fields.getState()).toMatchObject({
+    prompt: "shared caption",
+    pendingShares: [{ id: "caption-share", text: "shared caption", markers: [] }],
+  });
   expect(projectB.attachments.getState().items).toEqual([]);
 });
 

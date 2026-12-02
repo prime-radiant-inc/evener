@@ -463,12 +463,21 @@ function carryFileShares(
   const toItems = to.attachments.getState().items;
   // An in-flight encode's continuation still points at its own store; moving
   // the tile now would settle it into a draft the person has left.
-  if (sharedItems.some((item) => item.pending) || toItems.some((item) => item.pending)) return "pending";
+  // A caption-only share waits for nothing, so a blocked file share never
+  // strands one on the draft the person left.
+  const captionOnly = moving.filter((share) => !shareRidesFiles(share));
+  if (sharedItems.some((item) => item.pending) || toItems.some((item) => item.pending)) {
+    carryTextShares(from, to, source, captionOnly);
+    return "pending";
+  }
   const combined = [...toItems, ...sharedItems].map((item) => ({
     kind: item.kind ?? "image",
     size: item.size ?? item.blob?.size ?? 0,
   }));
-  if (checkAttachmentCaps(combined) !== undefined) return "destination-full";
+  if (checkAttachmentCaps(combined) !== undefined) {
+    carryTextShares(from, to, source, captionOnly);
+    return "destination-full";
+  }
   // The shares' numbers are renumbered against the destination's own, so a
   // moved tile can never overwrite (or be paired with) an attachment already
   // staged there.
