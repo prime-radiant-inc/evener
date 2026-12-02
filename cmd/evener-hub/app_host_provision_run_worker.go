@@ -1413,12 +1413,14 @@ func userFileLabel(id string) string {
 	return id
 }
 
-// readUserCommandFile reads one command file within its byte bound.
+// readUserCommandFile reads one command file within its byte bound. The
+// selection names the command the way the plan and the host's apply both do:
+// by its name, without the .md extension the file on disk carries.
 func readUserCommandFile(userRoot, name string) (string, error) {
 	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
 		return "", errors.New("the command selection names an invalid file")
 	}
-	path := filepath.Join(userRoot, "commands", name)
+	path := filepath.Join(userRoot, "commands", name+".md")
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
