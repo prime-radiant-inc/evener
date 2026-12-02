@@ -36,9 +36,12 @@ import { writeFileSync } from "node:fs";
 //   node scripts/overflowguard/run.mjs --footer-only 390 1400
 //   node scripts/overflowguard/run.mjs --composer-only 390 1400
 //   node scripts/overflowguard/run.mjs --composer-delay-only
+//   node scripts/overflowguard/run.mjs --paging-only
 // composer-only runs Send geometry, draft slots, exact content widths and trusted gestures.
 // Default and composer-only also run delayed touch390/mouse1400 regressions.
 // composer-delay-only runs just those two cases, footer-only stays footer-only.
+// paging-only runs the atomic item paging probe; PAGING_REPEAT=N repeats it in
+// one browser, which is how the intermittent cold-page failure was measured.
 //
 // STATUS: a local pre-merge check and part of `make test-web-browser` in CI,
 // not wired into `make lint`, because it costs a Vite boot and a Chrome
@@ -648,7 +651,8 @@ function assertComposerFooter(measurement) {
       }
     }
     if (compactPhone && measurement.focus !== "editor") {
-      if (measurement.modelTrigger?.visible) failures.push("resting narrow phone restored the model picker before focus");
+      if (measurement.modelTrigger?.visible)
+        failures.push("resting narrow phone restored the model picker before focus");
       if (measurement.effortVisible) failures.push("resting narrow phone restored the effort picker before focus");
       if (measurement.card !== null && measurement.field !== null) {
         const fieldShare = measurement.field.width / measurement.card.width;
@@ -664,7 +668,11 @@ function assertComposerFooter(measurement) {
       const pickerFailure = modelPickerFailure(measurement, "editor-focused narrow phone");
       if (pickerFailure) failures.push(pickerFailure);
       if (!measurement.effortVisible) failures.push("editor-focused narrow phone lost its effort picker");
-      if (measurement.field === null || measurement.controls === null || measurement.field.bottom > measurement.controls.top + 1) {
+      if (
+        measurement.field === null ||
+        measurement.controls === null ||
+        measurement.field.bottom > measurement.controls.top + 1
+      ) {
         failures.push(
           `editor-focused narrow phone did not stack field above controls (${JSON.stringify({ field: measurement.field, controls: measurement.controls })})`,
         );
@@ -983,19 +991,27 @@ function assertDuoCompactStates(result) {
     );
   }
   if (empty && (empty.modelVisible || empty.effortVisible)) {
-    failures.push(`empty Duo cover rendered model/effort before focus (${JSON.stringify({ modelVisible: empty.modelVisible, effortVisible: empty.effortVisible })})`);
+    failures.push(
+      `empty Duo cover rendered model/effort before focus (${JSON.stringify({ modelVisible: empty.modelVisible, effortVisible: empty.effortVisible })})`,
+    );
   }
   if (!focused?.editing || focused.editorMinLines !== "1lh") failures.push("focus did not retain the one-line editor");
   if (focused && (!focused.modelVisible || !focused.effortVisible)) {
-    failures.push(`focused Duo cover did not reveal model and effort pickers (${JSON.stringify({ modelVisible: focused.modelVisible, effortVisible: focused.effortVisible })})`);
+    failures.push(
+      `focused Duo cover did not reveal model and effort pickers (${JSON.stringify({ modelVisible: focused.modelVisible, effortVisible: focused.effortVisible })})`,
+    );
   }
   if (focused && empty && focused.totalFooterHeight <= empty.totalFooterHeight) {
-    failures.push(`focused Duo cover did not expand above resting pill (${empty.totalFooterHeight} -> ${focused.totalFooterHeight})`);
+    failures.push(
+      `focused Duo cover did not expand above resting pill (${empty.totalFooterHeight} -> ${focused.totalFooterHeight})`,
+    );
   }
   if (draft?.editorMinLines !== "2lh" || draft.editing)
     failures.push("a blurred draft did not retain its two-line resting state");
   if (draft && (!draft.modelVisible || !draft.effortVisible)) {
-    failures.push(`draft Duo cover lost model/effort pickers (${JSON.stringify({ modelVisible: draft.modelVisible, effortVisible: draft.effortVisible })})`);
+    failures.push(
+      `draft Duo cover lost model/effort pickers (${JSON.stringify({ modelVisible: draft.modelVisible, effortVisible: draft.effortVisible })})`,
+    );
   }
   for (const name of ["attach", "menu", "primary"]) {
     const emptyBox = empty?.controlPositions?.[name];
@@ -2019,13 +2035,26 @@ async function runAboutOverviewGuard(cdpEndpoint, vitePort) {
   return true;
 }
 
+// The atomic-item-paging row, shared by the full run and --paging-only so a
+// focused reproduction cannot drift from the condition CI enforces.
+function itemPagingPassed(paging) {
+  return (
+    paging.duplicateItemIds.length === 0 &&
+    paging.missingItemIds.length === 0 &&
+    paging.toolRows === 1 &&
+    Math.abs(paging.anchorDelta) <= 1 &&
+    paging.oldestLoadedItemId === "paging-item-0"
+  );
+}
+
 async function main() {
   const footerOnly = process.argv.includes("--footer-only");
   const composerOnly = process.argv.includes("--composer-only");
   const composerDelayOnly = process.argv.includes("--composer-delay-only");
   const duoOnly = process.argv.includes("--duo-only");
   const aboutOnly = process.argv.includes("--about-only");
-  if ([footerOnly, composerOnly, composerDelayOnly, duoOnly, aboutOnly].filter(Boolean).length > 1)
+  const pagingOnly = process.argv.includes("--paging-only");
+  if ([footerOnly, composerOnly, composerDelayOnly, duoOnly, aboutOnly, pagingOnly].filter(Boolean).length > 1)
     throw new Error("choose one focused mode");
   const widths = process.argv.slice(2).map(Number).filter(Boolean);
   const sweep = widths.length > 0 ? widths : DEFAULT_WIDTHS;
@@ -2067,6 +2096,20 @@ async function main() {
 
     if (duoOnly) return (await runDuoCompactGuard(cdpEndpoint, vitePort, guard.profileDir, true)) ? 0 : 1;
     if (aboutOnly) return (await runAboutOverviewGuard(cdpEndpoint, vitePort)) ? 0 : 1;
+    if (pagingOnly) {
+      const repeats = Number(process.env.PAGING_REPEAT ?? "1");
+      let pagingFailed = 0;
+      for (let repeat = 0; repeat < repeats; repeat += 1) {
+        const paging = await verifyItemPaging(
+          cdpEndpoint,
+          `http://127.0.0.1:${vitePort}/overflowharness.html?paging=1`,
+        );
+        const pass = itemPagingPassed(paging);
+        if (!pass) pagingFailed += 1;
+        console.log(`atomic item paging run ${repeat + 1} ... ${pass ? "PASS" : "FAIL"} - ${JSON.stringify(paging)}`);
+      }
+      return pagingFailed > 0 ? 1 : 0;
+    }
 
     const delayedComposer = async () => {
       // One adversarial transport case per input type, not another theme matrix.
@@ -2315,13 +2358,7 @@ async function main() {
     if (composerOnly) return failed > 0 ? 1 : 0;
 
     const paging = await verifyItemPaging(cdpEndpoint, `http://127.0.0.1:${vitePort}/overflowharness.html?paging=1`);
-    if (
-      paging.duplicateItemIds.length !== 0 ||
-      paging.missingItemIds.length !== 0 ||
-      paging.toolRows !== 1 ||
-      Math.abs(paging.anchorDelta) > 1 ||
-      paging.oldestLoadedItemId !== "paging-item-0"
-    ) {
+    if (!itemPagingPassed(paging)) {
       failed++;
       console.log(`atomic item paging ... FAIL - ${JSON.stringify(paging)}`);
     } else {

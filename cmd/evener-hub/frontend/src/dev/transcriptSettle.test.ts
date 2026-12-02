@@ -3,10 +3,14 @@
 import { expect, test } from "vitest";
 import {
   createPagedOpenSettleTracker,
+  createPagingPrependSettleTracker,
+  createPagingReadyTracker,
   createTranscriptSettleTracker,
   describeTranscriptSettleBlocker,
+  PAGING_PREPEND_STABLE_FRAMES,
   type PagedOpenSample,
   type PagedOpenSettleTracker,
+  type PagingPrependSample,
   SETTLE_OVERFLOW_FACTOR,
   SETTLE_QUIESCENT_FRAMES,
   type TranscriptGeometry,
@@ -192,3 +196,108 @@ test("paged-open readiness waits through absent scroll geometry and restarts sti
   // Frame 1 after a reset only starts the run, so completing it takes one more.
   expect(tracker.observe(pagedSample(rendered()))).toBe(true);
 });
+
+// --- the atomic item paging probe -------------------------------------------
+
+/** One settled-looking prepend frame; overrides are the state under test. */
+function prependFrame(signature: string, overrides: Partial<PagingPrependSample> = {}): PagingPrependSample {
+  return { loadedPage: true, toolRows: 1, layoutCommitted: true, signature, ...overrides };
+}
+
+/** Feeds the same sample repeatedly, returning the last verdict. */
+function holdPrepend(
+  tracker: ReturnType<typeof createPagingPrependSettleTracker>,
+  one: PagingPrependSample,
+  frames: number,
+) {
+  let settled = false;
+  for (let i = 0; i < frames; i++) settled = tracker.observe(one);
+  return settled;
+}
+
+// The first reading has nothing to compare against, so a run of
+// PAGING_PREPEND_STABLE_FRAMES unchanged readings takes one frame more.
+const PREPEND_FRAMES_TO_SETTLE = PAGING_PREPEND_STABLE_FRAMES + 1;
+
+test("a prepend that loaded its page and mounted its tool row settles once the anchors hold still", () => {
+  const tracker = createPagingPrependSettleTracker();
+  expect(holdPrepend(tracker, prependFrame("a:10|b:50"), PREPEND_FRAMES_TO_SETTLE - 1)).toBe(false);
+  expect(tracker.observe(prependFrame("a:10|b:50"))).toBe(true);
+});
+
+test("a still anchor signature without the mounted tool row is not settled", () => {
+  const tracker = createPagingPrependSettleTracker();
+  // The failure this wait exists for: the pane's anchors hold still for frame
+  // after frame while the prepended page's tool row is not in the window. A
+  // signature-only wait calls the second of those frames settled and measures
+  // there.
+  expect(holdPrepend(tracker, prependFrame("a:10|b:50", { toolRows: 0 }), 50)).toBe(false);
+});
+
+test("a prepend whose page boundary never reaches the store is not settled", () => {
+  const tracker = createPagingPrependSettleTracker();
+  expect(holdPrepend(tracker, prependFrame("a:10|b:50", { loadedPage: false }), 50)).toBe(false);
+});
+
+test("a frame whose rows have not committed their measured layout is not settled", () => {
+  const tracker = createPagingPrependSettleTracker();
+  expect(holdPrepend(tracker, prependFrame("a:10|b:50", { layoutCommitted: false }), 50)).toBe(false);
+});
+
+test("an anchor-stillness run restarts when the rows move again", () => {
+  const tracker = createPagingPrependSettleTracker();
+  holdPrepend(tracker, prependFrame("a:10|b:50"), PAGING_PREPEND_STABLE_FRAMES);
+  // One frame of movement resets the run, so the next frame cannot complete it.
+  expect(tracker.observe(prependFrame("a:10|b:51"))).toBe(false);
+  expect(holdPrepend(tracker, prependFrame("a:10|b:51"), PAGING_PREPEND_STABLE_FRAMES)).toBe(true);
+});
+
+test("a frame that is not a prepend candidate breaks the run, and the run restarts when it qualifies again", () => {
+  const tracker = createPagingPrependSettleTracker();
+  holdPrepend(tracker, prependFrame("a:10|b:50"), PAGING_PREPEND_STABLE_FRAMES);
+  // The tool row unmounting between two otherwise identical frames must not be
+  // papered over: the frames on either side of it are not consecutive.
+  expect(tracker.observe(prependFrame("a:10|b:50", { toolRows: 0 }))).toBe(false);
+  expect(tracker.observe(prependFrame("a:10|b:50"))).toBe(false);
+  expect(tracker.observe(prependFrame("a:10|b:50"))).toBe(false);
+  expect(tracker.observe(prependFrame("a:10|b:50"))).toBe(true);
+});
+
+test("a pane that has not been laid out is never ready to drive", () => {
+  const tracker = createPagingReadyTracker();
+  const unlaid = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
+  for (let frame = 0; frame < 200; frame++) expect(tracker.observe(unlaid)).toBe(false);
+});
+
+test("a pane still reconciling its mount becomes ready only after its geometry holds still", () => {
+  const tracker = createPagingReadyTracker();
+  // The mount's scrollToIndex(end) reconcile keeps retargeting while rows are
+  // measured, so scrollTop moves frame after frame.
+  for (let frame = 0; frame < 5; frame++) {
+    expect(tracker.observe({ scrollTop: 900 + frame, scrollHeight: 1640, clientHeight: 725 })).toBe(false);
+  }
+  const still = { scrollTop: 905, scrollHeight: 1640, clientHeight: 725 };
+  expect(holdReady(tracker, still, FRAMES_TO_READY - 1)).toBe(false);
+  expect(tracker.observe(still)).toBe(true);
+});
+
+test("one moving frame restarts the pane-stillness run", () => {
+  const tracker = createPagingReadyTracker();
+  const still = { scrollTop: 905, scrollHeight: 1640, clientHeight: 725 };
+  holdReady(tracker, still, SETTLE_QUIESCENT_FRAMES);
+  expect(tracker.observe({ ...still, scrollTop: 950 })).toBe(false);
+  // The moving frame already started the new run, so one frame fewer completes it.
+  expect(holdReady(tracker, { ...still, scrollTop: 950 }, FRAMES_TO_READY - 2)).toBe(false);
+  expect(tracker.observe({ ...still, scrollTop: 950 })).toBe(true);
+});
+
+/** Feeds one pane reading repeatedly, returning the last verdict. */
+function holdReady(
+  tracker: ReturnType<typeof createPagingReadyTracker>,
+  one: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  frames: number,
+) {
+  let ready = false;
+  for (let i = 0; i < frames; i++) ready = tracker.observe(one);
+  return ready;
+}

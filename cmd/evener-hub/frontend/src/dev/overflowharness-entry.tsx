@@ -46,6 +46,7 @@ import { navigationStore } from "../stores/navigation/store";
 import { putThreadModel, threadsStore } from "../stores/threads";
 import { initTranscriptDisplay, transcriptDisplayStore } from "../stores/transcriptDisplay";
 import { mountHarness } from "./mountHarness";
+import { createPagingPrependSettleTracker, createPagingReadyTracker } from "./transcriptSettle";
 
 const params = new URLSearchParams(window.location.search);
 window.addEventListener("error", (event) => {
@@ -2106,6 +2107,31 @@ function pagingReadingRow(port: HTMLElement): HTMLElement {
   return reading;
 }
 
+function pagingToolRows(pane: HTMLElement): HTMLElement[] {
+  return Array.from(pane.querySelectorAll<HTMLElement>('[data-testid="tool-call-item"]'));
+}
+
+// The virtualizer's committed layout, read back from the DOM: every mounted
+// row occupies exactly the offset its own translateY assigns, and the sizer
+// closes the last row. While an estimate is still being replaced by that row's
+// measurement the two disagree, and an anchor read then is a mid-transition
+// number.
+function pagingLayoutCommitted(port: HTMLElement): boolean {
+  const sizer = port.firstElementChild as HTMLElement | null;
+  if (sizer === null) return false;
+  const total = Number.parseFloat(sizer.style.height);
+  const rows = Array.from(sizer.querySelectorAll<HTMLElement>(":scope > [data-index]"));
+  if (!Number.isFinite(total) || rows.length === 0) return false;
+  const offsetOf = (row: HTMLElement) =>
+    Number.parseFloat(row.style.transform.match(/^translateY\(([-\d.]+)px\)$/)?.[1] ?? "NaN");
+  return rows.every((row, position) => {
+    const start = offsetOf(row);
+    const nextRow = position + 1 < rows.length ? rows[position + 1] : undefined;
+    const next = nextRow === undefined ? total : offsetOf(nextRow);
+    return Number.isFinite(start) && Math.abs(next - (start + row.getBoundingClientRect().height)) <= 1.5;
+  });
+}
+
 async function verifyItemPaging(): Promise<{
   duplicateItemIds: string[];
   missingItemIds: string[];
@@ -2124,6 +2150,19 @@ async function verifyItemPaging(): Promise<{
   // every row above it moves - and the folded tool row is legitimately
   // unmounted up there.
   const port = pagingScrollPort(first);
+  // The pane is still running the mount's own scrollToIndex(end) reconcile for
+  // a frame or two after it paints, and that loop recomputes its target from
+  // the item set on every frame. A prepend driven inside that window is
+  // retargeted at the NEW end: measured on a cold page, the reader's anchor
+  // moved -202px and the page's tool row left the window, while the prepend on
+  // its own compensates exactly. Let the pane stop moving itself first.
+  const ready = createPagingReadyTracker();
+  for (let frame = 0; frame < 120; frame += 1) {
+    const geometry = { scrollTop: port.scrollTop, scrollHeight: port.scrollHeight, clientHeight: port.clientHeight };
+    if (ready.observe(geometry)) break;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (frame === 119) throw new Error("paging transcript never stopped moving before paging");
+  }
   port.scrollTop = 500;
   port.dispatchEvent(new Event("scroll", { bubbles: true }));
   // Captured synchronously: the request the scroll just issued cannot have
@@ -2133,33 +2172,26 @@ async function verifyItemPaging(): Promise<{
   const readingTop = reading.getBoundingClientRect().top;
   const prependTarget = "paging-item-0";
   await threadsStore.getState().loadOlderTurns(PAGING_REF);
-  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-
-  // Wait for the page, then let the virtualizer's re-measure settle: the
-  // frame that commits a newly rendered row also corrects its estimate.
-  let loadedIds = new Set<string>();
+  // The wait observes the state the assertion is about, not a signature that
+  // omits it: the store's loaded page boundary, the row the page carries, the
+  // virtualizer's committed layout, and then the anchors standing still.
+  const settle = createPagingPrependSettleTracker();
   for (let frame = 0; frame < 120; frame += 1) {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const model = threadsStore.getState().threads.get(PAGING_REF);
-    loadedIds = new Set(model?.turns.flatMap((turn) => turn.items.map((item) => item.id)) ?? []);
-    if (loadedIds.has(prependTarget)) break;
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    if (frame === 119) throw new Error(`paging never delivered ${prependTarget}`);
-  }
-
-  let previous = "";
-  let stableFrames = 0;
-  for (let frame = 0; frame < 120; frame += 1) {
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const loaded = new Set(model?.turns.flatMap((turn) => turn.items.map((item) => item.id)) ?? []);
     const signature = pagingAnchorRows()
       .map((element) => `${element.dataset.viewAnchorId}:${element.getBoundingClientRect().top.toFixed(3)}`)
       .join("|");
-    if (signature === previous) stableFrames += 1;
-    else stableFrames = 0;
-    if (stableFrames >= 2) break;
-    previous = signature;
+    const settled = settle.observe({
+      loadedPage: loaded.has(prependTarget),
+      toolRows: pagingToolRows(pane).length,
+      layoutCommitted: pagingLayoutCommitted(port),
+      signature,
+    });
+    if (settled) break;
     if (frame === 119) throw new Error("paging virtualizer did not settle");
   }
-
   const rows = pagingAnchorRows();
   const ids = rows.map((element) => element.dataset.viewAnchorId ?? "");
   const counts = new Map<string, number>();
@@ -2170,7 +2202,7 @@ async function verifyItemPaging(): Promise<{
     .sort();
   const model = threadsStore.getState().threads.get(PAGING_REF);
   const loaded = new Set(model?.turns.flatMap((turn) => turn.items.map((item) => item.id)) ?? []);
-  const toolRows = Array.from(pane.querySelectorAll<HTMLElement>('[data-testid="tool-call-item"]'));
+  const toolRows = pagingToolRows(pane);
   const settledTool = model?.turns
     .flatMap((turn) => turn.items)
     .find((item) => item.id === "item_tool_paging" && item.callId === "paging-call" && item.output === "paging result");

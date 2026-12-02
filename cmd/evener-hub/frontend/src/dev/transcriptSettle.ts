@@ -228,3 +228,94 @@ export function createPagedOpenSettleTracker(expectedTurns: number): PagedOpenSe
     },
   };
 }
+
+// --- the atomic item paging probe -------------------------------------------
+
+/**
+ * One frame's observation of the paging probe's own prepend.
+ *
+ * The probe records the top visible anchor, asks the store for an older page,
+ * and then measures how far that anchor moved. Every field here is a piece of
+ * the state the measurement is ABOUT, so the wait cannot accept a frame the
+ * assertion would call broken:
+ *
+ *   loadedPage        - the store's model carries the prepended page boundary.
+ *   toolRows          - the mounted `[data-testid="tool-call-item"]` rows. The
+ *     folded tool call/result the assertion requires lives in the prepended
+ *     page, so a pane that has not mounted it is still mid-prepend.
+ *   layoutCommitted   - every mounted row's rendered height equals the offset
+ *     the virtualizer gave it. Until estimates are replaced by measurements
+ *     the two disagree, and an anchor read then is a mid-transition number.
+ *   signature         - `id:top` for every mounted `[data-view-anchor-id]`, in
+ *     DOM order; two equal frames mean the rows stopped moving.
+ */
+export interface PagingPrependSample {
+  loadedPage: boolean;
+  toolRows: number;
+  layoutCommitted: boolean;
+  signature: string;
+}
+
+/**
+ * Consecutive identical-anchor frames that mean the prepend's layout has
+ * stopped moving. Two repeats (three readings) is the stillness the probe has
+ * always required; the fields above decide WHICH frames may count.
+ */
+export const PAGING_PREPEND_STABLE_FRAMES = 2;
+
+export interface PagingPrependSettleTracker {
+  /** Records one frame. Returns true once the prepend has settled. */
+  observe(sample: PagingPrependSample): boolean;
+}
+
+export function createPagingPrependSettleTracker(): PagingPrependSettleTracker {
+  let previous = "";
+  let stable = 0;
+
+  return {
+    observe({ loadedPage, toolRows, layoutCommitted, signature }) {
+      const candidate = loadedPage && toolRows > 0 && layoutCommitted;
+      stable = candidate && signature === previous ? stable + 1 : 0;
+      previous = candidate ? signature : "";
+      return stable >= PAGING_PREPEND_STABLE_FRAMES;
+    },
+  };
+}
+
+/** One frame's observation of the paging pane before the probe drives it. */
+export interface PagingReadySample {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+export interface PagingReadyTracker {
+  /** Records one frame. Returns true once the pane is still enough to drive. */
+  observe(sample: PagingReadySample): boolean;
+}
+
+/**
+ * The pane is ready to be driven once its own scroll geometry has held still
+ * for SETTLE_QUIESCENT_FRAMES consecutive frames.
+ *
+ * This is not scene-setting: the mount's scrollToIndex(end) reconcile loop is
+ * live for a frame or two after the pane renders, and its target is recomputed
+ * from the item set on every frame. A prepend driven inside that window is
+ * retargeted at the NEW end, which scrolls the reader down a row's worth and
+ * takes the prepended page's tool row out of the window. Measured on a cold
+ * page: the reader's anchor moved -202px and `toolRows` read 0 while the
+ * reconcile was pending; with this wait it never is.
+ */
+export function createPagingReadyTracker(): PagingReadyTracker {
+  const stillness = createStillnessCounter();
+
+  return {
+    observe({ scrollTop, scrollHeight, clientHeight }) {
+      if (clientHeight <= 0) {
+        stillness.reset();
+        return false;
+      }
+      return stillness.observe(scrollHeight, scrollTop) >= SETTLE_QUIESCENT_FRAMES;
+    },
+  };
+}
