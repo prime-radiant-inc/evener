@@ -42,6 +42,9 @@ const (
 	// hashHexChars is the canonical digest shape the binding fields carry: the
 	// lowercase hex form of a SHA-256 digest.
 	hashHexChars = 64
+	// retiredStrategyLegacySSHUpgrade is tolerated when decoding persisted
+	// historical token records, while minting new tokens with it is refused.
+	retiredStrategyLegacySSHUpgrade = "legacy-ssh-upgrade"
 )
 
 // StaleBinding names the token binding a drift refusal fired on, spelled the way
@@ -266,7 +269,7 @@ func (s *Store) mintToken(req MintRequest, quiescentSince *uint64) (Token, error
 	if bound < time.Second || bound%time.Second != 0 {
 		return Token{}, fmt.Errorf("%w: freshness bound %s is not a whole number of seconds, the store's unit", ErrInvalidToken, bound)
 	}
-	if req.Strategy == "legacy-ssh-upgrade" {
+	if req.Strategy == retiredStrategyLegacySSHUpgrade {
 		return Token{}, fmt.Errorf("%w: token for %q names retired deploy strategy %q", ErrInvalidToken, req.Host, req.Strategy)
 	}
 
@@ -805,7 +808,7 @@ func validateTokenBindings(row Token) error {
 		}
 	}
 	switch row.Strategy {
-	case "", appwire.HostDeployStrategyPush, appwire.HostDeployStrategyRemoteInstaller, "legacy-ssh-upgrade":
+	case "", appwire.HostDeployStrategyPush, appwire.HostDeployStrategyRemoteInstaller, retiredStrategyLegacySSHUpgrade:
 	default:
 		return fmt.Errorf("%w: token for %q names an unknown deploy strategy", ErrInvalidToken, row.Host)
 	}

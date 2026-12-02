@@ -46,7 +46,7 @@ func TestHostProvisionDeployAndRestartInPlace(t *testing.T) {
 		missingError:     exitCodeErr(t, 1),
 		restartSupported: true,
 	}
-	m, manager, store, host := newEndpointHub(t, runner, func() string { return buildinfo.Version() })
+	m, manager, store, host := newEndpointHub(t, runner, buildinfo.Version)
 
 	// 1. Fresh provisioning: Ensure installs build A and starts the stopped hub.
 	if _, err := manager.Ensure(t.Context(), host.Name); err != nil {

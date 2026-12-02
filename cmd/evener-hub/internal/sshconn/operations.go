@@ -165,10 +165,6 @@ func (m *Manager) DeployForOperationWithSpec(ctx context.Context, host hostreg.H
 	return m.deployForOperationWithSpec(ctx, host, facts, intent, nil, spec)
 }
 
-func (m *Manager) deployForOperation(ctx context.Context, host hostreg.Host, facts Preflight, intent pendingRestartState, supersede func() error) (string, Preflight, error) {
-	return m.deployForOperationWithSpec(ctx, host, facts, intent, supersede, DeployTargetSpec{})
-}
-
 func (m *Manager) deployForOperationWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, intent pendingRestartState, supersede func() error, spec DeployTargetSpec) (string, Preflight, error) {
 	deployCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
 	defer cancel()

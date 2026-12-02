@@ -1656,15 +1656,6 @@ func (p pendingRestartState) validateExecutable(name string, facts Preflight) er
 	return nil
 }
 
-// Before the first restart command, a fresh probe may fill an unknown predecessor.
-// After a command could have run, only the original identity can prove replacement.
-func (p pendingRestartState) restartPredecessor(running hubIdentity) hubIdentity {
-	if p.command == "" && p.replaced.startedAt.IsZero() {
-		return running
-	}
-	return p.replaced
-}
-
 func (m *Manager) deploymentIntent(restart bool, replaced hubIdentity) pendingRestartState {
 	return pendingRestartState{deployment: true, restart: restart, replaced: replaced,
 		expectedVersion: m.opts.controllerVersion(), expectedGitSHA: snapshotPinGitSHA()}
