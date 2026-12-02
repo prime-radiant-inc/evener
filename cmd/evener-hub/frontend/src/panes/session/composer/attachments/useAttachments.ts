@@ -37,6 +37,7 @@ import { type SetStateAction, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { snapshotBlob, type WebInputAttachment } from "../../../../stores/attachmentHydration";
+import { createSecureUUID } from "../../../../stores/secureUUID";
 import { encodeImage, ImageEncodeError } from "./encodeImage";
 
 const MAX_SOURCE_MEGAPIXELS = Math.floor(MAX_SOURCE_PIXELS / 1_000_000);
@@ -133,6 +134,13 @@ function encodeFailureMessage(fileName: string, error: unknown): string {
 }
 
 export interface PendingAttachment {
+  /** Identity of this staging, minted once when its tile is created. A marker
+   * number is reused as soon as a submitted draft empties the composer, so a
+   * pending iPhone share records the ids of the tiles it staged and settles on
+   * those - never on a number a later, unrelated tile can take. A tile no
+   * staging gesture of this page created (a fixture, or a restore that predates
+   * the id) carries none and settles no share. */
+  stagedId?: string;
   marker: number;
   name: string;
   mediaType: string;
@@ -319,6 +327,20 @@ export function createAttachmentStore() {
 
 export type AttachmentStore = ReturnType<typeof createAttachmentStore>;
 
+/** Whether a staged tile carries bytes a launch persists: a live tile holds a
+ * Blob, a legacy record may hold base64. A tile still encoding carries neither,
+ * so it does not ride the launch and places no share. */
+export function carriesBytes(item: { data?: string; blob?: Blob }): boolean {
+  return item.data !== undefined || item.blob !== undefined;
+}
+
+/** The staging identities among `items`. A tile that carries none - a fixture,
+ * or a restore from before identities existed - names no share and settles
+ * none. */
+export function stagedIdsOf(items: readonly Pick<PendingAttachment, "stagedId">[]): string[] {
+  return items.flatMap((item) => item.stagedId ?? []);
+}
+
 /** The attachments a composition persists, with whichever bytes it holds: a
  * live tile carries a Blob, a legacy record may carry base64. A dataless item
  * is not staged and never travels as one. */
@@ -336,10 +358,7 @@ export function pendingToWebInputAttachments(
   }[],
 ): WebInputAttachment[] {
   return items
-    .filter(
-      (item): item is (typeof items)[number] & ({ data: string } | { blob: Blob }) =>
-        item.data !== undefined || item.blob !== undefined,
-    )
+    .filter((item): item is (typeof items)[number] & ({ data: string } | { blob: Blob }) => carriesBytes(item))
     .map((item) => ({
       marker: item.marker,
       ...(item.kind === undefined ? {} : { kind: item.kind }),
@@ -353,15 +372,16 @@ export function pendingToWebInputAttachments(
     }));
 }
 
-/** Removes every staged tile whose marker is in `markers`, leaving text alone;
- * a removed tile's queued or in-flight encode is retired. */
-export function removeAttachmentsByMarker(store: AttachmentStore, markers: ReadonlySet<number>): void {
-  if (markers.size === 0) return;
+/** Removes the staged tiles a caller names by their per-staging identity.
+ * Identity is what a caller can still name after a submitted draft emptied the
+ * composer and its marker numbers started over. */
+export function removeAttachmentsByStagedId(store: AttachmentStore, stagedIds: ReadonlySet<string>): void {
+  if (stagedIds.size === 0) return;
   const { items, nextMarkerRef, removedWhilePendingRef, encodeQueueRef } = store.getState();
-  const remaining = items.filter((item) => !markers.has(item.marker));
+  const remaining = items.filter((item) => item.stagedId === undefined || !stagedIds.has(item.stagedId));
   if (remaining.length === items.length) return;
   for (const item of items) {
-    if (!markers.has(item.marker) || !item.pending) continue;
+    if (item.stagedId === undefined || !stagedIds.has(item.stagedId) || !item.pending) continue;
     const token = operationToken(item);
     removedWhilePendingRef.current.add(token);
     encodeQueueRef.current = encodeQueueRef.current.filter((queued) => queued.token !== token);
@@ -642,6 +662,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
         start = end = edit.cursor;
         splice.insertedLength += literal.length;
         const item: PendingAttachment = {
+          stagedId: createSecureUUID(),
           marker,
           kind,
           name: file.name,

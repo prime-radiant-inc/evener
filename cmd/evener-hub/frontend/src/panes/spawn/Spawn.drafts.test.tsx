@@ -1181,7 +1181,7 @@ test("edited share edges travel with their project while unrelated identical tex
           id: "newer-share",
           text: "newer-share-content",
           start: submittedPrompt.length + 2,
-          markers: [],
+          stagedIds: [],
           complete: true,
         },
       ],
@@ -1551,8 +1551,11 @@ test("a file-only share stages its file and acknowledges only when the new sessi
   });
   await screen.findByTestId("attachment-file");
   expect(screen.getByText("notes.txt")).toBeTruthy();
+  const fileOnlyTile = completionDraft("/tmp/share-file-only").attachments.getState().items[0];
   expect(completionDraft("/tmp/share-file-only").fields.getState()).toMatchObject({
-    pendingShares: [{ id: "file-only-share", text: null, start: null, markers: [1], complete: true }],
+    pendingShares: [
+      { id: "file-only-share", text: null, start: null, stagedIds: [fileOnlyTile?.stagedId], complete: true },
+    ],
   });
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
@@ -1918,6 +1921,7 @@ test("a carried share that lost one of its tiles is not acknowledged as complete
 
   await setWorkingDir(user, "/tmp/share-partial-carry-b");
   await settled();
+  const partialTile = projectB.attachments.getState().items.find((item) => item.name === "kept.txt");
 
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
@@ -1928,7 +1932,7 @@ test("a carried share that lost one of its tiles is not acknowledged as complete
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   expect(pendingShareIds(projectA)).toEqual([]);
   expect(projectB.fields.getState().pendingShares).toMatchObject([
-    { id: "partial-carry-share", complete: false, markers: [1] },
+    { id: "partial-carry-share", complete: false, stagedIds: [partialTile?.stagedId] },
   ]);
 });
 
@@ -2006,7 +2010,7 @@ test("a carried share that lost its only tile is not acknowledged from its capti
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alost-tile"));
   expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "kept-tile-share" }]);
   expect(projectB.fields.getState().pendingShares).toMatchObject([
-    { id: "lost-tile-share", complete: false, markers: [] },
+    { id: "lost-tile-share", complete: false, stagedIds: [] },
   ]);
 });
 
@@ -2027,8 +2031,11 @@ test("a text-and-file share stages both and acknowledges the share only when the
   await screen.findByTestId("attachment-file");
   expect(promptField().textContent).toContain("extension-content");
   expect(screen.getByText("notes.txt")).toBeTruthy();
+  const textFileTile = completionDraft("/tmp/share-with-text").attachments.getState().items[0];
   expect(completionDraft("/tmp/share-with-text").fields.getState()).toMatchObject({
-    pendingShares: [{ id: "text-file-share", text: "extension-content", markers: [1], complete: true }],
+    pendingShares: [
+      { id: "text-file-share", text: "extension-content", stagedIds: [textFileTile?.stagedId], complete: true },
+    ],
   });
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
@@ -2058,8 +2065,9 @@ test("a share whose file was removed is not acknowledged when the launch carries
   });
   await screen.findByTestId("attachment-file");
   const draft = completionDraft("/tmp/share-file-removed");
+  const removedTile = draft.attachments.getState().items[0];
   expect(draft.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "removed-file-share", markers: [1], complete: true }],
+    pendingShares: [{ id: "removed-file-share", stagedIds: [removedTile?.stagedId], complete: true }],
   });
 
   await user.click(screen.getByRole("button", { name: "Remove notes.txt" }));
@@ -2103,15 +2111,26 @@ test("deleting a file share's caption keeps the share and its markers across a p
   expect(promptField().textContent).toContain("[file 1]");
   expect(promptField().textContent).toContain("replacement-prose");
   expect(promptField().textContent).not.toContain("extension-content");
+  const captionTile = projectA.attachments.getState().items[0];
   expect(projectA.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "caption-share", text: null, start: null, markers: [1], complete: true }],
+    pendingShares: [
+      { id: "caption-share", text: null, start: null, stagedIds: [captionTile?.stagedId], complete: true },
+    ],
   });
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
   await setWorkingDir(user, "/tmp/share-caption-b");
   expect(projectA.fields.getState()).toMatchObject({ pendingShares: [] });
   expect(projectB.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "caption-share", text: null, start: null, markers: [1], complete: true }],
+    pendingShares: [
+      {
+        id: "caption-share",
+        text: null,
+        start: null,
+        stagedIds: [projectB.attachments.getState().items[0]?.stagedId],
+        complete: true,
+      },
+    ],
   });
 
   await user.click(screen.getByTestId("spawn-submit"));
@@ -2147,8 +2166,9 @@ test("a project switch carries a shared file into a draft that already holds an 
   await screen.findByText("shared-notes.txt");
   const projectA = completionDraft("/tmp/carry-occupied-a");
   await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+  const occupiedTile = projectA.attachments.getState().items[0];
   expect(projectA.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "occupied-share", markers: [1], complete: true }],
+    pendingShares: [{ id: "occupied-share", stagedIds: [occupiedTile?.stagedId], complete: true }],
   });
 
   await setWorkingDir(user, "/tmp/carry-occupied-b");
@@ -2156,8 +2176,9 @@ test("a project switch carries a shared file into a draft that already holds an 
 
   expect(projectA.fields.getState()).toMatchObject({ pendingShares: [] });
   expect(projectA.attachments.getState().items).toEqual([]);
+  const carriedTile = projectB.attachments.getState().items.find((item) => item.name === "shared-notes.txt");
   expect(projectB.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "occupied-share", markers: [2], complete: true }],
+    pendingShares: [{ id: "occupied-share", stagedIds: [carriedTile?.stagedId], complete: true }],
   });
   expect(projectB.attachments.getState().items.map(({ marker, name }) => ({ marker, name }))).toEqual([
     { marker: 1, name: "existing.png" },
@@ -2217,8 +2238,9 @@ test("a project switch keeps a shared file on its draft and says so when the des
   expect(getToasts().some((toast) => toast.kind === "info" && toast.reason === "share-carry")).toBe(true);
   expect(projectB.attachments.getState().items.map((item) => item.marker)).toEqual(occupied.map((item) => item.marker));
   expect(projectB.fields.getState()).toMatchObject({ pendingShares: [] });
+  const fullTile = projectA.attachments.getState().items[0];
   expect(projectA.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "full-share", markers: [1], complete: true }],
+    pendingShares: [{ id: "full-share", stagedIds: [fullTile?.stagedId], complete: true }],
   });
   expect(projectA.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
 });
@@ -2236,12 +2258,21 @@ test("a project switch keeps a pending shared image on its draft and says so", a
     projectA.fields.setState({
       prompt: "draft text\n\nshared caption",
       pendingShares: [
-        { id: "caption-share", text: "shared caption", start: 12, markers: [], complete: true },
-        { id: "pending-share", text: null, start: null, markers: [1], complete: true },
+        { id: "caption-share", text: "shared caption", start: 12, stagedIds: [], complete: true },
+        { id: "pending-share", text: null, start: null, stagedIds: ["pending-share-tile"], complete: true },
       ],
     });
     projectA.attachments.setState({
-      items: [{ marker: 1, name: "shared.png", mediaType: "image/png", kind: "image", pending: true }],
+      items: [
+        {
+          marker: 1,
+          stagedId: "pending-share-tile",
+          name: "shared.png",
+          mediaType: "image/png",
+          kind: "image",
+          pending: true,
+        },
+      ],
     });
     projectA.attachments.getState().nextMarkerRef.current = 1;
   });
@@ -2251,7 +2282,7 @@ test("a project switch keeps a pending shared image on its draft and says so", a
 
   expect(getToasts().some((toast) => toast.kind === "info" && toast.reason === "share-carry")).toBe(true);
   expect(projectA.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "pending-share", markers: [1], complete: true }],
+    pendingShares: [{ id: "pending-share", stagedIds: ["pending-share-tile"], complete: true }],
   });
   expect(projectA.attachments.getState().items).toMatchObject([{ marker: 1, name: "shared.png", pending: true }]);
   const projectB = completionDraft("/tmp/carry-pending-b");
@@ -2259,7 +2290,7 @@ test("a project switch keeps a pending shared image on its draft and says so", a
   // leaving it behind would strand text the person already has in hand.
   expect(projectB.fields.getState()).toMatchObject({
     prompt: "shared caption",
-    pendingShares: [{ id: "caption-share", text: "shared caption", markers: [] }],
+    pendingShares: [{ id: "caption-share", text: "shared caption", stagedIds: [] }],
   });
   expect(projectB.attachments.getState().items).toEqual([]);
 });
@@ -2340,7 +2371,8 @@ test("prompt prefill detaches a file share's tile while keeping an unrelated att
   await screen.findByText("shared-notes.txt");
   const draft = completionDraft("/tmp/prefill-detach");
   await waitFor(() => expect(draft.attachments.getState().items.every((item) => !item.pending)).toBe(true));
-  expect(draft.fields.getState().pendingShares.map((share) => share.markers)).toEqual([[2]]);
+  const sharedTile = draft.attachments.getState().items.find((item) => item.name === "shared-notes.txt");
+  expect(draft.fields.getState().pendingShares.map((share) => share.stagedIds)).toEqual([[sharedTile?.stagedId]]);
 
   await visitSpawnURL("/new?dir=/tmp/prefill-detach&prompt=replacement-task");
 

@@ -19,7 +19,11 @@ import {
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { createAttachmentStore, removeAttachmentsByMarker } from "../session/composer/attachments/useAttachments";
+import {
+  createAttachmentStore,
+  type PendingAttachment,
+  removeAttachmentsByStagedId,
+} from "../session/composer/attachments/useAttachments";
 import { patchSelectionText, type SkillEditorValue } from "../session/composer/skillDocument";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import { readUrlPrefill } from "./urlPrefill";
@@ -99,14 +103,16 @@ export interface PendingShare {
    * when it brought none or the person has since deleted it. */
   text: string | null;
   start: number | null;
-  /** Every attachment marker this share staged. A launch acknowledges the share
-   * only when every one of them still rides it: a tile removed since leaves its
-   * marker here, so the share stays pending instead of claiming a placement it
-   * no longer has. */
-  markers: readonly number[];
+  /** Every staged tile identity this share brought. A launch acknowledges the
+   * share only when every one of them still rides it: a tile removed since
+   * leaves its id here, so the share stays pending instead of claiming a
+   * placement it no longer has. A marker number cannot stand in for this: the
+   * counter restarts at 1 once a launch clears the draft, so a later tile takes
+   * a number an unsent share's tile once held. */
+  stagedIds: readonly string[];
   /** Whether every file this share brought is still with it. Ingest failures
-   * and a carry that could not move a file leave it false; markers alone say
-   * the rest, because removing a tile leaves its marker in `markers`. */
+   * and a carry that could not move a file leave it false; ids alone say the
+   * rest, because removing a tile leaves its id in `stagedIds`. */
   complete: boolean;
 }
 
@@ -335,7 +341,7 @@ interface CarriedShareBlock {
   share: PendingShare;
   text: string | null;
   addition: string;
-  markers: readonly number[];
+  stagedIds: readonly string[];
   complete: boolean;
 }
 
@@ -351,7 +357,7 @@ function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[
           id: entry.share.id,
           text: entry.text,
           start: entry.text === null ? null : blockStart,
-          markers: entry.markers,
+          stagedIds: entry.stagedIds,
           complete: entry.complete,
         },
       ],
@@ -382,15 +388,16 @@ export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryO
 }
 
 /** Records that a tile a pending share staged is gone. The share can no longer
- * claim its own placement, and the marker leaves its list so a later attachment
- * that reuses the number cannot stand in for the file the person removed. */
-export function dropPendingShareFile(draft: SpawnDraft, marker: number): void {
+ * claim its own placement, and the id leaves its list so a later attachment
+ * that reuses the marker number cannot stand in for the file the person
+ * removed. */
+export function dropPendingShareFile(draft: SpawnDraft, stagedId: string): void {
   const fields = draft.fields.getState();
-  if (!fields.pendingShares.some((share) => share.markers.includes(marker))) return;
+  if (!fields.pendingShares.some((share) => share.stagedIds.includes(stagedId))) return;
   draft.fields.setState({
     pendingShares: fields.pendingShares.map((share) =>
-      share.markers.includes(marker)
-        ? { ...share, markers: share.markers.filter((candidate) => candidate !== marker), complete: false }
+      share.stagedIds.includes(stagedId)
+        ? { ...share, stagedIds: share.stagedIds.filter((candidate) => candidate !== stagedId), complete: false }
         : share,
     ),
   });
@@ -411,7 +418,7 @@ export function withoutPlacedShares(
  * caption. An incomplete share counts: something it brought is missing, so no
  * caption can stand for it. */
 function shareRidesFiles(share: PendingShare): boolean {
-  return !share.complete || share.markers.length > 0;
+  return !share.complete || share.stagedIds.length > 0;
 }
 
 /** Moves caption-only shares: each caption leaves the source prompt and is
@@ -427,7 +434,7 @@ function carryTextShares(
   for (const share of moving) {
     const text = captions.get(share.id);
     if (text == null) continue;
-    blocks.push({ share, text, addition: text, markers: share.markers, complete: share.complete });
+    blocks.push({ share, text, addition: text, stagedIds: share.stagedIds, complete: share.complete });
   }
   if (blocks.length === 0) return "not-needed";
   const carried = new Set(blocks.map((entry) => entry.share.id));
@@ -448,9 +455,12 @@ function carryFileShares(
 ): ShareCarryOutcome {
   // Only the shares' own tiles travel: anything staged on the draft for other
   // work stays with it, and the destination keeps its own attachments.
-  const sharedMarkers = new Set(moving.flatMap((share) => share.markers));
+  const sharedIds = new Set(moving.flatMap((share) => share.stagedIds));
   const fromItems = from.attachments.getState().items;
-  const sharedItems = fromItems.filter((item) => sharedMarkers.has(item.marker));
+  const sharedItems = fromItems.filter(
+    (item): item is PendingAttachment & { stagedId: string } =>
+      item.stagedId !== undefined && sharedIds.has(item.stagedId),
+  );
   // No tile survived to move (every one was removed, or ingest kept none): the
   // file-bearing shares stay where they are, but the captions still travel.
   if (sharedItems.length === 0)
@@ -481,14 +491,14 @@ function carryFileShares(
   // The shares' numbers are renumbered against the destination's own, so a
   // moved tile can never overwrite (or be paired with) an attachment already
   // staged there.
-  const renumbered = new Map<number, { marker: number; kind: (typeof sharedItems)[number]["kind"] }>();
+  const renumbered = new Map<string, { marker: number; kind: (typeof sharedItems)[number]["kind"] }>();
   let nextMarker = Math.max(
     to.attachments.getState().nextMarkerRef.current,
     toItems.reduce((highest, item) => Math.max(highest, item.marker), 0),
   );
   const movedItems = sharedItems.map((item) => {
     nextMarker += 1;
-    renumbered.set(item.marker, { marker: nextMarker, kind: item.kind });
+    renumbered.set(item.stagedId, { marker: nextMarker, kind: item.kind });
     return { ...item, marker: nextMarker };
   });
   // A caption the person already deleted simply has none.
@@ -499,12 +509,12 @@ function carryFileShares(
   // shares that are moving, not ones the person deleted.
   from.fields.setState({ pendingShares: source.pendingShares.filter((share) => !moving.includes(share)) });
   updateSpawnPrompt(from, prompt);
-  const remaining = fromItems.filter((item) => !sharedMarkers.has(item.marker));
+  const remaining = fromItems.filter((item) => item.stagedId === undefined || !sharedIds.has(item.stagedId));
   from.attachments.setState({ items: remaining });
   if (remaining.length === 0) from.attachments.getState().nextMarkerRef.current = 0;
 
   const blocks = moving.map((share) => {
-    const moved = share.markers.flatMap((marker) => renumbered.get(marker) ?? []);
+    const moved = share.stagedIds.flatMap((stagedId) => renumbered.get(stagedId) ?? []);
     const text = captions.get(share.id) ?? null;
     const addition = [text, ...moved.map((target) => markerText(target.marker, target.kind))]
       .filter((part): part is string => part !== null && part !== "")
@@ -513,10 +523,10 @@ function carryFileShares(
       share,
       text,
       addition,
-      markers: moved.map((target) => target.marker),
+      stagedIds: share.stagedIds.filter((stagedId) => renumbered.has(stagedId)),
       // A share that lost a tile keeps its receipt pending: the launch cannot
       // place a file the share brought but the draft no longer carries.
-      complete: share.complete && moved.length === share.markers.length,
+      complete: share.complete && moved.length === share.stagedIds.length,
     };
   });
   appendCarriedShares(to, blocks);
@@ -525,12 +535,13 @@ function carryFileShares(
   return "moved";
 }
 
-/** Whether a launch of `prompt` carrying `submittedMarkers` places `share`. A
+/** Whether a launch of `prompt` carrying `submittedStagedIds` places `share`. A
  * share that brought files is placed only when every one of them still rides
  * the launch - `complete` carries the ones a carry could not move; a
  * caption-only share is placed when its caption survives. */
-export function shareIsPlaced(share: PendingShare, prompt: string, submittedMarkers: ReadonlySet<number>): boolean {
-  if (shareRidesFiles(share)) return share.complete && share.markers.every((marker) => submittedMarkers.has(marker));
+export function shareIsPlaced(share: PendingShare, prompt: string, submittedStagedIds: ReadonlySet<string>): boolean {
+  if (shareRidesFiles(share))
+    return share.complete && share.stagedIds.every((stagedId) => submittedStagedIds.has(stagedId));
   return captionAt(prompt, share.start, share.text) !== null;
 }
 
@@ -583,8 +594,8 @@ export function applySpawnURL(onNavigation = false): void {
           draft.cwd,
         );
         // The shares' own tiles go with them; unrelated attachments stay.
-        const markers = current.pendingShares.flatMap((share) => share.markers);
-        if (markers.length > 0) removeAttachmentsByMarker(draft.attachments, new Set(markers));
+        const stagedIds = current.pendingShares.flatMap((share) => share.stagedIds);
+        if (stagedIds.length > 0) removeAttachmentsByStagedId(draft.attachments, new Set(stagedIds));
         draft.fields.setState({ pendingShares: [] });
       }
       setDraftField(draft, "prompt", prefill.prompt);
