@@ -2,6 +2,7 @@ package hostprovision
 
 import (
 	"slices"
+	"strings"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 )
@@ -54,7 +55,7 @@ func PortableLayerSubset(l launchconfig.Layer) launchconfig.Layer {
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			if launchconfig.IsCredentialEnvKey(key) {
+			if launchconfig.IsCredentialEnvKey(key) || isHostDirectoryEnvKey(key) {
 				continue
 			}
 			if portable.Env == nil {
@@ -65,4 +66,20 @@ func PortableLayerSubset(l launchconfig.Layer) launchconfig.Layer {
 	}
 
 	return portable
+}
+
+// isHostDirectoryEnvKey reports whether key names a host-specific directory,
+// path, or process-location selector. Its value describes the hub's own
+// filesystem, so it is not a portable default a remote host can accept.
+func isHostDirectoryEnvKey(key string) bool {
+	switch strings.ToUpper(strings.TrimSpace(key)) {
+	case "HOME", "USERPROFILE", "HOMEPATH", "HOMEDRIVE",
+		"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+		"TMPDIR", "TEMP", "TMP",
+		"EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG", "EVENER_STATE_DIR", "EVENER_CONFIG_DIR", "EVENER_SCRATCH_DIR",
+		"CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOMODCACHE", "GOCACHE",
+		"PATH", "PWD", "OLDPWD", "SSH_AUTH_SOCK":
+		return true
+	}
+	return false
 }

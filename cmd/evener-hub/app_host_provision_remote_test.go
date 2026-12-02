@@ -271,6 +271,27 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 			t.Errorf("inspect response carries %q", secret)
 		}
 	}
+
+	// A changed literal api_key is the same authored credential, so it must not
+	// move the wire digest: the digest cannot be an offline oracle for secret
+	// bytes.
+	changed := `schema = 2
+default = "personal"
+
+[providers.personal]
+base = "openai"
+api_key = "sk-different-secret"
+`
+	if err := os.WriteFile(cfg.ProvidersConfigPath, []byte(changed), 0o600); err != nil {
+		t.Fatalf("rewrite providers.toml: %v", err)
+	}
+	var rekeyed appwire.HostProvisionInspectResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &rekeyed); err != nil {
+		t.Fatalf("inspect after api_key change: %v", err)
+	}
+	if len(rekeyed.Providers) != 1 || rekeyed.Providers[0].SHA256 != inspect.Providers[0].SHA256 {
+		t.Errorf("provider digest moved on a literal api_key change: before %+v, after %+v", inspect.Providers, rekeyed.Providers)
+	}
 }
 
 // TestProvisionRemoteApplyConfigMergesProvidersPinsSymlinkAndBroadcast pins the
@@ -842,6 +863,11 @@ func TestProvisionRemote_LaunchEnvXDGConfigHomeRoutesUserFiles(t *testing.T) {
 	}
 	if inspect.LaunchGlobal == nil || inspect.LaunchGlobal.Model != "gpt-x" {
 		t.Errorf("launch global = %+v, want the portable model default from the hub config root", inspect.LaunchGlobal)
+	}
+	if inspect.LaunchGlobal != nil {
+		if _, ok := inspect.LaunchGlobal.Env["XDG_CONFIG_HOME"]; ok {
+			t.Errorf("launch global env carries the host XDG_CONFIG_HOME selector; env = %v", inspect.LaunchGlobal.Env)
+		}
 	}
 	if !inspect.ConfigRootAvailable {
 		t.Error("config root reported unavailable for an absolute XDG_CONFIG_HOME override")

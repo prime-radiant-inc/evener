@@ -292,14 +292,7 @@ func userFilesEnvMovesRoot(env map[string]string) bool {
 	if _, ok := env[envvars.XDGConfigHome.Name]; ok {
 		return true
 	}
-	name := envvars.Home.Name
-	switch runtime.GOOS {
-	case "windows":
-		name = envvars.UserProfile.Name
-	case "plan9":
-		name = "home"
-	}
-	_, ok := env[name]
+	_, ok := env[userdirs.HomeVarName(runtime.GOOS)]
 	return ok
 }
 

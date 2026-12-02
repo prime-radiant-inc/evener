@@ -274,18 +274,8 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 		outcome.Reason = err.Error()
 		return outcome
 	}
-	for _, file := range skill.Files {
-		destPath := filepath.Join(stage, filepath.FromSlash(file.RelPath))
-		if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
-			return fail(err)
-		}
-		mode := os.FileMode(0o644)
-		if file.Executable {
-			mode = 0o755
-		}
-		if err := fsatomic.Write(destPath, file.Content, mode); err != nil {
-			return fail(err)
-		}
+	if err := stageSkillFiles(stage, skill.Files); err != nil {
+		return fail(err)
 	}
 	backup := ""
 	if exists {
@@ -316,6 +306,33 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 	}
 	return outcome
 }
+
+// stageSkillFiles writes one skill's payload into stage, which the caller
+// created empty. A path that already resolves to an entry on the target
+// filesystem is refused: an earlier file in the same skill whose name collides
+// case-insensitively on that volume would otherwise be silently overwritten.
+func stageSkillFiles(stage string, files []SkillFile) error {
+	for _, file := range files {
+		destPath := filepath.Join(stage, filepath.FromSlash(file.RelPath))
+		if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(destPath); err == nil {
+			return fmt.Errorf("skill file %q collides with an existing staged path on this filesystem", file.RelPath)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if file.Executable {
+			mode = 0o755
+		}
+		if err := fsatomic.Write(destPath, file.Content, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validateSkillWrite(skill SkillWrite) error {
 	if !validSkillName(skill.Name) {
 		return errors.New("skill name must be a single path component using [A-Za-z0-9._-]")

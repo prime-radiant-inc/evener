@@ -136,6 +136,95 @@ func TestMergeProvidersLayer_DefaultAndGlobs(t *testing.T) {
 	}
 }
 
+// TestProviderDigest_ExcludesSecretValuesWhileMergeDetectsChanges pins both
+// halves of the digest contract: credential values and secret URL parts never
+// enter the wire digest, while the local merge still notices a credential-only
+// difference and honors overwrite.
+func TestProviderDigest_ExcludesSecretValuesWhileMergeDetectsChanges(t *testing.T) {
+	provider := func(mutate func(*registry.Provider)) registry.Provider {
+		p := registry.Provider{Base: "openai", Protocol: registry.ProtocolOpenAIChat}
+		mutate(&p)
+		return p
+	}
+	digest := func(t *testing.T, p registry.Provider) string {
+		t.Helper()
+		d, err := ProviderDigest("gw", p)
+		if err != nil {
+			t.Fatalf("ProviderDigest: %v", err)
+		}
+		return d
+	}
+
+	secretPairs := []struct {
+		name string
+		a, b registry.Provider
+	}{
+		{
+			name: "api_key",
+			a:    provider(func(p *registry.Provider) { p.APIKey = "secret-1" }),
+			b:    provider(func(p *registry.Provider) { p.APIKey = "secret-2" }),
+		},
+		{
+			name: "credential_headers",
+			a: provider(func(p *registry.Provider) {
+				p.CredentialHeaders = map[string]string{"Authorization": "Bearer a"}
+			}),
+			b: provider(func(p *registry.Provider) {
+				p.CredentialHeaders = map[string]string{"Authorization": "Bearer b"}
+			}),
+		},
+		{
+			name: "base_url_secret_parts",
+			a:    provider(func(p *registry.Provider) { p.Transport.BaseURL = "https://u:p1@gw.example/v1?key=k1" }),
+			b:    provider(func(p *registry.Provider) { p.Transport.BaseURL = "https://u:p2@gw.example/v1?key=k2" }),
+		},
+	}
+	for _, tc := range secretPairs {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := digest(t, tc.a), digest(t, tc.b); got != want {
+				t.Fatalf("ProviderDigest differs on a secret-only change: %q vs %q", got, want)
+			}
+			dst := &registry.Layer{Providers: map[string]registry.Provider{"gw": tc.a}}
+			incoming := &registry.Layer{Providers: map[string]registry.Provider{"gw": tc.b}}
+			_, outcomes, err := MergeProvidersLayer(dst, incoming, nil, false, false, nil)
+			if err != nil {
+				t.Fatalf("MergeProvidersLayer: %v", err)
+			}
+			if got := providerActions(t, outcomes)["gw"].Action; got != "skipped" {
+				t.Fatalf("secret-only difference without overwrite action = %q, want skipped", got)
+			}
+			_, outcomes, err = MergeProvidersLayer(dst, incoming, map[string]bool{"gw": true}, false, false, nil)
+			if err != nil {
+				t.Fatalf("MergeProvidersLayer overwrite: %v", err)
+			}
+			if got := providerActions(t, outcomes)["gw"].Action; got != "updated" {
+				t.Fatalf("secret-only difference with overwrite action = %q, want updated", got)
+			}
+		})
+	}
+
+	distinctPairs := []struct {
+		name string
+		a, b registry.Provider
+	}{
+		{
+			name: "base_url_host",
+			a:    provider(func(p *registry.Provider) { p.Transport.BaseURL = "https://a.example/v1" }),
+			b:    provider(func(p *registry.Provider) { p.Transport.BaseURL = "https://b.example/v1" }),
+		},
+		{
+			name: "default_model",
+			a:    provider(func(p *registry.Provider) { p.DefaultModel = "one" }),
+			b:    provider(func(p *registry.Provider) { p.DefaultModel = "two" }),
+		},
+	}
+	for _, tc := range distinctPairs {
+		if got, want := digest(t, tc.a), digest(t, tc.b); got == want {
+			t.Fatalf("ProviderDigest collapsed a non-secret difference in %s", tc.name)
+		}
+	}
+}
+
 func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 	layer := launchconfig.Layer{
 		Model:                       "model",
@@ -168,13 +257,23 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 		SystemPromptAppendText:      "append text",
 		SystemPromptAppend:          []string{"/local/fragment.md"},
 		MCPs:                        []launchconfig.MCPServerSpec{{Name: "srv", Command: "cmd", Args: []string{"--token=inline-mcp-arg-secret"}}},
-		Env:                         map[string]string{"SAFE_VALUE": "1", "ANTHROPIC_API_KEY": "sk-secret"},
-		SkillsDirs:                  []string{"/local/skills"},
-		PluginDirs:                  []string{"/local/plugins"},
-		MCPConfigs:                  []string{"/local/mcp.json"},
-		TraceFile:                   "/local/trace.json",
-		CPUProfile:                  "/local/cpu.prof",
-		ExportATIFPath:              "/local/atif.json",
+		Env: map[string]string{
+			"SAFE_VALUE":              "1",
+			"ANTHROPIC_API_KEY":       "sk-secret",
+			"XDG_CONFIG_HOME":         "/host/xdg-config",
+			"HOME":                    "/host/home",
+			"XDG_STATE_HOME":          "/host/xdg-state",
+			"TMPDIR":                  "/host/tmp",
+			"EVENER_PROVIDERS_CONFIG": "/host/providers.toml",
+			"EDITOR":                  "vim",
+			"LOG_LEVEL":               "debug",
+		},
+		SkillsDirs:     []string{"/local/skills"},
+		PluginDirs:     []string{"/local/plugins"},
+		MCPConfigs:     []string{"/local/mcp.json"},
+		TraceFile:      "/local/trace.json",
+		CPUProfile:     "/local/cpu.prof",
+		ExportATIFPath: "/local/atif.json",
 	}
 
 	portable := PortableLayerSubset(layer)
@@ -196,6 +295,17 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 	}
 	if _, ok := portable.Env["ANTHROPIC_API_KEY"]; ok {
 		t.Fatalf("credential env key was copied")
+	}
+	for _, key := range []string{"XDG_CONFIG_HOME", "HOME", "XDG_STATE_HOME", "TMPDIR", "EVENER_PROVIDERS_CONFIG"} {
+		if _, ok := portable.Env[key]; ok {
+			t.Fatalf("host directory env key %q was copied", key)
+		}
+	}
+	if got := portable.Env["EDITOR"]; got != "vim" {
+		t.Fatalf("non-path env EDITOR = %q, want it copied", got)
+	}
+	if got := portable.Env["LOG_LEVEL"]; got != "debug" {
+		t.Fatalf("non-path env LOG_LEVEL = %q, want it copied", got)
 	}
 
 	if portable.SkillsDirs != nil || portable.PluginDirs != nil || portable.MCPConfigs != nil {
@@ -583,6 +693,100 @@ func TestUserSkills_ImmediateChildSymlinkAllowedInternalRejected(t *testing.T) {
 	if !found {
 		t.Fatalf("overwritten skill is missing")
 	}
+}
+
+// TestStageSkillFiles_RefusesExistingDestinationCollision pins the staging
+// guard: a skill file whose path already resolves to an entry in the fresh
+// staging directory — which happens when an earlier file in the same skill
+// collides on the target filesystem — fails the skill instead of silently
+// overwriting the staged copy.
+func TestStageSkillFiles_RefusesExistingDestinationCollision(t *testing.T) {
+	stage := t.TempDir()
+	const existing = "already staged"
+	if err := os.WriteFile(filepath.Join(stage, "SKILL.md"), []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := stageSkillFiles(stage, []SkillFile{{RelPath: "SKILL.md", Content: []byte("replacement")}})
+	if err == nil {
+		t.Fatal("stageSkillFiles accepted a file that collides with an existing staged path")
+	}
+	data, readErr := os.ReadFile(filepath.Join(stage, "SKILL.md"))
+	if readErr != nil {
+		t.Fatalf("read preserved staged file: %v", readErr)
+	}
+	if string(data) != existing {
+		t.Fatalf("existing staged file = %q, want it preserved", data)
+	}
+}
+
+// TestApplyUserSkills_DistinctCaseFilesMatchFilesystemCaseSensitivity pins the
+// filesystem-dependent outcome for a skill that carries both README.md and
+// readme.md: both survive where the volume distinguishes them by case, and the
+// whole skill fails before the swap where it does not, leaving any installed
+// copy untouched.
+func TestApplyUserSkills_DistinctCaseFilesMatchFilesystemCaseSensitivity(t *testing.T) {
+	root := t.TempDir()
+	skillsRoot := filepath.Join(root, "skills")
+	if err := os.MkdirAll(skillsRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	caseInsensitive := probeCaseInsensitivity(t, skillsRoot)
+	if caseInsensitive {
+		writeSkill(t, skillsRoot, "case", map[string]string{"SKILL.md": "installed"})
+	}
+
+	files := []SkillFile{
+		{RelPath: "SKILL.md", Content: []byte("# case")},
+		{RelPath: "README.md", Content: []byte("upper")},
+		{RelPath: "readme.md", Content: []byte("lower")},
+	}
+	outcomes, err := ApplyUserSkills(root, []SkillWrite{{
+		Name:      "case",
+		Files:     files,
+		Overwrite: caseInsensitive,
+	}})
+	if err != nil {
+		t.Fatalf("ApplyUserSkills: %v", err)
+	}
+	byName := outcomesByName(t, outcomes)
+	if caseInsensitive {
+		if byName["case"].Action != "failed" {
+			t.Fatalf("case-colliding skill action = %q, want failed on a case-insensitive volume", byName["case"].Action)
+		}
+		data, readErr := os.ReadFile(filepath.Join(skillsRoot, "case", "SKILL.md"))
+		if readErr != nil {
+			t.Fatalf("installed skill was not preserved: %v", readErr)
+		}
+		if string(data) != "installed" {
+			t.Fatalf("installed skill content = %q, want the pre-existing copy", data)
+		}
+		return
+	}
+	if byName["case"].Action != "added" {
+		t.Fatalf("distinct-case skill action = %q, want added on a case-sensitive volume", byName["case"].Action)
+	}
+	for rel, want := range map[string]string{"README.md": "upper", "readme.md": "lower"} {
+		data, readErr := os.ReadFile(filepath.Join(skillsRoot, "case", rel))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", rel, readErr)
+		}
+		if string(data) != want {
+			t.Fatalf("%s content = %q, want %q", rel, data, want)
+		}
+	}
+}
+
+// probeCaseInsensitivity reports whether dir resolves names case-insensitively.
+func probeCaseInsensitivity(t *testing.T, dir string) bool {
+	t.Helper()
+	probe := filepath.Join(dir, "case-probe.txt")
+	if err := os.WriteFile(probe, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(probe) }()
+	_, err := os.Lstat(filepath.Join(dir, "CASE-PROBE.TXT"))
+	return err == nil
 }
 
 func TestUserCommands_ValidationAndAtomicWrite(t *testing.T) {

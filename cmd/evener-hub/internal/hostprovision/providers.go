@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -32,15 +34,119 @@ type ProviderMergeOutcome struct {
 }
 
 // ProviderDigest is the SHA-256 hex of the canonical providers.toml bytes for
-// one authored provider. Controller and host hash the same entry the same way.
+// one authored provider with credential values and secret URL parts replaced,
+// so the wire digest cannot serve as an offline dictionary oracle.
 func ProviderDigest(name string, p registry.Provider) (string, error) {
+	data, err := marshalSingleProvider(name, scrubProviderForDigest(p))
+	if err != nil {
+		return "", err
+	}
+	return SHA256Hex(data), nil
+}
+
+// fullProviderDigest is the unscrubbed digest the local merge compares.
+func fullProviderDigest(name string, p registry.Provider) (string, error) {
+	data, err := marshalSingleProvider(name, p)
+	if err != nil {
+		return "", err
+	}
+	return SHA256Hex(data), nil
+}
+
+func marshalSingleProvider(name string, p registry.Provider) ([]byte, error) {
 	data, err := registry.MarshalConfig(&registry.Layer{
 		Providers: map[string]registry.Provider{name: p},
 	})
 	if err != nil {
-		return "", fmt.Errorf("digest provider %q: %w", name, err)
+		return nil, fmt.Errorf("digest provider %q: %w", name, err)
 	}
-	return SHA256Hex(data), nil
+	return data, nil
+}
+
+// scrubProviderForDigest replaces credential values and secret URL parts with a
+// placeholder, cloning through CloneLayer so the caller's own maps are untouched.
+func scrubProviderForDigest(p registry.Provider) registry.Provider {
+	layer := registry.CloneLayer(&registry.Layer{
+		Providers: map[string]registry.Provider{"provider": p},
+	})
+	out := layer.Providers["provider"]
+	if out.APIKey != "" {
+		out.APIKey = "[redacted]"
+	}
+	for key, value := range out.CredentialHeaders {
+		if value != "" {
+			out.CredentialHeaders[key] = "[redacted]"
+		}
+	}
+	scrubHeaderValues(out.Headers)
+	out.Transport = scrubTransportForDigest(out.Transport)
+	for name, model := range out.Models {
+		scrubHeaderValues(model.Headers)
+		if model.Transport != nil {
+			transport := scrubTransportForDigest(*model.Transport)
+			model.Transport = &transport
+		}
+		out.Models[name] = model
+	}
+	return out
+}
+
+// scrubHeaderValues redacts credential-bearing header values in place.
+func scrubHeaderValues(headers map[string]string) {
+	for name, value := range headers {
+		if value == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "authorization", "proxy-authorization", "x-api-key", "api-key":
+			headers[name] = "[redacted]"
+		default:
+			if launchconfig.IsCredentialEnvKey(name) {
+				headers[name] = "[redacted]"
+			}
+		}
+	}
+}
+
+// scrubTransportForDigest redacts secret URL parts and credential-valued vars.
+func scrubTransportForDigest(t registry.Transport) registry.Transport {
+	t.BaseURL = scrubURL(t.BaseURL)
+	t.Endpoint = scrubURL(t.Endpoint)
+	t.StreamEndpoint = scrubURL(t.StreamEndpoint)
+	t.ModelsEndpoint = scrubURL(t.ModelsEndpoint)
+	t.CountTokensEndpoint = scrubURL(t.CountTokensEndpoint)
+	for key, value := range t.Vars {
+		if value != "" && launchconfig.IsCredentialEnvKey(key) {
+			t.Vars[key] = "[redacted]"
+		}
+	}
+	return t
+}
+
+// scrubURL strips URL userinfo, query, and fragment. A URL the standard parser
+// rejects (a {VAR} template in the host, say) is scrubbed textually instead.
+func scrubURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return scrubURLFallback(raw)
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	return u.String()
+}
+
+func scrubURLFallback(raw string) string {
+	if scheme := strings.Index(raw, "://"); scheme >= 0 {
+		rest := raw[scheme+3:]
+		if at := strings.Index(rest, "@"); at >= 0 {
+			if end := strings.IndexAny(rest, "/?#"); end < 0 || at < end {
+				raw = raw[:scheme+3] + rest[at+1:]
+			}
+		}
+	}
+	if cut := strings.IndexAny(raw, "?#"); cut >= 0 {
+		raw = raw[:cut]
+	}
+	return raw
 }
 
 // TopGlobsDigest is the SHA-256 hex of the canonical providers.toml bytes for
@@ -174,11 +280,11 @@ func MergeProvidersLayer(
 }
 
 func sameProvider(name string, a, b registry.Provider) (bool, error) {
-	ah, err := ProviderDigest(name, a)
+	ah, err := fullProviderDigest(name, a)
 	if err != nil {
 		return false, err
 	}
-	bh, err := ProviderDigest(name, b)
+	bh, err := fullProviderDigest(name, b)
 	if err != nil {
 		return false, err
 	}
