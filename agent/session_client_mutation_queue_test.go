@@ -3713,7 +3713,10 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 			fileItems = append(fileItems, item)
 		}
 	}
-	want := []struct{ name, marker string }{{"drain.csv", "2"}, {"extra.csv", "3"}}
+	want := []struct{ name, marker, size string }{
+		{"drain.csv", "2", strconv.Itoa(len("drained bytes"))},
+		{"extra.csv", "3", strconv.Itoa(len("extra bytes"))},
+	}
 	if len(fileItems) != len(want) {
 		t.Fatalf("pending file items = %+v, want %d (drained first, then the drain's own)", fileItems, len(want))
 	}
@@ -3721,6 +3724,9 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 		item := fileItems[i]
 		if item.Name != w.name || item.MediaType != "text/csv" || item.Metadata["marker"] != w.marker {
 			t.Errorf("file item %d = %+v, want %s with marker %s", i, item, w.name, w.marker)
+		}
+		if item.Metadata["size"] != w.size {
+			t.Errorf("file item %d size = %q, want %q (%+v)", i, item.Metadata["size"], w.size, item)
 		}
 		if len(item.Data) != 0 || item.Path != "" {
 			t.Errorf("file item %d carries bytes or a path: %+v", i, item)
@@ -3863,11 +3869,14 @@ func TestClientMutationPushQueueHeadKeepsFileItems(t *testing.T) {
 	if item.Name != "requeue.csv" || item.MediaType != "text/csv" || item.Metadata["marker"] != "4" {
 		t.Errorf("requeued file item = %+v, want requeue.csv with marker 4", item)
 	}
-	if got, want := item.Metadata["size"], strconv.Itoa(len(data)); got != want {
-		t.Errorf("requeued file item size = %q, want %q", got, want)
-	}
 	if len(item.Data) != 0 || item.Path != "" {
 		t.Errorf("requeued file item carries bytes or a path: %+v", item)
+	}
+	// The requeued entry's stored input names no size; the projection states it
+	// from the durable record, as it does for every other pending state.
+	projected := projectedPendingFiles(t, s, "cm-file-requeue", "requeue.csv")["requeue.csv"]
+	if got, want := projected.Metadata["size"], strconv.Itoa(len(data)); got != want {
+		t.Errorf("requeued pending file size = %q, want %q (%+v)", got, want, projected)
 	}
 }
 

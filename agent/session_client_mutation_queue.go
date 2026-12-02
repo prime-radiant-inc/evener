@@ -1191,8 +1191,9 @@ func rewriteAttachedMarkersInText(text string, mentions []appwire.InputMention, 
 }
 
 // clientMutationFileInputItems describes the given attachments as the
-// {type:"file"} items a pending-input projection carries: name, media type,
-// staged byte size, and marker, never bytes or a path.
+// {type:"file"} items a stored pending input carries: name, media type, and
+// marker only, never bytes or a path. The projection states each attachment's
+// size from the durable record.
 func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputItem {
 	if len(files) == 0 {
 		return nil
@@ -1200,22 +1201,12 @@ func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputIt
 	items := make([]appwire.InputItem, 0, len(files))
 	for _, file := range files {
 		item := appwire.InputItem{Type: "file", Name: file.Name, MediaType: file.MediaType}
-		setInputItemSize(&item, file.Size)
 		if file.Marker > 0 {
-			item.Metadata["marker"] = strconv.Itoa(file.Marker)
+			item.Metadata = map[string]string{"marker": strconv.Itoa(file.Marker)}
 		}
 		items = append(items, item)
 	}
 	return items
-}
-
-// setInputItemSize states a staged file's byte count on the {type:"file"} item
-// that describes it.
-func setInputItemSize(item *appwire.InputItem, size int64) {
-	if item.Metadata == nil {
-		item.Metadata = make(map[string]string, 1)
-	}
-	item.Metadata["size"] = strconv.FormatInt(size, 10)
 }
 
 // pendingFileInputSizes states each durable attachment's staged byte size on
@@ -1232,7 +1223,10 @@ func pendingFileInputSizes(input []appwire.InputItem, files []schema.AttachedFil
 		if next == len(files) {
 			break
 		}
-		setInputItemSize(&input[i], files[next].Size)
+		if input[i].Metadata == nil {
+			input[i].Metadata = make(map[string]string, 1)
+		}
+		input[i].Metadata["size"] = strconv.FormatInt(files[next].Size, 10)
 		next++
 	}
 }
