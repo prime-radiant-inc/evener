@@ -178,23 +178,21 @@ export function TimelineItem({
 		for (const [key, y] of detailsEntryY.current) onEntryOffset(key, detailsBody.current + y);
 	}
 	// A closed group has no entry layout to jump by: forget the offsets its
-	// open layout reported, so Find does not scroll to a stale one.
+	// open layout reported. The reader closed it, so the match inside it must
+	// land again when they reopen it.
+	function forgetDetailsEntries() {
+		for (const key of detailsEntryY.current.keys()) onEntryOffset?.(key, null, true);
+		detailsEntryY.current.clear();
+	}
 	useEffect(() => {
 		const offsets = detailsEntryY.current;
-		if (!expanded) {
-			// The reader closed the group: the match inside it must land again
-			// if they reopen it.
-			for (const key of offsets.keys()) onEntryOffset?.(key, null, true);
-			offsets.clear();
-			return;
-		}
+		// The cell went away (scrolled out, or replaced because an older page
+		// gave the group a new key). The match itself did not move.
 		return () => {
-			// The cell went away (scrolled out, or replaced because an older
-			// page gave the group a new key). The match itself did not move.
 			for (const key of offsets.keys()) onEntryOffset?.(key, null);
 			offsets.clear();
 		};
-	}, [expanded, onEntryOffset]);
+	}, [onEntryOffset]);
 	const label = item.kind === "notice" ? noticeLabel(item) : undefined;
 	const noticeText = useMemo(() => {
 		if (item.kind !== "notice") return undefined;
@@ -218,7 +216,10 @@ export function TimelineItem({
 				<SystemEvent
 					label={item.summary ?? `Session details · ${item.entries.length}`}
 					expanded={expanded}
-					onToggle={toggle}
+					onToggle={() => {
+						if (expanded) forgetDetailsEntries();
+						toggle();
+					}}
 					onBodyLayout={(y) => {
 						detailsBody.current = y;
 						reportDetailsEntryOffsets();

@@ -2426,6 +2426,32 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 			await press(tree, "Newer match");
 			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
 		});
+
+		it("lands on the same match again when the reader reopens its group", async () => {
+			const wakes = tallWakes();
+			const { tree } = await mount(quietWakeThread("ref-find-reopen-same", wakes));
+			layOutList(tree);
+			chooseMenu("Find in session");
+			flatListCalls.length = 0;
+			await search(tree, "repeating-needle");
+			layOutCell(tree, groupIndex(tree), 480);
+			layOutBody(tree, 44);
+			for (let index = 0; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90);
+			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
+
+			// The reader folds the group away and opens it again without
+			// stepping, so the match is the same one: it lands again.
+			act(() => pressable(tree, "12 quiet yields")?.props.onPress());
+			await settle();
+			const closed = findOffsets().length;
+			act(() => pressable(tree, "12 quiet yields")?.props.onPress());
+			await settle();
+			layOutBody(tree, 44);
+			for (let index = 0; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90);
+			await settle();
+			expect(findOffsets().length).toBeGreaterThan(closed);
+			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
+		});
 	});
 
 	describe("following the live end while find pages older history", () => {
