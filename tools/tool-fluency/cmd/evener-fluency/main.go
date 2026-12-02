@@ -352,6 +352,10 @@ type runConfig struct {
 	clearOpenAIAPIKey  bool
 	sandbox            string
 	sandboxNet         string
+	// sandboxExplicit records that the operator named a --sandbox mode rather
+	// than leaving the default in place, so a person-backed probe's own default
+	// (restricted) cannot override a deliberate choice.
+	sandboxExplicit    bool
 	inheritOperatorEnv bool // --inherit-operator-env: debugging escape hatch, restores the operator's real skills and plugins (#3227)
 }
 
@@ -379,6 +383,13 @@ func runSuite(args []string) error {
 		return err
 	}
 	cfg.systemPromptAppend = []string(systemPromptAppend)
+	// --sandbox "$MODE" with MODE unset names the flag but asks for the default,
+	// so only a non-empty value counts as a deliberate choice.
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "sandbox" {
+			cfg.sandboxExplicit = strings.TrimSpace(f.Value.String()) != ""
+		}
+	})
 	// Decide the process-wide hermetic setting once, right after parsing and
 	// before any probe runs (#3227). See configureHermeticRunEnv.
 	configureHermeticRunEnv(cfg.inheritOperatorEnv)
@@ -405,7 +416,7 @@ func defineRunFlags(fs *flag.FlagSet, cfg *runConfig, systemPromptAppend *cmduti
 	// anywhere the operator can: one wrote a CSV into the directory holding the
 	// operator's repositories (#3724). Pass --sandbox off for a task that needs
 	// the whole host.
-	fs.StringVar(&cfg.sandbox, "sandbox", defaultSandboxMode, "sandbox `mode`: workspace-write (default), off, read-only, or restricted (applies to both harnesses; off lets probes write anywhere the operator can)")
+	fs.StringVar(&cfg.sandbox, "sandbox", defaultSandboxMode, "sandbox `mode`: workspace-write (default), off, read-only, or restricted; person-backed probes default to restricted, whose reads stay inside the probe's work tree (a named mode wins; applies to both harnesses; off lets probes write anywhere the operator can)")
 	fs.StringVar(&cfg.sandboxNet, "sandbox-net", "on", "sandbox network egress `on|off` (default on; only applies with a non-off --sandbox mode)")
 	fs.BoolVar(&cfg.inheritOperatorEnv, "inherit-operator-env", false, "debugging only: restore the operator's real skills and plugins instead of running hermetic (#3227)")
 }
@@ -1060,6 +1071,21 @@ func cliProbeCommand(ctx context.Context, cfg runConfig, probe probeFile, res pr
 	return cmd, nil
 }
 
+// probeSandbox is the sandbox mode a probe runs under. A person-backed probe
+// defaults to restricted even when the run left --sandbox at its own default:
+// workspace-write reads anywhere outside the denylist, and a person-backed
+// probe's answer key is the task manifest it was loaded from, which sits in the
+// operator's checkout (#8001). Restricted confines reads to the probe's work
+// tree, so the manifest — and the person's brief inside it — is out of reach
+// while the fixture stays readable. A mode the operator named still wins, for
+// debugging a probe that needs the wider host.
+func probeSandbox(cfg runConfig, probe probeFile) string {
+	if probe.Person != nil && !cfg.sandboxExplicit && sandboxModeOrDefault(cfg.sandbox) == defaultSandboxMode {
+		return sandbox.ModeRestricted.String()
+	}
+	return cfg.sandbox
+}
+
 func cliProbeArgs(cfg runConfig, probe probeFile, res probeResult) ([]string, error) {
 	args := []string{"--model", cfg.model}
 	if strings.TrimSpace(cfg.fastCheapModel) != "" {
@@ -1075,7 +1101,7 @@ func cliProbeArgs(cfg runConfig, probe probeFile, res probeResult) ([]string, er
 	// leaving today's CLI runs byte-identical. An invalid mode/net returns the
 	// error rather than silently dropping the flags and running the worker
 	// unsandboxed, so a caller that bypasses runSuiteWithConfig fails closed.
-	mode, net, err := parseSandboxFlags(cfg.sandbox, cfg.sandboxNet)
+	mode, net, err := parseSandboxFlags(probeSandbox(cfg, probe), cfg.sandboxNet)
 	if err != nil {
 		return nil, err
 	}
@@ -1256,7 +1282,7 @@ func runLiveProbe(ctx context.Context, cfg runConfig, probe probeFile, res *prob
 	if effort.Set {
 		sessCfg.ReasoningEffort = effort.Value
 	}
-	if err := cmdutil.ConfigureSandbox(&sessCfg, cfg.sandbox, cfg.sandboxNet); err != nil {
+	if err := cmdutil.ConfigureSandbox(&sessCfg, probeSandbox(cfg, probe), cfg.sandboxNet); err != nil {
 		return err
 	}
 	env := execenv.NewLocalExecutionEnvironment(res.WorkDir)

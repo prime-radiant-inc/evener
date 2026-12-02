@@ -171,6 +171,56 @@ func TestAskResponderCommandDeliversAMultilineBriefAsOneArgument(t *testing.T) {
 	}
 }
 
+// TestPersonProbesDefaultToRestrictedSandbox: workspace-write reads anywhere
+// outside the denylist, and a person-backed probe's answer key is the task
+// manifest it was loaded from, which sits in the operator's checkout. The
+// person's brief is inside that file, so a probe that finds it answers without
+// ever asking (#8001). Person-backed probes therefore default to restricted —
+// reads confined to the probe's own work tree — while a mode the operator named
+// still wins.
+func TestPersonProbesDefaultToRestrictedSandbox(t *testing.T) {
+	stubFluencyExecutable(t)
+	person := probeFile{Prompt: "p", Person: &personSpec{Brief: "b"}}
+	plain := probeFile{Prompt: "p"}
+	for _, tc := range []struct {
+		name  string
+		cfg   runConfig
+		probe probeFile
+		want  string
+	}{
+		{"person default", runConfig{model: "openai/m"}, person, "restricted"},
+		{"person explicit", runConfig{model: "openai/m", sandbox: "workspace-write", sandboxExplicit: true}, person, "workspace-write"},
+		{"person explicit off", runConfig{model: "openai/m", sandbox: "off", sandboxExplicit: true}, person, "off"},
+		{"plain run default", runConfig{model: "openai/m", sandbox: "workspace-write"}, plain, "workspace-write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := probeSandbox(tc.cfg, tc.probe); got != tc.want {
+				t.Errorf("probeSandbox = %q, want %q", got, tc.want)
+			}
+			// The spawned evener has to confine its worker to the same mode.
+			args, err := cliProbeArgs(tc.cfg, tc.probe, probeResult{WorkDir: filepath.Join(t.TempDir(), "work")})
+			if err != nil {
+				t.Fatalf("cliProbeArgs: %v", err)
+			}
+			var forwarded []string
+			for i, a := range args {
+				if a == "--sandbox" && i+1 < len(args) {
+					forwarded = append(forwarded, args[i+1])
+				}
+			}
+			if tc.want == "off" {
+				if len(forwarded) != 0 {
+					t.Errorf("args forward --sandbox %v; off forwards nothing", forwarded)
+				}
+				return
+			}
+			if len(forwarded) != 1 || forwarded[0] != tc.want {
+				t.Errorf("args forward --sandbox %v, want [%s]", forwarded, tc.want)
+			}
+		})
+	}
+}
+
 // splitNUL reads the NUL-joined argv a stub responder wrote.
 func splitNUL(t *testing.T, path string) []string {
 	t.Helper()
