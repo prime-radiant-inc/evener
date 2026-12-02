@@ -7,7 +7,11 @@ import {
   type TranscriptCacheBridge,
 } from "../../../../../mobile-native/src/hubWeb/transcriptCacheBridge";
 import { IOSQLiteTranscriptCachePort } from "./iosSQLiteTranscriptCache";
-import { currentTranscriptCachePort, resetOutlineTranscriptSyncForTests } from "./outlineTranscriptSync";
+import {
+  currentTranscriptCachePort,
+  openCachedOutline,
+  resetOutlineTranscriptSyncForTests,
+} from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
 import { MemoryTranscriptCachePort } from "./transcriptCachePort";
 
@@ -452,9 +456,31 @@ describe("default transcript cache port selection", () => {
     vi.unstubAllGlobals();
   });
 
-  it("selects the iOS SQLite port when the native bridge advertises it, even without indexedDB", () => {
+  it("opens a cached outline through the iOS SQLite port when the native bridge advertises it", async () => {
     resetOutlineTranscriptSyncForTests();
-    vi.stubGlobal("ReactNativeWebView", { postMessage: vi.fn() });
+    const cache = harness();
+    const write = outlineWrite({
+      meta: {
+        ...sessionMeta(),
+        cachedHeader: {
+          ref: REF,
+          threadId: "thread-1",
+          name: "Cached",
+          modelProvider: "fake",
+          model: "fake-model",
+          savedAt: NOW,
+        },
+      },
+      turns: [{ turnId: "turn-1", version: 1, metadata: {} as never }],
+    });
+    expect(await cache.port.putOutline(write)).toBe("applied");
+    const posted: string[] = [];
+    vi.stubGlobal("ReactNativeWebView", {
+      postMessage: (json: string) => {
+        posted.push(json);
+        cache.bridge.handleMessage(JSON.parse(json) as Frame);
+      },
+    });
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSQLiteCache/1");
     vi.stubGlobal("indexedDB", undefined);
     vi.stubGlobal("IDBKeyRange", undefined);
@@ -464,6 +490,14 @@ describe("default transcript cache port selection", () => {
 
     expect(port).toBeInstanceOf(IOSQLiteTranscriptCachePort);
     expect(port.kind).toBe("ios-sqlite");
+
+    const opened = await openCachedOutline(
+      { initializeResult: { features: { historyOutlineV1: true } } } as never,
+      REF,
+    );
+    expect(opened?.fence).toEqual(fenceFor([REF]));
+    expect(opened?.model?.history?.turns[0]?.items[0]?.text).toBe("hello");
+    expect(posted.length).toBeGreaterThan(0);
   });
 
   it("keeps IndexedDB on the native host without the SQLite cache token", () => {
