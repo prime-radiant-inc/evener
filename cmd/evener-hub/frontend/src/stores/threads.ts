@@ -604,6 +604,10 @@ function historyItemKey(item: HeldHistoryItem): string {
   return item.transcriptKey ?? item.id;
 }
 
+function hasPrunedIdentityRows(model: ThreadModel | undefined): boolean {
+  return model?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
+}
+
 function noticeFreeOverlay(overlay: ThreadModel["overlay"] | undefined): NonNullable<ThreadModel["overlay"]> {
   return Object.fromEntries(
     Object.entries(overlay ?? {}).filter(([, entry]) => entry?.kind !== "notice"),
@@ -7908,27 +7912,21 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // cache-painted model carries no live status and cannot answer
       // live-only session fields such as skills.
       if (count > 0) return;
-      if (displayConfirmedLive(displayed)) {
-        if (!hasOutlineSession(ref)) return;
-        // A live-hydrated display already holds its window; the durable
-        // outline only matters when background pruning replaced bodies with
-        // identity rows that the local restore has to paint back.
-        if (
-          displayed.history !== undefined &&
-          !displayed.history.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item)))
-        ) {
-          return;
-        }
+      // A live-confirmed model needs no re-read unless background pruning
+      // stripped its recorded rows to identities (outline or legacy peer).
+      if (displayConfirmedLive(displayed) && !hasPrunedIdentityRows(displayed)) {
+        return;
       }
     }
     // The local restore (spec, "The load seam"): durable outline rows paint the
     // window before the read. A display that already carries a live session
-    // model can take its bodies from a complete outline without another read.
-    // A fresh open still confirms against the source, because the outline does
-    // not carry live-only session fields such as skills and capabilities. An
-    // incomplete outline always leaves the ordinary confirming read to extend
-    // it. A clear-suppressed ref owes an authoritative read instead, and a
-    // cache row from another incarnation cannot answer this display.
+    // model can take its bodies from a complete outline without another read,
+    // and a background-pruned display restores its held window from the cache
+    // even when older pages remain. A fresh open still confirms against the
+    // source, because the outline does not carry live-only session fields such
+    // as skills and capabilities. A clear-suppressed ref owes an authoritative
+    // read instead, and a cache row from another incarnation cannot answer this
+    // display.
     if (!needsClearLifetimeReconciliation(ref) && !inflightHydrates.has(ref) && client.state === "ready") {
       // A fresh foreground lifetime over a background-pruned projection holds
       // that projection's overlay back until the durable rows restore the
@@ -7936,10 +7934,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // content painted while the opening is pending. The pending mark is set
       // synchronously, so the opening is observable across the cache lookup.
       const pruned =
-        displayed !== undefined &&
-        count === 0 &&
-        hasOutlineSession(ref) &&
-        displayed.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
+        displayed !== undefined && count === 0 && hasOutlineSession(ref) && hasPrunedIdentityRows(displayed);
       let openingToken: number | undefined;
       if (pruned) {
         heldBackgroundOverlays.set(ref, displayed.overlay ?? {});
@@ -7967,7 +7962,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           current.history?.incarnation === opened.model.history?.incarnation &&
           current.history?.length === opened.model.history?.length;
         const openedModel =
-          opened?.session?.outlineComplete === true && current !== undefined && (pruned || holdsOpenedWindow)
+          current !== undefined &&
+          opened?.model !== undefined &&
+          (pruned || (opened.session?.outlineComplete === true && holdsOpenedWindow))
             ? opened.model
             : undefined;
         const sameIncarnation =
@@ -7997,10 +7994,15 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         if (current !== undefined && openedModel !== undefined && sameIncarnation && !deleted && !suppressed) {
           const held = heldBackgroundOverlays.get(ref);
           heldBackgroundOverlays.delete(ref);
-          putThreadModel(ref, mergeCachedOutline(current, openedModel, held));
-          return;
+          const restored = mergeCachedOutline(current, openedModel, held);
+          putThreadModel(ref, restored);
+          hydrateOmittedAskUser(ref, restored);
+          if (!hasPrunedIdentityRows(restored) && opened?.session?.outlineComplete === true) {
+            return;
+          }
+        } else {
+          releaseHeldOverlay();
         }
-        releaseHeldOverlay();
       } finally {
         if (openingToken !== undefined) settleLocalOpening(ref, openingToken);
       }
@@ -8019,16 +8021,21 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // bounded by its own deadline; the creator alone publishes and arms,
     // and a joiner sees the shell (threads.has) or the hydration
     // (inflightHydrates) and joins that instead.
-    let cachedBase: ThreadModel | undefined = threadsStore.getState().threads.get(ref);
+    // A model still carrying background-pruned identity rows cannot act as a
+    // heldSnapshot baseline: an empty delta from the source would leave those
+    // rows empty, so omit the base and let the read fetch a fresh window.
+    const currentBeforeRead = threadsStore.getState().threads.get(ref);
+    let cachedBase: ThreadModel | undefined = hasPrunedIdentityRows(currentBeforeRead) ? undefined : currentBeforeRead;
 
     const startHydration = (
       hydrationClient: AppwireClientLike,
       hydrationEpoch: number,
     ): Promise<ThreadModel | null> => {
+      const storeModel = threadsStore.getState().threads.get(ref);
       const pending = beginThreadHydration(
         ref,
         hydrationClient,
-        cachedBase ?? threadsStore.getState().threads.get(ref),
+        cachedBase ?? (hasPrunedIdentityRows(storeModel) ? undefined : storeModel),
         hydrationEpoch,
       );
       const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;

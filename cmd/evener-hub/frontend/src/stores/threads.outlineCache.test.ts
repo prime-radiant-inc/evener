@@ -22,6 +22,7 @@ import {
   itemTextPresence,
   markItemIdentityOnly,
   markItemTextOmitted,
+  pruneBackgroundHistoryBodies,
   WireError,
   wireItemToModel,
 } from "@evener/appwire-client";
@@ -55,7 +56,7 @@ import {
   shouldPrefetchOlderOutline,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
-import { acquireBackgroundThread, resetThreadsStoreForTests, threadsStore } from "./threads";
+import { acquireBackgroundThread, putThreadModel, resetThreadsStoreForTests, threadsStore } from "./threads";
 import { MemoryTranscriptCachePort, type TranscriptCachePort } from "./transcriptCachePort";
 
 let REF = "local:outline-session";
@@ -1602,5 +1603,99 @@ describe("outline review regressions", () => {
     session.hydrator.remember(filler);
     expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_0", version: 1 })).toBeDefined();
     expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_69", version: 1 })).toBeUndefined();
+  });
+
+  it("restores a background-pruned multi-page session from cache and avoids heldSnapshot empty-delta when cache is missing", async () => {
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        if (params.heldSnapshot !== undefined) {
+          return responseFixture({
+            response: { deltaOnly: true, olderCursor: "older-1" },
+          });
+        }
+        return responseFixture({
+          response: { olderCursor: "older-1" },
+          turns: [
+            turnFixture("turn_2", [
+              itemFixture({
+                id: "item_multi",
+                turnId: "turn_2",
+                position: { entry: 20, item: 0 },
+                transcriptKey: "key_multi",
+                text: "multi page body",
+              }),
+            ]),
+          ],
+        });
+      });
+    });
+
+    // Background warms a multi-page session (outlineComplete=false) and prunes in-memory rows.
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      await settleOutlineWritesForTests();
+      expect(outlineSessionForTests(REF)?.outlineComplete).toBe(false);
+      const pruned = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(pruned && itemIsIdentityOnly(pruned)).toBe(true);
+
+      // Foreground promotion restores the cached outline rows even though older pages remain.
+      await threadsStore.getState().ensureThread(REF);
+      const restored = threadsStore.getState().threads.get(REF)?.turns[0]?.items[0];
+      expect(restored?.text).toBe("multi page body");
+      expect(restored && itemIsIdentityOnly(restored)).toBe(false);
+      threadsStore.getState().releaseThread(REF);
+
+      // Now re-prune in background and clear the cache: foreground open cannot
+      // restore locally, so it must omit heldSnapshot and fetch a fresh window
+      // instead of sending a heldSnapshot empty delta over pruned rows.
+      const beforePrune = threadsStore.getState().threads.get(REF);
+      if (beforePrune === undefined) throw new Error("missing restored model");
+      putThreadModel(REF, pruneBackgroundHistoryBodies(beforePrune));
+      await port.clear(HUB);
+      const callsBefore = readCalls.length;
+      await threadsStore.getState().ensureThread(REF);
+      expect(readCalls.length).toBeGreaterThan(callsBefore);
+      expect(readCalls[callsBefore]?.heldSnapshot).toBeUndefined();
+      const refetched = threadsStore.getState().threads.get(REF)?.turns[0]?.items[0];
+      expect(refetched?.text).toBe("multi page body");
+      expect(fake.calls.some((call) => call.method === "thread/read")).toBe(true);
+      threadsStore.getState().releaseThread(REF);
+    } finally {
+      await bg.release();
+    }
+  });
+
+  it("re-reads a background-pruned legacy full-view session on foreground open", async () => {
+    const readParams: Array<{ itemsView?: string; heldSnapshot?: unknown }> = [];
+    connectReadyFakeClient((client) => {
+      client.on("thread/read", (params) => {
+        readParams.push({ itemsView: params.itemsView, heldSnapshot: params.heldSnapshot });
+        return responseFixture({
+          turns: [
+            turnFixture("turn_0", [itemFixture({ id: "item_legacy", turnId: "turn_0", text: "legacy full body" })]),
+          ],
+        });
+      });
+    });
+
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      const pruned = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(pruned && itemIsIdentityOnly(pruned)).toBe(true);
+
+      const readsBefore = readParams.length;
+      await threadsStore.getState().ensureThread(REF);
+      expect(readParams.length).toBe(readsBefore + 1);
+      expect(readParams[readsBefore]?.itemsView).toBe("full");
+      expect(readParams[readsBefore]?.heldSnapshot).toBeUndefined();
+      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.text).toBe("legacy full body");
+      threadsStore.getState().releaseThread(REF);
+    } finally {
+      await bg.release();
+    }
   });
 });

@@ -17,8 +17,10 @@ import {
   outlineHydratorFor,
   resetOutlineTranscriptSyncForTests,
   setTranscriptCachePortForTests,
+  settleOutlineWritesForTests,
 } from "../../../../stores/outlineTranscriptSync";
 import {
+  acquireBackgroundThread,
   putThreadModel,
   readMutationPersistence,
   resetThreadsStoreForTests,
@@ -793,5 +795,105 @@ describe("hydrated ask_user reconciliation", () => {
     expect(first?.options[0]?.recommended).toBe(true);
     expect(after?.answers["call_big:0"]?.resolution).toEqual({ kind: "option", labels: ["Recommended"] });
     expect(after?.answers["call_big:1"]?.resolution).toEqual({ kind: "option", labels: ["Wide"] });
+  });
+
+  test("hydrates an omitted pending ask_user body on warm foreground restore after background warm-up without another thread/read", async () => {
+    setTranscriptCachePortForTests(new MemoryTranscriptCachePort());
+    const fake = connectReadyFakeClient((client) => {
+      client.scriptHandshake({
+        serverInfo: { name: "outline-fake", version: "0.0.0" },
+        protocolVersion: 1,
+        sourceId: "outline-test",
+        features: { historyOutlineV1: true },
+      } as never);
+    });
+    const fullArgs = askUserArgs([
+      {
+        header: "Deploy",
+        question: "Ship now?",
+        options: [
+          { label: "Ship", detail: "Full detail ".repeat(80), recommended: true },
+          { label: "Hold", detail: "Other detail ".repeat(80) },
+        ],
+      },
+    ]);
+    fake.on("thread/read", () => ({
+      thread: testThread("ref_ask_warm", {
+        evener: { ref: "ref_ask_warm", capabilities: CAPABILITIES, queue: { revision: 0 }, askPending: true },
+        turns: [
+          {
+            id: "turn_1",
+            status: "completed",
+            itemsView: "outline",
+            items: [
+              {
+                id: "item_ask_warm",
+                turnId: "turn_1",
+                type: "commandExecution",
+                toolName: "ask_user",
+                callId: "call_warm",
+                status: "completed",
+                transcriptKey: "key_ask_warm",
+                position: { entry: 1, item: 0 },
+                version: 1,
+                bodyOmitted: true,
+                outlineMeta: {
+                  askUser: {
+                    questions: [
+                      {
+                        header: "Deploy",
+                        question: "Ship now?",
+                        optionLabels: ["Hold", "Ship"],
+                        optionDetails: ["Other", "Full"],
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          } as never,
+        ],
+      }),
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 2 },
+    }));
+    fake.on("evener/thread/history/items/fetch", () => ({
+      items: [
+        {
+          id: "item_ask_warm",
+          turnId: "turn_1",
+          type: "commandExecution",
+          toolName: "ask_user",
+          callId: "call_warm",
+          status: "completed",
+          transcriptKey: "key_ask_warm",
+          position: { entry: 1, item: 0 },
+          version: 1,
+          argumentsJson: fullArgs,
+        },
+      ],
+    }));
+
+    const bg = acquireBackgroundThread("ref_ask_warm");
+    try {
+      await bg.ready;
+      await settleOutlineWritesForTests();
+
+      const readsBefore = fake.calls.filter((call) => call.method === "thread/read").length;
+      await threadsStore.getState().ensureThread("ref_ask_warm");
+      // Foreground restore reuses the complete cached outline with zero wire reads.
+      expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(readsBefore);
+
+      // Automatic ask_user hydration runs on the restored model and updates AskDock.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const state = askDockStore.getState().byRef.get("ref_ask_warm");
+      const q = state?.batches[0]?.questions[0];
+      expect(q?.options.map((o) => o.label)).toEqual(["Ship", "Hold"]);
+      expect(q?.options[0]?.recommended).toBe(true);
+      threadsStore.getState().releaseThread("ref_ask_warm");
+    } finally {
+      await bg.release();
+    }
   });
 });
