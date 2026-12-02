@@ -1687,6 +1687,72 @@ test("a newline-ended caption reaches the launch verbatim and still travels with
   expect(projectA.fields.getState().prompt.endsWith("first line\n\nsecond line")).toBe(false);
 });
 
+test("a carried caption keeps its final newline in the launch prompt", async () => {
+  const postMessage = stubIPhoneHost();
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-final-newline-a");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+  await visitSpawnURL("/new?dir=/tmp/share-final-newline-b");
+  await visitSpawnURL("/new?dir=/tmp/share-final-newline-a");
+
+  act(() =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({ type: "shareText", path: "/new", id: "final-newline", text: "carried line\n" }),
+      }),
+    ),
+  );
+  const projectA = completionDraft("/tmp/share-final-newline-a");
+  await waitFor(() => expect(pendingShareIds(projectA)).toEqual(["final-newline"]));
+
+  await setWorkingDir(user, "/tmp/share-final-newline-b");
+  await settled();
+
+  const projectB = completionDraft("/tmp/share-final-newline-b");
+  expect(projectB.fields.getState().prompt).toBe("carried line\n");
+  expect(pendingShareIds(projectB)).toEqual(["final-newline"]);
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    input: [{ type: "text", text: "carried line\n" }],
+  });
+  await act(async () => started.resolve(startResponse("local:final-newline")));
+  await waitFor(() =>
+    expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "final-newline" }]),
+  );
+});
+
+test("a hard-broken caption still travels with the caption after it", async () => {
+  stubIPhoneHost();
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-hardbreak-a");
+  renderSpawn(readyClient());
+  await settled();
+  await visitSpawnURL("/new?dir=/tmp/share-hardbreak-b");
+  await visitSpawnURL("/new?dir=/tmp/share-hardbreak-a");
+
+  for (const share of [
+    { type: "shareText", path: "/new", id: "hardbreak-caption", text: "first line  \n" },
+    { type: "shareText", path: "/new", id: "after-break", text: "second line" },
+  ])
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
+
+  const projectA = completionDraft("/tmp/share-hardbreak-a");
+  await waitFor(() => expect(pendingShareIds(projectA)).toEqual(["hardbreak-caption", "after-break"]));
+
+  await setWorkingDir(user, "/tmp/share-hardbreak-b");
+  await settled();
+
+  const projectB = completionDraft("/tmp/share-hardbreak-b");
+  expect(projectB.fields.getState().prompt).toContain("first line");
+  expect(projectB.fields.getState().prompt).toContain("second line");
+  expect(pendingShareIds(projectB)).toEqual(["hardbreak-caption", "after-break"]);
+});
+
 test("deleting one of two staged captions detaches both from redelivery", async () => {
   stubIPhoneHost();
   window.history.pushState({}, "", "/new?dir=/tmp/share-two-detached");

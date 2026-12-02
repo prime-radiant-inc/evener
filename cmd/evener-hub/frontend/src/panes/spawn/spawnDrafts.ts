@@ -243,6 +243,25 @@ function trackShareCaptions(
   cwd: string,
 ): readonly PendingShare[] {
   if (!fields.pendingShares.some((share) => share.start !== null && share.text !== null)) return fields.pendingShares;
+  // A block appended after this prompt replaces the prompt's trailing
+  // whitespace with its separator, so the edit is an append at that boundary
+  // rather than a change inside the last caption.
+  const trimmedLength = fields.prompt.replace(/\s+$/, "").length;
+  if (trimmedLength < fields.prompt.length && prompt.startsWith(fields.prompt.slice(0, trimmedLength))) {
+    const detached: string[] = [];
+    const pendingShares = fields.pendingShares.flatMap((share) => {
+      if (share.start === null || share.text === null) return [share];
+      if (share.start >= trimmedLength) {
+        if (shareRidesFiles(share)) return [{ ...share, text: null, start: null }];
+        detached.push(share.id);
+        return [];
+      }
+      const text = prompt.slice(share.start, Math.min(share.start + share.text.length, trimmedLength));
+      return [{ ...share, text, start: share.start }];
+    });
+    if (detached.length > 0) recordDetachedShares(detached, cwd);
+    return pendingShares;
+  }
   const prefix = replacedRange?.start ?? sharedPrefixLength(fields.prompt, prompt);
   const oldEnd = replacedRange?.end ?? fields.prompt.length - sharedSuffixLength(fields.prompt, prompt, prefix);
   const delta = prompt.length - fields.prompt.length;
@@ -317,9 +336,14 @@ interface CarriedShareBlock {
 /** Appends every block to the destination prompt and re-anchors the shares at
  * the offsets they landed on. */
 function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[]): void {
-  // A caption keeps its own trailing whitespace, but the join replaces it with
-  // the separator, exactly as appending the blocks one at a time would.
-  const joined = blocks.map((entry) => ({ entry, block: entry.addition.replace(/\s+$/, "") }));
+  // A block keeps its own trailing whitespace: the separator between two
+  // blocks replaces it, exactly as appending them one at a time would, and the
+  // last block has no separator after it.
+  const last = blocks.map((entry) => entry.addition !== "").lastIndexOf(true);
+  const joined = blocks.map((entry, index) => ({
+    entry,
+    block: index === last ? entry.addition : entry.addition.replace(/\s+$/, ""),
+  }));
   const addition = joined
     .map((entry) => entry.block)
     .filter((block) => block !== "")
