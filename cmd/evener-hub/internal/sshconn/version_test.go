@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -233,6 +234,192 @@ func TestStartStoppedHubEndpointOnly(t *testing.T) {
 			t.Fatalf("settle pending start = (%+v, fresh=%t, err=%v, starts=%d, pending=%+v)", got, fresh, err, ep.starts, m.pendingRestart(host.Name))
 		}
 	})
+}
+
+// TestEnsureRefusesPreEndpointAndRunningIncompatibleBeforeDeploy proves that
+// automatic Connect deploy checks endpoint capability and running-hub
+// replaceability BEFORE building or writing any binary:
+//   - an existing pre-endpoint hub (running or stopped) returns
+//     ErrEndpointMigration with zero writes;
+//   - an endpoint-capable hub already running an incompatible protocol returns
+//     ErrEndpointMigration with zero writes;
+//   - fresh installs (ExecutableMissing) and stopped endpoint-capable hubs
+//     continue to upgrade and start cleanly.
+func TestEnsureRefusesPreEndpointAndRunningIncompatibleBeforeDeploy(t *testing.T) {
+	const targetPath = "/opt/evener/bin/evener"
+	writeStage := func(_ context.Context, _, _, out string) error {
+		return os.WriteFile(out, []byte("controller-binary"), 0o700)
+	}
+
+	for _, tc := range []struct {
+		name             string
+		missing          bool
+		diskSchema       int
+		diskProtocol     string
+		diskVersion      string
+		endpointState    string
+		liveIncompatible bool
+		wantErr          error
+		wantWrites       int
+		wantStarts       int
+	}{
+		{
+			name:             "pre-endpoint running hub refuses before writing",
+			diskSchema:       0,
+			diskProtocol:     "evener-appwire-v5",
+			diskVersion:      "v0.3.6",
+			endpointState:    "running",
+			liveIncompatible: true,
+			wantErr:          ErrEndpointMigration,
+			wantWrites:       0,
+			wantStarts:       0,
+		},
+		{
+			name:          "pre-endpoint stopped hub refuses before writing",
+			diskSchema:    0,
+			diskProtocol:  "evener-appwire-v5",
+			diskVersion:   "v0.3.6",
+			endpointState: "stopped",
+			wantErr:       ErrEndpointMigration,
+			wantWrites:    0,
+			wantStarts:    0,
+		},
+		{
+			name:             "endpoint-capable running incompatible hub refuses before writing",
+			diskSchema:       1,
+			diskProtocol:     "evener-appwire-v5",
+			diskVersion:      "v0.3.10",
+			endpointState:    "running",
+			liveIncompatible: true,
+			wantErr:          ErrEndpointMigration,
+			wantWrites:       0,
+			wantStarts:       0,
+		},
+		{
+			name:          "fresh install deploys and starts cleanly",
+			missing:       true,
+			endpointState: "stopped",
+			wantErr:       nil,
+			wantWrites:    1,
+			wantStarts:    1,
+		},
+		{
+			name:          "stopped endpoint-capable older-protocol hub upgrades and starts cleanly",
+			diskSchema:    1,
+			diskProtocol:  "evener-appwire-v5",
+			diskVersion:   "v0.3.10",
+			endpointState: "stopped",
+			wantErr:       nil,
+			wantWrites:    1,
+			wantStarts:    1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: targetPath}
+			missing := tc.missing
+			diskSchema := tc.diskSchema
+			diskProtocol := tc.diskProtocol
+			diskVersion := tc.diskVersion
+			state := tc.endpointState
+			runningVersion := tc.diskVersion
+			var builds, writes, starts, records int
+
+			fr := &fakeRunner{
+				runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+					switch classifyRemote(argv) {
+					case opUnameKernel:
+						return []byte("Linux\n"), nil
+					case opUnameArch:
+						return []byte("x86_64\n"), nil
+					case opUserID:
+						return []byte("1000\n"), nil
+					case opEnvironment:
+						return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
+					case opResolveExec:
+						return []byte(targetPath + "\n"), nil
+					case opPresenceProbe, opRunnableProbe:
+						if missing {
+							return nil, exitStatus(t, 1)
+						}
+						return nil, nil
+					case opLaunchCheck:
+						if missing {
+							return nil, exitStatus(t, 127)
+						}
+						return []byte(fmt.Sprintf(`{"hub_endpoint_schema":%d,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, diskSchema, diskProtocol, diskVersion)), nil
+					case opHubEndpoint:
+						report := remoteEndpointFixture("/home/dev/.config/evener/hub.toml", "127.0.0.1:9180", "boot-1")
+						report.State = state
+						if state == "stopped" {
+							report.Running = nil
+						} else {
+							report.Running.Version = runningVersion
+							report.Running.StartedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+						}
+						return []byte(mustEndpointJSON(t, report)), nil
+					case opBinaryInstall:
+						writes++
+						missing = false
+						diskSchema = 1
+						diskProtocol = appwire.ProtocolVersion
+						diskVersion = "controller-build"
+						return nil, nil
+					case opRelaunch:
+						starts++
+						state = "running"
+						runningVersion = diskVersion
+						return nil, nil
+					default:
+						return nil, nil
+					}
+				},
+				startFn: func(context.Context, []string, io.Writer) (Stdio, error) {
+					if state != "running" {
+						return nil, errors.New("no listener")
+					}
+					if tc.liveIncompatible && runningVersion != "controller-build" {
+						return initializeReplyBridge(func(request appwire.Request) appwire.Message {
+							return appwire.ErrorMessage(request.ID, legacyIncompatibleRefusal("evener-appwire-v5"))
+						}), nil
+					}
+					return newFakeBridge(appwire.ProtocolVersion).stdio, nil
+				},
+			}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{
+				controllerVersionOverride: "controller-build",
+				BuildBinary: func(ctx context.Context, goos, goarch, out string) error {
+					builds++
+					return writeStage(ctx, goos, goarch, out)
+				},
+				sleep: func(context.Context, time.Duration) error { return nil },
+			})
+			m.SetEnsureDeployHook(func(hostreg.Host) (func(error), error) {
+				records++
+				return func(error) {}, nil
+			})
+			m.SetEnsureRestartHook(func(hostreg.Host) (func(error), error) {
+				records++
+				return func(error) {}, nil
+			})
+
+			ch, err := m.Ensure(t.Context(), host.Name)
+			if tc.wantErr != nil {
+				if ch != nil || !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Ensure = (%v, %v), want error %v", ch, err, tc.wantErr)
+				}
+				if builds != 0 || writes != 0 || starts != 0 || records != 0 {
+					t.Fatalf("side effects before refusal: builds=%d writes=%d starts=%d records=%d, want all 0", builds, writes, starts, records)
+				}
+				return
+			}
+			if err != nil || ch == nil {
+				t.Fatalf("Ensure = (%v, %v), want attached channel", ch, err)
+			}
+			if writes != tc.wantWrites || starts != tc.wantStarts {
+				t.Fatalf("writes=%d starts=%d, want %d/%d", writes, starts, tc.wantWrites, tc.wantStarts)
+			}
+		})
+	}
 }
 
 func TestReconnectNeverStartsAStoppedHub(t *testing.T) {

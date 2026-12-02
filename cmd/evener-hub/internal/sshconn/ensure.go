@@ -704,7 +704,7 @@ func (a *ensureAttempt) decide() error {
 	m, host, facts := a.m, a.host, a.facts
 	// Every non-fresh management action requires a hub_endpoint_schema==1
 	// binary; older binaries return ErrEndpointMigration cleanly.
-	if !facts.ExecutableMissing && !a.liveIncompatible {
+	if !facts.ExecutableMissing {
 		if err := endpointCapability(host, facts); err != nil {
 			if a.preflight.launchErr != nil {
 				return fmt.Errorf("%w: %w", err, a.preflight.launchErr)
@@ -716,6 +716,10 @@ func (a *ensureAttempt) decide() error {
 	hubPresent := !facts.ExecutableMissing && a.report.State != "stopped"
 
 	a.deploy, a.restart = m.ensureDecision(host.Name, facts, a.liveIncompatible, hubPresent)
+	if a.deploy && a.restart && a.report.State == "running" {
+		return fmt.Errorf("%w: %w: host %q hub is already running and does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host",
+			ErrEndpointMigration, ErrRestart, host.Name)
+	}
 	if !a.deploy && a.preflight.launchErr != nil {
 		return a.preflight.launchErr
 	}

@@ -237,10 +237,10 @@ func TestEnsureOlderProtocolHostRecovers(t *testing.T) {
 					}
 					return
 				}
-				// A running hub speaking an older protocol cannot be killed over SSH;
-				// Ensure stages the build and refuses with ErrEndpointMigration.
-				if ch != nil || !errors.Is(err, ErrEndpointMigration) || attempts != 1 || effects.builds != 1 || effects.records != 1 || effects.writes != 1 {
-					t.Fatalf("running older-protocol refusal: ch=%v err=%v attempts=%d effects=%+v", ch, err, attempts, effects)
+				// A running hub speaking an older protocol cannot be replaced over SSH;
+				// Ensure refuses with ErrEndpointMigration before writing to disk.
+				if ch != nil || !errors.Is(err, ErrEndpointMigration) || attempts != 1 || *effects != (connectEffects{}) {
+					t.Fatalf("running older-protocol refusal: ch=%v err=%v attempts=%d effects=%+v, want zero side effects", ch, err, attempts, effects)
 				}
 			})
 		}
@@ -333,14 +333,14 @@ func TestEnsureAncientDiskAndRunningHubUpgrades(t *testing.T) {
 	}
 	m, effects := compatibleConnectManager(t, fr, Options{controllerVersionOverride: "controller-build", BuildBinary: writeStageBinary})
 	ch, err := m.Ensure(t.Context(), "alpha")
-	// Without process-table kill scraping, a running pre-endpoint hub gets its
-	// disk binary upgraded and refuses restart with ErrEndpointMigration.
-	if ch != nil || !errors.Is(err, ErrEndpointMigration) || attempts != 1 || effects.builds != 1 || effects.records != 1 || effects.writes != 1 {
-		t.Fatalf("ancient running host refusal: ch=%v err=%v attempts=%d effects=%+v disk=%s/%s running=%s",
+	// A running pre-endpoint hub refuses with ErrEndpointMigration before any
+	// build or write runs on disk.
+	if ch != nil || !errors.Is(err, ErrEndpointMigration) || attempts != 1 || *effects != (connectEffects{}) {
+		t.Fatalf("ancient running host refusal: ch=%v err=%v attempts=%d effects=%+v disk=%s/%s running=%s, want zero side effects",
 			ch, err, attempts, effects, diskProtocol, diskVersion, runningVersion)
 	}
-	if diskProtocol != appwire.ProtocolVersion || diskVersion != "controller-build" {
-		t.Fatalf("fixture did not upgrade disk binary: disk=%s/%s", diskProtocol, diskVersion)
+	if diskProtocol != "evener-appwire-v5" || diskVersion != "old-build" {
+		t.Fatalf("pre-endpoint disk binary was overwritten before refusal: disk=%s/%s", diskProtocol, diskVersion)
 	}
 }
 
@@ -365,22 +365,12 @@ func TestEnsureLiveOlderHubWithNewerDiskRefuses(t *testing.T) {
 }
 
 func TestDeployRevalidatesInstalledProtocolBeforeWriting(t *testing.T) {
-	diskProtocol := appwire.ProtocolVersion
-	fr := deployRunner(t, func(int) ([]byte, error) {
+	diskProtocol := "evener-appwire-v5"
+	fr, ep := deployRunnerForFixture(t, "linux", "amd64", func(int) ([]byte, error) {
 		return []byte(fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":%q,"version":"controller-build","launch_flags":["api-log"]}`, diskProtocol)), nil
-	}, func(int) ([]byte, error) {
-		return []byte(`{"version":"old-running","mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":"2026-01-01T00:00:00Z"}`), nil
-	})
-	attempts := 0
-	fr.startFn = func(context.Context, []string, io.Writer) (Stdio, error) {
-		attempts++
-		if attempts > 1 {
-			return newFakeBridge(appwire.ProtocolVersion).stdio, nil
-		}
-		return initializeReplyBridge(func(request appwire.Request) appwire.Message {
-			return appwire.ErrorMessage(request.ID, legacyIncompatibleRefusal("evener-appwire-v5"))
-		}), nil
-	}
+	}, nil)
+	ep.stopped = true
+	ep.version = "controller-build"
 	m, effects := compatibleConnectManager(t, fr, Options{
 		controllerVersionOverride: "controller-build",
 		BuildBinary: func(ctx context.Context, goos, goarch, out string) error {

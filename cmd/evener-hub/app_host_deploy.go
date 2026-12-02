@@ -884,23 +884,25 @@ func (r *opRun) fail(err error) {
 }
 
 func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) (string, error) {
-	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
-		return r.work.token.TargetPath, nil
-	}
-	lp := runningLaunchPath(plan.beforeProbe)
-	if target := launchPathForDeployTarget(canUseInPlacePush, lp); target != "" && target == r.work.token.TargetPath {
-		return r.work.token.TargetPath, nil
-	}
-	if !canUseInPlacePush {
+	target := strings.TrimSpace(r.work.token.TargetPath)
+	if !canUseInPlacePush && strings.TrimSpace(r.work.entry.EvenerPath) == "" {
 		launcher, verified, err := r.m.resolveManagedBackingLauncher(r.ctx, r.work.entry, plan.beforeProbe)
 		if err != nil {
 			return "", err
 		}
-		if verified && sameCleanPath(launcher, r.work.token.TargetPath) {
-			return r.work.token.TargetPath, nil
+		if verified {
+			if target != "" && !sameCleanPath(launcher, target) {
+				return "", fmt.Errorf("%w: confirmed deploy target %q does not match managed launcher %q",
+					errTargetPathMismatch, target, launcher)
+			}
+			target = launcher
 		}
 	}
-	return "", nil
+	if plan.restartFollows && !r.m.deployTargetMatchesRunning(r.ctx, r.work.entry, target, plan.beforeProbe) {
+		return "", fmt.Errorf("%w: host %q is running a hub from %q, which deploy target %q cannot update in place; update evener_path in Host Settings or stop the running hub before deploying",
+			errTargetPathMismatch, r.work.entry.Name, runningLaunchPath(plan.beforeProbe), target)
+	}
+	return target, nil
 }
 
 // deploy pushes the controller's build, then runs the planned restart when the

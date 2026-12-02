@@ -143,20 +143,18 @@ func TestInstallerMovedChannelRefusalNamesThePushPath(t *testing.T) {
 func unstampedRefusal(t *testing.T, opts Options) error {
 	t.Helper()
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := deployRunner(t,
+	fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 		func(call int) ([]byte, error) {
 			if call == 0 {
 				// The on-disk binary before the deploy.
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
 			// The artifact the deploy wrote: right platform, foreign identity.
 			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"othersha","launch_flags":["api-log"]}`), nil
 		},
-		func(int) ([]byte, error) {
-			return []byte(`{"version":"othersha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		},
+		nil,
 	)
-	modelEndpoint(t, fr, "oldsha", "")
+	ep.stopped = true
 	opts.controllerVersionOverride = "newsha"
 	if opts.sleep == nil {
 		opts.sleep = func(context.Context, time.Duration) error { return nil }
@@ -164,7 +162,6 @@ func unstampedRefusal(t *testing.T, opts Options) error {
 	if opts.BuildBinary == nil {
 		opts.BuildBinary = writeStageBinary
 	}
-	requireProtocolUpgrade(t, fr)
 	m := newTestManager(t, testRegistry(t, host), fr, opts)
 	testDeployRecorder(t, m)
 	testRestartRecorder(t, m)

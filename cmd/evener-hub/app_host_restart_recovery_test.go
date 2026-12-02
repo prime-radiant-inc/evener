@@ -989,6 +989,150 @@ func TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher(t *testing.T) {
 	})
 }
 
+// TestDeployRefusesUnmatchableCustomBasenameAndPassesConfirmedTarget proves
+// that when an attached host with unset evener_path runs from an unsupported
+// custom basename (like /opt/evener-canary) while SSH PATH exposes a separate
+// /usr/local/bin/evener, both Plan and opRun.deploy refuse before writing with
+// HostDiagnosticCodeEvenerPathMismatch (zero builds/writes), and whenever a
+// Deploy plan confirms a target path, opRun.deploy passes that confirmed target
+// through to deployWithSpec instead of letting SSH PATH substitute another path.
+func TestDeployRefusesUnmatchableCustomBasenameAndPassesConfirmedTarget(t *testing.T) {
+	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+
+	const (
+		customCanary    = "/opt/evener-canary"
+		defaultLauncher = "/home/ops/.local/bin/evener"
+		pathBinary      = "/usr/local/bin/evener"
+	)
+
+	t.Run("custom unsupported basename refuses Plan before minting token", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:        endpointBuildA,
+			runningVersion:     endpointBuildA,
+			startedAt:          endpointStartA,
+			restartSupported:   true,
+			pathEvener:         pathBinary,
+			defaultLauncher:    defaultLauncher,
+			launchPath:         customCanary,
+			resolvedLaunchPath: customCanary,
+			resolvePaths: map[string]string{
+				customCanary:    customCanary,
+				defaultLauncher: "/home/ops/.local/share/evener/bin/evener",
+				pathBinary:      pathBinary,
+			},
+		}
+		host := deployTestHost()
+		host.EvenerPath = ""
+		m, manager, store, host := newEndpointHubForHost(t, host, runner, buildinfo.Version)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch no-token", plan, err)
+		}
+		if plan.Diagnostic == nil || plan.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
+			t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, appwire.HostDiagnosticCodeEvenerPathMismatch)
+		}
+		if _, ok := store.OutstandingToken(host.Name); ok {
+			t.Fatal("Plan minted a deploy token for an unmatchable custom basename")
+		}
+		runner.assertState(t, 0, 0, 0, 0, endpointBuildA, endpointStartA)
+	})
+
+	t.Run("opRun.deploy refuses before writing when target cannot update serving binary", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:        endpointBuildA,
+			runningVersion:     endpointBuildA,
+			startedAt:          endpointStartA,
+			restartSupported:   true,
+			pathEvener:         pathBinary,
+			defaultLauncher:    defaultLauncher,
+			launchPath:         defaultLauncher,
+			resolvedLaunchPath: defaultLauncher,
+			resolvePaths: map[string]string{
+				customCanary:    customCanary,
+				defaultLauncher: defaultLauncher,
+				pathBinary:      pathBinary,
+			},
+		}
+		host := deployTestHost()
+		host.EvenerPath = ""
+		m, manager, store, host := newEndpointHubForHost(t, host, runner, buildinfo.Version)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanPlanned == nil || plan.Plan.TargetPath != defaultLauncher {
+			t.Fatalf("Plan = (%+v, %v), want planned with TargetPath=%q", plan, err, defaultLauncher)
+		}
+		// Switch the live probe to report an unmatchable custom basename before Deploy runs.
+		runner.mu.Lock()
+		runner.launchPath = customCanary
+		runner.resolvedLaunchPath = customCanary
+		runner.mu.Unlock()
+		deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+			Name: host.Name, Token: plan.Token, OperationID: "deploy-custom-canary-mismatch",
+		})
+		if err != nil {
+			t.Fatalf("Deploy admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		record := assertOpState(t, store, deploy.ID, hostops.StateFailed)
+		if record.Result == nil || record.Result.Diagnostic == nil || record.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
+			t.Fatalf("record.Result = %+v, want diagnostic %q", record.Result, appwire.HostDiagnosticCodeEvenerPathMismatch)
+		}
+		runner.assertState(t, 0, 0, 0, 0, endpointBuildA, endpointStartA)
+	})
+
+	t.Run("deploy-only plan passes confirmed non-empty target through instead of SSH PATH", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:        endpointBuildB,
+			runningVersion:     endpointBuildB,
+			startedAt:          endpointStartA,
+			restartSupported:   true,
+			pathEvener:         pathBinary,
+			defaultLauncher:    defaultLauncher,
+			launchPath:         customCanary,
+			resolvedLaunchPath: customCanary,
+			resolvePaths: map[string]string{
+				defaultLauncher: defaultLauncher,
+				pathBinary:      pathBinary,
+			},
+		}
+		host := deployTestHost()
+		host.EvenerPath = ""
+		m, manager, store, host := newEndpointHubForHost(t, host, runner, buildinfo.Version)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanPlanned == nil || plan.Plan.RestartFollows {
+			t.Fatalf("deploy-only Plan = (%+v, %v), want planned with RestartFollows=false", plan, err)
+		}
+		if plan.Plan.TargetPath != defaultLauncher {
+			t.Fatalf("Plan.TargetPath = %q, want %q", plan.Plan.TargetPath, defaultLauncher)
+		}
+		deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+			Name: host.Name, Token: plan.Token, OperationID: "deploy-only-confirmed-target",
+		})
+		if err != nil {
+			t.Fatalf("Deploy admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		assertOpState(t, store, deploy.ID, hostops.StateComplete)
+		runner.mu.Lock()
+		wrotePath := runner.lastWriteTarget
+		runner.mu.Unlock()
+		if wrotePath != defaultLauncher {
+			t.Fatalf("pushed write target = %q, want confirmed plan target %q (must never substitute SSH PATH %q)",
+				wrotePath, defaultLauncher, pathBinary)
+		}
+	})
+}
+
 func exitCodeErr(t *testing.T, code int) error {
 	t.Helper()
 	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
@@ -1071,6 +1215,7 @@ type endpointRemoteRunner struct {
 	lastInstallShareDir   string
 	lastInstallBindir     string
 	lastInstallRef        string
+	lastWriteTarget       string
 	missing               bool
 	missingError          error
 	launchError           error
@@ -1158,7 +1303,7 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 			return nil, r.missingError
 		}
 		return nil, nil
-	case strings.Contains(command, "test -d /opt/evener/bin"):
+	case strings.Contains(command, "test -d /opt/evener/bin"), strings.Contains(command, "test -d /home/ops/.local/bin"):
 		return nil, nil
 	case strings.Contains(command, `"${HOME-}/.local/bin/evener"`):
 		if r.defaultLauncher != "" {
@@ -1255,6 +1400,11 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 		}
 		r.diskVersion = string(data)
 		r.missing = false
+		if _, rest, ok := strings.Cut(remote, "mv "); ok {
+			if fields := strings.Fields(rest); len(fields) >= 2 {
+				r.lastWriteTarget = strings.Trim(fields[1], "'\"")
+			}
+		}
 		return nil, nil
 	default:
 		return nil, fmt.Errorf("unexpected remote command: %v", argv)

@@ -1797,18 +1797,16 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 	// host is served on a build the controller never stamped — and the next
 	// reconnect deploys again, so it re-deploys forever while attached.
 	t.Run("a running host left on a build the controller did not stamp", func(t *testing.T) {
-		fr := deployRunner(t,
+		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(call int) ([]byte, error) {
 				if call == 0 {
-					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"othersha","launch_flags":["api-log"]}`), nil
 			},
-			func(int) ([]byte, error) {
-				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-			},
+			nil,
 		)
-		requireProtocolUpgrade(t, fr)
+		ep.stopped = true
 		m := newTestManager(t, testRegistry(t, host), fr, opts)
 		testDeployRecorder(t, m)
 		testRestartRecorder(t, m)
@@ -1856,18 +1854,15 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 // only the prebuild probes: no push, no restart, no start.
 func TestDeployArtifactUnusableIsTerminal(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := deployRunner(t,
+	fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 		func(int) ([]byte, error) {
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 		},
-		func(int) ([]byte, error) {
-			return nil, errors.New("curl: (7) Failed to connect")
-		},
+		nil,
 	)
-	requireProtocolUpgrade(t, fr)
-	// The live protocol mismatch, not an old disk label or failed legacy health
-	// request, authorizes testing the operator artifact's deployment refusal.
-	modelEndpoint(t, fr, "oldsha", "")
+	ep.stopped = true
+	// The older on-disk protocol authorizes testing the operator artifact's
+	// deployment refusal on a stopped endpoint-capable host.
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },
@@ -1911,22 +1906,19 @@ func TestDeployArtifactUnusableIsTerminal(t *testing.T) {
 // is what surfaces, and the runner sees no restart at all.
 func TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := deployRunner(t,
+	fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 		func(call int) ([]byte, error) {
 			if call == 0 {
-				// The on-disk binary before the deploy.
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+				// The on-disk binary before the deploy: older protocol so Ensure deploys.
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
 			// The artifact the deploy wrote: right platform, foreign identity.
 			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"othersha","launch_flags":["api-log"]}`), nil
 		},
-		func(int) ([]byte, error) {
-			// The running hub, and any process restarted onto the wrong artifact,
-			// report the foreign build.
-			return []byte(`{"version":"othersha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		},
+		nil,
 	)
-	requireProtocolUpgrade(t, fr)
+	ep.stopped = true
+	ep.version = "othersha"
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },

@@ -470,6 +470,12 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 			fmt.Sprintf("host %q runs an older hub build that does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host, then plan again", name),
 			"", in.attached, "")
 	}
+	if strategy.restartFollows && !m.deployTargetMatchesRunning(ctx, in.entry, in.target, probe) {
+		return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch,
+			fmt.Sprintf("host %q is running a hub from %q, which deploy target %q cannot update in place; update evener_path in Host Settings or stop the running hub before deploying",
+				name, runningLaunchPath(probe), in.target),
+			"", in.attached, "")
+	}
 	in.strategy = strategy
 	return m.mintPlannedToken(name, in)
 }
@@ -767,6 +773,13 @@ func (m *hubHostManager) resolveDeployTargetForHost(ctx context.Context, entry h
 		}
 	}
 	return resolvedDeployTarget(entry, home, launchPathForDeployTarget(canPush, runningLaunchPath(probe)))
+}
+
+// deployTargetMatchesRunning reports whether updating targetPath updates the
+// executable currently serving the attached remote hub so in-place
+// evener/hub/restart will exec the newly installed build.
+func (m *hubHostManager) deployTargetMatchesRunning(ctx context.Context, entry hostreg.Host, targetPath string, probe hubcore.HostRuntimeProbe) bool {
+	return m.inPlaceTargetMatches(ctx, entry, targetPath, probe.LaunchPath, probe.ResolvedLaunchPath)
 }
 
 // inPlaceTargetMatches reports whether an in-place evener/hub/restart acts on

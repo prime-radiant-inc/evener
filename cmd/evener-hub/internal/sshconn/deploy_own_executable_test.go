@@ -532,22 +532,19 @@ func TestDirtyControllerOwnExecutableMismatchRefusesUnstamped(t *testing.T) {
 	// The host runs the controller's own target, so the deploy is the push the
 	// post-deploy identity read then judges; a hardcoded pair here would make the
 	// test depend on the architecture running it.
-	fr := deployRunnerFor(t, runtime.GOOS, runtime.GOARCH,
+	fr, ep := deployRunnerForFixture(t, runtime.GOOS, runtime.GOARCH,
 		func(call int) ([]byte, error) {
 			if call == 0 {
-				// The on-disk binary before the deploy: this controller's own
-				// dirty build.
-				return []byte(launchCheckJSON(dirtyControllerVersion)), nil
+				// The on-disk binary before the deploy: older protocol so Ensure deploys.
+				return []byte(fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":%q,"launch_flags":["api-log"]}`, dirtyControllerVersion)), nil
 			}
 			// The artifact the deploy wrote: right platform, foreign identity.
 			return []byte(launchCheckJSON("othersha")), nil
 		},
-
-		func(int) ([]byte, error) {
-			return []byte(`{"version":"othersha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		},
+		nil,
 	)
-	requireProtocolUpgrade(t, fr)
+	ep.stopped = true
+	ep.version = "othersha"
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: dirtyControllerVersion,
 		OwnExecutable:             true,

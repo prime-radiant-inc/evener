@@ -267,15 +267,16 @@ func TestEnsureDeployHookRunsUnderTheGateBeforeAnyRemoteWrite(t *testing.T) {
 	reg := testRegistry(t, host)
 	fr := &fakeRunner{
 		runFn: cannedRun(map[remoteOp][]byte{
-			// The on-disk build and the running hub are an older revision, so the
+			// The stopped on-disk build speaks an older protocol, so the
 			// ladder decides to deploy this controller's build.
 			opLaunchCheck: []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`),
 			opHealth:      []byte(`{"version":"oldsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`),
 		}),
 		startFn: goodStartFn(t),
 	}
+	ep := modelEndpoint(t, fr, "oldsha", "")
+	ep.stopped = true
 	gateHeld := make(chan bool, 1)
-	requireProtocolUpgrade(t, fr)
 	m := newTestManager(t, reg, fr, Options{
 		controllerVersionOverride: "newsha",
 		BuildBinary: func(_ context.Context, _, _, out string) error {
@@ -661,22 +662,19 @@ func TestEnsureRestartOnlyRefusesWithoutARecorder(t *testing.T) {
 // are not the refusal's business.
 func TestEnsureDeployRefusesWithoutARecorder(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := deployRunner(t,
+	fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 		func(int) ([]byte, error) {
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"` + appwire.ProtocolVersion + `","version":"oldsha","launch_flags":["api-log"]}`), nil
+			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 		},
-		func(int) ([]byte, error) {
-			return []byte(`{"version":"oldsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		},
+		nil,
 	)
+	ep.stopped = true
 	var commands []string
-	modelEndpoint(t, fr, "oldsha", "")
 	innerRun := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		commands = append(commands, strings.Join(argv, " "))
 		return innerRun(ctx, argv, stdin)
 	}
-	requireProtocolUpgrade(t, fr)
 	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
 
 	_, err := m.Ensure(context.Background(), "alpha")
