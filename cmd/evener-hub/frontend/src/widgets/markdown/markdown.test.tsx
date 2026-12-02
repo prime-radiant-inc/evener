@@ -371,11 +371,13 @@ test("tags long inline code and link labels for in-cell wrapping and leaves shor
     "| # | File | Evidence |",
     "| - | ---- | -------- |",
     "| `9520a74` | `cmd/evener-hub/frontend/src/widgets/markdown/markdown.module.css` | [https://github.com/prime-radiant-inc/evener/blob/main/README.md](https://github.com/prime-radiant-inc/evener/blob/main/README.md) |",
+    "| `ok` | [Authentication configuration guide](https://example.com/auth) | plain prose |",
   ].join("\n");
   const { container } = render(<Markdown source={source} />);
   const codes = Array.from(container.querySelectorAll("tbody code"));
-  expect(codes.map((code) => code.hasAttribute("data-long-token"))).toEqual([false, true]);
-  expect(container.querySelector("tbody a")?.hasAttribute("data-long-token")).toBe(true);
+  expect(codes.map((code) => code.hasAttribute("data-long-token"))).toEqual([false, true, false]);
+  const links = Array.from(container.querySelectorAll("tbody a"));
+  expect(links.map((link) => link.hasAttribute("data-long-token"))).toEqual([true, false]);
 });
 
 // --- windowed live path: link definitions across the split ------------------

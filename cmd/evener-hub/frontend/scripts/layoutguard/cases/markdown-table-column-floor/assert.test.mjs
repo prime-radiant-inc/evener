@@ -51,14 +51,22 @@ function reflowedTable(count, paneWidth, longWidth, shortHeight = 18.2, ch = 8.5
   };
 }
 
-function tokenCell({ nowrapWidth = 40, cellWidth = 120, lines = 1, right = cellWidth + 8 }) {
+function tokenCell({
+  nowrapWidth = 40,
+  cellWidth = 120,
+  lines = 1,
+  right = cellWidth + 8,
+  longestRunWidth = nowrapWidth,
+}) {
   return {
     token: {
       lines,
       maxRight: right,
       width: nowrapWidth,
       nowrapWidth,
+      longestRunWidth,
       cellWidth,
+      cellContentWidth: cellWidth - 16,
       cellRight: cellWidth + 8,
     },
     prose: null,
@@ -103,6 +111,7 @@ const green390 = {
   long: tokenTable(longCells),
   short: tokenTable(shortCodeCells),
   revision: tokenTable([tokenCell({ nowrapWidth: 47, cellWidth: 60, right: 68 })]),
+  label: tokenTable([tokenCell({ nowrapWidth: 240, longestRunWidth: 100, cellWidth: 140, lines: 2, right: 148 })]),
   chipWidth: 185,
   chipRight: 193,
   chipCellRight: 195,
@@ -117,6 +126,7 @@ const green700 = {
   long: tokenTable(longCells, 700),
   short: tokenTable(shortCodeCells, 700),
   revision: tokenTable([tokenCell({ nowrapWidth: 47, cellWidth: 60, right: 68 })], 700),
+  label: tokenTable([tokenCell({ nowrapWidth: 240, longestRunWidth: 100, cellWidth: 140, lines: 2, right: 148 })], 700),
   chipWidth: 276,
   chipRight: 348,
   chipCellRight: 350,
@@ -202,5 +212,13 @@ describe("markdown-table-column-floor assert", () => {
       long: tokenTable([tokenCell({ nowrapWidth: 700, cellWidth: 300, lines: 4, right: 308 }), proseCell(45)]),
     };
     expect(assert([starved]).pass).toBe(false);
+  });
+
+  test("fails when a multiword label column is narrower than its longest word", () => {
+    const splitWords = {
+      ...green390,
+      label: tokenTable([tokenCell({ nowrapWidth: 240, longestRunWidth: 100, cellWidth: 60, lines: 3, right: 68 })]),
+    };
+    expect(assert([splitWords]).pass).toBe(false);
   });
 });

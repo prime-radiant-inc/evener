@@ -26,7 +26,9 @@
         tabular; columns keep their content-sized width),
      6) 2-column report table whose short revision code sits under a narrow `#`
         header beside a competing prose Evidence cell (the revision must stay
-        on one line). -->
+        on one line),
+     7) 2-column table whose multiword link label sits under the same narrow
+        header (its words must keep their word-level width). -->
 <main class="fixtures"></main>
 
 <template id="fixture-template">
@@ -185,6 +187,31 @@
   </div>
 </template>
 
+<!-- A multiword link label under a narrow header: tagging the whole label
+     would lower the column's min-content below its longest word. -->
+<template id="label-template">
+  <div class="tableWrap" data-label-wrap>
+    <table>
+      <thead>
+        <tr>
+          <th align="left">#</th>
+          <th align="left">Evidence</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td align="left"
+            ><a href="https://example.com/auth" target="_blank" rel="noopener noreferrer"
+              >Authentication configuration guide</a
+            ></td
+          >
+          <td align="left">the guide covers the hub and the agent in enough detail to wrap over several lines at phone width, including the session list, the composer, and every pane the phone shell renders</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</template>
+
 <!-- The entity chip as EntityText renders it into a 2-column table cell. -->
 <template id="entity-chip-template">
   <div class="tableWrap" data-entity-wrap>
@@ -219,6 +246,7 @@ const template = document.querySelector("#fixture-template");
 const longTokenTemplate = document.querySelector("#long-token-template");
 const shortCodeTemplate = document.querySelector("#short-code-template");
 const revisionTemplate = document.querySelector("#revision-template");
+const labelTemplate = document.querySelector("#label-template");
 const entityChipTemplate = document.querySelector("#entity-chip-template");
 const fixtureRoot = document.querySelector(".fixtures");
 for (const spec of fixtures) {
@@ -233,6 +261,7 @@ for (const spec of fixtures) {
       longTokenTemplate.content.cloneNode(true),
       shortCodeTemplate.content.cloneNode(true),
       revisionTemplate.content.cloneNode(true),
+      labelTemplate.content.cloneNode(true),
       entityChipTemplate.content.cloneNode(true),
     );
   fixtureRoot.append(fragment);
@@ -302,20 +331,30 @@ function lineRectsOf(node) {
 
 function tokenGeometry(cell, token) {
   const rects = lineRectsOf(token);
-  const probe = token.cloneNode(true);
-  probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";
-  // Inside the cell, not body: .inlineCode is sized in em of the table's own
-  // font context, and a body-level probe would measure a different em.
-  cell.appendChild(probe);
-  const nowrapWidth = probe.getBoundingClientRect().width;
-  probe.remove();
+  // Probes live inside the cell, not body: .inlineCode is sized in em of the
+  // table's own font context, and a body-level probe measures a different em.
+  const nowrapWidthOf = (text) => {
+    const probe = token.cloneNode(true);
+    probe.textContent = text;
+    probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";
+    cell.appendChild(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return width;
+  };
+  const text = token.textContent.trim();
+  const longestRun = text.split(/\s+/).reduce((longest, run) => (run.length > longest.length ? run : longest), "");
   const cellBox = cell.getBoundingClientRect();
+  const cellStyle = getComputedStyle(cell);
   return {
     lines: rects.lines,
     maxRight: rects.maxRight,
     width: rects.maxWidth,
-    nowrapWidth,
+    nowrapWidth: nowrapWidthOf(text),
+    longestRunWidth: nowrapWidthOf(longestRun),
     cellWidth: cellBox.width,
+    cellContentWidth:
+      cellBox.width - (parseFloat(cellStyle.paddingLeft) || 0) - (parseFloat(cellStyle.paddingRight) || 0),
     cellRight: cellBox.right,
   };
 }
@@ -371,6 +410,7 @@ window.measure = () =>
       long: measureTokenTable(fixture.querySelector("[data-long-wrap]")),
       short: measureTokenTable(fixture.querySelector("[data-short-wrap]")),
       revision: measureTokenTable(fixture.querySelector("[data-revision-wrap]")),
+      label: measureTokenTable(fixture.querySelector("[data-label-wrap]")),
       chipWidth: chip.width,
       chipRight: chip.right,
       chipCellRight: chipCellBox.right,

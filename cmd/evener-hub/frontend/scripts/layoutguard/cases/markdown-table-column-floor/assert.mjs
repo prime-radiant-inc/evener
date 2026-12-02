@@ -202,6 +202,23 @@ function shortCodeFailures(label, table) {
   return failures;
 }
 
+// A multiword label must keep a column at least as wide as its longest word, so
+// wrapping happens at spaces instead of inside a word.
+function wordFloorFailures(label, table) {
+  const failures = tableWrapFailures(label, table);
+  table.cells.forEach((cell, i) => {
+    if (!cell.token) return;
+    const t = cell.token;
+    failures.push(...tokenEscapeFailures(label, i, t));
+    if (!(t.cellContentWidth >= t.longestRunWidth - 1)) {
+      failures.push(
+        `${label} cell ${i}: column content is ${t.cellContentWidth.toFixed(1)}px but its longest word needs ${t.longestRunWidth.toFixed(1)}px - words split mid-word`,
+      );
+    }
+  });
+  return failures;
+}
+
 export default function assert(measurements) {
   const failures = [];
   const reasons = [];
@@ -215,6 +232,7 @@ export default function assert(measurements) {
       ...longTokenFailures(`${label} long-token table`, m.long),
       ...shortCodeFailures(`${label} short-code table`, m.short),
       ...shortCodeFailures(`${label} revision table`, m.revision),
+      ...wordFloorFailures(`${label} label table`, m.label),
     );
     // 2-column entity table always stays tabular with its chip contained.
     failures.push(...tabularFailures(`${label} entity table`, m.entity, m.paneWidth));
@@ -231,11 +249,13 @@ export default function assert(measurements) {
     const tokenLines = m.long.cells.filter((c) => c.token).map((c) => c.token.lines);
     const proseWidth = m.long.cells.find((c) => c.prose)?.prose.width ?? 0;
     const revision = m.revision.cells[0]?.token;
+    const labelToken = m.label.cells[0]?.token;
     reasons.push(
       `${label}: 8-col ${wideSummary}, entity chip ${m.chipWidth.toFixed(1)}px inside ${m.chipCellRight.toFixed(1)}px cell, ` +
         `long tokens ${m.long.wrapScrollWidth}/${m.long.wrapClientWidth}px scroll/client on ${tokenLines.join("+")} lines, ` +
         `prose col ${proseWidth.toFixed(0)}px, short-code cols ${m.short.colWidths.map((w) => w.toFixed(0)).join("/")}, ` +
-        `revision token ${revision.width.toFixed(0)}px/${revision.nowrapWidth.toFixed(0)}px on ${revision.lines} line`,
+        `revision token ${revision.width.toFixed(0)}px/${revision.nowrapWidth.toFixed(0)}px on ${revision.lines} line, ` +
+        `label col ${labelToken.cellContentWidth.toFixed(0)}px for a ${labelToken.longestRunWidth.toFixed(0)}px word`,
     );
   }
   if (failures.length > 0) return { pass: false, reason: failures.join("; ") };

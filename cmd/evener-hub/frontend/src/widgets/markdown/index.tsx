@@ -47,15 +47,20 @@ const CLASS = {
 // text into ~2-3 character strips. Narrower tables (<= 4 columns) stay tabular.
 const REFLOW_MIN_COLUMNS = 5;
 
-// A token this long is a repo path or URL, which must wrap inside a table cell
-// instead of widening its column. Shorter inline code (ids, statuses, commit
-// revisions) keeps its word-level min-content so its column stays content-sized.
+// An unbroken run this long is a repo path or URL, which must wrap inside a
+// table cell instead of widening its column. Shorter runs (ids, statuses, commit
+// revisions, the words of a multiword label) keep their word-level min-content
+// so their column stays content-sized.
 const LONG_TOKEN_MIN_CHARS = 24;
 
 const LONG_TOKEN_ATTR = "data-long-token";
 
+function longestRunLength(text: string): number {
+  return text.split(/\s+/).reduce((longest, run) => Math.max(longest, run.length), 0);
+}
+
 function longTokenAttr(text: string): string {
-  return text.length >= LONG_TOKEN_MIN_CHARS ? ` ${LONG_TOKEN_ATTR}=""` : "";
+  return longestRunLength(text) >= LONG_TOKEN_MIN_CHARS ? ` ${LONG_TOKEN_ATTR}=""` : "";
 }
 
 function escapeHtml(value: string): string {
