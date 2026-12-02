@@ -3823,7 +3823,6 @@ Underlying Go kind: `string` (no struct fields).
 | `id` | string |  |  |
 | `category` | [appwire.ProvisionCategory](#provisioncategory) |  |  |
 | `label` | string |  |  |
-| `detail` | string | yes |  |
 | `kind` | string | yes |  |
 | `action` | [appwire.ProvisionPlanAction](#provisionplanaction) |  |  |
 | `defaultSelected` | bool |  |  |

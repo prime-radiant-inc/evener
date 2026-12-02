@@ -802,6 +802,181 @@ func TestProvisionPlan_ProviderDigestLookupFoldsCase(t *testing.T) {
 	}
 }
 
+// TestProvisionPlan_MarketplaceNameFoldsCase pins case-folded marketplace
+// matching: a host that spells a marketplace differently from the controller
+// holds the same registration, never an add the host would refuse.
+func TestProvisionPlan_MarketplaceNameFoldsCase(t *testing.T) {
+	inspect := freshPlanInspect()
+	inspect.Marketplaces = []appwire.MarketplaceEntry{{
+		Name:   "M",
+		Source: appwire.MarketplaceSourceInput{Kind: "github", Repo: "owner/repo"},
+	}}
+	fixture := newProvisionPlanFixture(t, true, inspect)
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	item := wantPlanItem(t, planItemsByID(resp.Items), "marketplace:m")
+	if item.Action != appwire.ProvisionPlanUnchanged || item.CanSelect {
+		t.Fatalf("marketplace:m = %+v, want unchanged against the host's M entry", item)
+	}
+}
+
+// TestProvisionPlan_LegacyPartialReadFailureSkipsOnlyFailedCategory pins the
+// v7 fallback's fail-soft reads: a category the older host cannot answer is an
+// explicit unselectable skip, never a misleading add or a false "no instance
+// on the host", while every healthy sibling category still plans accurately.
+func TestProvisionPlan_LegacyPartialReadFailureSkipsOnlyFailedCategory(t *testing.T) {
+	answers := legacyPlanAnswers()
+	delete(answers, appwire.MethodEvenerInstanceList)
+	delete(answers, appwire.MethodEvenerSettingsAgentsDocGet)
+	client, calls := legacyPlanRemote(t, answers)
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, legacyHandshake("0.9.0", false))
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan(partial v7 host): %v", err)
+	}
+	if len(resp.Warnings) == 0 {
+		t.Fatal("a partial v7 read produced no warnings")
+	}
+	items := planItemsByID(resp.Items)
+	if item := wantPlanItem(t, items, "agents-doc"); item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+		t.Fatalf("agents-doc = %+v, want an unselectable skip after its read failed", item)
+	}
+	credentials := 0
+	for _, item := range resp.Items {
+		if item.Category != appwire.ProvisionCategoryCredentials {
+			continue
+		}
+		credentials++
+		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+			t.Fatalf("%s = %+v, want an unselectable skip after the instance list read failed", item.ID, item)
+		}
+	}
+	if credentials == 0 {
+		t.Fatal("plan carries no credential rows to check")
+	}
+	if item := wantPlanItem(t, items, "marketplace:m"); item.Action != appwire.ProvisionPlanUnchanged {
+		t.Fatalf("marketplace:m action = %q, want unchanged from the healthy v7 listing", item.Action)
+	}
+	if item := wantPlanItem(t, items, "plugin:p@m"); item.Action != appwire.ProvisionPlanUnchanged {
+		t.Fatalf("plugin:p@m action = %q, want unchanged from the healthy v7 listing", item.Action)
+	}
+	for _, id := range []string{"launch:model", "launch:sandbox", "launch:env"} {
+		if item := wantPlanItem(t, items, id); item.Action != appwire.ProvisionPlanUnchanged {
+			t.Fatalf("%s action = %q, want unchanged from the healthy v7 launch layer", id, item.Action)
+		}
+	}
+}
+
+// TestProvisionPlan_LegacyMarketplaceOrPluginReadFailureSkipsThoseCategories
+// pins the two listing failures that share the plugin category: an unread
+// marketplace list skips every plugin whose marketplace was never seen, while
+// an unread plugin list skips the plugin rows and leaves marketplaces intact.
+func TestProvisionPlan_LegacyMarketplaceOrPluginReadFailureSkipsThoseCategories(t *testing.T) {
+	for name, missing := range map[string]string{
+		"marketplaces": appwire.MethodEvenerMarketplaceList,
+		"plugins":      appwire.MethodEvenerPluginList,
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers := legacyPlanAnswers()
+			delete(answers, missing)
+			client, calls := legacyPlanRemote(t, answers)
+			fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, legacyHandshake("0.9.0", false))
+
+			resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+			if err != nil {
+				t.Fatalf("Plan(partial v7 host): %v", err)
+			}
+			if len(resp.Warnings) == 0 {
+				t.Fatal("a partial v7 read produced no warnings")
+			}
+			items := planItemsByID(resp.Items)
+			if item := wantPlanItem(t, items, "agents-doc"); item.Action != appwire.ProvisionPlanConflict {
+				t.Fatalf("agents-doc action = %q, want the healthy v7 conflict", item.Action)
+			}
+			switch name {
+			case "marketplaces":
+				if item := wantPlanItem(t, items, "marketplace:m"); item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+					t.Fatalf("marketplace:m = %+v, want an unselectable skip after its read failed", item)
+				}
+				if item := wantPlanItem(t, items, "plugin:p@m"); item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+					t.Fatalf("plugin:p@m = %+v, want an unselectable skip because its marketplace was never seen", item)
+				}
+			case "plugins":
+				if item := wantPlanItem(t, items, "plugin:p@m"); item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+					t.Fatalf("plugin:p@m = %+v, want an unselectable skip after its read failed", item)
+				}
+				if item := wantPlanItem(t, items, "marketplace:m"); item.Action != appwire.ProvisionPlanUnchanged {
+					t.Fatalf("marketplace:m action = %q, want the healthy v7 comparison", item.Action)
+				}
+			}
+		})
+	}
+}
+
+// TestProvisionPlan_LegacyLaunchReadFailureSkipsPortableItems pins that an
+// unread host launch layer leaves portable launch items unselectable instead
+// of reporting them as adds against an empty layer.
+func TestProvisionPlan_LegacyLaunchReadFailureSkipsPortableItems(t *testing.T) {
+	answers := legacyPlanAnswers()
+	delete(answers, appwire.MethodEvenerLaunchGetLayer)
+	client, calls := legacyPlanRemote(t, answers)
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, legacyHandshake("0.9.0", false))
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan(partial v7 host): %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	for _, id := range []string{"launch:model", "launch:sandbox", "launch:env"} {
+		if item := wantPlanItem(t, items, id); item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+			t.Fatalf("%s = %+v, want an unselectable skip after the launch layer read failed", id, item)
+		}
+	}
+	if item := wantPlanItem(t, items, "agents-doc"); item.Action != appwire.ProvisionPlanConflict {
+		t.Fatalf("agents-doc action = %q, want the healthy v7 conflict", item.Action)
+	}
+}
+
+// TestProvisionPlan_LocalLaunchInlineEntriesAreSkipped pins that inline
+// launch.toml mcps and enabled_plugins are reported as explicit unselectable
+// skips, matching the other host-local launch fields.
+func TestProvisionPlan_LocalLaunchInlineEntriesAreSkipped(t *testing.T) {
+	enabledPlugins := []string{"p@m"}
+	local := planLocalState{launch: launchconfig.Layer{
+		MCPs:           []launchconfig.MCPServerSpec{{Name: "local", Command: "run"}},
+		EnabledPlugins: &enabledPlugins,
+	}}
+	items := planItemsByID(planLaunchDefaults(local, planInventory{HostProvisionInspectResponse: freshPlanInspect()}))
+	for _, id := range []string{"launch:mcps", "launch:enabled_plugins"} {
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+			t.Fatalf("%s = %+v, want an unselectable skip", id, item)
+		}
+	}
+}
+
+// TestProvisionPlan_ProviderCredentialExpression pins the expression forms a
+// providers.toml credential value may carry: the advisory fires for a $VAR
+// reference or a $(command) expression, never for a literal.
+func TestProvisionPlan_ProviderCredentialExpression(t *testing.T) {
+	for value, want := range map[string]bool{
+		"sk-literal-key":   false,
+		"$PORTKEY_KEY":     true,
+		"$(pass show key)": true,
+		"Bearer $TOKEN":    true,
+		"cmd:not-prefix":   false,
+		"literal$$only":    false,
+	} {
+		if got := configValueIsExpression(value); got != want {
+			t.Fatalf("configValueIsExpression(%q) = %v, want %v", value, got, want)
+		}
+	}
+}
+
 // fullyPopulatedLaunchLayer sets every launchconfig.Layer field to a value its
 // portability filters keep, so PortableLayerSubset copies everything it can
 // carry.
@@ -842,32 +1017,31 @@ func fullyPopulatedLaunchLayer() launchconfig.Layer {
 }
 
 // TestProvisionPlan_LaunchFieldsMatchPortableLayerSubset pins the closed
-// planLaunchFields table to hostprovision.PortableLayerSubset: every row names
-// a field the subset carries, and the subset carries no field without a row.
+// planLaunchFields table to hostprovision.PortableLayerSubset: every row reads
+// a field the subset carries from a fully populated layer, and the subset
+// carries no field without a row.
 func TestProvisionPlan_LaunchFieldsMatchPortableLayerSubset(t *testing.T) {
 	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(fullyPopulatedLaunchLayer()))
-	value := reflect.ValueOf(portable)
-	pinned := make(map[string]bool, len(planLaunchFields))
-	for _, field := range planLaunchFields {
-		if pinned[field.field] {
-			t.Fatalf("planLaunchFields names %q twice", field.field)
-		}
-		pinned[field.field] = true
-		if !value.FieldByName(field.field).IsValid() {
-			t.Fatalf("planLaunchFields names %q, which appwire.LaunchConfigLayer does not have", field.field)
-		}
-		if !launchValueSet(launchFieldValue(portable, field.field)) {
-			t.Fatalf("planLaunchFields pins %q, but PortableLayerSubset did not carry it from a fully populated layer", field.field)
-		}
+	raw, err := json.Marshal(portable)
+	if err != nil {
+		t.Fatalf("marshal the fully populated portable layer: %v", err)
 	}
-	typ := value.Type()
-	for i := 0; i < typ.NumField(); i++ {
-		name := typ.Field(i).Name
-		if pinned[name] {
-			continue
+	var carried map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &carried); err != nil {
+		t.Fatalf("decode the fully populated portable layer: %v", err)
+	}
+	if len(carried) != len(planLaunchFields) {
+		t.Fatalf("PortableLayerSubset carries %d fields from a fully populated layer, planLaunchFields pins %d", len(carried), len(planLaunchFields))
+	}
+	seen := make(map[uintptr]string, len(planLaunchFields))
+	for _, field := range planLaunchFields {
+		getter := reflect.ValueOf(field.get).Pointer()
+		if previous, ok := seen[getter]; ok {
+			t.Fatalf("planLaunchFields names %q twice", previous)
 		}
-		if launchValueSet(value.Field(i).Interface()) {
-			t.Fatalf("PortableLayerSubset carries %q but planLaunchFields has no row for it", name)
+		seen[getter] = field.name
+		if !launchValueSet(field.get(portable)) {
+			t.Fatalf("planLaunchFields pins %q, but PortableLayerSubset did not carry it from a fully populated layer", field.name)
 		}
 	}
 }

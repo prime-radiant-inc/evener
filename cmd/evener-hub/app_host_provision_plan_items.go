@@ -1,0 +1,688 @@
+package hub
+
+import (
+	"encoding/json"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
+	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/llm/registry"
+)
+
+// planItem seeds an item with the flags its action implies. Every caller may
+// then refine the flags the action does not fix (a conflict is selectable and
+// overwritable; a skip never is).
+func planItem(id string, category appwire.ProvisionCategory, label, kind string, action appwire.ProvisionPlanAction) appwire.ProvisionPlanItem {
+	item := appwire.ProvisionPlanItem{ID: id, Category: category, Label: label, Kind: kind, Action: action}
+	switch action {
+	case appwire.ProvisionPlanAdd:
+		item.DefaultSelected = true
+		item.CanSelect = true
+	case appwire.ProvisionPlanConflict:
+		item.CanSelect = true
+		item.CanOverwrite = true
+	}
+	return item
+}
+
+// markAllRequiresUpgrade turns every item into a requires-upgrade row.
+func markAllRequiresUpgrade(items []appwire.ProvisionPlanItem) []appwire.ProvisionPlanItem {
+	for i := range items {
+		items[i] = markPlanRequiresUpgrade(items[i])
+	}
+	return items
+}
+
+// markPlanRequiresUpgrade turns an item into an unselectable requires-upgrade
+// row: the attached host predates the provisioning bundle, so the category
+// this item belongs to cannot be provisioned on it.
+func markPlanRequiresUpgrade(item appwire.ProvisionPlanItem) appwire.ProvisionPlanItem {
+	item.Action = appwire.ProvisionPlanRequiresUpgrade
+	item.DefaultSelected = false
+	item.CanSelect = false
+	item.CanOverwrite = false
+	item.DefaultOverwrite = false
+	item.Reason = "the remote hub does not serve the host provisioning bundle; upgrade it to provision this item"
+	return item
+}
+
+// markPlanSkip turns an item into an unselectable skip carrying reason.
+func markPlanSkip(item appwire.ProvisionPlanItem, reason string) appwire.ProvisionPlanItem {
+	item.Action = appwire.ProvisionPlanSkip
+	item.DefaultSelected = false
+	item.CanSelect = false
+	item.Reason = reason
+	return item
+}
+
+// markPlanConflict turns an item into a conflict: unselected by default,
+// selectable, and overwritable only on request.
+func markPlanConflict(item appwire.ProvisionPlanItem, reason string) appwire.ProvisionPlanItem {
+	item.Action = appwire.ProvisionPlanConflict
+	item.DefaultSelected = false
+	item.CanSelect = true
+	item.CanOverwrite = true
+	item.DefaultOverwrite = false
+	item.Reason = reason
+	return item
+}
+
+// markPlanUnchanged turns an item into an already-satisfied row.
+func markPlanUnchanged(item appwire.ProvisionPlanItem) appwire.ProvisionPlanItem {
+	item.Action = appwire.ProvisionPlanUnchanged
+	item.DefaultSelected, item.CanSelect = false, false
+	return item
+}
+
+// planProviders compares the controller's authored providers.toml entries with
+// the host's digests. The returned map names, case-folded, every authored
+// provider the plan would add, so a credential can depend on it.
+func planProviders(local planLocalState, inspect planInventory) ([]appwire.ProvisionPlanItem, map[string]string) {
+	if local.readErr != nil || !local.userLayer || local.layer == nil {
+		return nil, nil
+	}
+	remote := make(map[string]appwire.ProvisionProviderDigest, len(inspect.Providers))
+	for _, digest := range inspect.Providers {
+		// The registry resolves provider ids case-insensitively, so an entry
+		// the host spells differently from the author is the same instance.
+		remote[strings.ToLower(digest.Name)] = digest
+	}
+	refusal := ""
+	if inspect.ProvidersWritesRefused {
+		refusal = "the host refuses providers.toml writes"
+		if diagnostics := strings.Join(inspect.ProvidersDiagnostics, "; "); diagnostics != "" {
+			refusal += ": " + diagnostics
+		}
+	}
+	var items []appwire.ProvisionPlanItem
+	adds := make(map[string]string, len(local.layer.Providers))
+	for _, name := range slices.Sorted(maps.Keys(local.layer.Providers)) {
+		provider := local.layer.Providers[name]
+		hostDigest := remote[strings.ToLower(name)]
+		item := planItem("provider:"+name, appwire.ProvisionCategoryProviders, name, "", appwire.ProvisionPlanAdd)
+		item.Advisory = providerAdvisory(provider)
+		switch {
+		case refusal != "":
+			item = markPlanSkip(item, refusal)
+		case hostDigest.SHA256 != "":
+			digest, err := hostprovision.ProviderDigest(name, provider)
+			switch {
+			case err != nil:
+				item = markPlanSkip(item, err.Error())
+			case digest == hostDigest.SHA256:
+				item = markPlanUnchanged(item)
+			default:
+				item = markPlanConflict(item, "the host already defines a different entry for this provider")
+			}
+		case activeImplicitRemoteProvider(inspect.Auth, name):
+			item = markPlanConflict(item, "the host already resolves this instance from an active implicit source")
+		default:
+			adds[strings.ToLower(name)] = name
+		}
+		items = append(items, item)
+	}
+
+	if local.layer.Default != "" {
+		item := planItem("provider-default", appwire.ProvisionCategoryProviders, "default", "", appwire.ProvisionPlanAdd)
+		switch {
+		case refusal != "":
+			item = markPlanSkip(item, refusal)
+		case inspect.ProvidersDefault == local.layer.Default:
+			item = markPlanUnchanged(item)
+		case inspect.ProvidersDefault != "":
+			item = markPlanConflict(item, "the host already sets a different default provider")
+		}
+		items = append(items, item)
+	}
+
+	if len(local.layer.TopGlobs) > 0 {
+		item := planItem("provider-globs", appwire.ProvisionCategoryProviders, "model globs", "", appwire.ProvisionPlanAdd)
+		switch {
+		case refusal != "":
+			item = markPlanSkip(item, refusal)
+		default:
+			digest, err := hostprovision.TopGlobsDigest(local.layer.TopGlobs)
+			switch {
+			case err != nil:
+				item = markPlanSkip(item, err.Error())
+			case inspect.ProviderGlobsSHA256 == digest:
+				item = markPlanUnchanged(item)
+			case inspect.ProviderGlobsSHA256 != "":
+				item = markPlanConflict(item, "the host already defines different top-level model globs")
+			}
+		}
+		items = append(items, item)
+	}
+	return items, adds
+}
+
+// activeImplicitRemoteProvider reports whether the host already resolves name
+// without an authored entry. A live credential source counts, and so does the
+// keyless none/optional-bearer scheme: an authored entry can silently shift
+// both.
+func activeImplicitRemoteProvider(auth []appwire.ProvisionAuthSummary, name string) bool {
+	for _, entry := range auth {
+		if !entry.Implicit || !strings.EqualFold(strings.TrimSpace(entry.Instance), name) {
+			continue
+		}
+		if entry.ActiveSource != "" && entry.ActiveSource != "none" {
+			return true
+		}
+		switch entry.AuthScheme {
+		case registry.AuthNone, registry.AuthOptionalBearer:
+			return true
+		}
+	}
+	return false
+}
+
+// providerAdvisory warns about an authored credential expression only the
+// remote host can satisfy, without carrying the expression itself.
+func providerAdvisory(provider registry.Provider) string {
+	if providerCredentialExpression(provider) {
+		return "Uses an environment variable or command expression; verify it exists on the remote host."
+	}
+	return ""
+}
+
+func providerCredentialExpression(provider registry.Provider) bool {
+	if configValueIsExpression(provider.APIKey) {
+		return true
+	}
+	for _, name := range provider.APIKeyEnv {
+		if strings.TrimSpace(name) != "" {
+			return true
+		}
+	}
+	for _, value := range provider.CredentialHeaders {
+		if configValueIsExpression(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// configValueIsExpression reports whether value carries a $VAR reference or a
+// $(command) expression: ScanConfigValue strips both from the literal half and
+// rewrites only the $$ escape.
+func configValueIsExpression(value string) bool {
+	_, literal, err := registry.ScanConfigValue(value)
+	return err == nil && literal != strings.ReplaceAll(value, "$$", "$")
+}
+
+// planCredentials joins the controller's credential store to the host's
+// instance summaries. The store holds three shapes: API keys, Google
+// credential documents, and values shaped like a JSON document the registry
+// will not accept as either. Only the first two can be pushed; the third is
+// unselectable. A Codex instance the controller signed in locally is
+// action-needed, because an OAuth login cannot be copied; an unread instance
+// list leaves every credential row an unselectable skip.
+func planCredentials(local planLocalState, inspect planInventory, providerAdds map[string]string) []appwire.ProvisionPlanItem {
+	remote := make(map[string]appwire.ProvisionAuthSummary, len(inspect.Auth))
+	for _, entry := range inspect.Auth {
+		remote[strings.ToLower(strings.TrimSpace(entry.Instance))] = entry
+	}
+	var names []string
+	if local.creds != nil {
+		names = local.creds.Names()
+	}
+	seen := make(map[string]bool, len(names))
+	var items []appwire.ProvisionPlanItem
+	readFailure := inspect.readErrors[appwire.ProvisionCategoryCredentials]
+	for _, name := range names {
+		key := strings.ToLower(name)
+		seen[key] = true
+		value, ok := localCredential(local, name)
+		if !ok {
+			item := planItem("cred:"+name, appwire.ProvisionCategoryCredentials, name, "", appwire.ProvisionPlanSkip)
+			items = append(items, markPlanSkip(item, "the local key was cleared before it could be planned"))
+			continue
+		}
+		kind := classifyStoredCredential(value)
+		action := appwire.ProvisionPlanAdd
+		if kind == credKindUnrecognized {
+			action = appwire.ProvisionPlanSkip
+		}
+		item := planItem("cred:"+name, appwire.ProvisionCategoryCredentials, name, string(kind), action)
+		if action == appwire.ProvisionPlanSkip {
+			item = markPlanSkip(item, "the stored value begins with a brace or bracket, so it cannot be told apart from a credential document and is never copied")
+			items = append(items, item)
+			continue
+		}
+		if readFailure != "" {
+			item = markPlanSkip(item, readFailure)
+			items = append(items, item)
+			continue
+		}
+		if provider, dependent := providerAdds[key]; dependent {
+			item.DependsOn = append(item.DependsOn, "provider:"+provider)
+		}
+		remoteEntry, matched := remote[key]
+		if matched {
+			switch {
+			case remoteEntry.ActiveSource == "providers.toml":
+				item = markPlanSkip(item, "the host resolves this instance from its own providers.toml")
+			case strings.HasPrefix(remoteEntry.ActiveSource, "env:"):
+				item = markPlanSkip(item, "the host resolves this instance from an environment variable")
+			case remoteEntry.ActiveSource == "oauth" || remoteEntry.AuthScheme == registry.AuthOAuthOpenAICodex:
+				item = markPlanSkip(item, "the host signs this instance in through its own OAuth flow")
+			case remoteEntry.ActiveSource == "store" || remoteEntry.HasStoredFile:
+				item = markPlanConflict(item, "the host already stores a credential for this instance")
+			case remoteEntry.ActiveSource == "adc":
+				item = markPlanConflict(item, "the host already resolves ambient ADC; storing this value needs overwrite")
+			}
+		} else if providerAdds[key] == "" {
+			item = markPlanSkip(item, "the host has no instance for this credential and this plan does not provision one")
+		}
+		if kind == credKindGoogleJSON {
+			// A credential document needs explicit opt-in whatever the host
+			// holds: it carries long-lived private material.
+			item.DefaultSelected = false
+		}
+		items = append(items, item)
+	}
+
+	for _, instance := range local.listing.Instances {
+		if instance.Auth != registry.AuthOAuthOpenAICodex || !instance.HasStoredOAuth {
+			continue
+		}
+		key := strings.ToLower(instance.Name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		item := planItem("cred:"+instance.Name, appwire.ProvisionCategoryCredentials, instance.Name, "oauth-codex", appwire.ProvisionPlanActionNeeded)
+		item.InstanceName = instance.Name
+		item.Reason = "Sign in on the host to provision this Codex instance"
+		if provider, dependent := providerAdds[key]; dependent {
+			item.DependsOn = append(item.DependsOn, "provider:"+provider)
+		}
+		if readFailure != "" {
+			item = markPlanSkip(item, readFailure)
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// localCredential reads one store entry. A plan on a hub without a store has
+// no entries at all, so the zero store answers nothing.
+func localCredential(local planLocalState, name string) (string, bool) {
+	if local.creds == nil {
+		return "", false
+	}
+	return local.creds.Get(name)
+}
+
+// planPlugins compares the controller's marketplaces and installed plugins
+// with the host's rows. A directory marketplace is referenced in place and
+// cannot be provisioned remotely; its plugins inherit the skip. An unread
+// marketplace listing skips every plugin whose marketplace was never seen.
+func planPlugins(local planLocalState, inspect planInventory) []appwire.ProvisionPlanItem {
+	if local.pluginsErr != nil {
+		return nil
+	}
+	remoteMarketplaces := make(map[string]appwire.MarketplaceEntry, len(inspect.Marketplaces))
+	for _, entry := range inspect.Marketplaces {
+		remoteMarketplaces[strings.ToLower(entry.Name)] = entry
+	}
+	remotePlugins := make(map[string]appwire.PluginEntry, len(inspect.Plugins))
+	for _, entry := range inspect.Plugins {
+		remotePlugins[strings.ToLower(entry.Plugin+"@"+entry.Marketplace)] = entry
+	}
+	marketplacesErr := inspect.marketplacesErr
+	pluginsErr := inspect.readErrors[appwire.ProvisionCategoryPlugins]
+
+	var items []appwire.ProvisionPlanItem
+	marketplaceAction := make(map[string]appwire.ProvisionPlanAction, len(local.marketplaces))
+	for _, marketplace := range local.marketplaces {
+		nameKey := strings.ToLower(marketplace.Name)
+		item := planItem("marketplace:"+marketplace.Name, appwire.ProvisionCategoryPlugins, marketplace.Name, "marketplace", appwire.ProvisionPlanAdd)
+		switch {
+		case marketplacesErr != "":
+			item = markPlanSkip(item, marketplacesErr)
+		case !portableMarketplaceKind(marketplace.Source.Kind):
+			item = markPlanSkip(item, "a locally referenced marketplace cannot be provisioned remotely")
+		default:
+			if existing, ok := remoteMarketplaces[nameKey]; ok {
+				if sameMarketplaceSource(marketplace.Source, existing.Source) {
+					item = markPlanUnchanged(item)
+				} else {
+					item = markPlanConflict(item, "the host registers a different source under this marketplace name")
+				}
+			}
+		}
+		marketplaceAction[nameKey] = item.Action
+		items = append(items, item)
+	}
+
+	for _, plugin := range local.plugins {
+		id := "plugin:" + plugin.Plugin + "@" + plugin.Marketplace
+		item := planItem(id, appwire.ProvisionCategoryPlugins, plugin.Plugin+"@"+plugin.Marketplace, "plugin", appwire.ProvisionPlanAdd)
+		switch {
+		case pluginsErr != "":
+			item = markPlanSkip(item, pluginsErr)
+		case marketplacesErr != "":
+			item = markPlanSkip(item, marketplacesErr)
+		default:
+			action, known := marketplaceAction[strings.ToLower(plugin.Marketplace)]
+			if !known || action == appwire.ProvisionPlanSkip {
+				item = markPlanSkip(item, "its marketplace is a local directory that cannot be provisioned remotely")
+			} else if existing, ok := remotePlugins[strings.ToLower(plugin.Plugin+"@"+plugin.Marketplace)]; ok {
+				if existing.Enabled == plugin.Enabled && existing.AutoUpgrade == plugin.AutoUpgrade {
+					item = markPlanUnchanged(item)
+				} else {
+					item = markPlanConflict(item, "the host has this plugin installed with different settings")
+				}
+			} else if action == appwire.ProvisionPlanAdd {
+				item.DependsOn = append(item.DependsOn, "marketplace:"+plugin.Marketplace)
+			}
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// portableMarketplaceKind reports whether a marketplace source kind can be
+// reconstructed on another host.
+func portableMarketplaceKind(kind string) bool {
+	switch kind {
+	case "github", "url", "git-subdir":
+		return true
+	}
+	return false
+}
+
+// sameMarketplaceSource compares two registrations with secret URL parts
+// stripped, so a clone URL carrying credentials does not read as a difference
+// while its credential-free identity does.
+func sameMarketplaceSource(a, b appwire.MarketplaceSourceInput) bool {
+	return a.Kind == b.Kind &&
+		scrubMarketplacePart(a.Repo) == scrubMarketplacePart(b.Repo) &&
+		scrubMarketplacePart(a.URL) == scrubMarketplacePart(b.URL) &&
+		a.Path == b.Path && a.Ref == b.Ref && a.Sha == b.Sha
+}
+
+// planAgentsDoc compares the controller's personal AGENTS.md with the host's
+// digest. Different instructions are a conflict, not an add; an unread document
+// is an unselectable skip.
+func planAgentsDoc(local planLocalState, inspect planInventory) []appwire.ProvisionPlanItem {
+	if local.agentsErr != nil || !local.agentsDoc.Exists || local.agentsDoc.Content == "" {
+		return nil
+	}
+	localDigest := hostprovision.SHA256Hex([]byte(local.agentsDoc.Content))
+	item := planItem("agents-doc", appwire.ProvisionCategoryAgentsDoc, "AGENTS.md", "", appwire.ProvisionPlanAdd)
+	if readFailure := inspect.readErrors[appwire.ProvisionCategoryAgentsDoc]; readFailure != "" {
+		return []appwire.ProvisionPlanItem{markPlanSkip(item, readFailure)}
+	}
+	switch {
+	case !inspect.AgentsDocExists:
+	case inspect.AgentsDocSHA256 == localDigest:
+		item = markPlanUnchanged(item)
+	default:
+		item = markPlanConflict(item, "the host holds a different AGENTS.md")
+	}
+	return []appwire.ProvisionPlanItem{item}
+}
+
+// planLaunchField is one portable launch.toml field. name is the TOML
+// spelling the item ID uses; get reads it from the wire layer.
+type planLaunchField struct {
+	name string
+	get  func(appwire.LaunchConfigLayer) any
+}
+
+// planLaunchFields is the portable allow-list: exactly the fields
+// hostprovision.PortableLayerSubset carries.
+var planLaunchFields = []planLaunchField{
+	{"model", func(l appwire.LaunchConfigLayer) any { return l.Model }},
+	{"fast_cheap_model", func(l appwire.LaunchConfigLayer) any { return l.FastCheapModel }},
+	{"agent", func(l appwire.LaunchConfigLayer) any { return l.Agent }},
+	{"reasoning_effort", func(l appwire.LaunchConfigLayer) any { return l.ReasoningEffort }},
+	{"context_strategy", func(l appwire.LaunchConfigLayer) any { return l.ContextStrategy }},
+	{"compact_at_percent", func(l appwire.LaunchConfigLayer) any { return l.CompactAtPercent }},
+	{"openai_responses_continuation", func(l appwire.LaunchConfigLayer) any { return l.OpenAIResponsesContinuation }},
+	{"provider_idle_timeout", func(l appwire.LaunchConfigLayer) any { return l.ProviderIdleTimeout }},
+	{"sandbox", func(l appwire.LaunchConfigLayer) any { return l.Sandbox }},
+	{"commit_provenance", func(l appwire.LaunchConfigLayer) any { return l.CommitProvenance }},
+	{"sandbox_net", func(l appwire.LaunchConfigLayer) any { return l.SandboxNet }},
+	{"max_rounds", func(l appwire.LaunchConfigLayer) any { return l.MaxRounds }},
+	{"max_subagent_depth", func(l appwire.LaunchConfigLayer) any { return l.MaxSubagentDepth }},
+	{"max_concurrent_delegate_turns", func(l appwire.LaunchConfigLayer) any { return l.MaxConcurrentDelegateTurns }},
+	{"max_retained_terminal", func(l appwire.LaunchConfigLayer) any { return l.MaxRetainedTerminal }},
+	{"non_interactive", func(l appwire.LaunchConfigLayer) any { return l.NonInteractive }},
+	{"memory_enabled", func(l appwire.LaunchConfigLayer) any { return l.MemoryEnabled }},
+	{"app_replay_size", func(l appwire.LaunchConfigLayer) any { return l.AppReplaySize }},
+	{"model_fallbacks", func(l appwire.LaunchConfigLayer) any { return l.ModelFallbacks }},
+	{"env", func(l appwire.LaunchConfigLayer) any { return l.Env }},
+	{"verbose", func(l appwire.LaunchConfigLayer) any { return l.Verbose }},
+	{"api_log", func(l appwire.LaunchConfigLayer) any { return l.APILog }},
+	{"export_atif_provider_handles", func(l appwire.LaunchConfigLayer) any { return l.ExportATIFProviderHandles }},
+	{"system_prompt_mode", func(l appwire.LaunchConfigLayer) any { return l.SystemPromptMode }},
+	{"system_prompt_text", func(l appwire.LaunchConfigLayer) any { return l.SystemPromptText }},
+	{"system_prompt_append_mode", func(l appwire.LaunchConfigLayer) any { return l.SystemPromptAppendMode }},
+	{"system_prompt_append_text", func(l appwire.LaunchConfigLayer) any { return l.SystemPromptAppendText }},
+}
+
+// planLaunchNonPortable names the host-local launch.toml fields the plan
+// reports as skips whenever they are set locally.
+var planLaunchNonPortable = []struct {
+	name string
+	set  func(launchconfig.Layer) bool
+}{
+	{"skills_dirs", func(l launchconfig.Layer) bool { return len(l.SkillsDirs) > 0 }},
+	{"plugin_dirs", func(l launchconfig.Layer) bool { return len(l.PluginDirs) > 0 }},
+	{"mcp_configs", func(l launchconfig.Layer) bool { return len(l.MCPConfigs) > 0 }},
+	{"mcps", func(l launchconfig.Layer) bool { return len(l.MCPs) > 0 }},
+	{"enabled_plugins", func(l launchconfig.Layer) bool {
+		return l.EnabledPlugins != nil && len(*l.EnabledPlugins) > 0
+	}},
+	{"system_prompt_file", func(l launchconfig.Layer) bool {
+		return l.SystemPromptFile != "" || l.SystemPromptMode == "file"
+	}},
+	{"system_prompt_append_file", func(l launchconfig.Layer) bool {
+		return l.SystemPromptAppendFile != "" || l.SystemPromptAppendMode == "file"
+	}},
+	{"system_prompt_append", func(l launchconfig.Layer) bool { return len(l.SystemPromptAppend) > 0 }},
+	{"trace_file", func(l launchconfig.Layer) bool { return l.TraceFile != "" }},
+	{"cpu_profile", func(l launchconfig.Layer) bool { return l.CPUProfile != "" }},
+	{"export_atif_path", func(l launchconfig.Layer) bool { return l.ExportATIFPath != "" }},
+}
+
+// planLaunchDefaults compares the controller's portable global launch fields
+// with the host's layer, one item per field. Path lists and file-valued prompt
+// fields are skips: they describe this machine. An unread host launch layer
+// leaves every portable item an unselectable skip.
+func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.ProvisionPlanItem {
+	if local.launchErr != nil {
+		return nil
+	}
+	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(local.launch))
+	remote := appwire.LaunchConfigLayer{}
+	if inspect.LaunchGlobal != nil {
+		remote = *inspect.LaunchGlobal
+	}
+	readFailure := inspect.readErrors[appwire.ProvisionCategoryLaunchDefaults]
+	var items []appwire.ProvisionPlanItem
+	for _, field := range planLaunchFields {
+		localValue := field.get(portable)
+		if !launchValueSet(localValue) {
+			continue
+		}
+		item := planItem("launch:"+field.name, appwire.ProvisionCategoryLaunchDefaults, field.name, "", appwire.ProvisionPlanAdd)
+		if readFailure != "" {
+			item = markPlanSkip(item, readFailure)
+			items = append(items, item)
+			continue
+		}
+		remoteValue := field.get(remote)
+		if field.name == "env" {
+			item = planLaunchEnv(item, localValue.(map[string]string), remoteValue.(map[string]string))
+		} else if launchValueSet(remoteValue) {
+			if reflect.DeepEqual(localValue, remoteValue) {
+				item = markPlanUnchanged(item)
+			} else {
+				item = markPlanConflict(item, "the host already sets a different value for this field")
+			}
+		}
+		items = append(items, item)
+	}
+	for _, field := range planLaunchNonPortable {
+		if !field.set(local.launch) {
+			continue
+		}
+		item := planItem("launch:"+field.name, appwire.ProvisionCategoryLaunchDefaults, field.name, "", appwire.ProvisionPlanSkip)
+		items = append(items, markPlanSkip(item, "host-local path fields stay on this controller"))
+	}
+	return items
+}
+
+// planLaunchEnv merges the portable env overlay key by key: keys the host does
+// not set are additions, an equal map is unchanged, and a differing value for
+// a key both set is a conflict.
+func planLaunchEnv(item appwire.ProvisionPlanItem, local, remote map[string]string) appwire.ProvisionPlanItem {
+	allEqual, mergeable := true, true
+	for key, value := range local {
+		remoteValue, ok := remote[key]
+		if !ok {
+			allEqual = false
+			continue
+		}
+		if remoteValue != value {
+			allEqual, mergeable = false, false
+		}
+	}
+	switch {
+	case allEqual:
+		item = markPlanUnchanged(item)
+	case mergeable:
+	default:
+		item = markPlanConflict(item, "the host already sets a different value for this environment key")
+	}
+	return item
+}
+
+// launchValueSet reports whether a launch field carries a value. Pointer
+// scalars are set when non-nil, strings when non-empty, and collections when
+// non-empty.
+func launchValueSet(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case *int:
+		return typed != nil
+	case *bool:
+		return typed != nil
+	case []string:
+		return len(typed) > 0
+	case map[string]string:
+		return len(typed) > 0
+	}
+	return false
+}
+
+type planDigestEntry struct {
+	label     string
+	kind      string
+	digest    string
+	digestErr error
+	advisory  func() string
+}
+
+// planDigestItems compares one user-file family's entries with host digests.
+func planDigestItems(entries []planDigestEntry, remote map[string]string, unavailable, conflict string) []appwire.ProvisionPlanItem {
+	var items []appwire.ProvisionPlanItem
+	for _, entry := range entries {
+		item := planItem(entry.kind+":"+entry.label, appwire.ProvisionCategoryUserFiles, entry.label, entry.kind, appwire.ProvisionPlanAdd)
+		if entry.advisory != nil {
+			item.Advisory = entry.advisory()
+		}
+		switch {
+		case unavailable != "":
+			item = markPlanSkip(item, unavailable)
+		case entry.digestErr != nil:
+			item = markPlanSkip(item, entry.digestErr.Error())
+		case remote[entry.label] == entry.digest:
+			item = markPlanUnchanged(item)
+		case remote[entry.label] != "":
+			item = markPlanConflict(item, conflict)
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// planUserFiles compares the controller's global mcp.json servers, user
+// skills, and user commands with the host's digests. When the host's user
+// config root is unavailable, every item is an unselectable skip.
+func planUserFiles(local planLocalState, inspect planInventory) []appwire.ProvisionPlanItem {
+	digests := func(entries []appwire.ProvisionDigestEntry) map[string]string {
+		out := make(map[string]string, len(entries))
+		for _, entry := range entries {
+			out[entry.Name] = entry.SHA256
+		}
+		return out
+	}
+	unavailable := ""
+	if !inspect.ConfigRootAvailable {
+		unavailable = "the host's user config root is unavailable"
+	}
+
+	mcpEntries := make([]planDigestEntry, 0, len(local.mcpServers))
+	for _, name := range slices.Sorted(maps.Keys(local.mcpServers)) {
+		digest, err := hostprovision.MCPServerWireDigest(local.mcpServers[name])
+		mcpEntries = append(mcpEntries, planDigestEntry{label: name, kind: "mcp", digest: digest, digestErr: err,
+			advisory: func() string { return mcpServerAdvisory(local.mcpServers[name]) }})
+	}
+	skillEntries := make([]planDigestEntry, 0, len(local.skills))
+	for _, skill := range local.skills {
+		skillEntries = append(skillEntries, planDigestEntry{label: skill.Name, kind: "skill", digest: skill.SHA256})
+	}
+	commandEntries := make([]planDigestEntry, 0, len(local.commands))
+	for _, command := range local.commands {
+		commandEntries = append(commandEntries, planDigestEntry{label: command.Name, kind: "command", digest: command.SHA256})
+	}
+
+	items := planDigestItems(mcpEntries, digests(inspect.MCPServers), unavailable, "the host defines a different server under this name")
+	items = append(items, planDigestItems(skillEntries, digests(inspect.Skills), unavailable, "the host defines a different skill under this name")...)
+	items = append(items, planDigestItems(commandEntries, digests(inspect.Commands), unavailable, "the host defines a different command under this name")...)
+	return items
+}
+
+// mcpServerAdvisory warns about a stdio server entry without echoing its
+// command line, whose arguments can carry credentials.
+func mcpServerAdvisory(raw json.RawMessage) string {
+	var entry struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(raw, &entry) == nil && strings.TrimSpace(entry.Command) != "" {
+		return "Runs a local command on the remote host; ensure it is installed there."
+	}
+	return ""
+}
+
+// planCategoryOrder fixes the bundle's dependency order, so the items sort the
+// same way the run executes them.
+var planCategoryOrder = map[appwire.ProvisionCategory]int{
+	appwire.ProvisionCategoryProviders:      0,
+	appwire.ProvisionCategoryCredentials:    1,
+	appwire.ProvisionCategoryPlugins:        2,
+	appwire.ProvisionCategoryAgentsDoc:      3,
+	appwire.ProvisionCategoryLaunchDefaults: 4,
+	appwire.ProvisionCategoryUserFiles:      5,
+}
+
+// sortPlanItems orders the plan deterministically: by the bundle's category
+// order, then by item ID.
+func sortPlanItems(items []appwire.ProvisionPlanItem) {
+	slices.SortFunc(items, func(a, b appwire.ProvisionPlanItem) int {
+		if order := planCategoryOrder[a.Category] - planCategoryOrder[b.Category]; order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+}

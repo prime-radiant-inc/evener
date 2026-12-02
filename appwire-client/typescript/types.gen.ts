@@ -3790,7 +3790,6 @@ export interface ProvisionPlanItem {
   id: string;
   category: string;
   label: string;
-  detail?: string;
   kind?: string;
   action: string;
   defaultSelected: boolean;

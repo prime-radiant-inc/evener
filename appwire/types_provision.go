@@ -81,7 +81,6 @@ type ProvisionPlanItem struct {
 	ID               string              `json:"id"`
 	Category         ProvisionCategory   `json:"category"`
 	Label            string              `json:"label"`
-	Detail           string              `json:"detail,omitempty"`
 	Kind             string              `json:"kind,omitempty"`
 	Action           ProvisionPlanAction `json:"action"`
 	DefaultSelected  bool                `json:"defaultSelected"`
