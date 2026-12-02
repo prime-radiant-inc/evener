@@ -650,7 +650,7 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 	// retryable within the reattach window, and if that window expires verify
 	// converts the intent to startup recovery.
 	if pending.inPlaceDispatched {
-		if facts.ExecutableMissing || a.report.State == "stopped" {
+		if facts.ExecutableMissing || a.report.State == "stopped" || a.report.State == "starting" {
 			return nil, fmt.Errorf("%w: host %q is restarting in place and has not published its replacement endpoint yet", ErrSSHStart, host.Name)
 		}
 	} else if pending.deployment && pending.restart &&
@@ -661,7 +661,7 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 		// the hub). Attach to the running predecessor while keeping the pending
 		// deployment active so explicit Restart can finish installation if
 		// needed, drive in-place evener/hub/restart over AppWire, and settle it.
-	} else if pending.active() || facts.ExecutableMissing || a.report.State == "stopped" {
+	} else if pending.active() || facts.ExecutableMissing || a.report.State == "stopped" || a.report.State == "starting" {
 		return nil, nil
 	}
 	m.stateEvent(host.Name, StateAttaching)

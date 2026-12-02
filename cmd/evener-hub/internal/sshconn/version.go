@@ -233,9 +233,15 @@ func (m *Manager) startStoppedHub(ctx context.Context, host hostreg.Host, facts 
 			hubBuildSHAMatches(running.gitSHA, expectPin) {
 			return running, nil
 		}
-		if report.State == "running" || report.State == "starting" {
-			return hubIdentity{}, fmt.Errorf("%w: %w: host %q hub is already running (state %q) and does not support in-place restart; restart the hub or run install.sh once on that host",
-				ErrEndpointMigration, ErrRestart, host.Name, report.State)
+		if report.State == "starting" {
+			// The selected hub is already starting up. Never spawn a duplicate
+			// process or terminate reconnect with ErrEndpointMigration; poll
+			// until running or return a retryable ErrRestart retaining pending state.
+			return m.waitStartedHub(ctx, host, facts, expectVersion, expectPin)
+		}
+		if report.State == "running" {
+			return hubIdentity{}, fmt.Errorf("%w: %w: host %q hub is already running and does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host",
+				ErrEndpointMigration, ErrRestart, host.Name)
 		}
 		return hubIdentity{}, fmt.Errorf("%w: host %q endpoint state is %q, not stopped", ErrRestart, host.Name, report.State)
 	}
@@ -282,6 +288,7 @@ func (m *Manager) startStoppedHub(ctx context.Context, host hostreg.Host, facts 
 // waitStartedHub polls `evener hub endpoint --json` until the started hub
 // reports State == "running" with the expected build identity, or times out.
 func (m *Manager) waitStartedHub(ctx context.Context, host hostreg.Host, facts Preflight, expectVersion, expectPin string) (hubIdentity, error) {
+	pending := m.pendingRestart(host.Name)
 	var lastState, lastVersion, lastSHA string
 	for range restartHealthAttempts {
 		report, err := m.resolveHostEndpoint(ctx, host, facts)
@@ -293,7 +300,8 @@ func (m *Manager) waitStartedHub(ctx context.Context, host hostreg.Host, facts P
 			if running, known := identityFromReport(report); known {
 				lastVersion, lastSHA = running.version, running.gitSHA
 				versionOK := expectVersion == "" || running.version == expectVersion
-				if report.State == "running" && versionOK && hubBuildSHAMatches(running.gitSHA, expectPin) {
+				processOK := !pending.active() || pending.start || pending.replaced.startedAt.IsZero() || running.differentProcessFrom(pending.replaced)
+				if report.State == "running" && versionOK && processOK && hubBuildSHAMatches(running.gitSHA, expectPin) {
 					m.clearPendingRestart(host.Name)
 					return running, nil
 				}

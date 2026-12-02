@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -445,4 +446,187 @@ func TestIdentityFromReport(t *testing.T) {
 	if !ok || id.version != "v1.2.3" || id.gitSHA != "abc1234" || !id.startedAt.Equal(started) {
 		t.Fatalf("identityFromReport = (%+v, %t), want v1.2.3/abc1234", id, ok)
 	}
+}
+
+func TestStartStoppedHubStartingStateWaitsAndRetriesWithoutDuplicateSpawn(t *testing.T) {
+	const wantVersion = "v1.2.3"
+	startedAt := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+
+	t.Run("starting state returns retryable ErrRestart without spawning second hub and settles once running", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+		var (
+			mu                sync.Mutex
+			state             = "stopped"
+			launches          int
+			startingRemaining int
+		)
+		fr := deployRunner(t, func(int) ([]byte, error) {
+			return launchContract(wantVersion), nil
+		}, nil)
+		baseRun := fr.runFn
+		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			command := strings.Join(argv, " ")
+			switch {
+			case strings.Contains(command, " hub endpoint --json"):
+				mu.Lock()
+				cur := state
+				if cur == "starting" && startingRemaining > 0 {
+					startingRemaining--
+					if startingRemaining == 0 {
+						state = "running"
+					}
+				}
+				mu.Unlock()
+				report := remoteEndpointFixture("/home/dev/.config/evener/hub.toml", "127.0.0.1:9180", "boot-starting")
+				switch cur {
+				case "stopped":
+					report.State, report.Running = "stopped", nil
+				case "starting":
+					report.State, report.Running = "starting", nil
+				default:
+					report.State = "running"
+					report.Running.Version = wantVersion
+					report.Running.BackendGitSHA = wantVersion
+					report.Running.StartedAt = startedAt
+				}
+				return []byte(mustEndpointJSON(t, report)), nil
+			case classifyRemote(argv) == opRelaunch:
+				mu.Lock()
+				launches++
+				state = "starting"
+				mu.Unlock()
+				return nil, nil
+			}
+			return baseRun(ctx, argv, stdin)
+		}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{
+			controllerVersionOverride: wantVersion,
+			sleep:                     func(context.Context, time.Duration) error { return nil },
+		})
+		recordConnectionOperations(t, m)
+
+		// First explicit Connect launches the stopped hub; it remains in "starting"
+		// past the wait window and leaves a pending start.
+		ch, err := m.Ensure(t.Context(), host.Name)
+		if ch != nil || !errors.Is(err, ErrRestart) || errors.Is(err, ErrEndpointMigration) || isTerminal(err) {
+			t.Fatalf("first Ensure(slow start) = (%v, %v), want retryable ErrRestart", ch, err)
+		}
+		if launches != 1 || !m.pendingRestart(host.Name).active() {
+			t.Fatalf("after first slow start: launches=%d pending=%+v, want 1 and active", launches, m.pendingRestart(host.Name))
+		}
+
+		// Second attempt while hub is STILL "starting": must NOT spawn a second hub,
+		// must NOT return terminal ErrEndpointMigration, and must retain pending start.
+		ch, err = m.Ensure(t.Context(), host.Name)
+		if ch != nil || !errors.Is(err, ErrRestart) || errors.Is(err, ErrEndpointMigration) || isTerminal(err) {
+			t.Fatalf("second Ensure(still starting) = (%v, %v), want retryable non-terminal ErrRestart", ch, err)
+		}
+		if launches != 1 || !m.pendingRestart(host.Name).active() {
+			t.Fatalf("after still-starting retry: launches=%d pending=%+v, want 1 and active", launches, m.pendingRestart(host.Name))
+		}
+
+		// Third attempt: endpoint reports "starting" once then transitions to "running"
+		// with the expected build. waitStartedHub must verify and settle cleanly.
+		mu.Lock()
+		startingRemaining = 2
+		mu.Unlock()
+		ch, err = m.Ensure(t.Context(), host.Name)
+		if err != nil || ch == nil {
+			t.Fatalf("third Ensure(starting -> running) = (%v, %v), want attached channel", ch, err)
+		}
+		t.Cleanup(func() { _ = ch.Close() })
+		if launches != 1 || m.pendingRestart(host.Name).active() {
+			t.Fatalf("after settlement: launches=%d pending=%+v, want 1 and cleared", launches, m.pendingRestart(host.Name))
+		}
+	})
+
+	t.Run("StartReconnect supervisor retries through starting state without terminal EventFailed", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+		var (
+			mu              sync.Mutex
+			state           = "stopped"
+			launches        int
+			startingPolls   int
+			sawFailedEvent  bool
+			attachedEventCh = make(chan struct{}, 1)
+		)
+		fr := deployRunner(t, func(int) ([]byte, error) {
+			return launchContract(wantVersion), nil
+		}, nil)
+		baseRun := fr.runFn
+		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			command := strings.Join(argv, " ")
+			switch {
+			case strings.Contains(command, " hub endpoint --json"):
+				mu.Lock()
+				cur := state
+				if cur == "starting" {
+					startingPolls++
+					// Stay in "starting" past the first attempt's full wait window
+					// so the supervisor actually retries across backoff, then flip to running.
+					if startingPolls > restartHealthAttempts+5 {
+						state = "running"
+						cur = "running"
+					}
+				}
+				mu.Unlock()
+				report := remoteEndpointFixture("/home/dev/.config/evener/hub.toml", "127.0.0.1:9180", "boot-starting-sup")
+				switch cur {
+				case "stopped":
+					report.State, report.Running = "stopped", nil
+				case "starting":
+					report.State, report.Running = "starting", nil
+				default:
+					report.State = "running"
+					report.Running.Version = wantVersion
+					report.Running.BackendGitSHA = wantVersion
+					report.Running.StartedAt = startedAt
+				}
+				return []byte(mustEndpointJSON(t, report)), nil
+			case classifyRemote(argv) == opRelaunch:
+				mu.Lock()
+				launches++
+				state = "starting"
+				mu.Unlock()
+				return nil, nil
+			}
+			return baseRun(ctx, argv, stdin)
+		}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{
+			controllerVersionOverride: wantVersion,
+			BackoffBase:               time.Millisecond,
+			BackoffMax:                2 * time.Millisecond,
+			sleep:                     func(context.Context, time.Duration) error { return nil },
+			OnEvent: func(ev Event) {
+				if ev.Kind == EventFailed {
+					mu.Lock()
+					sawFailedEvent = true
+					mu.Unlock()
+				}
+				if ev.Kind == EventAttached {
+					select {
+					case attachedEventCh <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		recordConnectionOperations(t, m)
+
+		m.StartReconnect(host.Name)
+		select {
+		case <-attachedEventCh:
+		case <-time.After(5 * time.Second):
+			mu.Lock()
+			failed, gotLaunches, polls := sawFailedEvent, launches, startingPolls
+			mu.Unlock()
+			t.Fatalf("supervisor did not attach after starting->running transition (sawFailed=%t launches=%d startingPolls=%d)", failed, gotLaunches, polls)
+		}
+		mu.Lock()
+		failed, gotLaunches := sawFailedEvent, launches
+		mu.Unlock()
+		if failed || gotLaunches != 1 || m.pendingRestart(host.Name).active() {
+			t.Fatalf("supervisor result: sawFailed=%t launches=%d pending=%+v, want false/1/cleared", failed, gotLaunches, m.pendingRestart(host.Name))
+		}
+	})
 }
