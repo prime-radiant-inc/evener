@@ -110,8 +110,8 @@ ignore rules only govern untracked files, so once staged it went quiet.
 The sharing also means any Node tool that caches under the install writes to
 one directory every lane can see. The frontend's own dep cache no longer
 does: `cmd/evener-hub/frontend/vite.config.ts` pins Vite's `cacheDir` to
-`.vite-cache` inside the checkout (#1586), so vitest and the browser guards
-stop rewriting the shared `node_modules/.vite` — and stop racing each other
+`.vite-cache` inside the checkout (#1586), so Vitest and dev servers
+stop rewriting the shared `node_modules/.vite` and stop racing each other
 on its `deps_temp_*` directory. Anything that still fingerprints or diffs
 `node_modules` while a fleet is running will see the shared install's caches
 move and blame whatever it was guarding — `TestInstallTarget`'s

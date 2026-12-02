@@ -47,8 +47,9 @@ func isPackage(dirs ...string) func(string, string) bool {
 
 // catalog lists the skippable lanes in ci.yml's job order, with what each
 // one runs. web-unit runs the frontend gate through the dev binary, and
-// web-browser runs the hub's tests under the browserguard tag through it;
-// static-build's make build compiles the frontend into the hub. The matrix
+// web-browser runs the Playwright E2E smoke suite against the built hub and
+// evener-dev web-e2e-server; static-build's make build compiles the frontend
+// into the hub. The matrix
 // lanes mirror make test's TEST_SCOPE and make test-race's RACE_SCOPE and
 // RACE_ROOT_PART, and race-module-shards splits the agent module across two
 // cells by RACE_AGENT_PART. make fuzz replays the seed corpus in every module.

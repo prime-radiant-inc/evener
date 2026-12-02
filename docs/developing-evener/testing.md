@@ -5,7 +5,8 @@
 The default test suite must be deterministic. Running `make test` or
 `go test ./...` must not depend on provider credentials, model availability,
 network access, quota, current model behavior, wall-clock timing outside the
-process, or ambient developer machine state.
+process, or ambient developer machine state. For frontend unit and Playwright
+E2E testing rules, see [web-testing.md](web-testing.md).
 
 Use this boundary when adding or fixing tests:
 
@@ -401,7 +402,6 @@ contract:
 | `EVENER_SSH_E2E_DEPLOY=1` and `EVENER_SSH_E2E_CONTAINER=1` | `TestHostDeployPipelineContainerE2E` | The add, attach, plan, deploy, restart, operations wire path against a Docker container host: operation lifecycle, single-use confirmation token, host-side process replacement, and `launch-check` reporting the controller's build. |
 | the same two | `TestHostCompatibleConnectContainerE2E` | Connecting a remote hub with a different build stamp and the same AppWire protocol deploys nothing and leaves the remote binary and process untouched. Never uses `EVENER_SSH_E2E_HOST`. |
 | `EVENER_SSH_E2E_PUSH=1` | `TestHostPushCredentialsDisposableHostE2E` | The controller's credentials store reaches the host's own store through `evener/auth/apiKey/conditionalSet`. |
-| `EVENER_SSH_E2E_UI=1` | `TestHostSettingsUIDisposableHostE2E` | Each host-scoped settings pane in the production web app renders the host's data, and the UI's writes (Save, Trust, credential push) land on the host. |
 | `EVENER_SSH_E2E_SESSION=1` | `TestHostSpawnSessionE2E` | A session the controller asks for is spawned and served by the host's hub from the host's own configuration, shows in the controller's fleet, and stops in band through the controller. |
 
 ~~~sh
@@ -420,9 +420,6 @@ EVENER_SSH_E2E=1 EVENER_SSH_E2E_DEPLOY=1 EVENER_SSH_E2E_CONTAINER=1 \
 
 EVENER_SSH_E2E=1 EVENER_SSH_E2E_HOST=paradise-park EVENER_SSH_E2E_PUSH=1 \
   go test ./cmd/evener-hub/ -run 'TestHostPushCredentialsDisposableHostE2E' -count=1 -v
-
-EVENER_SSH_E2E=1 EVENER_SSH_E2E_HOST=paradise-park EVENER_SSH_E2E_UI=1 \
-  go test ./cmd/evener-hub/ -run 'TestHostSettingsUIDisposableHostE2E' -count=1 -v
 
 EVENER_SSH_E2E=1 EVENER_SSH_E2E_HOST=paradise-park EVENER_SSH_E2E_SESSION=1 \
   go test ./cmd/evener-hub/ -run 'TestHostSpawnSessionE2E' -count=1 -v
@@ -465,18 +462,6 @@ What each check needs beyond the shared contract:
   not found". `EVENER_SSH_E2E_PUSH_GUARD_DISPOSABLE=1` points the non-mutation
   guard at the disposable store so the push's own write trips it, showing the
   guard can fail.
-- **UI.** The hub embeds `frontend/dist`, so the check runs `npm run build` in
-  `cmd/evener-hub/frontend` and then builds the controller hub. It needs that
-  directory's `node_modules` (it never runs `npm ci` or `npm install`), `node`,
-  and Chrome. The disposable host hub listens on `127.0.0.1:19183`, and the
-  controller runs on an isolated `HOME` seeded with different values so a pane
-  rendering the controller's data fails. Chrome's profile must live somewhere
-  short: its singleton socket path is capped at about 108 bytes, so the driver
-  creates the profile under `/tmp`. Screenshots and `result.json` land in a
-  directory under the test process's temp root, kept on failure and, on a pass,
-  only with `EVENER_SSH_E2E_UI_KEEP_ARTIFACTS`; name a base outside that root with
-  `EVENER_SSH_E2E_UI_ARTIFACT_DIR` to keep them past the run.
-  `EVENER_SSH_E2E_UI_GUARD_DISPOSABLE=1` is the guard's own failure demonstration.
 - **Session.** The host must carry a matching evener build at
   `EVENER_SSH_E2E_EVENER_PATH` and its own launch configuration must resolve a
   model (a `model` in its `launch.toml`, or its provider environment); a host that
@@ -719,9 +704,9 @@ cache made under whichever `TMPDIR` the first caller had is deleted by that
 test's cleanup, and every later user fails. In agent that root is
 `sharedAgentTempRoot` (`packageFixtureTempDir` for a helper with a `t`).
 
-The browser guards are deliberately not part of `make lint` or `make test`: those
-default gates remain usable without Chrome, while CI still requires the
-browser-specific gate in its web job.
+The Playwright E2E smoke suite (`make test-web-browser`) is deliberately not
+part of `make lint` or `make test`: those default gates remain usable without
+Chromium, while CI still requires `web-browser` in its `web` job.
 
 ### Frontend setup boundary
 
@@ -757,9 +742,8 @@ check's private scratch root so Vitest's dependency cache never lands in the
 checkout's `.vite-cache`. The other `npm test` phases match: `check-package-tests`
 passes `--configLoader runner` to its own Vitest spawns, and the `node --test
 scripts/*.test.mjs` phase loads its configs with the runner loader
-(`viteDepCache.test.mjs`, `browserguard-vite-config.test.mjs`,
-`distPlaceholderPlugin.test.mjs`, and `browserguard-vite.mjs`, which that phase
-spawns; `editorial-preview.test.mjs` does the same and keeps its loads inside its
+(`viteDepCache.test.mjs`, `distPlaceholderPlugin.test.mjs`, and
+`editorial-preview.test.mjs`, which keeps its loads inside its
 own temporary copy).
 
 A focused run in a read-only lane needs those same two things by hand, with the
@@ -1125,8 +1109,7 @@ What is cached, and where it is saved:
   supersedes and then saves this commit's entry, on pushes to main only. Jobs
   whose compiled output differs (race and non-race, lint, vet,
   tags) use different kinds; jobs that compile nearly the same thing share one,
-  saved by the one that compiles the most (the `web-browser` shards share
-  `web-browser`, saved by the cascade shard; the two agent race shards share
+  saved by the one that compiles the most (the two agent race shards share
   `race-agent`, saved by `agent-2`, whose part also compiles the module's
   subpackage tests). A job whose kind replaced another restores the retired
   prefix as a fallback (`go-cache-fallback-kind`) until the first save of the
@@ -1473,250 +1456,31 @@ up from as the `web-vitest-report-<run>-<attempt>` artifact, pass or fail, for
 seven days: each entry in its `testResults` carries the file's `startTime` and
 `endTime`, which rank the slow files.
 
-## The Browser Guards
+## Browser E2E Smoke Suite
 
-jsdom evaluates no cascade and reports zero for every box, so an entire class of
-frontend defect is structurally invisible to `vitest`. The guards in
-`cmd/evener-hub/frontend` cover different contracts:
+`make test-web-browser` runs the `@playwright/test` smoke suite under
+`cmd/evener-hub/frontend/e2e/` in real Chromium against a real built
+`evener hub` (serving the embedded `frontend/dist`), real `evener` daemons, and
+a deterministic scripted `fakellm` provider started by
+`evener-dev dev web-e2e-server`.
 
-- **`npm run layoutguard`** measures HAND-AUTHORED markup against the real
-  `tokens.css` and component stylesheets, in headless Chrome. Cheap: static files,
-  no build. Right for "does this CSS rule still hold its box".
-- **`npm run overflowguard`** renders the REAL Session pane through the REAL
-  reducer and asserts nothing inside it scrolls sideways, at four widths.
-- **`npm run shellguard`** renders the production AppShell (rail + workspace) with
-  a scripted tall sidebar tree and asserts the PAGE never grows taller than the
-  viewport: the rail's own body is the scroll container, not the document. A
-  live insertion that pushes a rail row's menu trigger out of the rail body
-  dismisses that menu, and the dismissal must return focus to the trigger
-  without moving the rail body's scroll offset; the fixture keeps that row's
-  actions visible so the hover-quiet fade cannot blur the trigger once focus
-  is restored.
-  The
-  Overview sweep also opens the Tasks tab over a scripted task list taller than any
-  swept viewport and asserts the tab's own scroller owns that list while the
-  document stays at the viewport height. The floating fixture waits for the
-  restored workspace before opening Settings. A held lazy DockHost request
-  verifies that it captures no pane ID before restoration, then proves real
-  placement, overhang, native input and resize after the request resumes.
-  Workspace restoration and Dockview stay real. Every measurement loads the
-  fixture into a browser context of its own, so a page that is still flushing
-  its workspace layout cannot seed the page measured next.
-- **`npm run spawnguard`** renders the real Spawn pane through its staging and
-  breakpoint path, asserting the responsive form remains usable at three widths.
-- **`npm run transcriptscrollguard`** renders the real transcript through the real
-  virtualization stack and drives NATIVE scroll events: the jump-to-latest pill
-  must appear on a scroll away from the bottom, and clicking it must land at the
-  true bottom of the settled geometry and stay there, including after content
-  grows below the reader and after the scroll port itself shrinks (the pane header
-  growing). Paged-open readiness waits through asynchronous cache/read admission
-  until the actual scroll port mounts and its geometry settles; an explicitly
-  deferred read exercises those pre-mount frames without a fixed delay or a wider
-  readiness deadline. A pane that unmounts under any post-settle wait must report
-  it by name ("unmounted during the scroll-away wait"), never as the harness's own
-  mount error.
+The suite stays intentionally small and high-signal (session lifecycle, tool
+execution, reload persistence, sidebar navigation, Overview and Settings, file
+attachments, and desktop/mobile responsive checks). It is required by CI's `web`
+job (`web-browser` lane) and kept separate from `make lint` and `make test` so
+those default gates do not require Chromium.
 
-Layoutguard covers static geometry; the next three cover the Session pane, the
-AppShell, and the Spawn pane, each with its own responsive layout and failure
-modes; the last covers scroll behavior, which only exists inside a real
-virtualization engine with real measurements. Overflowguard renders the real pane
-because hand-authored markup freezes whatever was current when the case was
-written, so restoring an old glyph would leave layoutguard green while the app
-broke.
+See [web-testing.md](web-testing.md) for the full web unit and Playwright E2E
+playbook: what belongs in Vitest vs. Playwright, what not to test (including
+CSS-text assertions and design tweaks), and how to run and inspect traces
+locally.
 
-A new dev harness entry that mounts the app-router SPA itself (none of the
-existing `src/dev/*-entry.tsx` guards does; they mount fixtures or shell
-components directly) needs two things, or it presents as a dead document with no
-error captured anywhere: reset the route before the app import, since a
-router-driven shell renders NotFound from the harness path, so call
-`window.history.replaceState(null, "", "/")`; and set a synchronous boot-marker
-global before any top-level `await import("../main")`, because the `load` event
-fires while that import's top-level await is still pending, and a boot check on a
-global set after it re-navigates the live document forever. Order the entry:
-synchronous install/setup, boot marker, `replaceState`, then the dynamic import,
-and wait for the real evidence global separately, with its own timeout.
+When a full `make test-web` fails on unrelated files while the box is loaded,
+judge it by [Flakes and Timeouts](#flakes-and-timeouts) before calling it a
+regression: rerun the failing files in isolation and check the base checkout.
 
-The full-stack skill guard is a different KIND of check:
-
-- **`web-skillguard`** (a production-build-dependent `make test-web-browser` check;
-  `cmd/evener-hub/skill_composer_browser_test.go` driving
-  `cmd/evener-hub/frontend/scripts/skillguard/run.mjs`, behind the `browserguard`
-  build tag) proves canonical SKILL SELECTION through the real stack: the
-  production web app served by a REAL hub (roster prober, past index, auth URL),
-  driven in real Chrome by a Node CDP driver, against TWO REAL `evener serve`
-  daemons compiled from `cmd/evener`'s own test binary. The only scripted piece
-  sits at the external LLM provider adapter. The browser asserts the composer's
-  chips, drafts, queue, steering, attachments, failed-activation retry, and
-  offline outbox behavior through real DOM gestures; the Go test asserts what the
-  daemons ACTUALLY received (provider request payloads, `<skill-context>`
-  documents, durable transcripts, held-turn choreography through the fixture's
-  control IPC). The guards above test the frontend against scripted clients; this
-  one is the only place the frontend's skill contract is tested against the
-  daemons and hub that must honor it. It needs the BUILT frontend (the hub serves
-  the embedded dist): `make test-web-browser` builds it first via `build-web`, and
-  the gate (`evener-dev dev web-browser-guards`, cmd/evener-dev/webbrowser.go)
-  still builds one when the dist is missing rather than skipping.
-
-These guards are owned by `make test-web-browser`, which is required by the CI web
-job and remains separate from `make lint` and `make test` because it needs Chrome.
-
-The gate runs its guards side by side in slots. Locally the slot count is the
-machine's spare cores (`scripts/lib/load-aware-workers.sh`);
-`BROWSER_GUARD_CONCURRENCY` overrides it. Run serially, the guards take about
-eleven minutes on a CI runner, and three of them take most of that:
-overflowguard and skillguard near three minutes each, cascadeguard near one
-and a half. So CI splits the gate into shards, one runner each, and the lane
-takes as long as its slowest shard instead of the sum. `browserGuardShards` in
-`cmd/evener-dev/webbrowser.go` builds each shard around one long guard
-(`overflow`, `skill`, `cascade`) with shorter guards beside it, and
-`BROWSER_GUARD_SHARD=<shard> make test-web-browser` runs one shard. Every guard
-belongs to exactly one shard, and the `web-browser` job's matrix names every
-shard; `TestBrowserGuardShardsPartitionTheGuards` and
-`TestCIWebBrowserMatrixRunsEveryShard` hold both, so a new guard cannot land
-in no shard and never run in CI. A shard runs two guards at a time. The load
-average is no measure on a CI runner: it still carries the frontend build when
-the gate sizes its slots. Two at a time is the contention the guards are known
-to pass at, a long guard beside a short one. The `cascade` shard also runs the
-failed-turn continuation journey (`TestRetryContinuation*`), which needs the
-native and shared client installs.
-
-Three traps each produce a false green.
-
-**A fixture must use REGISTERED types.** An overflow harness that seeded item
-types `"thinking"` and `"notification"` measured a debug renderer for them and
-reported PASS: neither is registered (the set is `agentMessage / reasoning /
-steering / systemMessage / userMessage / warning`; `grep registerItemRenderer`),
-so both fell through to `RawItemView`, the debug fallback. **An unregistered type
-does not throw; it silently renders something else.**
-
-**`scrollWidth > clientWidth` is not "scrollable".** It is true for any element
-whose content exceeds its box, *including* one deliberately clipping with
-`text-overflow: ellipsis`. Only computed `overflow-x: auto|scroll` puts a
-scrollbar under a reader's finger. Also worth knowing on its own: **`overflow-y:
-auto` with no `overflow-x` declared computes `overflow-x` to `auto`, not
-`visible`**, so every such element is silently a horizontal scroll container too.
-
-**`display` on a `<details>` replaces the UA's skipped-contents mechanism.**
-`display: flex` on a `<details>` keeps its non-summary children laid out while
-COLLAPSED, so a collapsed disclosure leaks a sliver of its body. Scope such rules
-to `.details[open]`.
-
-A guard is only worth its run time once it has been mutation-tested: break the
-thing on purpose and confirm it fails, naming the right element. Commit or copy
-your real work first, then revert the declaration, run the guard, confirm it fails
-for the right reason, and restore the file with `git restore -- path/to/file`.
-Never use `git checkout --` or `git restore` on a file that carries uncommitted
-work you have not set aside: it discards everything in the file, mutation and real
-edits alike.
-
-Three more things about writing a layoutguard case:
-
-- **A state a page script cannot reach needs `CSS.forcePseudoState`.** There is no
-  way to synthesize a trusted hover, and a programmatic `.focus()` does **not**
-  match `:focus-visible` (the element stays unmatched at opacity 0). A case
-  declares `forcePseudoStates` in its `case.json` and the runner pins them before
-  measuring. This proves the *cascade* applies the rule; whether Chrome's own
-  heuristic calls a given focus "visible" is Chrome's contract, not ours. Put each
-  state on its own copy of the markup in one harness so a single measurement
-  covers all of them with a resting control.
-- **Switch transitions off in the harness.** `getComputedStyle` reads the value at
-  that instant, so a measure taken right after a state changes reads the *start*
-  of a 120ms opacity ramp, not where the cascade settles. Waiting for
-  `transitionend` instead hangs forever in exactly the regression the case exists
-  to catch: no rule, so no transition, so no event.
-- **A fixture can make a declaration unfalsifiable.** An `<img>` with no height
-  still gets one from its intrinsic aspect ratio, so a *square* test image makes
-  `height: 100%` redundant and deleting the declaration leaves the case green;
-  use a non-square (8x4) image. Include `styles/global.css` in any case that
-  measures boxes: `box-sizing: border-box` lives there, and it is the difference
-  between an 80px and an 82px tile.
-
-Geometry also cannot see `object-fit`: dropping `object-fit: cover` leaves every
-box identical and only changes how pixels are scaled inside the image box. Say so
-in the case rather than letting a pass imply coverage it does not have.
-
-A CSS geometry change in `cmd/evener-hub/frontend` gets a layoutguard case:
-jsdom evaluates no cascade, so the change is otherwise provable only by
-hand. The case lives under `scripts/layoutguard/cases/<name>/` with
-`harness.html`, `assert.mjs` and `case.json`, and runs alone with `node
-scripts/layoutguard/run.mjs <name>`. Four rules the existing cases learned
-the hard way:
-
-- Make every bound two-sided and NaN-safe. `Number.parseFloat("")` is
-  `NaN` and every `NaN` comparison is false, so a one-sided
-  `gap < expected` check passed while a 16px phone breakpoint showed the
-  desktop 24px, and a missing token silently skipped its bound. Assert a
-  closed range or the exact value, never an open inequality.
-- A breakpoint whose own rule competes with the base rule gets a paired
-  case directory (`-phone`) sharing one assertion module
-  (`cases/editorial-transcript-360/shared-assert.mjs` is the precedent).
-- A harness fixture that stands in for production markup uses the
-  component's real class (`.body.bodyNoScroll`, not a local `.flush`), or
-  the guard tests the stand-in.
-- `case.json`'s `mutation` field records the seeded break that made the
-  case fail for the right reason (the mutation-testing rule above), so the
-  case arrives as a check rather than decoration.
-
-When a full `make test-web` fails on unrelated files while the box is
-loaded, judge it by [Flakes and Timeouts](#flakes-and-timeouts) before
-calling it a regression: rerun the failing files in isolation and check the
-base checkout.
-
-A browser-guard regression owns its triage before its repair. Record the
-exact failing assertion and its milestone values, rerun the same guard
-repeatedly on a byte-identical tree, and read the wait's actual outcome —
-which milestone fired, what the driver recorded — rather than the
-surrounding elapsed time. Never widen a timeout or weaken an assertion to
-classify a failure as load.
-
-A migration that touches a browserguard journey follows the same ownership:
-enumerate every journey at the current tip and report the whole red set
-before migrating; each migrated observation either preserves its guarantee
-or carries a case-specific accepted opposite, its source reason, and the
-restored original failing. The no-wire-read, no-refetch and
-retained-window reopen promises (the `reopen-without-read` milestones in
-`cmd/evener-hub/background_transcripts_browser_test.go`) are product
-promises. Stop and report a genuine pressure or eviction gap instead of
-repairing past it — do not change budgets or timeouts, install a legacy
-adapter, or collapse sustained-pressure coverage into another journey.
-
-### What the browser gate owns, and how it cleans up
-
-Make invokes each guard's Node entrypoint directly, so an interruption reaches the
-process that owns cleanup rather than a wrapper that does not. Each guard receives
-private process-home, temporary, and XDG roots and disables Node's automatic
-compile cache. Chrome runs against a private profile with crash reporting disabled
-and Crashpad state kept beneath that profile, and on a fresh Darwin profile it
-uses a mock keychain so network startup cannot block on ambient credentials.
-
-Cleanup first awaits Chrome's CDP `Browser.close`, then falls back through a
-bounded TERM-to-KILL escalation when CDP fails or stays pending. On POSIX, Chrome
-and Vite run in detached process groups and cleanup removes the profile only after
-each exact group disappears; Win32 uses direct-child exit handling instead.
-
-macOS Crashpad escapes Chrome's process group, so cleanup captures the handler
-before shutdown and rescans afterward for only the handler carrying the canonical
-random profile's exact database argument. That escaped helper is
-observation-only: cleanup waits for that exact identity within a bounded grace
-period, and on failure retains the private profile rather than signalling a
-numeric PID the OS may already have reused.
-
-Green output contains only the three verdicts and removes the owned root. Any
-guard error, Vite failure, cleanup failure, or missing Chrome/Chromium is
-nonzero; a failed guard's log is replayed, and a failed or interrupted root is
-retained and named. An interruption waits for the cleanup it owns.
-
-### Why there is no WebKit or Safari runner
-
-Chrome/Chromium is required and there is no WebKit or Safari runner. That gap is a
-deliberate ceiling: Playwright's WebKit cannot diverge `vh` from `dvh`, because no
-browser-chrome emulation exists in its API, and the iOS-simulator plus
-`safaridriver` route needs sudo enablement and WebDriver plumbing we chose not to
-carry. WebKit/Safari is an explicit unsupported and manual gap, never a pass.
-
-Dynamic-viewport enforcement is instead the CSS-text contract in layoutguard's
-`mobile-shell-viewport-height` case plus the `AppShell.test.tsx` source contract;
-true geometry verification stays manual and on-device.
+CI runs Chromium only; WebKit/Safari behavior (including iOS Safari viewport
+chrome) remains manual on-device verification.
 
 ## A Test That Never Runs
 
@@ -1748,12 +1512,10 @@ test that sets `TMPDIR=$scratch` to observe a script's temp handling observes
 nothing: the script writes to the real temp dir and every run litters the
 machine. Fake the `mktemp` binary on `PATH` instead of faking the environment.
 
-**A stylesheet assertion that matches its own comment.** A test that greps CSS text
-(`expect(css).toContain("flex: none")`) will match the declaration quoted in a doc
-comment above the rule, and can pass with its implementation deleted. Read the
-stylesheet with `readModuleCss(import.meta.url, "x.module.css")` from
-`src/styles/cssBlock.ts`, which strips comments, and pick rules with
-`topRuleBlock` / `mediaBlock` from the same file.
+**A stylesheet text test.** Do not add new tests that read `.module.css` files
+with `fs.readFileSync` and grep or regex-match CSS text (see
+[web-testing.md](web-testing.md)). CSS text checks match comments, lock in
+implementation details, and prove nothing about real browser layout.
 
 The general rule: **prove a new test can fail.** Break the thing it covers, watch
 it go red, then put it back. A test you have only ever seen pass has not been
@@ -2205,7 +1967,7 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 | Command | Summary | What it proves | Trigger | Requires | Fails when |
 | --- | --- | --- | --- | --- | --- |
 | `make test-web` | The frontend's single gate entry point: typecheck, unit tests, then lint, run concurrently. | jsdom/unit-level frontend behavior, type safety, and source lint. | Local pre-merge; required CI web job. | The Go toolchain (the gate is the prebuilt evener-dev) and the installed Node dependencies; deterministic after those. Each check owns a private process home plus temporary/XDG roots and disables Node's compile cache; no real browser, provider, or network service. | Any of the three streams is nonzero; a missing or unhealthy frontend install fails preflight. |
-| `make test-web-browser` | The real browser-only frontend guards (layoutguard, overflowguard, shellguard, spawnguard, transcriptscrollguard, retirementguard, mermaidguard) plus the full-stack `web-skillguard` (TestSkillComposerBrowser behind the `browserguard` tag) that jsdom cannot evaluate. | Headless Chrome evaluates real CSS geometry, the real Session reducer/tree, the real Spawn staging/breakpoint path, the real transcript scroll/jump-to-latest path, and the real selected-thread recovery contract when its daemon retires and is replaced; the skill guard additionally drives the production composer through a REAL hub and two REAL `evener serve` daemons with only the LLM provider scripted. | Required CI web job; local pre-merge on a Chrome-capable host. | Chrome/Chromium and the Go toolchain (the gate is the prebuilt evener-dev); each guard gets a private process home, temporary/XDG roots, and a private browser profile. No WebKit/Safari runner. retirementguard also needs the Go toolchain: its npm script runs the isolated TestRetirementBrowser fixture, which starts the Hub and drives the guard against it. The skill guard also needs the Go toolchain and the built frontend, which this target builds first (`build-web`); the gate still builds one when the dist is missing. | Any guard error, Vite failure, cleanup failure, or missing Chrome/Chromium is nonzero. |
+| `make test-web-browser` | The Playwright E2E smoke suite against a real built `evener hub` and scripted `fakellm` provider. | The built frontend, AppWire WebSocket protocol, real Chromium rendering, and `evener` daemon runtime integrate cleanly across core user journeys (session lifecycle, reload persistence, navigation, attachments, and desktop/mobile responsive layouts). | Required CI web job; local pre-merge on a Chromium-capable host. | Go, Node 22+, frontend dependencies, and Playwright Chromium (`make web-preflight` then `(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)`). | Any Playwright journey fails, reports runtime console/page errors, or cannot launch Chromium or the local hub server. |
 | `make test-hub-integration` | The hub's runner-bound integration tests, outside the timing ratchet. | The hub's daemon-retirement, host-deploy, live-stack E2E, and remote-hub source-budget tests pass with the full stack. | Required CI hub-integration job; local `make merge-approval-gate`. | Go and the live-stack binaries built by TestMain; an enforcing bwrap sandbox on CI. The default gate skips this exact set. | Any selected test fails, or the pattern matches no test. |
 | `make check-mermaid-freshness` | Fail if the committed mermaid bundle is stale (matches no rebuild). | src/generated/mermaidPage.ts equals `npx tsx scripts/build-mermaid-page.mts`, so the offline WebView page matches the generator and the shared sanitize constants it substitutes. | Local pre-merge when the generator, mermaid, DOMPurify, or the shared sanitize constants change; merge-approval-gate. | mobile-native's real node_modules install (esbuild, tsx). | The committed module differs from a rebuild; the message names the regeneration command. |
 | `make test-native` | The native iPhone app gate. | Metro bundles the real iOS entry point, the native Vitest suites plus strict native TypeScript compilation pass against the checked-in Expo/React Native sources, the `mobile-native/src` sources match the native Biome formatter config (`mobile-native/biome.jsonc`, the `npm run lint` step), and the hand-run scripts/*.mts tools still resolve their module graph under tsx. | Native CI; local pre-merge when native sources change. | Node 22.13+ and an already-installed mobile-native dependency tree; does not contact a hub or provider - script resolution is checked without loading anything, since every one of those scripts opens a socket the moment its body runs. | Bundling, native tests, native typechecking, formatting, or script module resolution fail. |
@@ -2215,7 +1977,7 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 | `make api-package-preflight` | Ensure the appwire-client/typescript dependency install is present and healthy before the qualification runner starts. | node_modules carries every dependency package-lock.json declares (optional entries aside), including the pinned tsc and the ws the qualification runner imports, or is repaired with npm ci. | Setup prerequisite for test-api-package. | Node 22+; never runs npm ci through a symlinked node_modules. | node_modules is missing and npm ci fails, is a mismatched symlink, or is newer than the lockfile yet incomplete — lacking a working tsc, the ws, or any other declared dependency; on a real install the message names `cd appwire-client/typescript && npm ci`, and on a symlinked one it names the shared install instead. |
 | `make test-api-package` | The independently consumable AppWire package qualification gate. | A packed package installs outside the checkout, exposes ESM and CommonJS runtime/type entry points, and executes its shipped read-only example against a scripted local WebSocket server. | Package CI; local pre-merge when protocol sources change. | Node 22+ and the protocol package's installed development dependencies (installed by api-package-preflight); qualification makes no external network requests. | Build, pack, outside-checkout install, runtime import/require, declaration checking, example protocol exchange or output validation fails. |
 | `make test` | The default local test gate: Go modules (short mode) plus the frontend, run concurrently. | Root short-mode tests, other module tests, and frontend typecheck/Vitest/Biome all pass. | Local quick check; included by the merge gate. | Scripted/fake external boundaries for default tests; runs ZERO fuzz-family tests, even at reduced depth. WEB=0 skips the frontend stream. TEST_SCOPE picks the Go modules: all (default), root (the root module alone) or nonroot (every other module); CI runs root and nonroot on separate runners. | Any module, frontend stream, or setup failure is nonzero. |
-| `make merge-approval-gate` | The canonical serial post-merge gate: lint, build, full tests, and native/package qualification. | make lint, make build, ROOT_FULL=1 make test, the timing budget checked against the rows that same test run produced, make test-hub-integration, make test-native and make test-api-package all pass, in that order. | Local pre-merge/post-merge; CI keeps equivalent checks in separate named jobs. | Does not run fuzz search, race testing, provider calls, or browser guards; those have separate owners. The timing check reads the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is strict where the ratchet's own policy is (CI) and warn-only on a local run; a named per-test ceiling breach is nonzero there, while an unnamed test over the flat ceiling only warns (#4601). | The first failing phase stops the gate and returns nonzero; do not infer a verdict from partial logs. |
+| `make merge-approval-gate` | The canonical serial post-merge gate: lint, build, full tests, and native/package qualification. | make lint, make build, ROOT_FULL=1 make test, the timing budget checked against the rows that same test run produced, make test-hub-integration, make test-native and make test-api-package all pass, in that order. | Local pre-merge/post-merge; CI keeps equivalent checks in separate named jobs. | Does not run fuzz search, race testing, provider calls, or browser E2E smoke tests; those have separate owners. The timing check reads the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is strict where the ratchet's own policy is (CI) and warn-only on a local run; a named per-test ceiling breach is nonzero there, while an unnamed test over the flat ceiling only warns (#4601). | The first failing phase stops the gate and returns nonzero; do not infer a verdict from partial logs. |
 | `make test-race` | The permanent -race gate across every non-fuzz module. | Data races in the non-fuzz modules surface; frontend is intentionally not duplicated. | Required CI; local diagnostic. | A race-capable Go toolchain and more CPU/memory; WEB=0, AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub shards, no cost survey: under -race the survey costs as much as the run). RACE_SCOPE defaults to all; CI uses the explicit root scope plus two agent parts and nonagent on separate runners. The two new scopes derive from GO_MODULES; nonroot remains the local aggregate. RACE_ROOT_PART (root scope only) splits the root module across runners: all (default), hub (only cmd/evener-hub's shards), or rest (everything else in the root module). RACE_AGENT_PART (agent scope only) splits the agent module the same way: all (default, one unsharded go test) or k/m, which runs part k of m of 8 equally weighted agent shards, the module's subpackages riding with the last part. | Any race report, test failure, or setup failure is nonzero. |
 | `make vet` | go vet across every non-fuzz workspace module. | go vet diagnostics for every module, independent of the tagged lint floors. | Required CI; local diagnostic. | Deterministic Go analysis; no provider calls. | Any module's vet failure is nonzero. |
 | `make test-timing-budget` | Ratchet per-package test CPU time, with a wall-time backstop, against testing-budget.json. | A timing regression does not silently erode the suite's runtime wins — fail at 1.5x the checked-in CPU budget, warn at 1.1x, fail at 2.5x the wall budget (a package slowed by waiting), plus a per-test ceiling: a test named in the map is compared strictly against its ceiling (a breach is nonzero under CHECK=1 in a CI-shaped environment), while a test named nowhere keeps the flat perTestCeilingSeconds and is warn-only in every mode, CHECK=1 included, so the unnamed backlog cannot red the gate (#4601). The checked-in budget carries the package-cpu-seconds metric marker, so per-package ratios are enforced; the frontend "web" row, which has no CPU measurement, keeps 1.5x/1.1x of its wall budget. A budget file without the marker downgrades every ratio failure to a warning. | Local/on-demand. merge-approval-gate runs the check through --measured over the rows its own ROOT_FULL=1 make test run captured, so enforcing the budget no longer needs a second full test run (issue #144); invoked bare it still measures by running the suite itself. CHECK=1 enforces the ratios; bare invocation only measures and prints them, except for a broken measurement, which is nonzero either way. | Deterministic; no provider calls. Reuses gate-surface-lib.sh, so it measures the same surface ROOT_FULL=1 make test proves. | A broken measurement — go list or go test exiting nonzero, a go list package with no terminal event in the stream, or a Go package that ran tests with no CPU row — is nonzero in every mode, and --bless refuses it. A narrowed bless refreshes the packages it measured and preserves the rest of the file instead of deleting entries it did not measure; a full rebaseline also drops entries go list no longer reports. Under CHECK=1 in a CI-shaped environment a Go package over 1.5x its CPU budget or 2.5x its wall budget is nonzero once the budget file carries the CPU metric marker; while the marker is absent those ratios warn, the "web" row among them. A named per-test ceiling breach is nonzero under CHECK=1; a test named nowhere that is over the flat ceiling is reported but nonzero in no mode. A missing budget file, or one whose packages and wallPackages maps are both empty, always exits zero; a malformed budget file (a top-level value that is not an object, invalid JSON, a packages or wallPackages value that is present but not an object, a package budget value that is not a finite number, a perTestCeilingSeconds that is present but not a finite number, a perTestCeiling that is present but not an object, or a per-test ceiling that is not a finite, float-convertible number including an integer too large to convert) is a broken config and is nonzero in every mode, naming the file and the entry (#4609, #4614, #4618, #4622, #4629). |

@@ -1,15 +1,15 @@
 // webGate runs a web gate's checks side by side (make test-web's typecheck,
-// test and lint; make test-web-browser's browser guards): every check runs so
-// one failure does not hide another's verdict, verdicts print in a fixed order
-// once all have finished, each with its check's wall time, and the exit status
-// is the first nonzero one in that order. A failed check's log is replayed and
-// the scratch is kept and named; a clean run removes it.
+// test and lint): every check runs so one failure does not hide another's
+// verdict, verdicts print in a fixed order once all have finished, each with
+// its check's wall time, and the exit status is the first nonzero one in that
+// order. A failed check's log is replayed and the scratch is kept and named; a
+// clean run removes it.
 //
 // Interrupts (HUP/INT/TERM, exiting 129/130/143): the gate TERMs every running
-// check, except those whose launch contract requires waiting, and waits for each, so an
-// interruption waits for the cleanup each check owns. A second signal exits at
-// once, with that signal's status, without waiting any further; the scratch is
-// then kept and named for whatever the unfinished checks left.
+// check and waits for each, so an interruption waits for the cleanup each check
+// owns. A second signal exits at once, with that signal's status, without
+// waiting any further; the scratch is then kept and named for whatever the
+// unfinished checks left.
 
 package dev
 
@@ -21,8 +21,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -47,52 +45,36 @@ const checkKillGrace = 10 * time.Second
 // webCheckTimedOutStatus is a timed-out check's verdict status.
 const webCheckTimedOutStatus = 124
 
-// guardSpec is how one guard is started: the command, the directory it runs
-// in, what it adds to the environment, and whether it first needs a private Go
-// home (a guard that runs go test under a private HOME must keep the user's Go
-// caches, see scripts/lib/private-go-home.sh).
+// guardSpec is how one check is started: the command, the directory it runs in,
+// what it adds to the environment, and whether it runs in its own process group.
 type guardSpec struct {
-	name          string
-	argv          []string
-	dir           string
-	env           []string
-	privateGoHome bool
-	// group starts the guard in its own process group: Terminate then TERMs
-	// the whole tree, and anything left in the group when the guard exits is
+	name string
+	argv []string
+	dir  string
+	env  []string
+	// group starts the check in its own process group: Terminate then TERMs
+	// the whole tree, and anything left in the group when the check exits is
 	// killed. For a check run through npm, which exits on TERM without
 	// stopping its script's children.
 	group bool
-	// needsBuild fences this check when the production frontend build fails.
-	needsBuild bool
-	// waitOnInterrupt lets the check finish its own cleanup without a signal.
-	waitOnInterrupt bool
 }
 
-// guardDirs are the private roots every guard's scratch directory holds.
+// guardDirs are the private roots every check's scratch directory holds.
 var guardDirs = []string{"home", "tmp", "xdg-config", "xdg-cache", "xdg-state", "vite-cache"}
 
-// guardProcess is one started guard.
+// guardProcess is one started check.
 type guardProcess interface {
-	// Wait blocks until the guard exits and returns its shell-style status.
+	// Wait blocks until the check exits and returns its shell-style status.
 	Wait() int
-	// Terminate sends the guard SIGTERM.
+	// Terminate sends the check SIGTERM.
 	Terminate()
-	// Kill sends the guard SIGKILL.
+	// Kill sends the check SIGKILL.
 	Kill()
 }
 
 // guardLauncher is the gate's only contact with the outside world, so the
-// scheduling and interrupt rules can be tested against guards the test drives.
+// scheduling and interrupt rules can be tested against checks the test drives.
 type guardLauncher interface {
-	// BuildFrontend runs the production frontend build, its output in log,
-	// and returns its status. Cancelling ctx asks the build to stop; it still
-	// returns only once the build has exited.
-	BuildFrontend(ctx context.Context, log io.Writer) int
-	// PrivateGoHome prepares a private Go home under root, its diagnostics in
-	// log, and returns the environment that selects it. It runs to
-	// completion: the gate never interrupts it, so no half-done copy keeps
-	// writing into the scratch after the gate has stopped waiting.
-	PrivateGoHome(root string, log io.Writer) ([]string, error)
 	// Start starts spec with its output in log.
 	Start(spec guardSpec, log *os.File) (guardProcess, error)
 }
@@ -104,18 +86,13 @@ type webGate struct {
 	// checks are the checks in verdict order; spec says how to start one
 	// under its private root.
 	checks []string
-	// launchFirst, when it names a check, starts that check before the others:
-	// the order is otherwise checks' own. Verdicts and the exit status stay in
-	// checks order.
-	launchFirst string
-	spec        func(check, root string) guardSpec
+	spec   func(check, root string) guardSpec
 
 	launcher guardLauncher
 	// now is the clock each check's wall time is read from; nil is time.Now.
-	now           func() time.Time
-	slots         int
-	scratch       string
-	buildFrontend bool
+	now     func() time.Time
+	slots   int
+	scratch string
 	// checkTimeout bounds each check's run. Zero disables it; the web-checks
 	// gate sets the default. A check still running at its deadline is TERMed,
 	// KILLed after killGrace, and reported as timed out.
@@ -133,20 +110,6 @@ type guardExit struct {
 	status int
 }
 
-// launchOrder is the order checks start in: launchFirst moved to the front,
-// or checks' own order when launchFirst is empty or names no check.
-func (g *webGate) launchOrder() []int {
-	order := make([]int, len(g.checks))
-	for i := range order {
-		order[i] = i
-	}
-	if first := slices.Index(g.checks, g.launchFirst); first > 0 {
-		copy(order[1:first+1], order[:first])
-		order[0] = first
-	}
-	return order
-}
-
 // signalStatus is the shell's exit status for a signal: 128 plus its number.
 func signalStatus(sig os.Signal) int {
 	if s, ok := sig.(syscall.Signal); ok {
@@ -155,7 +118,7 @@ func signalStatus(sig os.Signal) int {
 	return 1
 }
 
-// run runs every guard and returns the gate's exit status, plus whether the
+// run runs every check and returns the gate's exit status, plus whether the
 // scratch must be kept (a failure, or an interrupt, keeps it).
 func (g *webGate) run() (int, bool) {
 	if g.now == nil {
@@ -168,49 +131,8 @@ func (g *webGate) run() (int, bool) {
 	for i, check := range g.checks {
 		specs[i] = g.spec(check, filepath.Join(g.scratch, check))
 	}
-	buildStatus := 0
-	buildLog := filepath.Join(g.scratch, "frontend-build.log")
-	if g.buildFrontend {
-		var needsBuild []string
-		for i, spec := range specs {
-			if spec.needsBuild {
-				needsBuild = append(needsBuild, g.checks[i])
-			}
-		}
-		_, _ = fmt.Fprintf(g.stdout, "building the production frontend for web-%s…\n", strings.Join(needsBuild, ", web-"))
-		built := make(chan int, 1)
-		ctx, stopBuild := context.WithCancel(context.Background())
-		defer stopBuild()
-		go func() {
-			log, err := os.Create(buildLog)
-			if err != nil {
-				_, _ = fmt.Fprintf(g.stderr, "%s: %v\n", g.name, err)
-				built <- 1
-				return
-			}
-			defer log.Close() //nolint:errcheck // the build's status is the result
-			built <- g.launcher.BuildFrontend(ctx, log)
-		}()
-		select {
-		case buildStatus = <-built:
-		case sig := <-g.signals:
-			// The build is waited for, as a foreground step would be. If the
-			// operator insists with a second signal, whose status wins, the
-			// build is stopped, and still waited for: an abandoned build
-			// would keep writing after the gate had gone.
-			select {
-			case <-built:
-				sig = latestSignal(sig, g.signals)
-			case sig = <-g.signals:
-				stopBuild()
-				<-built
-			}
-			return signalStatus(sig), true
-		}
-	}
 
 	n := len(g.checks)
-	order := g.launchOrder()
 	statuses := make([]int, n)
 	// started and elapsed are each check's start and wall time; a check that
 	// never started has no wall time and its verdict names none.
@@ -231,23 +153,15 @@ func (g *webGate) run() (int, bool) {
 	next, running, done := 0, 0, 0
 	for done < n {
 		for running < g.slots && next < n {
-			index := order[next]
+			index := next
 			next++
-			if specs[index].needsBuild && buildStatus != 0 {
-				statuses[index] = buildStatus
-				done++
-				continue
-			}
 			spec, log, err := g.prepare(index, specs[index])
-			// A signal that arrived while this guard was being prepared (the
-			// retirement guard's private Go home can take a moment) is handled
-			// before it starts: no guard starts after an interrupt.
 			select {
 			case sig := <-g.signals:
 				if log != nil {
 					_ = log.Close()
 				}
-				return g.stop(sig, specs, live, exits), true
+				return g.stop(sig, live, exits), true
 			default:
 			}
 			var proc guardProcess
@@ -283,8 +197,6 @@ func (g *webGate) run() (int, bool) {
 			}
 		}
 		if done == n {
-			// The last guard was accounted for without starting (a failed
-			// build, or a start that failed); nothing is running to wait on.
 			break
 		}
 		select {
@@ -306,29 +218,26 @@ func (g *webGate) run() (int, bool) {
 			}
 			timedOut[index].Store(true)
 		case sig := <-g.signals:
-			return g.stop(sig, specs, live, exits), true
+			return g.stop(sig, live, exits), true
 		}
 	}
 
 	status := 0
-	for i, guard := range g.checks {
+	for i, check := range g.checks {
 		wallTime := ""
 		if !started[i].IsZero() {
 			wallTime = fmt.Sprintf(", %.1fs", elapsed[i].Seconds())
 		}
 		switch {
 		case statuses[i] == 0:
-			_, _ = fmt.Fprintf(g.stdout, "PASS  web-%s (%.1fs)\n", guard, elapsed[i].Seconds())
+			_, _ = fmt.Fprintf(g.stdout, "PASS  web-%s (%.1fs)\n", check, elapsed[i].Seconds())
 			continue
-		case specs[i].needsBuild && buildStatus != 0:
-			_, _ = fmt.Fprintf(g.stderr, "FAIL  web-%s (frontend build, exit %d)\n", guard, buildStatus)
-			g.replay(buildLog)
 		case timedOut[i].Load():
-			_, _ = fmt.Fprintf(g.stderr, "FAIL  web-%s (timed out after %s%s)\n", guard, g.checkTimeout, wallTime)
-			g.replay(filepath.Join(g.scratch, guard+".log"))
+			_, _ = fmt.Fprintf(g.stderr, "FAIL  web-%s (timed out after %s%s)\n", check, g.checkTimeout, wallTime)
+			g.replay(filepath.Join(g.scratch, check+".log"))
 		default:
-			_, _ = fmt.Fprintf(g.stderr, "FAIL  web-%s (exit %d%s)\n", guard, statuses[i], wallTime)
-			g.replay(filepath.Join(g.scratch, guard+".log"))
+			_, _ = fmt.Fprintf(g.stderr, "FAIL  web-%s (exit %d%s)\n", check, statuses[i], wallTime)
+			g.replay(filepath.Join(g.scratch, check+".log"))
 		}
 		if status == 0 {
 			status = statuses[i]
@@ -345,45 +254,33 @@ func (g *webGate) run() (int, bool) {
 	return status, status != 0
 }
 
-// prepare makes guard index's private roots, its log file, and its private Go
-// home if it needs one, and returns how to start it. The log is returned
-// whenever it was created, error or not: a failed setup's diagnostics are in
-// it, for the verdict to replay.
+// prepare makes check index's private roots and its log file.
 func (g *webGate) prepare(index int, spec guardSpec) (guardSpec, *os.File, error) {
-	guard := g.checks[index]
-	root := filepath.Join(g.scratch, guard)
+	check := g.checks[index]
+	root := filepath.Join(g.scratch, check)
 	for _, dir := range guardDirs {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			return guardSpec{}, nil, err
 		}
 	}
-	log, err := os.Create(filepath.Join(g.scratch, guard+".log"))
+	log, err := os.Create(filepath.Join(g.scratch, check+".log"))
 	if err != nil {
 		return guardSpec{}, nil, err
-	}
-	if spec.privateGoHome {
-		env, err := g.launcher.PrivateGoHome(root, log)
-		if err != nil {
-			return guardSpec{}, log, fmt.Errorf("private Go home: %w", err)
-		}
-		spec.env = append(env, spec.env...)
 	}
 	return spec, log, nil
 }
 
-// stop handles an interrupt: TERM every running check whose launch contract
-// allows it, then wait for them all, unless a second signal says to stop
-// waiting; the gate then exits with that signal's status.
-func (g *webGate) stop(sig os.Signal, specs []guardSpec, live []guardProcess, exits <-chan guardExit) int {
+// stop handles an interrupt: TERM every running check, then wait for them all,
+// unless a second signal says to stop waiting; the gate then exits with that
+// signal's status.
+func (g *webGate) stop(sig os.Signal, live []guardProcess, exits <-chan guardExit) int {
 	waiting := 0
-	for i, proc := range live {
+	for _, proc := range live {
 		if proc == nil {
 			continue
 		}
 		waiting++
-		if !specs[i].waitOnInterrupt {
-			proc.Terminate()
-		}
+		proc.Terminate()
 	}
 	for waiting > 0 {
 		select {
@@ -443,85 +340,12 @@ func runWebGate(gate *webGate, scratchPrefix string) int {
 	return status
 }
 
-// groupDrainGrace is how long a grouped guard's leftovers get, once its leader
+// groupDrainGrace is how long a grouped check's leftovers get, once its leader
 // has exited, to wind down on a TERM before they are KILLed.
 const groupDrainGrace = 5 * time.Second
 
-// execGuardLauncher starts the real guards.
+// execGuardLauncher starts the real checks.
 type execGuardLauncher struct{}
-
-func (execGuardLauncher) BuildFrontend(ctx context.Context, log io.Writer) int {
-	// Not bound to ctx: exec would KILL it on cancel, where runStoppable TERMs
-	// the whole tree and lets it wind down.
-	cmd := exec.CommandContext(context.Background(), "npm", "run", "build")
-	cmd.Dir = frontendDir
-	cmd.Env = append(os.Environ(), "NODE_DISABLE_COMPILE_CACHE=1")
-	cmd.Stdout, cmd.Stderr = log, log
-	if err := runStoppable(ctx, cmd, groupDrainGrace); err != nil && cmd.ProcessState == nil {
-		_, _ = fmt.Fprintf(log, "npm run build: %v\n", err)
-		return 1
-	}
-	return procgroup.ExitCode(cmd.ProcessState)
-}
-
-// runStoppable runs cmd in its own process group until it exits. Cancelling
-// ctx TERMs the whole group, and once cmd exits whatever it left in the group
-// is drained (drainProcessGroup), so it returns only when the tree is gone:
-// npm, for one, exits on TERM without stopping its script's children.
-func runStoppable(ctx context.Context, cmd *exec.Cmd, grace time.Duration) error {
-	if err := procgroup.Start(cmd); err != nil {
-		return err
-	}
-	pgid := cmd.Process.Pid
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var err error
-	select {
-	case err = <-done:
-	case <-ctx.Done():
-		procgroup.Terminate(pgid)
-		err = <-done
-	}
-	drainProcessGroup(pgid, grace)
-	return err
-}
-
-// PrivateGoHome runs scripts/lib/private-go-home.sh, the one definition of the
-// private Go home that the gate scripts share, and returns the variables it
-// exported.
-func (execGuardLauncher) PrivateGoHome(root string, log io.Writer) ([]string, error) {
-	const script = `. scripts/lib/private-go-home.sh && evener_prepare_private_go_home "$1" && env -0`
-	cmd := exec.CommandContext(context.Background(), "bash", "-c", script, "private-go-home", root)
-	cmd.Stderr = log
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-	return exportedBy(os.Environ(), strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")), nil
-}
-
-// exportedBy is the entries of after that before lacks: what a step set or
-// changed. bash's own bookkeeping (PWD, SHLVL, _) is left out, since it
-// describes the setup shell, not the guard.
-func exportedBy(before, after []string) []string {
-	had := make(map[string]bool, len(before))
-	for _, entry := range before {
-		had[entry] = true
-	}
-	var changed []string
-	for _, entry := range after {
-		name, _, ok := strings.Cut(entry, "=")
-		if !ok || had[entry] {
-			continue
-		}
-		switch name {
-		case "PWD", "OLDPWD", "SHLVL", "_":
-			continue
-		}
-		changed = append(changed, entry)
-	}
-	return changed
-}
 
 func (execGuardLauncher) Start(spec guardSpec, log *os.File) (guardProcess, error) {
 	cmd := exec.CommandContext(context.Background(), spec.argv[0], spec.argv[1:]...)
@@ -553,7 +377,7 @@ func (p *execGuard) Wait() int {
 	return procgroup.ExitCode(p.cmd.ProcessState)
 }
 
-// drainGroup stops whatever a grouped guard left behind once its leader has
+// drainGroup stops whatever a grouped check left behind once its leader has
 // exited (drainProcessGroup).
 func (p *execGuard) drainGroup() { drainProcessGroup(p.cmd.Process.Pid, groupDrainGrace) }
 
@@ -579,8 +403,8 @@ func drainProcessGroup(pgid int, grace time.Duration) {
 	}
 }
 
-// Terminate TERMs the guard: through its pidfd-backed process handle, which
-// refuses a reaped process, or, for a grouped guard, its whole process group.
+// Terminate TERMs the check: through its pidfd-backed process handle, which
+// refuses a reaped process, or, for a grouped check, its whole process group.
 // A group is signalled by id, so one whose leader is already reaped is left
 // alone, as procgroup.Stop does: the id may name another group by now.
 func (p *execGuard) Terminate() {
@@ -595,8 +419,8 @@ func (p *execGuard) Terminate() {
 	}
 }
 
-// Kill KILLs the guard: through its pidfd-backed process handle, which refuses
-// a reaped process, or, for a grouped guard, its whole process group.
+// Kill KILLs the check: through its pidfd-backed process handle, which refuses
+// a reaped process, or, for a grouped check, its whole process group.
 func (p *execGuard) Kill() {
 	if !p.group {
 		_ = p.cmd.Process.Kill()

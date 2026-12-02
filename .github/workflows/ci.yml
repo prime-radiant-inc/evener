@@ -83,9 +83,8 @@ jobs:
   #
   # The frontend gate runs on separate runners, because its halves share
   # nothing: the unit/type/lint checks in one lane, and the production build
-  # plus the real-browser guards in web-browser, which is itself split into
-  # shards, one runner each. `web`, the required check, passes only when every
-  # lane does.
+  # plus the Playwright E2E smoke suite in web-browser. `web`, the required
+  # check, passes only when both lanes do.
   #
   # Each lane the changes job can name runs unless it names it, and runs
   # when the changes job fails (!cancelled() instead of the implicit
@@ -163,16 +162,10 @@ jobs:
           vitest_json_to_tsv /tmp/gate-web-vitest.json > /tmp/gate-web-timing.tsv
           scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" --measured /tmp/gate-web-timing.tsv
 
-  # One runner per shard of the browser gate (browserGuardShards in
-  # cmd/evener-dev/webbrowser.go); together the shards run every guard.
+  # Production frontend build + Playwright E2E smoke suite against real evener hub + fakellm.
   web-browser:
-    name: web-browser / ${{ matrix.shard }}
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'web-browser') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [overflow, skill, cascade]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -188,71 +181,44 @@ jobs:
         with:
           node-version: "22"
 
-      # The retirement, skill, cascade and background guards run go test
-      # against cmd/evener-hub, with and without the browserguard tag.
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.work
           cache: false
 
-      # The shards compile the same dependencies; only the overflow shard's
-      # retirement guard builds cmd/evener-hub without the browserguard tag.
-      # So they share one kind, saved by the cascade shard, the slowest, and
-      # the overflow shard alone recompiles its untagged hub test.
       - uses: ./.github/actions/go-cache-restore
         with:
           kind: web-browser
 
-      # Two guards at a time, whatever the load average: the one-minute
-      # average still carries the frontend build when the gate sizes its
-      # slots, which left the unsharded lane at one slot or two by chance.
-      # Two is the contention the guards already pass at, a long guard beside
-      # a short one.
-      - name: Build and browser guards (${{ matrix.shard }})
-        env:
-          BROWSER_GUARD_SHARD: ${{ matrix.shard }}
-          BROWSER_GUARD_CONCURRENCY: 2
+      - name: Install frontend dependencies
+        run: npm --prefix cmd/evener-hub/frontend ci
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-1.56.1
+
+      - name: Install Playwright Chromium
+        run: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install --with-deps chromium)
+
+      - name: Build and run Playwright E2E smoke suite
         run: make test-web-browser
 
-      - name: Install native and shared journey dependencies
-        if: matrix.shard == 'cascade'
-        run: |
-          npm ci --prefix mobile-native
-          npm ci --prefix appwire-client/typescript
-
-      - name: Failed-turn continuation in both clients
-        if: matrix.shard == 'cascade'
-        run: go test -tags browserguard ./cmd/evener-hub -run '^TestRetryContinuation' -count=1 -v
-
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() && matrix.shard == 'cascade' }}
+        if: ${{ !cancelled() }}
         with:
           job-status: ${{ job.status }}
 
-      # The skill guard keeps its driver log, screenshots and helper logs under
-      # a temporary directory when it fails, deliberately, so a failing run can
-      # be read afterwards. On a runner nobody reads it: the directory goes
-      # with the machine, and the failure arrives as one line naming a path
-      # that no longer exists. This is the only copy that outlives the job.
-      # Named for the shard and the run so two failures on the same PR do not
-      # collide.
-      # The cascade guard keeps its evidence the same way (its temp dir is
-      # KeptTempDir, which on a runner is /tmp), so its path is collected too.
-      # So are the background Jobs and job output paging guards'.
-      - name: Keep the browser guards' artifacts
+      - name: Upload Playwright failure report and traces
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: browser-guards-artifacts-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: playwright-e2e-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            /tmp/skillguard-browser-*/artifacts/**
-            /tmp/cascadeguard-browser-*/**
-            /tmp/backgroundjobsguard-*/**
-            /tmp/joboutputpagingguard-*/**
+            cmd/evener-hub/frontend/playwright-report/
+            cmd/evener-hub/frontend/test-results/
           retention-days: 7
-          # The step also fires when make build-web is what failed, and then
-          # there is nothing to collect: say so quietly instead of adding a
-          # warning that reads like a second failure.
           if-no-files-found: ignore
 
   web:
