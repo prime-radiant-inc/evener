@@ -364,6 +364,20 @@ describe("BodyHydrator", () => {
     await vi.advanceTimersByTimeAsync(25);
     expect(hydrator.isPinned("liveWrite", "tk6")).toBe(false);
   });
+
+  test("offers a scanned body to the cache without making it resident", async () => {
+    const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "applied");
+    const { hydrator } = makeHydrator({ port: fakePort({ putBodies }) });
+    const scanned = bodyOf(wireItem(7, "SCANNED BODY"));
+
+    hydrator.offerToCache([scanned]);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(putBodies).toHaveBeenCalledTimes(1);
+    expect(hydrator.bodyFor(scanned)).toBeUndefined();
+    expect(hydrator.isPinned("liveWrite", "tk7")).toBe(false);
+  });
 });
 
 describe("normalizeItemToOutline", () => {
@@ -593,5 +607,20 @@ describe("normalizeItemToOutline", () => {
     expect(layered.output).toBe("live streaming chunk 1\nchunk 2");
     expect(layered.status).toBe("inProgress");
     expect(layered.outputImages).toEqual([{ src: "blob:live-frame", name: "live.png" }]);
+  });
+
+  test("automatic body reads held by a typing landing run after release", async () => {
+    const { hydrator, calls } = makeHydrator();
+    hydrator.holdFetches();
+    hydrator.request([{ position: at(1), transcriptKey: "tk1", version: 2 }]);
+    expect(calls).toHaveLength(0);
+
+    // The window expiring is not the reader acting: typing alone stays local.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls).toHaveLength(0);
+
+    hydrator.releaseFetchHold();
+    await vi.advanceTimersByTimeAsync(16);
+    expect(calls).toHaveLength(1);
   });
 });

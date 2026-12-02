@@ -659,6 +659,8 @@ function PaletteBody({
   const trimmedQuery = query.trim();
   const inSessionMatches = useMemo(() => {
     if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_IN_SESSION;
+    // activeThread already carries the session's resident bodies, so this
+    // offers the same words Find can land on without a second hydration pass.
     return findInSessionMatches(activeThread, trimmedQuery, transcriptDisplayStore.getState().effective());
   }, [mode, trimmedQuery, activeThread]);
   const inSessionItemIds = useMemo<ReadonlySet<string>>(
