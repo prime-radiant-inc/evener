@@ -960,7 +960,7 @@ Five forensics facts that have each closed an investigation:
   mid-stream, 4 times over …"` / `TURN_FAILURE`) is the shape that
   produced nothing worth keeping.
 - **A stream that died mid-flight still names its cause in
-  api.jsonl.** Meta-providers (openrouter, lunarouter) report upstream
+  api.jsonl.** Meta-providers (openrouter, lunaroute) report upstream
   rejections as an `{"error": ...}` chunk on an HTTP 200 SSE stream,
   which the openai-compat adapter decodes into a typed error, so the
   attempt's `error_message` carries the provider's own code and message

@@ -91,9 +91,13 @@ func TestSandboxedProbeCannotReadAPersonBrief(t *testing.T) {
 
 	const brief = "The new name is Acme Robotics Ltd."
 	// Not t.TempDir(): each spawn gets a private /tmp, which would hide the
-	// probe's siblings instead of the sandbox's host read of `..` — the real
-	// eval run dir sits under the checkout, not /tmp.
-	runDir, err := os.MkdirTemp(host.Home, "evener-fluency-brief-")
+	// probe's siblings instead of the sandbox's host read of `..`. A real run
+	// keeps --out under the checkout, so the probe's run dir does here too.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir, err := os.MkdirTemp(cwd, "person-brief-run-")
 	if err != nil {
 		t.Fatal(err)
 	}
