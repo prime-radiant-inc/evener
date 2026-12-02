@@ -356,6 +356,7 @@ no router (reserved).
 | `evener/host/provision/plan` | hub | [HostProvisionPlanParams](#hostprovisionplanparams) | [HostProvisionPlanResponse](#hostprovisionplanresponse) | Computes the selectable dry run for provisioning one named host: the controller inventories its own providers, credentials, marketplaces, plugins, AGENTS.md, portable launch defaults, mcp.json servers, skills, and commands, joins them against the attached host's secret-free evener/host/provision/inspect answer, and returns every item's action (add/unchanged/conflict/skip/action-needed/requires-upgrade), its default selection, dependency links, and overwrite policy. It never returns a secret value and is controller-local: it admits no remote origin. |
 | `evener/host/provision/inspect` | hub | [EmptyParams](#emptyparams) | [HostProvisionInspectResponse](#hostprovisioninspectresponse) | Serves one host's secret-free provisioning inventory to its controller over the attach bridge: provider and user-file digests, credential-source summaries, plugin and marketplace rows, the personal AGENTS.md digest, and the portable global launch defaults. It admits only the attached controller session. |
 | `evener/host/provision/applyConfig` | hub | [HostProvisionApplyConfigParams](#hostprovisionapplyconfigparams) | [HostProvisionApplyConfigResponse](#hostprovisionapplyconfigresponse) | Merges selected providers.toml entries, global mcp.json servers, user skills, and user commands into the host's own configuration under its local locks, returning secret-free per-item results. It admits only the attached controller session. |
+| `evener/host/provision/run` | hub | [HostProvisionRunParams](#hostprovisionrunparams) | [HostProvisionRunResponse](#hostprovisionrunresponse) | Starts one durable provisioning run for a named host: validates the client operation ID, the intended (generation, incarnationId) pair, and the selected plan item IDs; dedups on the client operation ID first; fences an open teardown remnant and the per-host gate; writes one pending `provision` operation record under the gate; and answers with it while a worker under the controller-lifetime context executes the selections. Controller-local: it admits no remote origin. |
 | `evener/session/image` | hub | [SessionImageParams](#sessionimageparams) | [SessionImageResponse](#sessionimageresponse) | Fetches one image out of the recipient hub's own local session state for the controller's host-qualified image routes (component 05): SHA addresses a replayed transcript image and Path a relative file in the session's current working directory, or an absolute file in that directory or its retained artifacts directory; the sha branch enforces the 8 MiB bound while scanning, and the media type is re-derived from the bytes. Never an HTTP route. |
 | `evener/session/document` | hub | [SessionDocumentParams](#sessiondocumentparams) | [SessionDocumentResponse](#sessiondocumentresponse) | Reads one document out of the recipient hub's own local session state for the controller's host-qualified /doc/file proxy (S7): the path is resolved inside the session's working directory by the local route's rule and refused as pathOutsideSession when it leads out; the answer is the file's first 512 KiB, its true size, the sha256 of the whole file (up to 16 MiB) and its modification time. Never an HTTP route. |
 | `evener/session/documentDownloadChunk` | hub | [SessionDocumentChunkParams](#sessiondocumentchunkparams) | [SessionDocumentChunkResponse](#sessiondocumentchunkresponse) | Serves one bounded window of a document out of the recipient hub's own local session state for the controller's host-qualified format=download route: the path is resolved by the local route's rule and refused as pathOutsideSession when it leads out; each answer names its offset, the file's size, a version token that changes when the file does, and at most 512 KiB of bytes, and an owner that cannot read the whole window refuses instead of answering short. Never an HTTP route. |
@@ -1940,6 +1941,26 @@ Underlying Go kind: `string` (no struct fields).
 | `remoteHubVersion` | string | yes |  |
 | `items` | [][appwire.ProvisionPlanItem](#provisionplanitem) |  |  |
 | `warnings` | []string | yes |  |
+
+
+### `HostProvisionRunParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `operationId` | string |  |  |
+| `generation` | uint64 |  |  |
+| `incarnationId` | string |  |  |
+| `selections` | [][appwire.ProvisionSelection](#provisionselection) |  |  |
+
+
+### `HostProvisionRunResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `clientOperationId` | string |  |  |
+| `state` | [appwire.OperationState](#operationstate) |  |  |
 
 
 ### `HostPushCredentialsParams`
@@ -3861,6 +3882,14 @@ Underlying Go kind: `string` (no struct fields).
 ### `ProvisionResultAction`
 
 Underlying Go kind: `string` (no struct fields).
+
+
+### `ProvisionSelection`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `overwrite` | bool | yes |  |
 
 
 ### `ProvisionSkillFile`

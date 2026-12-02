@@ -107,6 +107,34 @@ type HostProvisionPlanResponse struct {
 	Warnings             []string            `json:"warnings,omitempty"`
 }
 
+// ProvisionSelection is one plan item a run asks the controller to provision.
+// Overwrite opts a conflict-class item into replacing what the target already
+// holds.
+type ProvisionSelection struct {
+	ID        string `json:"id"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+}
+
+// HostProvisionRunParams asks the controller to start one durable provisioning
+// run against a named host. The (generation, incarnationId) pair names the
+// registration the caller planned against, and every selection names one plan
+// item.
+type HostProvisionRunParams struct {
+	Name          string               `json:"name"`
+	OperationID   string               `json:"operationId"`
+	Generation    uint64               `json:"generation"`
+	IncarnationID string               `json:"incarnationId"`
+	Selections    []ProvisionSelection `json:"selections"`
+}
+
+// HostProvisionRunResponse is the durable record a run admission created or
+// replayed. The client polls evener/host/operations for the run's report.
+type HostProvisionRunResponse struct {
+	ID                string         `json:"id"`
+	ClientOperationID string         `json:"clientOperationId"`
+	State             OperationState `json:"state"`
+}
+
 // ProvisionItemResult is one line of a provision operation's report.
 // InstanceName is populated on action-needed Codex OAuth items so the UI can
 // launch the device-code flow against the target host.

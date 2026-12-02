@@ -458,6 +458,7 @@ func TestHostManageNotForwarded(t *testing.T) {
 		appwire.MethodEvenerHostProvisionPlan,
 		appwire.MethodEvenerHostProvisionInspect,
 		appwire.MethodEvenerHostProvisionApplyConfig,
+		appwire.MethodEvenerHostProvisionRun,
 	} {
 		if appwire.IsHostRequestMethod(name) {
 			t.Errorf("controller-local %q is on the remote forward allow-list", name)
@@ -637,6 +638,11 @@ func TestHostManageRefusesRemoteOrigin(t *testing.T) {
 	// origin must not read it back.
 	if _, err := (&hubHostProvisioner{hosts: m}).Plan(ctx, appwire.HostProvisionPlanParams{Name: "m4"}); err == nil {
 		t.Fatal("bridge-originated Plan accepted, want refusal")
+	} else {
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+	}
+	if _, err := (&hubHostProvisioner{hosts: m}).Run(ctx, provisionRunParams("op-bridge")); err == nil {
+		t.Fatal("bridge-originated Run accepted, want refusal")
 	} else {
 		assertWireCode(t, err, appwire.CodeInvalidParams)
 	}

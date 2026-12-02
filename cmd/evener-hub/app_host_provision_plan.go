@@ -45,6 +45,7 @@ type hubHostProvisioner struct {
 // (hostManageHandler) and are refused to a remote origin.
 func registerHostProvisionHandlers(server *appserver.Server, provisioner *hubHostProvisioner) {
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostProvisionPlan, hostManageHandler(provisioner.Plan))
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostProvisionRun, hostManageHandler(provisioner.Run))
 }
 
 // Plan computes the selectable dry run for one host. An unknown name is a
