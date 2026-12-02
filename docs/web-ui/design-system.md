@@ -793,9 +793,10 @@ does. Unset means the fixed page-title/pane-title ramp, so every reading surface
 the doc pane) keeps the document ramp unchanged. Inline code stays JetBrains Mono at 0.86em with a quiet underline; fenced code
 explicitly keeps the mono face. Markdown tables use the sans face at UI size (`--font-size-ui`,
 `--line-height-ui`), tabular figures, content-sized columns (`table-layout: auto` with word-level
-wrapping and horizontal scroll fallback for very wide tables; inline code and links inside a cell
-wrap anywhere, so a long path or URL breaks inside its column instead of widening the table while
-plain-word cells keep their word-level floor), transparent headers and fine
+wrapping and horizontal scroll fallback for very wide tables; the renderer tags long inline code
+and link labels, and those wrap anywhere inside the cell, so a long path or URL breaks inside its
+column instead of widening the table while short code tokens and plain words keep their
+word-level floor), transparent headers and fine
 horizontal rules; wide tables (five or more columns with body rows) reflow into bordered
 list-style record cards when their container narrows to 559px or below, while four-column and
 narrower tables stay tabular. PaneScaffold and EmptyState headings use the serif;

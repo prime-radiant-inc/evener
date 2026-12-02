@@ -214,6 +214,7 @@ export default function assert(measurements) {
       ...checkReflowable(`${label} 8-col table`, m.wide, m.paneWidth),
       ...longTokenFailures(`${label} long-token table`, m.long),
       ...shortCodeFailures(`${label} short-code table`, m.short),
+      ...shortCodeFailures(`${label} revision table`, m.revision),
     );
     // 2-column entity table always stays tabular with its chip contained.
     failures.push(...tabularFailures(`${label} entity table`, m.entity, m.paneWidth));
@@ -229,10 +230,12 @@ export default function assert(measurements) {
       : `tabular (colW ${m.wide.colWidths.map((w) => w.toFixed(0)).join("/")})`;
     const tokenLines = m.long.cells.filter((c) => c.token).map((c) => c.token.lines);
     const proseWidth = m.long.cells.find((c) => c.prose)?.prose.width ?? 0;
+    const revision = m.revision.cells[0]?.token;
     reasons.push(
       `${label}: 8-col ${wideSummary}, entity chip ${m.chipWidth.toFixed(1)}px inside ${m.chipCellRight.toFixed(1)}px cell, ` +
         `long tokens ${m.long.wrapScrollWidth}/${m.long.wrapClientWidth}px scroll/client on ${tokenLines.join("+")} lines, ` +
-        `prose col ${proseWidth.toFixed(0)}px, short-code cols ${m.short.colWidths.map((w) => w.toFixed(0)).join("/")}`,
+        `prose col ${proseWidth.toFixed(0)}px, short-code cols ${m.short.colWidths.map((w) => w.toFixed(0)).join("/")}, ` +
+        `revision token ${revision.width.toFixed(0)}px/${revision.nowrapWidth.toFixed(0)}px on ${revision.lines} line`,
     );
   }
   if (failures.length > 0) return { pass: false, reason: failures.join("; ") };
