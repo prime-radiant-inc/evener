@@ -209,24 +209,25 @@ func serveWebE2E(ctx context.Context, opts webE2EOptions, stdout, stderr io.Writ
 
 	_, _ = fmt.Fprintf(stdout, "web-e2e-server listening on %s (workspace=%s)\n", baseURL, workDir)
 
-	var runErr error
+	var hubUnexpected bool
 	select {
 	case <-ctx.Done():
 		stopProcess(hubCmd.Process, hubDone, e2eShutdownGrace)
 	case <-hubDone:
-		if ctx.Err() == nil {
-			logBytes, _ := os.ReadFile(hubLogPath)
-			runErr = fmt.Errorf("evener hub exited unexpectedly: %w\n%s", hubWaitErr, string(logBytes))
-			_, _ = fmt.Fprintf(stderr, "web-e2e-server: evener hub exited: %v\n", hubWaitErr)
-		}
+		hubUnexpected = ctx.Err() == nil
 	}
 
 	provider.Close()
 	<-responderDone
-	if logBytes, readErr := os.ReadFile(hubLogPath); readErr == nil {
+	logBytes, readErr := os.ReadFile(hubLogPath)
+	if readErr == nil {
 		reapHubDaemons(string(logBytes))
 	}
-	return runErr
+	if hubUnexpected {
+		_, _ = fmt.Fprintf(stderr, "web-e2e-server: evener hub exited: %v\n", hubWaitErr)
+		return fmt.Errorf("evener hub exited unexpectedly: %w\n%s", hubWaitErr, string(logBytes))
+	}
+	return nil
 }
 
 func writeServerInfo(path string, info webE2EServerInfo) error {
@@ -322,10 +323,14 @@ func inspectLastMessage(body map[string]any) (role, text string, hasAttachment b
 	return "", "", false
 }
 
+func mentionsAttachment(s string) bool {
+	return strings.Contains(s, "attached_files") || strings.Contains(s, "/uploads/")
+}
+
 func extractMessageContent(content any) (text string, hasAttachment bool) {
 	switch v := content.(type) {
 	case string:
-		return v, strings.Contains(v, "attached_files") || strings.Contains(v, "/uploads/")
+		return v, mentionsAttachment(v)
 	case []any:
 		var b strings.Builder
 		for _, part := range v {
@@ -341,7 +346,7 @@ func extractMessageContent(content any) (text string, hasAttachment bool) {
 					b.WriteByte(' ')
 				}
 				b.WriteString(t)
-				if strings.Contains(t, "attached_files") || strings.Contains(t, "/uploads/") {
+				if mentionsAttachment(t) {
 					hasAttachment = true
 				}
 			}
@@ -368,7 +373,7 @@ func stopProcess(proc *os.Process, done <-chan struct{}, grace time.Duration) {
 var e2eDaemonPIDPattern = regexp.MustCompile(`\bdaemon session=\S+ pid=(\d+)\b`)
 
 func reapHubDaemons(hubLog string) {
-	var procs []*os.Process
+	var live []*os.Process
 	for _, match := range e2eDaemonPIDPattern.FindAllStringSubmatch(hubLog, -1) {
 		pid, err := strconv.Atoi(match[1])
 		if err != nil {
@@ -376,19 +381,20 @@ func reapHubDaemons(hubLog string) {
 		}
 		if proc, err := os.FindProcess(pid); err == nil {
 			_ = proc.Signal(syscall.SIGTERM)
-			procs = append(procs, proc)
+			live = append(live, proc)
 		}
 	}
 	deadline := time.Now().Add(e2eDaemonReapTimeout)
-	for _, proc := range procs {
-		for time.Now().Before(deadline) {
-			if proc.Signal(syscall.Signal(0)) != nil {
-				break
-			}
-			time.Sleep(25 * time.Millisecond)
+	for len(live) > 0 && time.Now().Before(deadline) {
+		live = slices.DeleteFunc(live, func(proc *os.Process) bool {
+			return proc.Signal(syscall.Signal(0)) != nil
+		})
+		if len(live) == 0 {
+			break
 		}
-		if proc.Signal(syscall.Signal(0)) == nil {
-			_ = proc.Signal(syscall.SIGKILL)
-		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	for _, proc := range live {
+		_ = proc.Signal(syscall.SIGKILL)
 	}
 }

@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "@playwright/test";
+import { E2E_INFO_FILE } from "./config";
 
 export interface ServerInfo {
   base_url: string;
@@ -11,30 +10,32 @@ export interface ServerInfo {
   model: string;
 }
 
-const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const infoPath = path.join(frontendDir, "test-results", "e2e-server.json");
-
 export function readServerInfo(): ServerInfo {
-  return JSON.parse(readFileSync(infoPath, "utf8")) as ServerInfo;
+  return JSON.parse(readFileSync(E2E_INFO_FILE, "utf8")) as ServerInfo;
 }
 
-export interface RuntimeErrorWatch {
-  pageErrors: string[];
-  consoleErrors: string[];
-}
+export const test = base.extend<{ runtimeErrors: undefined }>({
+  runtimeErrors: [
+    async ({ page }, use) => {
+      const pageErrors: string[] = [];
+      const consoleErrors: string[] = [];
+      page.on("pageerror", (error) => {
+        pageErrors.push(error.message);
+      });
+      page.on("console", (msg) => {
+        if (msg.type() === "error") {
+          consoleErrors.push(msg.text());
+        }
+      });
+      await use(undefined);
+      expect(pageErrors, "unexpected uncaught page errors").toEqual([]);
+      expect(consoleErrors, "unexpected console.error messages").toEqual([]);
+    },
+    { auto: true },
+  ],
+});
 
-export function watchRuntimeErrors(page: Page): RuntimeErrorWatch {
-  const watch: RuntimeErrorWatch = { pageErrors: [], consoleErrors: [] };
-  page.on("pageerror", (error) => {
-    watch.pageErrors.push(error.message);
-  });
-  page.on("console", (msg) => {
-    if (msg.type() === "error") {
-      watch.consoleErrors.push(msg.text());
-    }
-  });
-  return watch;
-}
+export { expect };
 
 export async function authenticate(page: Page): Promise<ServerInfo> {
   const info = readServerInfo();
