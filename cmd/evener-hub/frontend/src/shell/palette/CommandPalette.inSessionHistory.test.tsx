@@ -6,7 +6,7 @@ import {
   type Turn,
   WireError,
 } from "@evener/appwire-client";
-import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useMemo, useRef } from "react";
@@ -804,6 +804,7 @@ test("Command Palette In session finds text beyond an outline preview once hydra
     } as never);
   });
   client.on("evener/search", () => ({ live: [], past: [] }));
+  client.on("evener/thread/history/items/fetch", () => ({ items: [] }));
   client.on("thread/read", () => ({
     thread: makeThread([
       {
@@ -841,6 +842,9 @@ test("Command Palette In session finds text beyond an outline preview once hydra
   act(() => openPalette());
   await user.type(screen.getByRole("combobox"), "palettehydratedneedle");
   expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  // Typing never reads a body or a page: the outline already loaded is all
+  // the search scans.
+  expect(callsTo(client, "evener/thread/history/items/fetch")).toBe(0);
 
   // Hydrate the body into the session's BodyHydrator while the palette is open.
   act(() => {
@@ -860,6 +864,13 @@ test("Command Palette In session finds text beyond an outline preview once hydra
 
   await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
   expect(paletteRowsOfKind("insession")[0]?.textContent).toContain("palettehydratedneedle");
+  // A keystroke after hydration recomputes from the resident body: the
+  // extended query lists nothing, and neither keystroke reads the wire.
+  await user.type(screen.getByRole("combobox"), "x");
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(0));
+  expect(callsTo(client, "evener/thread/history/items/fetch")).toBe(0);
+  await user.keyboard("{Backspace}");
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
 
   // Selecting the hydrated In-session match hands off to Find on that item.
   await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);

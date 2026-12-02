@@ -1,6 +1,9 @@
 // Find in the real session pane: the chord, the bar above the transcript, and
 // the marks on the transcript's own entries. The search itself, and its paging,
 // are covered against the real stores in find/useFindInSession.test.tsx.
+
+import type { Thread, ThreadHistoryItemsFetchResponse } from "@evener/appwire-client";
+import { callsTo } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
@@ -12,7 +15,11 @@ import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { resetOutlineTranscriptSyncForTests, setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
+import {
+  outlineHydratorFor,
+  resetOutlineTranscriptSyncForTests,
+  setTranscriptCachePortForTests,
+} from "../../stores/outlineTranscriptSync";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
@@ -140,6 +147,42 @@ function pressFind(): KeyboardEvent {
 }
 
 const marked = () => document.querySelector(`[${FIND_CURRENT_ATTRIBUTE}]`);
+
+// The outline mount the hydration tests share: one outline turn holding the
+// given items, a scripted body read, and the session pane focused.
+function renderOutlineSession(
+  items: NonNullable<Thread["turns"]>[number]["items"],
+  fetch: () => ThreadHistoryItemsFetchResponse = () => ({ items: [] }),
+) {
+  setTranscriptCachePortForTests(new MemoryTranscriptCachePort());
+  const fake = connectReadyFakeClient((client) => {
+    client.scriptHandshake({
+      serverInfo: { name: "outline-fake", version: "0.0.0" },
+      protocolVersion: 1,
+      sourceId: "outline-test",
+      features: { historyOutlineV1: true },
+    } as never);
+  });
+  fake.on("thread/read", () => ({
+    thread: testThread("ref_a", {
+      turns: [{ id: "turn_1", status: "completed", itemsView: "outline", items }],
+    }),
+    bootGeneration: "1",
+    epoch: 1,
+    snapshot: { incarnation: "inc-1", length: 1 },
+  }));
+  fake.on("evener/thread/history/items/fetch", fetch);
+  workspaceStore.setState({
+    panes: [{ id: "p1", type: "session", params: { ref: "ref_a" }, slot: "main" }],
+    focusedPaneId: "p1",
+  });
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "ref_a" }} paneId="p1" focused />
+    </ClientProvider>,
+  );
+  return fake;
+}
 
 test("the find chord opens Find over the focused conversation and marks the newest match's entry", async () => {
   const view = renderSession();
@@ -270,67 +313,37 @@ test("a popout holding only a dormant session still opens Find in that popout", 
 });
 
 test("Find searches hydrated body text beyond an outline preview once resident", async () => {
-  setTranscriptCachePortForTests(new MemoryTranscriptCachePort());
   const fullText = `Outline preview opening. ${"padding ".repeat(80)}tailphrase beyond preview`;
-  const fake = connectReadyFakeClient((client) => {
-    client.scriptHandshake({
-      serverInfo: { name: "outline-fake", version: "0.0.0" },
-      protocolVersion: 1,
-      sourceId: "outline-test",
-      features: { historyOutlineV1: true },
-    } as never);
-  });
-  fake.on("thread/read", () => ({
-    thread: testThread("ref_a", {
-      turns: [
-        {
-          id: "turn_1",
-          status: "completed",
-          itemsView: "outline",
-          items: [
-            {
-              id: "turn_1-agentMessage",
-              turnId: "turn_1",
-              type: "agentMessage",
-              text: "Outline preview opening.",
-              bodyOmitted: true,
-              transcriptKey: "key_msg_1",
-              position: { entry: 1, item: 0 },
-              version: 1,
-              status: "completed",
-            },
-          ],
-        },
-      ],
-    }),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 1 },
-  }));
-  fake.on("evener/thread/history/items/fetch", () => ({
-    items: [
+  renderOutlineSession(
+    [
       {
         id: "turn_1-agentMessage",
         turnId: "turn_1",
         type: "agentMessage",
-        text: fullText,
+        text: "Outline preview opening.",
+        bodyOmitted: true,
         transcriptKey: "key_msg_1",
         position: { entry: 1, item: 0 },
         version: 1,
         status: "completed",
       },
     ],
-  }));
-  workspaceStore.setState({
-    panes: [{ id: "p1", type: "session", params: { ref: "ref_a" }, slot: "main" }],
-    focusedPaneId: "p1",
-  });
+    () => ({
+      items: [
+        {
+          id: "turn_1-agentMessage",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: fullText,
+          transcriptKey: "key_msg_1",
+          position: { entry: 1, item: 0 },
+          version: 1,
+          status: "completed",
+        },
+      ],
+    }),
+  );
   try {
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused />
-      </ClientProvider>,
-    );
     // Wait until the visible message hydrates its full text on screen.
     await screen.findByText(/tailphrase beyond preview/);
 
@@ -340,6 +353,63 @@ test("Find searches hydrated body text beyond an outline preview once resident",
 
     await waitFor(() => expect(screen.getByTestId("find-bar").getAttribute("data-find-count")).toBe("1"));
     await waitFor(() => expect(marked()?.textContent).toContain("tailphrase beyond preview"));
+  } finally {
+    resetOutlineTranscriptSyncForTests();
+  }
+});
+
+test("a body that hydrates after the words are typed becomes matchable without a read at search time", async () => {
+  const fake = renderOutlineSession([
+    {
+      id: "turn_1-call-1",
+      turnId: "turn_1",
+      type: "commandExecution",
+      text: "",
+      toolName: "mcp__fixture__scan",
+      callId: "call-1",
+      output: "",
+      bodyOmitted: true,
+      bodyBytes: 4096,
+      transcriptKey: "key_call_1",
+      position: { entry: 1, item: 0 },
+      version: 1,
+      status: "completed",
+    },
+  ]);
+  try {
+    await screen.findByTestId("transcript-virtual-list");
+    // A folded tool run requests no body until its disclosure opens, so any
+    // request here is one a search path issued.
+    expect(callsTo(fake, "evener/thread/history/items/fetch")).toBe(0);
+    pressFind();
+    const field = screen.getByRole("searchbox");
+    fireEvent.change(field, { target: { value: "typedbeforehydrate" } });
+    await waitFor(() => expect(screen.getByTestId("find-bar").getAttribute("data-find-count")).toBe("0"));
+    expect(callsTo(fake, "evener/thread/history/items/fetch")).toBe(0);
+
+    // The reader opens the call after the words were typed; the hydrator's
+    // revision is what makes the visible text searchable.
+    const hydrator = outlineHydratorFor("ref_a");
+    expect(hydrator).toBeDefined();
+    act(() => {
+      hydrator?.remember([
+        {
+          id: "turn_1-call-1",
+          turnId: "turn_1",
+          type: "commandExecution",
+          text: "",
+          toolName: "mcp__fixture__scan",
+          callId: "call-1",
+          output: "typedbeforehydrate",
+          transcriptKey: "key_call_1",
+          version: 1,
+          status: "completed",
+        },
+      ]);
+    });
+
+    await waitFor(() => expect(screen.getByTestId("find-bar").getAttribute("data-find-count")).toBe("1"));
+    expect(callsTo(fake, "evener/thread/history/items/fetch")).toBe(0);
   } finally {
     resetOutlineTranscriptSyncForTests();
   }
