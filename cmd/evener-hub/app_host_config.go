@@ -269,9 +269,9 @@ type hostManagerConfig struct {
 	// (false: never start a hub).
 	attachUnderGate func(ctx context.Context, entry hostreg.Host, holder hostops.Holder, explicit bool) (func() bool, error)
 	// channelBootstrapped reports whether the currently attached channel was
-	// published by starting a stopped hub (and its verified process start time).
-	// Nil when no sshconn Manager is wired.
-	channelBootstrapped func(name string) (time.Time, bool)
+	// published by starting a stopped hub rather than attaching to an
+	// already-running one. Nil when no sshconn Manager is wired.
+	channelBootstrapped func(name string) bool
 	// opsCtx is the controller-lifetime context the deploy/restart workers run
 	// under (created on first use), opsCancel cancels it, and opsWG is the
 	// workers' wait group the shutdown path waits on. opsMu guards the lazy
@@ -445,10 +445,10 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 			}
 			return channel.Lost(), true
 		}
-		m.cfg.channelBootstrapped = func(name string) (time.Time, bool) {
+		m.cfg.channelBootstrapped = func(name string) bool {
 			channel, ok := manager.ChannelIfAttached(name)
 			if !ok || channel == nil {
-				return time.Time{}, false
+				return false
 			}
 			return channel.Bootstrapped()
 		}

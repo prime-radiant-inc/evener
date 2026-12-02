@@ -1252,6 +1252,15 @@ func (r *opRun) restartProbedHost(plan *opPlan, probe hubcore.HostRuntimeProbe, 
 	} else {
 		targetMatches = m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath)
 	}
+	if probeSupportsInPlaceRestart(probe) && !targetMatches &&
+		(strings.TrimSpace(entry.EvenerPath) != "" || plan.recoveredTarget != "") {
+		wantTarget := strings.TrimSpace(entry.EvenerPath)
+		if plan.recoveredTarget != "" {
+			wantTarget = plan.recoveredTarget
+		}
+		return fmt.Errorf("%w: host %q is running a hub from %q, which does not match target %q; update evener_path in Host Settings or stop the running hub before restarting",
+			errTargetPathMismatch, entry.Name, inPlaceTarget, wantTarget)
+	}
 	if m.cfg.restartHub != nil && m.cfg.channelLost != nil &&
 		inPlaceTarget != "" && probe.RestartSupported &&
 		targetMatches {
@@ -1324,11 +1333,13 @@ func (r *opRun) attachFirstRestart(plan *opPlan, beforeMutation func() error) er
 		attachedNow = true
 	}
 	if attachedNow && m.cfg.channelBootstrapped != nil {
-		if startedAt, bootstrapped := m.cfg.channelBootstrapped(entry.Name); bootstrapped {
-			// Starting a stopped hub satisfied Restart: no predecessor process
-			// existed to replace, and verify() confirms the freshly started
-			// hub's health, build, and startup identity.
-			plan.startedAt = startedAt
+		if m.cfg.channelBootstrapped(entry.Name) {
+			// Starting a stopped hub satisfied Restart: no running predecessor
+			// existed to replace, and bootstrap already verified endpoint startup.
+			// Leave startedAt unset so verify() checks health and expected build
+			// over AppWire without comparing endpoint StartedAt against AppWire
+			// ProcessStartTime (older builds such as v0.3.34 sample them separately).
+			plan.startedAt = time.Time{}
 			plan.restartFollows = false
 			m.recordProgress(id, "the stopped hub was started and attached; verifying")
 			return nil

@@ -1104,7 +1104,7 @@ Hub home's update footer.
 start a detached hub with output redirected to `/dev/null`. A startup failure
 then loses the original explanation before the health check reports failure.
 
-**Evidence.** [bootstrapHub](../../cmd/evener-hub/internal/sshconn/ensure.go#L944)
+**Evidence.** [bootstrapHub](../../cmd/evener-hub/internal/sshconn/ensure.go#L940)
 starts detached hubs through
 [detachedStartCommand](../../cmd/evener-hub/internal/sshconn/version.go#L174) with stdout/stderr redirected to `/dev/null`.
 Manual host access or a separate supervisor/log setup is the remaining diagnosis

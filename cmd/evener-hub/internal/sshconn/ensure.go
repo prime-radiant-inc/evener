@@ -527,7 +527,6 @@ type ensureAttempt struct {
 	runningKnown     bool
 	liveIncompatible bool
 	deploy, restart  bool
-	startedHub       hubIdentity
 	startedFresh     bool
 
 	// finish settles the durable operation record this attempt opened (nil when
@@ -864,7 +863,7 @@ func (a *ensureAttempt) runRestartLeg() error {
 	if pending.active() {
 		version, pin = pending.expectedVersion, pending.expectedGitSHA
 	}
-	started, fresh, restartErr := m.restartHub(restartCtx, host, facts, version, pin)
+	_, fresh, restartErr := m.restartHub(restartCtx, host, facts, version, pin)
 	cancelRestart()
 	if restartErr != nil {
 		// The record stayed open through the leg, so the leg's failure is
@@ -873,7 +872,6 @@ func (a *ensureAttempt) runRestartLeg() error {
 		return restartErr
 	}
 	if fresh {
-		a.startedHub = started
 		a.startedFresh = true
 	}
 	a.finishRecord(nil)
@@ -915,13 +913,12 @@ func (a *ensureAttempt) bootstrapAndAttach() (*Channel, error) {
 		if a.deploy {
 			startVersion, startPin = expectedServedBuild(facts, expected)
 		}
-		started, fresh, bootErr := m.bootstrapHub(startCtx, host, facts, startVersion, startPin)
+		_, fresh, bootErr := m.bootstrapHub(startCtx, host, facts, startVersion, startPin)
 		cancelStart()
 		if bootErr != nil {
 			return nil, bootErr
 		}
 		if fresh {
-			a.startedHub = started
 			a.startedFresh = true
 		}
 	}
@@ -935,7 +932,6 @@ func (a *ensureAttempt) bootstrapAndAttach() (*Channel, error) {
 	ch, err := m.attach(a.ctx, host, facts)
 	if err == nil && a.startedFresh {
 		ch.bootstrapped = true
-		ch.bootstrappedAt = a.startedHub.startedAt
 	}
 	return ch, err
 }

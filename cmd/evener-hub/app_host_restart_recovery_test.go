@@ -702,6 +702,7 @@ func TestRestartOnStoppedDetachedHubStartsOnceWithoutReplacement(t *testing.T) {
 			startedAt:             "",
 			restartSupported:      false,
 			omitLaunchPathOnProbe: true,
+			probeStartOffset:      time.Second,
 		}
 		m, manager, store, host := newEndpointHub(t, runner, func() string { return "v0.3.34" })
 
@@ -749,6 +750,51 @@ func TestRestartOnStoppedDetachedHubStartsOnceWithoutReplacement(t *testing.T) {
 		}
 		runner.assertState(t, 0, 0, 0, 1, endpointBuildA, endpointStartB)
 	})
+}
+
+// TestRestartOnModernAttachedHubWithMismatchedEvenerPathReportsEvenerPathMismatch
+// proves that Restart on a modern attached hub advertising in-place restart
+// whose configured evener_path resolves to a different installation fails with
+// HostDiagnosticCodeEvenerPathMismatch rather than falling through to the
+// stopped-only helper and surfacing HostDiagnosticCodeOldRemoteBinary.
+func TestRestartOnModernAttachedHubWithMismatchedEvenerPathReportsEvenerPathMismatch(t *testing.T) {
+	const (
+		servingLauncher = "/home/ops/.local/bin/evener"
+		servingBacking  = "/home/ops/.local/share/evener/bin/evener"
+		otherConfigured = "/opt/other/bin/evener"
+	)
+	runner := &endpointRemoteRunner{
+		diskVersion:        endpointBuildA,
+		runningVersion:     endpointBuildA,
+		startedAt:          endpointStartA,
+		restartSupported:   true,
+		launchPath:         servingLauncher,
+		resolvedLaunchPath: servingBacking,
+		resolvePaths: map[string]string{
+			servingLauncher: servingBacking,
+			servingBacking:  servingBacking,
+			otherConfigured: otherConfigured,
+		},
+	}
+	host := deployTestHost()
+	host.EvenerPath = otherConfigured
+	m, manager, store, host := newEndpointHubForHost(t, host, runner, nil)
+	if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+		Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
+		OperationID: "restart-modern-path-mismatch",
+	})
+	if err != nil {
+		t.Fatalf("Restart admission: %v", err)
+	}
+	m.cfg.opsWG.Wait()
+	record := assertOpState(t, store, restart.ID, hostops.StateFailed)
+	if record.Result == nil || record.Result.Diagnostic == nil || record.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
+		t.Fatalf("record.Result = %+v, want diagnostic %q", record.Result, appwire.HostDiagnosticCodeEvenerPathMismatch)
+	}
+	runner.assertState(t, 0, 0, 0, 0, endpointBuildA, endpointStartA)
 }
 
 // TestDeployRefusesPreWriteWithoutAppWireRestartEvidence proves that both Plan
@@ -1210,6 +1256,7 @@ type endpointRemoteRunner struct {
 	launchPath            string
 	resolvedLaunchPath    string
 	installVersion        string
+	probeStartOffset      time.Duration
 	resolvePaths          map[string]string
 	postInstallTarget     string
 	lastInstallShareDir   string
@@ -1458,10 +1505,16 @@ func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshc
 					lp = ""
 					rlp = ""
 				}
+				probeStart := r.startedAt
+				if r.probeStartOffset != 0 && probeStart != "" {
+					if parsed, err := time.Parse(time.RFC3339, probeStart); err == nil {
+						probeStart = parsed.Add(r.probeStartOffset).UTC().Format(time.RFC3339)
+					}
+				}
 				resp := appwire.HostRunningResponse{
 					BuildRevision:      r.runningVersion,
 					Healthy:            true,
-					ProcessStartTime:   r.startedAt,
+					ProcessStartTime:   probeStart,
 					LaunchPath:         lp,
 					ResolvedLaunchPath: rlp,
 					RestartSupported:   r.restartSupported,
