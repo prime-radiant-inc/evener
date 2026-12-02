@@ -98,7 +98,10 @@ without the feature clamps it to the 40-item page limit. An outline row keeps
 its identity, lifecycle and scalar fields, replaces stripped bodies with
 `bodyOmitted` and `bodyBytes`, and carries `outlineMeta` with the display
 summary the collapsed row needs (`summaryTarget`, `summaryDetail`, watch
-records, first substantive line).
+records, first substantive line). A file tool's `summaryTarget` is a workspace
+path only when the call named one; a call whose arguments the daemon could not
+read leaves it unset rather than naming the tool, so a collapsed row never
+offers to open a file the call never named.
 
 `evener/thread/history/items/fetch` returns the bodies of the rows the view
 stripped. A successful fetch reports a row the snapshot no longer holds in

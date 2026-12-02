@@ -721,6 +721,59 @@ func TestExtractOutlineMetaListDirCount(t *testing.T) {
 	}
 }
 
+// A single-file tool's summary target is a workspace path only when the
+// call's arguments named one. A call whose arguments the daemon could not
+// read leaves the target absent instead of naming the tool, which a client
+// would otherwise offer to open.
+func TestExtractOutlineMetaFileToolTargetOnlyFromArguments(t *testing.T) {
+	cases := []struct {
+		name string
+		tool string
+		args string
+		want string
+	}{
+		{"write_file with truncated arguments", "write_file", `{"file_path":"agent/tr`, ""},
+		{"read_file with no arguments", "read_file", "", ""},
+		{"edit_file with an unreadable patch", "edit_file", `{"patch":"*** Begin Patch\n*** Add File: `, ""},
+		{"write_file whose path is the tool name", "write_file", `{"file_path":"write_file"}`, "write_file"},
+		{"read_file names its file", "read_file", `{"file_path":"agent/tree.go"}`, "agent/tree.go"},
+	}
+	for _, tc := range cases {
+		meta := ExtractOutlineMeta(appwire.ThreadItem{
+			Type:          "commandExecution",
+			ToolName:      tc.tool,
+			ArgumentsJSON: tc.args,
+			Status:        appwire.TurnStatusFailed,
+		})
+		got := ""
+		if meta != nil {
+			got = meta.SummaryTarget
+		}
+		if got != tc.want {
+			t.Fatalf("%s: SummaryTarget = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// An outlined row of a failed file call whose stripped arguments named no
+// file carries no summary target either.
+func TestStripToOutlineFileToolKeepsNoToolNameTarget(t *testing.T) {
+	item := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "write_file",
+		ArgumentsJSON: `{"contents":"` + strings.Repeat("c", 3<<10),
+		Output:        "unexpected end of JSON input",
+		Status:        appwire.TurnStatusFailed,
+	}
+	row := StripToOutline(item)
+	if row.ArgumentsJSON != "" {
+		t.Fatalf("ArgumentsJSON = %q, want the oversized call's arguments stripped", row.ArgumentsJSON)
+	}
+	if row.OutlineMeta != nil && row.OutlineMeta.SummaryTarget != "" {
+		t.Fatalf("SummaryTarget = %q, want no target for a call that named no file", row.OutlineMeta.SummaryTarget)
+	}
+}
+
 func TestExtractOutlineMetaWebFetchSize(t *testing.T) {
 	answer := strings.Repeat("The release notes list three fixes. ", 40)
 	output := `{"answer":"` + answer + `","content_type":"text/html","raw_file":"/tmp/evener/web/release-notes.html","size_bytes":48213,"url":"https://example.com/release-notes"}`

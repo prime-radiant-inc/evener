@@ -92,10 +92,24 @@ const SINGLE_FILE_TOOL_NAMES = new Set(["edit_file", "read_file", "write_file"])
 
 /** The file a step read, wrote or edited. */
 export function filePathArg(step: Pick<ToolStep, "argumentsJSON" | "outlineMeta" | "toolName">): string | undefined {
-  const path = filePathOf(parseArgs(step.argumentsJSON));
+  const args = parseArgs(step.argumentsJSON);
+  const path = filePathOf(args) ?? editPatchPath(step.toolName, args);
   if (path !== undefined) return path;
   if (step.toolName === undefined || !SINGLE_FILE_TOOL_NAMES.has(step.toolName)) return undefined;
+  // The summary target is a path only when the strip removed the arguments:
+  // arguments still on the row named no file themselves, so a target beside
+  // them is the producer's label rather than a path. A target left beside
+  // stripped arguments is trusted because the outline producer writes only an
+  // extracted path there, and a stored target from an older build is rebuilt
+  // under the current projection before it is served.
+  if (step.argumentsJSON) return undefined;
   return step.outlineMeta?.summaryTarget;
+}
+
+/** The file a legacy edit_file names inside its v4a patch. */
+function editPatchPath(toolName: string | undefined, args: Record<string, unknown>): string | undefined {
+  if (toolName !== "edit_file") return undefined;
+  return patchTargets(str(args, "patch") ?? "")[0];
 }
 
 /** "Read agent/tree.go · lines 1-40", "Read <file>" for an image or a

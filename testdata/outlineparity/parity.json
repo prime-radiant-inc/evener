@@ -143,6 +143,140 @@
       }
     },
     {
+      "name": "write_file truncated arguments name no file",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_truncated_write",
+        "position": {
+          "entry": 9,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"file_path\":\"agent/tr",
+        "output": "unexpected end of JSON input",
+        "status": "failed",
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_truncated_write",
+        "position": {
+          "entry": 9,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"file_path\":\"agent/tr",
+        "output": "unexpected end of JSON input",
+        "status": "failed",
+        "version": 2
+      }
+    },
+    {
+      "name": "write_file stripped truncated arguments name no file",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_stripped_truncated_write",
+        "position": {
+          "entry": 10,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"contents\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "output": "unexpected end of JSON input",
+        "status": "failed",
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_stripped_truncated_write",
+        "position": {
+          "entry": 10,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "output": "unexpected end of JSON input",
+        "bodyOmitted": true,
+        "bodyBytes": 3085,
+        "status": "failed",
+        "version": 2
+      }
+    },
+    {
+      "name": "write_file named write_file keeps its path",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_named_write",
+        "position": {
+          "entry": 11,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"file_path\":\"write_file\",\"content\":\"hello\"}",
+        "output": "Wrote write_file",
+        "status": "completed",
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_named_write",
+        "position": {
+          "entry": 11,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"file_path\":\"write_file\",\"content\":\"hello\"}",
+        "output": "Wrote write_file",
+        "outlineMeta": {
+          "summaryTarget": "write_file",
+          "summaryDetail": "5 bytes"
+        },
+        "status": "completed",
+        "version": 2
+      }
+    },
+    {
+      "name": "write_file stripped named write_file keeps its path",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_stripped_named_write",
+        "position": {
+          "entry": 12,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"file_path\":\"write_file\",\"content\":\"content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-\"}",
+        "output": "Wrote write_file",
+        "status": "completed",
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_stripped_named_write",
+        "position": {
+          "entry": 12,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "output": "Wrote write_file",
+        "bodyOmitted": true,
+        "bodyBytes": 3639,
+        "outlineMeta": {
+          "summaryTarget": "write_file",
+          "summaryDetail": "3600 bytes"
+        },
+        "status": "completed",
+        "version": 2
+      }
+    },
+    {
       "name": "systemMessage memory-context keeps its classifier raw",
       "full": {
         "type": "systemMessage",

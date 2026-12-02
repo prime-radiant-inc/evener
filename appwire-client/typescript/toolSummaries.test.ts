@@ -1067,3 +1067,25 @@ test("an outlined single-file step falls back to its summary target", () => {
     }),
   ).toBe("docs/a.md");
 });
+
+test("an outlined step keeps a target only its stripped arguments could have named", () => {
+  // A row written before the producer stopped substituting the tool name for a
+  // file it could not extract: the surviving arguments name no file, so the
+  // target beside them is not a path.
+  expect(
+    filePathArg({
+      toolName: "write_file",
+      argumentsJSON: `{"file_path":"agent/tr`,
+      outlineMeta: { summaryTarget: "write_file" },
+    }),
+  ).toBeUndefined();
+  // A legacy edit_file names its file inside the patch its arguments carry.
+  const patch = "*** Begin Patch\n*** Update File: agent/tree.go\n@@\n-old\n+new\n*** End Patch";
+  expect(
+    filePathArg({
+      toolName: "edit_file",
+      argumentsJSON: JSON.stringify({ patch }),
+      outlineMeta: { summaryTarget: "agent/tree.go" },
+    }),
+  ).toBe("agent/tree.go");
+});

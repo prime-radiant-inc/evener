@@ -200,13 +200,14 @@ func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 
 	// A build under the current projection, then relabel it as the previous
 	// projection and plant the outline that projection stored: the recorded
-	// alias arguments, whose summary target was the tool name.
+	// alias arguments, whose summary target was the tool name because that
+	// build extracted no path from them.
 	oldItem := full.Item
 	oldItem.ArgumentsJSON = aliases
 	old := apptranscript.StripToOutline(oldItem)
-	if old.OutlineMeta == nil || old.OutlineMeta.SummaryTarget != "write_file" {
-		t.Fatalf("planted outline target = %+v, want the old write_file target", old.OutlineMeta)
-	}
+	// The alias arguments carry neither a file path nor a "content" byte
+	// count, so that build's outline held only the tool-name target.
+	old.OutlineMeta = &appwire.ThreadItemOutlineMeta{SummaryTarget: "write_file"}
 	planted, err := json.Marshal(old)
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +242,7 @@ func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	rewriteMetaField(t, dir, "projection",
-		strconv.Quote("transcript-read-model-v17:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+		strconv.Quote("transcript-read-model-v18:"+schemaID+":format"+strconv.Itoa(formatVersion)))
 
 	reopened := openIndex(t, path, dir)
 	if reopened.rebuilds != 1 {

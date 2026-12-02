@@ -36,7 +36,10 @@ const (
 	// read_file's result merely mentioned.
 	// A settled write_file's summary target comes from its accepted aliases,
 	// so a build from before that fold keeps the tool name instead.
-	projectionID = "transcript-read-model-v18"
+	// A file tool whose arguments named no file no longer stores the tool name
+	// as its summary target, so an older outline would keep offering it as a
+	// path.
+	projectionID = "transcript-read-model-v19"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).
