@@ -41,6 +41,7 @@ import "../panes/welcome";
 import Session from "../panes/session/Session";
 import { seenWatermarkKey, writeSeenWatermark } from "../panes/session/transcript/flow/seenWatermark";
 import { captureTranscriptViews } from "../panes/session/transcript/flow/transcriptViewRegistry";
+import { readingEntryPoint } from "../panes/session/transcript/flow/viewAnchor";
 import { openTranscript } from "../panes/session/transcript/openTranscript";
 import { pagingByRef } from "../panes/session/transcript/transcriptPaging";
 import Transcript from "../panes/transcript/Transcript";
@@ -50,7 +51,7 @@ import { DockRegion } from "../shell/DockRegion";
 import { existingConversationPaneLifetime } from "../shell/paneLifetime";
 import { sourcePaneSessionRef, workspaceStore } from "../shell/workspace";
 import { connectionStore } from "../stores/connection";
-import { prefsStore } from "../stores/prefs";
+import { type FontSizePref, prefsStore } from "../stores/prefs";
 import { threadsStore } from "../stores/threads";
 import { transcriptDisplayStore } from "../stores/transcriptDisplay";
 import { Toast } from "../widgets";
@@ -1772,6 +1773,139 @@ async function runSplitTurnPrepend() {
   };
 }
 
+// --- #8025 text-size reader anchor ------------------------------------------
+// The transcript's text size is a scale on <body>, so the scroll port keeps its
+// exact size while every row reflows. A reader scrolled back into history must
+// keep the SAME named entry at the same offset from the port's top through the
+// change in either direction; a reader at the live end must stay there.
+const FONT_ANCHOR_ID = "turn_42_user";
+const FONT_ANCHOR_TOP = -23;
+
+interface FontAnchorSample {
+  size: FontSizePref | undefined;
+  /** The named anchor's top relative to the port's top, when it is mounted. */
+  anchorTop: number | null;
+  /** The entry crossing the port's top: who the reader is on, by identity. */
+  firstRowAnchorId: string | null;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  bottomGap: number;
+  pill: boolean;
+}
+
+function fontAnchorSample(): FontAnchorSample {
+  const el = findScrollElement();
+  const size = document.body.dataset.fontSize as FontSizePref | undefined;
+  if (el === null) {
+    return {
+      size,
+      anchorTop: null,
+      firstRowAnchorId: null,
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+      bottomGap: 0,
+      pill: pillElement() !== null,
+    };
+  }
+  const anchor = el.querySelector<HTMLElement>(`[data-view-anchor-id="${FONT_ANCHOR_ID}"]`);
+  const metrics = metricsFrom(el);
+  return {
+    size,
+    anchorTop: anchor === null ? null : portRelativeTop(anchor),
+    // The production rule for who the reader is on, so a failure names the
+    // entry the app would call their reading point.
+    firstRowAnchorId: readingEntryPoint(el)?.id ?? null,
+    scrollTop: metrics.scrollTop,
+    scrollHeight: metrics.scrollHeight,
+    clientHeight: metrics.clientHeight,
+    bottomGap: metrics.bottomGap,
+    pill: metrics.pill,
+  };
+}
+
+// Puts the named anchor's top `top` px below the port's top through the native
+// scroll, walking up first if the row is outside the rendered window. Settles
+// on the sample holding still, not on a timer.
+async function placeFontAnchor(top: number): Promise<FontAnchorSample> {
+  const label = "the text-size anchor hold";
+  const deadline = performance.now() + SETTLE_TRIPWIRE_MS;
+  let still = 0;
+  let previous: string | undefined;
+  for (;;) {
+    const port = requireScrollElement(label);
+    const anchor = port.querySelector<HTMLElement>(`[data-view-anchor-id="${FONT_ANCHOR_ID}"]`);
+    if (anchor !== null) {
+      const delta = portRelativeTop(anchor) - top;
+      if (Math.abs(delta) > 0.5) port.scrollTop += delta;
+    } else {
+      // The row is above the rendered window: read further up until it mounts.
+      port.scrollTop = Math.max(0, port.scrollTop - port.clientHeight / 2);
+    }
+    await nextFrame();
+    throwOnPageErrors(label);
+    const sample = fontAnchorSample();
+    const serialized = JSON.stringify(sample);
+    still = serialized === previous ? still + 1 : 0;
+    previous = serialized;
+    if (still >= READING_SETTLE_FRAMES && sample.anchorTop !== null && Math.abs(sample.anchorTop - top) <= 0.5) {
+      return sample;
+    }
+    if (performance.now() > deadline) {
+      throw new Error(`transcript harness: ${label} never placed ${FONT_ANCHOR_ID}; ${serialized}`);
+    }
+  }
+}
+
+async function applyFontSizeAndSettle(size: FontSizePref, label: string): Promise<FontAnchorSample> {
+  prefsStore.getState().setFontSize(size);
+  const sample = await waitForStableSample(fontAnchorSample, `${label} (${size})`);
+  if (sample.size !== size) {
+    throw new Error(`transcript harness: ${label} did not apply text size ${size}; ${JSON.stringify(sample)}`);
+  }
+  return sample;
+}
+
+// A reader at the live end, settled at the true bottom. Returns the geometry
+// once the bottom gap and the pill's absence hold still.
+function settleAtLiveEnd(label: string): Promise<{ bottomGap: number; pill: boolean }> {
+  // The sampler runs every frame, so re-asserting the end here keeps the port
+  // at the bottom while the quiescence loop watches it hold.
+  return waitForStableSample(() => {
+    const port = requireScrollElement(label);
+    port.scrollTop = port.scrollHeight;
+    const metrics = metricsFrom(port);
+    return { bottomGap: metrics.bottomGap, pill: metrics.pill };
+  }, label);
+}
+
+async function runFontSizeAnchorHold() {
+  const label = "the text-size anchor hold";
+  await waitForTranscriptSettled();
+  const before = await placeFontAnchor(FONT_ANCHOR_TOP);
+  // The issue's own order: enlarge, then shrink back. The returning direction
+  // is what a reader loses, so both changes are measured from a settled read.
+  const enlarged = await applyFontSizeAndSettle("xl", `${label} enlargement`);
+  const shrunk = await applyFontSizeAndSettle("m", `${label} shrink`);
+  const reenlarged = await applyFontSizeAndSettle("xl", `${label} second enlargement`);
+  const restored = await applyFontSizeAndSettle("m", `${label} restore`);
+  return { before, enlarged, shrunk, reenlarged, restored, errors: pageErrors() };
+}
+
+// Split from the anchored pass: each settle loop is bounded by its own
+// tripwire, and the whole pass runs inside one CDP evaluate whose ceiling is
+// shorter than the sum of the per-loop margins.
+async function runFontSizeAnchorHoldAtLiveEnd() {
+  const label = "the text-size live-end hold";
+  // The same two changes under a reader who is at the live end: they follow
+  // the bottom rather than holding a place.
+  const atEnd = await settleAtLiveEnd(`${label} live end`);
+  const endEnlarged = await applyFontSizeAndSettle("xl", `${label} enlargement`);
+  const endShrunk = await applyFontSizeAndSettle("m", `${label} shrink`);
+  return { atEnd, endEnlarged, endShrunk, errors: pageErrors() };
+}
+
 declare global {
   interface Window {
     endedPageState: typeof endedPageState;
@@ -1794,6 +1928,8 @@ declare global {
     runMermaidGrowthAbove: typeof runMermaidGrowthAbove;
     runGalleryGrowthBelow: typeof runGalleryGrowthBelow;
     runSplitTurnPrepend: typeof runSplitTurnPrepend;
+    runFontSizeAnchorHold: typeof runFontSizeAnchorHold;
+    runFontSizeAnchorHoldAtLiveEnd: typeof runFontSizeAnchorHoldAtLiveEnd;
   }
 }
 
@@ -1824,3 +1960,5 @@ window.shrinkPortAndSettle = shrinkPortAndSettle;
 window.runMermaidGrowthAbove = runMermaidGrowthAbove;
 window.runGalleryGrowthBelow = runGalleryGrowthBelow;
 window.runSplitTurnPrepend = runSplitTurnPrepend;
+window.runFontSizeAnchorHold = runFontSizeAnchorHold;
+window.runFontSizeAnchorHoldAtLiveEnd = runFontSizeAnchorHoldAtLiveEnd;

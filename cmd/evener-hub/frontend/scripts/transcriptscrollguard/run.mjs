@@ -64,6 +64,13 @@ const GROWTH_PX = 120;
 // within 2px; the reading line itself is held within 1px.
 const GROWTH_SCROLL_TOLERANCE_PX = 2;
 const READING_DRIFT_TOLERANCE_PX = 1;
+// #8025: a text-size change reflows every row while the scroll port keeps its
+// exact size, so nothing in the viewport-reflow path fires. The reader's named
+// entry must stay at the offset they took it at, in both directions, within
+// the rounding of one row's measured edges.
+const FONT_VIEWPORT = { width: 382, height: 678, touch: true };
+const FONT_ANCHOR_TOP_PX = -23;
+const FONT_ANCHOR_DRIFT_TOLERANCE_PX = 2;
 // The model's item count going into each request: 40 installed, then one 40-item
 // hidden page merged before each next ask. The third page's 5 items (one visible
 // reply, four hidden) make 125.
@@ -858,6 +865,83 @@ async function main() {
           failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+
+      // #8025: the reader's place must survive a text-size change. A reader
+      // scrolled back to turn_42_user, 23px above the port's top and with the
+      // new-content pill showing, keeps that named entry at that offset when
+      // the size goes m -> xl -> m -> xl -> m; a reader at the live end stays
+      // at the bottom through the same changes. Measured at the phone viewport
+      // the issue reproduced in, because a size change reflows text without
+      // changing the port's size, which is the shape the virtualizer's
+      // viewport-reflow rules cannot see.
+      await applyViewport(send, FONT_VIEWPORT);
+      await navigateTo(page, `http://127.0.0.1:${vitePort}/transcriptscrollguard.html`, BOOT);
+      await waitForFonts(send);
+      // Two calls, one per reader shape: each carries several bounded settle
+      // loops, and together they would exceed the CDP evaluate ceiling that
+      // bounds any one of them.
+      try {
+        const fontHold = JSON.parse(
+          await evaluate(send, "(async () => JSON.stringify(await window.runFontSizeAnchorHold()))()"),
+        );
+        console.log("text-size anchor hold", JSON.stringify(fontHold));
+        if (fontHold.errors.length > 0)
+          failures.push(`page errors during the text-size anchor hold: ${fontHold.errors.join("; ")}`);
+        if (fontHold.before.clientHeight <= 0 || fontHold.before.scrollHeight <= fontHold.before.clientHeight) {
+          failures.push(
+            `the text-size pass did not render an overflowing transcript (clientHeight ${fontHold.before.clientHeight}, ` +
+              `scrollHeight ${fontHold.before.scrollHeight})`,
+          );
+        }
+        if (Math.abs(fontHold.before.anchorTop - FONT_ANCHOR_TOP_PX) > 1) {
+          failures.push(
+            `the text-size pass did not place the reader's entry at ${FONT_ANCHOR_TOP_PX}px ` +
+              `(measured ${fontHold.before.anchorTop}px)`,
+          );
+        }
+        if (!fontHold.before.pill) {
+          failures.push("the text-size pass never left the live end (no new-content pill)");
+        }
+        for (const leg of ["enlarged", "shrunk", "reenlarged", "restored"]) {
+          const sample = fontHold[leg];
+          const drift = sample.anchorTop === null ? null : sample.anchorTop - fontHold.before.anchorTop;
+          if (drift === null || Math.abs(drift) > FONT_ANCHOR_DRIFT_TOLERANCE_PX) {
+            const moved = drift === null ? "out of the rendered window" : `${drift}px`;
+            failures.push(
+              `the ${leg} text-size change moved the reader's entry ${moved} ` +
+                `(before ${fontHold.before.anchorTop}px, after ${sample.anchorTop}px, ` +
+                `first entry now ${sample.firstRowAnchorId ?? "none"}, scrollTop ${fontHold.before.scrollTop} -> ` +
+                `${sample.scrollTop}, scrollHeight ${fontHold.before.scrollHeight} -> ${sample.scrollHeight})`,
+            );
+          }
+        }
+      } catch (error) {
+        failures.push(`the text-size anchor hold: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      try {
+        const fontEnd = JSON.parse(
+          await evaluate(send, "(async () => JSON.stringify(await window.runFontSizeAnchorHoldAtLiveEnd()))()"),
+        );
+        console.log("text-size live-end hold", JSON.stringify(fontEnd));
+        if (fontEnd.errors.length > 0)
+          failures.push(`page errors during the text-size live-end hold: ${fontEnd.errors.join("; ")}`);
+        for (const [leg, sample] of [
+          ["enlargement", fontEnd.endEnlarged],
+          ["shrink", fontEnd.endShrunk],
+        ]) {
+          if (sample.pill || Math.abs(sample.bottomGap) > BOTTOM_TOLERANCE_PX) {
+            failures.push(
+              `a text-size ${leg} left a reader at the live end ${sample.bottomGap}px off the true bottom ` +
+                `(pill ${sample.pill}) - the live end must keep following`,
+            );
+          }
+        }
+      } catch (error) {
+        failures.push(`the text-size live-end hold: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      // Hand the shared viewport back to the desktop pass size for anything
+      // appended after this scenario.
+      await applyViewport(send, VIEWPORT);
     } finally {
       await clearViewportOverride(send);
       page.close();
@@ -880,7 +964,9 @@ async function main() {
           `a compact Chat and a compact Intent transcript each demanded one 40-item older page per cursor with ` +
           `40, 80, and 120 items held from an unmoved port through two height-free advances, until the oldest ` +
           `page's visible reply and exhaustion, while a settled overflowing compact control made no request on open; ` +
-          `all ${MID_PASS_UNMOUNT_WAITS.length} post-settle waits named a pane that unmounted under them`,
+          `all ${MID_PASS_UNMOUNT_WAITS.length} post-settle waits named a pane that unmounted under them; ` +
+          `a reader scrolled back into history kept the same entry at the same offset through text-size changes ` +
+          `in both directions while a reader at the live end stayed at the true bottom`,
       );
     } else {
       for (const failure of failures) console.error(`transcriptscrollguard FAIL: ${failure}`);
