@@ -5,7 +5,13 @@ import { docDownloadURL, docImageURL, filenameOf, isImagePath } from "@evener/ap
 import { Directory, File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { docAuthHeaders } from "../nativeDocPort";
-import { type DocumentShareTarget, shareDocument, shareFileBaseName, type ShareDocumentDeps } from "./shareDocument";
+import {
+	type DocumentShareTarget,
+	shareDocument,
+	shareFileBaseName,
+	type ShareDocumentDeps,
+	type StagedShare,
+} from "./shareDocument";
 
 /** Where a document waits while it is offered to another app. The cache, not
  * documents: the copy is disposable once the sheet closes, and iOS may purge
@@ -19,7 +25,7 @@ const DOWNLOAD_DIR = "downloads";
 /** Saves the document to the cache through the hub's whole-file route, with
  * this hub's bearer token. iOS writes to a temporary location and moves the
  * file into place only on success, so a failed transfer leaves nothing. */
-async function downloadForShare(target: DocumentShareTarget): Promise<string> {
+async function downloadForShare(target: DocumentShareTarget): Promise<StagedShare> {
 	const cache = new Directory(Paths.cache, SHARE_DIR);
 	const source = target.namePath ?? target.path;
 	let directory = cache;
@@ -40,7 +46,16 @@ async function downloadForShare(target: DocumentShareTarget): Promise<string> {
 		headers: docAuthHeaders(target.token),
 		idempotent: true,
 	});
-	return file.uri;
+	if (!target.explicitDownload) return { url: file.uri };
+	return { url: file.uri, release: () => removeExplicitCopy(file, directory) };
+}
+
+/** Reclaims only the file this download wrote, and its own per-transfer folder
+ * once that is empty. It never reaches the shared downloads root, another
+ * transfer's folder, or a copy the person saved elsewhere. */
+function removeExplicitCopy(file: File, directory: Directory): void {
+	if (file.exists) file.delete();
+	if (directory.exists && directory.list().length === 0) directory.delete();
 }
 
 const deps: ShareDocumentDeps = {

@@ -26,11 +26,21 @@ export interface DocumentShareTarget {
 	explicitDownload?: boolean;
 }
 
+/** A local file staged for the share sheet, plus the means to reclaim it once
+ * the sheet has settled. */
+export interface StagedShare {
+	/** The file:// URL offered to the sheet. */
+	url: string;
+	/** Removes this transfer's own private copy. Absent for a file that must
+	 * outlive its sheet, such as the ordinary "Open in…" cache. */
+	release?: () => void;
+}
+
 export interface ShareDocumentDeps {
 	/** Whether the platform can share files at all. */
 	available: () => Promise<boolean>;
 	/** Saves the document to a local file and returns its file:// URL. */
-	download: (target: DocumentShareTarget) => Promise<string>;
+	download: (target: DocumentShareTarget) => Promise<StagedShare>;
 	/** Opens the share sheet for a local file:// URL. */
 	share: (url: string) => Promise<void>;
 }
@@ -100,8 +110,19 @@ function pathHash(path: string): string {
  * happened instead of leaving a press with no visible effect. */
 export async function shareDocument(target: DocumentShareTarget, deps: ShareDocumentDeps): Promise<void> {
 	if (!(await deps.available())) throw new ShareUnavailable();
-	const url = await deps.download(target);
-	await deps.share(url);
+	const staged = await deps.download(target);
+	try {
+		await deps.share(staged.url);
+	} finally {
+		// The sheet resolves on dismissal, not on a save, so the private copy is
+		// disposable either way. A failed removal is a cache miss, but it must
+		// not replace the sheet's own outcome.
+		try {
+			staged.release?.();
+		} catch {
+			// Cached bytes are disposable; the share already has its result.
+		}
+	}
 }
 
 /** The platform cannot share files (the web build, which cannot share a local
