@@ -830,6 +830,7 @@ test("Command Palette In session finds text beyond an outline preview once hydra
     snapshot: { incarnation: "inc-1", length: 1 },
   }));
   await hydrateFocusedSession();
+  const request = renderHook(() => useFindRequest(REF, PANE_ID));
 
   render(
     <NeedsYouProvider>
@@ -859,4 +860,13 @@ test("Command Palette In session finds text beyond an outline preview once hydra
 
   await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
   expect(paletteRowsOfKind("insession")[0]?.textContent).toContain("palettehydratedneedle");
+
+  // Selecting the hydrated In-session match hands off to Find on that item.
+  await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({
+    query: "palettehydratedneedle",
+    target: PANE_ID,
+    itemId: "hydrated-msg",
+  });
 });

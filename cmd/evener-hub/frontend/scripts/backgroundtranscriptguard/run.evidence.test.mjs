@@ -22,6 +22,7 @@ import {
   narrowViewportContentPreserved,
   nativeEntryEvidenceExpression,
   readTraceFrames,
+  reconnectValidator,
   reduceProducedPeak,
   samplePeaksOnce,
   selectTranscriptMeta,
@@ -863,5 +864,51 @@ describe("narrow-viewport repeat activation must preserve the transcript payload
       items: [textItem("a", "hello"), textItem("other", "BACKGROUND_TURN_DONE")],
     };
     expect(narrowViewportContentPreserved(before, replaced)).toBe(false);
+  });
+
+  test("reconnectValidator matches wire argumentsJson on deltaOnly tool items", () => {
+    const before = { readResponses: 1, connections: ["conn-1"] };
+    const evidence = {
+      readResponses: 2,
+      readConnections: ["conn-1", "conn-2"],
+      readResponseCursors: ["", ""],
+      readResponseWindows: [[], []],
+      readResponseSnapshotLengths: [10, 12],
+      readResponseGenerations: [1, 2],
+      readResponseDeltaOnly: [false, true],
+      readResponseChanges: [
+        null,
+        {
+          turns: [{ id: "t1", status: "completed" }],
+          items: [
+            {
+              turnId: "t1",
+              id: "cmd-1",
+              type: "commandExecution",
+              text: "",
+              output: "BACKGROUND_TOOL_OUTPUT\n[exit 0]",
+              argumentsJson: '{"command":"printf BACKGROUND_TOOL_OUTPUT"}',
+              status: "completed",
+            },
+          ],
+        },
+      ],
+    };
+    const domain = {
+      cursor: "",
+      turns: [{ id: "t1", status: "completed" }],
+      items: [
+        {
+          turnId: "t1",
+          id: "cmd-1",
+          type: "commandExecution",
+          text: "",
+          output: "BACKGROUND_TOOL_OUTPUT\n[exit 0]",
+          arguments: '{"command":"printf BACKGROUND_TOOL_OUTPUT"}',
+          status: "completed",
+        },
+      ],
+    };
+    expect(reconnectValidator(before, evidence, { cursor: "", domain }).appliedMatches).toBe(true);
   });
 });

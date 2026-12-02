@@ -1382,4 +1382,225 @@ describe("outline review regressions", () => {
     expect(displayItem?.status).toBe("inProgress");
     expect(captured.history?.turns[0]?.items[0]?.bodyOmitted).toBe(true);
   });
+
+  it("does not install an ownerless outline session when an initial read resolves after the last pane closes", async () => {
+    const readGate = deferred<ThreadReadResponse>();
+    connectOutlineClient((client) => {
+      client.on("thread/read", () => readGate.promise);
+    });
+
+    const opening = threadsStore.getState().ensureThread(REF);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    threadsStore.getState().releaseThread(REF);
+
+    readGate.resolve(
+      responseFixture({
+        turns: [turnFixture("turn_0", [itemFixture({ id: "item_late", turnId: "turn_0", text: "late reply" })])],
+      }),
+    );
+    await opening;
+    await settleOutlineWritesForTests();
+
+    expect(outlineSessionForTests(REF)).toBeUndefined();
+    expect(outlineHydratorFor(REF)).toBeUndefined();
+  });
+
+  it("persists the advanced cursor on prepend and restores olderFrontier as none once complete", async () => {
+    let pageCall = 0;
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          response: { olderCursor: "older-1" },
+          turns: [
+            turnFixture("turn_3", [
+              itemFixture({ id: "item_3", turnId: "turn_3", position: { entry: 30, item: 0 }, text: "newest" }),
+            ]),
+          ],
+        }),
+      );
+      client.on("thread/turns/list", () => {
+        pageCall += 1;
+        if (pageCall === 1) {
+          return {
+            data: [
+              turnFixture("turn_2", [
+                itemFixture({ id: "item_2", turnId: "turn_2", position: { entry: 20, item: 0 }, text: "middle" }),
+              ]),
+            ],
+            nextCursor: "older-2",
+            bootGeneration: "1",
+            epoch: 1,
+            snapshot: { incarnation: INCARNATION, length: 40 },
+          };
+        }
+        return {
+          data: [
+            turnFixture("turn_1", [
+              itemFixture({ id: "item_1", turnId: "turn_1", position: { entry: 10, item: 0 }, text: "oldest" }),
+            ]),
+          ],
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length: 40 },
+        };
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+
+    // First prepend advances the durable cursor from older-1 to older-2.
+    await prefetchOlderOutlineChunk(REF, "older-1");
+    await settleOutlineWritesForTests();
+    const midOpen = await openCachedOutline(fake, REF);
+    expect(midOpen?.model?.olderCursor).toBe("older-2");
+    expect(midOpen?.model?.olderFrontier).toBe("older-2");
+
+    // Final prepend exhausts history; reopen must mark the frontier exhausted, not unknown.
+    await prefetchOlderOutlineChunk(REF, "older-2");
+    await settleOutlineWritesForTests();
+    const finalOpen = await openCachedOutline(fake, REF);
+    expect(finalOpen?.session?.outlineComplete).toBe(true);
+    expect(finalOpen?.model?.olderCursor).toBeUndefined();
+    expect(finalOpen?.model?.olderFrontier).toBe("none");
+  });
+
+  it("restores a stripped >512 B outlined shell row on warm reopen over a background-pruned model", async () => {
+    const shellOutline = wireItemToModel(
+      itemFixture({
+        id: "cmd_big",
+        turnId: "turn_0",
+        type: "commandExecution",
+        toolName: "run_shell_command",
+        callId: "call_big_shell",
+        text: "",
+        output: "",
+        bodyOmitted: true,
+        status: "completed",
+        position: { entry: 1, item: 0 },
+        transcriptKey: "key_big_shell",
+        version: 1,
+        outlineMeta: { toolSummary: "make test" } as never,
+      }),
+    );
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [
+            turnFixture("turn_0", [
+              itemFixture({
+                id: "cmd_big",
+                turnId: "turn_0",
+                type: "commandExecution",
+                toolName: "run_shell_command",
+                callId: "call_big_shell",
+                text: "",
+                output: "",
+                bodyOmitted: true,
+                status: "completed",
+                position: { entry: 1, item: 0 },
+                transcriptKey: "key_big_shell",
+                version: 1,
+                outlineMeta: { toolSummary: "make test" } as never,
+              }),
+            ]),
+          ],
+        }),
+      );
+    });
+
+    // Background owner warms and prunes the complete outline to identity-only rows.
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      await settleOutlineWritesForTests();
+      const prunedItem = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(prunedItem).toBeDefined();
+      if (prunedItem === undefined) throw new Error("missing pruned shell item");
+      expect(itemIsIdentityOnly(prunedItem)).toBe(true);
+
+      // Opening from foreground merges the cached outline with zero wire reads and restores shell metadata.
+      const readsBefore = fake.calls.filter((call) => call.method === "thread/read").length;
+      await threadsStore.getState().ensureThread(REF);
+      expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(readsBefore);
+      const restored = threadsStore.getState().threads.get(REF)?.turns[0]?.items[0];
+      expect(restored).toBeDefined();
+      if (restored === undefined) throw new Error("missing restored shell item");
+      expect(itemIsIdentityOnly(restored)).toBe(false);
+      expect(restored.toolName).toBe(shellOutline.toolName);
+      expect(restored.status).toBe("completed");
+      expect(restored.outlineMeta).toEqual(shellOutline.outlineMeta);
+      threadsStore.getState().releaseThread(REF);
+    } finally {
+      await bg.release();
+    }
+  });
+
+  it("queues normalized outlines and pins only admitted live-write bodies across a >64-item burst", async () => {
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+        }),
+      );
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = outlineSessionForTests(REF);
+    if (session === undefined) throw new Error("missing outline session");
+
+    const bigText = "burst payload ".repeat(2000);
+    const burstItems: ItemModel[] = Array.from({ length: 70 }, (_, idx) => ({
+      ...wireItemToModel(
+        itemFixture({
+          id: `burst_${idx}`,
+          turnId: "turn_1",
+          position: { entry: idx + 2, item: 0 },
+          transcriptKey: `key_burst_${idx}`,
+          text: bigText,
+          version: 1,
+        }),
+      ),
+      transcriptKey: `key_burst_${idx}`,
+      version: 1,
+    }));
+    const model = { ...testThread(REF), ref: REF, threadId: THREAD_ID } as unknown as ThreadModel;
+    model.turns = [{ id: "turn_1", items: burstItems } as never];
+    model.history = {
+      bootGeneration: "1",
+      epoch: 1,
+      incarnation: INCARNATION,
+      length: 120,
+      appliedGeneration: 0,
+      issuedGeneration: 0,
+      deferredPages: [],
+      turns: [{ id: "turn_1", items: burstItems } as never],
+    };
+
+    captureOutlineHistory(REF, model, undefined, true);
+
+    // Pending outline items hold normalized rows, never full payloads.
+    const queuedOutline = session.pending.items.get("key_burst_0");
+    expect(queuedOutline?.bodyOmitted).toBe(true);
+    expect((queuedOutline?.text ?? "").length).toBeLessThan(bigText.length);
+    // Only the first 64 entries are admitted and pinned; overflow items remain evictable.
+    expect(session.pending.retained).toHaveLength(64);
+    const filler: ItemModel[] = Array.from({ length: 210 }, (_, idx) => ({
+      ...wireItemToModel(
+        itemFixture({
+          id: `fill_${idx}`,
+          turnId: "turn_2",
+          position: { entry: idx + 200, item: 0 },
+          transcriptKey: `key_fill_${idx}`,
+          text: "short",
+          version: 1,
+        }),
+      ),
+      transcriptKey: `key_fill_${idx}`,
+      version: 1,
+    }));
+    session.hydrator.remember(filler);
+    expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_0", version: 1 })).toBeDefined();
+    expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_69", version: 1 })).toBeUndefined();
+  });
 });

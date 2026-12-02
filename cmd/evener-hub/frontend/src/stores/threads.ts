@@ -604,10 +604,6 @@ function historyItemKey(item: HeldHistoryItem): string {
   return item.transcriptKey ?? item.id;
 }
 
-function historyItemHasBody(item: HeldHistoryItem): boolean {
-  return (item.text ?? "") !== "" || (item.output ?? "") !== "";
-}
-
 function noticeFreeOverlay(overlay: ThreadModel["overlay"] | undefined): NonNullable<ThreadModel["overlay"]> {
   return Object.fromEntries(
     Object.entries(overlay ?? {}).filter(([, entry]) => entry?.kind !== "notice"),
@@ -615,10 +611,10 @@ function noticeFreeOverlay(overlay: ThreadModel["overlay"] | undefined): NonNull
 }
 
 /**
- * Completes a live projection from the durable outline. The cache's recorded
- * rows are the body source; rows the live projection holds but the cache has
- * not recorded yet (a streaming item) stay exactly as the live frame left
- * them. The overlay is re-projected so notices keep their display items.
+ * Completes a live projection from the durable outline. Identity-only rows from
+ * background pruning take their cached outline (including stripped tool rows
+ * whose text and output are empty) when the cached row is at least as new; live
+ * history identity and newer live rows are preserved.
  */
 function mergeCachedOutline(
   current: ThreadModel,
@@ -637,16 +633,24 @@ function mergeCachedOutline(
   }
   // The live projection owns turn order: it carries the chronological and
   // live-turn placement the pane is already anchored to. The durable rows only
-  // supply bodies for the identities that projection names.
+  // supply outlines for the identity-only rows that projection holds.
   const turns = current.history.turns.map((turn) => ({
     ...turn,
     items: turn.items.map((item) => {
-      if (historyItemHasBody(item)) return item;
-      const cached = cachedItems.get(historyItemKey(item));
-      return cached !== undefined && historyItemHasBody(cached) ? cached : item;
+      if (!itemIsIdentityOnly(item)) return item;
+      const row = cachedItems.get(historyItemKey(item));
+      return row !== undefined && !itemIsIdentityOnly(row) && (row.version ?? 0) >= (item.version ?? 0) ? row : item;
     }),
   }));
-  const history = { ...cachedHistory, turns };
+  const history = {
+    ...cachedHistory,
+    ...current.history,
+    turns,
+    ...(cachedHistory.outlineComplete === undefined ? {} : { outlineComplete: cachedHistory.outlineComplete }),
+    ...(cachedHistory.oldestOutlinePosition === undefined
+      ? {}
+      : { oldestOutlinePosition: cachedHistory.oldestOutlinePosition }),
+  };
   return withDisplay({ ...current, history }, history, overlay);
 }
 // A generation changes at every local goal request and every accepted goal
@@ -3982,6 +3986,10 @@ async function readThreadHydration(
   const tracked = read.kind === "thread";
   const signal = tracked ? read.signal : undefined;
   const includeTurns = tracked || read.includeTurns;
+  const stillOwned = (): boolean =>
+    tracked
+      ? pendingThreadHydrations.get(ref) === pending && canonicalThreadOwnerActive(ref)
+      : pendingWatchedHydrations.get(ref) === pending && (watchRefCounts.get(ref) ?? 0) > 0;
   let response: ThreadReadResponse;
   // A cached display is never a source baseline: the outline open below either
   // produces a fence-verified held snapshot or nothing at all.
@@ -4007,17 +4015,15 @@ async function readThreadHydration(
     if (outlineProtocolEnabled(client) && includeTurns && !discardHeldHistory) {
       if (tracked && canonicalThreadOwnerActive(ref)) openingToken = beginLocalOpening(ref);
       outlineOpen = await openCachedOutline(client, ref, {
-        stillValid: () => !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
+        stillValid: () =>
+          stillOwned() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
       });
       if (
         pending.baseModel === undefined &&
         outlineOpen?.model !== undefined &&
         outlineOpen.heldSnapshot !== undefined
       ) {
-        const owned = tracked
-          ? pendingThreadHydrations.get(ref) === pending && canonicalThreadOwnerActive(ref)
-          : pendingWatchedHydrations.get(ref) === pending;
-        if (owned) {
+        if (stillOwned()) {
           if (tracked) putThreadModel(ref, outlineOpen.model);
           else putWatchedThreadModel(ref, outlineOpen.model);
           pending.baseModel = outlineOpen.model;
@@ -4159,7 +4165,8 @@ async function readThreadHydration(
   const fixtureNotifications = pending.notifications.slice();
   const cutModel = withoutResolvedEscalations(ref, pending, model);
   if (outlineProtocolEnabled(client)) {
-    const stillValid = () => !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref);
+    const stillValid = () =>
+      stillOwned() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref);
     void commitOutlineRead({
       client,
       ref,
@@ -7946,7 +7953,11 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       try {
         await settleOutlineWrites(5000);
         const opened = await openCachedOutline(client, ref, {
-          stillValid: () => !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
+          stillValid: () =>
+            ensureGenerations.get(ref) === generation &&
+            foregroundHolds(ref) > 0 &&
+            !threadsStore.getState().deletedRefs.has(ref) &&
+            !outlineWritesSuppressed(ref),
         });
         const current = threadsStore.getState().threads.get(ref);
         const holdsOpenedWindow =
@@ -9283,7 +9294,10 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
         // read the row it wrote, not the row it is replacing.
         await settleOutlineWrites(5000);
         const opened = await openCachedOutline(client, ref, {
-          stillValid: () => !threadsStore.getState().deletedRefs.has(ref),
+          stillValid: () =>
+            ownerGeneration(ref) === ownerGenerationAtAcquire &&
+            canonicalThreadOwnerActive(ref) &&
+            !threadsStore.getState().deletedRefs.has(ref),
         });
         if (
           opened?.session?.outlineComplete === true &&

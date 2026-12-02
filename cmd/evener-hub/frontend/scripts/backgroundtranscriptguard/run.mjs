@@ -630,7 +630,8 @@ function itemIdentity(item) {
     type: item.type ?? null,
     text: item.text ?? "",
     output: item.output ?? "",
-    arguments: item.arguments ?? item.argumentsJSON ?? null,
+    // Wire items use argumentsJson (types.gen); model items use argumentsJSON.
+    arguments: item.arguments ?? item.argumentsJSON ?? item.argumentsJson ?? null,
     status: item.status ?? null,
   };
 }

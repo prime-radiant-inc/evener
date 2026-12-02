@@ -36,6 +36,26 @@ export function useBodyHydratorRevision(hydrator: BodyHydrator | undefined): num
 }
 
 /**
+ * Layers resident hydrated bodies onto a thread model without mutating either.
+ * Returns the original reference when no item had a resident body to layer.
+ */
+export function hydrateThreadModel(model: ThreadModel, hydrator: BodyHydrator | undefined): ThreadModel {
+  if (hydrator === undefined) return model;
+  const turns = layerHydratedTurns(model.turns, hydrator);
+  const historyTurns = model.history === undefined ? undefined : layerHydratedTurns(model.history.turns, hydrator);
+  const turnsChanged = turns !== model.turns;
+  const historyChanged = model.history !== undefined && historyTurns !== model.history.turns;
+  if (!turnsChanged && !historyChanged) return model;
+  return {
+    ...model,
+    turns,
+    ...(model.history === undefined || historyTurns === undefined
+      ? {}
+      : { history: { ...model.history, turns: historyTurns } }),
+  };
+}
+
+/**
  * Layers resident hydrated bodies onto a thread model and re-derives whenever
  * the session's hydrator revision advances, so transcript rendering, Find, and
  * the command palette read one shared hydrated view.
@@ -46,19 +66,8 @@ export function useHydratedThreadModel(
 ): ThreadModel | undefined {
   const revision = useBodyHydratorRevision(hydrator);
   // biome-ignore lint/correctness/useExhaustiveDependencies: hydration revision invalidates layering while the hydrator reference stays stable
-  return useMemo(() => {
-    if (model === undefined || hydrator === undefined) return model;
-    const turns = layerHydratedTurns(model.turns, hydrator);
-    const historyTurns = model.history === undefined ? undefined : layerHydratedTurns(model.history.turns, hydrator);
-    const turnsChanged = turns !== model.turns;
-    const historyChanged = model.history !== undefined && historyTurns !== model.history.turns;
-    if (!turnsChanged && !historyChanged) return model;
-    return {
-      ...model,
-      turns,
-      ...(model.history === undefined || historyTurns === undefined
-        ? {}
-        : { history: { ...model.history, turns: historyTurns } }),
-    };
-  }, [model, hydrator, revision]);
+  return useMemo(
+    () => (model === undefined ? undefined : hydrateThreadModel(model, hydrator)),
+    [model, hydrator, revision],
+  );
 }

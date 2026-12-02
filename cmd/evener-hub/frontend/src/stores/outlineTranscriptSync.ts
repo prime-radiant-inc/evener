@@ -247,6 +247,16 @@ function cachedModel(session: CachedSessionOutline, now: number): ThreadModel {
     },
   };
   const model = threadModelFromCache(record, now, header.overlay ?? {});
+  // A complete cached outline holds every recorded turn, so its older frontier
+  // is exhausted rather than unknown; an incomplete cached outline records its
+  // persisted continuation cursor as the frontier provenance so a confirming
+  // delta keeps paging beyond the oldest stored row.
+  if (meta.outlineComplete) {
+    model.olderCursor = undefined;
+    model.olderFrontier = "none";
+  } else if (model.olderCursor !== undefined) {
+    model.olderFrontier = model.olderCursor;
+  }
   if (model.history !== undefined) {
     model.history = {
       ...model.history,
@@ -532,11 +542,26 @@ function displayHeader(model: ThreadModel, ref: string, now: number): NonNullabl
   };
 }
 
+function headerForSession(
+  session: OutlineSession,
+  model: ThreadModel,
+  now: number,
+): NonNullable<CachedSessionMeta["cachedHeader"]> {
+  const base = displayHeader(model, session.ref, now);
+  if (session.outlineComplete) {
+    const { olderCursor: _dropped, ...rest } = base;
+    return rest;
+  }
+  const cursor = session.olderCursor ?? base.olderCursor;
+  return cursor === undefined ? base : { ...base, olderCursor: cursor };
+}
+
 function metaFor(
   session: OutlineSession,
   authority: CacheSourceAuthority,
   outlineComplete: boolean,
   oldest: ThreadItemPosition | undefined,
+  header: CachedSessionMeta["cachedHeader"] = session.header,
 ): CachedSessionMeta {
   return {
     cacheKey: session.cacheKey,
@@ -556,7 +581,7 @@ function metaFor(
     snapshotLength: authority.snapshotLength,
     outlineComplete,
     ...(oldest === undefined ? {} : { oldestOutlinePosition: oldest }),
-    ...(session.header === undefined ? {} : { cachedHeader: session.header }),
+    ...(header === undefined ? {} : { cachedHeader: header }),
     savedAt: Date.now(),
     accessedAt: Date.now(),
     outlineBytes: 0,
@@ -708,6 +733,10 @@ function releasePendingBodies(session: OutlineSession): void {
   const retained = session.pending.retained;
   session.pending.retained = [];
   if (retained.length === 0) return;
+  releaseLivePins(
+    session,
+    retained.map((entry) => entry.item),
+  );
   session.admission.release(
     retained.map((entry) => entry.body),
     session.admissionOwner,
@@ -733,9 +762,8 @@ function bodyBytes(item: ItemModel): number {
 
 /**
  * Charges the queued live bodies to the shared admission before the debounce
- * schedules a write. A refused reservation cannot be retried later as part of
- * the same batch: the outline still publishes at once, the body write is
- * skipped, and the pins drop immediately so the hydrator can evict freely.
+ * schedules a write, pinning only admitted entries so overflow or refused
+ * bodies remain subject to ordinary hydrator eviction.
  */
 function retainLiveBodies(session: OutlineSession, items: readonly ItemModel[]): void {
   const pending = session.pending;
@@ -746,7 +774,10 @@ function retainLiveBodies(session: OutlineSession, items: readonly ItemModel[]):
     const prior = pending.retained.findIndex((entry) => entry.item.transcriptKey === item.transcriptKey);
     if (prior >= 0) {
       const [replaced] = pending.retained.splice(prior, 1);
-      if (replaced !== undefined) session.admission.release([replaced.body], session.admissionOwner);
+      if (replaced !== undefined) {
+        releaseLivePins(session, [replaced.item]);
+        session.admission.release([replaced.body], session.admissionOwner);
+      }
     }
     if (pending.retained.length + fresh.length >= BODY_HYDRATOR_MAX_BATCH) continue;
     fresh.push({ body: { key: item as object, bytes: bodyBytes(item) }, item });
@@ -760,11 +791,18 @@ function retainLiveBodies(session: OutlineSession, items: readonly ItemModel[]):
     )
   ) {
     pending.bodyWriteRefused = true;
-    releaseLivePins(session, pending.items.values());
+    releaseLivePins(
+      session,
+      pending.retained.map((entry) => entry.item),
+    );
     void flushLiveWrite(session);
     return;
   }
   pending.retained.push(...fresh);
+  session.hydrator.remember(
+    fresh.map((entry) => entry.item),
+    { pin: "liveWrite" },
+  );
 }
 
 function scheduleLiveWrite(session: OutlineSession): void {
@@ -790,6 +828,10 @@ async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOut
   pending.retained = [];
   const releaseRetained = (): void => {
     if (retained.length === 0) return;
+    releaseLivePins(
+      session,
+      retained.map((entry) => entry.item),
+    );
     session.admission.release(
       retained.map((entry) => entry.body),
       session.admissionOwner,
@@ -797,7 +839,6 @@ async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOut
   };
   const bodyWriteRefused = pending.bodyWriteRefused;
   const drop = (): CacheWriteOutcome => {
-    releaseLivePins(session, pending.items.values());
     clearPendingLive(session);
     releaseRetained();
     return "skipped";
@@ -835,7 +876,6 @@ async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOut
     } catch {
       outcome = "skipped";
     }
-    releaseLivePins(session, items);
     if (outcome === "applied") {
       if (!headerOnly) {
         session.cacheSnapshotLength = authority.snapshotLength;
@@ -1038,18 +1078,16 @@ export function captureOutlineHistory(
       // fetch that should fill it. Omitted text alone is not a skeleton: a
       // tool item routinely carries its output and arguments without text.
       const completeBody = item.bodyOmitted !== true && !itemIsIdentityOnly(item);
+      const outline = normalizeItemToOutline(item);
       if (completeBody && item.transcriptKey !== undefined && item.ephemeralFlush !== true) {
-        // A pin belongs to a body admitted for a pending live write; the
-        // write path pins and releases it. Pinning an ordinary read's bodies
-        // would exempt them from eviction with no writer to release them.
-        const queuedForWrite = queueLiveWrites && item.position !== undefined && isNew(item);
-        session.hydrator.remember([item], queuedForWrite ? { pin: "liveWrite" } : {});
-        if (queuedForWrite) {
-          session.pending.items.set(item.transcriptKey, item);
+        // Remember complete bodies evictably first; retainLiveBodies pins only
+        // entries admitted within the live-write batch budget and cap.
+        session.hydrator.remember([item]);
+        if (queueLiveWrites && item.position !== undefined && isNew(item)) {
+          session.pending.items.set(item.transcriptKey, outline);
           queued.push(item);
         }
       }
-      const outline = normalizeItemToOutline(item);
       if (outline !== item) turnChanged = true;
       return outline;
     });
@@ -1070,7 +1108,7 @@ export function captureOutlineHistory(
       incarnation: history.incarnation,
       snapshotLength: history.length,
     };
-    const header = displayHeader(model, ref, Date.now());
+    const header = headerForSession(session, model, Date.now());
     if (!overlaysEqual(session.header?.overlay, header.overlay)) session.pending.headerDirty = true;
     session.header = header;
   }
@@ -1094,7 +1132,7 @@ export function captureOutlineHistory(
 export function captureOutlineOverlay(ref: string, model: ThreadModel): void {
   const session = sessions.get(ref);
   if (session === undefined || !session.cacheWritten) return;
-  const header = displayHeader(model, ref, Date.now());
+  const header = headerForSession(session, model, Date.now());
   const changed = !overlaysEqual(session.header?.overlay, header.overlay);
   session.header = header;
   if (!changed) return;
@@ -1155,8 +1193,22 @@ async function writeOlderOutlinePage(
   }
   if (items.length === 0) {
     session.outlineComplete = true;
+    session.olderCursor = undefined;
+    if (session.header?.olderCursor !== undefined) {
+      const { olderCursor: _dropped, ...rest } = session.header;
+      session.header = rest;
+      session.pending.headerDirty = true;
+      scheduleLiveWrite(session);
+    }
     return "applied";
   }
+  const nextOldest = earliestPosition(items) ?? session.oldest;
+  const nextHeader =
+    session.header === undefined
+      ? undefined
+      : page.nextCursor === undefined
+        ? (({ olderCursor: _dropped, ...rest }) => rest)(session.header)
+        : { ...session.header, olderCursor: page.nextCursor };
   const write: OutlineCacheWrite = {
     hubScope: session.hubScope,
     cacheKey: session.cacheKey,
@@ -1165,7 +1217,7 @@ async function writeOlderOutlinePage(
     sourceAuthority: authority,
     expectedOldestPosition: session.oldest,
     pageSnapshotLength: page.snapshot?.length ?? 0,
-    meta: metaFor(session, authority, page.nextCursor === undefined, session.oldest),
+    meta: metaFor(session, authority, page.nextCursor === undefined, nextOldest, nextHeader),
     items: items.flatMap((item) => {
       const row = outlineRowOf(item);
       return row === undefined ? [] : [row];
@@ -1175,8 +1227,9 @@ async function writeOlderOutlinePage(
   const outcome = await currentTranscriptCachePort().putOutline(write);
   if (outcome === "applied") {
     session.outlineComplete = page.nextCursor === undefined;
-    session.oldest = earliestPosition(items);
+    session.oldest = nextOldest;
     session.olderCursor = page.nextCursor;
+    session.header = nextHeader;
   }
   return outcome;
 }
