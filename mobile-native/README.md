@@ -89,7 +89,7 @@ project generation and distribution prerequisites.
 
 The cover shows one pane at a time. The inner display keeps the Board beside
 the conversation when both fit. Folding or rotating keeps the conversation and
-draft open. The system navigation bar places session actions, while Attach
+draft open. The edge rail places session actions beside the reader, while Attach
 and Send stay with the composer. See [Duo layouts](../docs/design/mobile/iphone-duo.md).
 
 ## Run on simulators

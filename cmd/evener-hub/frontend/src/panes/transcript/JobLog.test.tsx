@@ -115,6 +115,18 @@ describe("JobLog", () => {
     ]);
   });
 
+  test("names the pane by the job's description", async () => {
+    mountJob();
+    await respond(HELLO, jobOutputMetadata({ description: "Release monitor", command: "make lint" }));
+    expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("Release monitor");
+  });
+
+  test("a whitespace-only description leaves the pane title to the command's first line", async () => {
+    mountJob();
+    await respond(HELLO, jobOutputMetadata({ description: "   ", command: "make lint\n# second line" }));
+    expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("make lint");
+  });
+
   test("shows a loading status until the job's output arrives", async () => {
     mountJob();
     expect(await screen.findByRole("status", { name: "Loading job output" })).toBeTruthy();

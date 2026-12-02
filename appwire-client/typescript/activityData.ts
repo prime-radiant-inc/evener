@@ -4,6 +4,7 @@
 
 import { lifecycleStateClass, lifecycleStateIsFailed } from "./lifecycle";
 import { isPlainObject } from "./plainObject";
+import { statedIntentOf } from "./toolCallText";
 
 export interface ActivityCounts {
   active: number;
@@ -373,7 +374,7 @@ function copyOptionalInteger(
 // the record's own, untruncated; a blank or absent one falls through, so a job
 // that carries only a task still reads as something.
 export function jobCommandLabel(job: Pick<ActivityJob, "command" | "task" | "description">): string | undefined {
-  return job.command?.trim() || job.task?.trim() || job.description?.trim() || undefined;
+  return job.command?.trim() || job.task?.trim() || statedIntentOf(job);
 }
 
 // parseActivityJob validates one job payload against the ActivityJob wire

@@ -579,6 +579,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
 	preExec = false
+	_, _ = io.WriteString(hubLog, daemonLaunchBanner(cmd.Process.Pid))
 	cleanupProvider := providerConfig.transferToChild()
 	// The child holds its own descriptor from here on.
 	dlog.close()
@@ -754,6 +755,7 @@ func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir st
 		}
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
+	_, _ = io.WriteString(hubLog, daemonLaunchBanner(child.pid))
 	cleanupProvider := providerConfig.transferToChild()
 	// The child holds its own descriptor from here on.
 	dlog.close()

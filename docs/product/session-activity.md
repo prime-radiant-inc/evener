@@ -1093,9 +1093,9 @@ bottom.
 The column's own activity controls reserve the home-indicator band on the
 phone, with the same safe-area clearance the composer dock uses.
 
-The [real-stack cascade guard](../../cmd/evener-hub/frontend/scripts/cascadeguard/README.md)
-and [design-system geometry](../web-ui/design-system.md#agent-cascade)
-describe the executable proof and presentation contract.
+See [design-system geometry](../web-ui/design-system.md#agent-cascade) for the
+presentation contract and [web-testing.md](../developing-evener/web-testing.md)
+for the web test playbook.
 
 ## Client lifetimes
 

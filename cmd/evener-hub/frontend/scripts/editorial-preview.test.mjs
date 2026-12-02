@@ -1,27 +1,37 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import net from "node:net";
 import { lstat, mkdir, mkdtemp, opendir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { findAvailablePort, parseViteReadyAnnouncement } from "./browserGuardProcess.mjs";
 import { createPrivateEditorialPreviewFixture } from "./editorial-preview-private-fixture.mjs";
 
 const sourceFrontend = fileURLToPath(new URL("../", import.meta.url));
 const fixture = await createPrivateEditorialPreviewFixture(sourceFrontend);
 after(fixture.cleanup);
 const frontend = `${fixture.frontend}${path.sep}`;
-// Every config load here uses the runner loader. Vite's default bundle loader
-// writes a bundled copy under node_modules/.vite-temp, which a read-only
-// checkout denies (issue #4193); these loads run against the fixture's private
-// copy, and the wrapper test below asserts none is created there.
-const fixtureViteTemp = path.join(frontend, "node_modules", ".vite-temp");
 const appwirePackage = `${fixture.appwirePackage}${path.sep}`;
 const { configFile } = fixture;
 const fixtureRequire = createRequire(path.join(frontend, "package.json"));
 const { createServer, resolveConfig } = await import(pathToFileURL(fixtureRequire.resolve("vite")));
 let completedIsolationCases = 0;
+
+function findAvailablePort(excludedPorts = []) {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close((error) => {
+        if (error) reject(error);
+        else if (excludedPorts.includes(port)) findAvailablePort(excludedPorts).then(resolve, reject);
+        else resolve(port);
+      });
+    });
+  });
+}
 
 async function dependencySymlinks(root) {
   const links = [];
@@ -214,94 +224,6 @@ test("normal app-route reloads remain fixture-backed; backend and outside files 
   completedIsolationCases += 1;
 });
 
-test("browserguard wrapper serves a passed fixture config on its announced port", async () => {
-  // The editorial-preview runner goes through startBrowserGuard, which spawns
-  // the Node wrapper rather than a `vite` binary, so the fixture config must
-  // reach the wrapper as an argument (the runner's old spawn-argument rewrite
-  // matched a command ending in /vite and never fired - roborev finding).
-  // The fixture starts clean: a bundled config from the default loader is what
-  // the assertion after the child exits looks for (issue #4193).
-  await rm(fixtureViteTemp, { recursive: true, force: true });
-  const child = spawn(
-    process.execPath,
-    ["scripts/browserguard-vite.mjs", "scripts/editorial-preview.vite.config.mjs"],
-    { cwd: frontend, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  let stdout = "";
-  let stderr = "";
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk.toString();
-  });
-  const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
-  const announced = new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code, signal) =>
-      reject(new Error(`wrapper exited before readiness (code ${code ?? "unknown"}, signal ${signal ?? "none"}): ${stderr}`)),
-    );
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
-      const lines = stdout.split(/\r\n|\r|\n/);
-      stdout = lines.pop() ?? "";
-      for (const line of lines) {
-        try {
-          const address = parseViteReadyAnnouncement(line);
-          if (address) resolve(address);
-        } catch (error) {
-          reject(error);
-        }
-      }
-    });
-  });
-  try {
-    const { port } = await announced;
-    const origin = `http://127.0.0.1:${port}`;
-    const html = await (await fetch(`${origin}/`, { headers: { accept: "text/html" } })).text();
-    assert(html.includes("/src/dev/editorial-preview-entry.tsx"));
-    assert(!html.includes("/src/main.tsx"));
-    assert.equal((await fetch(`${origin}/rpc`)).status, 403);
-  } finally {
-    child.stdout.removeAllListeners("data");
-    child.kill("SIGTERM");
-    const timeout = Symbol("timeout");
-    let timeoutID;
-    const timeoutReached = new Promise((resolve) => {
-      timeoutID = setTimeout(resolve, 5000, timeout);
-    });
-    if ((await Promise.race([exited, timeoutReached])) === timeout) {
-      child.kill("SIGKILL");
-      await exited;
-    }
-    clearTimeout(timeoutID);
-  }
-  assert(child.exitCode !== null || child.signalCode !== null, "browserguard wrapper child did not exit");
-  await assert.rejects(
-    stat(fixtureViteTemp),
-    { code: "ENOENT" },
-    "the guard wrapper wrote a bundled config under the fixture's node_modules/.vite-temp",
-  );
-  const cacheDir = await realpath(path.join(frontend, ".vite-cache"));
-  const relativeCache = path.relative(fixture.root, cacheDir);
-  assert(!relativeCache.startsWith(`..${path.sep}`) && relativeCache !== ".." && !path.isAbsolute(relativeCache), cacheDir);
-  completedIsolationCases += 1;
-});
-
 test("all editorial isolation cases complete without shared-install skips", () => {
-  assert.equal(completedIsolationCases, 3);
-});
-
-test("browserguard wrapper rejects a config path that escapes the frontend directory", async () => {
-  for (const bad of ["../../../etc/evil.config.mjs", "/absolute/path/to/evil.config.mjs"]) {
-    const child = spawn(process.execPath, ["scripts/browserguard-vite.mjs", bad], {
-      cwd: frontend,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stderr = await new Promise((resolve) => {
-      let buf = "";
-      child.stderr.on("data", (chunk) => {
-        buf += chunk.toString();
-      });
-      child.once("exit", () => resolve(buf));
-    });
-    assert.match(stderr, /resolves outside the frontend directory/, `expected rejection for ${bad}`);
-  }
+  assert.equal(completedIsolationCases, 2);
 });

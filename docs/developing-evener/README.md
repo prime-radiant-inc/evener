@@ -28,6 +28,9 @@ Keep those references current when changing the behavior they describe.
 - **[frontend-gates.md](frontend-gates.md):** running Biome and TypeScript
   gates safely, dependency preflights and symlinked `node_modules`, JavaScript
   toolchain version pins, and `@evener/appwire-client` package imports.
+- **[web-testing.md](web-testing.md):** the web unit (Vitest) and Playwright
+  E2E testing playbook: what to test, what not to overtest, how to run and
+  debug `make test-web-browser`.
 - **[pr-shepherding.md](pr-shepherding.md):** pre-PR skills, RoboRev review
   triage and evidence comments, merge-queue handling, and post-squash follow-up
   branching.

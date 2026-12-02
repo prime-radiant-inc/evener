@@ -102,11 +102,6 @@ except where a line says so itself.
   Cancellation and durable-input ownership do not change.
 - Pending questions still hide the ordinary input card and menu. Returning
   restores the primary slot for the preserved current draft.
-- `node scripts/overflowguard/run.mjs --composer-only 390 1400`, from the
-  frontend directory, exercises the real composer in Chrome: trusted Send
-  double-taps and split presses, keyboard Stop, editor focus, both themes,
-  measured 399/400px content boxes, a narrow desktop pane, and Send geometry
-  at larger font sizes. The default browser guard includes the same checks.
 
 ### Recovery selection ownership
 

@@ -18,7 +18,7 @@ Keep product docs evergreen in the same change as the code: update subsystem own
 
 ## Testing
 
-Before adding or changing tests, read [docs/developing-evener/testing.md](docs/developing-evener/testing.md). Never assert on human-readable phrasing: no test may match copy, labels, or error messages against hardcoded strings or constants imported from the code. Assert behavior instead (see [Copy Is Not a Test Oracle](docs/developing-evener/testing.md#copy-is-not-a-test-oracle)).
+Before adding or changing tests, read [docs/developing-evener/testing.md](docs/developing-evener/testing.md) (and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) for frontend unit and Playwright E2E tests). Never assert on human-readable phrasing: no test may match copy, labels, or error messages against hardcoded strings or constants imported from the code. Assert behavior instead (see [Copy Is Not a Test Oracle](docs/developing-evener/testing.md#copy-is-not-a-test-oracle)).
 
 Default tests must be deterministic. Keep `make test` and `go test ./...` independent of provider credentials, network access, quota, current model behavior, and ambient machine state:
 
@@ -35,7 +35,7 @@ Before adding or changing UI in `cmd/evener-hub/frontend/src`, read [docs/develo
 
 ## Frontend gates
 
-Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`, read [docs/developing-evener/frontend-gates.md](docs/developing-evener/frontend-gates.md) (covers Biome, `make test-web`, `npm run typecheck`, preflights, JS toolchain pinning, and `@evener/appwire-client` package imports).
+Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`, read [docs/developing-evener/frontend-gates.md](docs/developing-evener/frontend-gates.md) (covers Biome, `make test-web`, `make test-web-browser`, `npm run typecheck`, preflights, JS toolchain pinning, and `@evener/appwire-client` package imports) and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) before writing or modifying web tests.
 
 - **Never run `npx biome` from the repository root.** Root `npx biome` resolves an unrelated `biome@0.3.3` package that ignores arguments and exits 0 while checking nothing. Run Biome from `cmd/evener-hub/frontend` for web and AppWire files, from `mobile-native` (`npm run lint` or `npm run format`) for native files, and run `make` gates from the repository root.
 - **Never run `npm ci` through a symlinked `node_modules`** in `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`. It wipes the shared install used by other worktrees; check `[ -L node_modules ]` first or rely on the Make preflights.
@@ -64,5 +64,5 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 Before submitting, pushing, shepherding, or enqueuing a PR, read [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md).
 
 - Run `/simplify-code` before opening a PR and use `/shepherd-pr` while shepherding it.
-- Batch each review round into one push and one background settle wait, inspect both RoboRev's combined review comment and `roborev list --open`, triage findings red-test-first with evidence, and file real unfixed non-blocking findings as issues.
+- Batch each review round into one push and one background settle wait, inspect both RoboRev's combined review comment and `roborev list --open`, triage findings red-test-first with evidence, and drop cosmetic, speculative, and un-reproduced non-blocking findings by default; file an issue only for a verified, reachable defect or concrete operational cost after checking open issues for duplicates.
 - Use the merge queue (`scripts/ops/merge-enqueue.sh`) for ordinary merges rather than bare `gh pr merge --squash`, follow [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md) for the two documented `--admin` squash-merge exceptions (repeated ambient base-flake drops and conclusively refuted findings), and branch post-squash follow-ups from `origin/main`.
