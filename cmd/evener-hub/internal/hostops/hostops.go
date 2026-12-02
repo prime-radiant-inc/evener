@@ -64,9 +64,15 @@ const MaxHostNameBytes = 255
 // or tombstone dominate the store file.
 const MaxOperationMessageBytes = 64 << 10
 
+// MaxProvisionReportBytes bounds one provision report's marshaled JSON. The
+// aggregate counts stay exact when the item list is trimmed to fit, so a long
+// run still answers "how much work happened" without letting the per-item
+// narrative dominate the store file.
+const MaxProvisionReportBytes = 64 << 10
+
 // Kind is the operation kind a record describes: spec §4's `deploy`/`restart`
-// pair. The kind is part of a record's dedup scope and never changes after
-// creation.
+// pair, plus the host-provisioning `provision` run. The kind is part of a
+// record's dedup scope and never changes after creation.
 type Kind string
 
 const (
@@ -75,10 +81,14 @@ const (
 	KindDeploy Kind = "deploy"
 	// KindRestart is a `restart` operation on an already-attached host.
 	KindRestart Kind = "restart"
+	// KindProvision is a host-provisioning run: reconcile the target's
+	// providers, credentials, plugins and launch defaults without consuming a
+	// deploy confirmation token.
+	KindProvision Kind = "provision"
 )
 
 // Valid reports whether k is one of the kinds this store records.
-func (k Kind) Valid() bool { return k == KindDeploy || k == KindRestart }
+func (k Kind) Valid() bool { return k == KindDeploy || k == KindRestart || k == KindProvision }
 
 // State is a record's durable lifecycle state (spec §4). The set is closed and
 // declared by the host operation machine in appwire, which the wire's
@@ -124,9 +134,9 @@ type Result struct {
 	Diagnostic *appwire.HostDiagnostic `json:"diagnostic,omitempty"`
 }
 
-// Record is the durable controller-side record of one `deploy`/`restart`, spec
-// §4's record schema. `CreatedAt`/`UpdatedAt` are display-only and never decide
-// a race: the state-transition sequence does.
+// Record is the durable controller-side record of one `deploy`/`restart`/
+// `provision`, spec §4's record schema. `CreatedAt`/`UpdatedAt` are display-only
+// and never decide a race: the state-transition sequence does.
 //
 // FencingEpoch carries data whose shape is defined by the deploy pipeline's
 // probe protocol (§10) and never restated here, so the store keeps it verbatim:
@@ -148,6 +158,10 @@ type Record struct {
 	// Sequence is the store's state-transition sequence value the record was
 	// stamped with when it entered a terminal state; 0 until then.
 	Sequence uint64 `json:"sequence,omitempty"`
+	// Provision carries a provision operation's bounded report. The field is
+	// additive and omitempty: records of every other kind, and provision
+	// records before their first report, decode without one.
+	Provision *appwire.ProvisionReport `json:"provision,omitempty"`
 	// Compacted marks a read-only replay record rebuilt from a dedup tombstone
 	// (§4's "`compacted: true`"): the operation completed and its terminal
 	// record was compacted, and this value is the retained replay. It is never
@@ -305,6 +319,15 @@ func validateRecord(record Record) error {
 			return err
 		}
 	}
+	if record.Provision != nil {
+		if record.Kind != KindProvision {
+			return fmt.Errorf("%w: record %q carries a provision report with kind %q",
+				ErrInvalidRecord, record.ID, record.Kind)
+		}
+		if err := validateProvisionReport(record.ID, record.Provision); err != nil {
+			return err
+		}
+	}
 	switch {
 	case record.Sequence > 0 && !record.State.Terminal():
 		return fmt.Errorf("%w: record %q carries sequence %d in non-terminal state %q",
@@ -388,5 +411,54 @@ func cloneRecord(record Record) Record {
 	if record.Result != nil {
 		out.Result = cloneResult(record.Result)
 	}
+	out.Provision = cloneProvisionReport(record.Provision)
 	return out
+}
+
+// validateProvisionReport checks one provision report against the store's
+// schema: every item names a category and action from the closed wire
+// vocabularies, every item string is valid UTF-8 (encoding/json would replace
+// invalid bytes on the way out and a reload would change what the store
+// accepted), and the marshaled report stays under MaxProvisionReportBytes.
+func validateProvisionReport(recordID string, report *appwire.ProvisionReport) error {
+	for _, item := range report.Items {
+		if !item.Category.Valid() {
+			return fmt.Errorf("%w: record %q provision item %q carries category %q",
+				ErrInvalidRecord, recordID, item.ID, item.Category)
+		}
+		if !item.Action.Valid() {
+			return fmt.Errorf("%w: record %q provision item %q carries action %q",
+				ErrInvalidRecord, recordID, item.ID, item.Action)
+		}
+		for _, text := range []struct {
+			value string
+			field string
+		}{
+			{item.ID, "id"},
+			{item.Label, "label"},
+			{item.Reason, "reason"},
+			{item.InstanceName, "instance name"},
+		} {
+			if !utf8.ValidString(text.value) {
+				return fmt.Errorf("%w: record %q provision item %q carries a %s that is not valid UTF-8",
+					ErrInvalidRecord, recordID, item.ID, text.field)
+			}
+		}
+	}
+	if size := provisionReportSize(report); size > MaxProvisionReportBytes {
+		return fmt.Errorf("%w: record %q carries a %d-byte provision report, over the %d-byte bound",
+			ErrInvalidRecord, recordID, size, MaxProvisionReportBytes)
+	}
+	return nil
+}
+
+// cloneProvisionReport copies a report and its item slice so a caller holding
+// one cannot reach into store memory.
+func cloneProvisionReport(report *appwire.ProvisionReport) *appwire.ProvisionReport {
+	if report == nil {
+		return nil
+	}
+	copied := *report
+	copied.Items = append([]appwire.ProvisionItemResult(nil), report.Items...)
+	return &copied
 }

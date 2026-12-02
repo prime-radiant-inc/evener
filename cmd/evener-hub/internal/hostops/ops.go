@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // MaxProgressEntries bounds one record's progress list (spec §10's
@@ -259,7 +261,7 @@ func validateDedupQuery(q OperationDedupQuery) error {
 		return fmt.Errorf("%w: a dedup lookup needs a host name", ErrInvalidRecord)
 	}
 	if !q.Kind.Valid() {
-		return fmt.Errorf("%w: a dedup lookup needs a deploy or restart kind", ErrInvalidRecord)
+		return fmt.Errorf("%w: a dedup lookup needs a deploy, restart, or provision kind", ErrInvalidRecord)
 	}
 	if q.Current.Generation == 0 || q.Current.IncarnationID == "" {
 		return fmt.Errorf("%w: a dedup lookup needs the registry's current pair for the name", ErrInvalidRecord)
@@ -301,8 +303,9 @@ func (s *Store) EffectiveNow() time.Time {
 
 // OperationCreateRequest is the caller-supplied half of a fresh operation. For
 // a deploy, TokenValue is the presented confirmation token, which the write
-// consumes; for a restart there is no token — the request carries the intended
-// pair and the controller boot id its record's fencing epoch is minted under.
+// consumes; for a restart or a provision run there is no token — the request
+// carries the intended pair and the controller boot id its record's fencing
+// epoch is minted under.
 type OperationCreateRequest struct {
 	ClientOperationID string
 	Host              string
@@ -421,8 +424,8 @@ func (s *Store) ConsumeTokenAndCreateOperation(req OperationCreateRequest) (Oper
 	return OperationCreateOutcome{Record: cloneRecord(record), Token: cloneToken(token)}, err
 }
 
-// Create is the tokenless paths' atomic record creation (§6): a
-// restart (no install step, no target, no plan to re-verify) and an
+// Create is the tokenless paths' atomic record creation (§6): a restart or a
+// provision run (no install step, no target, no plan to re-verify) and an
 // Ensure-triggered deploy (the Ensure ladder owns its own facts and decision).
 // The one write mints the record's fencing epoch from the host's durable
 // per-host op-sequence counter and lands the `pending` record, so the record
@@ -438,8 +441,8 @@ func (s *Store) Create(req OperationCreateRequest) (OperationCreateOutcome, erro
 	if s == nil {
 		return OperationCreateOutcome{}, errors.New("hostops: store is not configured")
 	}
-	if req.Kind != KindRestart && req.Kind != KindDeploy {
-		return OperationCreateOutcome{}, fmt.Errorf("%w: an atomic record creation without a token records a restart or an Ensure-triggered deploy", ErrInvalidRecord)
+	if !req.Kind.Valid() {
+		return OperationCreateOutcome{}, fmt.Errorf("%w: an atomic record creation without a token records a deploy, restart, or provision", ErrInvalidRecord)
 	}
 	if err := validateOperationCreateRequest(req); err != nil {
 		return OperationCreateOutcome{}, err
@@ -560,7 +563,7 @@ func validateOperationCreateRequest(req OperationCreateRequest) error {
 		return fmt.Errorf("%w: an operation needs a host name", ErrInvalidRecord)
 	}
 	if !req.Kind.Valid() {
-		return fmt.Errorf("%w: an operation needs a deploy or restart kind", ErrInvalidRecord)
+		return fmt.Errorf("%w: an operation needs a deploy, restart, or provision kind", ErrInvalidRecord)
 	}
 	if req.Pair.Generation == 0 || req.Pair.IncarnationID == "" {
 		return fmt.Errorf("%w: an operation needs its pinned (generation, incarnation id) pair", ErrInvalidRecord)
@@ -695,4 +698,112 @@ func (s *Store) interruptInFlight(note string) (int, error) {
 		return 0, err
 	}
 	return moved, nil
+}
+
+// BoundProvisionReport returns a copy of report whose marshaled JSON fits under
+// MaxProvisionReportBytes. Items drop lowest priority first — `failed`, then
+// `action-needed`, `added`, `updated`, and finally `skipped`/`unchanged` — while
+// the aggregate counts stay exact and ItemsTruncated marks a report whose item
+// list is a prefix of the work. A report already within the bound is cloned
+// unchanged.
+func BoundProvisionReport(report *appwire.ProvisionReport) *appwire.ProvisionReport {
+	if report == nil {
+		return nil
+	}
+	bounded := cloneProvisionReport(report)
+	if provisionReportSize(bounded) <= MaxProvisionReportBytes {
+		return bounded
+	}
+	bounded.ItemsTruncated = true
+	ranked := append([]appwire.ProvisionItemResult(nil), bounded.Items...)
+	slices.SortStableFunc(ranked, func(a, b appwire.ProvisionItemResult) int {
+		return provisionItemPriority(a.Action) - provisionItemPriority(b.Action)
+	})
+	kept := make([]appwire.ProvisionItemResult, 0, len(ranked))
+	for _, item := range ranked {
+		candidate := append(append([]appwire.ProvisionItemResult(nil), kept...), item)
+		probe := *bounded
+		probe.Items = candidate
+		if provisionReportSize(&probe) > MaxProvisionReportBytes {
+			continue
+		}
+		kept = candidate
+	}
+	bounded.Items = kept
+	return bounded
+}
+
+// provisionItemPriority orders report items for truncation: the lower the
+// value, the earlier the item is kept.
+func provisionItemPriority(action appwire.ProvisionResultAction) int {
+	switch action {
+	case appwire.ProvisionResultFailed:
+		return 0
+	case appwire.ProvisionResultActionNeeded:
+		return 1
+	case appwire.ProvisionResultAdded:
+		return 2
+	case appwire.ProvisionResultUpdated:
+		return 3
+	default:
+		// skipped and unchanged are informational; the closed vocabulary
+		// guarantees one of them here.
+		return 4
+	}
+}
+
+// provisionReportSize is the report's marshaled byte length. A struct of
+// integers and strings cannot fail to marshal, so an error would mean the
+// report is not a value this store can write; report it as over the bound.
+func provisionReportSize(report *appwire.ProvisionReport) int {
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return MaxProvisionReportBytes + 1
+	}
+	return len(raw)
+}
+
+// UpdateProvisionReport replaces a running provision record's report with the
+// bounded copy of report and appends one optional progress line, all in one
+// atomic write. Unknown records, terminal records and records of another kind
+// refuse like every other transition.
+func (s *Store) UpdateProvisionReport(id string, report *appwire.ProvisionReport, progressMessage string) (Record, error) {
+	if s == nil {
+		return Record{}, errors.New("hostops: store is not configured")
+	}
+	if report == nil {
+		return Record{}, fmt.Errorf("%w: an updated provision report must be present", ErrInvalidRecord)
+	}
+	s.cell.mu.Lock()
+	defer s.cell.mu.Unlock()
+
+	next := cloneSnapshot(s.cell.state)
+	index := slices.IndexFunc(next.Records, func(record Record) bool { return record.ID == id })
+	if index < 0 {
+		return Record{}, fmt.Errorf("%w: %q", ErrRecordNotFound, id)
+	}
+	record := next.Records[index]
+	if record.State.Terminal() {
+		return Record{}, fmt.Errorf("%w: record %q is already %q", ErrRecordTerminal, id, record.State)
+	}
+	if record.Kind != KindProvision {
+		return Record{}, fmt.Errorf("%w: record %q has kind %q, not provision", ErrInvalidRecord, id, record.Kind)
+	}
+	record.Provision = BoundProvisionReport(report)
+	if message := strings.TrimSpace(progressMessage); message != "" {
+		record.Progress = append(record.Progress, ProgressEntry{TS: nowUTC(), Message: message})
+		if len(record.Progress) > MaxProgressEntries {
+			record.Progress = record.Progress[len(record.Progress)-MaxProgressEntries:]
+		}
+	}
+	record.UpdatedAt = nowUTC()
+	if err := validateRecord(record); err != nil {
+		return Record{}, err
+	}
+	next.Records[index] = cloneRecord(record)
+	adopted, err := s.commitLocked(next)
+	if err != nil && !adopted {
+		return Record{}, err
+	}
+	return cloneRecord(record), err
 }

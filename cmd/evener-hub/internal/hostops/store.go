@@ -1280,7 +1280,7 @@ var ownedObjectKeys = map[string]map[string]struct{}{
 		"pendingCompensation", "fencingQuarantines", "hostRecords"),
 	"records[]": keysOf("id", "clientOperationId", "host", "kind", "state", "generation",
 		"incarnationId", "fencingEpoch", "orphanBoundary", "orphanResolved", "attestation",
-		"progress", "result", "pendingSpawns", "createdAt", "updatedAt", "hostRemoved", "sequence"),
+		"progress", "result", "provision", "pendingSpawns", "createdAt", "updatedAt", "hostRemoved", "sequence"),
 	// A prior-build record's pending-spawn intents and attestation stay decodable
 	// so their key spellings are judged rather than silently rewritten.
 	"records[].pendingSpawns[]":        keysOf("nonce", "platform", "cgroupId", "pgid", "sessionId", "pid", "startTime"),
@@ -1289,6 +1289,8 @@ var ownedObjectKeys = map[string]map[string]struct{}{
 	"records[].result.diagnostic":      keysOf(diagnosticKeys...),
 	"records[].result.diagnostic.heal": keysOf(healKeys...),
 	"records[].progress[]":             keysOf(progressKeys...),
+	"records[].provision":              keysOf("added", "updated", "unchanged", "skipped", "failed", "actionNeeded", "items", "itemsTruncated"),
+	"records[].provision.items[]":      keysOf("id", "category", "label", "action", "reason", "instanceName"),
 	"tombstones[]": keysOf("id", "clientOperationId", "host", "kind", "state", "generation",
 		"incarnationId", "orphanResolved", "attestation", "progress", "result", "createdAt", "updatedAt",
 		"hostRemoved", "compactedAt", "compactedSeq"),
