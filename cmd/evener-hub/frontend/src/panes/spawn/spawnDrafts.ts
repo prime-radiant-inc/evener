@@ -387,22 +387,6 @@ export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryO
     : carryTextShares(from, to, source, moving);
 }
 
-/** Records that a tile a pending share staged is gone. The share can no longer
- * claim its own placement, and the id leaves its list so a later attachment
- * that reuses the marker number cannot stand in for the file the person
- * removed. */
-export function dropPendingShareFile(draft: SpawnDraft, stagedId: string): void {
-  const fields = draft.fields.getState();
-  if (!fields.pendingShares.some((share) => share.stagedIds.includes(stagedId))) return;
-  draft.fields.setState({
-    pendingShares: fields.pendingShares.map((share) =>
-      share.stagedIds.includes(stagedId)
-        ? { ...share, stagedIds: share.stagedIds.filter((candidate) => candidate !== stagedId), complete: false }
-        : share,
-    ),
-  });
-}
-
 /** The shares a launch has not acknowledged yet. Acknowledging a share retires
  * its App Group copy, so an id the launch placed must leave the draft. */
 export function withoutPlacedShares(

@@ -128,7 +128,6 @@ import {
   applySpawnURL,
   carryPendingShare,
   controllerDefaultDirectory,
-  dropPendingShareFile,
   markModelChoice,
   prepareShareAppend,
   reseedSpawnDirectory,
@@ -3083,8 +3082,8 @@ function SpawnForm({
                 key={item.marker}
                 item={item}
                 onRemove={() => {
-                  // A share whose tile leaves can never claim its own placement.
-                  if (item.stagedId !== undefined) dropPendingShareFile(draft, item.stagedId);
+                  // The share keeps the tile's id, which the launch no longer
+                  // carries, so a removed tile can never claim a placement.
                   attachments.removeItem(item.marker, item.kind);
                 }}
               />

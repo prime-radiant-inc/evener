@@ -375,7 +375,14 @@ test("a rejected pending encode strips its remapped marker, not a literal marker
 
   expect(editor.getText()).toBe("\n\n[image 1]");
   expect(result.current.items).toEqual([
-    { marker: 1, name: "recovered.png", mediaType: "image/png", data: "AQID", pending: false },
+    {
+      stagedId: expect.any(String),
+      marker: 1,
+      name: "recovered.png",
+      mediaType: "image/png",
+      data: "AQID",
+      pending: false,
+    },
   ]);
   expect(onRejected).toHaveBeenCalledTimes(1);
   expect(result.current.hasPending).toBe(false);
