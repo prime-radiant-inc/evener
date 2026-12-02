@@ -561,3 +561,5 @@ native:.:./cmd/evener:FuzzUpgradeErrorSeedCoverage
 
 native:agent:./internal/modelavailability:FuzzCursorDecode
 native:agent:./doctor:FuzzInspectAssistantFabrication
+native:.:./cmd/evener-hub/internal/hostprovision:FuzzValidateSkillPayload
+native:.:./cmd/evener-hub/internal/hostprovision:FuzzMergeGlobalMCPServers

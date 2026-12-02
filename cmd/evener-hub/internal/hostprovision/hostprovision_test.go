@@ -1,0 +1,603 @@
+package hostprovision
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/llm/registry"
+)
+
+func outcomesByName(t *testing.T, outcomes []UserFileOutcome) map[string]UserFileOutcome {
+	t.Helper()
+	m := make(map[string]UserFileOutcome, len(outcomes))
+	for _, o := range outcomes {
+		m[o.Name] = o
+	}
+	return m
+}
+
+func providerActions(t *testing.T, outcomes []ProviderMergeOutcome) map[string]ProviderMergeOutcome {
+	t.Helper()
+	m := make(map[string]ProviderMergeOutcome, len(outcomes))
+	for _, o := range outcomes {
+		key := o.Name
+		if key == "" {
+			key = o.Kind
+		}
+		m[key] = o
+	}
+	return m
+}
+
+func TestMergeProvidersLayer_PreservesRemoteOnlyAndProtectsActiveImplicit(t *testing.T) {
+	same := registry.Provider{Base: "https://same.example/v1", Protocol: registry.ProtocolOpenAIChat}
+	remoteOnly := registry.Provider{Base: "https://remote-only.example/v1", Protocol: registry.ProtocolOpenAIChat}
+	dst := &registry.Layer{
+		Providers: map[string]registry.Provider{
+			"remote-only": remoteOnly,
+			"same":        same,
+			"changed":     {Base: "https://old.example/v1", Protocol: registry.ProtocolOpenAIChat},
+		},
+	}
+	incoming := &registry.Layer{
+		Providers: map[string]registry.Provider{
+			"same":      same,
+			"changed":   {Base: "https://new.example/v1", Protocol: registry.ProtocolOpenAIChat},
+			"fresh":     {Base: "https://fresh.example/v1", Protocol: registry.ProtocolOpenAIChat},
+			"anthropic": {Base: "https://api.anthropic.com", Protocol: registry.ProtocolAnthropic},
+		},
+	}
+	activeImplicit := map[string]string{"anthropic": "env:ANTHROPIC_API_KEY"}
+
+	merged, outcomes, err := MergeProvidersLayer(dst, incoming, nil, false, false, activeImplicit)
+	if err != nil {
+		t.Fatalf("MergeProvidersLayer: %v", err)
+	}
+	if _, ok := merged.Providers["remote-only"]; !ok {
+		t.Fatalf("remote-only provider was dropped")
+	}
+	actions := providerActions(t, outcomes)
+	if got := actions["same"].Action; got != "unchanged" {
+		t.Fatalf("same action = %q, want unchanged", got)
+	}
+	if got := actions["changed"].Action; got != "skipped" {
+		t.Fatalf("changed action = %q, want skipped", got)
+	}
+	if got := actions["fresh"].Action; got != "added" {
+		t.Fatalf("fresh action = %q, want added", got)
+	}
+	if got := actions["anthropic"].Action; got != "skipped" {
+		t.Fatalf("active implicit action = %q, want skipped", got)
+	}
+	if _, ok := merged.Providers["anthropic"]; ok {
+		t.Fatalf("active implicit provider was written without overwrite")
+	}
+
+	merged, outcomes, err = MergeProvidersLayer(dst, incoming, map[string]bool{"changed": true, "anthropic": true}, false, false, activeImplicit)
+	if err != nil {
+		t.Fatalf("MergeProvidersLayer overwrite: %v", err)
+	}
+	actions = providerActions(t, outcomes)
+	if got := actions["changed"].Action; got != "updated" {
+		t.Fatalf("changed overwrite action = %q, want updated", got)
+	}
+	if got := actions["anthropic"].Action; got != "added" {
+		t.Fatalf("active implicit overwrite action = %q, want added", got)
+	}
+	if merged.Providers["changed"].Base != "https://new.example/v1" {
+		t.Fatalf("changed provider base = %q", merged.Providers["changed"].Base)
+	}
+	if _, ok := merged.Providers["anthropic"]; !ok {
+		t.Fatalf("active implicit provider was not shadowed with overwrite")
+	}
+}
+
+func TestMergeProvidersLayer_DefaultAndGlobs(t *testing.T) {
+	dst := &registry.Layer{Default: "old", TopGlobs: map[string]registry.Model{"*": {WireID: "old-wire"}}}
+	incoming := &registry.Layer{
+		Default:  "new",
+		TopGlobs: map[string]registry.Model{"*": {WireID: "new-wire"}},
+	}
+	merged, outcomes, err := MergeProvidersLayer(dst, incoming, nil, false, false, nil)
+	if err != nil {
+		t.Fatalf("MergeProvidersLayer: %v", err)
+	}
+	actions := providerActions(t, outcomes)
+	if got := actions["default"].Action; got != "skipped" {
+		t.Fatalf("default action = %q, want skipped", got)
+	}
+	if got := actions["globs"].Action; got != "skipped" {
+		t.Fatalf("globs action = %q, want skipped", got)
+	}
+	if merged.Default != "old" {
+		t.Fatalf("default = %q, want old", merged.Default)
+	}
+
+	merged, outcomes, err = MergeProvidersLayer(dst, incoming, nil, true, true, nil)
+	if err != nil {
+		t.Fatalf("MergeProvidersLayer overwrite: %v", err)
+	}
+	actions = providerActions(t, outcomes)
+	if got := actions["default"].Action; got != "updated" {
+		t.Fatalf("default overwrite action = %q, want updated", got)
+	}
+	if got := actions["globs"].Action; got != "updated" {
+		t.Fatalf("globs overwrite action = %q, want updated", got)
+	}
+	if merged.Default != "new" {
+		t.Fatalf("default = %q, want new", merged.Default)
+	}
+	if merged.TopGlobs["*"].WireID != "new-wire" {
+		t.Fatalf("top globs were not replaced")
+	}
+}
+
+func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
+	layer := launchconfig.Layer{
+		Model:                       "model",
+		FastCheapModel:              "cheap",
+		Agent:                       "agent",
+		ReasoningEffort:             "high",
+		ContextStrategy:             "strategy",
+		CompactAtPercent:            new(50),
+		OpenAIResponsesContinuation: "auto",
+		ProviderIdleTimeout:         "5m",
+		Sandbox:                     "workspace",
+		CommitProvenance:            "always",
+		SandboxNet:                  new(true),
+		MaxRounds:                   new(3),
+		MaxSubagentDepth:            new(2),
+		MaxConcurrentDelegateTurns:  new(4),
+		MaxRetainedTerminal:         new(10),
+		NonInteractive:              new(true),
+		MemoryEnabled:               new(false),
+		AppReplaySize:               new(20),
+		ModelFallbacks:              new([]string{"one", "two"}),
+		Verbose:                     new(true),
+		APILog:                      new(true),
+		ExportATIFProviderHandles:   "handles",
+		SystemPromptMode:            "file",
+		SystemPromptFile:            "/local/system.md",
+		SystemPromptText:            "inline text",
+		SystemPromptAppendMode:      "file",
+		SystemPromptAppendFile:      "/local/append.md",
+		SystemPromptAppendText:      "append text",
+		SystemPromptAppend:          []string{"/local/fragment.md"},
+		MCPs:                        []launchconfig.MCPServerSpec{{Name: "srv", Command: "cmd"}},
+		Env:                         map[string]string{"SAFE_VALUE": "1", "ANTHROPIC_API_KEY": "sk-secret"},
+		SkillsDirs:                  []string{"/local/skills"},
+		PluginDirs:                  []string{"/local/plugins"},
+		MCPConfigs:                  []string{"/local/mcp.json"},
+		TraceFile:                   "/local/trace.json",
+		CPUProfile:                  "/local/cpu.prof",
+		ExportATIFPath:              "/local/atif.json",
+	}
+
+	portable, skipped := PortableLayerSubset(layer)
+
+	if portable.Model != "model" || portable.Agent != "agent" || portable.Sandbox != "workspace" {
+		t.Fatalf("portable scalars were not copied: %+v", portable)
+	}
+	if portable.CompactAtPercent == nil || *portable.CompactAtPercent != 50 {
+		t.Fatalf("compact_at_percent was not copied")
+	}
+	if portable.ModelFallbacks == nil || len(*portable.ModelFallbacks) != 2 {
+		t.Fatalf("model_fallbacks was not copied")
+	}
+	if len(portable.MCPs) != 1 || portable.MCPs[0].Name != "srv" {
+		t.Fatalf("mcps were not copied")
+	}
+	if got := portable.Env["SAFE_VALUE"]; got != "1" {
+		t.Fatalf("non-credential env was not copied: %q", got)
+	}
+	if _, ok := portable.Env["ANTHROPIC_API_KEY"]; ok {
+		t.Fatalf("credential env key was copied")
+	}
+
+	skippedFields := map[string]PortableLaunchField{}
+	for _, f := range skipped {
+		skippedFields[f.Field] = f
+	}
+	for _, field := range []string{
+		"skills_dirs", "plugin_dirs", "mcp_configs", "system_prompt_file",
+		"system_prompt_append_file", "system_prompt_append", "trace_file",
+		"cpu_profile", "export_atif_path", "system_prompt_mode", "system_prompt_append_mode",
+		"system_prompt_text", "system_prompt_append_text", "env:ANTHROPIC_API_KEY",
+	} {
+		if _, ok := skippedFields[field]; !ok {
+			t.Fatalf("field %q was not reported as skipped", field)
+		}
+		if skippedFields[field].Portable {
+			t.Fatalf("skipped field %q marked portable", field)
+		}
+	}
+	if portable.SkillsDirs != nil || portable.PluginDirs != nil || portable.MCPConfigs != nil {
+		t.Fatalf("path lists leaked into portable layer")
+	}
+	if portable.SystemPromptFile != "" || portable.SystemPromptAppendFile != "" {
+		t.Fatalf("path scalars leaked into portable layer")
+	}
+	if portable.TraceFile != "" || portable.CPUProfile != "" || portable.ExportATIFPath != "" {
+		t.Fatalf("trace/profile paths leaked into portable layer")
+	}
+	if portable.SystemPromptMode != "" || portable.SystemPromptAppendMode != "" {
+		t.Fatalf("non-inline prompt modes leaked into portable layer")
+	}
+	if portable.SystemPromptText != "" || portable.SystemPromptAppendText != "" {
+		t.Fatalf("prompt text leaked without inline mode")
+	}
+
+	inline := launchconfig.Layer{SystemPromptMode: "inline", SystemPromptText: "hello", SystemPromptAppendMode: "inline", SystemPromptAppendText: "more"}
+	inlinePortable, inlineSkipped := PortableLayerSubset(inline)
+	if inlinePortable.SystemPromptText != "hello" || inlinePortable.SystemPromptAppendText != "more" {
+		t.Fatalf("inline prompt text was not copied: %+v", inlinePortable)
+	}
+	if inlinePortable.SystemPromptMode != "inline" || inlinePortable.SystemPromptAppendMode != "inline" {
+		t.Fatalf("inline prompt modes were not copied")
+	}
+	for _, f := range inlineSkipped {
+		if f.Field == "system_prompt_text" || f.Field == "system_prompt_append_text" {
+			t.Fatalf("inline text reported as skipped")
+		}
+	}
+}
+
+func TestMergeGlobalMCPServers_Mode0600AndSymlinkPreserve(t *testing.T) {
+	root := t.TempDir()
+	dotfiles := filepath.Join(root, "dotfiles")
+	if err := os.MkdirAll(dotfiles, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dotfiles, "mcp.json")
+	existing := `{"mcpServers":{"remote":{"command":"remote-cmd"}},"customTop":{"keep":true}}`
+	if err := os.WriteFile(target, []byte(existing), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "mcp.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	outcomes, err := MergeGlobalMCPServers(root, []MCPServerUpdate{
+		{Name: "remote", RawJSON: json.RawMessage(`{"command":"changed"}`)},
+		{Name: "fresh", RawJSON: json.RawMessage(`{"command":"fresh-cmd"}`)},
+	})
+	if err != nil {
+		t.Fatalf("MergeGlobalMCPServers: %v", err)
+	}
+	byName := outcomesByName(t, outcomes)
+	if byName["remote"].Action != "skipped" {
+		t.Fatalf("remote action = %q, want skipped", byName["remote"].Action)
+	}
+	if byName["fresh"].Action != "added" {
+		t.Fatalf("fresh action = %q, want added", byName["fresh"].Action)
+	}
+	if info, err := os.Lstat(filepath.Join(root, "mcp.json")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("mcp.json symlink was severed: err=%v", err)
+	}
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatalf("merged mcp.json is not valid JSON: %v", err)
+	}
+	servers := map[string]struct {
+		Command string `json:"command"`
+	}{}
+	if err := json.Unmarshal(document["mcpServers"], &servers); err != nil {
+		t.Fatalf("merged mcpServers is not valid JSON: %v", err)
+	}
+	customTop := map[string]bool{}
+	if err := json.Unmarshal(document["customTop"], &customTop); err != nil {
+		t.Fatalf("unknown top-level key is not valid JSON: %v", err)
+	}
+	if servers["remote"].Command != "remote-cmd" {
+		t.Fatalf("remote-only/unchanged server was overwritten")
+	}
+	if servers["fresh"].Command != "fresh-cmd" {
+		t.Fatalf("fresh server missing")
+	}
+	if !customTop["keep"] {
+		t.Fatalf("unknown top-level key was dropped")
+	}
+	if info, err := os.Stat(target); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %v, want 0640", info.Mode().Perm())
+	}
+
+	if _, err := MergeGlobalMCPServers(root, []MCPServerUpdate{
+		{Name: "remote", RawJSON: json.RawMessage(`{"command":"changed"}`), Overwrite: true},
+	}); err != nil {
+		t.Fatalf("MergeGlobalMCPServers overwrite: %v", err)
+	}
+	data, err = os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	servers = map[string]struct {
+		Command string `json:"command"`
+	}{}
+	if err := json.Unmarshal(document["mcpServers"], &servers); err != nil {
+		t.Fatal(err)
+	}
+	if servers["remote"].Command != "changed" {
+		t.Fatalf("overwrite did not replace server")
+	}
+
+	freshRoot := t.TempDir()
+	if _, err := MergeGlobalMCPServers(freshRoot, []MCPServerUpdate{
+		{Name: "only", RawJSON: json.RawMessage(`{"command":"only-cmd"}`)},
+	}); err != nil {
+		t.Fatalf("MergeGlobalMCPServers new file: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(freshRoot, "mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("new mcp.json mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func writeSkill(t *testing.T, root, name string, files map[string]string) {
+	t.Helper()
+	dir := filepath.Join(root, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for rel, content := range files {
+		dest := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestUserSkills_ImmediateChildSymlinkAllowedInternalRejected(t *testing.T) {
+	root := t.TempDir()
+	skillsRoot := filepath.Join(root, "skills")
+	writeSkill(t, skillsRoot, "alpha", map[string]string{"SKILL.md": "# alpha", "bin/run.sh": "#!/bin/sh\n"})
+	external := t.TempDir()
+	writeSkill(t, external, "beta", map[string]string{"SKILL.md": "# beta", "data.txt": "beta"})
+	if err := os.Symlink(filepath.Join(external, "beta"), filepath.Join(skillsRoot, "beta")); err != nil {
+		t.Fatal(err)
+	}
+
+	skills, err := ReadUserSkills(root)
+	if err != nil {
+		t.Fatalf("ReadUserSkills: %v", err)
+	}
+	if len(skills) != 2 {
+		t.Fatalf("ReadUserSkills returned %d skills, want 2", len(skills))
+	}
+	digests := map[string]string{}
+	for _, s := range skills {
+		digests[s.Name] = s.SHA256
+		if s.SHA256 == "" {
+			t.Fatalf("skill %q has empty digest", s.Name)
+		}
+	}
+
+	realRoot := t.TempDir()
+	writeSkill(t, filepath.Join(realRoot, "skills"), "beta", map[string]string{"SKILL.md": "# beta", "data.txt": "beta"})
+	realSkills, err := ReadUserSkills(realRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(realSkills) != 1 || realSkills[0].SHA256 != digests["beta"] {
+		t.Fatalf("symlinked skill digest does not match its real directory")
+	}
+
+	internalRoot := t.TempDir()
+	internalSkills := filepath.Join(internalRoot, "skills")
+	writeSkill(t, internalSkills, "bad", map[string]string{"SKILL.md": "# bad"})
+	if err := os.Symlink(filepath.Join(external, "beta", "data.txt"), filepath.Join(internalSkills, "bad", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadUserSkills(internalRoot); err == nil {
+		t.Fatalf("ReadUserSkills accepted an internal symlink")
+	}
+
+	deepRoot := t.TempDir()
+	deepSkills := filepath.Join(deepRoot, "skills")
+	deepRel := "a/b/c/d/e/f/g/h/file.txt"
+	writeSkill(t, deepSkills, "deep", map[string]string{"SKILL.md": "# deep", deepRel: "too deep"})
+	if _, err := ReadUserSkills(deepRoot); err == nil {
+		t.Fatalf("ReadUserSkills accepted a file deeper than %d", MaxSkillDepth)
+	}
+
+	bigRoot := t.TempDir()
+	bigSkills := filepath.Join(bigRoot, "skills")
+	writeSkill(t, bigSkills, "big", map[string]string{"SKILL.md": "# big"})
+	bigFile := filepath.Join(bigSkills, "big", "big.bin")
+	if err := os.WriteFile(bigFile, make([]byte, MaxSkillFileBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadUserSkills(bigRoot); err == nil {
+		t.Fatalf("ReadUserSkills accepted a file over %d bytes", MaxSkillFileBytes)
+	}
+
+	applyRoot := t.TempDir()
+	outcomes, err := ApplyUserSkills(applyRoot, []SkillWrite{
+		{Name: "escape", Files: []SkillFile{{RelPath: "../escape", Content: []byte("x")}}},
+		{Name: "absolute", Files: []SkillFile{{RelPath: "/tmp/escape", Content: []byte("x")}}},
+		{Name: "deep", Files: []SkillFile{{RelPath: "a/b/c/d/e/f/g/h/i", Content: []byte("x")}}},
+		{Name: "oversize", Files: []SkillFile{{RelPath: "SKILL.md", Content: make([]byte, MaxSkillFileBytes+1)}}},
+	})
+	if err != nil {
+		t.Fatalf("ApplyUserSkills: %v", err)
+	}
+	for _, o := range outcomes {
+		if o.Action != "failed" {
+			t.Fatalf("hostile skill %q action = %q, want failed", o.Name, o.Action)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(applyRoot, "escape")); !os.IsNotExist(err) {
+		t.Fatalf("a skill payload wrote outside the skills root")
+	}
+
+	outcomes, err = ApplyUserSkills(applyRoot, []SkillWrite{{
+		Name: "good",
+		Files: []SkillFile{
+			{RelPath: "SKILL.md", Content: []byte("# good")},
+			{RelPath: "bin/run.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
+			{RelPath: "data/plain.txt", Content: []byte("plain")},
+		},
+	}})
+	if err != nil {
+		t.Fatalf("ApplyUserSkills good: %v", err)
+	}
+	if outcomes[0].Action != "added" {
+		t.Fatalf("good skill action = %q, want added", outcomes[0].Action)
+	}
+	info, err := os.Stat(filepath.Join(applyRoot, "skills", "good", "bin", "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("executable bit was not preserved")
+	}
+	info, err = os.Stat(filepath.Join(applyRoot, "skills", "good", "data", "plain.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 != 0 {
+		t.Fatalf("non-executable file became executable")
+	}
+
+	if read, err := ReadUserSkills(applyRoot); err != nil {
+		t.Fatalf("ReadUserSkills after apply: %v", err)
+	} else if len(read) != 1 || read[0].Name != "good" {
+		t.Fatalf("applied skill is not discoverable: %+v", read)
+	}
+
+	outcomes, err = ApplyUserSkills(applyRoot, []SkillWrite{{
+		Name:      "good",
+		Files:     []SkillFile{{RelPath: "SKILL.md", Content: []byte("# replaced")}},
+		Overwrite: true,
+	}})
+	if err != nil {
+		t.Fatalf("ApplyUserSkills overwrite: %v", err)
+	}
+	if outcomes[0].Action != "updated" {
+		t.Fatalf("overwrite action = %q, want updated", outcomes[0].Action)
+	}
+	found := false
+	entries, err := os.ReadDir(filepath.Join(applyRoot, "skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".provision-") {
+			t.Fatalf("staging or backup directory %q was left behind", e.Name())
+		}
+		if e.Name() == "good" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("overwritten skill is missing")
+	}
+}
+
+func TestUserCommands_ValidationAndAtomicWrite(t *testing.T) {
+	root := t.TempDir()
+	outcomes, err := ApplyUserCommands(root, []CommandWrite{
+		{Name: "hello", Content: "hello body"},
+		{Name: "bad:name", Content: "x"},
+		{Name: "bad name", Content: "x"},
+		{Name: "", Content: "x"},
+		{Name: "too-big", Content: strings.Repeat("x", MaxCommandFileBytes+1)},
+	})
+	if err != nil {
+		t.Fatalf("ApplyUserCommands: %v", err)
+	}
+	byName := outcomesByName(t, outcomes)
+	if byName["hello"].Action != "added" {
+		t.Fatalf("hello action = %q, want added", byName["hello"].Action)
+	}
+	for _, name := range []string{"bad:name", "bad name", "", "too-big"} {
+		if byName[name].Action != "failed" {
+			t.Fatalf("%q action = %q, want failed", name, byName[name].Action)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "commands"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "hello.md" {
+		t.Fatalf("commands dir = %v, want only hello.md", entries)
+	}
+	info, err := os.Stat(filepath.Join(root, "commands", "hello.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("command mode = %v, want 0644", info.Mode().Perm())
+	}
+
+	read, err := ReadUserCommands(root)
+	if err != nil {
+		t.Fatalf("ReadUserCommands: %v", err)
+	}
+	if len(read) != 1 || read[0].Name != "hello" || read[0].SHA256 == "" {
+		t.Fatalf("ReadUserCommands = %+v", read)
+	}
+
+	outcomes, err = ApplyUserCommands(root, []CommandWrite{{Name: "hello", Content: "hello body"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcomes[0].Action != "unchanged" {
+		t.Fatalf("same content action = %q, want unchanged", outcomes[0].Action)
+	}
+
+	dotfiles := filepath.Join(root, "dotfiles")
+	if err := os.MkdirAll(dotfiles, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkTarget := filepath.Join(dotfiles, "linked.md")
+	if err := os.WriteFile(linkTarget, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkTarget, filepath.Join(root, "commands", "linked.md")); err != nil {
+		t.Fatal(err)
+	}
+	outcomes, err = ApplyUserCommands(root, []CommandWrite{{Name: "linked", Content: "new"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcomes[0].Action != "skipped" {
+		t.Fatalf("differing command without overwrite action = %q, want skipped", outcomes[0].Action)
+	}
+	outcomes, err = ApplyUserCommands(root, []CommandWrite{{Name: "linked", Content: "new", Overwrite: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcomes[0].Action != "updated" {
+		t.Fatalf("differing command with overwrite action = %q, want updated", outcomes[0].Action)
+	}
+	if info, err := os.Lstat(filepath.Join(root, "commands", "linked.md")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("command symlink was severed: err=%v", err)
+	}
+	data, err := os.ReadFile(linkTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "new" {
+		t.Fatalf("symlink target = %q, want new", data)
+	}
+}
