@@ -1781,6 +1781,7 @@ function ConversationScreenView({
 		findRetryFrame,
 		retryFindMatch,
 		noteEntryOffset,
+		findLandingUnseen,
 	} = useFindInSession({
 		hubId: route.params.hubId,
 		sessionRef: route.params.ref,
@@ -1838,6 +1839,9 @@ function ConversationScreenView({
 			loadOlderPage();
 			return;
 		}
+		// A landed entry jump owns the place until the list reports its scroll;
+		// a restore to the reader's old anchor would pull off the match.
+		if (findLandingUnseen.current) return;
 		const command = restoreReaderCommand(
 			anchor,
 			timelineRows,
@@ -3476,15 +3480,13 @@ function ConversationScreenView({
 	};
 	// The cell renderer keeps one identity for the list's lifetime, so it reads
 	// the row Find is on and the jump through refs.
-	const findRowKeyNow = useRef<string | null>(null);
-	const findMatchesEntry = useRef(false);
+	const findEntryGroupNow = useRef<string | null>(null);
 	const retryFindMatchNow = useRef(retryFindMatch);
 	useLayoutEffect(() => {
-		findRowKeyNow.current = findRowKey;
 		// Only a match inside a group needs the cell's layout to finish its
 		// jump; an ordinary row's selection already scrolled, and re-scrolling
 		// on its re-layout would drag the list back from the reader.
-		findMatchesEntry.current = findKey !== null && findRowKey !== null && findKey !== findRowKey;
+		findEntryGroupNow.current = findKey !== null && findRowKey !== null && findKey !== findRowKey ? findRowKey : null;
 		retryFindMatchNow.current = retryFindMatch;
 	});
 	const readerCellRenderer = useMemo(
@@ -3500,7 +3502,7 @@ function ConversationScreenView({
 					restoreAfterLayout();
 					// A group cell's layout can arrive after its entries': the
 					// jump then landed on the group, and now it reaches the entry.
-					if (findMatchesEntry.current && key === findRowKeyNow.current) retryFindMatchNow.current();
+					if (key === findEntryGroupNow.current) retryFindMatchNow.current();
 				},
 			}),
 		[],
@@ -3701,6 +3703,7 @@ function ConversationScreenView({
 								onScroll={(event) => {
 									const y = event.nativeEvent.contentOffset.y;
 									listOffset.current = y;
+									findLandingUnseen.current = false;
 									headerHiding.onScroll(y, follow.state.current.touch !== "none");
 									if (!focused) return;
 									const end = atEnd(event.nativeEvent);

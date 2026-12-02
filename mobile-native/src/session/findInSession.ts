@@ -109,25 +109,6 @@ export interface FindMatchTarget {
 	entry?: TimelineRow;
 }
 
-/** Where a Find target's key sits in today's rows: its own row, or the
- * `details` group holding it when the key names an entry. Null when the rows
- * no longer hold it. Rows prepend as older history loads, so the row index a
- * target was chosen with can be stale; resolving by key keeps a retry on the
- * match it started for. */
-export function findTargetRow(
-	rows: readonly TimelineRow[],
-	key: string,
-): { rowIndex: number; entry?: TimelineRow } | null {
-	for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
-		const row = rows[rowIndex];
-		if (readerKey(row) === key) return { rowIndex };
-		if (row.kind !== "details") continue;
-		const entry = row.entries.find((candidate) => readerKey(candidate) === key);
-		if (entry) return { rowIndex, entry };
-	}
-	return null;
-}
-
 /** Addressable match targets in `rows`, oldest first. Quiet-yield groups emit
  * one target per matching wake entry so Find steps between wakes inside the
  * group before asking for older history. */

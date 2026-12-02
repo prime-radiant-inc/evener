@@ -169,14 +169,13 @@ export function TimelineItem({
 	const textScale = useTextScale();
 	// Find's jump to an entry inside a `details` group needs the entry's
 	// distance from the top of the row's cell: its own layout is relative to
-	// the group body, so the group body's and the group's measured starts are
-	// added to it. Every number here is a real layout.
-	const detailsTop = useRef(0);
+	// the group body, so the body's measured start is added to it. Every
+	// number here is a real layout.
 	const detailsBody = useRef(0);
 	const detailsEntryY = useRef(new Map<string, number>());
 	function reportDetailsEntryOffsets() {
 		if (onEntryOffset === undefined) return;
-		for (const [key, y] of detailsEntryY.current) onEntryOffset(key, detailsTop.current + detailsBody.current + y);
+		for (const [key, y] of detailsEntryY.current) onEntryOffset(key, detailsBody.current + y);
 	}
 	// A closed group has no entry layout to jump by: forget the offsets its
 	// open layout reported, so Find does not scroll to a stale one.
@@ -212,53 +211,46 @@ export function TimelineItem({
 	switch (item.kind) {
 		case "details":
 			content = (
-				<View
-					onLayout={(event: LayoutChangeEvent) => {
-						detailsTop.current = event.nativeEvent.layout.y;
+				<SystemEvent
+					label={item.summary ?? `Session details · ${item.entries.length}`}
+					expanded={expanded}
+					onToggle={toggle}
+					onBodyLayout={(y) => {
+						detailsBody.current = y;
 						reportDetailsEntryOffsets();
 					}}
 				>
-					<SystemEvent
-						label={item.summary ?? `Session details · ${item.entries.length}`}
-						expanded={expanded}
-						onToggle={toggle}
-						onBodyLayout={(y) => {
-							detailsBody.current = y;
-							reportDetailsEntryOffsets();
-						}}
-					>
-						{item.entries.map((entry) => {
-							const entryKey = readerKey(entry);
-							return (
-								<View
-									key={entry.id}
-									style={
-										findEntryKey != null && entryKey === findEntryKey
-											? findMatchHighlight(colors.palette.accentBg)
-											: undefined
-									}
-									onLayout={(event: LayoutChangeEvent) => {
-										detailsEntryY.current.set(entryKey, event.nativeEvent.layout.y);
-										reportDetailsEntryOffsets();
-									}}
-								>
-									<TimelineItem
-										item={entry}
-										hubId={hubId}
-										sessionRef={sessionRef}
-										sourceTurns={sourceTurns}
-										thinkingOpenByDefault={thinkingOpenByDefault}
-										delegates={delegates}
-										openSubagent={openSubagent}
-										errorActionFor={errorActionFor}
-										onErrorAction={onErrorAction}
-										fileContext={fileContext}
-									/>
-								</View>
-							);
-						})}
-					</SystemEvent>
-				</View>
+					{item.entries.map((entry) => {
+						const entryKey = readerKey(entry);
+						return (
+							<View
+								key={entry.id}
+								style={
+									findEntryKey != null && entryKey === findEntryKey
+										? findMatchHighlight(colors.palette.accentBg)
+										: undefined
+								}
+								onLayout={(event: LayoutChangeEvent) => {
+									detailsEntryY.current.set(entryKey, event.nativeEvent.layout.y);
+									reportDetailsEntryOffsets();
+								}}
+							>
+								<TimelineItem
+									item={entry}
+									hubId={hubId}
+									sessionRef={sessionRef}
+									sourceTurns={sourceTurns}
+									thinkingOpenByDefault={thinkingOpenByDefault}
+									delegates={delegates}
+									openSubagent={openSubagent}
+									errorActionFor={errorActionFor}
+									onErrorAction={onErrorAction}
+									fileContext={fileContext}
+								/>
+							</View>
+						);
+					})}
+				</SystemEvent>
 			);
 			break;
 		case "user":

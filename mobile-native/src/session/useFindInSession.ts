@@ -4,9 +4,9 @@ import type { MobileConversation } from "../projectedRows";
 import { type ReaderMeasurement, ReaderRestoreAttempts, readerKey } from "../readerPosition";
 import { atEnd, type useLiveEndFollow } from "./liveEndFollow";
 import {
+	type FindMatchTarget,
 	type FindState,
 	findMatchTargets,
-	findTargetRow,
 	openDisclosuresForFindMatch,
 	selectedTargetIndex,
 	stepMatch,
@@ -167,8 +167,10 @@ export function useFindInSession({
 	const findAttempts = useRef(new ReaderRestoreAttempts());
 	const findRetryFrame = useRef<number | null>(null);
 	const findKeyNow = useRef<string | null>(null);
+	const activeTargetNow = useRef<FindMatchTarget | null>(null);
 	useLayoutEffect(() => {
 		findKeyNow.current = findKey;
+		activeTargetNow.current = activeTarget;
 	});
 	// Each `details` entry's measured distance from the top of its group's
 	// cell. The entry's own layout is reported by the screen that renders it;
@@ -178,35 +180,38 @@ export function useFindInSession({
 	// (a wake above it opening) moves the entry, and the reader's stay there
 	// wins over following it.
 	const findEntryLanded = useRef<string | null>(null);
+	// The jump's own scroll has not been reported yet. A reader restore queued
+	// by the group's re-layout would otherwise run against the anchor from
+	// before the jump and pull the list back off the match.
+	const findLandingUnseen = useRef(false);
 	function cancelFindRetry() {
 		if (findRetryFrame.current !== null) cancelAnimationFrame(findRetryFrame.current);
 		findRetryFrame.current = null;
 	}
 	function retryFindMatch() {
 		findRetryFrame.current = null;
-		const key = findKeyNow.current;
-		if (key === null || findEntryLanded.current === key) return;
-		// Rows can prepend between the frame and now, so resolve the match
-		// against the rows the latest render holds.
-		scrollToFindMatchNow.current(key);
+		const target = activeTargetNow.current;
+		if (target === null || findEntryLanded.current === target.key) return;
+		// Rows can prepend between the frame and now, so the latest render's
+		// target carries the row it resolves to today.
+		scrollToFindMatchNow.current(target);
 	}
-	function scrollToFindMatch(key: string) {
-		const target = findTargetRow(timelineRows, key);
-		if (target === null) return;
+	function scrollToFindMatch(target: FindMatchTarget) {
 		findLeftTheEnd.current = false;
 		follow.dispatch({ type: "unfollow" });
 		// The reading position follows the jump, so nothing pulls the list back.
 		captureSuppressed.current = false;
 		findJumping.current = true;
 		const cell = readerMeasurements.current.get(readerKey(timelineRows[target.rowIndex]));
-		const entryOffset = target.entry === undefined ? undefined : entryOffsets.current.get(key);
+		const entryOffset = target.entry === undefined ? undefined : entryOffsets.current.get(target.key);
 		if (cell !== undefined && entryOffset !== undefined) {
 			// A group taller than the viewport: land on the entry, not the
 			// group, where the index jump would put a row: a third of the way
 			// down the viewport, clear of the header.
 			const desired = cell.y + entryOffset - readerViewportHeight.current * 0.3;
 			timeline.current?.scrollToOffset({ offset: Math.max(0, desired), animated: true });
-			findEntryLanded.current = key;
+			findEntryLanded.current = target.key;
+			findLandingUnseen.current = true;
 		} else {
 			timeline.current?.scrollToIndex({ index: target.rowIndex, viewPosition: 0.3, animated: true });
 		}
@@ -228,7 +233,8 @@ export function useFindInSession({
 		entryOffsets.current.set(entryKey, offset);
 		if (previous === offset || entryKey !== findKeyNow.current) return;
 		if (findEntryLanded.current === entryKey) return;
-		scrollToFindMatchNow.current(entryKey);
+		const target = activeTargetNow.current;
+		if (target !== null && target.key === entryKey) scrollToFindMatchNow.current(target);
 	}, []);
 	const activeTargetKey = activeTarget?.key ?? null;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new current match scrolls; rows prepending above it keep it in view.
@@ -236,7 +242,8 @@ export function useFindInSession({
 		cancelFindRetry();
 		findAttempts.current.reset();
 		findEntryLanded.current = null;
-		if (findKey !== null) scrollToFindMatch(findKey);
+		findLandingUnseen.current = false;
+		if (activeTarget !== null) scrollToFindMatch(activeTarget);
 		return cancelFindRetry;
 	}, [activeTargetKey]);
 	useEffect(() => {
@@ -262,5 +269,6 @@ export function useFindInSession({
 		findRetryFrame,
 		retryFindMatch,
 		noteEntryOffset,
+		findLandingUnseen,
 	};
 }

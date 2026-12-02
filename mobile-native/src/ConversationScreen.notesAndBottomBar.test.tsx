@@ -2161,12 +2161,12 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 		const groupIndex = (tree: ReactTestRenderer) => rows(tree).findIndex((row) => row.kind === "details");
 		const userIndex = (tree: ReactTestRenderer) => rows(tree).findIndex((row) => row.kind === "user");
 		/** Lays out the list cell at `index`, at `y` in the content. */
-		function layOutCell(tree: ReactTestRenderer, index: number, y: number) {
+		function layOutCell(tree: ReactTestRenderer, index: number, y: number, height = 120) {
 			const cell = transcriptList(tree)
 				.findAll((node) => String(node.type) === "Item")
 				[index]?.findAll((node) => String(node.type) === "View" && node.props.onLayout)[0];
 			if (!cell) throw new Error(`no cell at ${index}`);
-			act(() => cell.props.onLayout({ nativeEvent: { layout: { x: 0, y, width: 390, height: 120 } } }));
+			act(() => cell.props.onLayout({ nativeEvent: { layout: { x: 0, y, width: 390, height } } }));
 		}
 		/** Lays out the list, so a jump can place a match a third down it. */
 		function layOutList(tree: ReactTestRenderer) {
@@ -2290,6 +2290,50 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 			for (let index = 3; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90 + 120);
 			layOutBody(tree, 44);
 			layOutCell(tree, groupIndex(tree), 480);
+			await settle();
+			expect(findOffsets()).toEqual(landed);
+		});
+
+		it("does not let the group's own re-layout pull a landed match back to the reading anchor", async () => {
+			const wakes = tallWakes();
+			const { tree } = await mount(quietWakeThread("ref-find-anchor", wakes, "an older repeating-needle turn"));
+			layOutList(tree);
+			layOutCell(tree, groupIndex(tree), 480);
+			act(() => transcriptList(tree).props.onContentSizeChange(390, 4_000));
+			// The reader rests with the group at the top; that scroll makes the
+			// group the reading anchor, where the reader restore would return.
+			act(() =>
+				transcriptList(tree).props.onScrollBeginDrag({
+					nativeEvent: {
+						contentOffset: { y: 500 },
+						contentSize: { height: 4_000 },
+						layoutMeasurement: { height: 600 },
+					},
+				}),
+			);
+			scrollTo(tree, 500);
+			act(() =>
+				transcriptList(tree).props.onScrollEndDrag({
+					nativeEvent: {
+						contentOffset: { y: 500 },
+						contentSize: { height: 4_000 },
+						layoutMeasurement: { height: 600 },
+					},
+				}),
+			);
+			chooseMenu("Find in session");
+			flatListCalls.length = 0;
+			await search(tree, "repeating-needle");
+			layOutBody(tree, 44);
+			for (let index = 0; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90);
+			const landed = findOffsets();
+			expect(landed.at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
+
+			// The group's cell grows as a wake opens; its layout asks the reader
+			// restore to run, and a restore to the old anchor would undo the jump
+			// before the list reports where the jump put it.
+			for (let index = 3; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90 + 120);
+			layOutCell(tree, groupIndex(tree), 480, 1_500);
 			await settle();
 			expect(findOffsets()).toEqual(landed);
 		});
