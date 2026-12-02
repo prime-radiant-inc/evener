@@ -1346,6 +1346,8 @@ describe("jobCommandLabel", () => {
   it("falls through a blank field and returns undefined when nothing is left", () => {
     expect(jobCommandLabel({ description: "make test-web", command: "   " })).toBe("make test-web");
     expect(jobCommandLabel({ description: "  " })).toBeUndefined();
+    expect(jobCommandLabel({ description: "   ", command: "   " })).toBeUndefined();
+    expect(jobCommandLabel({ description: "  make test-web  " })).toBe("make test-web");
   });
 });
 

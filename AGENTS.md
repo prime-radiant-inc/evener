@@ -64,5 +64,5 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 Before submitting, pushing, shepherding, or enqueuing a PR, read [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md).
 
 - Run `/simplify-code` before opening a PR and use `/shepherd-pr` while shepherding it.
-- Batch each review round into one push and one background settle wait, inspect both RoboRev's combined review comment and `roborev list --open`, triage findings red-test-first with evidence, and file real unfixed non-blocking findings as issues.
+- Batch each review round into one push and one background settle wait, inspect both RoboRev's combined review comment and `roborev list --open`, triage findings red-test-first with evidence, and drop cosmetic, speculative, and un-reproduced non-blocking findings by default; file an issue only for a verified, reachable defect or concrete operational cost after checking open issues for duplicates.
 - Use the merge queue (`scripts/ops/merge-enqueue.sh`) for ordinary merges rather than bare `gh pr merge --squash`, follow [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md) for the two documented `--admin` squash-merge exceptions (repeated ambient base-flake drops and conclusively refuted findings), and branch post-squash follow-ups from `origin/main`.

@@ -7,6 +7,7 @@ import {
   type ActivityWatchRow,
   findEntityView,
   formatClockTime,
+  statedIntentOf,
   watchDeliveryInstants,
   watchFacts,
   watchIsScheduled,
@@ -214,7 +215,7 @@ export function ActivityWatchDetail({
     if (!entities || !watch.watch.outputMatch?.trim()) return undefined;
     const target = watch.watch.target?.trim() || watch.watch.source;
     const entity = findEntityView(entities, "job", target, watch.sourceRef);
-    return entity?.kind === "job" ? entity.row.job.description?.trim() || undefined : undefined;
+    return entity?.kind === "job" ? statedIntentOf(entity.row.job) : undefined;
   }, [entities, watch.sourceRef, watch.watch.target, watch.watch.source, watch.watch.outputMatch]);
   const note = watch.watch.note?.trim();
   return (
