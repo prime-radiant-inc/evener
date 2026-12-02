@@ -100,7 +100,7 @@ func TestDaemonLaunchBannerWrittenBeforeRendezvous(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener-stall")
-	writeFakeEvener(t, bin, "#!/bin/sh\nsleep 30\n")
+	writeFakeEvener(t, bin, "#!/bin/sh\nexec sleep 30\n")
 
 	t.Run("spawn", func(t *testing.T) {
 		t.Parallel()
