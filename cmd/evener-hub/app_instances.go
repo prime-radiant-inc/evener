@@ -273,10 +273,12 @@ func (c *hubInstancesController) List() appwire.InstanceListResponse {
 	return c.listLocked(key, keyErr)
 }
 
-// inspectProvisionSnapshot returns the listing and the authored providers.toml
-// layer from one locked generation: the provisioning inventory must not pair
-// one generation's provider membership with another's digests. It resolves the
-// fingerprint key before taking the locks and then takes them in List's order.
+// inspectProvisionSnapshot returns the listing, the authored providers.toml
+// layer, and whether this hub has a user layer to read from one locked
+// generation: the provisioning inventory must not pair one generation's
+// provider membership with another's digests. It resolves the fingerprint key
+// before taking the locks and then takes them in List's order. Without a user
+// layer there is no file to read and the layer is nil.
 func (c *hubInstancesController) inspectProvisionSnapshot() (appwire.InstanceListResponse, *registry.Layer, bool, error) {
 	key, keyErr := resolveEndpointFingerprintKey(c.authStateDir())
 	c.mu.RLock()
@@ -285,8 +287,13 @@ func (c *hubInstancesController) inspectProvisionSnapshot() (appwire.InstanceLis
 		c.auth.credMu.RLock()
 		defer c.auth.credMu.RUnlock()
 	}
-	layer, exists, err := c.read()
-	return c.listLocked(key, keyErr), layer, exists, err
+	userLayer := c.userLayerEnabled()
+	var layer *registry.Layer
+	var err error
+	if userLayer {
+		layer, _, err = c.read()
+	}
+	return c.listLocked(key, keyErr), layer, userLayer, err
 }
 
 // activeImplicitSourcesLocked names every live instance the host resolves
@@ -318,6 +325,8 @@ func (c *hubInstancesController) activeImplicitSourcesLocked(remote *registry.La
 		status := c.auth.instanceStatusKeyed(nil, inst)
 		if status.ActiveSource != "none" {
 			active[inst.Name] = status.ActiveSource
+		} else if (inst.Auth == registry.AuthNone || inst.Auth == registry.AuthOptionalBearer) && inst.BaseURL != "" {
+			active[inst.Name] = "none"
 		}
 	}
 	return active
@@ -3168,6 +3177,11 @@ func (c *hubInstancesController) RefreshModels(ctx context.Context, params appwi
 func (c *hubInstancesController) reloadAndCheckProvider(name string) error {
 	if err := c.reg.Reload(); err != nil {
 		return err
+	}
+	// An empty name asks only that the merged layer load; the caller's own
+	// validator checks the individual entries it changed.
+	if name == "" {
+		return nil
 	}
 	return c.reg.Get().ProviderError(name)
 }

@@ -167,7 +167,7 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 		SystemPromptAppendFile:      "/local/append.md",
 		SystemPromptAppendText:      "append text",
 		SystemPromptAppend:          []string{"/local/fragment.md"},
-		MCPs:                        []launchconfig.MCPServerSpec{{Name: "srv", Command: "cmd"}},
+		MCPs:                        []launchconfig.MCPServerSpec{{Name: "srv", Command: "cmd", Args: []string{"--token=inline-mcp-arg-secret"}}},
 		Env:                         map[string]string{"SAFE_VALUE": "1", "ANTHROPIC_API_KEY": "sk-secret"},
 		SkillsDirs:                  []string{"/local/skills"},
 		PluginDirs:                  []string{"/local/plugins"},
@@ -188,8 +188,8 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 	if portable.ModelFallbacks == nil || len(*portable.ModelFallbacks) != 2 {
 		t.Fatalf("model_fallbacks was not copied")
 	}
-	if len(portable.MCPs) != 1 || portable.MCPs[0].Name != "srv" {
-		t.Fatalf("mcps were not copied")
+	if len(portable.MCPs) != 0 {
+		t.Fatalf("inline mcps leaked into the portable layer: %+v", portable.MCPs)
 	}
 	if got := portable.Env["SAFE_VALUE"]; got != "1" {
 		t.Fatalf("non-credential env was not copied: %q", got)
@@ -324,6 +324,58 @@ func TestMergeGlobalMCPServers_Mode0600AndSymlinkPreserve(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("new mcp.json mode = %v, want 0600", info.Mode().Perm())
+	}
+
+	// A top-level JSON null is an empty config to the reader, and a merge must
+	// initialize the document rather than assigning into a nil map.
+	nullRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(nullRoot, "mcp.json"), []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcomes, err = MergeGlobalMCPServers(nullRoot, []MCPServerUpdate{
+		{Name: "null-doc", RawJSON: json.RawMessage(`{"command":"null-doc-cmd"}`)},
+	})
+	if err != nil {
+		t.Fatalf("MergeGlobalMCPServers over a null document: %v", err)
+	}
+	if byName := outcomesByName(t, outcomes); byName["null-doc"].Action != "added" {
+		t.Fatalf("null-doc action = %q, want added", byName["null-doc"].Action)
+	}
+	rawServers, err := ReadGlobalMCPServers(nullRoot)
+	if err != nil {
+		t.Fatalf("ReadGlobalMCPServers over a merged null document: %v", err)
+	}
+	if rawServers == nil || len(rawServers) != 1 {
+		t.Fatalf("merged null document servers = %+v, want one entry", rawServers)
+	}
+
+	nullServersRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(nullServersRoot, "mcp.json"), []byte(`{"mcpServers":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MergeGlobalMCPServers(nullServersRoot, []MCPServerUpdate{
+		{Name: "null-servers", RawJSON: json.RawMessage(`{"command":"null-servers-cmd"}`)},
+	}); err != nil {
+		t.Fatalf("MergeGlobalMCPServers over null mcpServers: %v", err)
+	}
+	rawServers, err = ReadGlobalMCPServers(nullServersRoot)
+	if err != nil {
+		t.Fatalf("ReadGlobalMCPServers over merged null mcpServers: %v", err)
+	}
+	if rawServers == nil || len(rawServers) != 1 {
+		t.Fatalf("merged null mcpServers = %+v, want one entry", rawServers)
+	}
+
+	readNull := t.TempDir()
+	if err := os.WriteFile(filepath.Join(readNull, "mcp.json"), []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawServers, err = ReadGlobalMCPServers(readNull)
+	if err != nil {
+		t.Fatalf("ReadGlobalMCPServers over a null document: %v", err)
+	}
+	if rawServers == nil || len(rawServers) != 0 {
+		t.Fatalf("null document servers = %+v, want an empty non-nil map", rawServers)
 	}
 }
 

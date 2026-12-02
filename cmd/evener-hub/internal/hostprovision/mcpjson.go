@@ -71,7 +71,10 @@ func MergeGlobalMCPServers(configRoot string, incoming []MCPServerUpdate) ([]Use
 	if err != nil {
 		return nil, err
 	}
-	if !exists {
+	// A top-level JSON null parses into a nil map. The reader treats that as an
+	// empty config, and a merge must initialize the document before assigning
+	// the merged servers into it.
+	if !exists || doc == nil {
 		doc = map[string]json.RawMessage{}
 	}
 	servers, err := mcpServersFromDocument(doc)

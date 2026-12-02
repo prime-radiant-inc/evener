@@ -526,9 +526,14 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		// It is never a proxied call, so a peer hub cannot make this hub push
 		// its local credentials by forwarding the method.
 		"evener/host/pushCredentials": false,
-		"evener/instance/create":      true,
-		"evener/instance/edit":        true,
-		"evener/instance/list":        true,
+		// The provisioning pair is served only on the attached controller
+		// session; a peer hub forwarding either would read or rewrite another
+		// host's own configuration.
+		"evener/host/provision/inspect":     false,
+		"evener/host/provision/applyConfig": false,
+		"evener/instance/create":            true,
+		"evener/instance/edit":              true,
+		"evener/instance/list":              true,
 		// Two instance methods landed on the catalog after this list was
 		// written (per-model enablement and its refresh). The proxy forwards the
 		// five instance handlers the settings panes drive remotely and nothing

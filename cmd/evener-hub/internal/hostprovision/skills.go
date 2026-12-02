@@ -222,7 +222,7 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 		return outcome
 	}
 	dest := filepath.Join(root, skill.Name)
-	_, statErr := os.Lstat(dest)
+	linfo, statErr := os.Lstat(dest)
 	exists := statErr == nil
 	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 		outcome.Action = actionFailed
@@ -235,7 +235,34 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 		return outcome
 	}
 
-	stage, err := os.MkdirTemp(root, ".provision-*.tmp")
+	// A dotfiles skill is a symlink to the managed directory. Replace the
+	// resolved target beside itself so the link stays intact and the swap is
+	// atomic on the target's filesystem.
+	swapDest := dest
+	swapRoot := root
+	if exists && skill.Overwrite && linfo.Mode()&os.ModeSymlink != 0 {
+		resolved, err := filepath.EvalSymlinks(dest)
+		if err != nil {
+			outcome.Action = actionFailed
+			outcome.Reason = err.Error()
+			return outcome
+		}
+		sinfo, err := os.Stat(resolved)
+		if err != nil {
+			outcome.Action = actionFailed
+			outcome.Reason = err.Error()
+			return outcome
+		}
+		if !sinfo.IsDir() {
+			outcome.Action = actionFailed
+			outcome.Reason = fmt.Sprintf("skill destination %q is not a directory", dest)
+			return outcome
+		}
+		swapDest = resolved
+		swapRoot = filepath.Dir(resolved)
+	}
+
+	stage, err := os.MkdirTemp(swapRoot, ".provision-*.tmp")
 	if err != nil {
 		outcome.Action = actionFailed
 		outcome.Reason = err.Error()
@@ -262,20 +289,20 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 	}
 	backup := ""
 	if exists {
-		backup, err = os.MkdirTemp(root, ".provision-backup-*.tmp")
+		backup, err = os.MkdirTemp(swapRoot, ".provision-backup-*.tmp")
 		if err != nil {
 			return fail(err)
 		}
 		if err := os.Remove(backup); err != nil {
 			return fail(err)
 		}
-		if err := os.Rename(dest, backup); err != nil {
+		if err := os.Rename(swapDest, backup); err != nil {
 			return fail(err)
 		}
 	}
-	if err := os.Rename(stage, dest); err != nil {
+	if err := os.Rename(stage, swapDest); err != nil {
 		if exists {
-			_ = os.Rename(backup, dest)
+			_ = os.Rename(backup, swapDest)
 		}
 		return fail(err)
 	}

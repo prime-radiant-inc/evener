@@ -51,11 +51,19 @@ func ReadUserCommands(configRoot string) ([]LocalCommand, []string, error) {
 			warnings = append(warnings, fmt.Sprintf("command %q: name is empty, contains a colon or whitespace, or escapes the commands directory", name))
 			continue
 		}
-		if !entry.Type().IsRegular() {
+		path := filepath.Join(dir, entry.Name())
+		// Stat follows a dotfiles symlink, matching the session loader and
+		// ApplyUserCommands: a linked command is a real command file.
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			warnings = append(warnings, fmt.Sprintf("command %q: %v", entry.Name(), statErr))
+			continue
+		}
+		if !info.Mode().IsRegular() {
 			warnings = append(warnings, fmt.Sprintf("command %q: not a regular file", entry.Name()))
 			continue
 		}
-		data, err := readFileLimit(filepath.Join(dir, entry.Name()), MaxCommandFileBytes)
+		data, err := readFileLimit(path, MaxCommandFileBytes)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("command %q: %v", entry.Name(), err))
 			continue

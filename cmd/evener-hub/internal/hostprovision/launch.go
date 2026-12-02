@@ -9,7 +9,9 @@ import (
 // PortableLayerSubset copies the launch defaults that describe agent
 // behavior onto a layer a host can safely accept. Host-local paths and
 // credential-bearing env keys are stripped; inline prompt text travels only
-// when its mode is "inline". The input layer is not modified.
+// when its mode is "inline". Inline MCP command lines are excluded: their
+// arguments can carry credentials, and global mcp.json servers are
+// inventoried separately by digest. The input layer is not modified.
 func PortableLayerSubset(l launchconfig.Layer) launchconfig.Layer {
 	var portable launchconfig.Layer
 
@@ -35,7 +37,6 @@ func PortableLayerSubset(l launchconfig.Layer) launchconfig.Layer {
 	portable.Verbose = l.Verbose
 	portable.APILog = l.APILog
 	portable.ExportATIFProviderHandles = l.ExportATIFProviderHandles
-	portable.MCPs = slices.Clone(l.MCPs)
 
 	if l.SystemPromptMode == "inline" {
 		portable.SystemPromptMode = l.SystemPromptMode

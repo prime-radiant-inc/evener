@@ -67,9 +67,20 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 	// The listing and the authored layer come from one locked generation, so
 	// provider membership and the digests below describe the same
 	// providers.toml bytes.
-	listed, layer, _, readErr := h.instances.inspectProvisionSnapshot()
+	listed, layer, userLayer, readErr := h.instances.inspectProvisionSnapshot()
 	resp.ProvidersWritesRefused = listed.WritesRefused
 	resp.ProvidersDiagnostics = listed.Diagnostics
+	if !userLayer {
+		// A hub started with EVENER_PROVIDERS_CONFIG present and empty has no
+		// providers.toml to edit, so the inventory reports the same refusal
+		// every provider mutation gives while still listing the live implicit
+		// instances below.
+		resp.ProvidersWritesRefused = true
+		const disabled = "providers.toml user layer is disabled"
+		if !slices.Contains(resp.ProvidersDiagnostics, disabled) {
+			resp.ProvidersDiagnostics = append(resp.ProvidersDiagnostics, disabled)
+		}
+	}
 	for _, entry := range listed.Instances {
 		resp.Auth = append(resp.Auth, appwire.ProvisionAuthSummary{
 			Instance:       entry.Name,
@@ -228,6 +239,9 @@ func (h *hostProvisionRemote) applyProviders(params appwire.HostProvisionApplyCo
 	if err := h.instances.refuseWhenBroken(); err != nil {
 		return failedProviderResults(incoming, err.Error()), nil
 	}
+	if !h.instances.userLayerEnabled() {
+		return failedProviderResults(incoming, "providers.toml user layer is disabled"), nil
+	}
 	remote, _, err := h.instances.read()
 	if err != nil {
 		return failedProviderResults(incoming, err.Error()), nil
@@ -239,10 +253,17 @@ func (h *hostProvisionRemote) applyProviders(params appwire.HostProvisionApplyCo
 		return failedProviderResults(incoming, err.Error()), nil
 	}
 	if slices.ContainsFunc(outcomes, hostprovision.ProviderMergeOutcome.Changed) {
-		if err := h.instances.write(merged); err != nil {
-			return failedProviderResults(incoming, err.Error()), nil
+		validate := func(reg *registry.Registry) error {
+			for _, outcome := range outcomes {
+				if outcome.Kind == "provider" && outcome.Changed() {
+					if err := reg.ProviderError(outcome.Name); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
 		}
-		if err := h.instances.reg.Reload(); err != nil {
+		if err := h.instances.writeAndReload(remote, merged, "", "provision", validate); err != nil {
 			applyErr = err
 			return failedProviderResults(incoming, err.Error()), nil
 		}

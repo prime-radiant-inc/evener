@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // dialProvisionBridge opens a hub connection carrying the attach bridge's
@@ -58,6 +60,11 @@ func writeProvisionUserFiles(t *testing.T, configRoot string) {
 	writeFile("launch.toml", `model = "gpt-x"
 mcp_configs = ["/host/local/path"]
 env = { MY_TOKEN = "launch-secret" }
+
+[[mcps]]
+name = "inline"
+command = "inline-cmd"
+args = ["--token=inline-mcp-arg-secret"]
 `)
 }
 
@@ -253,6 +260,7 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 		"PRIVATE_KEY_SENTINEL",
 		"mcp-env-secret",
 		"launch-secret",
+		"inline-mcp-arg-secret",
 		"/host/local/path",
 		"skill-body-secret",
 		"command-body-secret",
@@ -562,5 +570,273 @@ func TestProvisionRemote_HostProvisionFeatureFollowsRegistry(t *testing.T) {
 	mustInitializeHubClient(t, withClient)
 	if !withClient.Features().HostProvisionV1 {
 		t.Error("HostProvisionV1 not advertised by a hub built with a registry")
+	}
+}
+
+// TestProvisionRemote_ApplyConfigRollsBackUnloadableProviders pins the
+// transactional provider apply: a merged layer that parses but cannot load
+// restores the prior providers.toml, so the host is not locked out of the
+// corrective edit, and an independent command category still applies.
+func TestProvisionRemote_ApplyConfigRollsBackUnloadableProviders(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	original, err := os.ReadFile(cfg.ProvidersConfigPath)
+	if err != nil {
+		t.Fatalf("read original providers.toml: %v", err)
+	}
+	originalLayer, err := registry.ParseConfig(original)
+	if err != nil {
+		t.Fatalf("parse original providers.toml: %v", err)
+	}
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	incoming := `schema = 2
+default = "missing-provider"
+
+[providers.custom]
+base = "openai"
+api_key_env = ["CUSTOM_KEY"]
+`
+	var response appwire.HostProvisionApplyConfigResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		ProvidersTOML:    incoming,
+		OverwriteDefault: true,
+		Commands: []appwire.ProvisionCommandPayload{
+			{Name: "independent", Content: "command body\n"},
+		},
+	}, &response); err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	actionFor := func(results []appwire.ProvisionItemResult, id string) appwire.ProvisionResultAction {
+		t.Helper()
+		for _, result := range results {
+			if result.ID == id {
+				return result.Action
+			}
+		}
+		return ""
+	}
+	if got := actionFor(response.Results, "provider:custom"); got != appwire.ProvisionResultFailed {
+		t.Errorf("provider action = %q, want failed; results = %+v", got, response.Results)
+	}
+	if got := actionFor(response.Results, "provider-default"); got != appwire.ProvisionResultFailed {
+		t.Errorf("default action = %q, want failed; results = %+v", got, response.Results)
+	}
+	if got := actionFor(response.Results, "command:independent"); got != appwire.ProvisionResultAdded {
+		t.Errorf("command action = %q, want added despite the provider refusal; results = %+v", got, response.Results)
+	}
+
+	restored, err := os.ReadFile(cfg.ProvidersConfigPath)
+	if err != nil {
+		t.Fatalf("read restored providers.toml: %v", err)
+	}
+	restoredLayer, err := registry.ParseConfig(restored)
+	if err != nil {
+		t.Fatalf("parse restored providers.toml: %v", err)
+	}
+	if !reflect.DeepEqual(restoredLayer, originalLayer) {
+		t.Errorf("providers.toml was not restored after the unloadable merge:\n%s", restored)
+	}
+
+	var inspect appwire.HostProvisionInspectResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspect); err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if inspect.ProvidersWritesRefused {
+		t.Errorf("providers writes refused after the rolled-back apply; diagnostics = %v", inspect.ProvidersDiagnostics)
+	}
+	if inspect.ProvidersDefault != "personal" {
+		t.Errorf("providers default = %q, want the prior authored default", inspect.ProvidersDefault)
+	}
+
+	var followUp appwire.HostProvisionApplyConfigResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		ProvidersTOML: `[providers.followup]
+base = "openai"
+api_key_env = ["FOLLOWUP_KEY"]
+`,
+	}, &followUp); err != nil {
+		t.Fatalf("follow-up applyConfig: %v", err)
+	}
+	if got := actionFor(followUp.Results, "provider:followup"); got != appwire.ProvisionResultAdded {
+		t.Errorf("follow-up provider action = %q, want added; results = %+v", got, followUp.Results)
+	}
+}
+
+// TestProvisionRemoteApplyConfigNullMCPDocumentKeepsOtherCategories pins the
+// JSON null document accepted by the MCP reader: an apply that merges an MCP
+// server into a null top-level document also applies skills and commands.
+func TestProvisionRemoteApplyConfigNullMCPDocumentKeepsOtherCategories(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	if err := os.WriteFile(filepath.Join(cfg.LaunchConfigRoot, "mcp.json"), []byte("null"), 0o600); err != nil {
+		t.Fatalf("write null mcp.json: %v", err)
+	}
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	var response appwire.HostProvisionApplyConfigResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		MCPServers: []appwire.ProvisionMCPServerPayload{
+			{Name: "added", RawJSON: json.RawMessage(`{"command":"added-cmd"}`)},
+		},
+		Skills: []appwire.ProvisionSkillPayload{
+			{Name: "added-skill", Files: []appwire.ProvisionSkillFile{
+				{RelPath: "SKILL.md", ContentBase64: "c2tpbGwgYm9keQo="},
+			}},
+		},
+		Commands: []appwire.ProvisionCommandPayload{
+			{Name: "added-command", Content: "command body\n"},
+		},
+	}, &response); err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	actionFor := func(id string) appwire.ProvisionResultAction {
+		t.Helper()
+		for _, result := range response.Results {
+			if result.ID == id {
+				return result.Action
+			}
+		}
+		return ""
+	}
+	for _, id := range []string{"mcp:added", "skill:added-skill", "command:added-command"} {
+		if got := actionFor(id); got != appwire.ProvisionResultAdded {
+			t.Errorf("%s action = %q, want added; results = %+v", id, got, response.Results)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.LaunchConfigRoot, "mcp.json"))
+	if err != nil {
+		t.Fatalf("read mcp.json: %v", err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatalf("merged mcp.json is not a JSON object: %v", err)
+	}
+	var servers map[string]struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(document["mcpServers"], &servers); err != nil {
+		t.Fatalf("merged mcpServers is not valid JSON: %v", err)
+	}
+	if servers["added"].Command != "added-cmd" {
+		t.Errorf("merged mcpServers = %+v, want the added server", servers)
+	}
+}
+
+// TestProvisionRemote_ApplyConfigProtectsKeylessImplicitInstance pins the
+// conflict detection for an optional-bearer implicit instance resolved from
+// OPENAI_COMPATIBLE_BASE_URL: an authored entry without overwrite is skipped,
+// and the same provider is added when the base URL is unset.
+func TestProvisionRemote_ApplyConfigProtectsKeylessImplicitInstance(t *testing.T) {
+	const incoming = `schema = 2
+
+[providers.openai-compatible]
+base = "openai-compatible"
+base_url = "https://authored.example/v1"
+api_key_env = ["AUTHORED_KEY"]
+`
+	apply := func(t *testing.T, env map[string]string, overwrite bool) appwire.ProvisionResultAction {
+		t.Helper()
+		cfg, _ := provisionTestConfig(t, env)
+		hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+		defer hub.Close()
+		bridge := dialProvisionBridge(t, hub)
+		var response appwire.HostProvisionApplyConfigResponse
+		if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+			ProvidersTOML:      incoming,
+			ProvidersOverwrite: map[string]bool{"openai-compatible": overwrite},
+		}, &response); err != nil {
+			t.Fatalf("applyConfig: %v", err)
+		}
+		for _, result := range response.Results {
+			if result.ID == "provider:openai-compatible" {
+				return result.Action
+			}
+		}
+		t.Fatalf("no result for openai-compatible; results = %+v", response.Results)
+		return ""
+	}
+
+	keyless := map[string]string{"OPENAI_COMPATIBLE_BASE_URL": "https://local.example/v1"}
+	if got := apply(t, keyless, false); got != appwire.ProvisionResultSkipped {
+		t.Errorf("keyless implicit action = %q, want skipped without overwrite", got)
+	}
+	if got := apply(t, keyless, true); got != appwire.ProvisionResultAdded {
+		t.Errorf("keyless implicit overwrite action = %q, want added", got)
+	}
+	if got := apply(t, nil, false); got != appwire.ProvisionResultAdded {
+		t.Errorf("absent base URL action = %q, want added without overwrite", got)
+	}
+}
+
+// TestProvisionRemote_NoUserLayerRefusesProvidersButAppliesUserFiles pins the
+// EVENER_PROVIDERS_CONFIG="" shape: Inspect advertises the refused provider
+// layer while still reporting live implicit instances, and ApplyConfig fails
+// only the provider rows.
+func TestProvisionRemote_NoUserLayerRefusesProvidersButAppliesUserFiles(t *testing.T) {
+	dir := t.TempDir()
+	configRoot := filepath.Join(dir, "config")
+	if err := os.MkdirAll(configRoot, 0o755); err != nil {
+		t.Fatalf("mkdir config root: %v", err)
+	}
+	credsStore := newTestCredentialsStore(t)
+	hub, _ := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{
+		Past:     hubcore.NewPastIndex(""),
+		Registry: newTestRegistry(t, dir, "", credsStore, map[string]string{"OPENAI_COMPATIBLE_BASE_URL": "https://local.example/v1"}),
+		// EVENER_PROVIDERS_CONFIG present and empty: no user layer at all.
+		ProvidersConfigPath: "",
+		NoUserLayer:         true,
+		HubStateRoot:        dir,
+		LaunchConfigRoot:    configRoot,
+		CredsStore:          credsStore,
+	})
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	var inspect appwire.HostProvisionInspectResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspect); err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if !inspect.ProvidersWritesRefused {
+		t.Error("providers writes not refused with no user layer")
+	}
+	found := false
+	for _, summary := range inspect.Auth {
+		if summary.Instance == "openai-compatible" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("inspect auth summaries = %+v, want the live implicit instance", inspect.Auth)
+	}
+
+	var response appwire.HostProvisionApplyConfigResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		ProvidersTOML: `[providers.custom]
+base = "openai"
+api_key_env = ["CUSTOM_KEY"]
+`,
+		Commands: []appwire.ProvisionCommandPayload{
+			{Name: "no-layer", Content: "command body\n"},
+		},
+	}, &response); err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	actionFor := func(id string) appwire.ProvisionResultAction {
+		t.Helper()
+		for _, result := range response.Results {
+			if result.ID == id {
+				return result.Action
+			}
+		}
+		return ""
+	}
+	if got := actionFor("provider:custom"); got != appwire.ProvisionResultFailed {
+		t.Errorf("provider action = %q, want failed with no user layer; results = %+v", got, response.Results)
+	}
+	if got := actionFor("command:no-layer"); got != appwire.ProvisionResultAdded {
+		t.Errorf("command action = %q, want added despite the disabled provider layer; results = %+v", got, response.Results)
 	}
 }
