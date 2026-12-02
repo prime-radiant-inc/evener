@@ -251,13 +251,19 @@ func (h *hostProvisionRemote) ApplyConfig(ctx context.Context, params appwire.Ho
 // launch.toml env overlay moves them with XDG_CONFIG_HOME or the OS home
 // directory. A root that is not absolute is no root, so nothing leaves the CWD.
 func (h *hostProvisionRemote) userFilesRoot(layer launchconfig.Layer) string {
-	if h.configRoot == "" {
+	return userFilesRootFor(h.configRoot, layer)
+}
+
+// userFilesRootFor is userFilesRoot for any config root, so the controller's
+// plan and this host's apply/inspect read the same user files.
+func userFilesRootFor(configRoot string, layer launchconfig.Layer) string {
+	if configRoot == "" {
 		return ""
 	}
 	if !userFilesEnvMovesRoot(layer.Env) {
 		// No override means the hub root already is that root; an embedder's
 		// isolated root must not fall back to the ambient environment.
-		return h.configRoot
+		return configRoot
 	}
 	values := make(map[string]string, len(layer.Env))
 	for _, entry := range envvars.ApplyOverlay(os.Environ(), layer.Env) {
@@ -281,14 +287,19 @@ func (h *hostProvisionRemote) userFilesRoot(layer launchconfig.Layer) string {
 
 // resolveUserFilesRoot names why a user-file root is unusable, if it is.
 func (h *hostProvisionRemote) resolveUserFilesRoot() (root, failure string) {
-	if h.configRoot == "" {
+	return resolveUserFilesRootFor(h.configRoot)
+}
+
+// resolveUserFilesRootFor is resolveUserFilesRoot for any config root.
+func resolveUserFilesRootFor(configRoot string) (root, failure string) {
+	if configRoot == "" {
 		return "", "config root unavailable"
 	}
-	layer, err := launchconfig.LoadLayer(filepath.Join(h.configRoot, "launch.toml"))
+	layer, err := launchconfig.LoadLayer(filepath.Join(configRoot, "launch.toml"))
 	if err != nil {
 		return "", err.Error()
 	}
-	root = h.userFilesRoot(layer)
+	root = userFilesRootFor(configRoot, layer)
 	if root == "" {
 		return "", "config root unavailable"
 	}

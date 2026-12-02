@@ -297,6 +297,11 @@ const (
 	// methods, and the host's own conditional set does the write. See
 	// HostPushCredentialsParams.
 	MethodEvenerHostPushCredentials = "evener/host/pushCredentials"
+	// MethodEvenerHostProvisionPlan computes the selectable dry run for one
+	// named host: the controller reads its own config and asks the attached
+	// host for its secret-free inventory, then answers what it would add,
+	// skip, or leave alone. See HostProvisionPlanParams.
+	MethodEvenerHostProvisionPlan = "evener/host/provision/plan"
 	// MethodEvenerHostProvisionInspect serves one host's secret-free
 	// provisioning inventory to its controller over the attach bridge:
 	// provider and user-file digests, credential-source summaries, plugin and

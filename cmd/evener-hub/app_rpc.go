@@ -1460,6 +1460,21 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	// push) instead of a nil store one of them dereferences.
 	credsStore, credsErr := authController.credentialStore()
 	hostAdmin := registerHostAdminHandlers(server.Lifetime(), server, cfg.RemoteHostRegistry, sources, credsStore, credsErr)
+	// The controller-side planner: it reads this hub's own authored state and
+	// requests the host's secret-free inventory through the admin controller's
+	// per-host dispatch seam. It is not bridge-only — a browser asks its own
+	// hub what a named host would need — so it registers through the
+	// host-management origin guard instead.
+	registerHostProvisionHandlers(server, &hubHostProvisioner{
+		hosts:      hostManage,
+		admin:      hostAdmin,
+		instances:  instancesController,
+		plugins:    pluginsController,
+		agentsDoc:  agentsDocStore,
+		creds:      credsStore,
+		credsErr:   credsErr,
+		configRoot: hubLaunchConfigRoot(cfg),
+	})
 	return server, hostAdmin, hostManage, notices, authController, pairings
 }
 
