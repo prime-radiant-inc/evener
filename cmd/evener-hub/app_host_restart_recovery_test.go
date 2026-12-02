@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/hubendpoint"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 const (
@@ -72,13 +73,10 @@ func TestHostProvisionDeployAndRestartInPlace(t *testing.T) {
 	runner.assertState(t, 2, 2, 1, 1, endpointBuildB, endpointStartB)
 
 	// 3. Standalone Restart: restarts in place via evener/hub/restart.
-	restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+	restart := admitRestartWhenGateFree(t, m, appwire.HostRestartParams{
 		Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
 		OperationID: "restart-inplace",
 	})
-	if err != nil {
-		t.Fatalf("Restart admission: %v", err)
-	}
 	m.cfg.opsWG.Wait()
 	assertOpState(t, store, restart.ID, hostops.StateComplete)
 	runner.assertState(t, 2, 2, 1, 2, endpointBuildB, endpointStartC)
@@ -122,14 +120,12 @@ func TestHostRestartRecoversStoppedInterruptedDeploy(t *testing.T) {
 	runner.runningVersion, runner.startedAt = "", ""
 	runner.mu.Unlock()
 	_ = ch.Close()
+	waitHostDetachedAndQuiescent(t, m, manager, host.Name)
 
-	restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+	restart := admitRestartWhenGateFree(t, m, appwire.HostRestartParams{
 		Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
 		OperationID: "recover-stopped",
 	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
 	m.cfg.opsWG.Wait()
 	assertOpState(t, store, restart.ID, hostops.StateComplete)
 	runner.assertState(t, 2, 2, 1, 0, endpointBuildB, endpointStartB)
@@ -350,6 +346,7 @@ func TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart(t *testing.
 			m.cfg.opsWG.Wait()
 			assertOpState(t, store, deploy.ID, hostops.StateFailed)
 			runner.assertState(t, 1, 1, 0, 0, endpointBuildA, endpointStartA)
+			waitHostDetachedAndQuiescent(t, m, manager, host.Name)
 
 			if reconnectFirst {
 				if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
@@ -554,6 +551,7 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 			m.cfg.opsWG.Wait()
 			assertOpState(t, store, deploy.ID, hostops.StateFailed)
 			runner.assertState(t, 0, 0, 0, 0, "v0.9.0", endpointStartA)
+			waitHostDetachedAndQuiescent(t, m, manager, host.Name)
 
 			if reconnectFirst {
 				if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
@@ -655,6 +653,7 @@ func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing
 			}
 			m.cfg.opsWG.Wait()
 			assertOpState(t, store, deploy.ID, hostops.StateFailed)
+			waitHostDetachedAndQuiescent(t, m, manager, host.Name)
 
 			// SSH returns after the reattach window expired.
 			runner.mu.Lock()
@@ -1201,6 +1200,45 @@ func assertOpState(t *testing.T, store *hostops.Store, id string, want hostops.S
 	return record
 }
 
+// waitHostDetachedAndQuiescent waits until the dropped channel's supervisor
+// has cleared the dead channel and released the per-host gate before parking
+// in its backoff sleep, so subsequent Restart/Ensure calls never race the
+// supervisor's teardown critical section.
+func waitHostDetachedAndQuiescent(t *testing.T, m *hubHostManager, manager *sshconn.Manager, hostName string) {
+	t.Helper()
+	testwait.Until(t, "supervisor teardown to detach and release host gate", func() bool {
+		if manager.Attached(hostName) {
+			return false
+		}
+		release, err := m.cfg.gate.TryAcquire(hostName, hostops.Holder{Kind: hostops.HolderPlan})
+		if err != nil {
+			return false
+		}
+		release()
+		return true
+	})
+}
+
+// admitRestartWhenGateFree submits Restart once any retiring channel supervisor
+// has released the transient host gate, failing immediately on any non-busy error.
+func admitRestartWhenGateFree(t *testing.T, m *hubHostManager, params appwire.HostRestartParams) appwire.HostRestartResponse {
+	t.Helper()
+	var resp appwire.HostRestartResponse
+	testwait.Until(t, "host gate free for Restart admission", func() bool {
+		var err error
+		resp, err = m.Restart(t.Context(), params)
+		if err == nil {
+			return true
+		}
+		if data, ok := typedWireErrorData(err); ok && data.EvenerErrorInfo == appwire.ErrorHostBusyTransient {
+			return false
+		}
+		t.Fatalf("Restart admission: %v", err)
+		return false
+	})
+	return resp
+}
+
 func newEndpointHub(t *testing.T, runner *endpointRemoteRunner, artifact func() string) (*hubHostManager, *sshconn.Manager, *hostops.Store, hostreg.Host) {
 	t.Helper()
 	return newEndpointHubForHost(t, deployTestHost(), runner, artifact)
@@ -1221,6 +1259,7 @@ func newEndpointHubForHost(t *testing.T, host hostreg.Host, runner *endpointRemo
 		Runner:      runner,
 		Stderr:      io.Discard,
 		BackoffBase: time.Hour,
+		BackoffMax:  time.Hour,
 	}
 	if artifact != nil {
 		opts.BuildBinary = func(_ context.Context, _, _, out string) error {
