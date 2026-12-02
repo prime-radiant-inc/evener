@@ -60,7 +60,6 @@ type SkillFile struct {
 type LocalSkill struct {
 	Name   string
 	SHA256 string
-	Files  []SkillFile
 }
 
 // SkillWrite is one incoming skill directory.
@@ -107,6 +106,7 @@ func CanonicalJSONDigest(raw json.RawMessage) (string, error) {
 // <configRoot>/mcp.json, preserving unknown top-level keys and remote-only
 // servers. The write is atomic, follows a dotfiles symlink, and keeps the
 // existing mode; a newly created file is 0o600.
+// Callers serialize concurrent remote applies.
 func MergeGlobalMCPServers(configRoot string, incoming []MCPServerUpdate) ([]UserFileOutcome, error) {
 	if len(incoming) == 0 {
 		return nil, nil
@@ -238,41 +238,50 @@ func sameJSON(a, b json.RawMessage) (bool, error) {
 // that contain a SKILL.md. An immediate-child directory symlink is followed,
 // matching agent/skill/candidate.go; symlinks inside a skill, special files,
 // oversized files, too many files, and paths deeper than MaxSkillDepth are
-// rejected. Each digest covers the sorted (relPath, executable, fileSHA256)
-// tuples and is computed without returning file bodies.
-func ReadUserSkills(configRoot string) ([]LocalSkill, error) {
+// rejected for that skill only, with a warning, so one broken skill never
+// hides healthy siblings. Each digest covers the sorted (relPath, executable,
+// fileSHA256) tuples and is computed without returning file bodies.
+func ReadUserSkills(configRoot string) ([]LocalSkill, []string, error) {
 	root := filepath.Join(configRoot, "skills")
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read skills directory: %w", err)
+		return nil, nil, fmt.Errorf("read skills directory: %w", err)
 	}
 
 	var skills []LocalSkill
+	var warnings []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".provision-") || !validSkillName(name) {
+		if strings.HasPrefix(name, ".provision-") {
 			continue
 		}
-		isDir, err := immediateChildDirectory(root, entry)
-		if err != nil {
-			return nil, fmt.Errorf("skill %q: %w", name, err)
+		isDir, dirErr := immediateChildDirectory(root, entry)
+		if dirErr != nil {
+			warnings = append(warnings, fmt.Sprintf("skill %q: %v", name, dirErr))
+			continue
 		}
 		if !isDir {
 			continue
 		}
+		if !validSkillName(name) {
+			warnings = append(warnings, fmt.Sprintf("skill %q: name must be a single path component using [A-Za-z0-9._-]", name))
+			continue
+		}
 		walkRoot := filepath.Join(root, name)
 		if entry.Type()&os.ModeSymlink != 0 {
-			walkRoot, err = filepath.EvalSymlinks(walkRoot)
-			if err != nil {
-				return nil, fmt.Errorf("skill %q: %w", name, err)
+			walkRoot, dirErr = filepath.EvalSymlinks(walkRoot)
+			if dirErr != nil {
+				warnings = append(warnings, fmt.Sprintf("skill %q: %v", name, dirErr))
+				continue
 			}
 		}
-		files, err := readSkillTree(walkRoot)
-		if err != nil {
-			return nil, fmt.Errorf("skill %q: %w", name, err)
+		files, treeErr := readSkillTree(walkRoot)
+		if treeErr != nil {
+			warnings = append(warnings, fmt.Sprintf("skill %q: %v", name, treeErr))
+			continue
 		}
 		hasManifest := false
 		for _, file := range files {
@@ -284,10 +293,10 @@ func ReadUserSkills(configRoot string) ([]LocalSkill, error) {
 		if !hasManifest {
 			continue
 		}
-		skills = append(skills, LocalSkill{Name: name, SHA256: skillDigest(files), Files: files})
+		skills = append(skills, LocalSkill{Name: name, SHA256: skillDigest(files)})
 	}
 	slices.SortFunc(skills, func(a, b LocalSkill) int { return strings.Compare(a.Name, b.Name) })
-	return skills, nil
+	return skills, warnings, nil
 }
 
 // immediateChildDirectory accepts a real directory and a readable
@@ -386,6 +395,7 @@ func skillDigest(files []SkillFile) string {
 // then swaps it into <configRoot>/skills/<name>. An existing destination is
 // skipped unless the payload asks to overwrite; an overwrite moves the old
 // directory aside first and restores it if the swap fails.
+// Callers serialize concurrent remote applies.
 func ApplyUserSkills(configRoot string, incoming []SkillWrite) ([]UserFileOutcome, error) {
 	if len(incoming) == 0 {
 		return nil, nil
@@ -433,9 +443,6 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 		outcome.Action = actionFailed
 		outcome.Reason = err.Error()
 		return outcome
-	}
-	if _, err := fspaths.ResolveInRoot(root, filepath.Base(stage)); err != nil {
-		return fail(err)
 	}
 	for _, file := range skill.Files {
 		destPath := filepath.Join(stage, filepath.FromSlash(file.RelPath))
@@ -488,38 +495,47 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 
 // ReadUserCommands lists immediate *.md command files matching
 // agent/plugin/evenerwide.go's name rules. Unreadable or oversized command
-// files are skipped, matching command discovery's fail-soft behavior.
-func ReadUserCommands(configRoot string) ([]LocalCommand, error) {
+// files are skipped with a warning, so one broken command never hides healthy
+// siblings.
+func ReadUserCommands(configRoot string) ([]LocalCommand, []string, error) {
 	dir := filepath.Join(configRoot, "commands")
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read commands directory: %w", err)
+		return nil, nil, fmt.Errorf("read commands directory: %w", err)
 	}
 	var commands []LocalCommand
+	var warnings []string
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
+		if !strings.HasSuffix(entry.Name(), ".md") {
 			continue
 		}
 		name := strings.TrimSuffix(entry.Name(), ".md")
 		if !validCommandName(name) {
+			warnings = append(warnings, fmt.Sprintf("command %q: name is empty, contains a colon or whitespace, or escapes the commands directory", name))
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			warnings = append(warnings, fmt.Sprintf("command %q: not a regular file", entry.Name()))
 			continue
 		}
 		data, err := readFileLimit(filepath.Join(dir, entry.Name()), MaxCommandFileBytes)
 		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("command %q: %v", entry.Name(), err))
 			continue
 		}
 		commands = append(commands, LocalCommand{Name: name, SHA256: sha256hex(data)})
 	}
 	slices.SortFunc(commands, func(a, b LocalCommand) int { return strings.Compare(a.Name, b.Name) })
-	return commands, nil
+	return commands, warnings, nil
 }
 
 // ApplyUserCommands writes selected command files atomically with mode 0o644,
 // skipping a differing existing file unless overwrite is requested. A
 // dotfiles symlink is followed so its target keeps the managed copy.
+// Callers serialize concurrent remote applies.
 func ApplyUserCommands(configRoot string, incoming []CommandWrite) ([]UserFileOutcome, error) {
 	if len(incoming) == 0 {
 		return nil, nil
@@ -530,63 +546,60 @@ func ApplyUserCommands(configRoot string, incoming []CommandWrite) ([]UserFileOu
 	}
 	outcomes := make([]UserFileOutcome, 0, len(incoming))
 	for _, command := range incoming {
-		outcome := UserFileOutcome{Name: command.Name}
-		switch {
-		case !validCommandName(command.Name):
-			outcome.Action = actionFailed
-			outcome.Reason = "command name is empty, contains a colon or whitespace, or escapes the commands directory"
-			outcomes = append(outcomes, outcome)
-			continue
-		case len(command.Content) > MaxCommandFileBytes:
-			outcome.Action = actionFailed
-			outcome.Reason = "command file exceeds its size bound"
-			outcomes = append(outcomes, outcome)
-			continue
-		}
-
-		commandPath := filepath.Join(dir, command.Name+".md")
-		existing, readErr := os.ReadFile(commandPath)
-		exists := readErr == nil
-		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
-			outcome.Action = actionFailed
-			outcome.Reason = readErr.Error()
-			outcomes = append(outcomes, outcome)
-			continue
-		}
-		if exists {
-			if sha256hex(existing) == sha256hex([]byte(command.Content)) {
-				outcome.Action = actionUnchanged
-				outcomes = append(outcomes, outcome)
-				continue
-			}
-			if !command.Overwrite {
-				outcome.Action = actionSkipped
-				outcome.Reason = "host already has a different command file; overwrite was not requested"
-				outcomes = append(outcomes, outcome)
-				continue
-			}
-		}
-		target, err := resolveWriteTarget(commandPath)
-		if err != nil {
-			outcome.Action = actionFailed
-			outcome.Reason = err.Error()
-			outcomes = append(outcomes, outcome)
-			continue
-		}
-		if err := fsatomic.Write(target, []byte(command.Content), 0o644); err != nil {
-			outcome.Action = actionFailed
-			outcome.Reason = err.Error()
-			outcomes = append(outcomes, outcome)
-			continue
-		}
-		if exists {
-			outcome.Action = actionUpdated
-		} else {
-			outcome.Action = actionAdded
-		}
-		outcomes = append(outcomes, outcome)
+		outcomes = append(outcomes, applyCommand(dir, command))
 	}
 	return outcomes, nil
+}
+
+func applyCommand(dir string, command CommandWrite) UserFileOutcome {
+	outcome := UserFileOutcome{Name: command.Name}
+	switch {
+	case !validCommandName(command.Name):
+		outcome.Action = actionFailed
+		outcome.Reason = "command name is empty, contains a colon or whitespace, or escapes the commands directory"
+		return outcome
+	case len(command.Content) > MaxCommandFileBytes:
+		outcome.Action = actionFailed
+		outcome.Reason = "command file exceeds its size bound"
+		return outcome
+	}
+
+	commandPath := filepath.Join(dir, command.Name+".md")
+	existing, readErr := os.ReadFile(commandPath)
+	exists := readErr == nil
+	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+		outcome.Action = actionFailed
+		outcome.Reason = readErr.Error()
+		return outcome
+	}
+	if exists {
+		if sha256hex(existing) == sha256hex([]byte(command.Content)) {
+			outcome.Action = actionUnchanged
+			return outcome
+		}
+		if !command.Overwrite {
+			outcome.Action = actionSkipped
+			outcome.Reason = "host already has a different command file; overwrite was not requested"
+			return outcome
+		}
+	}
+	target, err := resolveWriteTarget(commandPath)
+	if err != nil {
+		outcome.Action = actionFailed
+		outcome.Reason = err.Error()
+		return outcome
+	}
+	if err := fsatomic.Write(target, []byte(command.Content), 0o644); err != nil {
+		outcome.Action = actionFailed
+		outcome.Reason = err.Error()
+		return outcome
+	}
+	if exists {
+		outcome.Action = actionUpdated
+	} else {
+		outcome.Action = actionAdded
+	}
+	return outcome
 }
 
 // resolveWriteTarget follows a dotfiles symlink to the file it owns, creates

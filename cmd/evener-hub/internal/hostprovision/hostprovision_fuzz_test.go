@@ -56,7 +56,7 @@ func FuzzValidateSkillPayload(f *testing.F) {
 			if err != nil {
 				t.Fatalf("walk applied skills: %v", err)
 			}
-			if _, err := ReadUserSkills(root); err != nil {
+			if _, _, err := ReadUserSkills(root); err != nil {
 				t.Fatalf("applied skill tree is not readable: %v", err)
 			}
 		}

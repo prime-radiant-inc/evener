@@ -177,7 +177,7 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 		ExportATIFPath:              "/local/atif.json",
 	}
 
-	portable, skipped := PortableLayerSubset(layer)
+	portable := PortableLayerSubset(layer)
 
 	if portable.Model != "model" || portable.Agent != "agent" || portable.Sandbox != "workspace" {
 		t.Fatalf("portable scalars were not copied: %+v", portable)
@@ -198,23 +198,6 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 		t.Fatalf("credential env key was copied")
 	}
 
-	skippedFields := map[string]PortableLaunchField{}
-	for _, f := range skipped {
-		skippedFields[f.Field] = f
-	}
-	for _, field := range []string{
-		"skills_dirs", "plugin_dirs", "mcp_configs", "system_prompt_file",
-		"system_prompt_append_file", "system_prompt_append", "trace_file",
-		"cpu_profile", "export_atif_path", "system_prompt_mode", "system_prompt_append_mode",
-		"system_prompt_text", "system_prompt_append_text", "env:ANTHROPIC_API_KEY",
-	} {
-		if _, ok := skippedFields[field]; !ok {
-			t.Fatalf("field %q was not reported as skipped", field)
-		}
-		if skippedFields[field].Portable {
-			t.Fatalf("skipped field %q marked portable", field)
-		}
-	}
 	if portable.SkillsDirs != nil || portable.PluginDirs != nil || portable.MCPConfigs != nil {
 		t.Fatalf("path lists leaked into portable layer")
 	}
@@ -232,17 +215,12 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 	}
 
 	inline := launchconfig.Layer{SystemPromptMode: "inline", SystemPromptText: "hello", SystemPromptAppendMode: "inline", SystemPromptAppendText: "more"}
-	inlinePortable, inlineSkipped := PortableLayerSubset(inline)
+	inlinePortable := PortableLayerSubset(inline)
 	if inlinePortable.SystemPromptText != "hello" || inlinePortable.SystemPromptAppendText != "more" {
 		t.Fatalf("inline prompt text was not copied: %+v", inlinePortable)
 	}
 	if inlinePortable.SystemPromptMode != "inline" || inlinePortable.SystemPromptAppendMode != "inline" {
 		t.Fatalf("inline prompt modes were not copied")
-	}
-	for _, f := range inlineSkipped {
-		if f.Field == "system_prompt_text" || f.Field == "system_prompt_append_text" {
-			t.Fatalf("inline text reported as skipped")
-		}
 	}
 }
 
@@ -376,9 +354,12 @@ func TestUserSkills_ImmediateChildSymlinkAllowedInternalRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	skills, err := ReadUserSkills(root)
+	skills, warnings, err := ReadUserSkills(root)
 	if err != nil {
 		t.Fatalf("ReadUserSkills: %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("healthy skills produced warnings: %v", warnings)
 	}
 	if len(skills) != 2 {
 		t.Fatalf("ReadUserSkills returned %d skills, want 2", len(skills))
@@ -393,7 +374,7 @@ func TestUserSkills_ImmediateChildSymlinkAllowedInternalRejected(t *testing.T) {
 
 	realRoot := t.TempDir()
 	writeSkill(t, filepath.Join(realRoot, "skills"), "beta", map[string]string{"SKILL.md": "# beta", "data.txt": "beta"})
-	realSkills, err := ReadUserSkills(realRoot)
+	realSkills, _, err := ReadUserSkills(realRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,31 +384,70 @@ func TestUserSkills_ImmediateChildSymlinkAllowedInternalRejected(t *testing.T) {
 
 	internalRoot := t.TempDir()
 	internalSkills := filepath.Join(internalRoot, "skills")
+	writeSkill(t, internalSkills, "healthy", map[string]string{"SKILL.md": "# healthy"})
 	writeSkill(t, internalSkills, "bad", map[string]string{"SKILL.md": "# bad"})
 	if err := os.Symlink(filepath.Join(external, "beta", "data.txt"), filepath.Join(internalSkills, "bad", "link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadUserSkills(internalRoot); err == nil {
-		t.Fatalf("ReadUserSkills accepted an internal symlink")
+	loaded, warnings, err := ReadUserSkills(internalRoot)
+	if err != nil {
+		t.Fatalf("ReadUserSkills with one broken skill: %v", err)
+	}
+	if len(loaded) != 1 || loaded[0].Name != "healthy" {
+		t.Fatalf("healthy sibling was hidden by a broken skill: %+v", loaded)
+	}
+	if len(warnings) == 0 {
+		t.Fatalf("broken skill produced no warning")
 	}
 
 	deepRoot := t.TempDir()
 	deepSkills := filepath.Join(deepRoot, "skills")
+	writeSkill(t, deepSkills, "healthy", map[string]string{"SKILL.md": "# healthy"})
 	deepRel := "a/b/c/d/e/f/g/h/file.txt"
 	writeSkill(t, deepSkills, "deep", map[string]string{"SKILL.md": "# deep", deepRel: "too deep"})
-	if _, err := ReadUserSkills(deepRoot); err == nil {
-		t.Fatalf("ReadUserSkills accepted a file deeper than %d", MaxSkillDepth)
+	loaded, warnings, err = ReadUserSkills(deepRoot)
+	if err != nil {
+		t.Fatalf("ReadUserSkills with a too-deep skill: %v", err)
+	}
+	if len(loaded) != 1 || loaded[0].Name != "healthy" {
+		t.Fatalf("healthy sibling was hidden by a too-deep skill: %+v", loaded)
+	}
+	if len(warnings) == 0 {
+		t.Fatalf("too-deep skill produced no warning")
 	}
 
 	bigRoot := t.TempDir()
 	bigSkills := filepath.Join(bigRoot, "skills")
+	writeSkill(t, bigSkills, "healthy", map[string]string{"SKILL.md": "# healthy"})
 	writeSkill(t, bigSkills, "big", map[string]string{"SKILL.md": "# big"})
 	bigFile := filepath.Join(bigSkills, "big", "big.bin")
 	if err := os.WriteFile(bigFile, make([]byte, MaxSkillFileBytes+1), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadUserSkills(bigRoot); err == nil {
-		t.Fatalf("ReadUserSkills accepted a file over %d bytes", MaxSkillFileBytes)
+	loaded, warnings, err = ReadUserSkills(bigRoot)
+	if err != nil {
+		t.Fatalf("ReadUserSkills with an oversized skill: %v", err)
+	}
+	if len(loaded) != 1 || loaded[0].Name != "healthy" {
+		t.Fatalf("healthy sibling was hidden by an oversized skill: %+v", loaded)
+	}
+	if len(warnings) == 0 {
+		t.Fatalf("oversized skill produced no warning")
+	}
+
+	nameRoot := t.TempDir()
+	nameSkills := filepath.Join(nameRoot, "skills")
+	writeSkill(t, nameSkills, "healthy", map[string]string{"SKILL.md": "# healthy"})
+	writeSkill(t, nameSkills, "bad name", map[string]string{"SKILL.md": "# bad name"})
+	loaded, warnings, err = ReadUserSkills(nameRoot)
+	if err != nil {
+		t.Fatalf("ReadUserSkills with an invalid name: %v", err)
+	}
+	if len(loaded) != 1 || loaded[0].Name != "healthy" {
+		t.Fatalf("healthy sibling was hidden by an invalid skill name: %+v", loaded)
+	}
+	if len(warnings) == 0 {
+		t.Fatalf("invalid skill name produced no warning")
 	}
 
 	applyRoot := t.TempDir()
@@ -478,7 +498,7 @@ func TestUserSkills_ImmediateChildSymlinkAllowedInternalRejected(t *testing.T) {
 		t.Fatalf("non-executable file became executable")
 	}
 
-	if read, err := ReadUserSkills(applyRoot); err != nil {
+	if read, _, err := ReadUserSkills(applyRoot); err != nil {
 		t.Fatalf("ReadUserSkills after apply: %v", err)
 	} else if len(read) != 1 || read[0].Name != "good" {
 		t.Fatalf("applied skill is not discoverable: %+v", read)
@@ -549,12 +569,22 @@ func TestUserCommands_ValidationAndAtomicWrite(t *testing.T) {
 		t.Fatalf("command mode = %v, want 0644", info.Mode().Perm())
 	}
 
-	read, err := ReadUserCommands(root)
+	if err := os.WriteFile(filepath.Join(root, "commands", "bad:name.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "commands", "big.md"), make([]byte, MaxCommandFileBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	read, warnings, err := ReadUserCommands(root)
 	if err != nil {
 		t.Fatalf("ReadUserCommands: %v", err)
 	}
 	if len(read) != 1 || read[0].Name != "hello" || read[0].SHA256 == "" {
 		t.Fatalf("ReadUserCommands = %+v", read)
+	}
+	if len(warnings) < 2 {
+		t.Fatalf("broken command files produced %d warnings, want at least 2", len(warnings))
 	}
 
 	outcomes, err = ApplyUserCommands(root, []CommandWrite{{Name: "hello", Content: "hello body"}})

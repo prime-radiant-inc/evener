@@ -3,7 +3,6 @@
 package hostprovision
 
 import (
-	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -12,17 +11,20 @@ import (
 func TestUserSkills_RejectsFIFO(t *testing.T) {
 	root := t.TempDir()
 	skillsRoot := filepath.Join(root, "skills")
+	writeSkill(t, skillsRoot, "healthy", map[string]string{"SKILL.md": "# healthy"})
 	writeSkill(t, skillsRoot, "fifo", map[string]string{"SKILL.md": "# fifo"})
 	fifo := filepath.Join(skillsRoot, "fifo", "pipe")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)
 	}
-	if _, err := ReadUserSkills(root); err == nil {
-		t.Fatalf("ReadUserSkills accepted a FIFO inside a skill tree")
+	loaded, warnings, err := ReadUserSkills(root)
+	if err != nil {
+		t.Fatalf("ReadUserSkills: %v", err)
 	}
-
-	applyRoot := t.TempDir()
-	if _, err := os.Stat(filepath.Join(applyRoot, "skills")); err == nil {
-		t.Fatalf("test root unexpectedly already holds a skills directory")
+	if len(loaded) != 1 || loaded[0].Name != "healthy" {
+		t.Fatalf("healthy sibling was hidden by a FIFO skill: %+v", loaded)
+	}
+	if len(warnings) == 0 {
+		t.Fatalf("FIFO skill produced no warning")
 	}
 }
