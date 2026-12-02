@@ -5,33 +5,15 @@
 // assertions decode real daemon-shaped rows rather than a TypeScript-only
 // opinion of what a strip looks like.
 
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { parseMemoryContext } from "./memoryContext";
 import type { ItemModel } from "./model";
+import { outlineParityCase } from "./testing/outlineParityFixtures";
 import { filePathArg, toolStepWords } from "./toolSummaries";
 import { wireItemToModel } from "./transcriptItems";
-import type { ThreadItem } from "./types.gen";
-
-interface ParityCase {
-  name: string;
-  full: ThreadItem;
-  outlined: ThreadItem;
-}
-
-const fixture = JSON.parse(
-  readFileSync(fileURLToPath(new URL("../../testdata/outlineparity/parity.json", import.meta.url).href), "utf8"),
-) as { cases: ParityCase[] };
-
-function parityCase(prefix: string): ParityCase {
-  const found = fixture.cases.find((entry) => entry.name.startsWith(prefix));
-  if (found === undefined) throw new Error(`no parity case starting with ${prefix}`);
-  return found;
-}
 
 function models(prefix: string): { full: ItemModel; outlined: ItemModel } {
-  const entry = parityCase(prefix);
+  const entry = outlineParityCase(prefix);
   return { full: wireItemToModel(entry.full), outlined: wireItemToModel(entry.outlined) };
 }
 
@@ -66,6 +48,23 @@ test("an outlined file tool reports the same summary target as its full row", ()
   // The patch form names its file only inside the patch, so the strip's
   // summary target is what keeps the row's file readable.
   expect(filePathArg(models("edit_file patch form").outlined)).toBe("agent/tree.go");
+});
+
+test("an outlined file tool names a file only when its call named one", () => {
+  for (const prefix of ["write_file truncated arguments", "write_file stripped truncated arguments"]) {
+    const { full, outlined } = models(prefix);
+    expect(filePathArg(full), prefix).toBeUndefined();
+    expect(filePathArg(outlined), prefix).toBeUndefined();
+    expect(toolStepWords(outlined).target, prefix).toBeUndefined();
+  }
+  // A file whose name is its tool's own stays a path, including once the strip
+  // moves that path into the indexed target: the fix must not key on the
+  // string.
+  for (const prefix of ["write_file named write_file", "write_file stripped named write_file"]) {
+    const { full, outlined } = models(prefix);
+    expect(filePathArg(full), prefix).toBe("write_file");
+    expect(filePathArg(outlined), prefix).toBe("write_file");
+  }
 });
 
 test("a stripped memory context keeps the classifier and empties only its body", () => {

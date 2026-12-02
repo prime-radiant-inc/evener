@@ -100,8 +100,13 @@ func outlineMetaEmpty(meta *appwire.ThreadItemOutlineMeta) bool {
 
 func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire.ThreadItem) {
 	args := parseArguments(item.ArgumentsJSON)
+	// namesFile tools carry a workspace path in SummaryTarget, so a call whose
+	// arguments named no file leaves it empty rather than falling back to the
+	// tool name, which a client would read as a path to open.
+	namesFile := false
 	switch item.ToolName {
 	case "read_file", "write_file", "edit_file":
+		namesFile = true
 		meta.SummaryTarget = filePathArg(args)
 		if meta.SummaryTarget == "" {
 			meta.SummaryTarget = patchTargets(args) // edit_file's patch form
@@ -188,7 +193,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 	if len(meta.OutputImagePaths) == 0 && ProducesOutputImages(item.ToolName) {
 		meta.OutputImagePaths = ScanOutputImagePaths(item.Output, outlineOutputImagePathLimit)
 	}
-	if meta.SummaryTarget == "" {
+	if meta.SummaryTarget == "" && !namesFile {
 		meta.SummaryTarget = item.ToolName
 	}
 }

@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 
 import type { ThreadItem } from "@evener/appwire-client";
-import { hydrateThread, makeTranscriptDisplayConfig, type TranscriptDisplayConfigV1 } from "@evener/appwire-client";
+import {
+  hydrateThread,
+  makeTranscriptDisplayConfig,
+  type TranscriptDisplayConfigV1,
+  wireItemToModel,
+} from "@evener/appwire-client";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
+import { outlineParityCase } from "@evener/appwire-client/testing/outlineParityFixtures";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -46,6 +52,12 @@ const turn: TurnModel = { id: "turn_1", status: "inProgress", items: [] };
 
 function item(overrides: Partial<ItemModel> = {}): ItemModel {
   return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
+}
+
+// An outline row exactly as the daemon strips it, so the open-beside
+// assertions read the same metadata the client decodes in production.
+function outlinedItem(prefix: string): ItemModel {
+  return wireItemToModel(outlineParityCase(prefix).outlined);
 }
 
 test.each(["memory_read", "memory_search"])(
@@ -1227,7 +1239,7 @@ function expectOpenedDocument(
     path: string;
     cwd: string;
     readTarget: string;
-    provenance: "absolute";
+    provenance: "absolute" | "relative";
     root?: "artifacts" | "scratch";
   },
 ): void {
@@ -1284,6 +1296,49 @@ test("a read_file card OUTSIDE the session cwd shows no Open beside control", ()
     source,
   );
   expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+});
+
+test.each(["write_file truncated arguments", "write_file stripped truncated arguments"])(
+  "an outlined %s row whose arguments name no file shows no Open beside control",
+  (prefix) => {
+    resetThreadsStoreForTests();
+    const source = seedSourceThread("ref_a", "/home/proj");
+    renderAtLevel(
+      makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+      `test:open-beside-outlined-no-path:${prefix}`,
+      <ToolCallItem item={outlinedItem(prefix)} turn={turn} live={false} sessionRef="ref_a" />,
+      source,
+    );
+    expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+    expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
+  },
+);
+
+test("an outlined write_file whose stripped path is the tool name opens that file", () => {
+  resetThreadsStoreForTests();
+  const source = seedSourceThread("ref_a", "/home/proj");
+  renderAtLevel(
+    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+    "test:open-beside-outlined-tool-named-file",
+    <ToolCallItem
+      item={outlinedItem("write_file stripped named write_file")}
+      turn={turn}
+      live={false}
+      sessionRef="ref_a"
+    />,
+    source,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  expectOpenedDocument(
+    source.sourcePaneId,
+    { session: "ref_a", path: "write_file", kind: "file" },
+    {
+      path: "write_file",
+      cwd: "/home/proj",
+      readTarget: "/home/proj/write_file",
+      provenance: "relative",
+    },
+  );
 });
 
 test("a write_file card outside the cwd opens its scratch file beside, not a workspace twin", () => {
