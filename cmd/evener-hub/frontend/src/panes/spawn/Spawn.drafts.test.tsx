@@ -1710,6 +1710,59 @@ test("deleting one of two staged captions detaches both from redelivery", async 
   expect(promptField().textContent).not.toContain(first.text);
 });
 
+// A launch empties the attachment store and restarts marker numbering at 1, so
+// a later attachment can carry the number a removed share tile had. The share
+// must not take that reuse as its own placement.
+test("an attachment that reuses a removed share tile's marker does not acknowledge the share", async () => {
+  installCanvasStubs();
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-marker-reuse");
+  const started = deferred<ThreadStartResponse>();
+  const secondStart = deferred<ThreadStartResponse>();
+  let startCount = 0;
+  const fake = readyClient((f) =>
+    f.on("thread/start", () => (++startCount === 1 ? started.promise : secondStart.promise)),
+  );
+  renderSpawn(fake);
+  await settled();
+
+  deliverSharedFile("/new", "reused-marker-share", "", {
+    name: "notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByText("notes.txt");
+  await user.click(screen.getByRole("button", { name: "Remove notes.txt" }));
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await act(async () => started.resolve(startResponse("local:marker-reuse")));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Amarker-reuse"));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+
+  await visitSpawnURL("/new?dir=/tmp/share-marker-reuse");
+  const draft = completionDraft("/tmp/share-marker-reuse");
+  expect(draft.attachments.getState().items).toEqual([]);
+  act(() => pastePngInto(promptField(), "late.png"));
+  await screen.findByRole("button", { name: "View late.png" });
+  expect(draft.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => secondStart.resolve(startResponse("local:marker-reuse-2")));
+  await settled();
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+});
+
 // A tile removed from a two-file share still means the share is not fully
 // placed, so the carry must not report completeness it no longer has: the App
 // Group copy of the removed file would be deleted with the surviving one.

@@ -124,6 +124,7 @@ import {
   applySpawnURL,
   carryPendingShare,
   controllerDefaultDirectory,
+  dropPendingShareFile,
   markModelChoice,
   reseedSpawnDirectory,
   type SpawnDraft,
@@ -3082,7 +3083,11 @@ function SpawnForm({
               <AttachmentTile
                 key={item.marker}
                 item={item}
-                onRemove={() => attachments.removeItem(item.marker, item.kind)}
+                onRemove={() => {
+                  // A share whose tile leaves can never claim its own placement.
+                  dropPendingShareFile(draft, item.marker);
+                  attachments.removeItem(item.marker, item.kind);
+                }}
               />
             ))}
           </div>

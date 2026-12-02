@@ -286,6 +286,21 @@ export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryO
     : carryTextShares(from, to, source, moving);
 }
 
+/** Records that a tile a pending share staged is gone. The share can no longer
+ * claim its own placement, and the marker leaves its list so a later attachment
+ * that reuses the number cannot stand in for the file the person removed. */
+export function dropPendingShareFile(draft: SpawnDraft, marker: number): void {
+  const fields = draft.fields.getState();
+  if (!fields.pendingShares.some((share) => share.markers.includes(marker))) return;
+  draft.fields.setState({
+    pendingShares: fields.pendingShares.map((share) =>
+      share.markers.includes(marker)
+        ? { ...share, markers: share.markers.filter((candidate) => candidate !== marker), complete: false }
+        : share,
+    ),
+  });
+}
+
 /** Whether a share's receipt rides the files it brought rather than only its
  * caption. An incomplete share counts: something it brought is missing, so no
  * caption can stand for it. */
