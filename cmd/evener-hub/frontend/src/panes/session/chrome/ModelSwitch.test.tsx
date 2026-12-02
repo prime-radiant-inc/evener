@@ -759,6 +759,56 @@ test("a disconnected owning hub reports itself, stops offering its cached models
   expect(fake.calls.filter((call) => call.method === "model/list")).toHaveLength(1);
 });
 
+// A peer whose manifest entry recovers before its wire does: the return is
+// reported by a failed read, so the withheld rows must not reappear as if the
+// hub had answered. The failure surfaces with the same Retry a failed load has.
+test("a return whose read fails reports the failure instead of restoring withheld rows", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const studioCatalog: ModelListResponse = { data: [{ provider: "studio-only", model: "shared" }] };
+  // The wire and the manifest disagree on purpose: the manifest can report the
+  // host offline while the reads still land, and online before they do.
+  let wireUp = true;
+  fake.on("model/list", () => modelListResponse());
+  fake.on("evener/host/request", ({ host, method }) => {
+    if (host !== "studio" || method !== "model/list") throw new Error("Unexpected host request");
+    if (!wireUp) throw new WireError('host "studio" is not attached', -32002);
+    return studioCatalog;
+  });
+  const sources = (online: boolean) => [LOCAL_SOURCE, { id: "studio", label: "Studio Mac", kind: "appwire", online }];
+  seedSources(sources(true));
+
+  const ref = "studio:session";
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+
+  // The manifest drops the host while the wire still answers: the picker
+  // reports it unavailable, yet its revalidation read succeeds.
+  act(() => seedSources(sources(false)));
+  await user.click(trigger());
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  // The manifest reports the host back, but its reads fail.
+  wireUp = false;
+  act(() => seedSources(sources(true)));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  expect(screen.getByRole("button", { name: "Retry models" })).toBeTruthy();
+
+  // Retry reaches the owner again, and its rows come back once it answers.
+  wireUp = true;
+  await user.click(screen.getByRole("button", { name: "Retry models" }));
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 // Requirement 2's other half: the peer can also come back while the picker is
 // shut. The outage made the snapshot in hand doubtful (the hub may have
 // restarted with a different catalog), so the next open must read the owner

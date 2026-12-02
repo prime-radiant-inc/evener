@@ -208,21 +208,28 @@ export function ModelSwitchTrigger({
   // on screen only once a load has settled without an error: while a full
   // load runs, or after one failed, there is nothing for a reload to keep.
   const listShown = catalog !== null && !loading && error === null;
+  // A withheld list is not on screen either: while the owning source is
+  // unavailable the panel shows the notice, so the source's return must be a
+  // full read. If that read fails, the picker reports it with Retry instead of
+  // restoring rows a pick could not have landed.
+  const wasSourceUnavailable = useRef(sourceUnavailable);
   useEffect(() => {
+    const restored = wasSourceUnavailable.current && !sourceUnavailable;
+    wasSourceUnavailable.current = sourceUnavailable;
     const refreshed = refreshKey !== loadedRefreshKeyRef.current;
-    if (loadCatalog === loadedLoaderRef.current && !refreshed) return;
+    if (loadCatalog === loadedLoaderRef.current && !refreshed && !restored) return;
     loadedLoaderRef.current = loadCatalog;
     loadedRefreshKeyRef.current = refreshKey;
     loadGenerationRef.current += 1;
     if (!open) return;
-    if (refreshed && listShown) {
+    if (refreshed && listShown && !restored) {
       void startLoad(loadGenerationRef.current, loadCatalog, true, true);
     } else {
       // Newer data still bypasses the caller's cache when there is no list
       // to keep; a scope change alone reads through it.
-      void startLoad(loadGenerationRef.current, loadCatalog, refreshed || undefined);
+      void startLoad(loadGenerationRef.current, loadCatalog, refreshed || restored || undefined);
     }
-  }, [loadCatalog, refreshKey, open, listShown, startLoad]);
+  }, [loadCatalog, refreshKey, open, listShown, startLoad, sourceUnavailable]);
   function closePicker(): void {
     setOpen(false);
     if (!isMobile) triggerRef.current?.focus();
