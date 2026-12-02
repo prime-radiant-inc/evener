@@ -264,17 +264,30 @@ func tutorialBrowserLookupEnvironment() []string {
 	return env
 }
 
-func tutorialDriverEnvironment(ctx context.Context, t *testing.T, root string, lookupEnv []string) []string {
+// resolvePlaywrightBrowsersPath resolves Playwright's browser cache directory
+// from pre-isolation caller env using the playwright-core installed under
+// treeDir (e.g. "../../docs-site" or "frontend").
+func resolvePlaywrightBrowsersPath(ctx context.Context, t *testing.T, treeDir string, lookupEnv []string) string {
 	t.Helper()
+	registryFile, err := filepath.Abs(filepath.Join(treeDir, "node_modules", "playwright-core", "lib", "server", "registry", "index.js"))
+	if err != nil {
+		t.Fatalf("resolve playwright-core registry path (%s): %v", treeDir, err)
+	}
 	// Use the installed Playwright's own registry: defaults, relative paths and
 	// the hermetic "0" setting must resolve exactly as they do before isolation.
-	lookup := exec.CommandContext(ctx, "node", "-e", `process.stdout.write(require('../../docs-site/node_modules/playwright-core/lib/server/registry/index.js').registryDirectory)`)
+	lookup := exec.CommandContext(ctx, "node", "-e", `process.stdout.write(require(process.argv[1]).registryDirectory)`, registryFile)
 	lookup.Env = lookupEnv
 	cache, err := lookup.Output()
 	if err != nil {
-		t.Fatalf("resolve tutorial browser cache: %v", err)
+		t.Fatalf("resolve Playwright browser cache (%s): %v", treeDir, err)
 	}
-	return append(tutorialChildEnvironment(t, root), "PLAYWRIGHT_BROWSERS_PATH="+string(cache))
+	return string(cache)
+}
+
+func tutorialDriverEnvironment(ctx context.Context, t *testing.T, root string, lookupEnv []string) []string {
+	t.Helper()
+	cache := resolvePlaywrightBrowsersPath(ctx, t, "../../docs-site", lookupEnv)
+	return append(tutorialChildEnvironment(t, root), "PLAYWRIGHT_BROWSERS_PATH="+cache)
 }
 
 // The driver receives private control data over pipes, never argv or candidates.
