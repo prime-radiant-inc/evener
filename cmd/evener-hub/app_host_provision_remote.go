@@ -86,17 +86,9 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 			resp.ProvidersDiagnostics = append(resp.ProvidersDiagnostics, disabled)
 		}
 	}
-	for _, entry := range listed.Instances {
-		resp.Auth = append(resp.Auth, appwire.ProvisionAuthSummary{
-			Instance:       entry.Name,
-			Implicit:       entry.Implicit,
-			AuthScheme:     entry.Auth,
-			ActiveSource:   entry.ActiveSource,
-			HasStoredFile:  entry.HasStoredFile,
-			HasStoredOAuth: entry.HasStoredOAuth,
-			ConfigRevision: entry.ConfigRevision,
-		})
-	}
+	// Materialized instances and the addressable implicit providers the host
+	// resolves without an authored entry: the credential push accepts both.
+	resp.Auth = provisionAuthSummaries(listed)
 
 	if readErr != nil {
 		// A file the registry cannot read is a file it refuses to rewrite.

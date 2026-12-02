@@ -127,6 +127,7 @@ func (p *hubHostProvisioner) Plan(ctx context.Context, params appwire.HostProvis
 			entry.Name, appwire.MethodEvenerHostProvisionInspect))
 	}
 	resp.RemoteSupportsBundle = supportsBundle
+	inventory.supportsBundle = supportsBundle
 
 	localRead.Wait()
 	resp.Warnings = append(resp.Warnings, localWarnings...)
@@ -143,6 +144,9 @@ type planInventory struct {
 	// marketplacesErr is why evener/marketplace/list failed, when it did: a
 	// marketplace row cannot be matched against a list never read.
 	marketplacesErr string
+	// supportsBundle reports whether the host serves the provisioning bundle,
+	// so an item only a bundle can create is never promised on an older host.
+	supportsBundle bool
 }
 
 // inspectRemote reads the host's secret-free inventory over the attach bridge.
@@ -311,7 +315,10 @@ func planItems(local planLocalState, inspect planInventory, supportsBundle bool)
 		userFileItems = markAllRequiresUpgrade(userFileItems)
 		providerAdds = nil
 	}
-	items := providerItems
+	// An attached plan always carries an items array, even when it holds
+	// nothing: the wire shape is not allowed to encode "no items" as null.
+	items := make([]appwire.ProvisionPlanItem, 0, len(providerItems)+len(userFileItems))
+	items = append(items, providerItems...)
 	items = append(items, planCredentials(local, inspect, providerAdds)...)
 	items = append(items, planPlugins(local, inspect)...)
 	items = append(items, planAgentsDoc(local, inspect)...)

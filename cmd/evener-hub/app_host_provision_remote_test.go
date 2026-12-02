@@ -290,14 +290,11 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 	for _, entry := range list.Instances {
 		listed[entry.Name] = entry
 	}
-	if len(inspect.Auth) != len(list.Instances) {
-		t.Fatalf("auth summaries = %d rows, live listing = %d", len(inspect.Auth), len(list.Instances))
-	}
+	byInstance := make(map[string]appwire.ProvisionAuthSummary, len(inspect.Auth))
 	for _, auth := range inspect.Auth {
-		entry, ok := listed[auth.Instance]
-		if !ok {
-			t.Fatalf("auth summary %+v names no live instance", auth)
-		}
+		byInstance[auth.Instance] = auth
+	}
+	for name, entry := range listed {
 		want := appwire.ProvisionAuthSummary{
 			Instance:       entry.Name,
 			Implicit:       entry.Implicit,
@@ -307,9 +304,31 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 			HasStoredOAuth: entry.HasStoredOAuth,
 			ConfigRevision: entry.ConfigRevision,
 		}
-		if auth != want {
-			t.Errorf("auth summary = %+v, want the listing's row %+v", auth, want)
+		if got := byInstance[name]; got != want {
+			t.Errorf("auth summary %q = %+v, want the listing's row %+v", name, got, want)
 		}
+	}
+	// An implicit provider the listing advertises but has not materialized is
+	// still addressable: the inventory names it so a credential push is planned
+	// against it instead of reported as missing.
+	implicitProviders := 0
+	for _, provider := range list.AvailableProviders {
+		if !provider.Implicit {
+			continue
+		}
+		if _, materialized := listed[provider.ID]; materialized {
+			continue
+		}
+		implicitProviders++
+		if _, ok := byInstance[provider.ID]; !ok {
+			t.Errorf("auth summaries omit the implicit provider %q", provider.ID)
+		}
+	}
+	if implicitProviders == 0 {
+		t.Fatal("live listing advertises no unmaterialized implicit provider to check")
+	}
+	if len(inspect.Auth) != len(listed)+implicitProviders {
+		t.Errorf("auth summaries = %d rows, live instances = %d, implicit providers = %d", len(inspect.Auth), len(listed), implicitProviders)
 	}
 	personal, ok := listed["personal"]
 	if !ok || personal.ActiveSource != "api_key" || !personal.HasStoredFile {

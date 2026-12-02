@@ -43,7 +43,7 @@ base = "openai"
 api_key = "` + planProvidersSecret + `"
 
 [providers.vertex-arc]
-base = "openai"
+base = "google-vertex"
 
 [providers.claude]
 base = "anthropic"
@@ -195,13 +195,18 @@ func newProvisionPlanFixtureWithRemote(
 }
 
 // seedPlanPlugins writes one portable git marketplace with one installed
-// plugin and one local-directory marketplace, the two portability classes.
+// plugin, a second portable marketplace whose plugin is not installed, and one
+// local-directory marketplace, the portability and dependency classes.
 func seedPlanPlugins(t *testing.T, pluginRoot string) {
 	t.Helper()
 	marketplaces := map[string]any{
 		"m": map[string]any{
 			"source":          map[string]any{"source": "github", "repo": "owner/repo"},
 			"installLocation": filepath.Join(pluginRoot, "marketplaces", "m"),
+		},
+		"u": map[string]any{
+			"source":          map[string]any{"source": "github", "repo": "owner/unchanged"},
+			"installLocation": filepath.Join(pluginRoot, "marketplaces", "u"),
 		},
 		"local": map[string]any{
 			"source":          map[string]any{"source": "directory", "path": filepath.Join(pluginRoot, "in-place")},
@@ -215,7 +220,7 @@ func seedPlanPlugins(t *testing.T, pluginRoot string) {
 	if err := os.WriteFile(filepath.Join(pluginRoot, "known_marketplaces.json"), body, 0o600); err != nil {
 		t.Fatalf("write known_marketplaces.json: %v", err)
 	}
-	registry := `{"version":2,"plugins":{"p@m":[{"installPath":"` + filepath.Join(pluginRoot, "plugins", "p") + `","version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"github","repo":"owner/repo"}}]}}`
+	registry := `{"version":2,"plugins":{"p@m":[{"installPath":"` + filepath.Join(pluginRoot, "plugins", "p") + `","version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"github","repo":"owner/repo"}}],"q@u":[{"installPath":"` + filepath.Join(pluginRoot, "plugins", "q") + `","version":"1.0.0","installedAt":"2026-01-01T00:00:00Z","lastUpdated":"2026-01-01T00:00:00Z","enabled":true,"autoUpgrade":false,"source":{"source":"github","repo":"owner/unchanged"}}]}}`
 	if err := os.WriteFile(filepath.Join(pluginRoot, "installed_plugins.json"), []byte(registry), 0o600); err != nil {
 		t.Fatalf("write installed_plugins.json: %v", err)
 	}
@@ -229,9 +234,12 @@ func freshPlanInspect() appwire.HostProvisionInspectResponse {
 		Auth:                []appwire.ProvisionAuthSummary{},
 		Marketplaces:        []appwire.MarketplaceEntry{},
 		Plugins:             []appwire.PluginEntry{},
-		MCPServers:          []appwire.ProvisionDigestEntry{},
-		Skills:              []appwire.ProvisionDigestEntry{},
-		Commands:            []appwire.ProvisionDigestEntry{},
+		// A healthy host with no launch.toml still reports an empty portable
+		// layer, exactly as the real inspector does.
+		LaunchGlobal: &appwire.LaunchConfigLayer{},
+		MCPServers:   []appwire.ProvisionDigestEntry{},
+		Skills:       []appwire.ProvisionDigestEntry{},
+		Commands:     []appwire.ProvisionDigestEntry{},
 	}
 }
 
@@ -344,6 +352,9 @@ func TestProvisionPlan_FreshHostDiffAndDependencyLinks(t *testing.T) {
 	}
 	if oauth.InstanceName != "oai-jrv" {
 		t.Fatalf("cred:oai-jrv instanceName = %q, want oai-jrv", oauth.InstanceName)
+	}
+	if !slices.Contains(oauth.DependsOn, "provider:oai-jrv") {
+		t.Fatalf("cred:oai-jrv dependsOn = %v, want provider:oai-jrv so the sign-in follows the provider add", oauth.DependsOn)
 	}
 
 	marketplace := wantPlanItem(t, items, "marketplace:m")
@@ -507,7 +518,7 @@ func legacyPlanAnswers() map[string]any {
 	return map[string]any{
 		appwire.MethodEvenerInstanceList: appwire.InstanceListResponse{
 			Instances: []appwire.InstanceEntry{
-				{Name: "Vertex-Arc", Auth: "api-key", ActiveSource: "none"},
+				{Name: "Vertex-Arc", Auth: "gcp-adc", ActiveSource: "none"},
 			},
 			AvailableProviders: []appwire.ProviderDescriptor{
 				{
@@ -623,6 +634,9 @@ func TestProvisionPlan_OlderRemoteWithoutFeatureDegradesCleanly(t *testing.T) {
 	if lunaroute.Action != appwire.ProvisionPlanSkip || lunaroute.CanSelect {
 		t.Fatalf("cred:lunaroute = %+v, want an unselectable skip", lunaroute)
 	}
+	// An older host cannot take the controller's custom Codex provider, so a
+	// sign-in there has no instance to target.
+	wantRequiresUpgrade(t, items, "cred:oai-jrv")
 
 	if item := wantPlanItem(t, items, "marketplace:m"); item.Action != appwire.ProvisionPlanUnchanged {
 		t.Fatalf("marketplace:m action = %q, want unchanged from the v7 listing", item.Action)
@@ -1043,5 +1057,292 @@ func TestProvisionPlan_LaunchFieldsMatchPortableLayerSubset(t *testing.T) {
 		if !launchValueSet(field.get(portable)) {
 			t.Fatalf("planLaunchFields pins %q, but PortableLayerSubset did not carry it from a fully populated layer", field.name)
 		}
+	}
+}
+
+// writeFreshProvidersToml authors an empty providers.toml, the state a host
+// that never added a provider reports.
+func writeFreshProvidersToml(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("schema = 2\n"), 0o600); err != nil {
+		t.Fatalf("write fresh providers.toml: %v", err)
+	}
+}
+
+// provisionPlanRealHub starts a real hub and returns the bridge client its
+// provisioning inspect answers on, so a plan test compares against the
+// inspector's own inventory instead of a hand-built one.
+func provisionPlanRealHub(t *testing.T, cfg hubcore.WebConfig) *appwire.Client {
+	t.Helper()
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	t.Cleanup(hub.Close)
+	return dialProvisionBridge(t, hub)
+}
+
+// TestProvisionPlan_BundleInspectAdvertisesImplicitProviders pins that the
+// bundle inventory carries the addressable implicit providers a fresh host
+// resolves without an authored entry, so a key the host's credential write
+// accepts is planned as an add instead of "no instance on the host".
+func TestProvisionPlan_BundleInspectAdvertisesImplicitProviders(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	writeFreshProvidersToml(t, cfg.ProvidersConfigPath)
+	if err := cfg.Registry.Reload(); err != nil {
+		t.Fatalf("reload fresh registry: %v", err)
+	}
+	client := provisionPlanRealHub(t, cfg)
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, nil, nil)
+	if err := fixture.creds.Set("openai", planAPIKeySecret); err != nil {
+		t.Fatalf("seed openai key: %v", err)
+	}
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	item := wantPlanItem(t, planItemsByID(resp.Items), "cred:openai")
+	if item.Action != appwire.ProvisionPlanAdd || !item.DefaultSelected || !item.CanSelect {
+		t.Fatalf("cred:openai = %+v, want a selected add against the host's implicit provider", item)
+	}
+	if len(item.DependsOn) != 0 {
+		t.Fatalf("cred:openai dependsOn = %v, want no provider dependency for an already-resolvable instance", item.DependsOn)
+	}
+}
+
+// TestProvisionPlan_CredentialSchemeEligibility pins the target scheme each
+// credential writer accepts and the host sources it must skip: a key cannot
+// land on a scheme that reads none, ADC, or an OAuth record, and a Google
+// credential document reaches only a gcp-adc instance.
+func TestProvisionPlan_CredentialSchemeEligibility(t *testing.T) {
+	inspect := freshPlanInspect()
+	inspect.Auth = []appwire.ProvisionAuthSummary{
+		{Instance: "lunaroute", AuthScheme: "api-key", ActiveSource: "api_key"},
+		{Instance: "claude-key", AuthScheme: "bearer", ActiveSource: "credential_headers"},
+		{Instance: "local-none", AuthScheme: "none", ActiveSource: "none"},
+		{Instance: "copilot-key", AuthScheme: "oauth-github-copilot", ActiveSource: "oauth"},
+		{Instance: "local-llm", AuthScheme: "bearer"},
+	}
+	fixture := newProvisionPlanFixture(t, true, inspect)
+	for name, value := range map[string]string{
+		"claude-key":  planAPIKeySecret,
+		"local-none":  planAPIKeySecret,
+		"copilot-key": planAPIKeySecret,
+		"local-llm":   planCredentialJSON,
+	} {
+		if err := fixture.creds.Set(name, value); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	for _, id := range []string{"cred:lunaroute", "cred:claude-key", "cred:local-none", "cred:copilot-key", "cred:local-llm"} {
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+			t.Fatalf("%s = %+v, want an unselectable skip for a scheme its writer refuses", id, item)
+		}
+	}
+	// The same credential document reaches a gcp-adc instance, and stays an
+	// opt-in add.
+	vertex := wantPlanItem(t, items, "cred:vertex-arc")
+	if vertex.Action != appwire.ProvisionPlanAdd || !vertex.CanSelect || vertex.DefaultSelected {
+		t.Fatalf("cred:vertex-arc = %+v, want a selectable opt-in add", vertex)
+	}
+	if !slices.Contains(vertex.DependsOn, "provider:vertex-arc") {
+		t.Fatalf("cred:vertex-arc dependsOn = %v, want provider:vertex-arc", vertex.DependsOn)
+	}
+}
+
+// TestProvisionPlan_EmptyPlanSerializesItemsArray pins the attached plan's JSON
+// shape: a host with nothing to plan carries "items": [], never null.
+func TestProvisionPlan_EmptyPlanSerializesItemsArray(t *testing.T) {
+	resp := appwire.HostProvisionPlanResponse{
+		Items: planItems(planLocalState{}, planInventory{HostProvisionInspectResponse: freshPlanInspect()}, true),
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	if !strings.Contains(string(raw), `"items":[]`) {
+		t.Fatalf("empty plan JSON = %s, want an empty items array", raw)
+	}
+}
+
+// TestProvisionPlan_PluginDependsOnConflictingMarketplace pins the plugin's
+// dependency on its marketplace: a conflicting marketplace stays unselected
+// until the operator opts into overwriting it, and a plugin from an unchanged
+// marketplace is selected without a dependency.
+func TestProvisionPlan_PluginDependsOnConflictingMarketplace(t *testing.T) {
+	inspect := freshPlanInspect()
+	inspect.Marketplaces = []appwire.MarketplaceEntry{
+		{Name: "m", Source: appwire.MarketplaceSourceInput{Kind: "github", Repo: "other/repo"}},
+		{Name: "u", Source: appwire.MarketplaceSourceInput{Kind: "github", Repo: "owner/unchanged"}},
+	}
+	fixture := newProvisionPlanFixture(t, true, inspect)
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	if item := wantPlanItem(t, items, "marketplace:m"); item.Action != appwire.ProvisionPlanConflict {
+		t.Fatalf("marketplace:m action = %q, want conflict against the host's different source", item.Action)
+	}
+	conflicting := wantPlanItem(t, items, "plugin:p@m")
+	if !slices.Equal(conflicting.DependsOn, []string{"marketplace:m"}) {
+		t.Fatalf("plugin:p@m dependsOn = %v, want marketplace:m", conflicting.DependsOn)
+	}
+	if conflicting.DefaultSelected || !conflicting.CanSelect {
+		t.Fatalf("plugin:p@m selection = default %v selectable %v, want opt-in", conflicting.DefaultSelected, conflicting.CanSelect)
+	}
+
+	if item := wantPlanItem(t, items, "marketplace:u"); item.Action != appwire.ProvisionPlanUnchanged {
+		t.Fatalf("marketplace:u action = %q, want unchanged", item.Action)
+	}
+	healthy := wantPlanItem(t, items, "plugin:q@u")
+	if healthy.Action != appwire.ProvisionPlanAdd || !healthy.DefaultSelected {
+		t.Fatalf("plugin:q@u = %+v, want a selected add", healthy)
+	}
+	if len(healthy.DependsOn) != 0 {
+		t.Fatalf("plugin:q@u dependsOn = %v, want no dependency on an unchanged marketplace", healthy.DependsOn)
+	}
+}
+
+// TestProvisionPlan_UnreadableHostLaunchLayerSkipsPortableFields pins that a
+// host launch layer the inventory could not read is not treated as an empty
+// one: every portable launch row is an unselectable skip, while a healthy host
+// with an empty layer still plans adds.
+func TestProvisionPlan_UnreadableHostLaunchLayerSkipsPortableFields(t *testing.T) {
+	unread := freshPlanInspect()
+	unread.LaunchGlobal = nil
+	unread.Warnings = []string{"launch.toml: boom"}
+	fixture := newProvisionPlanFixture(t, true, unread)
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	for _, id := range []string{"launch:model", "launch:sandbox", "launch:env"} {
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect || item.DefaultSelected {
+			t.Fatalf("%s = %+v, want an unselectable skip after the host's launch layer could not be read", id, item)
+		}
+	}
+
+	healthy := newProvisionPlanFixture(t, true, freshPlanInspect())
+	healthyResp, err := healthy.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan(healthy): %v", err)
+	}
+	healthyItems := planItemsByID(healthyResp.Items)
+	for _, id := range []string{"launch:model", "launch:sandbox", "launch:env"} {
+		item := wantPlanItem(t, healthyItems, id)
+		if item.Action != appwire.ProvisionPlanAdd || !item.DefaultSelected {
+			t.Fatalf("%s = %+v, want a selected add against an empty host layer", id, item)
+		}
+	}
+}
+
+// TestProvisionPlan_BundleInspectMalformedLaunchSkipsPortableFields pins the
+// same skip through the real inspector: a malformed remote launch.toml leaves
+// LaunchGlobal unset with a warning, and the plan must not treat that as an
+// empty layer.
+func TestProvisionPlan_BundleInspectMalformedLaunchSkipsPortableFields(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	if err := os.WriteFile(filepath.Join(cfg.LaunchConfigRoot, "launch.toml"), []byte("[broken\n"), 0o600); err != nil {
+		t.Fatalf("write malformed launch.toml: %v", err)
+	}
+	client := provisionPlanRealHub(t, cfg)
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, nil, nil)
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	for _, id := range []string{"launch:model", "launch:sandbox", "launch:env"} {
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect || item.DefaultSelected {
+			t.Fatalf("%s = %+v, want an unselectable skip after the host's launch.toml failed to parse", id, item)
+		}
+	}
+}
+
+// TestProvisionPlan_CodexActionNeededNeedsTargetInstance pins that a Codex
+// sign-in is only planned where the target can actually take it: an instance
+// the host resolves as Codex, or a provider this plan adds. A same-named
+// instance with another scheme and a host with neither is a skip.
+func TestProvisionPlan_CodexActionNeededNeedsTargetInstance(t *testing.T) {
+	local := planLocalState{
+		listing: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{
+			{Name: "oai-custom", Auth: "oauth-openai-codex", HasStoredOAuth: true},
+		}},
+	}
+
+	t.Run("same name with another scheme", func(t *testing.T) {
+		inspect := freshPlanInspect()
+		inspect.Auth = []appwire.ProvisionAuthSummary{{Instance: "oai-custom", AuthScheme: "api-key", ActiveSource: "none"}}
+		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: inspect, supportsBundle: true}, nil)), "cred:oai-custom")
+		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+			t.Fatalf("cred:oai-custom = %+v, want an unselectable skip", item)
+		}
+	})
+
+	t.Run("no instance and no provider add", func(t *testing.T) {
+		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: freshPlanInspect(), supportsBundle: true}, nil)), "cred:oai-custom")
+		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+			t.Fatalf("cred:oai-custom = %+v, want an unselectable skip", item)
+		}
+	})
+
+	t.Run("host resolves the Codex instance", func(t *testing.T) {
+		inspect := freshPlanInspect()
+		inspect.Auth = []appwire.ProvisionAuthSummary{{Instance: "oai-custom", AuthScheme: "oauth-openai-codex", ActiveSource: "none"}}
+		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: inspect, supportsBundle: true}, nil)), "cred:oai-custom")
+		if item.Action != appwire.ProvisionPlanActionNeeded || item.CanSelect {
+			t.Fatalf("cred:oai-custom = %+v, want an unselectable action-needed", item)
+		}
+	})
+}
+
+// TestProvisionPlan_LegacyHostWithoutCodexInstanceRequiresUpgrade pins the
+// older-host branch: a v7 target that lacks the custom Codex provider cannot
+// provision it, so the sign-in is a requires-upgrade row, never an
+// action-needed promise. A v7 target that already resolves the Codex instance
+// still offers the sign-in.
+func TestProvisionPlan_LegacyHostWithoutCodexInstanceRequiresUpgrade(t *testing.T) {
+	answers := legacyPlanAnswers()
+	answers[appwire.MethodEvenerInstanceList] = appwire.InstanceListResponse{
+		Instances: []appwire.InstanceEntry{
+			{Name: "Vertex-Arc", Auth: "gcp-adc", ActiveSource: "none"},
+		},
+	}
+	client, calls := legacyPlanRemote(t, answers)
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, legacyHandshake("0.9.0", false))
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	wantRequiresUpgrade(t, planItemsByID(resp.Items), "cred:oai-jrv")
+
+	withCodex := legacyPlanAnswers()
+	withCodex[appwire.MethodEvenerInstanceList] = appwire.InstanceListResponse{
+		Instances: []appwire.InstanceEntry{
+			{Name: "Vertex-Arc", Auth: "gcp-adc", ActiveSource: "none"},
+			{Name: "oai-jrv", Auth: "oauth-openai-codex", ActiveSource: "none"},
+		},
+	}
+	codexClient, codexCalls := legacyPlanRemote(t, withCodex)
+	codexFixture := newProvisionPlanFixtureWithRemote(t, true, codexClient, codexCalls, legacyHandshake("0.9.0", false))
+	codexResp, err := codexFixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan(with Codex instance): %v", err)
+	}
+	item := wantPlanItem(t, planItemsByID(codexResp.Items), "cred:oai-jrv")
+	if item.Action != appwire.ProvisionPlanActionNeeded || item.CanSelect || item.InstanceName != "oai-jrv" {
+		t.Fatalf("cred:oai-jrv = %+v, want an unselectable action-needed against the host's Codex instance", item)
 	}
 }

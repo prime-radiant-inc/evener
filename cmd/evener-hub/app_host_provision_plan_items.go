@@ -32,21 +32,25 @@ func planItem(id string, category appwire.ProvisionCategory, label, kind string,
 // markAllRequiresUpgrade turns every item into a requires-upgrade row.
 func markAllRequiresUpgrade(items []appwire.ProvisionPlanItem) []appwire.ProvisionPlanItem {
 	for i := range items {
-		items[i] = markPlanRequiresUpgrade(items[i])
+		items[i] = markPlanRequiresUpgrade(items[i], provisionUpgradeReason)
 	}
 	return items
 }
 
+// provisionUpgradeReason is the default requires-upgrade reason: the attached
+// host predates the provisioning bundle.
+const provisionUpgradeReason = "the remote hub does not serve the host provisioning bundle; upgrade it to provision this item"
+
 // markPlanRequiresUpgrade turns an item into an unselectable requires-upgrade
 // row: the attached host predates the provisioning bundle, so the category
 // this item belongs to cannot be provisioned on it.
-func markPlanRequiresUpgrade(item appwire.ProvisionPlanItem) appwire.ProvisionPlanItem {
+func markPlanRequiresUpgrade(item appwire.ProvisionPlanItem, reason string) appwire.ProvisionPlanItem {
 	item.Action = appwire.ProvisionPlanRequiresUpgrade
 	item.DefaultSelected = false
 	item.CanSelect = false
 	item.CanOverwrite = false
 	item.DefaultOverwrite = false
-	item.Reason = "the remote hub does not serve the host provisioning bundle; upgrade it to provision this item"
+	item.Reason = reason
 	return item
 }
 
@@ -172,9 +176,14 @@ func activeImplicitRemoteProvider(auth []appwire.ProvisionAuthSummary, name stri
 		if entry.ActiveSource != "" && entry.ActiveSource != "none" {
 			return true
 		}
-		switch entry.AuthScheme {
-		case registry.AuthNone, registry.AuthOptionalBearer:
-			return true
+		// "none" is a materialized keyless instance, which the authored entry
+		// would shadow. An empty source is a provider the listing advertises
+		// without resolving it (Setup == nil): nothing is live there yet.
+		if entry.ActiveSource == "none" {
+			switch entry.AuthScheme {
+			case registry.AuthNone, registry.AuthOptionalBearer:
+				return true
+			}
 		}
 	}
 	return false
@@ -262,20 +271,25 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 			item.DependsOn = append(item.DependsOn, "provider:"+provider)
 		}
 		remoteEntry, matched := remote[key]
-		if matched {
+		scheme := targetAuthScheme(local, remoteEntry, matched, key, providerAdds)
+		ineligible := credentialSchemeIneligible(kind, scheme)
+		switch {
+		case ineligible != "":
+			item = markPlanSkip(item, ineligible)
+		case matched:
 			switch {
-			case remoteEntry.ActiveSource == "providers.toml":
+			case remoteEntry.ActiveSource == "api_key" || remoteEntry.ActiveSource == "credential_headers":
 				item = markPlanSkip(item, "the host resolves this instance from its own providers.toml")
 			case strings.HasPrefix(remoteEntry.ActiveSource, "env:"):
 				item = markPlanSkip(item, "the host resolves this instance from an environment variable")
-			case remoteEntry.ActiveSource == "oauth" || remoteEntry.AuthScheme == registry.AuthOAuthOpenAICodex:
+			case remoteEntry.ActiveSource == "oauth":
 				item = markPlanSkip(item, "the host signs this instance in through its own OAuth flow")
 			case remoteEntry.ActiveSource == "store" || remoteEntry.HasStoredFile:
 				item = markPlanConflict(item, "the host already stores a credential for this instance")
-			case remoteEntry.ActiveSource == "adc":
+			case remoteEntry.ActiveSource == "adc" && kind == credKindGoogleJSON:
 				item = markPlanConflict(item, "the host already resolves ambient ADC; storing this value needs overwrite")
 			}
-		} else if providerAdds[key] == "" {
+		case providerAdds[key] == "":
 			item = markPlanSkip(item, "the host has no instance for this credential and this plan does not provision one")
 		}
 		if kind == credKindGoogleJSON {
@@ -301,12 +315,74 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 		if provider, dependent := providerAdds[key]; dependent {
 			item.DependsOn = append(item.DependsOn, "provider:"+provider)
 		}
-		if readFailure != "" {
+		remoteEntry, matched := remote[key]
+		switch {
+		case readFailure != "":
 			item = markPlanSkip(item, readFailure)
+		case matched && remoteEntry.AuthScheme == registry.AuthOAuthOpenAICodex:
+			// The target already resolves a Codex instance under this name.
+			if remoteEntry.HasStoredOAuth || remoteEntry.ActiveSource == "oauth" {
+				item = markPlanUnchanged(item)
+			}
+		case matched:
+			// A same-named instance with another scheme: the device flow would
+			// target an instance evener/auth/device/start refuses.
+			if providerAdds[key] == "" {
+				item = markPlanSkip(item, "the host resolves this name with a different auth scheme")
+			}
+		case providerAdds[key] != "":
+			// This plan provisions the controller's Codex provider first.
+		case !inspect.supportsBundle:
+			item = markPlanRequiresUpgrade(item, "upgrade the remote hub to provision this custom Codex instance before signing in")
+		default:
+			item = markPlanSkip(item, "the host has no Codex instance for this name and this plan does not provision one")
 		}
 		items = append(items, item)
 	}
 	return items
+}
+
+// targetAuthScheme resolves the auth scheme the target would use for key: the
+// host's own summary when it holds the instance, else the scheme the
+// controller's authored instance resolves to.
+func targetAuthScheme(local planLocalState, remoteEntry appwire.ProvisionAuthSummary, matched bool, key string, providerAdds map[string]string) string {
+	if matched {
+		return remoteEntry.AuthScheme
+	}
+	if providerAdds[key] == "" {
+		return ""
+	}
+	for _, instance := range local.listing.Instances {
+		if strings.EqualFold(strings.TrimSpace(instance.Name), key) {
+			return instance.Auth
+		}
+	}
+	return ""
+}
+
+// credentialSchemeIneligible names why the target's auth scheme refuses a
+// stored credential kind, or "" when the target's credential writer takes it:
+// apikey/conditionalSet skips the OAuth, ADC, and keyless schemes, and
+// credentialJson/set needs gcp-adc.
+func credentialSchemeIneligible(kind storedCredentialKind, scheme string) string {
+	switch kind {
+	case credKindAPIKey:
+		switch scheme {
+		case registry.AuthOAuthOpenAICodex:
+			return "the host signs this instance in through its own OAuth flow"
+		case registry.AuthOAuthGitHubCopilot:
+			return "the host authenticates this instance with a GitHub Copilot OAuth record"
+		case registry.AuthGCPADC:
+			return "the host authenticates this instance with Google application-default credentials"
+		case registry.AuthNone:
+			return "the host authenticates this instance without a credential"
+		}
+	case credKindGoogleJSON:
+		if scheme != "" && scheme != registry.AuthGCPADC {
+			return "the host's instance for this credential does not authenticate with Google application-default credentials"
+		}
+	}
+	return ""
 }
 
 // localCredential reads one store entry. A plan on a hub without a store has
@@ -378,8 +454,17 @@ func planPlugins(local planLocalState, inspect planInventory) []appwire.Provisio
 				} else {
 					item = markPlanConflict(item, "the host has this plugin installed with different settings")
 				}
-			} else if action == appwire.ProvisionPlanAdd {
-				item.DependsOn = append(item.DependsOn, "marketplace:"+plugin.Marketplace)
+			} else {
+				// Installing from a marketplace this plan does not create under
+				// the host's name would use the wrong source, so a conflicting
+				// marketplace stays unselected until the operator opts in.
+				switch action {
+				case appwire.ProvisionPlanAdd:
+					item.DependsOn = append(item.DependsOn, "marketplace:"+plugin.Marketplace)
+				case appwire.ProvisionPlanConflict:
+					item.DependsOn = append(item.DependsOn, "marketplace:"+plugin.Marketplace)
+					item.DefaultSelected = false
+				}
 			}
 		}
 		items = append(items, item)
@@ -503,10 +588,14 @@ func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.P
 	}
 	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(local.launch))
 	remote := appwire.LaunchConfigLayer{}
+	readFailure := inspect.readErrors[appwire.ProvisionCategoryLaunchDefaults]
 	if inspect.LaunchGlobal != nil {
 		remote = *inspect.LaunchGlobal
+	} else if readFailure == "" {
+		// A bundle inspector leaves LaunchGlobal unset when launch.toml does
+		// not parse; that is an unread layer, not an empty one.
+		readFailure = unreadLaunchReason(inspect.Warnings)
 	}
-	readFailure := inspect.readErrors[appwire.ProvisionCategoryLaunchDefaults]
 	var items []appwire.ProvisionPlanItem
 	for _, field := range planLaunchFields {
 		localValue := field.get(portable)
@@ -539,6 +628,17 @@ func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.P
 		items = append(items, markPlanSkip(item, "host-local path fields stay on this controller"))
 	}
 	return items
+}
+
+// unreadLaunchReason names why the inventory carries no launch layer: the
+// inspector's own warning when it recorded one, else the general fact.
+func unreadLaunchReason(warnings []string) string {
+	for _, warning := range warnings {
+		if reason, ok := strings.CutPrefix(warning, "launch.toml:"); ok && strings.TrimSpace(reason) != "" {
+			return warning
+		}
+	}
+	return "the host's launch.toml could not be read"
 }
 
 // planLaunchEnv merges the portable env overlay key by key: keys the host does

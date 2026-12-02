@@ -64,7 +64,7 @@ func (p *hubHostProvisioner) legacyInventory(ctx context.Context, remote *appsou
 	} else {
 		inventory.ProvidersWritesRefused = listing.WritesRefused
 		inventory.ProvidersDiagnostics = listing.Diagnostics
-		inventory.Auth = legacyAuthSummaries(listing)
+		inventory.Auth = provisionAuthSummaries(listing)
 	}
 	if marketplacesErr != nil {
 		warnings = append(warnings, fmt.Sprintf("marketplaces: %v", marketplacesErr))
@@ -100,13 +100,14 @@ func (p *hubHostProvisioner) legacyInventory(ctx context.Context, remote *appsou
 	return inventory, warnings
 }
 
-// legacyAuthSummaries converts a v7 instance listing into the credential
-// summaries a plan compares against. Every listed instance is one, and so is
-// every implicit provider the listing advertises: the host resolves that
-// provider id without an authored entry, which is the same fallback the
-// credential push matches on (ProviderDescriptor.Implicit). An explicit
-// instance row wins over the provider descriptor for the same id.
-func legacyAuthSummaries(listing appwire.InstanceListResponse) []appwire.ProvisionAuthSummary {
+// provisionAuthSummaries converts an instance listing into the credential
+// summaries a plan and the bundle inventory compare against. Every listed
+// instance is one, and so is every implicit provider the listing advertises:
+// the host resolves that provider id without an authored entry, which is the
+// same fallback the credential push matches on
+// (ProviderDescriptor.Implicit). An explicit instance row wins over the
+// provider descriptor for the same id.
+func provisionAuthSummaries(listing appwire.InstanceListResponse) []appwire.ProvisionAuthSummary {
 	summaries := make([]appwire.ProvisionAuthSummary, 0, len(listing.Instances)+len(listing.AvailableProviders))
 	seen := make(map[string]bool, len(listing.Instances))
 	for _, entry := range listing.Instances {
