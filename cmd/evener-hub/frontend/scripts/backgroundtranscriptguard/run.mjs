@@ -56,6 +56,13 @@ const HISTORY_ASSISTANT = "BACKGROUND_HISTORY_REPLY";
 // The turn produced on the target's own daemon while the browser socket is
 // down; it must arrive with the reconnect's authoritative latest window.
 const GAP_SENTINEL = "BACKGROUND_GAP_TURN";
+// Closing the browser's socket with this code and reason is what marks the gap
+// boundary in the hub's own trace: the hub records the browser's close error
+// (status and reason) against the connection it closed, and its conn-N ids are
+// the hub's accept order, so a replacement accepted afterwards is identifiable
+// even when the two records interleave on disk.
+const GAP_CLOSE_CODE = 4000;
+const GAP_CLOSE_REASON = "background transcript guard transport boundary";
 
 // At least two older pages of history, and which turn is the visible
 // later-page sentinel kept across the close/reopen.
@@ -2019,7 +2026,7 @@ async function runEntryProductionJourney(driver, harnessUrl) {
        const open = (window.__backgroundTranscriptSockets ?? []).filter(
          (socket) => socket.readyState === WebSocket.OPEN && new URL(socket.url).pathname === "/rpc",
        );
-       for (const socket of open) socket.close(4000, "background transcript guard transport boundary");
+       for (const socket of open) socket.close(${GAP_CLOSE_CODE}, ${JSON.stringify(GAP_CLOSE_REASON)});
        return open.length;
      })()`,
   ).catch(() => -1);
@@ -2031,16 +2038,25 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     uploadThroughput: 0,
   });
   const offlineSample = await observedConnection(driver);
+  if (!disconnected) throw new Error("the browser never observed the network disruption");
+  // The pre-gap boundary is the trace's own record of the guard's socket close,
+  // never a sample of read connections: the app can already have reconnected
+  // and read the target while the socket was still online, and that read (and
+  // the connection it came from) belongs to the reconnect the guard is proving.
+  // The hub's close record can land after the loss the driver observed (see
+  // waitForPreGapBoundary), so poll instead of reading the trace once.
+  const { preGapConnections, preGapReads } = await waitForPreGapBoundary({
+    driver,
+    readEvidence: () => targetPagingEvidence(SESSION_B),
+  });
   driver.milestone("ws-broken", {
     disconnected,
     closedSockets,
     appState: offlineSample.appState,
     online: offlineSample.online,
+    preGapReads,
+    preGapConnections: [...preGapConnections],
   });
-  if (!disconnected) throw new Error("the browser never observed the network disruption");
-  const preGap = targetPagingEvidence(SESSION_B);
-  const preGapReads = preGap.readResponses;
-  const preGapConnections = preGap.readConnections ?? [];
   // The gap turn must complete while the browser is disconnected, so use the
   // self-completing neutral history role; no unreleased phase gates it.
   driver.setRole("target", "history");
@@ -2058,8 +2074,13 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   // Correlate the NEW connection's target authoritative read and its applied
   // replacement window/cursor: the entry route publishes the repository's
   // accepted model through its subscription, so poll for the applied window.
-  await waitForNewTargetRead(driver, SESSION_B, preGapReads, 30000);
-  const reconnectBefore = { readResponses: preGapReads, connections: preGapConnections };
+  await waitForNewTargetRead({
+    driver,
+    preGapConnections,
+    readEvidence: () => targetPagingEvidence(SESSION_B),
+    timeoutMs: 30000,
+  });
+  const reconnectBefore = { readResponses: preGapReads, connections: [...preGapConnections] };
   const applied = await waitForReconnectApplied({
     before: reconnectBefore,
     readEvidence: () => targetPagingEvidence(SESSION_B),
@@ -2074,6 +2095,7 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   if (reconnectCheck.appliedMatches) driver.reactions.observe(applied.waitedMs);
   const reconnectTraceAfter = traceBytes();
   const reconnectedHasGap = domainContent(reconnectDomain).includes(GAP_SENTINEL);
+  const reconnectReadCarriedGap = reconnectReadCarriesText(reconnect, preGapConnections, GAP_SENTINEL);
   driver.milestone("reconnected-latest-window", {
     traceBefore: reconnectTraceBefore,
     traceAfter: reconnectTraceAfter,
@@ -2081,6 +2103,7 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     newReads: reconnectCheck.newReads,
     cursorAfter: reconnect.lastReadOlderCursor,
     hasGap: reconnectedHasGap,
+    readCarriesGap: reconnectReadCarriedGap,
   });
   if (!reconnectCheck.reconnected) {
     throw new Error("reconnect produced no new target authoritative read on a new connection");
@@ -2091,6 +2114,11 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     );
   }
   if (!reconnectedHasGap) throw new Error("the reconnect replacement window does not contain the gap turn");
+  // The model can receive the gap turn by push; only a read carrying it proves
+  // the replacement connection's authoritative read caught the client up.
+  if (!reconnectReadCarriedGap) {
+    throw new Error("no target read on the replacement connection carries the gap turn");
+  }
   // Page back to the formerly loaded later-page row and validate the produced
   // range in order with no duplicates. The row is checked in the RESTORED MODEL
   // (present + ordered), not by DOM visibility: after paging the whole history
@@ -2496,22 +2524,42 @@ async function openSessionInCurrentShell(driver, ref) {
   );
 }
 
-// waitForNewTargetRead waits for the target's read count to advance past its
-// pre-gap value, returning refreshed evidence (the reconnect's authoritative
-// read on a new connection).
-async function waitForNewTargetRead(driver, ref, beforeReads, timeoutMs = 30000) {
-  const startedAt = Date.now();
-  const deadline = startedAt + driver.reactions.deadline(timeoutMs);
-  let ev = targetPagingEvidence(ref);
-  while (Date.now() < deadline) {
-    ev = targetPagingEvidence(ref);
-    if (ev.readResponses > beforeReads) {
-      driver.reactions.observe(Date.now() - startedAt);
-      return ev;
-    }
-    await new Promise((r) => setTimeout(r, 150));
+// waitForNewTargetRead waits for a target read on a connection the app opened
+// after the gap, returning refreshed evidence. A read count alone is not the
+// signal: an in-flight read on a pre-gap connection advances the count without
+// being the reconnect, and the reconnect read itself must be accepted even when
+// it already landed before the offline emulation.
+async function pollEvidence({ readEvidence, until, timeoutMs, pollMs, now = Date.now, sleep = delay }) {
+  const deadline = now() + timeoutMs;
+  let evidence = readEvidence();
+  while (!until(evidence) && now() < deadline) {
+    await sleep(pollMs);
+    evidence = readEvidence();
   }
-  return ev;
+  return evidence;
+}
+
+async function waitForNewTargetRead({
+  driver,
+  preGapConnections,
+  timeoutMs = 30000,
+  readEvidence,
+  now = Date.now,
+  sleep = delay,
+}) {
+  const startedAt = now();
+  const hasPostGapRead = (evidence) =>
+    (evidence.readConnections ?? []).some((connection) => !preGapConnections.has(connection));
+  const evidence = await pollEvidence({
+    readEvidence,
+    until: hasPostGapRead,
+    timeoutMs: driver.reactions.deadline(timeoutMs),
+    pollMs: 150,
+    now,
+    sleep,
+  });
+  if (hasPostGapRead(evidence)) driver.reactions.observe(now() - startedAt);
+  return evidence;
 }
 
 async function runJourney(driver, entryProduction = false, harnessUrl) {
@@ -2935,13 +2983,15 @@ async function scrollTranscriptToTop(driver, ref) {
   return result;
 }
 
-// readTraceFrames decodes the real hub AppWire trace JSONL: each line's `frame`
-// is parsed as JSON, with its connection and direction retained. It never scans
-// escaped raw text for a value.
-function readTraceFrames(tracePath = TRACE_PATH) {
+// readTraceRecords decodes the real hub AppWire trace JSONL in file order,
+// retaining every record's connection, event and error alongside its parsed
+// frame. The connection `close` events, with the error the hub recorded, are
+// what let the guard find its own socket close; the connection ids carry the
+// hub's accept order. It never scans escaped raw text for a value.
+function readTraceRecords(tracePath = TRACE_PATH) {
   // A missing/unreadable expected trace must fail, not read as an empty trace.
   const text = readFileSync(tracePath).toString("utf8");
-  const frames = [];
+  const records = [];
   const lines = text.split("\n");
   const last = lines.length - 1;
   // A live file may end with an unterminated partial write; only that final line
@@ -2958,7 +3008,16 @@ function readTraceFrames(tracePath = TRACE_PATH) {
       if (i === last && deferLast) continue;
       throw new Error(`trace ${tracePath} has a malformed record at line ${i + 1}: ${error.message}`);
     }
-    if (record?.event !== "frame" || typeof record.frame !== "string") continue; // valid non-frame metadata
+    if (typeof record?.frame !== "string") {
+      records.push({
+        connection: record?.connection ?? "",
+        event: record?.event ?? "",
+        direction: "",
+        error: record?.error ?? "",
+        frame: null,
+      });
+      continue;
+    }
     let frame;
     try {
       frame = JSON.parse(record.frame);
@@ -2966,23 +3025,39 @@ function readTraceFrames(tracePath = TRACE_PATH) {
       if (i === last && deferLast) continue;
       throw new Error(`trace ${tracePath} has a malformed frame at line ${i + 1}: ${error.message}`);
     }
-    frames.push({ connection: record.connection ?? "", direction: record.direction ?? "", frame });
+    records.push({
+      connection: record.connection ?? "",
+      event: record.event ?? "",
+      direction: record.direction ?? "",
+      error: record.error ?? "",
+      frame,
+    });
   }
-  return frames;
+  return records;
+}
+
+// readTraceFrames decodes just the frame records, in file order.
+function readTraceFrames(tracePath = TRACE_PATH) {
+  return readTraceRecords(tracePath)
+    .filter((record) => record.frame !== null)
+    .map(({ connection, direction, frame }) => ({ connection, direction, frame }));
 }
 
 // targetPagingEvidence pairs each response with the most recent UNMATCHED
 // request on the SAME connection and id, requiring opposite directions, so a
 // reused id (sequentially or across the reconnect boundary) cannot be
 // misattributed. It returns only the TARGET session's thread/read and
-// thread/turns/list evidence.
+// thread/turns/list evidence, plus the connection lifecycle records (the
+// guard-closed connection names) the reconnect boundary needs.
 function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
-  const frames = readTraceFrames(tracePath);
+  const records = readTraceRecords(tracePath);
   const threadID = ref.replace(/^local:/, "");
   let initialOlderCursor = null;
   let readResponses = 0;
   let subscribedRead = false;
   let lastReadOlderCursor = null;
+  let gapCloseOrdinal = null;
+  const guardClosedConnections = [];
   const pageCursors = [];
   const pageWindows = [];
   const readConnections = [];
@@ -2993,7 +3068,14 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
   const readResponseDeltaOnly = [];
   const readResponseChanges = [];
   const pending = new Map();
-  for (const { connection, direction, frame } of frames) {
+  for (const [ordinal, { connection, direction, event, error, frame }] of records.entries()) {
+    if (!frame) {
+      if (event === "close" && typeof error === "string" && error.includes(GAP_CLOSE_REASON)) {
+        if (gapCloseOrdinal === null) gapCloseOrdinal = ordinal;
+        guardClosedConnections.push(connection);
+      }
+      continue;
+    }
     if (frame?.method && frame.id !== undefined) {
       let byId = pending.get(connection);
       if (!byId) {
@@ -3036,6 +3118,8 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
     subscribedRead,
     lastReadOlderCursor,
     readConnections,
+    gapCloseOrdinal,
+    guardClosedConnections,
     readResponseCursors,
     readResponseWindows,
     readResponseSnapshotLengths,
@@ -3047,6 +3131,94 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
     pages: pageCursors.length,
     lastCursor: pageCursors.length > 0 ? pageCursors[pageCursors.length - 1] : "",
   };
+}
+
+// connectionGeneration reads the hub's accept-order connection number
+// (internal/appserver/websocket.go's conn-N sequence).
+const connectionGeneration = (connection) => {
+  const match = /^conn-(\d+)$/.exec(connection ?? "");
+  return match === null ? null : Number(match[1]);
+};
+
+// preGapConnectionSet derives the connections that existed before the guard
+// closed the browser's socket, from the trace's own record of that close. A
+// connection is pre-gap when the guard closed it (its close record carries the
+// guard's reason) or when the hub accepted it no later than the last socket the
+// guard closed (connection ids are the hub's accept-order generation). Every
+// other connection was created by the app's replacement socket after the gap,
+// including one whose id names no hub generation (the hub always names conn-N;
+// only the guard's closed sockets are pre-gap).
+// Sampling readConnections after a possible reconnect instead would already
+// hold the replacement and lose a working reconnect.
+//
+// The journey's app holds one shared /rpc socket, so a connection accepted
+// after the closed socket is its replacement. A foreign client (another tab, or
+// the CLI) accepted before the guard's close but after the closed socket would
+// be classified post-gap; this journey drives no such client.
+//
+// Returns null until the guard's close record is in the trace, so a missing
+// boundary fails the journey instead of silently treating every connection as
+// pre-gap.
+function preGapConnectionSet(evidence) {
+  const marker = evidence?.gapCloseOrdinal;
+  if (marker === null || marker === undefined) return null;
+  const closed = evidence.guardClosedConnections ?? [];
+  const connections = new Set(closed);
+  const closedGenerations = closed.map(connectionGeneration).filter((generation) => generation !== null);
+  const lastClosedGeneration = closedGenerations.length > 0 ? Math.max(...closedGenerations) : null;
+  for (const connection of evidence.readConnections ?? []) {
+    const generation = connectionGeneration(connection);
+    // Accept order is authoritative when both sides name a hub generation: a
+    // replacement is always accepted after the socket it replaces, however the
+    // two records happen to interleave on disk.
+    if (generation !== null && lastClosedGeneration !== null) {
+      if (generation <= lastClosedGeneration) connections.add(connection);
+    }
+  }
+  return connections;
+}
+
+// waitForPreGapBoundary polls the target evidence until the hub's close record
+// for the guard-closed socket is in the trace, then derives the pre-gap
+// connections and counts the target reads that preceded the gap. Throws when
+// the record never arrives or when it names a boundary with no preceding read:
+// both mean the journey cannot prove that the post-gap reads belong to a
+// replacement connection.
+async function waitForPreGapBoundary({ driver, readEvidence, timeoutMs = 5000, now = Date.now, sleep = delay }) {
+  const startedAt = now();
+  const evidence = await pollEvidence({
+    readEvidence,
+    until: (current) => preGapConnectionSet(current) !== null,
+    timeoutMs: driver.reactions.deadline(timeoutMs),
+    pollMs: 50,
+    now,
+    sleep,
+  });
+  const preGapConnections = preGapConnectionSet(evidence);
+  if (preGapConnections === null) {
+    throw new Error("the guard-closed socket produced no trace close record; the pre-gap boundary is unknown");
+  }
+  const preGapReads = (evidence.readConnections ?? []).filter((connection) => preGapConnections.has(connection)).length;
+  if (preGapReads === 0) {
+    throw new Error("no target read precedes the guard's socket close; the pre-gap boundary is empty");
+  }
+  driver.reactions.observe(now() - startedAt);
+  return { evidence, preGapConnections, preGapReads };
+}
+
+// reconnectReadCarriesText reports whether a read on a post-gap connection
+// returned the text, in a window turn's items or, for a v5 delta read, in the
+// changes it applied. A push-delivered turn says nothing about the read: only a
+// read that itself carries the turn proves the replacement connection's
+// authoritative read caught the client up.
+function reconnectReadCarriesText(evidence, preGapConnections, text) {
+  const windows = evidence?.readResponseWindows ?? [];
+  const changes = evidence?.readResponseChanges ?? [];
+  return (evidence?.readConnections ?? []).some((connection, index) => {
+    if (preGapConnections.has(connection)) return false;
+    const items = [...(windows[index] ?? []).flatMap((turn) => turn.items ?? []), ...(changes[index]?.items ?? [])];
+    return domainContent({ items }).includes(text);
+  });
 }
 
 // scrollToTopAndWaitPage scrolls the real port to the top and waits until a NEW
@@ -3571,11 +3743,13 @@ export {
   joinRendererToNative,
   narrowViewportContentPreserved,
   observedConnection,
+  preGapConnectionSet,
   producerOperationApplied,
   readShellOutputRegion,
   readTraceFrames,
   reconnectPagedRange,
   reconnectPagedRangeValidator,
+  reconnectReadCarriesText,
   reconnectValidator,
   reduceProducedPeak,
   renderedOutputExpr,
@@ -3587,6 +3761,8 @@ export {
   transcriptState,
   waitForDisconnected,
   waitForEntryComparison,
+  waitForNewTargetRead,
+  waitForPreGapBoundary,
   waitForProducerOperationApplied,
   waitForReconnectApplied,
   waitForRenderedOutput,

@@ -83,6 +83,16 @@ than trusting the driver's `contentPreserved`/`sentinelAfter` booleans. The only
 part of the legacy journey this guard does not cover is its sustained
 two-session batching apparatus.
 
+The reconnect's pre-gap boundary comes from the AppWire trace itself: the
+connections the guard closed, plus connections the hub accepted no later than
+those (its `conn-N` accept order). A replacement connection the app opens while
+the socket is still online therefore still counts as the reconnect, while a
+read actually served from a pre-gap connection still fails. The driver polls
+for the hub's close record, because that record is written after the browser
+has already observed the loss, and it requires a read on the replacement
+connection itself to carry the turn the client missed: a push-delivered turn
+does not prove the reconnect read caught up.
+
 ### Reading placement acceptance
 
 After reconnect paging, the driver positions the real rendered

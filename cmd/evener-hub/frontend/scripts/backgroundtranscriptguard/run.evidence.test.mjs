@@ -21,7 +21,9 @@ import {
   joinRendererToNative,
   narrowViewportContentPreserved,
   nativeEntryEvidenceExpression,
+  preGapConnectionSet,
   readTraceFrames,
+  reconnectReadCarriesText,
   reconnectValidator,
   reduceProducedPeak,
   samplePeaksOnce,
@@ -29,6 +31,8 @@ import {
   targetPagingEvidence,
   traceBytes,
   waitForEntryComparison,
+  waitForNewTargetRead,
+  waitForPreGapBoundary,
 } from "./run.mjs";
 
 describe("renderer/native entry comparison convergence (#5024)", () => {
@@ -910,5 +914,339 @@ describe("narrow-viewport repeat activation must preserve the transcript payload
       ],
     };
     expect(reconnectValidator(before, evidence, { cursor: "", domain }).appliedMatches).toBe(true);
+  });
+});
+
+// --- issue #8154: the pre-gap boundary is the trace's own socket close ----
+//
+// The app can reconnect between the guard's socket close and its offline
+// emulation, so a connection sample taken at ws-broken already holds the
+// replacement connection and its first target read. The boundary must instead
+// come from the hub's own close record for the guard-closed socket. The record
+// is deferred bookkeeping: the library echoes the close frame before its read
+// loop returns, so the record can land after the browser observed the loss. The
+// boundary therefore trusts the hub's accept-order connection generation, which
+// places every replacement after the closed socket regardless of record order,
+// and the driver polls for the record instead of reading the trace once.
+describe("issue #8154 — the reconnect's replacement connection is identified from the trace", () => {
+  const history = { turnId: "t_hist", itemId: "i_hist", text: "BACKGROUND_HISTORY_TURN" };
+  const gap = { turnId: "t_gap", itemId: "i_gap", text: "BACKGROUND_GAP_TURN" };
+  const readRequest = (connection, id) =>
+    rec({ connection, direction: B2H, frame: { id, method: "thread/read", params: { ref: "local:t" } } });
+  const readResponse = (connection, id, cursor, turn) =>
+    rec({
+      connection,
+      direction: H2B,
+      frame: {
+        id,
+        result: {
+          olderCursor: cursor,
+          thread: {
+            turns: [
+              {
+                id: turn.turnId,
+                items: [{ id: turn.itemId, type: "assistant", text: turn.text, status: "done" }],
+              },
+            ],
+          },
+        },
+      },
+    });
+  const guardClose = (connection) =>
+    JSON.stringify({
+      timestamp: "2026-12-02T08:18:13.879Z",
+      connection,
+      event: "close",
+      error: 'received close frame: status = 4000 and reason = "background transcript guard transport boundary"',
+    });
+  const appliedDomain = (cursor, turns) => ({
+    cursor,
+    turns: turns.map((turn) => ({ id: turn.turnId })),
+    items: turns.map((turn) => ({
+      turnId: turn.turnId,
+      id: turn.itemId,
+      type: "assistant",
+      text: turn.text,
+      output: "",
+      arguments: null,
+      status: "done",
+    })),
+  });
+  const cursor = "cur-reconnect";
+  // clockSeam is the driver's own injected-time seam: the poll advances this
+  // clock only when it sleeps, so tests never wait on wall time.
+  const clockSeam = (step) => {
+    let clock = 0;
+    return {
+      now: () => clock,
+      sleep: async () => {
+        clock += step;
+      },
+    };
+  };
+  const driverSeam = () => ({ reactions: { deadline: (ms) => ms, observe: () => {} } });
+
+  test("the recorded boundary keeps the replacement connection a reconnect, where the late sample loses it", () => {
+    // conn-2 is the app's replacement connection: it opened after the guard
+    // closed conn-1 and has already read the target when ws-broken is taken.
+    const beforeGap = [
+      readRequest("conn-1", 1),
+      readResponse("conn-1", 1, "cur-hist", history),
+      guardClose("conn-1"),
+      readRequest("conn-2", 1),
+      readResponse("conn-2", 1, cursor, history),
+    ];
+    const p = fixture("issue-8154-reconnect-before-offline.jsonl", joinTraced(beforeGap));
+    const atBroken = targetPagingEvidence("local:t", p);
+    // What the guard currently samples at ws-broken: every connection that has
+    // read the target, including the replacement.
+    expect(new Set(atBroken.readConnections)).toEqual(new Set(["conn-1", "conn-2"]));
+    // What the trace's own close record names: only the socket the guard closed.
+    expect([...preGapConnectionSet(atBroken)]).toEqual(["conn-1"]);
+
+    // The gap turn completes while offline, then the same replacement
+    // connection issues the reconnect's authoritative read.
+    writeFileSync(
+      p,
+      joinTraced([
+        ...beforeGap,
+        readRequest("conn-2", 2),
+        readResponse("conn-2", 2, cursor, gap),
+      ]),
+    );
+    const evidence = targetPagingEvidence("local:t", p);
+    const domain = appliedDomain(cursor, [history, gap]);
+    const lateSample = reconnectValidator(
+      { readResponses: 2, connections: ["conn-1", "conn-2"] },
+      evidence,
+      { cursor: domain.cursor, domain },
+    );
+    // The old sample counts the replacement as pre-gap, so the working
+    // reconnect fails exactly as the issue's artifacts recorded.
+    expect(lateSample.reconnected).toBe(false);
+    expect(lateSample.newReads).toBe(1);
+
+    const preGap = preGapConnectionSet(evidence);
+    const preGapReads = evidence.readConnections.filter((connection) => preGap.has(connection)).length;
+    expect(preGapReads).toBe(1);
+    const fixed = reconnectValidator({ readResponses: preGapReads, connections: [...preGap] }, evidence, {
+      cursor: domain.cursor,
+      domain,
+    });
+    expect(fixed.reconnected).toBe(true);
+    expect(fixed.appliedMatches).toBe(true);
+  });
+
+  test("a read really served on a pre-gap connection still fails the reconnect", () => {
+    // No replacement connection: the post-gap read returns on the closed
+    // connection. It must not be accepted just because it is new by count.
+    const p = fixture(
+      "issue-8154-pre-gap-read.jsonl",
+      joinTraced([
+        readRequest("conn-1", 1),
+        readResponse("conn-1", 1, "cur-hist", history),
+        guardClose("conn-1"),
+        readRequest("conn-1", 2),
+        readResponse("conn-1", 2, cursor, gap),
+      ]),
+    );
+    const evidence = targetPagingEvidence("local:t", p);
+    const preGap = preGapConnectionSet(evidence);
+    expect([...preGap]).toEqual(["conn-1"]);
+    const domain = appliedDomain(cursor, [history, gap]);
+    const check = reconnectValidator({ readResponses: 1, connections: [...preGap] }, evidence, {
+      cursor: domain.cursor,
+      domain,
+    });
+    expect(check.reconnected).toBe(false);
+    expect(check.newReads).toBe(1);
+  });
+
+  test("no guard close record yet leaves the boundary unknown, not every connection", () => {
+    const p = fixture(
+      "issue-8154-no-close-yet.jsonl",
+      joinTraced([readRequest("conn-1", 1), readResponse("conn-1", 1, "cur-hist", history)]),
+    );
+    expect(preGapConnectionSet(targetPagingEvidence("local:t", p))).toBeNull();
+  });
+
+  test("the boundary does not depend on the close record's write position", () => {
+    // The hub can send the browser its close frame and let the replacement
+    // read before the old connection's close record reaches the trace file.
+    // Connection ids are assigned at accept, so the replacement's higher
+    // generation still places it after the gap.
+    const p = fixture(
+      "issue-8154-close-record-lagging.jsonl",
+      joinTraced([
+        readRequest("conn-1", 1),
+        readResponse("conn-1", 1, "cur-hist", history),
+        readRequest("conn-2", 1),
+        readResponse("conn-2", 1, cursor, history),
+        guardClose("conn-1"),
+      ]),
+    );
+    expect([...preGapConnectionSet(targetPagingEvidence("local:t", p))]).toEqual(["conn-1"]);
+  });
+
+  test("waitForNewTargetRead polls past an in-flight pre-gap read and returns on the replacement's", async () => {
+    // Event ordering, not wall clock: the first sample carries a second read
+    // on the closed connection, the second carries the replacement's read.
+    const samples = [
+      { readResponses: 2, readConnections: ["conn-1"] },
+      { readResponses: 3, readConnections: ["conn-1", "conn-2"] },
+    ];
+    let index = 0;
+    const observed = [];
+    const seam = clockSeam(10);
+    const result = await waitForNewTargetRead({
+      driver: { reactions: { deadline: (ms) => ms, observe: (ms) => observed.push(ms) } },
+      preGapConnections: new Set(["conn-1"]),
+      readEvidence: () => samples[Math.min(index++, samples.length - 1)],
+      ...seam,
+      timeoutMs: 1000,
+    });
+    expect(result).toBe(samples[1]);
+    expect(index).toBe(2);
+    expect(observed).toEqual([10]);
+  });
+
+  test("the boundary poll waits for the hub's deferred close record", async () => {
+    const before = [readRequest("conn-1", 1), readResponse("conn-1", 1, "cur-hist", history)];
+    const p = fixture("issue-8154-close-record-lands-late.jsonl", joinTraced(before));
+    let calls = 0;
+    const boundary = await waitForPreGapBoundary({
+      driver: driverSeam(),
+      readEvidence: () => {
+        calls += 1;
+        // The hub's deferred bookkeeping lands between the first and second
+        // poll; the first poll already sees the browser-observed loss.
+        if (calls === 2) writeFileSync(p, joinTraced([...before, guardClose("conn-1")]));
+        return targetPagingEvidence("local:t", p);
+      },
+      ...clockSeam(50),
+      timeoutMs: 1000,
+    });
+    expect(calls).toBe(2);
+    expect([...boundary.preGapConnections]).toEqual(["conn-1"]);
+    expect(boundary.preGapReads).toBe(1);
+  });
+
+  test("the boundary poll fails when the close record never arrives", async () => {
+    const p = fixture(
+      "issue-8154-close-record-missing.jsonl",
+      joinTraced([readRequest("conn-1", 1), readResponse("conn-1", 1, "cur-hist", history)]),
+    );
+    const seam = clockSeam(250);
+    await expect(
+      waitForPreGapBoundary({
+        driver: driverSeam(),
+        readEvidence: () => targetPagingEvidence("local:t", p),
+        ...seam,
+        timeoutMs: 1000,
+      }),
+    ).rejects.toThrow();
+    expect(seam.now()).toBeGreaterThanOrEqual(1000);
+  });
+
+  test("the boundary poll fails when no target read precedes the close", async () => {
+    const p = fixture("issue-8154-boundary-empty.jsonl", joinTraced([guardClose("conn-1")]));
+    await expect(
+      waitForPreGapBoundary({
+        driver: driverSeam(),
+        readEvidence: () => targetPagingEvidence("local:t", p),
+        ...clockSeam(50),
+        timeoutMs: 1000,
+      }),
+    ).rejects.toThrow();
+  });
+
+  test("every socket the guard closed is pre-gap, and an id without a hub generation is post-gap", () => {
+    // The guard closes every OPEN /rpc socket, so production can close more
+    // than one. The replacement reads between the two close records; a foreign
+    // connection id with no hub generation cannot be ordered by accept, so the
+    // boundary leaves it on the replacement side.
+    const p = fixture(
+      "issue-8154-multi-socket-boundary.jsonl",
+      joinTraced([
+        readRequest("conn-2", 1),
+        readResponse("conn-2", 1, "cur-old", history),
+        readRequest("conn-1", 1),
+        readResponse("conn-1", 1, "cur-hist", history),
+        guardClose("conn-1"),
+        readRequest("conn-4", 1),
+        readResponse("conn-4", 1, cursor, history),
+        guardClose("conn-3"),
+        readRequest("legacy-late", 1),
+        readResponse("legacy-late", 1, cursor, history),
+      ]),
+    );
+    const evidence = targetPagingEvidence("local:t", p);
+    expect([...preGapConnectionSet(evidence)].sort()).toEqual(["conn-1", "conn-2", "conn-3"]);
+  });
+
+  test("the replacement's read must itself carry the gap turn", () => {
+    const before = [
+      readRequest("conn-1", 1),
+      readResponse("conn-1", 1, "cur-hist", history),
+      guardClose("conn-1"),
+      readRequest("conn-2", 1),
+      readResponse("conn-2", 1, cursor, history),
+    ];
+    const p = fixture("issue-8154-gap-by-push.jsonl", joinTraced(before));
+    const pushed = targetPagingEvidence("local:t", p);
+    // The replacement read predates the gap turn, which reached the model by
+    // push: the applied model can hold it while no read carried it.
+    expect(reconnectReadCarriesText(pushed, preGapConnectionSet(pushed), gap.text)).toBe(false);
+    writeFileSync(
+      p,
+      joinTraced([...before, readRequest("conn-2", 2), readResponse("conn-2", 2, cursor, gap)]),
+    );
+    const read = targetPagingEvidence("local:t", p);
+    expect(reconnectReadCarriesText(read, preGapConnectionSet(read), gap.text)).toBe(true);
+  });
+
+  test("a read on a pre-gap connection does not count as the replacement's read", () => {
+    const p = fixture(
+      "issue-8154-pre-gap-read-carries-gap.jsonl",
+      joinTraced([
+        readRequest("conn-1", 1),
+        readResponse("conn-1", 1, "cur-hist", history),
+        guardClose("conn-1"),
+        readRequest("conn-1", 2),
+        readResponse("conn-1", 2, cursor, gap),
+        readRequest("conn-2", 1),
+        readResponse("conn-2", 1, cursor, history),
+      ]),
+    );
+    const evidence = targetPagingEvidence("local:t", p);
+    expect(reconnectReadCarriesText(evidence, preGapConnectionSet(evidence), gap.text)).toBe(false);
+  });
+
+  test("a delta read that applies the gap turn counts as the replacement's read", () => {
+    const p = fixture(
+      "issue-8154-delta-carries-gap.jsonl",
+      joinTraced([
+        readRequest("conn-1", 1),
+        readResponse("conn-1", 1, "cur-hist", history),
+        guardClose("conn-1"),
+        readRequest("conn-2", 1),
+        rec({
+          connection: "conn-2",
+          direction: H2B,
+          frame: {
+            id: 1,
+            result: {
+              deltaOnly: true,
+              changes: {
+                turns: [],
+                items: [{ turnId: gap.turnId, id: gap.itemId, type: "assistant", text: gap.text }],
+              },
+            },
+          },
+        }),
+      ]),
+    );
+    const evidence = targetPagingEvidence("local:t", p);
+    expect(reconnectReadCarriesText(evidence, preGapConnectionSet(evidence), gap.text)).toBe(true);
   });
 });
