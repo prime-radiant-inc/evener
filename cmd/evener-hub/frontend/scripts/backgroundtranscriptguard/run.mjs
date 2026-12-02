@@ -943,7 +943,7 @@ function reconnectValidator(before, evidence, applied = {}) {
 
 // waitForReconnectApplied polls the target's applied model against the
 // reconnect trace until they agree. The trace is re-read on every poll: the new
-// connection can issue its follow-up read after waitForNewTargetRead returned,
+// connection can issue its follow-up read after the applied model first matched,
 // and a frozen snapshot would keep composeReconnectWindow at the reconnect
 // read's window while the model already holds the merged turn, so the check
 // would fail for the whole wait.
@@ -2074,18 +2074,14 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   // Correlate the NEW connection's target authoritative read and its applied
   // replacement window/cursor: the entry route publishes the repository's
   // accepted model through its subscription, so poll for the applied window.
-  await waitForNewTargetRead({
-    driver,
-    preGapConnections,
-    readEvidence: () => targetPagingEvidence(SESSION_B),
-    timeoutMs: 30000,
-  });
+  // `appliedMatches` only holds when the trace already shows a read on a
+  // replacement connection, so this one wait covers both.
   const reconnectBefore = { readResponses: preGapReads, connections: [...preGapConnections] };
   const applied = await waitForReconnectApplied({
     before: reconnectBefore,
     readEvidence: () => targetPagingEvidence(SESSION_B),
     readDomain: () => readTargetDomain(driver, SESSION_B),
-    deadlineMs: driver.reactions.deadline(20000),
+    deadlineMs: driver.reactions.deadline(50000),
   });
   // The trace was re-read on every poll, so these are the final read set: a
   // follow-up read that landed after the first snapshot is composed here too.
@@ -2525,44 +2521,6 @@ async function openSessionInCurrentShell(driver, ref) {
     `(() => document.querySelector(${JSON.stringify(driver.composerSelector(ref))}) !== null ? true : null)()`,
     { label: `composer for ${ref}` },
   );
-}
-
-// waitForNewTargetRead waits for a target read on a connection the app opened
-// after the gap, returning refreshed evidence. A read count alone is not the
-// signal: an in-flight read on a pre-gap connection advances the count without
-// being the reconnect, and the reconnect read itself must be accepted even when
-// it already landed before the offline emulation.
-async function pollEvidence({ readEvidence, until, timeoutMs, pollMs, now = Date.now, sleep = delay }) {
-  const deadline = now() + timeoutMs;
-  let evidence = readEvidence();
-  while (!until(evidence) && now() < deadline) {
-    await sleep(pollMs);
-    evidence = readEvidence();
-  }
-  return evidence;
-}
-
-async function waitForNewTargetRead({
-  driver,
-  preGapConnections,
-  timeoutMs = 30000,
-  readEvidence,
-  now = Date.now,
-  sleep = delay,
-}) {
-  const startedAt = now();
-  const hasPostGapRead = (evidence) =>
-    (evidence.readConnections ?? []).some((connection) => !preGapConnections.has(connection));
-  const evidence = await pollEvidence({
-    readEvidence,
-    until: hasPostGapRead,
-    timeoutMs: driver.reactions.deadline(timeoutMs),
-    pollMs: 150,
-    now,
-    sleep,
-  });
-  if (hasPostGapRead(evidence)) driver.reactions.observe(now() - startedAt);
-  return evidence;
 }
 
 async function runJourney(driver, entryProduction = false, harnessUrl) {
@@ -3059,7 +3017,6 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
   let readResponses = 0;
   let subscribedRead = false;
   let lastReadOlderCursor = null;
-  let gapCloseOrdinal = null;
   const guardClosedConnections = [];
   const pageCursors = [];
   const pageWindows = [];
@@ -3071,10 +3028,9 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
   const readResponseDeltaOnly = [];
   const readResponseChanges = [];
   const pending = new Map();
-  for (const [ordinal, { connection, direction, event, error, frame }] of records.entries()) {
+  for (const { connection, direction, event, error, frame } of records) {
     if (!frame) {
       if (event === "close" && typeof error === "string" && error.includes(GAP_CLOSE_REASON)) {
-        if (gapCloseOrdinal === null) gapCloseOrdinal = ordinal;
         guardClosedConnections.push(connection);
       }
       continue;
@@ -3121,7 +3077,6 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
     subscribedRead,
     lastReadOlderCursor,
     readConnections,
-    gapCloseOrdinal,
     guardClosedConnections,
     readResponseCursors,
     readResponseWindows,
@@ -3163,9 +3118,8 @@ const connectionGeneration = (connection) => {
 // boundary fails the journey instead of silently treating every connection as
 // pre-gap.
 function preGapConnectionSet(evidence) {
-  const marker = evidence?.gapCloseOrdinal;
-  if (marker === null || marker === undefined) return null;
   const closed = evidence.guardClosedConnections ?? [];
+  if (closed.length === 0) return null;
   const connections = new Set(closed);
   const closedGenerations = closed.map(connectionGeneration).filter((generation) => generation !== null);
   const lastClosedGeneration = closedGenerations.length > 0 ? Math.max(...closedGenerations) : null;
@@ -3189,14 +3143,12 @@ function preGapConnectionSet(evidence) {
 // replacement connection.
 async function waitForPreGapBoundary({ driver, readEvidence, timeoutMs = 5000, now = Date.now, sleep = delay }) {
   const startedAt = now();
-  const evidence = await pollEvidence({
-    readEvidence,
-    until: (current) => preGapConnectionSet(current) !== null,
-    timeoutMs: driver.reactions.deadline(timeoutMs),
-    pollMs: 50,
-    now,
-    sleep,
-  });
+  const deadline = startedAt + driver.reactions.deadline(timeoutMs);
+  let evidence = readEvidence();
+  while (preGapConnectionSet(evidence) === null && now() < deadline) {
+    await sleep(50);
+    evidence = readEvidence();
+  }
   const preGapConnections = preGapConnectionSet(evidence);
   if (preGapConnections === null) {
     throw new Error("the guard-closed socket produced no trace close record; the pre-gap boundary is unknown");
@@ -3206,7 +3158,7 @@ async function waitForPreGapBoundary({ driver, readEvidence, timeoutMs = 5000, n
     throw new Error("no target read precedes the guard's socket close; the pre-gap boundary is empty");
   }
   driver.reactions.observe(now() - startedAt);
-  return { evidence, preGapConnections, preGapReads };
+  return { preGapConnections, preGapReads };
 }
 
 // reconnectReadCarriesText reports whether a read on a post-gap connection
@@ -3764,7 +3716,6 @@ export {
   transcriptState,
   waitForDisconnected,
   waitForEntryComparison,
-  waitForNewTargetRead,
   waitForPreGapBoundary,
   waitForProducerOperationApplied,
   waitForReconnectApplied,

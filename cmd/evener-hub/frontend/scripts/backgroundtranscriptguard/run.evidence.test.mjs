@@ -31,8 +31,8 @@ import {
   targetPagingEvidence,
   traceBytes,
   waitForEntryComparison,
-  waitForNewTargetRead,
   waitForPreGapBoundary,
+  waitForReconnectApplied,
 } from "./run.mjs";
 
 describe("renderer/native entry comparison convergence (#5024)", () => {
@@ -1091,26 +1091,52 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
     expect([...preGapConnectionSet(targetPagingEvidence("local:t", p))]).toEqual(["conn-1"]);
   });
 
-  test("waitForNewTargetRead polls past an in-flight pre-gap read and returns on the replacement's", async () => {
-    // Event ordering, not wall clock: the first sample carries a second read
-    // on the closed connection, the second carries the replacement's read.
+  test("the applied-model wait polls past an in-flight pre-gap read to the replacement's", async () => {
+    // Event ordering, not wall clock: the first sample carries only the closed
+    // connection's read, the second carries the replacement's read.
+    const window = [
+      {
+        turnId: history.turnId,
+        items: [
+          {
+            turnId: history.turnId,
+            id: history.itemId,
+            type: "assistant",
+            text: history.text,
+            output: "",
+            arguments: null,
+            status: "done",
+          },
+        ],
+      },
+    ];
+    const evidenceAt = (connections, cursors) => ({
+      readResponses: connections.length,
+      readConnections: connections,
+      readResponseCursors: cursors,
+      readResponseWindows: connections.map(() => window),
+      readResponseSnapshotLengths: connections.map(() => null),
+      readResponseGenerations: connections.map(() => null),
+      readResponseDeltaOnly: connections.map(() => false),
+      readResponseChanges: connections.map(() => null),
+    });
     const samples = [
-      { readResponses: 2, readConnections: ["conn-1"] },
-      { readResponses: 3, readConnections: ["conn-1", "conn-2"] },
+      evidenceAt(["conn-1"], ["cur-hist"]),
+      evidenceAt(["conn-1", "conn-2"], ["cur-hist", cursor]),
     ];
     let index = 0;
-    const observed = [];
     const seam = clockSeam(10);
-    const result = await waitForNewTargetRead({
-      driver: { reactions: { deadline: (ms) => ms, observe: (ms) => observed.push(ms) } },
-      preGapConnections: new Set(["conn-1"]),
+    const result = await waitForReconnectApplied({
+      before: { readResponses: 1, connections: ["conn-1"] },
       readEvidence: () => samples[Math.min(index++, samples.length - 1)],
+      readDomain: async () => appliedDomain(cursor, [history]),
+      deadlineMs: 1000,
+      pollMs: 10,
       ...seam,
-      timeoutMs: 1000,
     });
-    expect(result).toBe(samples[1]);
+    expect(result.evidence).toBe(samples[1]);
+    expect(result.check.appliedMatches).toBe(true);
     expect(index).toBe(2);
-    expect(observed).toEqual([10]);
   });
 
   test("the boundary poll waits for the hub's deferred close record", async () => {
