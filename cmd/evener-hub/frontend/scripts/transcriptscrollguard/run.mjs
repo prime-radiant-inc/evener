@@ -71,6 +71,10 @@ const READING_DRIFT_TOLERANCE_PX = 1;
 const FONT_VIEWPORT = { width: 382, height: 678, touch: true };
 const FONT_ANCHOR_TOP_PX = -23;
 const FONT_ANCHOR_DRIFT_TOLERANCE_PX = 2;
+// The reader mounted the way the phone mounts it: through the shell's focused
+// pane slot, so focusing another pane unmounts it the way Settings does.
+const PANE_FOCUS_URL = "transcriptscrollguard.html?paneHost=shell";
+const SETTINGS_PANE_ID = "transcriptscrollguard-settings";
 // The model's item count going into each request: 40 installed, then one 40-item
 // hidden page merged before each next ask. The third page's 5 items (one visible
 // reply, four hidden) make 125.
@@ -939,6 +943,93 @@ async function main() {
       } catch (error) {
         failures.push(`the text-size live-end hold: ${error instanceof Error ? error.message : String(error)}`);
       }
+      // #8025 on the route a phone actually takes to the size control: the
+      // reader's pane unmounts while Settings is focused, the size changes
+      // off-screen, and the same session comes back. The returning reader must
+      // see the entry they were on, at the same offset, in both directions.
+      try {
+        await navigateTo(page, `http://127.0.0.1:${vitePort}/${PANE_FOCUS_URL}`, BOOT);
+        await waitForFonts(send);
+        const roundTrip = JSON.parse(
+          await evaluate(send, "(async () => JSON.stringify(await window.runFontSizeAnchorHoldAcrossSettings()))()"),
+        );
+        console.log("text-size settings round trip", JSON.stringify(roundTrip));
+        if (roundTrip.errors.length > 0)
+          failures.push(`page errors during the text-size settings round trip: ${roundTrip.errors.join("; ")}`);
+        if (roundTrip.before.pill !== true) {
+          failures.push("the settings round-trip pass never left the live end (no new-content pill)");
+        }
+        if (Math.abs(roundTrip.before.anchorTop - FONT_ANCHOR_TOP_PX) > 1) {
+          failures.push(
+            `the settings round-trip pass did not place the reader's entry at ${FONT_ANCHOR_TOP_PX}px ` +
+              `(measured ${roundTrip.before.anchorTop}px)`,
+          );
+        }
+        for (const [name, away] of [
+          ["first", roundTrip.toSettings],
+          ["second", roundTrip.backToSettings],
+        ]) {
+          if (away.slot !== SETTINGS_PANE_ID || away.mounted) {
+            failures.push(
+              `the ${name} Settings focus left the reader mounted (slot ${away.slot}, mounted ${away.mounted}) - ` +
+                `the round trip is not exercising an unmount`,
+            );
+          }
+        }
+        for (const [leg, away, sample, size] of [
+          ["enlargement", roundTrip.enlargedWhileAway, roundTrip.afterEnlargement, "xl"],
+          ["shrink", roundTrip.shrunkWhileAway, roundTrip.afterShrink, "m"],
+        ]) {
+          if (away.applied !== size || away.slot !== SETTINGS_PANE_ID) {
+            failures.push(
+              `the ${leg} was not applied while the reader was unmounted ` +
+                `(applied ${away.applied}, slot ${away.slot})`,
+            );
+          }
+          if (sample.size !== size) {
+            failures.push(`the returning reader did not come back at text size ${size} (body says ${sample.size})`);
+          }
+          const drift = sample.anchorTop === null ? null : sample.anchorTop - roundTrip.before.anchorTop;
+          const sameEntry = sample.firstRowAnchorId === roundTrip.before.firstRowAnchorId;
+          if (drift === null || Math.abs(drift) > FONT_ANCHOR_DRIFT_TOLERANCE_PX || !sameEntry) {
+            const moved = drift === null ? "out of the rendered window" : `${drift}px`;
+            failures.push(
+              `returning from Settings after a text-size ${leg} moved the reader's entry ${moved} ` +
+                `(before ${roundTrip.before.anchorTop}px on ${roundTrip.before.firstRowAnchorId}, after ` +
+                `${sample.anchorTop}px on ${sample.firstRowAnchorId ?? "none"}, scrollTop ` +
+                `${roundTrip.before.scrollTop} -> ${sample.scrollTop}, scrollHeight ${roundTrip.before.scrollHeight} -> ` +
+                `${sample.scrollHeight}, pill ${sample.pill})`,
+            );
+          }
+        }
+        const liveRoundTrip = JSON.parse(
+          await evaluate(
+            send,
+            "(async () => JSON.stringify(await window.runFontSizeAnchorHoldAcrossSettingsAtLiveEnd()))()",
+          ),
+        );
+        console.log("text-size live-end settings round trip", JSON.stringify(liveRoundTrip));
+        if (liveRoundTrip.errors.length > 0)
+          failures.push(
+            `page errors during the text-size live-end settings round trip: ${liveRoundTrip.errors.join("; ")}`,
+          );
+        for (const [leg, away, sample] of [
+          ["enlargement", liveRoundTrip.enlargedWhileAway, liveRoundTrip.afterEnlargement],
+          ["shrink", liveRoundTrip.shrunkWhileAway, liveRoundTrip.afterShrink],
+        ]) {
+          if (away.slot !== SETTINGS_PANE_ID) {
+            failures.push(`the live-end ${leg} ran with the reader still focused (slot ${away.slot})`);
+          }
+          if (sample.pill || Math.abs(sample.bottomGap) > BOTTOM_TOLERANCE_PX) {
+            failures.push(
+              `returning from Settings after a text-size ${leg} left a reader at the live end ` +
+                `${sample.bottomGap}px off the true bottom (pill ${sample.pill}) - the live end must keep following`,
+            );
+          }
+        }
+      } catch (error) {
+        failures.push(`the text-size settings round trip: ${error instanceof Error ? error.message : String(error)}`);
+      }
       // Hand the shared viewport back to the desktop pass size for anything
       // appended after this scenario.
       await applyViewport(send, VIEWPORT);
@@ -966,7 +1057,9 @@ async function main() {
           `page's visible reply and exhaustion, while a settled overflowing compact control made no request on open; ` +
           `all ${MID_PASS_UNMOUNT_WAITS.length} post-settle waits named a pane that unmounted under them; ` +
           `a reader scrolled back into history kept the same entry at the same offset through text-size changes ` +
-          `in both directions while a reader at the live end stayed at the true bottom`,
+          `in both directions while a reader at the live end stayed at the true bottom, and a reader who left the ` +
+          `transcript for Settings and came back kept the same entry at the same offset through text-size changes ` +
+          `in both directions while a live-end reader returned to the true bottom`,
       );
     } else {
       for (const failure of failures) console.error(`transcriptscrollguard FAIL: ${failure}`);

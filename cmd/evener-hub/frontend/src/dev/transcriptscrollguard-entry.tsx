@@ -34,8 +34,10 @@ import type {
   Turn,
 } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "../panes/session";
+import "../panes/settings";
 import "../panes/transcript";
 import "../panes/welcome";
 import Session from "../panes/session/Session";
@@ -49,7 +51,9 @@ import { ClientProvider } from "../shell/clientContext";
 import { DockHost } from "../shell/DockHost";
 import { DockRegion } from "../shell/DockRegion";
 import { existingConversationPaneLifetime } from "../shell/paneLifetime";
-import { sourcePaneSessionRef, workspaceStore } from "../shell/workspace";
+import { paneFor } from "../shell/paneRegistry";
+import { PaneVisibilityContext } from "../shell/paneVisibility";
+import { sourcePaneSessionRef, useWorkspaceStore, workspaceStore } from "../shell/workspace";
 import { connectionStore } from "../stores/connection";
 import { type FontSizePref, prefsStore } from "../stores/prefs";
 import { threadsStore } from "../stores/threads";
@@ -123,6 +127,13 @@ const REPLACEMENT_REF = "local:transcriptscrollguard-replacement-target";
 // band's 2154px floor for this 718px port.
 const REPLACEMENT_TURNS = 24;
 const DOCK = SEARCH.get("dock") === "1" || STALL || PREPEND_PASS === "replacement";
+// Mounts the reader through the shell's own focused-pane slot (the registry
+// every host renders panes from, keyed by the workspace's focused pane id)
+// instead of the bare component, so a focus change unmounts the reader the
+// same way the Settings swap does.
+const PANE_FOCUS_HOST = SEARCH.get("paneHost") === "shell";
+const READER_PANE_ID = "transcriptscrollguard";
+const SETTINGS_PANE_ID = "transcriptscrollguard-settings";
 function fixtureIdentity() {
   if (ENDED) return { refSuffix: "-ended", idSuffix: "_ended", sessionSuffix: "_ended" };
   if (STALL) return { refSuffix: "-stall", idSuffix: "_stall", sessionSuffix: "" };
@@ -712,9 +723,19 @@ else if (DOCK) workspaceStore.getState().openPane("session", { ref: REF });
 else
   workspaceStore.setState({
     panes: [
-      { id: "transcriptscrollguard", type: READONLY ? "transcript" : "session", params: { ref: REF }, slot: "main" },
+      { id: READER_PANE_ID, type: READONLY ? "transcript" : "session", params: { ref: REF }, slot: "main" },
+      ...(PANE_FOCUS_HOST
+        ? [
+            {
+              id: SETTINGS_PANE_ID,
+              type: "settings" as const,
+              params: { section: "appearance" },
+              slot: "main" as const,
+            },
+          ]
+        : []),
     ],
-    focusedPaneId: "transcriptscrollguard",
+    focusedPaneId: READER_PANE_ID,
   });
 
 // The pass's own display detail, not the harness's: Chat hides reasoning rows
@@ -776,14 +797,37 @@ root.render(
           )}
         </>
       ) : READONLY ? (
-        <Transcript params={{ ref: REF }} paneId="transcriptscrollguard" focused={false} />
+        <Transcript params={{ ref: REF }} paneId={READER_PANE_ID} focused={false} />
+      ) : PANE_FOCUS_HOST ? (
+        <FocusedPaneSlot />
       ) : (
-        <Session params={{ ref: REF }} paneId="transcriptscrollguard" focused />
+        <Session params={{ ref: REF }} paneId={READER_PANE_ID} focused />
       )}
     </div>
     <Toast />
   </ClientProvider>,
 );
+
+// The shell's focused-pane slot, as the phone host renders it: one pane view
+// from the registry, keyed by the workspace's focused pane id, so a focus
+// change detaches the outgoing pane's whole tree. A pass that drives the focus
+// seam itself (focusPane) is the only thing that gets this mount.
+function FocusedPaneSlot() {
+  const panes = useWorkspaceStore((state) => state.panes);
+  const focusedPaneId = useWorkspaceStore((state) => state.focusedPaneId);
+  const pane = panes.find((candidate) => candidate.id === focusedPaneId);
+  if (pane === undefined) return null;
+  const Component = paneFor(pane.type).component;
+  return (
+    <div key={pane.id} data-focused-pane-slot={pane.id} style={{ height: "100%" }}>
+      <PaneVisibilityContext.Provider value>
+        <Suspense fallback={null}>
+          <Component params={pane.params} paneId={pane.id} focused />
+        </Suspense>
+      </PaneVisibilityContext.Provider>
+    </div>
+  );
+}
 
 // --- probes the runner drives over CDP -----------------------------------
 
@@ -1906,6 +1950,112 @@ async function runFontSizeAnchorHoldAtLiveEnd() {
   return { atEnd, endEnlarged, endShrunk, errors: pageErrors() };
 }
 
+// The same reader, but through the route a phone actually takes to Settings:
+// the shell focuses another pane, which unmounts the reader's whole tree, the
+// size changes while it is gone, and focusing the reader back remounts it.
+interface PaneFocusSample {
+  /** The pane id the shell's focused slot is showing. */
+  slot: string | null;
+  /** Whether the reader pane is mounted (its scroll port exists). */
+  mounted: boolean;
+}
+
+function paneFocusSample(): PaneFocusSample {
+  return {
+    slot: document.querySelector("[data-focused-pane-slot]")?.getAttribute("data-focused-pane-slot") ?? null,
+    mounted: findScrollElement() !== null,
+  };
+}
+
+// Focuses `id` through the workspace's own seam and waits for the slot to show
+// it, checking that the reader's mount state matches what the focus implies.
+async function focusPaneAndSettle(id: string, expectMounted: boolean, label: string): Promise<PaneFocusSample> {
+  workspaceStore.getState().focusPane(id);
+  const deadline = performance.now() + SETTLE_TRIPWIRE_MS;
+  for (;;) {
+    await nextFrame();
+    throwOnPageErrors(label);
+    const sample = paneFocusSample();
+    if (sample.slot === id && sample.mounted === expectMounted) return sample;
+    if (performance.now() > deadline) {
+      throw new Error(
+        `transcript harness: ${label} never reached focus ${id} (mounted ${expectMounted}); ${JSON.stringify(sample)}`,
+      );
+    }
+  }
+}
+
+// The size change itself, applied while the reader is unmounted and confirmed
+// on the document before anything mounts again.
+function applyFontSizeWhileAway(size: FontSizePref, label: string): { applied: FontSizePref; slot: string | null } {
+  prefsStore.getState().setFontSize(size);
+  const applied = document.body.dataset.fontSize as FontSizePref | undefined;
+  if (applied !== size) {
+    throw new Error(`transcript harness: ${label} did not apply text size ${size} while away (body says ${applied})`);
+  }
+  return { applied, slot: paneFocusSample().slot };
+}
+
+// Remounts the reader on the same thread and reads wherever it lands once the
+// sample holds still: the place a returning reader actually sees.
+async function returnToReader(label: string): Promise<FontAnchorSample> {
+  const mounted = await focusPaneAndSettle(READER_PANE_ID, true, `${label} reader`);
+  if (!mounted.mounted) throw new Error(`transcript harness: ${label} returned to an unmounted reader`);
+  return waitForStableSample(fontAnchorSample, label);
+}
+
+async function settleWhereverItIs(label: string): Promise<{ bottomGap: number; pill: boolean }> {
+  return waitForStableSample(() => {
+    const metrics = metricsFrom(requireScrollElement(label));
+    return { bottomGap: metrics.bottomGap, pill: metrics.pill };
+  }, label);
+}
+
+async function runFontSizeAnchorHoldAcrossSettings() {
+  const label = "the text-size settings round trip";
+  await waitForTranscriptSettled();
+  const before = await placeFontAnchor(FONT_ANCHOR_TOP);
+  const toSettings = await focusPaneAndSettle(SETTINGS_PANE_ID, false, `${label} settings`);
+  const enlargedWhileAway = applyFontSizeWhileAway("xl", `${label} enlargement`);
+  const afterEnlargement = await returnToReader(`${label} after enlargement`);
+  const backToSettings = await focusPaneAndSettle(SETTINGS_PANE_ID, false, `${label} second settings`);
+  const shrunkWhileAway = applyFontSizeWhileAway("m", `${label} shrink`);
+  const afterShrink = await returnToReader(`${label} after shrink`);
+  return {
+    before,
+    toSettings,
+    enlargedWhileAway,
+    afterEnlargement,
+    backToSettings,
+    shrunkWhileAway,
+    afterShrink,
+    errors: pageErrors(),
+  };
+}
+
+async function runFontSizeAnchorHoldAcrossSettingsAtLiveEnd() {
+  const label = "the text-size live-end settings round trip";
+  const atEnd = await settleAtLiveEnd(`${label} live end`);
+  const toSettings = await focusPaneAndSettle(SETTINGS_PANE_ID, false, `${label} settings`);
+  const enlargedWhileAway = applyFontSizeWhileAway("xl", `${label} enlargement`);
+  await focusPaneAndSettle(READER_PANE_ID, true, `${label} reader`);
+  const afterEnlargement = await settleWhereverItIs(`${label} after enlargement`);
+  const backToSettings = await focusPaneAndSettle(SETTINGS_PANE_ID, false, `${label} second settings`);
+  const shrunkWhileAway = applyFontSizeWhileAway("m", `${label} shrink`);
+  await focusPaneAndSettle(READER_PANE_ID, true, `${label} reader again`);
+  const afterShrink = await settleWhereverItIs(`${label} after shrink`);
+  return {
+    atEnd,
+    toSettings,
+    enlargedWhileAway,
+    afterEnlargement,
+    backToSettings,
+    shrunkWhileAway,
+    afterShrink,
+    errors: pageErrors(),
+  };
+}
+
 declare global {
   interface Window {
     endedPageState: typeof endedPageState;
@@ -1930,6 +2080,8 @@ declare global {
     runSplitTurnPrepend: typeof runSplitTurnPrepend;
     runFontSizeAnchorHold: typeof runFontSizeAnchorHold;
     runFontSizeAnchorHoldAtLiveEnd: typeof runFontSizeAnchorHoldAtLiveEnd;
+    runFontSizeAnchorHoldAcrossSettings: typeof runFontSizeAnchorHoldAcrossSettings;
+    runFontSizeAnchorHoldAcrossSettingsAtLiveEnd: typeof runFontSizeAnchorHoldAcrossSettingsAtLiveEnd;
   }
 }
 
@@ -1962,3 +2114,5 @@ window.runGalleryGrowthBelow = runGalleryGrowthBelow;
 window.runSplitTurnPrepend = runSplitTurnPrepend;
 window.runFontSizeAnchorHold = runFontSizeAnchorHold;
 window.runFontSizeAnchorHoldAtLiveEnd = runFontSizeAnchorHoldAtLiveEnd;
+window.runFontSizeAnchorHoldAcrossSettings = runFontSizeAnchorHoldAcrossSettings;
+window.runFontSizeAnchorHoldAcrossSettingsAtLiveEnd = runFontSizeAnchorHoldAcrossSettingsAtLiveEnd;
