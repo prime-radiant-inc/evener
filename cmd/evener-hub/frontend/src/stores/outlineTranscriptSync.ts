@@ -43,6 +43,7 @@ import {
 } from "./entryWriteAdmission";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { IOSQLiteTranscriptCachePort } from "./iosSQLiteTranscriptCache";
+import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
 import {
   TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS,
   type TranscriptCachePort,
@@ -58,17 +59,33 @@ export const OUTLINE_OPEN_LOOKUP_MS = TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS;
 
 const encoder = new TextEncoder();
 
-/** The native bridge on an iPhone host, IndexedDB on every other client. */
-function defaultTranscriptCachePort(): TranscriptCachePort {
-  return hasIPhoneSQLiteCache() ? new IOSQLiteTranscriptCachePort() : new IndexedDBTranscriptCachePort();
+/**
+ * Discards a superseded IndexedDB transcript cache when the native store takes
+ * over. The cache is derived, and the old database would otherwise keep the
+ * previous release's transcript copies on the device with no reader.
+ */
+function discardLegacyIndexedDBTranscriptCache(): void {
+  const indexedDB = globalThis.indexedDB;
+  if (indexedDB === undefined) return;
+  try {
+    indexedDB.deleteDatabase(SESSION_CACHE_DATABASE_NAME);
+  } catch {
+    // A cache cleanup failure must not stop the native store from loading.
+  }
 }
 
-let portFactory: () => TranscriptCachePort = defaultTranscriptCachePort;
+/** The native bridge on an iPhone host, IndexedDB on every other client. */
+function defaultTranscriptCachePort(): TranscriptCachePort {
+  if (!hasIPhoneSQLiteCache()) return new IndexedDBTranscriptCachePort();
+  discardLegacyIndexedDBTranscriptCache();
+  return new IOSQLiteTranscriptCachePort();
+}
+
 let portInstance: TranscriptCachePort | undefined;
 
 /** The one cache port this tab writes through. */
 export function currentTranscriptCachePort(): TranscriptCachePort {
-  portInstance ??= portFactory();
+  portInstance ??= defaultTranscriptCachePort();
   return portInstance;
 }
 
@@ -1416,5 +1433,4 @@ export function resetOutlineTranscriptSyncForTests(): void {
   suppressionReader = () => false;
   portInstance?.close();
   portInstance = undefined;
-  portFactory = defaultTranscriptCachePort;
 }

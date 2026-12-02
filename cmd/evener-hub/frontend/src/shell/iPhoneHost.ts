@@ -101,9 +101,7 @@ type HostMessage =
   | { type: "sharePlaced"; path: string; id: string }
   | { type: "editing" | "readingDocument" | "covered"; active: boolean }
   | { type: "shareDocument"; ref: string; path: string; namePath: string }
-  | { type: "haptic"; kind: "light" }
-  | { type: "transcriptCacheReq"; docNonce: string; id: string; op: string; payload: unknown }
-  | { type: "transcriptCacheReqChunk"; docNonce: string; id: string; index: number; total: number; data: string };
+  | { type: "haptic"; kind: "light" };
 
 interface HostWindow extends Window {
   ReactNativeWebView?: { postMessage(json: string): void };

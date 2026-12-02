@@ -8,6 +8,7 @@ import {
 } from "../../../../../mobile-native/src/hubWeb/transcriptCacheBridge";
 import { IOSQLiteTranscriptCachePort } from "./iosSQLiteTranscriptCache";
 import { currentTranscriptCachePort, resetOutlineTranscriptSyncForTests } from "./outlineTranscriptSync";
+import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
 import { MemoryTranscriptCachePort } from "./transcriptCachePort";
 
 const HUB = "hub-1";
@@ -494,5 +495,30 @@ describe("default transcript cache port selection", () => {
     vi.stubGlobal("IDBKeyRange", IDBKeyRange);
 
     expect(currentTranscriptCachePort().kind).toBe("indexeddb");
+  });
+
+  it("discards the legacy IndexedDB transcript database when adopting the native port", async () => {
+    const factory = new IDBFactory();
+    vi.stubGlobal("indexedDB", factory);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    await new Promise<void>((resolve, reject) => {
+      const request = factory.open(SESSION_CACHE_DATABASE_NAME, 4);
+      request.onupgradeneeded = () => request.result.createObjectStore("records");
+      request.onsuccess = () => {
+        request.result.close();
+        resolve();
+      };
+      request.onerror = () => reject(request.error);
+    });
+    expect((await factory.databases()).map((database) => database.name)).toContain(SESSION_CACHE_DATABASE_NAME);
+
+    resetOutlineTranscriptSyncForTests();
+    vi.stubGlobal("ReactNativeWebView", { postMessage: vi.fn() });
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSQLiteCache/1");
+    expect(currentTranscriptCachePort().kind).toBe("ios-sqlite");
+
+    await vi.waitFor(async () => {
+      expect((await factory.databases()).map((database) => database.name)).not.toContain(SESSION_CACHE_DATABASE_NAME);
+    });
   });
 });

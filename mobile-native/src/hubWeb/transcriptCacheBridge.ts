@@ -55,15 +55,10 @@ export interface HubTranscriptCacheBackend {
 	count(hubId: string): Promise<{ count: number | null }>;
 }
 
-/** A ready backend, or a loader the bridge calls on the first request. */
-export type HubTranscriptCacheBackendSource =
-	| HubTranscriptCacheBackend
-	| (() => Promise<HubTranscriptCacheBackend | undefined>);
-
 export interface TranscriptCacheBridgeOptions {
 	/** The trusted native hub id every backend call is bound to. */
 	hubId: string;
-	backend: HubTranscriptCacheBackendSource;
+	backend: HubTranscriptCacheBackend;
 	postMessage(message: Record<string, unknown>): void;
 	maxChunkBytes?: number;
 	chunkTtlMs?: number;
@@ -124,41 +119,6 @@ function requiredFence(value: unknown): CacheFence {
 		throw new Error("invalid fence");
 	}
 	return value as unknown as CacheFence;
-}
-
-function outcomeResult(value: unknown): { outcome: CacheWriteOutcome } {
-	if (typeof value === "string") return { outcome: value as CacheWriteOutcome };
-	if (isRecord(value) && typeof value.outcome === "string") {
-		return { outcome: value.outcome as CacheWriteOutcome };
-	}
-	throw new Error("invalid write outcome");
-}
-
-function bodiesResult(value: unknown): { bodies: Array<[string, CachedItemBody]> } {
-	if (value instanceof Map) {
-		return { bodies: [...value.entries()] as Array<[string, CachedItemBody]> };
-	}
-	if (isRecord(value) && Array.isArray(value.bodies)) {
-		return { bodies: value.bodies as Array<[string, CachedItemBody]> };
-	}
-	if (Array.isArray(value)) return { bodies: value as Array<[string, CachedItemBody]> };
-	throw new Error("invalid body result");
-}
-
-function clearResult(value: unknown): { committed: boolean; epoch: number } {
-	if (isRecord(value) && typeof value.committed === "boolean" && typeof value.epoch === "number") {
-		return { committed: value.committed, epoch: value.epoch };
-	}
-	throw new Error("invalid clear result");
-}
-
-function countResult(value: unknown): { count: number | null } {
-	if (value === undefined || value === null) return { count: null };
-	if (typeof value === "number") return { count: value };
-	if (isRecord(value) && (value.count === null || typeof value.count === "number")) {
-		return { count: value.count as number | null };
-	}
-	throw new Error("invalid count result");
 }
 
 /** The UTF-8 byte length of `text`, without allocating an encoded copy. */
@@ -231,28 +191,23 @@ async function dispatchOp(
 			return backend.getSession(hubId, requiredString(payload.cacheKey, "cacheKey"));
 		case "putOutline":
 			if (!isRecord(payload.write)) throw new Error("invalid write");
-			return outcomeResult(await backend.putOutline(hubId, payload.write as unknown as OutlineCacheWrite));
+			return backend.putOutline(hubId, payload.write as unknown as OutlineCacheWrite);
 		case "getBodies":
-			return bodiesResult(
-				await backend.getBodies(hubId, requiredString(payload.cacheKey, "cacheKey"), stringArray(payload.keys)),
-			);
+			return backend.getBodies(hubId, requiredString(payload.cacheKey, "cacheKey"), stringArray(payload.keys));
 		case "putBodies":
-			return outcomeResult(
-				await backend.putBodies(
-					hubId,
-					requiredString(payload.cacheKey, "cacheKey"),
-					bodyArray(payload.bodies),
-					requiredFence(payload.fence),
-					stringArray(payload.requestedRefs),
-				),
+			return backend.putBodies(
+				hubId,
+				requiredString(payload.cacheKey, "cacheKey"),
+				bodyArray(payload.bodies),
+				requiredFence(payload.fence),
+				stringArray(payload.requestedRefs),
 			);
 		case "deleteSessionsByRefs":
-			await backend.deleteSessionsByRefs(hubId, stringArray(payload.refs));
-			return { ok: true };
+			return backend.deleteSessionsByRefs(hubId, stringArray(payload.refs));
 		case "clear":
-			return clearResult(await backend.clear(hubId));
+			return backend.clear(hubId);
 		case "count":
-			return countResult(await backend.count(hubId));
+			return backend.count(hubId);
 		default:
 			throw new Error("unknown operation");
 	}
@@ -260,7 +215,7 @@ async function dispatchOp(
 
 class Bridge implements TranscriptCacheBridge {
 	readonly #hubId: string;
-	readonly #source: HubTranscriptCacheBackendSource;
+	readonly #backend: HubTranscriptCacheBackend;
 	readonly #postMessage: (message: Record<string, unknown>) => void;
 	readonly #maxChunkBytes: number;
 	readonly #chunkTtlMs: number;
@@ -268,13 +223,11 @@ class Bridge implements TranscriptCacheBridge {
 	readonly #now: () => number;
 	readonly #chunks = new Map<string, InboundChunks>();
 	#pendingBytes = 0;
-	#backendValue: HubTranscriptCacheBackend | undefined;
-	#backendPromise: Promise<HubTranscriptCacheBackend | undefined> | undefined;
 	#disposed = false;
 
 	constructor(options: TranscriptCacheBridgeOptions) {
 		this.#hubId = options.hubId;
-		this.#source = options.backend;
+		this.#backend = options.backend;
 		this.#postMessage = options.postMessage;
 		this.#maxChunkBytes = options.maxChunkBytes ?? TRANSCRIPT_CACHE_MAX_CHUNK_BYTES;
 		this.#chunkTtlMs = options.chunkTtlMs ?? TRANSCRIPT_CACHE_CHUNK_TTL_MS;
@@ -415,33 +368,12 @@ class Bridge implements TranscriptCacheBridge {
 	}
 
 	async #dispatch(docNonce: string, id: string, op: string, payload: Record<string, unknown>): Promise<void> {
-		const backend = await this.#backend();
-		if (backend === undefined) {
-			this.#sendError(docNonce, id, "cache backend unavailable");
-			return;
-		}
 		try {
-			const result = await dispatchOp(backend, this.#hubId, op, payload);
+			const result = await dispatchOp(this.#backend, this.#hubId, op, payload);
 			this.#send(docNonce, id, { ok: true, result });
 		} catch (error) {
 			this.#sendError(docNonce, id, messageOf(error));
 		}
-	}
-
-	async #backend(): Promise<HubTranscriptCacheBackend | undefined> {
-		if (this.#backendValue !== undefined) return this.#backendValue;
-		if (typeof this.#source !== "function") {
-			this.#backendValue = this.#source;
-			return this.#source;
-		}
-		this.#backendPromise ??= this.#source();
-		const value = await this.#backendPromise;
-		if (value === undefined) {
-			this.#backendPromise = undefined;
-			return undefined;
-		}
-		this.#backendValue = value;
-		return value;
 	}
 
 	#send(docNonce: string, id: string, envelope: ReplyEnvelope): void {
