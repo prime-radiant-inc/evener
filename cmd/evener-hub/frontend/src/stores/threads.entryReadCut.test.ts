@@ -21,7 +21,7 @@ afterEach(() => {
 });
 
 for (const bufferedRevision of [1, 2, 3, undefined]) {
-  test(`ordinary resync uses the response queue instead of replaying a pre-cut queue, buffered ${bufferedRevision ?? "none"}`, async () => {
+  test(`ordinary resync keeps the response queue over a pre-cut buffered queue, buffered ${bufferedRevision ?? "none"}`, async () => {
     const fake = new FakeClient("ready");
     const replacement = deferred<ThreadReadResponse>();
     let reads = 0;
@@ -56,14 +56,14 @@ for (const bufferedRevision of [1, 2, 3, undefined]) {
     await vi.waitFor(() => expect(threadsStore.getState().threads.get(ref)?.name).toBe("replacement"));
     expect(reads).toBe(2);
     expect(pendingThreadHydrationUpdatesForTests()).toHaveLength(0);
-    expect(threadsStore.getState().threads.get(ref)?.queue).toEqual(
-      bufferedRevision === 3 ? { revision: 3, preview: ["pre-cut"] } : { revision: 2, preview: ["snapshot"] },
-    );
+    // The response arrives after the buffered frame on the wire, so its
+    // snapshot already accounts for that frame's queue revision.
+    expect(threadsStore.getState().threads.get(ref)?.queue).toEqual({ revision: 2, preview: ["snapshot"] });
   });
 }
 
 for (const bufferedVersion of [0, 2]) {
-  test(`ordinary opening merges pre-cut recorded input by item version ${bufferedVersion}`, async () => {
+  test(`ordinary opening keeps response recorded input over a pre-cut version ${bufferedVersion}`, async () => {
     const fake = new FakeClient("ready");
     const read = deferred<ThreadReadResponse>();
     let generation: number | undefined;
@@ -108,13 +108,14 @@ for (const bufferedVersion of [0, 2]) {
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
     expect(pendingThreadHydrationUpdatesForTests()).toHaveLength(0);
     const recorded = threadsStore.getState().threads.get(ref)?.history?.turns[0]?.items[0];
-    expect(recorded?.version).toBe(bufferedVersion === 2 ? 2 : 1);
-    expect(recorded?.text).toBe(bufferedVersion === 2 ? "buffered version" : "read version one");
+    // The response cut represents every frame buffered before it.
+    expect(recorded?.version).toBe(1);
+    expect(recorded?.text).toBe("read version one");
   });
 }
 
 for (const authority of ["absent", "absent-with-delta", "response-owned", "recorded-covered"] as const) {
-  test(`ordinary opening accepts only an uncovered missing pre-cut overlay slot, authority ${authority}`, async () => {
+  test(`ordinary opening keeps the response cut over a pre-cut overlay slot, authority ${authority}`, async () => {
     const fake = new FakeClient("ready");
     const read = deferred<ThreadReadResponse>();
     let generation: number | undefined;
@@ -191,18 +192,14 @@ for (const authority of ["absent", "absent-with-delta", "response-owned", "recor
       expect(model?.overlay).not.toHaveProperty(slot.key);
       expect(model?.history?.turns[0]?.items[0]).toMatchObject({ text: "recorded overlay body", version: 1 });
       expect(JSON.stringify(model)).not.toContain("buffered overlay body");
+    } else if (authority === "response-owned") {
+      expect(model?.overlay?.[slot.key]?.item).toMatchObject({ text: "response overlay body" });
+      expect(JSON.stringify(model)).not.toContain("buffered overlay body");
     } else {
-      expect(model?.overlay?.[slot.key]?.item).toMatchObject({
-        text:
-          authority === "response-owned"
-            ? "response overlay body"
-            : authority === "absent-with-delta"
-              ? "buffered overlay body after delta"
-              : "buffered overlay body",
-      });
-      expect(JSON.stringify(model)).not.toContain(
-        authority === "response-owned" ? "buffered overlay body" : "response overlay body",
-      );
+      // The buffered slot and its delta are already represented by the
+      // response's missing recorded authority, so they do not republish.
+      expect(model?.overlay).not.toHaveProperty(slot.key);
+      expect(JSON.stringify(model)).not.toContain("buffered overlay body");
     }
   });
 }

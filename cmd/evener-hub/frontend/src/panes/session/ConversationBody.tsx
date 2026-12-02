@@ -27,7 +27,7 @@ import { workspaceStore } from "../../shell/workspace";
 import { controlsFor, recoveryFence } from "../../stores/liveControls";
 import { usePrefsStore } from "../../stores/prefs";
 import { ownerRetainedRef } from "../../stores/recoveryFence";
-import { threadsStore, useThreadsStore } from "../../stores/threads";
+import { threadsStore, useOutlineHydrator, useThreadsStore } from "../../stores/threads";
 import { transcriptDisplayStore, useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
 import { useThreadClaim } from "../../stores/useThreadModel";
 import { Button, Cadence, EmptyState, InlineNotice, type VirtualListHandle, VisuallyHidden } from "../../widgets";
@@ -58,6 +58,7 @@ import { useMarkSessionSeenOnOpen } from "./markSeen";
 import { NextNeedsYou, useNextNeedsYouMount } from "./NextNeedsYou";
 import { withoutActiveRecoveries } from "./pending/pendingMessageLiveEdge";
 import styles from "./session.module.css";
+import { useBodyHydratorRevision, useHydratedThreadModel } from "./transcript/bodyHydration";
 import { LivenessLine } from "./transcript/flow/LivenessLine";
 import { LoadOlderRow } from "./transcript/flow/LoadOlderRow";
 import { NewContentPill, newContentPillVisible } from "./transcript/flow/NewContentPill";
@@ -448,14 +449,17 @@ function LiveConversationBody({
     () => resolveEffectiveConfig({ local: displayLocal, hub: displayHub, layout: displayViewport }),
     [displayHub, displayLocal, displayViewport],
   );
+  const hydrator = useOutlineHydrator(ref);
+  const hydrationRevision = useBodyHydratorRevision(hydrator);
+  const hydratedModel = useHydratedThreadModel(model, hydrator);
   // One projector per mounted conversation, so a streamed delta reuses the
   // derivation it already paid for: only the streaming turn is re-projected
   // (see createTranscriptProjector). A projector holds its last model, so it
   // must not be shared across conversations.
   const projector = useMemo(() => createTranscriptProjector(), []);
   const projection = useMemo(
-    () => (model ? projector.project(model, displayConfig) : undefined),
-    [projector, model, displayConfig],
+    () => (hydratedModel ? projector.project(hydratedModel, displayConfig) : undefined),
+    [projector, hydratedModel, displayConfig],
   );
   // The seen divider is its own row (transcriptRows.ts), so the boundary has
   // to be known before the row list is built - and the same boundary the body
@@ -490,9 +494,10 @@ function LiveConversationBody({
             seenDividerTurnId: dividerTurnId,
             settlement,
             settlementMigrations,
+            hydrationRevision,
           }
         : undefined,
-    [projection, renderRows, anchorEntries, dividerTurnId, settlement, settlementMigrations],
+    [projection, renderRows, anchorEntries, dividerTurnId, settlement, settlementMigrations, hydrationRevision],
   );
 
   const openAtUnreadReplies = usePrefsStore((state) => state.openAtUnreadReplies);
@@ -694,7 +699,8 @@ function LiveConversationBody({
         ]}
       />
       <TranscriptBody
-        model={model}
+        model={hydratedModel ?? model}
+        hydrator={hydrator}
         config={displayConfig}
         preparedView={preparedView}
         surface="live"

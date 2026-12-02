@@ -7,8 +7,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { type TestThreadOverrides, testThread } from "../threadTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { foregroundHolds } from "./threadOwners";
 import { resetThreadsStoreForTests, threadsStore } from "./threads";
 import { useThreadClaim } from "./useThreadModel";
@@ -36,16 +36,16 @@ async function flushUntil(done: () => boolean, maxTurns = 50): Promise<void> {
   }
 }
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `thread-claim-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 afterEach(() => {
   resetThreadsStoreForTests();

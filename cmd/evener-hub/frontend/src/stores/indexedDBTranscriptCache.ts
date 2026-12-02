@@ -7,7 +7,7 @@ import type {
   OutlineCacheWrite,
 } from "@evener/appwire-client";
 import { IDBConnection, requestResult, transactionCompletion, tryAbortTransaction } from "./idbConnection";
-import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
+import { SESSION_CACHE_DATABASE_NAME, SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import type {
   EvictionBody,
   EvictionPlan,
@@ -33,7 +33,7 @@ import {
 } from "./transcriptCachePort";
 
 /** The v5 schema. v4's entry-cache stores are dropped, never migrated. */
-export const TRANSCRIPT_CACHE_DATABASE_VERSION = 5;
+export const TRANSCRIPT_CACHE_DATABASE_VERSION = SESSION_CACHE_DATABASE_VERSION;
 
 const CACHE_STATE_STORE = "cacheState";
 const REF_GENERATION_STORE = "refGenerations";

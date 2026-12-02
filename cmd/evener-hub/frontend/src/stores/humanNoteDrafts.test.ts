@@ -6,7 +6,6 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import {
   acknowledgeHumanNote,
   blurHumanNote,
@@ -14,9 +13,10 @@ import {
   syncHumanNote,
   useHumanNoteDraft,
 } from "./humanNoteDrafts";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
+import { setTranscriptCachePortForTests, transcriptCacheHubScope } from "./outlineTranscriptSync";
 import { resetPanelStoreEvictionForTests } from "./panelStoreEviction";
-import { SessionEntryCache } from "./sessionEntryCache";
 import { holdIndexedDBEvent } from "./testing/stalledIndexedDB";
 import {
   resetThreadsStoreForTests,
@@ -28,7 +28,7 @@ import {
 import { flushIndexedDBUntil } from "./threadsSessionActionsTestUtils";
 
 let storage: MutationOutboxIndexedDB;
-let entryCache: SessionEntryCache;
+let entryCache: IndexedDBTranscriptCachePort;
 beforeEach(async () => {
   resetPanelStoreEvictionForTests();
   resetWorkspaceStoreForTests();
@@ -39,13 +39,13 @@ beforeEach(async () => {
   vi.stubGlobal("IDBKeyRange", IDBKeyRange);
   storage = new MutationOutboxIndexedDB({ indexedDB });
   setMutationStorageForTests(storage);
-  entryCache = new SessionEntryCache({
+  entryCache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `human-note-drafts-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(entryCache);
-  await entryCache.getClearEpoch();
+  setTranscriptCachePortForTests(entryCache);
+  await entryCache.readFence(transcriptCacheHubScope(), ["ref-a"]);
 });
 afterEach(() => {
   cleanup();

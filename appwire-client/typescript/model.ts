@@ -778,6 +778,8 @@ export interface CachedSessionHeader {
   model: string;
   imageSessionId?: string;
   olderCursor?: string;
+  /** The live overlay a cache-only open paints until the socket answers. */
+  overlay?: Record<string, OverlayItem>;
   savedAt: number;
 }
 
@@ -812,6 +814,10 @@ export interface CachedOutlineItem {
   readonly transcriptKey: string;
   readonly position: ThreadItemPosition;
   readonly version: number;
+  /** The item's text was omitted by the wire, so an empty text is not authoritative. */
+  readonly textOmitted?: boolean;
+  /** The item carries identity and ordering only; a later page brings its body. */
+  readonly identityOnly?: boolean;
   readonly item: ItemModel;
 }
 

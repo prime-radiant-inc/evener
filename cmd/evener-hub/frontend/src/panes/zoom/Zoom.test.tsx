@@ -538,14 +538,15 @@ test("a rebound scope rejects its stale model name and transcript until a matchi
       ),
     );
     await waitFor(() => expect(currentParams().ref).toBe("root"));
-    expect(threadsStore.getState().threads.get("root")).toMatchObject({ name: staleTitle, imageSessionId: "old-root" });
+    // The durable cache owns a released ref's snapshot; v5 keeps no in-memory
+    // model, so the stale title and transcript have nothing left to render.
+    expect(threadsStore.getState().threads.get("root")).toBeUndefined();
     const rootColumn = cascadeScope("root", "cascade-column");
     expect.soft(within(rootColumn).getByRole("heading", { level: 3 }).textContent).toBe(navigationTitle);
     expect.soft(rootColumn.getAttribute("aria-label")).toBe(navigationTitle);
     expect(screen.queryByText("root content old-root")).toBeNull();
     expect(screen.queryByText("child content child-id")).toBeNull();
     expect(childView.alive).toBe(false);
-    expect(retainedTranscriptReadView(conversationPaneLifetime(currentPane()), "root", "session").readable).toBe(false);
   } finally {
     const read = response("root");
     await act(async () => held.resolve({ ...read, thread: { ...read.thread, name: liveTitle } }));

@@ -150,6 +150,7 @@ test.each([
   if (!identity) throw new Error("Missing canonical identity");
   expect(identity.id).toBe(body.id);
   expect(identity.text).toBe("");
+  expect(identity.bodyOmitted).toBe(true);
   expect(itemTextPresence(identity)).toBe("omitted");
   expect(identity.argumentsJSON).toBeUndefined();
   expect(identity.source).toBe(metadata.type === "steering" ? metadata.source : undefined);

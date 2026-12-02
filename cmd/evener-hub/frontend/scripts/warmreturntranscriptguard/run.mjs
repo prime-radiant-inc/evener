@@ -234,23 +234,23 @@ function structuralStateExpr(ref, identity = null) {
   })()`;
 }
 
-// PARK_EXPR patches only the entry cache's durable window read, so the local
+// PARK_EXPR patches only the outline cache's durable session lookup, so the local
 // restore's pre-restore publication is deterministic. It is harness
 // instrumentation of a production object; no product module is modified. The
 // committed frames themselves are sampled from Node (startStructuralSampler),
 // where the sampling cadence cannot be throttled by the page's own timers.
 const PARK_EXPR = `(async () => {
-  const cache = await import("/src/stores/sessionEntryCache.ts");
+  const cache = await import("/src/stores/indexedDBTranscriptCache.ts");
   let gate = null;
-  const proto = cache.SessionEntryCache.prototype;
-  if (proto.__warmReturnRealWindow === undefined) {
-    proto.__warmReturnRealWindow = proto.getLatestWindow;
-    proto.getLatestWindow = function (...args) {
+  const proto = cache.IndexedDBTranscriptCachePort.prototype;
+  if (proto.__warmReturnRealSession === undefined) {
+    proto.__warmReturnRealSession = proto.getSessionByRef;
+    proto.getSessionByRef = function (...args) {
       const armed = gate;
-      if (armed === null) return proto.__warmReturnRealWindow.apply(this, args);
+      if (armed === null) return proto.__warmReturnRealSession.apply(this, args);
       return new Promise((resolve, reject) => {
         armed.parked += 1;
-        armed.pending.push(() => proto.__warmReturnRealWindow.apply(this, args).then(resolve, reject));
+        armed.pending.push(() => proto.__warmReturnRealSession.apply(this, args).then(resolve, reject));
       });
     };
   }

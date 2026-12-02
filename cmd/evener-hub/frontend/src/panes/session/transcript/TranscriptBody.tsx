@@ -1,10 +1,23 @@
-import type { ItemModel, ThreadModel, TranscriptDisplayConfigV1, TranscriptProjection } from "@evener/appwire-client";
-import { configFingerprint, projectThread, scopedDisclosureId } from "@evener/appwire-client";
+import type {
+  ItemModel,
+  ThreadItemPosition,
+  ThreadModel,
+  TranscriptDisplayConfigV1,
+  TranscriptProjection,
+} from "@evener/appwire-client";
+import {
+  configFingerprint,
+  itemIsIdentityOnly,
+  itemTextPresence,
+  projectThread,
+  scopedDisclosureId,
+} from "@evener/appwire-client";
 import type { ReactNode, RefObject } from "react";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
-import { type BodyHydrator, layerHydratedTurns } from "../../../stores/bodyHydrator";
+import type { BodyHydrator } from "../../../stores/bodyHydrator";
+import { prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import {
   createTranscriptRenderContext,
@@ -21,7 +34,7 @@ import {
   migrateDisclosureChoice,
 } from "../../../widgets/disclosure/disclosureStore";
 import { modelLabel } from "../chrome/statusFormat";
-import { BodyHydrationProvider, useBodyHydratorRevision } from "./bodyHydration";
+import { BodyHydrationProvider, useBodyHydratorRevision, useHydratedThreadModel } from "./bodyHydration";
 import { exchangeClosersFor } from "./exchangeClosers";
 import { exchangeOpenersFor } from "./exchangeOpeners";
 import { FlowOverlay } from "./flow/FlowOverlay";
@@ -81,10 +94,42 @@ const SCAFFOLD_SYSTEM_KINDS: ReadonlySet<string> = new Set([
   "memory-context",
 ]);
 
+// A restored outline row can record its missing body client-side instead of
+// on the wire: cache skeletons carry the omitted-text marker, and
+// identity-only rows carry nothing else. Both must hydrate like a row whose
+// read set bodyOmitted, or a cached transcript shows empty prose forever.
+function itemBodyOmitted(item: ItemModel): boolean {
+  if (item.bodyOmitted === true) return true;
+  return itemTextPresence(item) === "omitted" || itemIsIdentityOnly(item);
+}
+
 function disclosurelessHydrationItem(item: ItemModel): boolean {
-  if (item.bodyOmitted !== true) return false;
+  if (!itemBodyOmitted(item)) return false;
   if (item.type === "userMessage" || item.type === "agentMessage" || item.type === "steering") return true;
   return item.type === "systemMessage" && !SCAFFOLD_SYSTEM_KINDS.has(item.eventKind ?? "");
+}
+
+function rowItemPosition(row: TranscriptBodyRow | undefined): ThreadItemPosition | undefined {
+  if (row === undefined) return undefined;
+  switch (row.kind) {
+    case "item":
+      return row.item.position;
+    case "toolRun":
+      return row.run.entries[0]?.item.position;
+    case "systemGroup":
+      return row.items[0]?.position;
+    default:
+      return undefined;
+  }
+}
+
+/** The position of the first row at or below `from` that carries an item. */
+function firstVisiblePosition(rows: readonly TranscriptBodyRow[], from: number): ThreadItemPosition | undefined {
+  for (let index = Math.max(0, from); index < rows.length; index += 1) {
+    const position = rowItemPosition(rows[index]);
+    if (position !== undefined) return position;
+  }
+  return undefined;
 }
 
 // The end inset row: the phone's floating composer overlays the transcript's
@@ -194,6 +239,8 @@ export interface TranscriptBodyProps {
      */
     settlement?: StreamSettlementMap;
     settlementMigrations?: readonly StreamSettlement[];
+    /** Hydrator revision that `projection` and `rows` already layered. */
+    hydrationRevision?: number;
   };
   surface: "live" | "readOnly" | "preview";
   disclosureScope: string;
@@ -334,41 +381,23 @@ export function TranscriptBody({
   const sourcePaneId = explicitSourcePaneId ?? inheritedSourcePaneId;
   const focusFallbackRef = useRef<HTMLElement>(null);
   const hydrationRevision = useBodyHydratorRevision(hydrator);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a hydration revision invalidates the layering even though the hydrator identity stays stable
-  const hydratedModel = useMemo(() => {
-    if (hydrator === undefined) return model;
-    const turns = layerHydratedTurns(model.turns, hydrator);
-    const historyTurns = model.history === undefined ? undefined : layerHydratedTurns(model.history.turns, hydrator);
-    const turnsChanged = turns !== model.turns;
-    const historyChanged = model.history !== undefined && historyTurns !== model.history.turns;
-    if (!turnsChanged && !historyChanged) return model;
-    return {
-      ...model,
-      turns,
-      ...(model.history === undefined || historyTurns === undefined
-        ? {}
-        : { history: { ...model.history, turns: historyTurns } }),
-    };
-  }, [model, hydrator, hydrationRevision]);
+  const preparedHydrated =
+    preparedView !== undefined && (hydrator === undefined || preparedView.hydrationRevision === hydrationRevision);
+  const hydratedModel = useHydratedThreadModel(model, preparedHydrated ? undefined : hydrator) ?? model;
   const entities = useEntityView(sessionRef ?? model.ref, hydratedModel);
   const projection = useMemo(
-    () =>
-      hydrator === undefined
-        ? (preparedView?.projection ?? projectThread(model, config))
-        : projectThread(hydratedModel, config),
-    [preparedView, model, config, hydrator, hydratedModel],
+    () => (preparedHydrated ? preparedView.projection : projectThread(hydratedModel, config)),
+    [preparedHydrated, preparedView, hydratedModel, config],
   );
-  const preparedRowsMatch =
-    hydrator === undefined && preparedView !== undefined && preparedView.seenDividerTurnId === showSeenDividerTurnId;
+  const preparedRowsMatch = preparedHydrated && preparedView.seenDividerTurnId === showSeenDividerTurnId;
   const rows = useMemo(() => {
-    if (preparedView === undefined || hydrator !== undefined)
-      return transcriptRowsForProjection(projection, showSeenDividerTurnId);
+    if (!preparedHydrated) return transcriptRowsForProjection(projection, showSeenDividerTurnId);
     // Reuse the caller's rows whenever they were already derived for the same
-    // seen-divider boundary; otherwise re-derive so the rendered list carries
-    // the exact divider state the caller asked for.
+    // seen-divider boundary and hydration revision; otherwise re-derive so the
+    // rendered list carries the exact divider state the caller asked for.
     if (preparedRowsMatch) return preparedView.rows;
     return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId);
-  }, [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId, hydrator]);
+  }, [preparedHydrated, preparedView, preparedRowsMatch, projection, showSeenDividerTurnId]);
   // Source item ids from the projector plus the stable keys of the
   // disclosures the rendered rows actually own, so the Full-view baseline
   // reaches every disclosure on screen.
@@ -458,9 +487,19 @@ export function TranscriptBody({
   // disclosure hydrates slightly beyond it. Everything else stays outline
   // only, so a collapsed transcript costs zero body reads.
   const requestViewportHydration = () => {
-    if (hydrator === undefined) return;
     const range = listRef?.current?.getVisibleRange();
     if (range === null || range === undefined) return;
+    // Crossing the midpoint of the oldest loaded outline chunk pages in the
+    // chunk above it; the store deduplicates per chunk, so the readable
+    // pre-render scan below and every later layout share one request.
+    // A list that has not scrolled yet is still settling its first paint; the
+    // live surface anchors to the end after mount, so only a reader who has
+    // moved the port can be said to be reading at the midpoint.
+    const port = listRef?.current?.getScrollElement();
+    if (listRef?.current?.isLayoutCurrent() === true && port !== null && port !== undefined && port.scrollTop > 0) {
+      prefetchOlderOutlineAtMidpoint(sessionRef ?? model.ref, model, firstVisiblePosition(rows, range.startIndex));
+    }
+    if (hydrator === undefined) return;
     const disclosureless: ItemModel[] = [];
     const expanded: ItemModel[] = [];
     const scan = (from: number, to: number, collect: (item: ItemModel) => void) => {
@@ -468,9 +507,10 @@ export function TranscriptBody({
       const end = Math.min(rows.length - 1, to);
       for (let index = start; index <= end; index += 1) {
         const row = rows[index];
-        if (row?.kind !== "item") continue;
+        if (row === undefined) continue;
+        if (row.kind !== "item") continue;
         const item = row.item;
-        if (item.bodyOmitted !== true || hydrator.bodyFor(item) !== undefined) continue;
+        if (!itemBodyOmitted(item) || hydrator.bodyFor(item) !== undefined) continue;
         collect(item);
       }
     };

@@ -1,5 +1,4 @@
 import { backgroundTranscriptOptions } from "./backgroundTranscriptOptions";
-import type { SessionEntryCache } from "./sessionEntryCache";
 import { TranscriptPayloadBudget } from "./transcriptPayloadBudget";
 
 /**
@@ -303,18 +302,19 @@ export class EntryWriteAdmission {
   }
 }
 
-const admissionsByCache = new WeakMap<SessionEntryCache, EntryWriteAdmission>();
-
 /**
- * The admission shared by every entry repository writing through the same
- * cache. It is created lazily so the pending limit is read from the options
- * installed when the store (or a test) builds its first repository.
+ * The one admission the outline cache's live write path runs through. It is
+ * created lazily so the pending limit is read from the options installed when
+ * the store (or a test) first writes.
  */
-export function entryWriteAdmissionFor(cache: SessionEntryCache): EntryWriteAdmission {
-  let admission = admissionsByCache.get(cache);
-  if (!admission) {
-    admission = new EntryWriteAdmission(backgroundTranscriptOptions().pendingBytes);
-    admissionsByCache.set(cache, admission);
-  }
-  return admission;
+let sharedAdmission: EntryWriteAdmission | undefined;
+
+export function outlineWriteAdmission(): EntryWriteAdmission {
+  sharedAdmission ??= new EntryWriteAdmission(backgroundTranscriptOptions().pendingBytes);
+  return sharedAdmission;
+}
+
+/** @internal Drops the shared admission so a test starts from a clean budget. */
+export function resetOutlineWriteAdmissionForTests(): void {
+  sharedAdmission = undefined;
 }

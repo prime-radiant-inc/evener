@@ -25,12 +25,12 @@ import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/to
 import { resetWorkspaceStoreForTests, workspaceStore } from "../shell/workspace";
 import { AttachmentPreviewUrlCache, attachmentPreviewUrls } from "./attachmentHydration";
 import { resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { editHumanNote, syncHumanNote, useHumanNoteDraft } from "./humanNoteDrafts";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import type { MutationRecoveryRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
   emitAtResponseCut,
   markResponseCut,
@@ -62,7 +62,7 @@ import {
 
 let restoreHydrationRetryScheduler: (() => void) | null = null;
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 
 beforeEach(async () => {
   resetConnectionStoreForTests();
@@ -81,12 +81,12 @@ beforeEach(async () => {
   // The original mutation-database reset runs only on this imported fake IDB.
   expect(indexedDB).toBeInstanceOf(IDBFactory);
   await deleteMutationDatabase();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `session-actions-entry-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 
 afterEach(() => {

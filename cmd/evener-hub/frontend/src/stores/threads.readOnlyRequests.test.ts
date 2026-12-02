@@ -6,23 +6,23 @@ import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { resetThreadsStoreForTests, threadsStore } from "./threads";
 import { ConflictError } from "./threadsErrors";
 
 // These direct read-only RPCs exercise the real store client/readiness path,
 // not transcript acquisition. No route selector is installed.
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `read-only-requests-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 afterEach(() => {
   resetThreadsStoreForTests();

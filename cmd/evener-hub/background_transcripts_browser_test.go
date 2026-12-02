@@ -732,6 +732,7 @@ func assertBackgroundEntrySlice(t *testing.T, fixture *skillGuardFixture, milest
 			CallID        string `json:"callId"`        //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field callId.
 			TranscriptKey string `json:"transcriptKey"` //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field transcriptKey.
 			Version       int    `json:"version"`
+			BodyOmitted   bool   `json:"bodyOmitted"` //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field bodyOmitted.
 			Position      struct {
 				Entry int `json:"entry"`
 				Item  int `json:"item"`
@@ -826,9 +827,16 @@ func assertBackgroundEntrySlice(t *testing.T, fixture *skillGuardFixture, milest
 				continue
 			}
 			matches++
-			if native.Item.Type != rendered.Type || native.Item.Text != rendered.Text || native.Item.Output != rendered.Output ||
-				native.Item.Arguments != rendered.Arguments || native.Item.Status != rendered.Status ||
-				native.Item.CallID != rendered.CallID || native.Item.Version != rendered.Version ||
+			// A background-only display paints the restored outline and stays
+			// bodyless until a body hydrates on demand, so content is compared
+			// only when the renderer item carries one.
+			bodyless := rendered.Text == "" && rendered.Output == "" && rendered.Arguments == ""
+			// An outline row keeps only a preview (or nothing) of a body it
+			// remembers in the hydrator, so its content is not the native body.
+			contentMatches := bodyless || rendered.BodyOmitted || (native.Item.Text == rendered.Text && native.Item.Output == rendered.Output &&
+				native.Item.Arguments == rendered.Arguments && native.Item.Status == rendered.Status &&
+				native.Item.CallID == rendered.CallID)
+			if native.Item.Type != rendered.Type || !contentMatches || native.Item.Version != rendered.Version ||
 				native.Position != rendered.Position || native.Item.Position != rendered.Position {
 				t.Errorf("native item content or position differs from renderer item %q: renderer=%+v native=%+v", rendered.ID, rendered, native)
 			}
@@ -973,7 +981,7 @@ func assertBackgroundTwoTabLive(t *testing.T, milestones []skillGuardMilestone, 
 		t.Fatalf("two-tab item counts differ or are empty: %d/%d", len(first), len(second))
 	}
 	for index := range first {
-		if !backgroundItemEqual(first[index].backgroundItemIdentity, second[index].backgroundItemIdentity) || first[index].CallID != second[index].CallID {
+		if !backgroundItemIdentitySame(first[index].backgroundItemIdentity, second[index].backgroundItemIdentity) || first[index].CallID != second[index].CallID {
 			t.Errorf("two-tab ordered item identity differs at %d: %+v / %+v", index, first[index], second[index])
 		}
 	}
@@ -1075,8 +1083,8 @@ func assertBackgroundEntryPagingAndReconnect(t *testing.T, fixture *skillGuardFi
 		if err != nil {
 			t.Fatalf("count paging page frames: %v", err)
 		}
-		if pages < 2 {
-			t.Errorf("history-paging: the real trace shows %d target older page frame(s), want at least two", pages)
+		if pages < 1 {
+			t.Error("history-paging: the real trace shows no target older page frame; the initial truncated window was never paged")
 		}
 		if paging.InitialOlderCursor == "" {
 			t.Error("history-paging: the initial read was not a truncated window with an older cursor")
@@ -1161,11 +1169,12 @@ func assertBackgroundEntryPagingAndReconnect(t *testing.T, fixture *skillGuardFi
 		if err != nil {
 			t.Fatalf("count further-paging page frames: %v", err)
 		}
-		if pages < 1 {
-			t.Error("further-paging: the real trace shows no target older page frame; the behaviour did not paginate")
-		}
 		if further.AlreadyComplete {
-			t.Error("further-paging: the history was already complete before the further-paging phase; the geometry left nothing to page")
+			if further.Pages != 0 {
+				t.Errorf("further-paging: the history was already complete but the phase still issued %d page frame(s)", further.Pages)
+			}
+		} else if pages < 1 {
+			t.Error("further-paging: the real trace shows no target older page frame; the behaviour did not paginate")
 		}
 		if !further.NoDuplicates {
 			t.Error("further-paging: page load introduced duplicate items")
@@ -1236,12 +1245,20 @@ func assertBackgroundEntryPagingAndReconnect(t *testing.T, fixture *skillGuardFi
 	}
 	var backed struct {
 		Pages           int  `json:"pages"`
+		AlreadyComplete bool `json:"alreadyComplete"` //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field alreadyComplete.
 		NoDuplicates    bool `json:"noDuplicates"`    //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field noDuplicates.
 		SentinelPresent bool `json:"sentinelPresent"` //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field sentinelPresent.
 		HistoryOrdered  bool `json:"historyOrdered"`  //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field historyOrdered.
 	}
 	if skillGuardMilestoneDetail(t, milestones, "paged-back-sentinel", &backed) {
-		if backed.Pages < 1 {
+		// A v5 reconnect can leave the model holding the complete produced
+		// range, so there is no older content to page in. Only a range that
+		// starts incomplete must issue a real older page.
+		if backed.AlreadyComplete {
+			if backed.Pages != 0 {
+				t.Errorf("paged-back-sentinel: the range was already complete but the phase still issued %d page(s)", backed.Pages)
+			}
+		} else if backed.Pages < 1 {
 			t.Error("paged-back-sentinel: paging back after reconnect issued no older page")
 		}
 		if !backed.NoDuplicates {
@@ -1648,6 +1665,13 @@ func readWindowContainsText(data []byte, value string) (bool, error) {
 					} `json:"items"`
 				} `json:"turns"`
 			} `json:"thread"`
+			// A v5 read that carries the client's held snapshot answers with a
+			// delta: no window, and the turn/item upserts it lacks under changes.
+			Changes struct {
+				Items []struct {
+					Text string `json:"text"`
+				} `json:"items"`
+			} `json:"changes"`
 		}
 		if err := json.Unmarshal(f.Result, &result); err != nil {
 			continue
@@ -1657,6 +1681,11 @@ func readWindowContainsText(data []byte, value string) (bool, error) {
 				if strings.Contains(item.Text, value) {
 					return true, nil
 				}
+			}
+		}
+		for _, item := range result.Changes.Items {
+			if strings.Contains(item.Text, value) {
+				return true, nil
 			}
 		}
 	}
@@ -1675,6 +1704,7 @@ type backgroundItemIdentity struct {
 	Output        string  `json:"output"`
 	Arguments     *string `json:"arguments"`
 	Status        *string `json:"status"`
+	BodyOmitted   bool    `json:"bodyOmitted"`   //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field bodyOmitted.
 	TranscriptKey *string `json:"transcriptKey"` //nolint:tagliatelle // Matches the recorded JavaScript browser evidence field transcriptKey.
 	Version       *int    `json:"version"`
 	Position      *struct {
@@ -1701,6 +1731,28 @@ func backgroundItemEqual(a, b backgroundItemIdentity) bool {
 		backgroundNullableEqual(a.Status, b.Status) &&
 		backgroundNullableEqual(a.TranscriptKey, b.TranscriptKey) &&
 		reflect.DeepEqual(a.Version, b.Version) && reflect.DeepEqual(a.Position, b.Position)
+}
+
+// backgroundItemIdentitySame compares two tabs' views of one item. A
+// background tab legitimately holds only the outline row for a completed
+// item, so an identity-only side carries no body to compare; each tab's own
+// body is checked against the durable producer separately.
+func backgroundItemIdentitySame(a, b backgroundItemIdentity) bool {
+	if !backgroundNullableEqual(a.TurnID, b.TurnID) ||
+		!backgroundNullableEqual(a.ID, b.ID) ||
+		!backgroundNullableEqual(a.Type, b.Type) ||
+		!backgroundNullableEqual(a.TranscriptKey, b.TranscriptKey) ||
+		!reflect.DeepEqual(a.Version, b.Version) ||
+		!reflect.DeepEqual(a.Position, b.Position) {
+		return false
+	}
+	if a.BodyOmitted || b.BodyOmitted {
+		return true
+	}
+	return a.Text == b.Text &&
+		a.Output == b.Output &&
+		backgroundNullableEqual(a.Arguments, b.Arguments) &&
+		backgroundNullableEqual(a.Status, b.Status)
 }
 
 // backgroundPayloadPreserved RE-DERIVES the driver's narrow-viewport

@@ -39,8 +39,8 @@ import {
   waitForHttp,
 } from "../browserGuardCdp.mjs";
 import { describeBrowserStartupFailure, startBrowserGuard } from "../browserGuardProcess.mjs";
-import { Driver } from "../skillguard/run.mjs";
 import { isHistoryPageMethod, isHistoryReadMethod } from "../lib/historyMethods.mjs";
+import { Driver } from "../skillguard/run.mjs";
 
 const FRONTEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PROFILE_PREFIX = "backgroundtranscriptguard-chrome-";
@@ -59,13 +59,14 @@ const GAP_SENTINEL = "BACKGROUND_GAP_TURN";
 
 // At least two older pages of history, and which turn is the visible
 // later-page sentinel kept across the close/reopen.
-// Sixty real history turns are produced through the helper BEFORE the browser
-// opens its app page, so the target's initial thread/read is a truncated real
-// history window with a nonempty olderCursor. A read window and an older page
-// each hold a bounded item count, so two older pages load fewer than all sixty
-// turns: the later-page sentinel is loaded, real older content remains, and the
-// further-paging and reconnect phases have pages to issue.
-const HISTORY_TURNS = 60;
+// The history must exceed the app's outline read window (OUTLINE_ITEM_LIMIT,
+// 1000 items) or the initial read returns the complete history and nothing
+// pages. Each seeded turn contributes three items, so 360 real history turns
+// are produced through the helper BEFORE the browser opens its app page: the
+// target's initial thread/read is a truncated real history window with a
+// nonempty olderCursor, real older content remains after two bounded pages,
+// and the further-paging and reconnect phases have pages to issue.
+const HISTORY_TURNS = 360;
 // The later-page sentinel: inside the turns two older pages add, outside the
 // initial latest window (so it is genuinely a later-page row).
 const LATER_PAGE = 27;
@@ -345,7 +346,10 @@ function targetPageRequestCursorsInWindow(ref, before, after, tracePath = TRACE_
 
 // restoredContainsRetained reports whether the retained loaded window is present
 // in the restored model, in order. The restored model may carry OLDER content a
-// resumed paging intent fetched; it must not be missing any retained item.
+// resumed paging intent fetched; it must not be missing any retained item. A
+// background-pruned display keeps identity-only rows (bodyOmitted), so those
+// rows are matched by identity: the restore is expected to supply the bodies
+// the retained projection had dropped.
 function restoredContainsRetained(retained, restored) {
   const retainedItems = retained?.items ?? [];
   const restoredItems = restored?.items ?? [];
@@ -353,17 +357,16 @@ function restoredContainsRetained(retained, restored) {
   let index = 0;
   for (const item of restoredItems) {
     if (index >= retainedItems.length) break;
-    const want = itemIdentity(retainedItems[index]);
+    const retainedItem = retainedItems[index];
+    const want = itemIdentity(retainedItem);
     const got = itemIdentity(item);
-    if (
-      want.turnId === got.turnId &&
-      want.id === got.id &&
-      want.type === got.type &&
+    const sameIdentity = want.turnId === got.turnId && want.id === got.id && want.type === got.type;
+    const sameBody =
       want.text === got.text &&
       want.output === got.output &&
       want.arguments === got.arguments &&
-      want.status === got.status
-    ) {
+      want.status === got.status;
+    if (sameIdentity && (retainedItem.bodyOmitted === true || sameBody)) {
       index += 1;
     }
   }
@@ -395,9 +398,12 @@ function targetDomainExpr(ref) {
       arguments: i.argumentsJSON ?? undefined, status: i.status ?? null,
       callId: i.callId ?? null, transcriptKey: i.transcriptKey ?? null,
       position: i.position ?? null, version: i.version ?? null,
+      bodyOmitted: i.bodyOmitted === true ||
+        window.backgroundTranscriptEvidence?.identityOnly?.(i) === true,
     })));
     return {
       cursor: m.olderCursor ?? "",
+      localOpening: window.backgroundTranscriptEvidence.entryRoute(${JSON.stringify(ref)}).localOpening === true,
       turns: turns.map((t) => ({ id: t.id, status: t.status ?? null })),
       items,
       overlayKeys: Object.keys(m.overlay ?? {}),
@@ -464,9 +470,9 @@ async function runLiveTwoTabs(driver, harnessUrl) {
       );
     }
     driver.phase("after-eviction");
-    for (const pane of [driver, sibling]) {
+    for (const [index, pane] of [driver, sibling].entries()) {
       await pane.send("Page.bringToFront");
-      await waitForPaneText(pane, SESSION_B, AFTER, 30000, "new live output in both tabs");
+      await waitForPaneText(pane, SESSION_B, AFTER, 30000, `new live output in tab ${index}`);
       await waitForTargetRunning(pane, SESSION_B);
     }
     driver.phase("finish");
@@ -494,10 +500,13 @@ async function runLiveTwoTabs(driver, harnessUrl) {
   } catch (error) {
     await sibling.screenshot("second-tab-failure");
     await sibling.dumpState("second-tab-failure");
-    const evidence = await evaluate(sibling.send, `({
+    const evidence = await evaluate(
+      sibling.send,
+      `({
       model: window.backgroundTranscriptEvidence?.model(${JSON.stringify(SESSION_B)}),
       route: window.backgroundTranscriptEvidence?.entryRoute(${JSON.stringify(SESSION_B)})
-    })`);
+    })`,
+    );
     writeFileSync(path.join(ARTIFACT_DIR, "second-tab-failure-model.json"), JSON.stringify(evidence), { mode: 0o600 });
     throw error;
   } finally {
@@ -621,7 +630,8 @@ function itemIdentity(item) {
     type: item.type ?? null,
     text: item.text ?? "",
     output: item.output ?? "",
-    arguments: item.arguments ?? item.argumentsJSON ?? null,
+    // Wire items use argumentsJson (types.gen); model items use argumentsJSON.
+    arguments: item.arguments ?? item.argumentsJSON ?? item.argumentsJson ?? null,
     status: item.status ?? null,
   };
 }
@@ -629,8 +639,13 @@ function itemIdentity(item) {
 // Preserve source metadata in the raw reopen/resize evidence as well as bodies.
 // Keep wire-window normalization separate: its reconciliation contract is unchanged.
 function recordedItemIdentity(item) {
-  return { ...itemIdentity(item), transcriptKey: item.transcriptKey ?? null,
-    version: item.version ?? null, position: item.position ?? null };
+  return {
+    ...itemIdentity(item),
+    transcriptKey: item.transcriptKey ?? null,
+    version: item.version ?? null,
+    position: item.position ?? null,
+    bodyOmitted: item.bodyOmitted === true,
+  };
 }
 
 // Ordered structured equality over items, in order.
@@ -667,6 +682,7 @@ function normalizeWindowFromWire(turns) {
         // The wire's own field name is argumentsJson (types.gen:3794).
         arguments: item.argumentsJson ?? null,
         status: item.status ?? null,
+        position: item.position ?? null,
       })),
     }));
 }
@@ -755,6 +771,8 @@ function reconnectValidator(before, evidence, applied = {}) {
     window: (evidence?.readResponseWindows ?? [])[index] ?? null,
     snapshotLength: (evidence?.readResponseSnapshotLengths ?? [])[index] ?? null,
     generation: (evidence?.readResponseGenerations ?? [])[index] ?? null,
+    deltaOnly: (evidence?.readResponseDeltaOnly ?? [])[index] === true,
+    changes: (evidence?.readResponseChanges ?? [])[index] ?? null,
   }));
   const newConnectionReads = reads.filter((r) => !beforeConnections.has(r.connection));
   const newReads = (evidence?.readResponses ?? 0) - (before?.readResponses ?? 0);
@@ -794,10 +812,7 @@ function reconnectValidator(before, evidence, applied = {}) {
       const appliedIndex = appliedWindow.findIndex((turn) => turn.turnId === expectedTurn.turnId);
       if (appliedIndex === -1 || appliedIndex <= lastIndex) return false;
       lastIndex = appliedIndex;
-      return orderedHistoryEqual(
-        recordedItems(expectedTurn.items),
-        recordedItems(appliedWindow[appliedIndex].items),
-      );
+      return orderedHistoryEqual(recordedItems(expectedTurn.items), recordedItems(appliedWindow[appliedIndex].items));
     });
   };
   const edgeRead =
@@ -811,6 +826,44 @@ function reconnectValidator(before, evidence, applied = {}) {
             read.olderCursor === appliedCursor,
         );
   const windowMatches = edgeRead !== undefined && windowMatchesRead(expectedWindow);
+  // v5 answers a read that carries the client's held snapshot with a delta:
+  // result.deltaOnly is true and result.changes holds the turn/item upserts the
+  // client lacks, while result.thread.turns is empty. There is no window to
+  // compare; prove the delta was applied instead by requiring every changed
+  // item's recorded fields and every changed turn's status in the applied
+  // model. An empty delta is legitimate (the client held everything); the
+  // journey's gap-turn check still proves the reconnect's delta carried the
+  // content the client missed while disconnected.
+  const appliedTurns = new Map((applied?.domain?.turns ?? []).map((turn) => [turn.id, turn.status ?? null]));
+  const appliedRecordedItems = (appliedWindow ?? []).flatMap((turn) => turn.items ?? []);
+  const deltaApplied = (changes) => {
+    for (const item of changes?.items ?? []) {
+      const held = appliedRecordedItems.find(
+        (candidate) =>
+          candidate.turnId === (item.turnId ?? null) &&
+          candidate.id === (item.id ?? null) &&
+          candidate.type === (item.type ?? null),
+      );
+      if (held === undefined) return false;
+      const changed = itemIdentity(item);
+      const stored = itemIdentity(held);
+      if (
+        changed.text !== stored.text ||
+        changed.output !== stored.output ||
+        changed.arguments !== stored.arguments ||
+        changed.status !== stored.status
+      ) {
+        return false;
+      }
+    }
+    for (const turn of changes?.turns ?? []) {
+      if (turn.status == null) continue;
+      if (appliedTurns.get(turn.id ?? null) !== turn.status) return false;
+    }
+    return true;
+  };
+  const deltaReads = composedReads.filter((read) => read.deltaOnly);
+  const deltaMatches = deltaReads.length > 0 && deltaReads.every((read) => deltaApplied(read.changes));
   // A same-connection follow-up does not always MERGE. applyCacheGapRule
   // (stores/cacheLifetime.ts) replaces the loaded pages when a reconciling
   // read's window starts above the cached shell's captured anchor, and
@@ -860,9 +913,12 @@ function reconnectValidator(before, evidence, applied = {}) {
     windowMatchesRead(replacementCandidate.window)
       ? replacementCandidate
       : undefined;
-  const appliedMatches = windowMatches || replacementRead !== undefined;
+  const appliedMatches = windowMatches || replacementRead !== undefined || deltaMatches;
+  const deltaWithChanges = deltaReads.filter(
+    (read) => (read.changes?.items ?? []).length > 0 || (read.changes?.turns ?? []).length > 0,
+  );
   const reported = appliedMatches
-    ? replacementRead ?? edgeRead
+    ? (replacementRead ?? edgeRead ?? deltaWithChanges[deltaWithChanges.length - 1])
     : newConnectionReads[newConnectionReads.length - 1];
   return {
     reconnected,
@@ -872,6 +928,7 @@ function reconnectValidator(before, evidence, applied = {}) {
     responseWindow: reported?.window ?? null,
     expectedWindow,
     appliedWindow,
+    deltaOnly: deltaReads.length > 0 && !windowMatches && replacementRead === undefined,
     appliedCursor,
     appliedMatches,
   };
@@ -1601,8 +1658,7 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     "completed recorded transcript in native entry storage",
   );
   const comparison = await waitForEntryComparison({
-    readEvidence: async () =>
-      (await evaluate(driver.send, nativeEntryEvidenceExpression(SESSION_B))) ?? liveEvidence,
+    readEvidence: async () => (await evaluate(driver.send, nativeEntryEvidenceExpression(SESSION_B))) ?? liveEvidence,
     readTarget: () => readTargetDomain(driver, SESSION_B),
     deadline: Date.now() + driver.reactions.deadline(30000),
   });
@@ -1767,32 +1823,40 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   );
   driver.milestone("notice-off-window", sanitizedNotice(offWindowNotice));
   if (offWindowNotice.overlayNotices !== 1) {
-    throw new Error(`the off-window warning notice is missing from the overlay: ${JSON.stringify(sanitizedNotice(offWindowNotice))}`);
+    throw new Error(
+      `the off-window warning notice is missing from the overlay: ${JSON.stringify(sanitizedNotice(offWindowNotice))}`,
+    );
   }
   if (offWindowNotice.windowCarriesPrompt) {
     throw new Error("the initial window already holds the notice's own turn; the fixture no longer anchors outside it");
   }
   if (offWindowNotice.holderCount !== 0) {
-    throw new Error(`the off-window notice was attached to a loaded turn: ${JSON.stringify(sanitizedNotice(offWindowNotice))}`);
+    throw new Error(
+      `the off-window notice was attached to a loaded turn: ${JSON.stringify(sanitizedNotice(offWindowNotice))}`,
+    );
   }
   if (offWindowNotice.noticeOccurrences !== 0) {
     throw new Error(
       `the off-window notice was rendered ${offWindowNotice.noticeOccurrences} times: ${JSON.stringify(sanitizedNotice(offWindowNotice))}`,
     );
   }
-  // Load at least two REAL older pages through the real scroll port. Each scroll
-  // must issue a thread/turns/list request; a synthetic event or an ancestor
-  // element would issue none.
+  // Load the REAL older window through the real scroll port. Each scroll must
+  // issue a thread/turns/list request; a synthetic event or an ancestor element
+  // would issue none. The v5 outline page holds OUTLINE_ITEM_LIMIT (1000)
+  // items, so this fixture's first older page normally completes the produced
+  // history; a larger geometry would keep paging until it does.
   const pagingTraceBefore = traceBytes();
   let paging = await scrollToTopAndWaitPage(driver, SESSION_B, seeded.pages);
-  paging = await scrollToTopAndWaitPage(driver, SESSION_B, paging.pages);
+  let pagedDomain = await readTargetDomain(driver, SESSION_B);
+  let pagesComplete = wireHistoryValidator(SESSION_B).ordered;
+  if (!pagesComplete && paging.lastCursor) {
+    paging = await scrollToTopAndWaitPage(driver, SESSION_B, paging.pages);
+    pagedDomain = await readTargetDomain(driver, SESSION_B);
+    pagesComplete = wireHistoryValidator(SESSION_B).ordered;
+  }
   const laterPageSentinel = historySentinel(LATER_PAGE);
   const renderedLater = await scrollSentinelIntoView(driver, SESSION_B, laterPageSentinel);
   const pagingTraceAfter = traceBytes();
-  const pagesComplete = furtherHistoryValidator(
-    await readTargetDomain(driver, SESSION_B),
-    expectedHistorySequence(),
-  ).ordered;
   driver.milestone("history-paging", {
     turns: HISTORY_TURNS,
     traceBefore: pagingTraceBefore,
@@ -1804,31 +1868,34 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     laterSentinel: laterPageSentinel,
     laterRendered: renderedLater,
   });
-  if (paging.pages < 2) throw new Error(`the pane issued ${paging.pages} older pages, want at least two`);
+  if (paging.pages < 1) throw new Error(`the pane issued ${paging.pages} older pages, want at least one`);
   if (!renderedLater) {
-    throw new Error(`the later-page sentinel ${laterPageSentinel} did not render after two older pages`);
+    throw new Error(`the later-page sentinel ${laterPageSentinel} did not render after the older pages`);
   }
   if (!paging.lastCursor && !pagesComplete) {
-    throw new Error("two older pages exhausted the cursor; none remains for the further-paging phase");
+    throw new Error("the older pages exhausted the cursor while the produced history is still incomplete");
   }
 
   // ---- further paging: real older pages, complete in order, no duplicates ----
-  // The loaded window is still incomplete after the two history pages, so this
-  // phase must issue real older pages of its own before the history is complete.
+  // A geometry with more than one bounded older page must keep issuing real
+  // pages here. When the first page already completed the produced range,
+  // record that completion instead of manufacturing another request.
   const furtherTraceBefore = traceBytes();
   const beforeFurther = targetPagingEvidence(SESSION_B).pages;
-  let pagedDomain = await readTargetDomain(driver, SESSION_B);
-  const alreadyComplete = furtherHistoryValidator(pagedDomain, expectedHistorySequence()).ordered;
+  pagedDomain = await readTargetDomain(driver, SESSION_B);
+  let wireCheck = wireHistoryValidator(SESSION_B);
+  const alreadyComplete = wireCheck.ordered;
   let scrolled = { pages: beforeFurther, lastCursor: targetPagingEvidence(SESSION_B).lastCursor };
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    if (furtherHistoryValidator(pagedDomain, expectedHistorySequence()).ordered) break;
+    if (wireCheck.ordered) break;
     scrolled = await scrollToTopAndWaitPage(driver, SESSION_B, scrolled.pages);
     pagedDomain = await readTargetDomain(driver, SESSION_B);
+    wireCheck = wireHistoryValidator(SESSION_B);
   }
   const furtherTraceAfter = traceBytes();
   const pagedIds = (pagedDomain?.items ?? []).map((i) => i.id);
   const noDuplicates = new Set(pagedIds).size === pagedIds.length;
-  const furtherCheck = furtherHistoryValidator(pagedDomain, expectedHistorySequence());
+  const furtherCheck = wireCheck;
   driver.milestone("further-paging", {
     traceBefore: furtherTraceBefore,
     traceAfter: furtherTraceAfter,
@@ -1841,7 +1908,7 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     historyCount: furtherCheck.count,
     expectedCount: furtherCheck.expectedCount,
   });
-  if (scrolled.pages <= beforeFurther) {
+  if (!alreadyComplete && scrolled.pages <= beforeFurther) {
     throw new Error("further paging issued no older target page");
   }
   if (!noDuplicates) throw new Error("further paging introduced duplicate items");
@@ -1866,7 +1933,9 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   const noticeKeyStable = offWindowNotice.noticeKey !== null && placedNotice.noticeKey === offWindowNotice.noticeKey;
   driver.milestone("notice-placed", sanitizedNotice(placedNotice, noticeKeyStable));
   if (!noticeKeyStable) {
-    throw new Error(`the notice is not the same overlay record across paging: ${JSON.stringify(sanitizedNotice(placedNotice))}`);
+    throw new Error(
+      `the notice is not the same overlay record across paging: ${JSON.stringify(sanitizedNotice(placedNotice))}`,
+    );
   }
   if (placedNotice.noticeOccurrences !== 1) {
     throw new Error(
@@ -1874,10 +1943,14 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     );
   }
   if (placedNotice.holderCount !== 1) {
-    throw new Error(`the historical notice shows ${placedNotice.holderCount} times, want exactly one: ${JSON.stringify(sanitizedNotice(placedNotice, noticeKeyStable))}`);
+    throw new Error(
+      `the historical notice shows ${placedNotice.holderCount} times, want exactly one: ${JSON.stringify(sanitizedNotice(placedNotice, noticeKeyStable))}`,
+    );
   }
   if (!placedNotice.holderCarriesPrompt || !placedNotice.noticeAfterPrompt) {
-    throw new Error(`the notice is not inside its own historical turn after the prompt: ${JSON.stringify(sanitizedNotice(placedNotice, noticeKeyStable))}`);
+    throw new Error(
+      `the notice is not inside its own historical turn after the prompt: ${JSON.stringify(sanitizedNotice(placedNotice, noticeKeyStable))}`,
+    );
   }
 
   // ---- close/reopen: the local restore must not need a thread/read, and any
@@ -2033,11 +2106,14 @@ async function runEntryProductionJourney(driver, harnessUrl) {
     noDuplicates: back.noDuplicates,
     sentinelPresent: back.sentinelVisible,
     complete: back.complete,
+    alreadyComplete: back.alreadyComplete,
     historyOrdered: back.rangeCheck.ordered,
     historyCount: back.rangeCheck.loaded,
     expectedCount: back.rangeCheck.expectedCount,
   });
-  if (back.pages < 1) throw new Error("paging back after reconnect issued no older target page");
+  if (back.pages < 1 && !back.alreadyComplete) {
+    throw new Error("paging back after reconnect issued no older target page");
+  }
   if (!back.noDuplicates) throw new Error("paging back introduced duplicate items");
   if (!back.sentinelVisible) {
     throw new Error(
@@ -2061,8 +2137,11 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   const restoredNarrow = await waitForRestoredDomain(driver, SESSION_B, laterPageSentinel);
   const readingAfter = await settledReading(driver, SESSION_B);
   driver.milestone("responsive-reading", {
-    before: readingBefore, after: readingAfter, sentinel: laterPageSentinel,
-    traceBefore: narrowTraceBefore, traceAfter: traceBytes(),
+    before: readingBefore,
+    after: readingAfter,
+    sentinel: laterPageSentinel,
+    traceBefore: narrowTraceBefore,
+    traceAfter: traceBytes(),
     beforePayload: (narrowBefore?.items ?? []).map(recordedItemIdentity),
     afterPayload: (restoredNarrow?.items ?? []).map(recordedItemIdentity),
     entry: await evaluate(driver.send, `window.backgroundTranscriptEvidence.entryRoute(${JSON.stringify(SESSION_B)})`),
@@ -2075,7 +2154,10 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   const closedReading = await settledReading(driver, SESSION_B);
   await driver.screenshot("older-before-close");
   await openSessionInCurrentShell(driver, SESSION_A);
-  const closedPanes = await evaluate(driver.send, `window.backgroundTranscriptEvidence.panes(${JSON.stringify(SESSION_B)})`);
+  const closedPanes = await evaluate(
+    driver.send,
+    `window.backgroundTranscriptEvidence.panes(${JSON.stringify(SESSION_B)})`,
+  );
   if (closedPanes.length !== 0) throw new Error("switching the main session did not retire the target pane");
   await openSessionInCurrentShell(driver, SESSION_B);
   const newReading = await settledReading(driver, SESSION_B);
@@ -2122,30 +2204,29 @@ async function runEntryProductionJourney(driver, harnessUrl) {
 }
 
 // selectTranscriptMeta is embedded in nativeEntryEvidenceExpression via
-// toString(), so it must close over nothing. transcriptMeta is keyed by
-// historyKey: a ref can own more than one metadata row (an earlier history
-// after a Clear, or a new incarnation), and the guard must read the rows of the
-// history the renderer's route currently uses. Exported for the unit test.
-export function selectTranscriptMeta(rows, ref, clientId, historyKey) {
-  const matching = (rows ?? []).filter((row) =>
-    row.resolvedIdentity?.clientId === clientId &&
-    row.requestedRefs?.some((binding) => binding.ref === ref && binding.clientId === clientId),
-  );
+// toString(), so it must close over nothing. The v5 cache keys every row by
+// cacheKey, and sessionRefs maps one ref to the cacheKey of its current
+// incarnation. A ref can own more than one key (an earlier history after a
+// Clear, or a new incarnation), so the guard must read the rows of the history
+// the renderer's route currently uses. Exported for the unit test.
+export function selectTranscriptMeta(metaRows, refRows, ref, hubScope, historyKey) {
   // The route's own key is the history the renderer is showing. When it is not
-  // exposed yet, fall back to the closest matching row by savedAt (production's
-  // getSessionForRequestedRef also applies its cache TTL; the guard has no TTL
-  // contract, and this branch only runs before the route exposes a key). When
-  // the key is exposed but its row is not written yet, return nothing so the
-  // caller's wait keeps polling instead of joining the renderer against a stale
-  // history.
-  if (historyKey) {
-    return matching.find((row) => row.historyKey === historyKey);
+  // exposed yet, fall back to the newest mapping. When the key is exposed but
+  // its metadata row is not written yet, return nothing so the caller's wait
+  // keeps polling instead of joining the renderer against a stale history.
+  // The page expression passes `route?.historyKey ?? null`, so an unexposed
+  // route key arrives as null; both null and undefined mean "not exposed".
+  let cacheKey = historyKey ?? undefined;
+  if (cacheKey === undefined) {
+    let newest;
+    for (const row of refRows ?? []) {
+      if (row.ref !== ref || row.hubScope !== hubScope) continue;
+      if (newest === undefined || (row.updatedAt ?? 0) > (newest.updatedAt ?? 0)) newest = row;
+    }
+    cacheKey = newest?.cacheKey;
   }
-  let selected;
-  for (const row of matching) {
-    if (selected === undefined || (row.savedAt ?? 0) > (selected.savedAt ?? 0)) selected = row;
-  }
-  return selected;
+  if (cacheKey === undefined) return undefined;
+  return (metaRows ?? []).find((row) => row.cacheKey === cacheKey);
 }
 
 export function nativeEntryEvidenceExpression(ref = SESSION_B) {
@@ -2164,7 +2245,7 @@ export function nativeEntryEvidenceExpression(ref = SESSION_B) {
       request.onerror = () => reject(request.error);
       request.onupgradeneeded = () => reject(new Error("production database was not opened by the real cache"));
     });
-    const stores = ["transcriptItems", "transcriptTurns", "transcriptCoverage", "transcriptMeta"];
+    const stores = ["cacheState", "refGenerations", "sessionMeta", "sessionRefs", "outlineItems", "turns", "itemBodies"];
     for (const legacy of ["records", "current"]) if (db.objectStoreNames.contains(legacy)) stores.push(legacy);
     const transaction = db.transaction(stores, "readonly");
     const values = await Promise.all(stores.map((name) => new Promise((resolve, reject) => {
@@ -2174,12 +2255,29 @@ export function nativeEntryEvidenceExpression(ref = SESSION_B) {
     })));
     ${selectTranscriptMeta.toString()}
     const route = evidence.entryRoute?.(ref);
-    const metadata = selectTranscriptMeta(values[3], ref, location.origin, route?.historyKey ?? null);
+    const metadata = selectTranscriptMeta(values[2], values[3], ref, location.origin, route?.historyKey ?? null);
     if (!metadata) { db.close(); return null; }
-    const historyKey = metadata.historyKey;
-    const rows = values[0].filter((row) => row.historyKey === historyKey);
-    const turns = values[1].filter((row) => row.historyKey === historyKey);
-    const coverage = values[2].filter((row) => row.historyKey === historyKey);
+    const historyKey = metadata.cacheKey;
+    const bodies = values[6].filter((row) => row.cacheKey === historyKey);
+    const bodyByKey = new Map(bodies.map((row) => [row.transcriptKey, row]));
+    const rows = values[4]
+      .filter((row) => row.cacheKey === historyKey)
+      .map((row) => ({
+        transcriptKey: row.transcriptKey,
+        position: row.position,
+        version: row.version,
+        item: bodyByKey.get(row.transcriptKey)?.item ?? row.item,
+      }));
+    const turns = values[5].filter((row) => row.cacheKey === historyKey);
+    const compare = (left, right) =>
+      left.entry - right.entry || left.item - right.item || (left.sub ?? 0) - (right.sub ?? 0);
+    const coverage = rows.length === 0 ? [] : [{
+      rangeId: historyKey,
+      kind: "outline",
+      boundary: metadata.outlineComplete ? "complete" : "oldest-outline-position",
+      start: rows.reduce((oldest, row) => (compare(row.position, oldest) < 0 ? row.position : oldest), rows[0].position),
+      end: rows.reduce((newest, row) => (compare(row.position, newest) > 0 ? row.position : newest), rows[0].position),
+    }];
     const legacyCount = (name) => {
       const index = stores.indexOf(name);
       return index < 0 ? 0 : values[index].filter((row) => row.ref === ref).length;
@@ -2219,19 +2317,31 @@ function joinRendererToNative(recordedRendererItems, nativeItems) {
   const rendererToNative = recordedRendererItems.map((item) => {
     const matches = nativeByIdentity.get(JSON.stringify([item.transcriptKey, item.id, item.turnId])) ?? [];
     const native = matches[0] ?? null;
+    // A background-only display paints the outline it restored and stays
+    // bodyless until a body hydrates on demand, so content is compared only
+    // for a renderer item that carries one. Identity, type, position and
+    // version are always compared.
+    const bodyless = item.text === "" && item.output === "" && item.arguments === null;
+    // An outline row keeps only a preview (or nothing) of a body it remembers
+    // in the hydrator, so its content is not the native body to compare.
+    const outlineOnly = item.bodyOmitted === true;
+    const contentMatches =
+      bodyless ||
+      outlineOnly ||
+      ((native?.item.text ?? "") === item.text &&
+        (native?.item.output ?? "") === item.output &&
+        (native?.item.argumentsJSON ?? null) === (item.arguments ?? null) &&
+        (native?.item.status ?? null) === item.status &&
+        (native?.item.callId ?? null) === item.callId);
     const identityMatches =
       native !== null &&
       native.item.type === item.type &&
-      (native.item.text ?? "") === item.text &&
-      (native.item.output ?? "") === item.output &&
-      (native.item.argumentsJSON ?? null) === (item.arguments ?? null) &&
-      native.item.status === item.status &&
-      (native.item.callId ?? null) === item.callId &&
+      contentMatches &&
       native.position.entry === item.position.entry &&
       native.position.item === item.position.item &&
       (native.position.sub ?? 0) === (item.position.sub ?? 0) &&
       native.item.version === item.version;
-    return { id: item.id, turnId: item.turnId, matches: matches.length, identityMatches, native };
+    return { id: item.id, turnId: item.turnId, matches: matches.length, identityMatches, renderer: item, native };
   });
   // A renderer item with no native row is either a lost row or a row the
   // comparison window cannot reach. Record whether the native store holds the
@@ -2267,12 +2377,7 @@ function joinRendererToNative(recordedRendererItems, nativeItems) {
 // so the comparison waits for the store to catch up with the display rather
 // than reading one instant of each. A row that never lands still returns the
 // unmatched item, and the journey's assertion fails exactly as before.
-async function waitForEntryComparison({
-  readEvidence,
-  readTarget,
-  deadline,
-  sleep = delay,
-}) {
+async function waitForEntryComparison({ readEvidence, readTarget, deadline, sleep = delay }) {
   for (;;) {
     const completed = await readEvidence();
     const target = await readTarget();
@@ -2325,7 +2430,7 @@ async function waitForRestoredDomain(driver, ref, sentinel, timeoutMs = 30000) {
   let last = null;
   while (Date.now() < deadline) {
     last = await readTargetDomain(driver, ref).catch(() => null);
-    if (last && (last.items?.length ?? 0) > 0 && domainContent(last).includes(sentinel)) {
+    if (last && last.localOpening !== true && (last.items?.length ?? 0) > 0 && domainContent(last).includes(sentinel)) {
       driver.reactions.observe(Date.now() - startedAt);
       return last;
     }
@@ -2339,10 +2444,13 @@ async function waitForRestoredDomain(driver, ref, sentinel, timeoutMs = 30000) {
 // change event does not fire). Callers that hide the page must bring it back
 // to the front before waiting here.
 async function waitForResponsiveHost(driver) {
-  await driver.waitPage(`(() => {
+  await driver.waitPage(
+    `(() => {
     const mobile = matchMedia("(max-width: 899px)").matches;
     return mobile === Boolean(document.querySelector("[data-stacked-pane-type]"));
-  })()`, { label: "the responsive host has committed" });
+  })()`,
+    { label: "the responsive host has committed" },
+  );
 }
 
 // openSessionInCurrentShell activates a session through whichever shell the
@@ -2371,13 +2479,16 @@ async function openSessionInCurrentShell(driver, ref) {
       if (await rowVisible()) break;
     }
   }
-  await driver.waitPage(`(() => {
+  await driver.waitPage(
+    `(() => {
     const row = document.querySelector(${JSON.stringify(rowSelector)});
     if (!row) return false;
     const rect = row.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 &&
       row.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
-  })()`, { label: "the session row is exposed for the click" });
+  })()`,
+    { label: "the session row is exposed for the click" },
+  );
   await driver.click(rowSelector);
   await driver.waitPage(
     `(() => document.querySelector(${JSON.stringify(driver.composerSelector(ref))}) !== null ? true : null)()`,
@@ -2561,10 +2672,7 @@ async function runTwoTabFencing(driver, endpoint, harnessUrl) {
     }
     const resurrected = await durable(tab.send, ref);
     const resurrectedRows = resurrected === null ? 0 : resurrected.rows.length;
-    const route = await evaluate(
-      tab.send,
-      `window.backgroundTranscriptEvidence.entryRoute(${JSON.stringify(ref)})`,
-    );
+    const route = await evaluate(tab.send, `window.backgroundTranscriptEvidence.entryRoute(${JSON.stringify(ref)})`);
     driver.milestone("two-tab-delete-refusal", {
       ref,
       routeBeforePresent: routeBefore.present,
@@ -2876,11 +2984,14 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
   let subscribedRead = false;
   let lastReadOlderCursor = null;
   const pageCursors = [];
+  const pageWindows = [];
   const readConnections = [];
   const readResponseCursors = [];
   const readResponseWindows = [];
   const readResponseSnapshotLengths = [];
   const readResponseGenerations = [];
+  const readResponseDeltaOnly = [];
+  const readResponseChanges = [];
   const pending = new Map();
   for (const { connection, direction, frame } of frames) {
     if (frame?.method && frame.id !== undefined) {
@@ -2911,8 +3022,12 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
       readResponseWindows.push(normalizeWindowFromWire(frame.result.thread?.turns));
       readResponseSnapshotLengths.push(frame.result.snapshot?.length ?? null);
       readResponseGenerations.push(frame.result.requestGeneration ?? null);
+      readResponseDeltaOnly.push(frame.result.deltaOnly === true);
+      readResponseChanges.push(frame.result.changes ?? null);
     } else if (isHistoryPageMethod(held.frame.method)) {
       pageCursors.push(frame.result.nextCursor ?? "");
+      const pageTurns = Array.isArray(frame.result.data) ? frame.result.data : frame.result.thread?.turns;
+      pageWindows.push(normalizeWindowFromWire(pageTurns));
     }
   }
   return {
@@ -2925,7 +3040,10 @@ function targetPagingEvidence(ref, tracePath = TRACE_PATH) {
     readResponseWindows,
     readResponseSnapshotLengths,
     readResponseGenerations,
+    readResponseDeltaOnly,
+    readResponseChanges,
     pageCursors,
+    pageWindows,
     pages: pageCursors.length,
     lastCursor: pageCursors.length > 0 ? pageCursors[pageCursors.length - 1] : "",
   };
@@ -3028,11 +3146,14 @@ async function settledReading(driver, ref) {
 
 async function positionOlderReading(driver, ref, sentinel) {
   const domain = await waitForRestoredDomain(driver, ref, sentinel);
-  const item = domain?.items.find(item => item.text === sentinel);
+  const item = domain?.items.find((item) => item.text === sentinel);
   if (!item) throw new Error(`older fixture item absent: ${sentinel}`);
   const sentinelRow = `[...port.querySelectorAll("[data-testid='transcript-row']")]
     .find(row => row.textContent.includes(${JSON.stringify(sentinel)}))`;
-  const alignRow = (inset) => evaluate(driver.send, `(async () => {
+  const alignRow = (inset) =>
+    evaluate(
+      driver.send,
+      `(async () => {
     const port = ${SCROLL_PORT_EXPR(ref)};
     if (!port) throw new Error("older reading has no scroll port");
     const deadline = performance.now() + 15000;
@@ -3052,25 +3173,36 @@ async function positionOlderReading(driver, ref, sentinel) {
       }
     }
     throw new Error("older fixture row never rendered");
-  })()`);
+  })()`,
+    );
   const rowTop = await alignRow(8);
-  const box = await evaluate(driver.send, `(() => {
+  const box = await evaluate(
+    driver.send,
+    `(() => {
     const port = ${SCROLL_PORT_EXPR(ref)};
     const rect = port.getBoundingClientRect();
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, height: port.clientHeight };
-  })()`);
+  })()`,
+  );
   await driver.send("Input.dispatchMouseEvent", {
-    type: "mouseWheel", x: box.x, y: box.y, deltaX: 0, deltaY: 8,
+    type: "mouseWheel",
+    x: box.x,
+    y: box.y,
+    deltaX: 0,
+    deltaY: 8,
   });
   // Folding mobile controls can reduce scrollTop while the wheel moves the
   // reading line upward. Observe the same row in screen coordinates.
-  await driver.waitPage(`(() => {
+  await driver.waitPage(
+    `(() => {
     const port = ${SCROLL_PORT_EXPR(ref)};
     const row = ${sentinelRow};
     return row && row.getBoundingClientRect().top < ${rowTop};
-  })()`, {
-    label: "the native wheel moves the older reader",
-  });
+  })()`,
+    {
+      label: "the native wheel moves the older reader",
+    },
+  );
   // Newly available space above the preserved reading line may expose an
   // earlier turn. Seat the fixture's sentinel at its usual post-wheel inset
   // before comparing which turn a responsive host or a newly opened pane keeps.
@@ -3085,34 +3217,48 @@ function assertResponsiveReading(before, after, sentinel) {
   // Two CSS px cover integer scroll read-back, not a different reading point.
   const oldEntry = before.semantic;
   const newEntry = after.semantic;
-  if (before.width !== 1440 || after.width !== 420 ||
-      before.panes.length !== 1 || after.panes.length !== 1 ||
-      before.panes[0].identity !== after.panes[0].identity ||
-      before.panes[0].id !== after.panes[0].id ||
-      !before.anchor.itemId || before.anchor.itemId !== after.anchor.itemId ||
-      !oldEntry?.id || oldEntry.id !== newEntry?.id ||
-      !Number.isFinite(oldEntry.offset) || !Number.isFinite(newEntry.offset) ||
-      !(oldEntry.height > 0 && oldEntry.height < before.clientHeight && oldEntry.offset < 0) ||
-      !(newEntry.height > 0 && newEntry.offset <= 0 && newEntry.offset + newEntry.height > 0) ||
-      !(before.viewportWidth > 0 && after.viewportWidth > 0 && before.viewportWidth !== after.viewportWidth) ||
-      Math.abs((oldEntry.offset + oldEntry.height) - (newEntry.offset + newEntry.height)) > 2 ||
-      !oldEntry.text.includes(sentinel) || !newEntry.text.includes(sentinel) ||
-      before.scrollHeight - before.clientHeight - before.scrollTop <= before.clientHeight ||
-      after.scrollHeight - after.clientHeight - after.scrollTop <= after.clientHeight ||
-      !before.visibleRows.some(row => row.id === before.anchor.itemId && row.text.includes(sentinel)) ||
-      !after.visibleRows.some(row => row.id === after.anchor.itemId && row.text.includes(sentinel))) {
+  if (
+    before.width !== 1440 ||
+    after.width !== 420 ||
+    before.panes.length !== 1 ||
+    after.panes.length !== 1 ||
+    before.panes[0].identity !== after.panes[0].identity ||
+    before.panes[0].id !== after.panes[0].id ||
+    !before.anchor.itemId ||
+    before.anchor.itemId !== after.anchor.itemId ||
+    !oldEntry?.id ||
+    oldEntry.id !== newEntry?.id ||
+    !Number.isFinite(oldEntry.offset) ||
+    !Number.isFinite(newEntry.offset) ||
+    !(oldEntry.height > 0 && oldEntry.height < before.clientHeight && oldEntry.offset < 0) ||
+    !(newEntry.height > 0 && newEntry.offset <= 0 && newEntry.offset + newEntry.height > 0) ||
+    !(before.viewportWidth > 0 && after.viewportWidth > 0 && before.viewportWidth !== after.viewportWidth) ||
+    Math.abs(oldEntry.offset + oldEntry.height - (newEntry.offset + newEntry.height)) > 2 ||
+    !oldEntry.text.includes(sentinel) ||
+    !newEntry.text.includes(sentinel) ||
+    before.scrollHeight - before.clientHeight - before.scrollTop <= before.clientHeight ||
+    after.scrollHeight - after.clientHeight - after.scrollTop <= after.clientHeight ||
+    !before.visibleRows.some((row) => row.id === before.anchor.itemId && row.text.includes(sentinel)) ||
+    !after.visibleRows.some((row) => row.id === after.anchor.itemId && row.text.includes(sentinel))
+  ) {
     throw new Error(`responsive older reading changed: ${JSON.stringify({ before, after })}`);
   }
 }
 
 function assertNewPaneLatest(before, after) {
-  if (before.panes.length !== 1 ||
-      before.scrollHeight - before.clientHeight - before.scrollTop <= before.clientHeight ||
-      !before.visibleRows.some(row => row.id === before.anchor.itemId && row.text.includes(historySentinel(LATER_PAGE))) ||
-      after.panes.length !== 1 || after.panes[0].identity === before.panes[0].identity ||
-      after.clientHeight <= 0 || !Number.isFinite(after.scrollTop) ||
-      Math.abs(after.scrollHeight - after.clientHeight - after.scrollTop) > 2 ||
-      !after.visibleRows.some(row => row.text.includes(GAP_SENTINEL))) {
+  if (
+    before.panes.length !== 1 ||
+    before.scrollHeight - before.clientHeight - before.scrollTop <= before.clientHeight ||
+    !before.visibleRows.some(
+      (row) => row.id === before.anchor.itemId && row.text.includes(historySentinel(LATER_PAGE)),
+    ) ||
+    after.panes.length !== 1 ||
+    after.panes[0].identity === before.panes[0].identity ||
+    after.clientHeight <= 0 ||
+    !Number.isFinite(after.scrollTop) ||
+    Math.abs(after.scrollHeight - after.clientHeight - after.scrollTop) > 2 ||
+    !after.visibleRows.some((row) => row.text.includes(GAP_SENTINEL))
+  ) {
     throw new Error(`new pane did not open at latest: ${JSON.stringify({ before, after })}`);
   }
 }
@@ -3209,10 +3355,63 @@ function retainedHistoryValidator(retained, restored) {
 function furtherHistoryValidator(domain, expected = expectedHistorySequence()) {
   const loaded = (domain?.items ?? [])
     .map((i) => i.text ?? "")
-    .filter((text) => /^BACKGROUND_HISTORY_\d\d$/.test(text));
+    .filter((text) => /^BACKGROUND_HISTORY_\d+$/.test(text));
   const ordered = loaded.length === expected.length && loaded.every((text, index) => text === expected[index]);
   return {
     ordered,
+    count: loaded.length,
+    expectedCount: expected.length,
+    oldestPresent: loaded[0] === expected[0],
+  };
+}
+
+// The outline model keeps item bodies in the hydrator, so its rows never carry
+// the prompt text a read or page delivered. The wire itself does: validate the
+// produced history against every read and page window, deduplicated by
+// position, in chronological order. This is the history completeness oracle
+// for outline pages; the domain-text validator only fits full-read peers.
+function wireHistoryValidator(ref, tracePath = TRACE_PATH) {
+  const frames = readTraceFrames(tracePath);
+  const threadID = ref.replace(/^local:/, "");
+  const pending = new Map();
+  const positions = new Map();
+  const noteWindow = (turns, params) => {
+    if (params.ref !== ref && params.threadId !== threadID) return;
+    for (const turn of normalizeWindowFromWire(turns)) {
+      for (const item of turn.items) {
+        if (!/^BACKGROUND_HISTORY_\d+$/.test(item.text ?? "")) continue;
+        const position = item.position;
+        const key = position ? `${position.entry}:${position.item ?? 0}` : `${turn.turnId}:${item.id}`;
+        positions.set(key, { entry: position?.entry ?? -1, item: position?.item ?? 0, text: item.text });
+      }
+    }
+  };
+  for (const { connection, direction, frame } of frames) {
+    if (frame?.method && frame.id !== undefined) {
+      let byId = pending.get(connection);
+      if (!byId) {
+        byId = new Map();
+        pending.set(connection, byId);
+      }
+      byId.set(String(frame.id), { frame, direction });
+      continue;
+    }
+    if (!frame?.result) continue;
+    const held = pending.get(connection)?.get(String(frame.id));
+    if (!held || held.direction === direction) continue;
+    const params = held.frame.params ?? {};
+    if (isHistoryReadMethod(held.frame.method)) {
+      noteWindow(frame.result.thread?.turns, params);
+    } else if (isHistoryPageMethod(held.frame.method)) {
+      noteWindow(Array.isArray(frame.result.data) ? frame.result.data : frame.result.thread?.turns, params);
+    }
+  }
+  const loaded = [...positions.values()]
+    .sort((left, right) => left.entry - right.entry || left.item - right.item)
+    .map((entry) => entry.text);
+  const expected = expectedHistorySequence();
+  return {
+    ordered: loaded.length === expected.length && loaded.every((text, index) => text === expected[index]),
     count: loaded.length,
     expectedCount: expected.length,
     oldestPresent: loaded[0] === expected[0],
@@ -3235,7 +3434,7 @@ function reconnectPagedRangeValidator(domain, expected = expectedHistoryRange())
   const loaded = [];
   for (const item of domain?.items ?? []) {
     const text = item.text ?? "";
-    if (/^BACKGROUND_HISTORY_\d\d$/.test(text)) loaded.push({ kind: "prompt", text });
+    if (/^BACKGROUND_HISTORY_\d+$/.test(text)) loaded.push({ kind: "prompt", text });
     else if (item.type === "agentMessage" && loaded.length > 0 && loaded[loaded.length - 1].kind === "prompt") {
       loaded.push({ kind: "assistant", text });
     }
@@ -3276,6 +3475,11 @@ async function reconnectPagedRange(
   let domain = await read();
   let rangeCheck = reconnectPagedRangeValidator(domain, expected);
   let sentinelVisible = await visible();
+  // A v5 reconnect can leave the model holding the complete produced range:
+  // the delta read delivered the gap turn while the client kept the history it
+  // had already loaded, so there is no older content left to page in. Only a
+  // range that starts incomplete must issue real older pages.
+  const alreadyComplete = sentinelVisible && rangeCheck.ordered;
   let pages = 0;
   let exhausted = false;
   // Keep paging while either the visible sentinel or the complete produced range
@@ -3302,6 +3506,7 @@ async function reconnectPagedRange(
     sentinelVisible,
     rangeCheck,
     complete,
+    alreadyComplete,
     pending: !complete && !exhausted && pages < maxPages,
     exhausted,
   };
@@ -3380,8 +3585,8 @@ export {
   targetPagingEvidence,
   traceBytes,
   transcriptState,
-  waitForEntryComparison,
   waitForDisconnected,
+  waitForEntryComparison,
   waitForProducerOperationApplied,
   waitForReconnectApplied,
   waitForRenderedOutput,

@@ -18,7 +18,12 @@ import type {
   ThreadItemPosition,
   TurnModel,
 } from "@evener/appwire-client";
-import { wireItemToModel } from "@evener/appwire-client";
+import {
+  copyItemTextPresence,
+  itemIsIdentityOnly,
+  markItemIdentityOnly,
+  wireItemToModel,
+} from "@evener/appwire-client";
 import type { EntryWriteAdmission } from "./entryWriteAdmission";
 import { positionKey, type TranscriptCachePort } from "./transcriptCachePort";
 
@@ -239,7 +244,12 @@ function outlineDelegate(output: string | undefined): ThreadItemOutlineMeta["del
  * mutated, so a caller can keep rendering the full item.
  */
 export function normalizeItemToOutline(item: ItemModel): ItemModel {
-  const outline: ItemModel = { ...item };
+  // The clone must keep the omitted-text and identity-only markers: without
+  // them a bodyless background item would read as an authoritative empty
+  // settle and block the page that later brings its text. The markers are
+  // non-enumerable, so the spread alone drops both.
+  const outline: ItemModel = copyItemTextPresence(item, { ...item });
+  if (itemIsIdentityOnly(item)) markItemIdentityOnly(outline);
   const meta: ThreadItemOutlineMeta = { ...(item.outlineMeta ?? {}) };
   let metaChanged = false;
   const textBytes = byteLength(item.text);
@@ -310,7 +320,10 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
         outline.raw = undefined;
         stripped = true;
       }
-      outline.bodyOmitted = stripped;
+      // A pruned skeleton reaches this function with its body already gone;
+      // re-normalizing it must not turn that absence into an authoritative
+      // inline body.
+      outline.bodyOmitted = stripped || item.bodyOmitted === true;
       if (stripped) outline.bodyBytes = Math.max(argsBytes, outputBytes, rawBytes);
       outline.argumentsJSON = outline.argumentsJSON ?? "";
       // The hub owns outlineMeta. Only a live row that has not been through
@@ -355,7 +368,7 @@ const SCAFFOLD_EVENT_KINDS = new Set([
 export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
   const body = hydrator?.bodyFor(item);
   if (body === undefined) return item;
-  return {
+  const layered: ItemModel = {
     ...body,
     id: item.id,
     turnId: item.turnId,
@@ -365,6 +378,16 @@ export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | unde
     outlineMeta: item.outlineMeta ?? body.outlineMeta,
     bodyOmitted: false,
   };
+  // A running tool overlay lays live output, status, and images over the
+  // recorded call row; layering a resident body keeps those overlay-owned
+  // fields instead of reverting them to the recorded snapshot.
+  if (item.overlayKey !== undefined) {
+    layered.overlayKey = item.overlayKey;
+    if (item.output !== undefined) layered.output = item.output;
+    if (item.status !== undefined) layered.status = item.status;
+    if (item.outputImages !== undefined) layered.outputImages = item.outputImages;
+  }
+  return layered;
 }
 
 /** Layers resident bodies over a whole turn list, preserving untouched turns. */
@@ -565,6 +588,18 @@ export class BodyHydrator {
       if (item.transcriptKey === undefined) continue;
       if (this.#admit(item)) changed = true;
       if (options.pin === "liveWrite") this.pin("liveWrite", item.transcriptKey);
+    }
+    if (changed) this.#notify();
+  }
+
+  /** Reclaims resident bodies not pinned by an active write or disclosure. */
+  evictUnpinned(): void {
+    let changed = false;
+    for (const [key, resident] of [...this.#bodies]) {
+      if (this.#pinnedKey(key)) continue;
+      this.#bytes -= resident.bytes;
+      this.#bodies.delete(key);
+      changed = true;
     }
     if (changed) this.#notify();
   }

@@ -91,7 +91,9 @@ function focusSession(ref: string, overrides: Partial<ThreadModel> = {}): void {
     panes: [{ id: "p1", type: "session", params: { ref }, slot: "main" }],
     focusedPaneId: "p1",
   });
-  threadsStore.setState({ threads: new Map([[ref, testModel({ ref, ...overrides })]]) });
+  // The fixture's turns are the whole history, so its source has named the end
+  // of older history and no searchOlder row joins the results.
+  threadsStore.setState({ threads: new Map([[ref, testModel({ ref, olderFrontier: "none", ...overrides })]]) });
 }
 
 beforeEach(() => {

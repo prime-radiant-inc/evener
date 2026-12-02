@@ -265,7 +265,9 @@ test.each(["close", "switch-tab"] as const)(
     });
     if (leave === "close") await waitFor(() => expect(sidebar.isConnected).toBe(false));
     await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(false));
-    if (leave === "switch-tab") await screen.findByText("No jobs at this level.");
+    if (leave === "switch-tab") {
+      await waitFor(() => expect(screen.getByRole("tab", { name: /Jobs/ }).getAttribute("aria-selected")).toBe("true"));
+    }
     act(() => activitySidebarStore.getState().openWith("about"));
     await waitFor(() => expect(richReads).toBe(2));
     await act(async () => newRead.resolve(activityDetailsThread(ref, { id: "accepted-new" })));

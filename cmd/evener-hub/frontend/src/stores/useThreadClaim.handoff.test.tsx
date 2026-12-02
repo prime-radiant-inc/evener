@@ -18,9 +18,9 @@ import {
   conversationHandoffGeneration,
 } from "./conversationClaimHandoff";
 import { ref, response, snapshot, sourceIds, sourceItems } from "./conversationHandoffTestUtils";
-import * as entryRoutes from "./entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { resetNavigationStoreForTests } from "./navigation/store";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
   acquireBackgroundThread,
   resetThreadsStoreForTests,
@@ -31,7 +31,7 @@ import {
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "./transcriptDisplay";
 import { useThreadClaim } from "./useThreadModel";
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 
 beforeEach(() => {
   installLocalStorage(new MemoryStorage());
@@ -43,8 +43,12 @@ beforeEach(() => {
   resetWorkspaceStoreForTests();
   resetNavigationStoreForTests();
   resetTranscriptDisplayStoreForTests();
-  cache = new SessionEntryCache({ indexedDB, keyRange: IDBKeyRange, databaseName: `claim-${crypto.randomUUID()}` });
-  entryRoutes.setProductionEntryCacheForTests(cache);
+  cache = new IndexedDBTranscriptCachePort({
+    indexedDB,
+    keyRange: IDBKeyRange,
+    databaseName: `claim-${crypto.randomUUID()}`,
+  });
+  setTranscriptCachePortForTests(cache);
 });
 
 afterEach(() => {
@@ -112,10 +116,7 @@ async function mountedConversation() {
     await settleEntryTranscriptForTests(ref);
   });
   expect(snapshot()).toMatchObject({ foreground: 1, background: 1, sources: sourceIds });
-  const route = entryRoutes.productionEntryTranscriptForTests(ref);
-  expect(route.reader).toBeDefined();
-  expect(route.repository).toBeDefined();
-  return { client, pane, lifetime, readView, view, tree, ensure, release, background, route };
+  return { client, pane, lifetime, readView, view, tree, ensure, release, background };
 }
 
 function observePruning() {
@@ -132,14 +133,13 @@ function observePruning() {
     pruned.push({ before, after: snapshot(result), result, stack: new Error("prune caller").stack });
     return result;
   });
-  const releaseReader = vi.spyOn(entryRoutes, "releaseEntryTranscriptReader");
-  return { pruned, releaseReader };
+  return { pruned };
 }
 
 test("same logical pane keeps item-backed source through ConversationBody host replacement", async () => {
   const fixture = await mountedConversation();
-  const { pruned, releaseReader } = observePruning();
-  const localRead = vi.spyOn(cache, "getLatestWindow");
+  const { pruned } = observePruning();
+  const localRead = vi.spyOn(cache, "getSessionByRef");
   const reads = fixture.client.calls.filter((call) => call.method === "thread/read").length;
   const publications: { state: ReturnType<typeof snapshot>; model: appwire.ThreadModel | undefined }[] = [];
   const unsubscribe = threadsStore.subscribe((state, previous) => {
@@ -176,7 +176,6 @@ test("same logical pane keeps item-backed source through ConversationBody host r
     expect(localRead).not.toHaveBeenCalled();
     // Keep the evidence observational: a repair may avoid pruning entirely.
     const evidence = JSON.stringify({
-      releaseReader: releaseReader.mock.calls,
       pruning: pruned.map(({ before, after, result, stack }) => ({
         before,
         after,
@@ -201,9 +200,8 @@ test("same logical pane keeps item-backed source through ConversationBody host r
   }
 });
 
-test("final visible departure releases completed bodies while background ownership remains", async () => {
+test("final visible departure leaves completed bodies with the background owner", async () => {
   const fixture = await mountedConversation();
-  const { pruned, releaseReader } = observePruning();
   act(() => {
     workspaceStore.setState({ panes: [], focusedPaneId: null });
     fixture.view.unmount();
@@ -213,22 +211,11 @@ test("final visible departure releases completed bodies while background ownersh
     expect(fixture.lifetime.alive).toBe(false);
     expect(fixture.readView.alive).toBe(false);
     expect(fixture.release).toHaveBeenCalledExactlyOnceWith(ref);
-    expect(releaseReader).toHaveBeenCalledWith(ref, true);
-    expect(pruned.length).toBeGreaterThan(0);
-    expect(pruned.map(({ before }) => [before.foreground, before.background])).toEqual(pruned.map(() => [0, 1]));
     expect(snapshot()).toEqual({
       foreground: 0,
       background: 1,
-      items: [],
-      sources: ["turn:itemless-error:error"],
-    });
-    expect(entryRoutes.productionEntryTranscriptForTests(ref).reader).toBeUndefined();
-    expect(fixture.route.repository?.retainedInventoryForTesting()).toMatchObject({
-      pendingRows: [],
-      inFlightBodies: [],
-      retryBodies: [],
-      backgroundAcceptBodies: [],
-      handoffOverlayBodies: [],
+      items: sourceItems.map((item) => item.id),
+      sources: sourceIds,
     });
   } finally {
     await fixture.background.release();
@@ -252,7 +239,11 @@ test("read-view teardown and old-generation completion cannot retire a reversed 
   fixture.view.rerender(fixture.tree("returned-desktop"));
   expect(snapshot()).toMatchObject({ foreground: 1, sources: sourceIds });
   fixture.view.unmount();
-  expect(snapshot()).toMatchObject({ foreground: 0, items: [] });
+  expect(snapshot()).toMatchObject({
+    foreground: 0,
+    background: 1,
+    items: sourceItems.map((item) => item.id),
+  });
   await fixture.background.release();
 });
 
@@ -399,6 +390,10 @@ test("late transport failure after unmount and overlap cancellation preserves re
   act(() => cancelConversationHandoff(conversationHandoffGeneration("desktop")));
   expect(snapshot()).toMatchObject({ foreground: 1, sources: sourceIds });
   healthy.survivor.unmount();
-  expect(snapshot()).toMatchObject({ foreground: 0, items: [] });
+  expect(snapshot()).toMatchObject({
+    foreground: 0,
+    background: 1,
+    items: sourceItems.map((item) => item.id),
+  });
   await healthy.background.release();
 });

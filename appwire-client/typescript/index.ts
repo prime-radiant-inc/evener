@@ -319,6 +319,7 @@ export {
   isInstanceRemoveApplied,
   isInstanceRenamePersisted,
   isMethodNotFound,
+  isOutlineUnsupportedError,
   isSocketDroppedError,
   isStaleCursorError,
   isTranscriptHistoryFailedError,
@@ -1059,6 +1060,7 @@ export {
   pruneBackgroundHistoryBodies,
   readDisposition,
   readWindowBounds,
+  withDisplay,
   withOlderFrontier,
 } from "./transcriptHistory";
 export {

@@ -817,17 +817,17 @@ one file with `--maxWorkers=1` is fine. Workers are recycled at `vmMemoryLimit`
 (512MB); VM contexts otherwise grow a worker's memory file after file.
 
 The same window makes a global installed in `src/testSetup.ts` a change to
-every test file, not a local one. Main's session entry cache defaults its
-`keyRange` from the ambient `IDBKeyRange` global (`options.keyRange ??
-globalThis.IDBKeyRange` in `stores/sessionEntryCache.ts`), and the
-production singleton in `stores/entryTranscriptRoutes.ts` is created lazily
-with no options, so installing `IDBKeyRange` in testSetup makes the
-production cache functional in every jsdom file that never opted in: the
-ambient-default code paths of main are the ones every test file exercises
-until a test passes the option explicitly. Before installing any global in
-testSetup, grep production code for ambient reads of it (`globalThis.X`),
-and thread the test-only global as an explicit option on the consuming
-store or connection — the `SessionEntryCache` options pattern.
+every test file, not a local one. The v5 transcript cache port defaults
+`indexedDB` and `keyRange` from the ambient globals (`options.keyRange ??
+globalThis.IDBKeyRange` in `stores/indexedDBTranscriptCache.ts`), and the
+production port in `stores/outlineTranscriptSync.ts` is created lazily with no
+options, so installing `IDBKeyRange` in testSetup makes the production cache
+functional in every jsdom file that never opted in: the ambient-default code
+paths are the ones every test file exercises until a test passes the option
+explicitly. Before installing any global in testSetup, grep production code
+for ambient reads of it (`globalThis.X`), and thread the test-only global as an
+explicit option on the consuming store or connection, the
+`IndexedDBTranscriptCachePort` options pattern.
 
 A test that has to get past a real debounce or timer uses Vitest's fake timers
 rather than waiting it out, with two pieces of wiring so Testing Library keeps
