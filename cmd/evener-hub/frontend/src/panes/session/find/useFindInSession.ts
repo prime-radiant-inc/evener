@@ -39,6 +39,7 @@ import { useBodyHydratorRevision } from "../transcript/bodyHydration";
 import type { TranscriptBodyRow } from "../transcript/TranscriptBody";
 import { itemScopeKey } from "../transcript/tools/subagentModuleStore";
 import {
+  bodyAnswersFor,
   entrySearchOrder,
   type FindHit,
   findHits,
@@ -195,21 +196,11 @@ function matchOf(hit: FindHit | undefined): Pick<FindState, "key" | "item" | "ro
 }
 
 /** The answer a sweep got from a body that did not match, without the body.
- * Keeping the identity and version stops Find from counting the row's preview
- * again; the text, output, and arguments the scan read are released. */
-function scannedBodyMarker(body: ItemModel): ItemModel {
-  return {
-    id: body.id,
-    turnId: body.turnId,
-    type: body.type,
-    text: "",
-    status: body.status,
-    bodyOmitted: false,
-    ...(body.toolName === undefined ? {} : { toolName: body.toolName }),
-    ...(body.transcriptKey === undefined ? {} : { transcriptKey: body.transcriptKey }),
-    ...(body.position === undefined ? {} : { position: body.position }),
-    ...(body.version === undefined ? {} : { version: body.version }),
-  };
+ * The marker is the outline row itself with its body mark cleared: the fields
+ * Find would search are exactly the fields the outline scan already saw, so a
+ * missing argument cannot be turned into a summary the fetched body never had. */
+function scannedBodyMarker(outline: ItemModel): ItemModel {
+  return { ...outline, text: "", output: undefined, bodyOmitted: false };
 }
 
 // What hides a hit's words, as one comparable value: a hit can open more than
@@ -498,10 +489,10 @@ export function useFindInSession({
       const resolve = (candidate: UnsearchedBodyItem): ItemModel | undefined => {
         const key = candidate.item.transcriptKey;
         const position = candidate.item.position;
-        return (
+        const body =
           (key === undefined ? undefined : byKey.get(key)) ??
-          (position === undefined ? undefined : byPosition.get(positionKey(position)))
-        );
+          (position === undefined ? undefined : byPosition.get(positionKey(position)));
+        return body !== undefined && bodyAnswersFor(candidate.item, body) ? body : undefined;
       };
       const missing: UnsearchedBodyItem[] = [];
       for (const candidate of wanted) {
@@ -619,13 +610,24 @@ export function useFindInSession({
     // A batch answers per item: keep each matching body so its hit stays on
     // the list, and a marker for each body that did not match so the payload
     // is released without counting its preview again.
-    const keepScanned = (read: ReadonlyMap<string, ItemModel>, matched: readonly FindHit[]) => {
+    const keepScanned = (
+      read: ReadonlyMap<string, ItemModel>,
+      matched: readonly FindHit[],
+      batch: readonly UnsearchedBodyItem[],
+    ) => {
       const matchedIds = new Set(matched.map((hit) => hit.itemId));
+      const outlineById = new Map(batch.map((candidate) => [candidate.itemId, candidate.item]));
       const next = new Map<string, ItemModel>();
       for (const [itemId, item] of swept.current) {
         if (!read.has(itemId)) next.set(itemId, item);
       }
-      for (const [itemId, body] of read) next.set(itemId, matchedIds.has(itemId) ? body : scannedBodyMarker(body));
+      for (const [itemId, body] of read) {
+        if (matchedIds.has(itemId)) next.set(itemId, body);
+        else {
+          const outline = outlineById.get(itemId);
+          if (outline !== undefined) next.set(itemId, scannedBodyMarker(outline));
+        }
+      }
       swept.current.clear();
       for (const [itemId, item] of next) swept.current.set(itemId, item);
       setSweptVersion((version) => version + 1);
@@ -698,30 +700,34 @@ export function useFindInSession({
     );
     void (async () => {
       try {
-        const read = await readBodies(candidates);
-        if (read === null || run !== sweepEpoch.current) return;
-        for (const [itemId, body] of read.bodies) swept.current.set(itemId, body);
-        if (read.bodies.size > 0) setSweptVersion((version) => version + 1);
-        const refreshed = fresh();
-        keepScanned(read.bodies, refreshed);
-        for (let index = 0; index < candidates.length; index += 1) {
-          const candidate = candidates[index];
-          if (candidate === undefined) break;
-          // A body Find could not read may hold an earlier match, so the
-          // sweep stops there instead of stepping past it.
-          if (read.unreadable.has(candidate.itemId)) {
-            stop(true, true);
-            return;
-          }
-          const body = read.bodies.get(candidate.itemId);
-          if (body === undefined) {
-            stop(true, true);
-            return;
-          }
-          const hit = refreshed.find((candidateHit) => candidateHit.itemId === candidate.itemId);
-          if (hit !== undefined) {
-            land(hit, body);
-            return;
+        // Read and evaluate one bounded batch at a time. A match in an earlier
+        // batch lands before a later batch is requested, so one sweep never
+        // holds more than a batch of decoded bodies outside the hydrator.
+        for (let start = 0; start < candidates.length; start += BODY_HYDRATOR_MAX_BATCH) {
+          const batch = candidates.slice(start, start + BODY_HYDRATOR_MAX_BATCH);
+          const read = await readBodies(batch);
+          if (read === null || run !== sweepEpoch.current) return;
+          for (const [itemId, body] of read.bodies) swept.current.set(itemId, body);
+          if (read.bodies.size > 0) setSweptVersion((version) => version + 1);
+          const refreshed = fresh();
+          keepScanned(read.bodies, refreshed, batch);
+          for (const candidate of batch) {
+            // A body Find could not read may hold an earlier match, so the
+            // sweep stops there instead of stepping past it.
+            if (read.unreadable.has(candidate.itemId)) {
+              stop(true, true);
+              return;
+            }
+            const body = read.bodies.get(candidate.itemId);
+            if (body === undefined) {
+              stop(true, true);
+              return;
+            }
+            const hit = refreshed.find((candidateHit) => candidateHit.itemId === candidate.itemId);
+            if (hit !== undefined) {
+              land(hit, body);
+              return;
+            }
           }
         }
         const hit = fallback();

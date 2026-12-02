@@ -457,6 +457,21 @@ export interface UnsearchedBodyItem {
   readonly item: ItemModel;
 }
 
+/** Whether `body` speaks for `item` at the row's current version. A body read
+ * at an older version, or under a different transcript key, cannot answer for
+ * the row any more. */
+export function bodyAnswersFor(item: ItemModel, body: ItemModel): boolean {
+  if (body.version !== undefined && item.version !== undefined && body.version < item.version) return false;
+  if (
+    body.transcriptKey !== undefined &&
+    item.transcriptKey !== undefined &&
+    body.transcriptKey !== item.transcriptKey
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** The items whose bodies the outline left out and no supplied layer holds:
  * the bodies a Phase 1 scan has not searched. Only items the view actually
  * shows count, so a hidden thought or a suppressed row is never "unsearched". */
@@ -473,11 +488,12 @@ export function unsearchedBodyItems(
     // stripped output body adds no words to Find. A delegate's brief lives in
     // omitted arguments, so that row still reads its body.
     const needsBodyForIntent = entry.kind !== "intent" || item.toolName === "delegate";
+    const held = bodyFor?.(item);
     const unread =
       needsBodyForIntent &&
       item.bodyOmitted === true &&
       bodyIsSearchable(item, config) &&
-      bodyFor?.(item) === undefined;
+      (held === undefined || !bodyAnswersFor(item, held));
     if (unread) {
       pending.push({
         itemId: entry.kind === "intent" ? entry.sourceItemId : item.id,
@@ -525,15 +541,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     // A scanned body speaks only for the version it was read at. A newer row
     // version, or a different transcript key, means the body cannot answer
     // for this row any more.
-    if (body.version !== undefined && entry.item.version !== undefined && body.version < entry.item.version)
-      return entry;
-    if (
-      body.transcriptKey !== undefined &&
-      entry.item.transcriptKey !== undefined &&
-      body.transcriptKey !== entry.item.transcriptKey
-    ) {
-      return entry;
-    }
+    if (!bodyAnswersFor(entry.item, body)) return entry;
     const layered = layerBodyOverOutline(entry.item, body);
     return { ...entry, item: layered } as ProjectedEntry;
   };
