@@ -110,15 +110,10 @@ export interface PendingShare {
   complete: boolean;
 }
 
-/** The caption as the prompt still shows it, or null when it is gone. A block
- * appended after it replaces its trailing whitespace with the separator, so a
- * caption that still shows everything but that whitespace is still placed. */
+/** The caption when the prompt still shows it, else null. */
 function captionAt(prompt: string, start: number | null, text: string | null): string | null {
   if (start === null || text === null) return null;
-  if (prompt.slice(start, start + text.length) === text) return text;
-  const shown = text.replace(/\s+$/, "");
-  if (shown === "" || shown === text) return null;
-  return prompt.slice(start, start + shown.length) === shown ? shown : null;
+  return prompt.slice(start, start + text.length) === text ? text : null;
 }
 
 function createDraft(cwd: string) {
@@ -243,25 +238,6 @@ function trackShareCaptions(
   cwd: string,
 ): readonly PendingShare[] {
   if (!fields.pendingShares.some((share) => share.start !== null && share.text !== null)) return fields.pendingShares;
-  // A block appended after this prompt replaces the prompt's trailing
-  // whitespace with its separator, so the edit is an append at that boundary
-  // rather than a change inside the last caption.
-  const trimmedLength = fields.prompt.replace(/\s+$/, "").length;
-  if (trimmedLength < fields.prompt.length && prompt.startsWith(fields.prompt.slice(0, trimmedLength))) {
-    const detached: string[] = [];
-    const pendingShares = fields.pendingShares.flatMap((share) => {
-      if (share.start === null || share.text === null) return [share];
-      if (share.start >= trimmedLength) {
-        if (shareRidesFiles(share)) return [{ ...share, text: null, start: null }];
-        detached.push(share.id);
-        return [];
-      }
-      const text = prompt.slice(share.start, Math.min(share.start + share.text.length, trimmedLength));
-      return [{ ...share, text, start: share.start }];
-    });
-    if (detached.length > 0) recordDetachedShares(detached, cwd);
-    return pendingShares;
-  }
   const prefix = replacedRange?.start ?? sharedPrefixLength(fields.prompt, prompt);
   const oldEnd = replacedRange?.end ?? fields.prompt.length - sharedSuffixLength(fields.prompt, prompt, prefix);
   const delta = prompt.length - fields.prompt.length;
@@ -286,6 +262,36 @@ function trackShareCaptions(
 }
 
 export type ShareCarryOutcome = "moved" | "not-needed" | "pending" | "destination-full";
+
+/** The prompt after appending `addition` through mergeDraftText, and where the
+ * block begins there. The prompt's trailing whitespace becomes the separator,
+ * so every caption that covered it keeps only the text that stays in place. */
+export function prepareShareAppend(draft: SpawnDraft, addition: string): { prompt: string; start: number } {
+  const fields = draft.fields.getState();
+  const kept = fields.prompt.replace(/\s+$/, "").length;
+  if (kept < fields.prompt.length) draft.fields.setState({ pendingShares: shortenCaptions(fields, kept, draft.cwd) });
+  const prompt = mergeDraftText(fields.prompt, addition);
+  return { prompt, start: prompt.length - addition.length };
+}
+
+/** Keeps each caption only up to `kept`, the point an appended separator
+ * replaced the prompt's trailing whitespace at. */
+function shortenCaptions(fields: DraftFields, kept: number, cwd: string): PendingShare[] {
+  const detached: string[] = [];
+  const shares = fields.pendingShares.flatMap((share) => {
+    if (share.start === null || share.text === null) return [share];
+    if (share.start + share.text.length <= kept) return [share];
+    if (share.start >= kept) {
+      // The caption lived only in the whitespace the separator replaced.
+      if (shareRidesFiles(share)) return [{ ...share, text: null, start: null }];
+      detached.push(share.id);
+      return [];
+    }
+    return [{ ...share, text: share.text.slice(0, kept - share.start) }];
+  });
+  if (detached.length > 0) recordDetachedShares(detached, cwd);
+  return shares;
+}
 
 /** The prompt with a pending share's caption cut out, or null when the caption
  * it names no longer survives in that prompt. The blank line that separated
@@ -333,41 +339,32 @@ interface CarriedShareBlock {
   complete: boolean;
 }
 
-/** Appends every block to the destination prompt and re-anchors the shares at
- * the offsets they landed on. */
+/** Appends a block to the destination prompt one at a time, the way a received
+ * share arrives, and re-anchors each carried share at where it landed. */
 function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[]): void {
-  // A block keeps its own trailing whitespace: the separator between two
-  // blocks replaces it, exactly as appending them one at a time would, and the
-  // last block has no separator after it.
-  const last = blocks.map((entry) => entry.addition !== "").lastIndexOf(true);
-  const joined = blocks.map((entry, index) => ({
-    entry,
-    block: index === last ? entry.addition : entry.addition.replace(/\s+$/, ""),
-  }));
-  const addition = joined
-    .map((entry) => entry.block)
-    .filter((block) => block !== "")
-    .join("\n\n");
-  const destination = to.fields.getState();
-  const withShare = addition === "" ? destination.prompt : mergeDraftText(destination.prompt, addition);
-  if (addition !== "") updateSpawnPrompt(to, withShare);
-  const appendedAt = addition === "" ? destination.prompt.length : withShare.length - addition.length;
-  let offset = 0;
-  const placed = joined.map((entry) => {
-    const start = entry.entry.text === null || entry.block === "" ? null : appendedAt + offset;
-    if (entry.block !== "") offset += entry.block.length + 2;
-    return {
-      id: entry.entry.share.id,
-      text: entry.entry.text,
-      start,
-      markers: entry.entry.markers,
-      complete: entry.entry.complete,
-    };
-  });
-  to.fields.setState({
-    pendingShares: [...to.fields.getState().pendingShares, ...placed],
-    selectionRestoreRevision: destination.selectionRestoreRevision + 1,
-  });
+  for (const entry of blocks) {
+    const blockStart = entry.addition === "" ? null : appendShareBlock(to, entry.addition);
+    to.fields.setState({
+      pendingShares: [
+        ...to.fields.getState().pendingShares,
+        {
+          id: entry.share.id,
+          text: entry.text,
+          start: entry.text === null ? null : blockStart,
+          markers: entry.markers,
+          complete: entry.complete,
+        },
+      ],
+    });
+  }
+  to.fields.setState({ selectionRestoreRevision: to.fields.getState().selectionRestoreRevision + 1 });
+}
+
+/** Appends `addition` to a draft prompt and returns where it begins. */
+function appendShareBlock(to: SpawnDraft, addition: string): number {
+  const { prompt, start } = prepareShareAppend(to, addition);
+  updateSpawnPrompt(to, prompt);
+  return start;
 }
 
 /** Moves every unstarted iPhone share the destination does not already hold

@@ -1726,6 +1726,68 @@ test("a carried caption keeps its final newline in the launch prompt", async () 
   );
 });
 
+test("an edit before a caption's final newline still moves with the draft", async () => {
+  stubIPhoneHost();
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-edited-caption-a");
+  renderSpawn(readyClient());
+  await settled();
+  await visitSpawnURL("/new?dir=/tmp/share-edited-caption-b");
+  await visitSpawnURL("/new?dir=/tmp/share-edited-caption-a");
+
+  act(() =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({ type: "shareText", path: "/new", id: "edited-caption", text: "Capture logs\n" }),
+      }),
+    ),
+  );
+  const projectA = completionDraft("/tmp/share-edited-caption-a");
+  await waitFor(() => expect(pendingShareIds(projectA)).toEqual(["edited-caption"]));
+  insertEditorTextAt(promptField(), "Capture logs".length, " for the failed build");
+  expect(projectA.fields.getState().prompt).toBe("Capture logs for the failed build\n");
+
+  await setWorkingDir(user, "/tmp/share-edited-caption-b");
+  await settled();
+
+  const projectB = completionDraft("/tmp/share-edited-caption-b");
+  expect(projectB.fields.getState().prompt).toBe("Capture logs for the failed build\n");
+  expect(pendingShareIds(projectB)).toEqual(["edited-caption"]);
+});
+
+test("an edited caption still travels after it was carried once", async () => {
+  stubIPhoneHost();
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-stale-range-a");
+  renderSpawn(readyClient());
+  await settled();
+  for (const dir of ["/tmp/share-stale-range-b", "/tmp/share-stale-range-c"]) await visitSpawnURL(`/new?dir=${dir}`);
+  await visitSpawnURL("/new?dir=/tmp/share-stale-range-a");
+
+  for (const share of [
+    { type: "shareText", path: "/new", id: "blank-ended", text: "first block\n\n" },
+    { type: "shareText", path: "/new", id: "edited-second", text: "second block" },
+  ])
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
+  const projectA = completionDraft("/tmp/share-stale-range-a");
+  await waitFor(() => expect(pendingShareIds(projectA)).toEqual(["blank-ended", "edited-second"]));
+  insertEditorTextAt(promptField(), projectA.fields.getState().prompt.length, " more");
+
+  await setWorkingDir(user, "/tmp/share-stale-range-b");
+  await settled();
+  const projectB = completionDraft("/tmp/share-stale-range-b");
+  expect(projectB.fields.getState().prompt).toContain("first block");
+  expect(projectB.fields.getState().prompt).toContain("second block");
+  expect(pendingShareIds(projectB)).toEqual(["blank-ended", "edited-second"]);
+
+  await setWorkingDir(user, "/tmp/share-stale-range-c");
+  await settled();
+  const projectC = completionDraft("/tmp/share-stale-range-c");
+  expect(projectC.fields.getState().prompt).toContain("first block");
+  expect(projectC.fields.getState().prompt).toContain("second block");
+  expect(pendingShareIds(projectC)).toEqual(["blank-ended", "edited-second"]);
+});
+
 test("a hard-broken caption still travels with the caption after it", async () => {
   stubIPhoneHost();
   const user = setupUser();

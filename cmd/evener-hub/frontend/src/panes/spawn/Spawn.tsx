@@ -19,7 +19,6 @@ import {
   hostRequest,
   isLocalHost,
   matchBuiltinInvocation,
-  mergeDraftText,
   mergeSlashCommands,
   type PathValidation,
   type PluginSelectionState,
@@ -126,6 +125,7 @@ import {
   controllerDefaultDirectory,
   dropPendingShareFile,
   markModelChoice,
+  prepareShareAppend,
   reseedSpawnDirectory,
   type SpawnDraft,
   selectSpawnDirectory,
@@ -763,13 +763,10 @@ function SpawnForm({
     }
     const current = draft.fields.getState();
     if (files.length === 0) {
-      const prompt = mergeDraftText(current.prompt, text);
+      const { prompt, start } = prepareShareAppend(draft, text);
       updatePrompt(prompt);
       draft.fields.setState({
-        pendingShares: [
-          ...draft.fields.getState().pendingShares,
-          { id, text, start: prompt.length - text.length, markers: [], complete: true },
-        ],
+        pendingShares: [...draft.fields.getState().pendingShares, { id, text, start, markers: [], complete: true }],
         selectionRestoreRevision: current.selectionRestoreRevision + 1,
       });
       return;
@@ -783,16 +780,15 @@ function SpawnForm({
       .getState()
       .items.map((item) => item.marker)
       .filter((marker) => !beforeMarkers.has(marker));
-    const afterFilesPrompt = draft.fields.getState().prompt;
-    const prompt = hasText ? mergeDraftText(afterFilesPrompt, text) : afterFilesPrompt;
-    if (hasText) updatePrompt(prompt);
+    const caption = hasText ? prepareShareAppend(draft, text) : null;
+    if (caption !== null) updatePrompt(caption.prompt);
     draft.fields.setState({
       pendingShares: [
         ...draft.fields.getState().pendingShares,
         {
           id,
           text: hasText ? text : null,
-          start: hasText ? prompt.length - text.length : null,
+          start: caption?.start ?? null,
           markers: shareAttachmentMarkers,
           complete: shareAttachmentMarkers.length === files.length,
         },
