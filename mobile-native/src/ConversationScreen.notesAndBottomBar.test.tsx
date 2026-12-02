@@ -2272,6 +2272,28 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 			expect(findOffsets().at(-1)).toEqual({ offset: 240 + 44 + 60 - 180, animated: true });
 		});
 
+		it("keeps the reader's place when a wake above the settled match expands", async () => {
+			const wakes = tallWakes();
+			const { tree } = await mount(quietWakeThread("ref-find-expand", wakes));
+			layOutList(tree);
+			chooseMenu("Find in session");
+			flatListCalls.length = 0;
+			await search(tree, "repeating-needle");
+			layOutCell(tree, groupIndex(tree), 480);
+			layOutBody(tree, 44);
+			for (let index = 0; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90);
+			const landed = findOffsets();
+			expect(landed.at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
+
+			// Reading wake 2's commentary opens it: every wake below moves down,
+			// and the group's cell grows. The settled jump must not chase it.
+			for (let index = 3; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90 + 120);
+			layOutBody(tree, 44);
+			layOutCell(tree, groupIndex(tree), 480);
+			await settle();
+			expect(findOffsets()).toEqual(landed);
+		});
+
 		it("forgets a closed group's offsets, so reopening it lands on the match again", async () => {
 			const wakes = tallWakes();
 			const { tree } = await mount(quietWakeThread("ref-find-reopen", wakes));

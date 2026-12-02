@@ -174,13 +174,21 @@ export function useFindInSession({
 	// cell. The entry's own layout is reported by the screen that renders it;
 	// until it arrives, a jump lands on the group and this measures the rest.
 	const entryOffsets = useRef(new Map<string, number>());
+	// The entry the jump has already landed on. Later layout of that group
+	// (a wake above it opening) moves the entry, and the reader's stay there
+	// wins over following it.
+	const findEntryLanded = useRef<string | null>(null);
 	function cancelFindRetry() {
 		if (findRetryFrame.current !== null) cancelAnimationFrame(findRetryFrame.current);
 		findRetryFrame.current = null;
 	}
 	function retryFindMatch() {
 		findRetryFrame.current = null;
-		if (findKeyNow.current !== null) scrollToFindMatch(findKeyNow.current);
+		const key = findKeyNow.current;
+		if (key === null || findEntryLanded.current === key) return;
+		// Rows can prepend between the frame and now, so resolve the match
+		// against the rows the latest render holds.
+		scrollToFindMatchNow.current(key);
 	}
 	function scrollToFindMatch(key: string) {
 		const target = findTargetRow(timelineRows, key);
@@ -198,6 +206,7 @@ export function useFindInSession({
 			// down the viewport, clear of the header.
 			const desired = cell.y + entryOffset - readerViewportHeight.current * 0.3;
 			timeline.current?.scrollToOffset({ offset: Math.max(0, desired), animated: true });
+			findEntryLanded.current = key;
 		} else {
 			timeline.current?.scrollToIndex({ index: target.rowIndex, viewPosition: 0.3, animated: true });
 		}
@@ -212,11 +221,13 @@ export function useFindInSession({
 	const noteEntryOffset = useCallback((entryKey: string, offset: number | null) => {
 		if (offset === null) {
 			entryOffsets.current.delete(entryKey);
+			if (findEntryLanded.current === entryKey) findEntryLanded.current = null;
 			return;
 		}
 		const previous = entryOffsets.current.get(entryKey);
 		entryOffsets.current.set(entryKey, offset);
 		if (previous === offset || entryKey !== findKeyNow.current) return;
+		if (findEntryLanded.current === entryKey) return;
 		scrollToFindMatchNow.current(entryKey);
 	}, []);
 	const activeTargetKey = activeTarget?.key ?? null;
@@ -224,6 +235,7 @@ export function useFindInSession({
 	useEffect(() => {
 		cancelFindRetry();
 		findAttempts.current.reset();
+		findEntryLanded.current = null;
 		if (findKey !== null) scrollToFindMatch(findKey);
 		return cancelFindRetry;
 	}, [activeTargetKey]);
