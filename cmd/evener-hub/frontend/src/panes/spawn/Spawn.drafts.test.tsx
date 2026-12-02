@@ -897,13 +897,7 @@ test("successful creation preserves edits made while directory preflight was pen
 });
 
 test("directory preflight submits its captured share while preserving newer prompt edits", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a");
   const validation = deferred<{ path: string; valid: boolean }>();
@@ -963,13 +957,7 @@ test("late missing-directory preflight keeps Create and start with its originati
 
 test("late successful creation clears only the originating draft across remount and project navigation", async () => {
   installCanvasStubs();
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a");
   const started = deferred<ThreadStartResponse>();
@@ -1112,13 +1100,7 @@ test.each(["desktop", "mobile"])(
 );
 
 test("an explicit prompt prefill detaches a pending share and stale redelivery cannot replace it", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/prefilled-share");
   const fake = readyClient();
@@ -1152,13 +1134,7 @@ test("an explicit prompt prefill detaches a pending share and stale redelivery c
 
 test("edited share edges travel with their project while unrelated identical text stays behind", async () => {
   installCanvasStubs();
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/edited-share-a");
   const started = deferred<ThreadStartResponse>();
@@ -1225,13 +1201,7 @@ test("edited share edges travel with their project while unrelated identical tex
 });
 
 test("replacing the entire shared span in one edit detaches it from an unrelated start", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/deleted-share-a");
   const fake = readyClient();
@@ -1259,13 +1229,7 @@ test("replacing the entire shared span in one edit detaches it from an unrelated
 });
 
 test("assigning an unscoped launch its first directory keeps the share with that draft", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new");
   renderSpawn(readyClient());
@@ -1558,7 +1522,9 @@ function sharePlacedMessages(postMessage: ReturnType<typeof vi.fn>): unknown[] {
     .filter((message) => message.type === "sharePlaced");
 }
 
-test("a file-only share stages its file and acknowledges only when the new session starts", async () => {
+/** Makes the page look like the iPhone host shell: the native user agent and
+ * the `ReactNativeWebView` bridge every `sharePlaced` is reported through. */
+function stubIPhoneHost(): ReturnType<typeof vi.fn> {
   const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
   const postMessage = vi.fn();
   vi.stubGlobal("ReactNativeWebView", { postMessage });
@@ -1566,6 +1532,11 @@ test("a file-only share stages its file and acknowledges only when the new sessi
     agent.mockRestore();
     vi.unstubAllGlobals();
   });
+  return postMessage;
+}
+
+test("a file-only share stages its file and acknowledges only when the new session starts", async () => {
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-file-only");
   const started = deferred<ThreadStartResponse>();
@@ -1595,13 +1566,7 @@ test("a file-only share stages its file and acknowledges only when the new sessi
 });
 
 test("two staged file shares each get acknowledged when the new session starts", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-two-files");
   const started = deferred<ThreadStartResponse>();
@@ -1639,13 +1604,7 @@ test("two staged file shares each get acknowledged when the new session starts",
 });
 
 test("two staged text shares each get acknowledged when the new session starts", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-two-texts");
   const started = deferred<ThreadStartResponse>();
@@ -1677,13 +1636,7 @@ test("two staged text shares each get acknowledged when the new session starts",
 });
 
 test("deleting one of two staged captions detaches both from redelivery", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  stubIPhoneHost();
   window.history.pushState({}, "", "/new?dir=/tmp/share-two-detached");
   renderSpawn(readyClient());
   await settled();
@@ -1715,13 +1668,7 @@ test("deleting one of two staged captions detaches both from redelivery", async 
 // must not take that reuse as its own placement.
 test("an attachment that reuses a removed share tile's marker does not acknowledge the share", async () => {
   installCanvasStubs();
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-marker-reuse");
   const started = deferred<ThreadStartResponse>();
@@ -1767,13 +1714,7 @@ test("an attachment that reuses a removed share tile's marker does not acknowled
 // placed, so the carry must not report completeness it no longer has: the App
 // Group copy of the removed file would be deleted with the surviving one.
 test("a carried share that lost one of its tiles is not acknowledged as complete", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-partial-carry-a");
   const started = deferred<ThreadStartResponse>();
@@ -1814,13 +1755,7 @@ test("a carried share that lost one of its tiles is not acknowledged as complete
 // A caption-only share is still carried when the file share beside it has no
 // tile left to move: one share without a tile must not strand another's text.
 test("a caption-only share travels beside a file share with no tile left", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-tileless-a");
   renderSpawn(readyClient());
@@ -1853,13 +1788,7 @@ test("a caption-only share travels beside a file share with no tile left", async
 // The share whose only tile was removed keeps a surviving caption, but it must
 // still not be acknowledged: its App Group copy holds the file the launch drops.
 test("a carried share that lost its only tile is not acknowledged from its caption", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-lost-tile-a");
   const started = deferred<ThreadStartResponse>();
@@ -1902,13 +1831,7 @@ test("a carried share that lost its only tile is not acknowledged from its capti
 });
 
 test("a text-and-file share stages both and acknowledges the share only when the new session starts", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-with-text");
   const started = deferred<ThreadStartResponse>();
@@ -1940,13 +1863,7 @@ test("a text-and-file share stages both and acknowledges the share only when the
 
 test("a share whose file was removed is not acknowledged when the launch carries an unrelated file", async () => {
   installCanvasStubs();
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-file-removed");
   const started = deferred<ThreadStartResponse>();
@@ -1981,13 +1898,7 @@ test("a share whose file was removed is not acknowledged when the launch carries
 });
 
 test("deleting a file share's caption keeps the share and its markers across a project switch", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-caption-a");
   const started = deferred<ThreadStartResponse>();
@@ -2034,13 +1945,7 @@ test("deleting a file share's caption keeps the share and its markers across a p
 
 test("a project switch carries a shared file into a draft that already holds an attachment", async () => {
   installCanvasStubs();
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/carry-occupied-b");
   const started = deferred<ThreadStartResponse>();
@@ -2093,13 +1998,7 @@ test("a project switch carries a shared file into a draft that already holds an 
 });
 
 test("a project switch keeps a shared file on its draft and says so when the destination is full", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/carry-full-b");
   const fake = readyClient();
@@ -2176,13 +2075,7 @@ test("a project switch keeps a pending shared image on its draft and says so", a
 });
 
 test("a file share appends its marker instead of inserting over the selected prompt text", async () => {
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-selection");
   renderSpawn(readyClient());
@@ -2239,13 +2132,7 @@ test("a file share with a post-admission file failure is not acknowledged on lau
 
 test("prompt prefill detaches a file share's tile while keeping an unrelated attachment", async () => {
   installCanvasStubs();
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/prefill-detach");
   const started = deferred<ThreadStartResponse>();

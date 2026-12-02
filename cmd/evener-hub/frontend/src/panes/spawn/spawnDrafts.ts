@@ -110,9 +110,6 @@ export interface PendingShare {
   complete: boolean;
 }
 
-/** A draft's share fields once no share is pending. */
-export const NO_SHARE: Pick<DraftFields, "pendingShares"> = { pendingShares: [] };
-
 function createDraft(cwd: string) {
   const defaults = resolveInitialDefaults({ serverPrefillDir: cwd });
   const savedModel = defaults.model ?? "";
@@ -120,7 +117,7 @@ function createDraft(cwd: string) {
     cwd,
     fields: createStore<DraftFields>(() => ({
       prompt: "",
-      ...NO_SHARE,
+      pendingShares: [],
       skillNames: [],
       commandNames: [],
       promptRevision: 0,
@@ -233,9 +230,8 @@ function trackShareCaptions(
   prompt: string,
   replacedRange: { start: number; end: number } | undefined,
   cwd: string,
-): PendingShare[] {
-  if (!fields.pendingShares.some((share) => share.start !== null && share.text !== null))
-    return [...fields.pendingShares];
+): readonly PendingShare[] {
+  if (!fields.pendingShares.some((share) => share.start !== null && share.text !== null)) return fields.pendingShares;
   const prefix = replacedRange?.start ?? sharedPrefixLength(fields.prompt, prompt);
   const oldEnd = replacedRange?.end ?? fields.prompt.length - sharedSuffixLength(fields.prompt, prompt, prefix);
   const delta = prompt.length - fields.prompt.length;
@@ -272,6 +268,64 @@ function exciseShareCaption(prompt: string, shareStart: number | null, shareText
   return prompt.slice(0, removeStart) + prompt.slice(shareStart + shareText.length);
 }
 
+type CaptionedShare = PendingShare & { text: string; start: number };
+
+/** The shares whose caption is still placed in the source prompt, ordered so an
+ * excision leaves every earlier offset valid. */
+function captionedShares(shares: readonly PendingShare[]): CaptionedShare[] {
+  return shares
+    .filter((share): share is CaptionedShare => share.text !== null && share.start !== null)
+    .sort((left, right) => right.start - left.start);
+}
+
+/** Cuts each share's caption out of `prompt`, from the end backwards. A caption
+ * the person already deleted maps to null; its share still travels without one. */
+function exciseShareCaptions(
+  prompt: string,
+  shares: readonly CaptionedShare[],
+): { prompt: string; captions: Map<string, string | null> } {
+  const captions = new Map<string, string | null>();
+  let remaining = prompt;
+  for (const share of shares) {
+    const excised = exciseShareCaption(remaining, share.start, share.text);
+    captions.set(share.id, excised === null ? null : share.text);
+    if (excised !== null) remaining = excised;
+  }
+  return { prompt: remaining, captions };
+}
+
+/** One carried share's contribution to the destination prompt. */
+interface CarriedShareBlock {
+  share: PendingShare;
+  text: string | null;
+  addition: string;
+  markers: readonly number[];
+  complete: boolean;
+}
+
+/** Appends every block to the destination prompt and re-anchors the shares at
+ * the offsets they landed on. */
+function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[]): void {
+  const addition = blocks
+    .map((entry) => entry.addition)
+    .filter((block) => block !== "")
+    .join("\n\n");
+  const destination = to.fields.getState();
+  const withShare = addition === "" ? destination.prompt : mergeDraftText(destination.prompt, addition);
+  if (addition !== "") updateSpawnPrompt(to, withShare);
+  const appendedAt = addition === "" ? destination.prompt.length : withShare.length - addition.length;
+  let offset = 0;
+  const placed = blocks.map((entry) => {
+    const start = entry.text === null || entry.addition === "" ? null : appendedAt + offset;
+    if (entry.addition !== "") offset += entry.addition.length + 2;
+    return { id: entry.share.id, text: entry.text, start, markers: entry.markers, complete: entry.complete };
+  });
+  to.fields.setState({
+    pendingShares: [...to.fields.getState().pendingShares, ...placed],
+    selectionRestoreRevision: destination.selectionRestoreRevision + 1,
+  });
+}
+
 /** Moves every unstarted iPhone share the destination does not already hold
  * with a user-selected launch project while keeping each project's independent
  * prompt selections. */
@@ -301,6 +355,17 @@ export function dropPendingShareFile(draft: SpawnDraft, marker: number): void {
   });
 }
 
+/** The shares a launch has not acknowledged yet. Acknowledging a share retires
+ * its App Group copy, so an id the launch placed must leave the draft. */
+export function withoutPlacedShares(
+  shares: readonly PendingShare[],
+  placedIds: readonly string[],
+): readonly PendingShare[] {
+  if (placedIds.length === 0) return shares;
+  const placed = new Set(placedIds);
+  return shares.filter((share) => !placed.has(share.id));
+}
+
 /** Whether a share's receipt rides the files it brought rather than only its
  * caption. An incomplete share counts: something it brought is missing, so no
  * caption can stand for it. */
@@ -316,39 +381,18 @@ function carryTextShares(
   source: DraftFields,
   moving: readonly PendingShare[],
 ): ShareCarryOutcome {
-  // Excise from the end backwards so an earlier caption's offset stays valid.
-  const withCaption = moving
-    .filter((share) => share.text !== null && share.start !== null)
-    .sort((left, right) => (right.start ?? 0) - (left.start ?? 0));
-  let prompt = source.prompt;
-  const captions = new Map<string, string>();
-  for (const share of withCaption) {
-    if (share.text === null) continue;
-    const remaining = exciseShareCaption(prompt, share.start, share.text);
-    if (remaining === null) continue;
-    prompt = remaining;
-    captions.set(share.id, share.text);
+  const { prompt, captions } = exciseShareCaptions(source.prompt, captionedShares(moving));
+  const blocks: CarriedShareBlock[] = [];
+  for (const share of moving) {
+    const text = captions.get(share.id);
+    if (text == null) continue;
+    blocks.push({ share, text, addition: text, markers: share.markers, complete: share.complete });
   }
-  if (captions.size === 0) return "not-needed";
-  from.fields.setState({ pendingShares: source.pendingShares.filter((share) => !captions.has(share.id)) });
+  if (blocks.length === 0) return "not-needed";
+  const carried = new Set(blocks.map((entry) => entry.share.id));
+  from.fields.setState({ pendingShares: source.pendingShares.filter((share) => !carried.has(share.id)) });
   updateSpawnPrompt(from, prompt);
-  const withCaptionOnly = moving.filter((share) => captions.has(share.id));
-  const blocks = withCaptionOnly.map((share) => ({ share, block: captions.get(share.id) ?? "" }));
-  const addition = blocks.map((entry) => entry.block).join("\n\n");
-  const destination = to.fields.getState();
-  const withShare = mergeDraftText(destination.prompt, addition);
-  updateSpawnPrompt(to, withShare);
-  const appendedAt = withShare.length - addition.length;
-  const placed: PendingShare[] = [];
-  let offset = 0;
-  for (const entry of blocks) {
-    placed.push({ ...entry.share, text: entry.block, start: appendedAt + offset });
-    offset += entry.block.length + 2;
-  }
-  to.fields.setState({
-    pendingShares: [...to.fields.getState().pendingShares, ...placed],
-    selectionRestoreRevision: destination.selectionRestoreRevision + 1,
-  });
+  appendCarriedShares(to, blocks);
   return "moved";
 }
 
@@ -397,19 +441,9 @@ function carryFileShares(
     renumbered.set(item.marker, { marker: nextMarker, kind: item.kind });
     return { ...item, marker: nextMarker };
   });
-  // Excise each carried caption from the end backwards so an earlier offset
-  // stays valid. A caption the person already deleted simply has none.
-  const withCaption = moving
-    .filter((share) => share.text !== null && share.start !== null)
-    .sort((left, right) => (right.start ?? 0) - (left.start ?? 0));
-  const captions = new Map<string, string | null>();
-  let prompt = source.prompt;
-  for (const share of withCaption) {
-    if (share.text === null) continue;
-    const remaining = exciseShareCaption(prompt, share.start, share.text);
-    captions.set(share.id, remaining === null ? null : share.text);
-    if (remaining !== null) prompt = remaining;
-  }
+  // A caption the person already deleted simply has none.
+  const { prompt: excisedPrompt, captions } = exciseShareCaptions(source.prompt, captionedShares(moving));
+  let prompt = excisedPrompt;
   for (const item of sharedItems) prompt = prompt.replace(markerText(item.marker, item.kind), "");
   // Clear these before the prompt update so its own share-text tracking reads
   // shares that are moving, not ones the person deleted.
@@ -435,30 +469,7 @@ function carryFileShares(
       complete: share.complete && moved.length === share.markers.length,
     };
   });
-  const addition = blocks
-    .map((entry) => entry.addition)
-    .filter((block) => block !== "")
-    .join("\n\n");
-  const destination = to.fields.getState();
-  const withShare = addition === "" ? destination.prompt : mergeDraftText(destination.prompt, addition);
-  if (addition !== "") updateSpawnPrompt(to, withShare);
-  const appendedAt = addition === "" ? destination.prompt.length : withShare.length - addition.length;
-  const placed: PendingShare[] = [];
-  let offset = 0;
-  for (const entry of blocks) {
-    placed.push({
-      id: entry.share.id,
-      text: entry.text,
-      start: entry.text === null || entry.addition === "" ? null : appendedAt + offset,
-      markers: entry.markers,
-      complete: entry.complete,
-    });
-    if (entry.addition !== "") offset += entry.addition.length + 2;
-  }
-  to.fields.setState({
-    pendingShares: [...to.fields.getState().pendingShares, ...placed],
-    selectionRestoreRevision: destination.selectionRestoreRevision + 1,
-  });
+  appendCarriedShares(to, blocks);
   to.attachments.setState({ items: [...toItems, ...movedItems] });
   to.attachments.getState().nextMarkerRef.current = nextMarker;
   return "moved";
@@ -528,7 +539,7 @@ export function applySpawnURL(onNavigation = false): void {
         // The shares' own tiles go with them; unrelated attachments stay.
         const markers = current.pendingShares.flatMap((share) => share.markers);
         if (markers.length > 0) removeAttachmentsByMarker(draft.attachments, new Set(markers));
-        draft.fields.setState(NO_SHARE);
+        draft.fields.setState({ pendingShares: [] });
       }
       setDraftField(draft, "prompt", prefill.prompt);
       draft.fields.setState({ skillNames: [], commandNames: [], mentions: undefined });

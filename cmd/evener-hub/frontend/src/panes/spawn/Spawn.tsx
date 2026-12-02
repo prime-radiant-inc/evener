@@ -133,6 +133,7 @@ import {
   spawnDraftsStore,
   updateSpawnPrompt,
   useDraftField,
+  withoutPlacedShares,
 } from "./spawnDrafts";
 import {
   catalogEffortLevels,
@@ -2540,11 +2541,7 @@ function SpawnForm({
     for (const id of placedShareIds) tellIPhoneHost({ type: "sharePlaced", path: "/new", id });
     draft.fields.setState({
       pendingStart: null,
-      ...(placedShareIds.length > 0
-        ? {
-            pendingShares: draft.fields.getState().pendingShares.filter((share) => !placedShareIds.includes(share.id)),
-          }
-        : {}),
+      pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set
