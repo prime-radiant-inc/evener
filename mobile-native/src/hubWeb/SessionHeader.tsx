@@ -2,6 +2,7 @@ import { type SFSymbol, SymbolView } from "expo-symbols";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { GlassControlGroup } from "../design/GlassControlGroup";
 import { type Palette, radius } from "../design/tokens";
+import { useKeyboardInset } from "./useKeyboardInset";
 
 export interface SessionHeaderState {
 	id: string;
@@ -193,6 +194,10 @@ function edgeRail(
 	return { slots, needsYou: toolbar.needsYou };
 }
 
+/** The rail's resting offset above the window's bottom edge: the Home
+ * Screen gutter's own `--space-3`. */
+const RAIL_BOTTOM_INSET = 12;
+
 export function EdgeSessionToolbar({
 	header,
 	sessionsToolbar,
@@ -212,11 +217,16 @@ export function EdgeSessionToolbar({
 }) {
 	const id = sessionsToolbar?.id ?? header?.id ?? null;
 	const { slots, needsYou } = edgeRail(header, sessionsToolbar);
+	const keyboardInset = useKeyboardInset();
 	return (
 		<View
 			testID="native-edge-rail"
 			pointerEvents="box-none"
-			style={[styles.rail, edge.side === "left" ? styles.railLeft : styles.railRight, { width: edge.width }]}
+			style={[
+				styles.rail,
+				edge.side === "left" ? styles.railLeft : styles.railRight,
+				{ width: edge.width, bottom: RAIL_BOTTOM_INSET + keyboardInset },
+			]}
 		>
 			<GlassControlGroup vertical glass={glass} palette={palette}>
 				{slots.map(({ control, action, pressed }) => {
@@ -345,7 +355,6 @@ const styles = StyleSheet.create({
 	// one vertical cluster centered within the side gutter's width.
 	rail: {
 		position: "absolute",
-		bottom: 12,
 		alignItems: "center",
 	},
 	railLeft: { left: 0 },

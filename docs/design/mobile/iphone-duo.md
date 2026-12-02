@@ -13,7 +13,7 @@ portrait keeps actions above the reader. Attach, Send, and the composer menu
 stay with the text field in every pose. See
 [Cross-platform shell navigation](../../web-ui/design-system.md#13-cross-platform-shell-navigation-and-chrome)
 for the complete slot order, drawer/Overview behavior, and Back + Search
-pairing shared across the native edge toolbar and Home Screen `EdgeGutterRail`.
+pairing shared across the native edge rail and Home Screen `EdgeGutterRail`.
 
 At larger text sizes, the inner portrait display can show Sessions as a drawer
 instead of a split Board. When iOS reserves no side edge, both the native app

@@ -6,7 +6,7 @@ import { AlertCenter, type HoldKind } from "../alerts/alertCenter";
 import { AlertsContext } from "../alerts/alertsContext";
 import { alertPreferences } from "../alerts/nativeAlertPreferences";
 import { paletteFor } from "../design/tokens";
-import { alertRequests, pressable, render, settle, systemGlass } from "../renderNative.testkit";
+import { alertRequests, keyboard, pressable, render, settle, systemGlass } from "../renderNative.testkit";
 import { createShareIntake } from "../share/shareIntake";
 import { completeShare, pendingShares } from "../share/sharePayload";
 import { share as payload, sharePort } from "../share/shareTestkit";
@@ -774,11 +774,15 @@ it("anchors the Duo edge rail beside the reader with the Home Screen gutter's sl
 		},
 	});
 	const rail = tree.root.findByProps({ testID: "native-edge-rail" });
+	// The rail sits under the safe-area host, not the padded content view, so
+	// its absolute left/right: 0 lands in the reserved side gutter itself (its
+	// first parent is the EdgeSessionToolbar component that renders it).
+	expect(String(rail.parent?.parent?.type)).toBe("SafeAreaView");
 	expect(rail.props.style).toMatchObject(
 		expect.arrayContaining([
-			expect.objectContaining({ position: "absolute", bottom: 12, alignItems: "center" }),
+			expect.objectContaining({ position: "absolute", alignItems: "center" }),
 			expect.objectContaining({ right: 0 }),
-			expect.objectContaining({ width: 84 }),
+			expect.objectContaining({ width: 84, bottom: 12 }),
 		]),
 	);
 	expect(native.navigation.setOptions).not.toHaveBeenCalled();
@@ -786,6 +790,13 @@ it("anchors the Duo edge rail beside the reader with the Home Screen gutter's sl
 	// 1. conversation: Back, Search, Overview above the bottom-most Sessions slot
 	expect(labels()).toEqual(["Back", "Search", "Overview", "Sessions, 2 need you"]);
 	expect(icons()).toEqual(["chevron.backward", "magnifyingglass", "sidebar.trailing", "sidebar.leading"]);
+	postMessage.mockClear();
+	const back = railControls()[0];
+	if (back.label !== "Back") throw new Error("Missing conversation Back");
+	act(() => back.onPress());
+	expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+		{ type: "headerAction", id: "sess-1", action: "back" },
+	]);
 
 	// 1b. conversation without a return destination keeps three slots
 	message({
@@ -800,6 +811,7 @@ it("anchors the Duo edge rail beside the reader with the Home Screen gutter's sl
 	expect(labels()).toEqual(["Sessions"]);
 	message({ type: "sessionsToolbar", id: "launch-1", mode: "launcher", search: true });
 	expect(labels()).toEqual(["Search", "Sessions"]);
+	expect(icons()).toEqual(["magnifyingglass", "sidebar.leading"]);
 	postMessage.mockClear();
 	for (const control of railControls()) act(() => control.onPress());
 	expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
@@ -864,8 +876,33 @@ it("anchors the Duo edge rail beside the reader with the Home Screen gutter's sl
 	message({ type: "sessionsToolbar", id: "ov-bad", mode: "overview", needsYou: "2" });
 	expect(labels()).toEqual(["Overview", "Sessions, 3 need you"]);
 
+	// The rail lifts clear of the software keyboard, the way the Home Screen
+	// gutter lifts by its keyboard inset, and anchors the same slots on a
+	// left-reserved edge.
+	message({ type: "sessionsToolbar", id: "ov-1", mode: "overview", needsYou: 3 });
+	const railBottom = () => {
+		const style = tree.root.findByProps({ testID: "native-edge-rail" }).props.style as {
+			width?: number;
+			bottom?: number;
+		}[];
+		const lift = style.find((entry) => entry?.width !== undefined)?.bottom;
+		return lift ?? style.find((entry) => entry?.bottom !== undefined)?.bottom;
+	};
+	expect(railBottom()).toBe(12);
+	act(() => keyboard.show(291));
+	expect(railBottom()).toBe(303);
+	act(() => keyboard.hide());
+	expect(railBottom()).toBe(12);
+	onTestFinished(() => keyboard.reset());
+	native.insets.right = 0;
+	native.insets.left = 84;
+	message({ type: "sessionsToolbar", id: "ov-2", mode: "overview", needsYou: 3 });
+	expect(tree.root.findByProps({ testID: "native-edge-rail" }).props.style).toMatchObject(
+		expect.arrayContaining([expect.objectContaining({ left: 0 })]),
+	);
+
 	// Clearing overview withdraws the rail.
-	message({ type: "sessionsToolbar", id: "ov-1", mode: null });
+	message({ type: "sessionsToolbar", id: "ov-2", mode: null });
 	expect(tree.root.findAllByProps({ testID: "native-edge-rail" })).toHaveLength(0);
 	act(() => tree.unmount());
 });

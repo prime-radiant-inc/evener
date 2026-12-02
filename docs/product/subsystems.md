@@ -203,7 +203,7 @@ drawer, or Duo edge gutter (see
 [cross-platform shell navigation](../web-ui/design-system.md#13-cross-platform-shell-navigation-and-chrome)
 and [Duo layouts](../design/mobile/iphone-duo.md)). The iPhone shell can present
 a native button in that spot. On a Duo with a free side edge, the active screen
-supplies the actions for the edge rail or native bar and handles taps for that
+supplies the actions for the native edge rail and handles taps for that
 screen.
 
 S02's workspace store owns current logical pane slots; DockHost mirrors only
