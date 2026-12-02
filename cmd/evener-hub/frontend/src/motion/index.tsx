@@ -32,6 +32,18 @@ export function MotionProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// A surface that leaves with motion unless the system asked for reduced motion
+// when it mounted, in which case it leaves in the same commit that closed it
+// (docs/web-ui/motion.md, "Exits need presence"). AnimatePresence keeps a
+// leaving child mounted until its exit settles: it renders the closing child
+// from its own state and removes it from a later render, so even an exit with
+// nothing to animate costs an extra committed frame. Docked shell edges render
+// through this rather than AnimatePresence directly.
+export function ReducedMotionPresence({ children }: { children: ReactNode }) {
+  if (useReducedMotion() === true) return <>{children}</>;
+  return <AnimatePresence initial={false}>{children}</AnimatePresence>;
+}
+
 // The spatial transition for user-initiated geometry changes (the activity
 // sidebar, the zoom columns). The tokens are the single source of truth for
 // duration and easing; this reads them at call time so a theme or scale change

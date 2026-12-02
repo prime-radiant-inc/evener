@@ -7,7 +7,7 @@
 // pinned in Session.transcript.test.tsx and the Composer suites; this file
 // pins the component's own pure rendering rules.
 import "../../../../testing/cloneableBlob";
-import { formatElapsed, WireError } from "@evener/appwire-client";
+import { formatBytes, formatElapsed, type InputItem, WireError } from "@evener/appwire-client";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, expect, test } from "vitest";
@@ -1083,28 +1083,52 @@ test("a busy retry refuses through aria-disabled and never drops focus", async (
   void fake;
 });
 
+// The read a foreign client serves for one queued text+file row: the queue
+// summary counts the file, and the pending projection carries its file item.
+function foreignQueuedFileRead(queueId: string, clientMutationId: string, file: InputItem) {
+  return readResponse("ref_a", {
+    evener: {
+      ref: "ref_a",
+      mutationStateAuthoritative: true,
+      capabilities: CAPABILITIES,
+      queue: {
+        revision: 1,
+        depth: 1,
+        ids: [queueId],
+        clientMutationIds: [clientMutationId],
+        texts: ["review the draft"],
+        preview: ["review the draft"],
+        fileCounts: [1],
+      },
+      pendingMutations: [
+        {
+          clientMutationId,
+          method: "turn/queue",
+          input: [{ type: "text", text: "review the draft" }, file],
+          executionState: "accepted",
+          projectionState: "pending",
+          queueEntryIds: [queueId],
+        },
+      ],
+    },
+  });
+}
+
 // A foreign text+file queue row: the wire's FileCounts (FIFO-aligned with
 // Texts) is the only thing that says this row carries files - this client
 // holds no family record for another client's entry. The restore seam carries
 // text only, so Edit's cancel half would destroy a file no local copy can
 // restore; the row must refuse it exactly as an image-bearing row does.
+// The daemon's pending projection carries the staged size on the file item,
+// so the chip states the attachment's real size.
 test("a foreign text+file queued row refuses its Edit through the wire's file counts", async () => {
   const fake = connectFakeClient();
   fake.on("thread/read", () =>
-    readResponse("ref_a", {
-      evener: {
-        ref: "ref_a",
-        mutationStateAuthoritative: true,
-        capabilities: CAPABILITIES,
-        queue: {
-          revision: 1,
-          depth: 1,
-          ids: ["q_txt_file"],
-          texts: ["review the draft"],
-          preview: ["review the draft"],
-          fileCounts: [1],
-        },
-      },
+    foreignQueuedFileRead("q_txt_file", "cm_foreign_file", {
+      type: "file",
+      name: "notes.pdf",
+      mediaType: "application/pdf",
+      metadata: { marker: "1", size: "2048" },
     }),
   );
   await threadsStore.getState().ensureThread("ref_a");
@@ -1112,8 +1136,31 @@ test("a foreign text+file queued row refuses its Edit through the wire's file co
   const rows = screen.getAllByTestId("user-message-item");
   expect(rows).toHaveLength(1);
   expect(rows[0]?.textContent?.includes("review the draft")).toBe(true);
+  const chip = screen.getByTestId("file-attachment-chip");
+  expect(chip.textContent).toContain(formatBytes(2048));
+  expect(chip.textContent).not.toContain(formatBytes(0));
   const edit = screen.getByRole("button", { name: "Edit message" });
   expect(edit.getAttribute("aria-disabled")).toBe("true");
+});
+
+// A pending file item whose projection names no size states no size at all:
+// the chip floors an absent size at zero, and 0 B would claim the attachment
+// is empty when its size is simply unknown.
+test("a foreign queued file whose projection names no size claims no size", async () => {
+  const fake = connectFakeClient();
+  fake.on("thread/read", () =>
+    foreignQueuedFileRead("q_sizeless_file", "cm_sizeless_file", {
+      type: "file",
+      name: "notes.pdf",
+      mediaType: "application/pdf",
+      metadata: { marker: "1" },
+    }),
+  );
+  await threadsStore.getState().ensureThread("ref_a");
+  render(<PendingRowStack ref="ref_a" />);
+  const chip = screen.getByTestId("file-attachment-chip");
+  expect(chip.textContent).toContain("notes.pdf");
+  expect(chip.textContent).not.toContain(formatBytes(0));
 });
 
 // A promotion's optimistic input is the promoted row's display composition,

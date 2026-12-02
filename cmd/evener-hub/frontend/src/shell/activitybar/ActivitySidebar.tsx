@@ -19,7 +19,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, m, spatialExitTransition, spatialTransition } from "../../motion";
+import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition } from "../../motion";
 import { ActivityBodyClock } from "../../panes/session/chrome/activityTime";
 import { popAgentCascade } from "../../panes/zoom/actions";
 import { cascadeOrigin, cascadeOriginRef } from "../../panes/zoom/inspectionOrigin";
@@ -79,9 +79,9 @@ const CLASS = {
   mobileSurface: requireClass(styles.mobileSurface, "activitybar.module.css", "mobileSurface"),
 };
 
-// AnimatePresence renders the exiting aside from the element captured while
-// `open` was still true, so subscribing inside the child re-arms entry focus
-// when the store closes and reopens during that exit.
+// With motion, presence renders the exiting aside from the element captured
+// while `open` was still true, so subscribing inside the child re-arms entry
+// focus when the store closes and reopens during that exit.
 function OverviewTabs({
   value,
   options,
@@ -134,9 +134,9 @@ function ActivitySidebarFrame({
   edgeGutter?: ReactNode;
   children: ReactNode;
 }) {
-  // AnimatePresence replays the captured element while exiting; subscribing
-  // here lifts the leaving pane out of the row on its first exit frame, so the
-  // Show control and the workspace settle immediately (RailHost's
+  // With motion, presence replays the captured element while exiting;
+  // subscribing here lifts the leaving pane out of the row on its first exit
+  // frame, so the Show control and the workspace settle immediately (RailHost's
   // DesktopRailFrame does the same for the rail).
   const open = useActivitySidebarStore((state) => state.open);
   const portalHost = useMobileOverlayPortalHost();
@@ -439,7 +439,7 @@ export function ActivitySidebar({
     ) : null;
   return (
     <>
-      <AnimatePresence initial={false}>
+      <ReducedMotionPresence>
         {open && scope !== null ? (
           <ActivitySidebarFrame
             mobile={mobile}
@@ -502,7 +502,7 @@ export function ActivitySidebar({
             ) : null}
           </ActivitySidebarFrame>
         ) : null}
-      </AnimatePresence>
+      </ReducedMotionPresence>
       {!mobile && !open && ref !== null ? (
         <div className={CLASS.chipBar} data-overview-chip="">
           <IconButton

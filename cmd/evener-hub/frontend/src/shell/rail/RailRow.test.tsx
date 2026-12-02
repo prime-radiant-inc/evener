@@ -1325,13 +1325,21 @@ describe("session context card hydration", () => {
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     await waitFor(() => expect(within(panel).getByTestId("session-details-repo").textContent).toBe("first/repo"));
 
+    const replacementHead = "replacement-hub-head";
     const next = new FakeClient();
     next.on("evener/thread/metadata/read", ({ ref }) => detailedThread(ref));
-    next.on("evener/git/head", () => ({ head: "main", originUrl: "git@github.com:source-owner/session-repo.git" }));
+    next.on("evener/git/head", () => ({
+      head: replacementHead,
+      originUrl: "git@github.com:source-owner/session-repo.git",
+    }));
     act(() => connectionStore.setState({ state: "ready", client: next }));
     await waitFor(() =>
       expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo"),
     );
+    // The metadata supplies the repo alone; the Branch row changes only once the
+    // replacement client's own probe answers, so wait for that answer before
+    // judging which directory the client asked about.
+    await waitFor(() => expect(within(panel).getByTestId("session-details-branch").textContent).toBe(replacementHead));
     expect(next.calls.filter((call) => call.method === "evener/git/head").map((call) => call.params)).toEqual([
       { cwd: "/work/session", includeOrigin: true },
     ]);

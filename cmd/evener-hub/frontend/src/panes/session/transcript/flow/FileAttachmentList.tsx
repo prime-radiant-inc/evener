@@ -45,11 +45,15 @@ const CLASS = {
 
 function FileLabel({ file }: { file: ItemFile }) {
   const extension = fileExtensionLabel(file.name);
+  // A pathless row is pending, and a pending projection can name no size: its
+  // display type floors that absence at zero, so state none rather than claim
+  // 0 B for a file that still has bytes.
+  const hasKnownSize = file.path !== undefined || file.size > 0;
   return (
     <>
       {extension !== undefined && <span className={CLASS.ext}>{extension}</span>}
       <span className={CLASS.name}>{file.name}</span>
-      <span className={CLASS.size}>{formatBytes(file.size)}</span>
+      {hasKnownSize && <span className={CLASS.size}>{formatBytes(file.size)}</span>}
     </>
   );
 }

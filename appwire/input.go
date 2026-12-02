@@ -150,19 +150,22 @@ func NormalizeMutationInput(items []InputItem) (MutationInput, error) {
 }
 
 // validateMarkerMetadata checks the optional inline-marker metadata carried
-// by image and file items. onlyMarker also rejects any other metadata key,
-// which is the external file-ingress rule.
-func validateMarkerMetadata(metadata map[string]string, onlyMarker bool) error {
+// by image and file items. A file item may also name its staged byte count,
+// and rejects every other key; any other item type ignores them.
+func validateMarkerMetadata(metadata map[string]string, fileItem bool) error {
 	for key, value := range metadata {
-		if key != "marker" {
-			if onlyMarker {
-				return fmt.Errorf("metadata key %q is not permitted", key)
+		switch {
+		case key == "marker":
+			marker, err := strconv.Atoi(value)
+			if err != nil || marker < 1 {
+				return errors.New(`metadata "marker" must be a positive base-10 integer`)
 			}
-			continue
-		}
-		marker, err := strconv.Atoi(value)
-		if err != nil || marker < 1 {
-			return errors.New(`metadata "marker" must be a positive base-10 integer`)
+		case key == "size" && fileItem:
+			if size, err := strconv.ParseInt(value, 10, 64); err != nil || size < 0 {
+				return errors.New(`metadata "size" must be a non-negative base-10 integer`)
+			}
+		case fileItem:
+			return fmt.Errorf("metadata key %q is not permitted", key)
 		}
 	}
 	return nil

@@ -16,7 +16,7 @@
 import { ACTIONS } from "@evener/appwire-client";
 import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
-import { AnimatePresence, m, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
+import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
 import { selectNeedsYouCount } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { clampSidebarWidth, overviewYieldsRail, prefsStore, usePrefsStore } from "../../stores/prefs";
@@ -47,8 +47,8 @@ interface DesktopRailFrameProps {
   exitTransition: ReturnType<typeof spatialExitTransition>;
 }
 
-// AnimatePresence replays the captured element while exiting; subscribing to
-// sidebarHidden here marks the leaving rail inert and pointer-transparent on
+// With motion, presence replays the captured element while exiting; subscribing
+// to sidebarHidden here marks the leaving rail inert and pointer-transparent on
 // the first exit frame, and restores it immediately if reopened mid-exit.
 function DesktopRailFrame({
   sidebarWidth,
@@ -179,7 +179,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   const label = needsYou > 0 ? `Show sidebar (${needsYou} need attention)` : "Show sidebar";
   return (
     <>
-      <AnimatePresence initial={false}>
+      <ReducedMotionPresence>
         {!hidden ? (
           <DesktopRailFrame
             key="desktop-rail"
@@ -190,7 +190,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
             exitTransition={exitTransition}
           />
         ) : null}
-      </AnimatePresence>
+      </ReducedMotionPresence>
       {effectiveHidden ? (
         <div className={CLASS.chipBar} data-rail-chip="">
           <EvenerMark testId="collapsed-rail-mark" />

@@ -122,6 +122,15 @@ test("a pathless pending file renders a non-interactive marker with its name and
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+test("a pathless pending file whose size is unknown states no size", () => {
+  const file: ItemFile = { name: "waiting.pdf", size: 0 };
+  renderFiles([file]);
+
+  const marker = screen.getByTestId("file-attachment-chip");
+  expect(marker.textContent).toContain(file.name);
+  expect(marker.textContent).not.toContain(formatBytes(0));
+});
+
 test("renders nothing when the item carries no files", () => {
   const { container } = renderFiles(undefined);
   expect(container.firstElementChild).toBeNull();

@@ -96,7 +96,12 @@ export interface InputAttachment {
   attachmentRefId?: string;
 }
 
-/** Metadata keys that are local outbox identity, never wire fields. */
+/**
+ * Metadata keys that are local outbox identity: a request drops them because
+ * the daemon derives each from the bytes it stages. A daemon's pending
+ * projection states `size` back on the file items it returns, and its file
+ * ingress accepts that key.
+ */
 export const CLIENT_ATTACHMENT_METADATA_KEYS = ["attachmentRefId", "contentSha", "size"] as const;
 
 /**
