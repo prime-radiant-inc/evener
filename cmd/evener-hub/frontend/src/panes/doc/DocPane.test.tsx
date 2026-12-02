@@ -285,6 +285,9 @@ test.each([
   renderDoc("out/huge.bin");
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
   expect(screen.getByText(label)).toBeTruthy();
+  // The pane renders no content bytes, so a partial-content claim would be false.
+  expect(screen.queryByTestId("doc-truncated-notice")).toBeNull();
+  expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
 });
 test("truncated file preserves the 512 KiB cap, true total and partial content", async () => {
   respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
@@ -513,7 +516,7 @@ test("a failed remote image falls back to its readable file and later recovers",
   await act(async () => fireEvent.error(images[1] as HTMLImageElement));
   expect(await screen.findByRole("button", { name: "Download" })).toBeTruthy();
   expect(screen.queryByTestId("doc-image")).toBeNull();
-  expect(screen.getByTestId("doc-truncated-notice")).toBeTruthy();
+  expect(screen.queryByTestId("doc-truncated-notice")).toBeNull();
   const rawReads = requests.filter((url) => url.pathname === "/doc/file" && url.searchParams.get("format") === "raw");
   expect(rawReads.map((url) => url.searchParams.get("path"))).toEqual(["/work/a/out/huge.png", "/work/a/out/huge.png"]);
   const anchors = captureDownloadAnchors();
