@@ -1355,7 +1355,6 @@ function fakeCachePort(overrides: Partial<TranscriptCachePort> = {}): Transcript
     kind: "memory",
     readFence: async () => fence,
     getSessionByRef: async () => ({ fence }),
-    getSession: async () => ({ fence }),
     putOutline: async () => "applied",
     getBodies: async () => new Map(),
     putBodies: async () => "applied",
