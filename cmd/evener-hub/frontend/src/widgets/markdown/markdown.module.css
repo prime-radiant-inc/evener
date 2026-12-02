@@ -200,6 +200,16 @@
   overflow-wrap: break-word;
 }
 
+/* Long unbroken tokens - a deep repo path in inline code or a URL in a link -
+ * otherwise set their column's min-content to the token's full width and push
+ * the table into a sideways scroll. The renderer tags only tokens long enough
+ * to need this (data-long-token), so a column of short code tokens keeps its
+ * content-sized width instead of collapsing toward a one-character floor.
+ * Pinned by the markdown-table-column-floor layoutguard case. */
+.root :where(th, td) :where(code, a)[data-long-token] {
+  overflow-wrap: anywhere;
+}
+
 .root :where(thead th:first-child, tbody td:first-child) {
   padding-left: var(--space-2);
 }
