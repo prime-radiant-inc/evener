@@ -277,7 +277,7 @@ func TestEnsureRecoversDeploymentBeforeRestartMarker(t *testing.T) {
 		buildinfo.Channel, buildinfo.ReleaseTag, buildinfo.GitDirty = savedChannel, savedTag, savedDirty
 	})
 	buildinfo.Channel, buildinfo.ReleaseTag, buildinfo.GitDirty = "release", "v0.9.1", "false"
-	for _, phase := range []string{"write-ack", "write-not-landed", "installer-write-ack", "launch-check", "deploy-only", "deploy-only-not-landed", "same-label-not-landed", "deploy-only-same-label-not-landed", "source-refusal"} {
+	for _, phase := range []string{"write-ack", "write-not-landed", "installer-write-ack", "installer-unpreservable-target", "launch-check", "deploy-only", "deploy-only-not-landed", "same-label-not-landed", "deploy-only-same-label-not-landed", "source-refusal"} {
 		t.Run(phase, func(t *testing.T) {
 			requested := "v0.9.1"
 			disk, running, started := "old-build", "old-build", "2026-01-01T00:00:00Z"
@@ -312,7 +312,7 @@ func TestEnsureRecoversDeploymentBeforeRestartMarker(t *testing.T) {
 					}
 					disk = requested // The atomic rename landed before the acknowledgement was lost.
 					requestedInstalled = true
-					if inject && (phase == "write-ack" || phase == "installer-write-ack" || phase == "deploy-only") {
+					if inject && (phase == "write-ack" || phase == "installer-write-ack" || phase == "installer-unpreservable-target" || phase == "deploy-only") {
 						return nil, interrupted
 					}
 					if strings.Contains(command, "evener-install.XXXXXX") {
@@ -327,6 +327,9 @@ func TestEnsureRecoversDeploymentBeforeRestartMarker(t *testing.T) {
 				return run(ctx, argv, stdin)
 			}
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+			if phase == "installer-unpreservable-target" {
+				host.EvenerPath = "/opt/evener/share/evener/bin/evener"
+			}
 			opts := Options{controllerVersionOverride: requested, BuildBinary: writeStageBinary}
 			switch phase {
 			case "installer-write-ack":
@@ -350,7 +353,10 @@ func TestEnsureRecoversDeploymentBeforeRestartMarker(t *testing.T) {
 				t.Fatalf("interrupted deployment: err=%v writes=%d restarts=%d", err, writes, restarts)
 			}
 			inject = false
-			if phase == "installer-write-ack" {
+			if phase == "installer-unpreservable-target" {
+				// A bare managed backing target cannot be preserved by install.sh's
+				// BINDIR/SHARE layout without nesting and must still refuse before effects.
+				m.opts.BuildBinary = nil
 				pending := m.pendingRestart(host.Name)
 				ch, err := m.Ensure(t.Context(), host.Name)
 				if !errors.Is(err, ErrDeploy) || ch != nil || writes != wantWrites || restarts != 0 || running != initialRunning || !requestedInstalled || !reflect.DeepEqual(pending, m.pendingRestart(host.Name)) {
@@ -364,7 +370,7 @@ func TestEnsureRecoversDeploymentBeforeRestartMarker(t *testing.T) {
 			if strings.HasPrefix(phase, "deploy-only") || phase == "source-refusal" {
 				wantRunning, wantRestarts = initialRunning, 0
 			}
-			if strings.HasSuffix(phase, "not-landed") || phase == "write-ack" || phase == "installer-write-ack" || phase == "deploy-only" {
+			if strings.HasSuffix(phase, "not-landed") || phase == "write-ack" || phase == "installer-write-ack" || phase == "installer-unpreservable-target" || phase == "deploy-only" {
 				wantWrites++
 			}
 			wantInstalled := phase != "source-refusal"

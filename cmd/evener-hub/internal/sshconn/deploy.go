@@ -453,7 +453,10 @@ func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts P
 		return deployOutcome{target: target}, err
 	}
 	if retainedTarget != nil {
-		return deployOutcome{}, fmt.Errorf("%w: host %q: installer layout cannot preserve recorded install target %q; %s", ErrDeploy, host.Name, *retainedTarget, m.installerRemedy())
+		if !installerCanPreserveTarget(host, *retainedTarget) {
+			return deployOutcome{}, fmt.Errorf("%w: host %q: installer layout cannot preserve recorded install target %q; %s", ErrDeploy, host.Name, *retainedTarget, m.installerRemedy())
+		}
+		host.EvenerPath = strings.TrimSpace(*retainedTarget)
 	}
 	if m.ownExecutableCannotServe(facts) {
 		// The only source is the own executable, the host runs another target, and
@@ -1052,7 +1055,15 @@ func (m *Manager) deployInstaller(ctx context.Context, host hostreg.Host, facts 
 }
 
 func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, spec DeployTargetSpec) (deployOutcome, error) {
-	ref, err := installerRefFor(buildinfo.BuildChannel(), buildinfo.ReleaseTag, buildinfo.GitDirty, m.installerRemedy())
+	channel := buildinfo.BuildChannel()
+	if spec.Channel != "" {
+		channel = spec.Channel
+	}
+	releaseTag := buildinfo.ReleaseTag
+	if channel == "release" && strings.TrimSpace(releaseTag) == "" && spec.ExpectedVersion != "" {
+		releaseTag = spec.ExpectedVersion
+	}
+	ref, err := installerRefFor(channel, releaseTag, buildinfo.GitDirty, m.installerRemedy())
 	if err != nil {
 		return deployOutcome{}, err
 	}
@@ -1125,7 +1136,11 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 	// clause names the path that does carry a provable identity, so the operator
 	// is told how to stop depending on the moved channel.
 	acceptedTip := ""
-	if want := m.opts.controllerVersion(); lc.Version != want {
+	want := spec.ExpectedVersion
+	if want == "" {
+		want = m.opts.controllerVersion()
+	}
+	if lc.Version != want {
 		// A confirmed channel plan or Ensure snapshot fallback may be ahead of
 		// this controller: accept the installed commit when it matches the
 		// planned commit, the pre-install tip, or the channel's current tip,
@@ -1256,4 +1271,21 @@ func ManagedBackingLauncher(p string) (string, bool) {
 		return "", false
 	}
 	return prefix + "/bin/evener", true
+}
+
+// installerCanPreserveTarget reports whether install.sh's BINDIR/SHARE layout
+// can reinstall target in place without nesting a managed backing path or
+// conflicting with a configured evener_path.
+func installerCanPreserveTarget(host hostreg.Host, target string) bool {
+	p := strings.TrimSpace(target)
+	if p == "" || !path.IsAbs(p) || !installableEvenerBasename(p) {
+		return false
+	}
+	if _, isManagedBacking := ManagedBackingLauncher(p); isManagedBacking {
+		return false
+	}
+	if configured := strings.TrimSpace(host.EvenerPath); configured != "" && path.Clean(configured) != path.Clean(p) {
+		return false
+	}
+	return true
 }

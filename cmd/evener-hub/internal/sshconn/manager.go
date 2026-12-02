@@ -504,6 +504,8 @@ type pendingRestartState struct {
 	replaced        hubIdentity
 	expectedVersion string
 	expectedGitSHA  string
+	channel         string
+	allowChannelTip bool
 	binding         *effectBinding
 	// deployment retains a write whose installed build has not yet been
 	// reconciled, including the interval before a restart command is known.
@@ -1654,6 +1656,21 @@ func (p pendingRestartState) validateExecutable(name string, facts Preflight) er
 			ErrPendingLaunchDrift, ErrVersionMismatch, name, facts.Version, p.expectedVersion)
 	}
 	return nil
+}
+
+func (p pendingRestartState) recoveryDeploySpec(checkTip func(context.Context, string) (string, error)) DeployTargetSpec {
+	spec := DeployTargetSpec{
+		ExpectedVersion: p.expectedVersion,
+		ExpectedGitSHA:  p.expectedGitSHA,
+		Channel:         p.channel,
+		AllowChannelTip: p.allowChannelTip,
+		CheckChannelTip: checkTip,
+	}
+	if !p.replaced.startedAt.IsZero() {
+		started := p.replaced.startedAt
+		spec.PredecessorStartedAt = &started
+	}
+	return spec
 }
 
 func (m *Manager) deploymentIntent(restart bool, replaced hubIdentity) pendingRestartState {

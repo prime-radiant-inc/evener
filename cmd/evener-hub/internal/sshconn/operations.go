@@ -137,6 +137,10 @@ func (m *Manager) DeployForOperationWithSpec(ctx context.Context, host hostreg.H
 		// SHA; clear the controller pin so the accepted channel commit governs.
 		intent.expectedGitSHA = ""
 	}
+	if spec.Channel != "" {
+		intent.channel = spec.Channel
+	}
+	intent.allowChannelTip = spec.AllowChannelTip
 	if spec.PredecessorStartedAt != nil {
 		intent.replaced.startedAt = *spec.PredecessorStartedAt
 	}
@@ -210,6 +214,9 @@ type RestartResult struct {
 	// complete replacement via evener/hub/restart over AppWire rather than
 	// falling into the stopped-only start helper.
 	NeedsInPlaceRestart bool
+	// InstalledTarget is the verified remote executable path for an in-place
+	// restart handback when NeedsInPlaceRestart is true.
+	InstalledTarget string
 }
 
 // RecoverDeploymentForRestart completes an already-authorized deployment or
@@ -396,7 +403,7 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 		// An unusable contract must not block this already-authorized repair;
 		// deployForOperation validates both the installed contract and exact build.
 		cancel()
-		_, facts, err = m.deployForOperationWithSpec(ctx, host, facts, pending, nil, DeployTargetSpec{})
+		_, facts, err = m.deployForOperationWithSpec(ctx, host, facts, pending, nil, pending.recoveryDeploySpec(m.opts.CheckChannelTip))
 		m.applyResolvedTarget(&host)
 		// Deployment and the ensuing restart retain their separate phase budgets.
 		restartCtx, cancel = context.WithTimeout(ctx, m.opts.deployLimit())
@@ -432,6 +439,7 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 				return result, nil
 			}
 			result.NeedsInPlaceRestart = true
+			result.InstalledTarget = host.EvenerPath
 			return result, nil
 		}
 	}

@@ -29,6 +29,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -823,6 +824,9 @@ type opPlan struct {
 	// post-drop failure retains startup recovery so an ad-hoc hub is not
 	// stranded.
 	inPlaceDispatched bool
+	// recoveredTarget carries the verified installed path returned by
+	// RecoverDeploymentForRestart when handing back an in-place restart.
+	recoveredTarget string
 }
 
 // planOperationRun is the plan an operation starts with, before either flow has
@@ -926,7 +930,7 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 		spec.ExpectedGitSHA = buildinfo.GitSHA
 	}
 	m.recordProgress(id, installing)
-	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
+	installedTarget, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
 	if err != nil {
 		return err
 	}
@@ -943,15 +947,19 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if err := beforeMutation(); err != nil {
 		return err
 	}
+	verifyTarget := strings.TrimSpace(installedTarget)
+	if !path.IsAbs(verifyTarget) {
+		verifyTarget = targetPath
+	}
 	if m.inPlaceInstalledTargetMatches(
 		r.ctx,
 		entry,
-		targetPath,
+		verifyTarget,
 		plan.beforeProbe.LaunchPath,
 		plan.beforeProbe.ResolvedLaunchPath,
 		plan.strategy != appwire.HostDeployStrategyRemoteInstaller && canUseInPlacePush,
 	) {
-		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, targetPath, beforeMutation); err != nil {
+		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, verifyTarget, beforeMutation); err != nil {
 			return err
 		} else if dispatched {
 			return nil
@@ -1171,6 +1179,7 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 		if result != nil {
 			plan.targetVersion = result.TargetVersion
 			if result.NeedsInPlaceRestart {
+				plan.recoveredTarget = strings.TrimSpace(result.InstalledTarget)
 				m.recordProgress(id, "the pending deployment is verified on disk; restarting the running hub in place")
 			} else {
 				// The pending installation already authorized repair. Recovery has
@@ -1219,9 +1228,15 @@ func (r *opRun) restartProbedHost(plan *opPlan, probe hubcore.HostRuntimeProbe, 
 	if restartTarget == "" {
 		restartTarget = inPlaceTarget
 	}
+	targetMatches := false
+	if plan.recoveredTarget != "" {
+		targetMatches = m.inPlaceInstalledTargetMatches(r.ctx, entry, plan.recoveredTarget, probe.LaunchPath, probe.ResolvedLaunchPath, false)
+	} else {
+		targetMatches = m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath)
+	}
 	if m.cfg.restartHub != nil && m.cfg.channelLost != nil &&
 		inPlaceTarget != "" && probe.RestartSupported &&
-		m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath) {
+		targetMatches {
 		if facts, ok := m.attachedFactsFor(entry.Name); ok {
 			if m.cfg.checkInstalledProtocol != nil {
 				checkHost := entry

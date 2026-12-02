@@ -373,6 +373,206 @@ func TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart(t *testing.
 	}
 }
 
+// TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart proves
+// that when a cross-platform host has no configured evener_path and is running
+// directly from its managed backing binary (~/.local/share/evener/bin/evener),
+// published-channel Deploy uses the verified launcher path returned by the
+// installer for post-install alias resolution and restarts in place over
+// AppWire when both resolve to the same binary, while still refusing in-place
+// restart when they resolve to different binaries.
+func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testing.T) {
+	sha, dirty, channel, tag := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag
+	t.Cleanup(func() {
+		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = sha, dirty, channel, tag
+	})
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = "v1.0.0", "", "release", "v1.0.0"
+
+	const (
+		installedLauncher = "/home/ops/.local/bin/evener"
+		installedBacking  = "/home/ops/.local/share/evener/bin/evener"
+		otherBacking      = "/opt/other/share/evener/bin/evener"
+	)
+	remoteOS, remoteArch := "Darwin", "arm64"
+	if runtime.GOOS == "darwin" {
+		remoteOS, remoteArch = "Linux", "arm64"
+	}
+
+	for _, tc := range []struct {
+		name        string
+		launchPath  string
+		wantState   hostops.State
+		wantInPlace int
+		wantVersion string
+		wantStarted string
+	}{
+		{
+			name:        "shared backing binary restarts in place over AppWire",
+			launchPath:  installedBacking,
+			wantState:   hostops.StateComplete,
+			wantInPlace: 1,
+			wantVersion: "v1.0.0",
+			wantStarted: endpointStartB,
+		},
+		{
+			name:        "diverged backing binary refuses in-place restart",
+			launchPath:  otherBacking,
+			wantState:   hostops.StateFailed,
+			wantInPlace: 0,
+			wantVersion: "v0.9.0",
+			wantStarted: endpointStartA,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &endpointRemoteRunner{
+				diskVersion:        "v0.9.0",
+				runningVersion:     "v0.9.0",
+				startedAt:          endpointStartA,
+				restartSupported:   true,
+				unameS:             remoteOS,
+				unameM:             remoteArch,
+				defaultLauncher:    installedLauncher,
+				launchPath:         tc.launchPath,
+				resolvedLaunchPath: tc.launchPath,
+				installVersion:     "v1.0.0",
+				resolvePaths: map[string]string{
+					installedLauncher: installedBacking,
+					installedBacking:  installedBacking,
+					otherBacking:      otherBacking,
+				},
+			}
+			host := deployTestHost()
+			host.EvenerPath = ""
+			m, manager, store, host := newEndpointHubForHost(t, host, runner, nil)
+
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+			if err != nil || plan.HostPlanPlanned == nil {
+				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+			}
+			if plan.Plan.Strategy != appwire.HostDeployStrategyRemoteInstaller {
+				t.Fatalf("strategy = %q, want %q", plan.Plan.Strategy, appwire.HostDeployStrategyRemoteInstaller)
+			}
+			deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+				Name: host.Name, Token: plan.Token, OperationID: "op-implicit-backing-" + tc.name,
+			})
+			if err != nil {
+				t.Fatalf("Deploy admission: %v", err)
+			}
+			m.cfg.opsWG.Wait()
+			assertOpState(t, store, deploy.ID, tc.wantState)
+			runner.assertState(t, 0, 0, 0, tc.wantInPlace, tc.wantVersion, tc.wantStarted)
+		})
+	}
+}
+
+// TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart proves that
+// when a published-release Deploy for a cross-platform host drops SSH mid-install
+// before write acknowledgment while the compatible old hub keeps running,
+// reconnect attaches cleanly to the compatible running hub while keeping the
+// unfinished install pending, and explicit Restart re-runs the published-release
+// installer preserving the recorded launcher and pinned release, drives in-place
+// evener/hub/restart, and settles the pending deployment.
+func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testing.T) {
+	sha, dirty, channel, tag := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag
+	t.Cleanup(func() {
+		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = sha, dirty, channel, tag
+	})
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = "v1.0.0", "", "release", "v1.0.0"
+
+	const (
+		launcher = "/home/ops/.local/bin/evener"
+		backing  = "/home/ops/.local/share/evener/bin/evener"
+	)
+	remoteOS, remoteArch := "Darwin", "arm64"
+	if runtime.GOOS == "darwin" {
+		remoteOS, remoteArch = "Linux", "arm64"
+	}
+
+	for _, reconnectFirst := range []bool{true, false} {
+		name := "direct-restart-while-detached"
+		if reconnectFirst {
+			name = "reconnect-then-explicit-restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			runner := &endpointRemoteRunner{
+				diskVersion:        "v0.9.0",
+				runningVersion:     "v0.9.0",
+				startedAt:          endpointStartA,
+				restartSupported:   true,
+				unameS:             remoteOS,
+				unameM:             remoteArch,
+				defaultLauncher:    launcher,
+				launchPath:         launcher,
+				resolvedLaunchPath: backing,
+				installVersion:     "v1.0.0",
+				failFirstInstall:   true,
+				resolvePaths: map[string]string{
+					launcher: backing,
+					backing:  backing,
+				},
+			}
+			host := deployTestHost()
+			host.EvenerPath = launcher
+			m, manager, store, host := newEndpointHubForHost(t, host, runner, nil)
+
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("initial Ensure: %v", err)
+			}
+			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+			if err != nil || plan.HostPlanPlanned == nil {
+				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+			}
+			if plan.Plan.Strategy != appwire.HostDeployStrategyRemoteInstaller || plan.Plan.Channel != "release" || plan.Plan.TargetRevision != "v1.0.0" {
+				t.Fatalf("plan = %+v, want remote-installer/release/v1.0.0", plan.Plan)
+			}
+			deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+				Name: host.Name, Token: plan.Token, OperationID: "mid-install-drop-" + name,
+			})
+			if err != nil {
+				t.Fatalf("Deploy admission: %v", err)
+			}
+			m.cfg.opsWG.Wait()
+			assertOpState(t, store, deploy.ID, hostops.StateFailed)
+			runner.assertState(t, 0, 0, 0, 0, "v0.9.0", endpointStartA)
+
+			if reconnectFirst {
+				if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+					t.Fatalf("reconnect Ensure while unfinished release install awaits Restart: %v", err)
+				}
+				runner.mu.Lock()
+				installsAfterReconnect := runner.installs
+				runner.mu.Unlock()
+				if installsAfterReconnect != 1 {
+					t.Fatalf("install.sh runs after reconnect = %d, want 1 (reconnect should attach without mutating)", installsAfterReconnect)
+				}
+			}
+			restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+				Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
+				OperationID: "recover-release-install-" + name,
+			})
+			if err != nil {
+				t.Fatalf("Restart admission: %v", err)
+			}
+			m.cfg.opsWG.Wait()
+			assertOpState(t, store, restart.ID, hostops.StateComplete)
+			runner.assertState(t, 0, 0, 0, 1, "v1.0.0", endpointStartB)
+			runner.mu.Lock()
+			totalInstalls := runner.installs
+			lastRef := runner.lastInstallRef
+			lastBindir := runner.lastInstallBindir
+			runner.mu.Unlock()
+			if totalInstalls != 2 || lastRef != "v1.0.0" || lastBindir != "/home/ops/.local/bin" {
+				t.Fatalf("recovery install = (runs=%d ref=%q bindir=%q), want (2, \"v1.0.0\", \"/home/ops/.local/bin\")", totalInstalls, lastRef, lastBindir)
+			}
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("post-settlement Ensure: %v", err)
+			}
+		})
+	}
+}
+
 func exitCodeErr(t *testing.T, code int) error {
 	t.Helper()
 	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
@@ -445,16 +645,20 @@ type endpointRemoteRunner struct {
 	startedAt             string
 	unameS                string
 	unameM                string
+	defaultLauncher       string
 	launchPath            string
 	resolvedLaunchPath    string
 	installVersion        string
 	resolvePaths          map[string]string
 	postInstallTarget     string
 	lastInstallShareDir   string
+	lastInstallBindir     string
+	lastInstallRef        string
 	missing               bool
 	missingError          error
 	launchError           error
 	failFirstWrite        bool
+	failFirstInstall      bool
 	dropBridgeAfterVerify bool
 	restartSupported      bool
 	builds                int
@@ -536,6 +740,12 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 	case strings.Contains(command, "test -d /opt/evener/bin"):
 		return nil, nil
 	case strings.Contains(command, `"${HOME-}/.local/bin/evener"`):
+		if r.defaultLauncher != "" {
+			return []byte(r.defaultLauncher + "\n"), nil
+		}
+		return nil, nil
+	case strings.Contains(command, "command -v evener"):
+		// Simulate non-interactive SSH PATH lacking ~/.local/bin.
 		return nil, nil
 	case strings.Contains(command, "evener_resolve"):
 		if len(r.resolvePaths) > 0 {
@@ -548,12 +758,24 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 		return []byte("/opt/evener/bin/evener\n"), nil
 	case strings.Contains(command, "EVENER_SHARE_BINDIR="):
 		r.installs++
-		if _, rest, ok := strings.Cut(remote, "EVENER_SHARE_BINDIR="); ok {
-			field := rest
-			if i := strings.IndexAny(field, " \t\n"); i >= 0 {
-				field = field[:i]
+		extractEnv := func(key string) string {
+			if _, rest, ok := strings.Cut(remote, key+"="); ok {
+				field := rest
+				if i := strings.IndexAny(field, " \t\n"); i >= 0 {
+					field = field[:i]
+				}
+				return strings.Trim(field, "'\"")
 			}
-			r.lastInstallShareDir = strings.Trim(field, "'\"")
+			return ""
+		}
+		r.lastInstallShareDir = extractEnv("EVENER_SHARE_BINDIR")
+		r.lastInstallBindir = extractEnv("BINDIR")
+		r.lastInstallRef = extractEnv("EVENER_INSTALL_VERSION")
+		if r.installs == 1 && r.failFirstInstall {
+			for _, s := range r.streams {
+				_ = s.Kill()
+			}
+			return nil, errors.New("ssh transport dropped mid-install")
 		}
 		if r.installVersion != "" {
 			r.diskVersion = r.installVersion
