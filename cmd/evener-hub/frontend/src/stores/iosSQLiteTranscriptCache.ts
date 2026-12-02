@@ -4,7 +4,6 @@ import {
   type CacheFence,
   type CacheWriteOutcome,
   chunkFrames,
-  chunkKey,
   type OutlineCacheWrite,
   TRANSCRIPT_CACHE_MAX_CHUNK_BYTES,
   utf8Length,
@@ -41,6 +40,7 @@ class CacheBridgeFailure extends Error {
 interface PendingRequest {
   readonly docNonce: string;
   readonly timer: ReturnType<typeof setTimeout>;
+  chunks?: ResponseChunks;
   resolve(value: unknown): void;
   reject(reason: unknown): void;
 }
@@ -66,10 +66,6 @@ const WRITE_OUTCOMES: ReadonlySet<string> = new Set<CacheWriteOutcome>([
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function fenceFor(refs: readonly string[]): CacheFence {
-  return { clearEpoch: 0, refGenerations: Object.fromEntries(refs.map((ref) => [ref, 0])) };
 }
 
 function isFence(value: unknown): value is CacheFence {
@@ -110,10 +106,10 @@ function isCountResult(value: unknown): value is { count: number | null } {
 /**
  * The durable iOS SQLite cache behind `HubWebView`. Every request is bound to
  * the native hub profile, so the web hub scope argument is deliberately not
- * sent. A failed fence read, body read, or write degrades to a clean miss so
- * the live transcript stays readable. A session lookup rejects at the 5 s
- * deadline so the open path falls back to live hydration after one wait
- * instead of spending a second deadline; a bfcache restore rotates the
+ * sent. A failed body read or write degrades to a clean miss so the live
+ * transcript stays readable. Fence reads and session lookups reject at the
+ * 5 s deadline so the open path falls back to live hydration after one wait
+ * instead of accepting a synthetic fence; a bfcache restore rotates the
  * document nonce and rejects whatever was still in flight.
  */
 export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
@@ -126,7 +122,6 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
   readonly #window: Window | undefined;
   readonly #listeners = new Set<() => void>();
   readonly #pending = new Map<string, PendingRequest>();
-  readonly #chunks = new Map<string, ResponseChunks>();
   #docNonce: string | undefined;
   #closed = false;
 
@@ -155,13 +150,12 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
     const pending = this.#pending.get(id);
     if (pending === undefined || pending.docNonce !== docNonce) return;
     if (type === "transcriptCacheRes") this.#settle(pending, id, data);
-    else this.#acceptChunk(pending, id, data, docNonce);
+    else this.#acceptChunk(pending, id, data);
   };
 
   readonly #pageShow = (event: Event): void => {
     if (this.#closed || (event as PageTransitionEvent).persisted !== true) return;
     this.#docNonce = this.#createDocNonce();
-    this.#chunks.clear();
     this.#rejectAll("transcript cache document restored", "restored");
   };
 
@@ -177,7 +171,7 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
     pending.resolve(data.result);
   }
 
-  #acceptChunk(pending: PendingRequest, id: string, data: Record<string, unknown>, docNonce: string): void {
+  #acceptChunk(pending: PendingRequest, id: string, data: Record<string, unknown>): void {
     const index = data.index;
     const total = data.total;
     const part = data.data;
@@ -191,18 +185,17 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
       index < 0 ||
       index >= total
     ) {
-      this.#fail(pending, id, docNonce, "invalid transcript cache response chunk");
+      this.#fail(pending, id, "invalid transcript cache response chunk");
       return;
     }
-    const key = chunkKey(docNonce, id);
-    let chunks = this.#chunks.get(key);
+    let chunks = pending.chunks;
     if (chunks !== undefined && chunks.total !== total) {
-      this.#fail(pending, id, docNonce, "transcript cache response chunk total mismatch");
+      this.#fail(pending, id, "transcript cache response chunk total mismatch");
       return;
     }
     if (chunks === undefined) {
       chunks = { total, data: new Map() };
-      this.#chunks.set(key, chunks);
+      pending.chunks = chunks;
     }
     chunks.data.set(index, part);
     if (chunks.data.size < total) return;
@@ -212,23 +205,23 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
       if (piece === undefined) return;
       ordered.push(piece);
     }
-    this.#chunks.delete(key);
+    pending.chunks = undefined;
     let parsed: unknown;
     try {
       parsed = JSON.parse(ordered.join(""));
     } catch {
-      this.#fail(pending, id, docNonce, "invalid transcript cache response payload");
+      this.#fail(pending, id, "invalid transcript cache response payload");
       return;
     }
     if (!isRecord(parsed)) {
-      this.#fail(pending, id, docNonce, "invalid transcript cache response payload");
+      this.#fail(pending, id, "invalid transcript cache response payload");
       return;
     }
     this.#settle(pending, id, parsed);
   }
 
-  #fail(pending: PendingRequest, id: string, docNonce: string, message: string): void {
-    this.#chunks.delete(chunkKey(docNonce, id));
+  #fail(pending: PendingRequest, id: string, message: string): void {
+    pending.chunks = undefined;
     if (this.#pending.get(id) !== pending) return;
     this.#pending.delete(id);
     clearTimeout(pending.timer);
@@ -255,7 +248,6 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
         const pending = this.#pending.get(id);
         if (pending === undefined) return;
         this.#pending.delete(id);
-        this.#chunks.delete(chunkKey(pending.docNonce, id));
         reject(new CacheBridgeFailure("transcript cache bridge timed out", "timeout"));
       }, this.#timeoutMs);
       const pending: PendingRequest = { docNonce, timer, resolve, reject };
@@ -324,7 +316,11 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
   }
 
   async readFence(_hubScope: string, refs: readonly string[]): Promise<CacheFence> {
-    return this.#attempt<CacheFence>("readFence", { refs: [...refs] }, () => fenceFor(refs), isFence);
+    const result = await this.#request("readFence", { refs: [...refs] });
+    if (!isFence(result)) {
+      throw new CacheBridgeFailure("invalid transcript cache response", "storage");
+    }
+    return result;
   }
 
   async getSessionByRef(
@@ -336,18 +332,6 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
       throw new CacheBridgeFailure("invalid transcript cache response", "storage");
     }
     return result;
-  }
-
-  async getSession(
-    _hubScope: string,
-    cacheKey: string,
-  ): Promise<{ fence: CacheFence; session?: CachedSessionOutline }> {
-    return this.#attempt<{ fence: CacheFence; session?: CachedSessionOutline }>(
-      "getSession",
-      { cacheKey },
-      () => ({ fence: fenceFor([]) }),
-      isSessionResult,
-    );
   }
 
   async putOutline(write: OutlineCacheWrite): Promise<CacheWriteOutcome> {
@@ -426,7 +410,6 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
     this.#closed = true;
     this.#window?.removeEventListener("message", this.#receive);
     this.#window?.removeEventListener("pageshow", this.#pageShow);
-    this.#chunks.clear();
     this.#listeners.clear();
     this.#rejectAll("transcript cache port closed", "closed");
   }

@@ -98,7 +98,6 @@ function memoryBackend(memory: MemoryTranscriptCachePort): HubTranscriptCacheBac
   return {
     readFence: (hubId, refs) => memory.readFence(hubId, refs),
     getSessionByRef: (hubId, ref) => memory.getSessionByRef(hubId, ref),
-    getSession: (hubId, cacheKey) => memory.getSession(hubId, cacheKey),
     putOutline: async (_hubId, write) => ({ outcome: await memory.putOutline(write) }),
     getBodies: async (hubId, cacheKey, keys) => ({ bodies: [...(await memory.getBodies(hubId, cacheKey, keys))] }),
     putBodies: async (hubId, cacheKey, bodies, fence, requestedRefs) => ({
@@ -196,8 +195,6 @@ it("round-trips every cache operation through the native bridge", async () => {
   const byRef = await harnessed.port.getSessionByRef(HUB, REF);
   expect(byRef.session?.meta.cacheKey).toBe(write.cacheKey);
   expect(byRef.fence).toEqual(fenceFor([REF]));
-  const byKey = await harnessed.port.getSession(HUB, write.cacheKey);
-  expect(byKey.session?.meta.cacheKey).toBe(write.cacheKey);
   expect((await harnessed.port.getBodies(HUB, write.cacheKey, ["t1"])).size).toBe(0);
   const item = body("t1", "cached body");
   expect(await harnessed.port.putBodies(HUB, write.cacheKey, [item], write.fence, [REF])).toBe("applied");
@@ -326,19 +323,17 @@ it("keeps the document nonce on an ordinary pageshow", async () => {
 
 it("falls back to misses on a bridge timeout while a session lookup rejects", async () => {
   const harnessed = harness({ deliver: false, timeoutMs: 20 });
+  const fenceRead = expect(harnessed.port.readFence(HUB, [REF])).rejects.toThrow("timed out");
   const sessionLookup = expect(harnessed.port.getSessionByRef(HUB, REF)).rejects.toThrow("timed out");
-  const [fence, byKey, bodies, outline, putBodies, cleared, counted] = await Promise.all([
-    harnessed.port.readFence(HUB, [REF]),
-    harnessed.port.getSession(HUB, "cache-key"),
+  const [bodies, outline, putBodies, cleared, counted] = await Promise.all([
     harnessed.port.getBodies(HUB, "cache-key", ["key"]),
     harnessed.port.putOutline(outlineWrite()),
     harnessed.port.putBodies(HUB, "cache-key", [body("key", "text")], fenceFor([REF]), [REF]),
     harnessed.port.clear(HUB),
     harnessed.port.count(HUB),
   ]);
+  await fenceRead;
   await sessionLookup;
-  expect(fence).toEqual(fenceFor([REF]));
-  expect(byKey).toEqual({ fence: { clearEpoch: 0, refGenerations: {} } });
   expect(bodies.size).toBe(0);
   expect(outline).toBe("skipped");
   expect(putBodies).toBe("skipped");
@@ -395,7 +390,6 @@ it("falls back to misses when the backend reports storage failures", async () =>
     backend: {
       readFence: failing,
       getSessionByRef: failing,
-      getSession: failing,
       putOutline: failing,
       getBodies: failing,
       putBodies: failing,
@@ -404,11 +398,8 @@ it("falls back to misses when the backend reports storage failures", async () =>
       count: failing,
     },
   });
-  expect(await harnessed.port.readFence(HUB, [REF])).toEqual(fenceFor([REF]));
+  await expect(harnessed.port.readFence(HUB, [REF])).rejects.toThrow("sqlite unavailable");
   await expect(harnessed.port.getSessionByRef(HUB, REF)).rejects.toThrow("sqlite unavailable");
-  expect(await harnessed.port.getSession(HUB, "cache-key")).toEqual({
-    fence: { clearEpoch: 0, refGenerations: {} },
-  });
   expect((await harnessed.port.getBodies(HUB, "cache-key", ["key"])).size).toBe(0);
   expect(await harnessed.port.putOutline(outlineWrite())).toBe("skipped");
   expect(await harnessed.port.putBodies(HUB, "cache-key", [body("key", "text")], fenceFor([REF]), [REF])).toBe(

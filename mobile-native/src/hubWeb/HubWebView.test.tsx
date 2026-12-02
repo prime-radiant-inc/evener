@@ -61,7 +61,6 @@ function cacheBackend(overrides: Partial<HubTranscriptCacheBackend> = {}): HubTr
 	return {
 		readFence: unexpected,
 		getSessionByRef: unexpected,
-		getSession: unexpected,
 		putOutline: unexpected,
 		getBodies: unexpected,
 		putBodies: unexpected,

@@ -26,7 +26,6 @@ const MAX_CHUNKS_PER_REQUEST = 8_192;
 export interface HubTranscriptCacheBackend {
 	readFence(hubId: string, refs: readonly string[]): Promise<CacheFence>;
 	getSessionByRef(hubId: string, ref: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
-	getSession(hubId: string, cacheKey: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
 	putOutline(hubId: string, write: OutlineCacheWrite): Promise<{ outcome: CacheWriteOutcome }>;
 	getBodies(
 		hubId: string,
@@ -123,8 +122,6 @@ async function dispatchOp(
 			return backend.readFence(hubId, stringArray(payload.refs));
 		case "getSessionByRef":
 			return backend.getSessionByRef(hubId, requiredString(payload.ref, "ref"));
-		case "getSession":
-			return backend.getSession(hubId, requiredString(payload.cacheKey, "cacheKey"));
 		case "putOutline":
 			if (!isRecord(payload.write)) throw new Error("invalid write");
 			return backend.putOutline(hubId, payload.write as unknown as OutlineCacheWrite);
