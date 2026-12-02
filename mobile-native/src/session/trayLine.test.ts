@@ -6,6 +6,7 @@ import type {
 	SessionActivity,
 	TurnModel,
 } from "@evener/appwire-client";
+import { statedIntentOf } from "@evener/appwire-client";
 import { describe, expect, it } from "vitest";
 import { whyLine } from "@evener/appwire-client/state/navigation";
 import { runningSubagentCount } from "../subagents/subagentModel";
@@ -282,6 +283,19 @@ describe("the tray's line (spec 8.3)", () => {
 		const blank = item({ id: "item-2", description: " \n ", status: "completed" });
 
 		expect(trayLine(session({ turns: [turn([described, blank])] }), NOW)?.text).toBe("  Reading the exact request  ");
+	});
+
+	// The tray's intent line is the newest description the one stated-intent
+	// rule accepts, painted verbatim: the rule decides presence only, never the
+	// text. Deriving the expectation from the rule is what keeps this reader
+	// from drifting from it.
+	it("takes the newest description the stated-intent rule accepts, verbatim", () => {
+		const described = item({ description: "  Reading the exact request  ", status: "completed" });
+		const blank = item({ id: "item-2", description: " \n ", status: "completed" });
+
+		expect(trayLine(session({ turns: [turn([described, blank])] }), NOW)?.text).toBe(
+			statedIntentOf(blank) ?? described.description,
+		);
 	});
 
 	it("reads the tool intent from the live running turn", () => {

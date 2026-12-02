@@ -13,6 +13,7 @@
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
+  container: tablist / inline-size;
 }
 
 .tablist::-webkit-scrollbar {
@@ -74,6 +75,20 @@
   font-weight: var(--font-weight-regular);
   color: var(--ink-low);
   font-variant-numeric: tabular-nums;
+}
+
+/* The six Overview cells (About/Links/Agents/Jobs/Watches/Tasks with their
+ * 100/100 counts) need 316px of content width at the default type scale; the
+ * dual-sidebar yield gives the panel 280px, while the shipped 320px default
+ * keeps its base cell padding because the query stops below it. */
+@container tablist (max-width: 316px) {
+  .tab {
+    padding-inline: 0;
+  }
+
+  .tab + .tab {
+    margin-inline-start: var(--space-half);
+  }
 }
 
 @media (max-width: 899px), (any-pointer: coarse) {

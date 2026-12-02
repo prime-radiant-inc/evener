@@ -12,6 +12,7 @@ import type { ItemModel, ThreadModel, TurnModel } from "./model";
 import { isQuietYield } from "./quietYield";
 import { isParentSteer } from "./steeringLabels";
 import { ERROR_EVENT_KIND } from "./systemEventCopy";
+import { statedIntentOf } from "./toolCallText";
 import {
   type ContentVector,
   configFingerprint,
@@ -205,7 +206,7 @@ function itemSummary(item: ItemModel): string {
 }
 
 function toolSummary(item: ItemModel): string {
-  return item.description?.trim() || ACTION_SUMMARY_UNAVAILABLE;
+  return statedIntentOf(item) ?? ACTION_SUMMARY_UNAVAILABLE;
 }
 
 // A streaming reply or reasoning item is an overlay item ("stream:<round>/<attempt>:<type>")
@@ -248,7 +249,7 @@ function itemEntry(
 }
 
 function intentEntry(item: ItemModel, turnId: string, sourceIndex: number): ProjectedEntry {
-  const rationale = item.description?.trim() || ACTION_SUMMARY_UNAVAILABLE;
+  const rationale = statedIntentOf(item) ?? ACTION_SUMMARY_UNAVAILABLE;
   return {
     kind: "intent",
     id: `intent:${item.id}`,
@@ -369,7 +370,7 @@ function decisionFor(
 
   if (item.type === "commandExecution") {
     const interaction = INTERACTION_TOOL_NAMES.has(item.toolName ?? "");
-    const missingIntent = !item.description?.trim();
+    const missingIntent = statedIntentOf(item) === undefined;
     const failure = hasItemFailure(item);
     const active = isActiveItem(item, turn.status);
 

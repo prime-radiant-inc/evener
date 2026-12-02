@@ -173,7 +173,12 @@ func continueLiveTranscriptWindowOwned(
 			thread := enrichSourcedThreadImages(source, appwire.Thread{Turns: page.Data})
 			page.Data = thread.Turns
 			if owner != nil {
-				if err := owner.retainRemoteWindowItems(ctx, remote, params.Ref, thread); err != nil {
+				// The page carries no thread identity. Only an explicit threadId
+				// survives into the fetch: the peer resolves a ref with no threadId
+				// itself, and a cleared workspace ref resolves to its live
+				// replacement, so naming the ref's own (pre-Clear) session would
+				// miss it. A continuation that named its journal keeps that one.
+				if err := owner.retainRemoteWindowItems(ctx, remote, params.Ref, strings.TrimSpace(params.ThreadID), thread); err != nil {
 					return appwire.ThreadTurnsListResponse{}, err
 				}
 			}

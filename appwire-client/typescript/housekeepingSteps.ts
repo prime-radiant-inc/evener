@@ -21,7 +21,7 @@
 import type { ItemModel } from "./model";
 import { isPlainObject } from "./plainObject";
 import type { StepWords } from "./stepWords";
-import { capitalized, intentTextOf, leftoverArgs, nonblank, parseArgs, rawArgumentsText, str } from "./toolCallText";
+import { capitalized, intentDisposition, nonblank, parseArgs, rawArgumentsText, str } from "./toolCallText";
 
 /** The parts of a housekeeping step its words read. */
 export type HousekeepingStep = Pick<ItemModel, "argumentsJSON" | "output" | "error" | "raw">;
@@ -101,8 +101,7 @@ export interface AgentNoteBody {
   /** The note the call left, as written, when it has text. */
   note?: string;
   /** The call's intent, when it differs from the row's own line (the call's
-   * description); a blank intent, or one the row already states, is
-   * consumed and not repeated. */
+   * description); see intentDisposition for what it consumes. */
   intent?: string;
   /** The arguments the note and a string intent do not consume: keys outside
    * the tool's schema and known keys whose values came in the wrong type.
@@ -117,20 +116,16 @@ export interface AgentNoteBody {
   output?: string;
 }
 
-// What the call says beyond its note: the `intent` when the row's own line
-// (its description, blank meaning none) does not already say it (the shared
-// intentTextOf), and the arguments a string note and string intent do not
-// consume. A wrong-typed note or intent stays unconsumed, so it surfaces as
+// What the call says beyond its note: the intent argument's disposition and
+// the arguments a string note does not consume (the package's
+// intentDisposition). A wrong-typed note stays unconsumed, so it surfaces as
 // evidence rather than vanishing. Reads the call's parsed arguments, which
 // the body's other rules share.
 function noteArguments(step: Pick<ItemModel, "description">, args: Record<string, unknown>) {
   const noteArg = str(args, "note");
-  const intentArg = str(args, "intent");
   const consumed = new Set<string>();
   if (noteArg !== undefined) consumed.add("note");
-  if (intentArg !== undefined) consumed.add("intent");
-  const leftovers = leftoverArgs(args, consumed);
-  const intent = intentTextOf(step, intentArg);
+  const { text: intent, leftovers } = intentDisposition(step, args, consumed);
   return {
     ...(intent !== undefined ? { intent } : {}),
     ...(Object.keys(leftovers).length > 0 ? { leftovers } : {}),

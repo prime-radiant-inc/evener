@@ -10,19 +10,7 @@
 // state parses item.raw at its own domain boundary.
 import { formatDurationMs } from "./displayFormat";
 import { isPlainObject } from "./plainObject";
-
-// A UTF-16 surrogate pair (U+10000 and up) renders as two code units that mean
-// nothing alone. clip keeps a prefix and tailSlice a suffix; each steps its cut
-// one unit inward when the kept edge would be half of a pair whose mate fell on
-// the dropped side, so the pair is dropped whole and the kept run is one unit
-// short of `max`.
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
-}
+import { isHighSurrogate, isLowSurrogate } from "./surrogates";
 
 // clip is a head-truncation: text at or under `max` passes through unchanged;
 // over budget, keeps at most the first `max` chars and appends a single
@@ -190,6 +178,24 @@ export function leftoverArgs(
     leftovers[key] = value;
   }
   return leftovers;
+}
+
+/** The intent argument's disposition beside a body's own pretty blocks: `text`
+ * is what the body paints (see intentTextOf), and `leftovers` is what neither
+ * the blocks nor the intent consume. A string intent is consumed whether it
+ * painted or rode the row's line - a blank one is consumed and painted
+ * nowhere - while a wrong-typed intent stays a leftover. `consumed` holds the
+ * keys the body's own blocks already took; `skip` is leftoverArgs' escape for
+ * an absent-shaped value the tool treats as not provided. */
+export function intentDisposition(
+  step: { description?: string },
+  args: Record<string, unknown>,
+  consumed: ReadonlySet<string>,
+  skip?: (key: string, value: unknown) => boolean,
+): { text: string | undefined; leftovers: Record<string, unknown> } {
+  const intent = str(args, "intent");
+  const keys = intent === undefined ? consumed : new Set([...consumed, "intent"]);
+  return { text: intentTextOf(step, intent), leftovers: leftoverArgs(args, keys, skip) };
 }
 
 // nonblank keeps a string that has more than whitespace, else undefined.

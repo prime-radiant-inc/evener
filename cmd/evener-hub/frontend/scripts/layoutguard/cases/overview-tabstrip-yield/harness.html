@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1024, initial-scale=1">
+<title>overview tab strip yielded width layoutguard harness</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="resolved.css">
+<style>
+  /* biome-ignore lint/complexity/noImportantStyles: layoutguard measures settled geometry, so transitions must not run */
+  * { transition: none !important; animation: none !important; }
+
+  /* The guard's viewport realization compares the layout viewport with the
+     requested one; a classic scrollbar would shrink it, so the fixture page
+     never scrolls. */
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    margin: 0;
+    background: var(--surface-0);
+    color: var(--ink-hi);
+    font-family: var(--font-sans);
+    font-size: var(--font-size-ui);
+    line-height: var(--line-height-ui);
+  }
+
+  .fixtures {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding: var(--space-3);
+  }
+  .fixture { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+  .fixtureLabel { color: var(--ink-low); font: var(--font-size-caption) var(--font-mono); }
+</style>
+</head>
+<body>
+<main class="fixtures"></main>
+
+<template id="fixture-template">
+  <section class="fixture">
+    <div class="fixtureLabel"></div>
+    <!-- ActivitySidebar's desktop markup (ActivitySidebar.tsx + Tabs widget):
+         m.aside.sidebar > FocusScope(.focusBody) > .head, .scopeBar, and the
+         Tabs widget's own .tablist, then the tab body. The tablist's class
+         comes from the Tabs module, so the case prefixes that module's classes
+         the way CSS Modules scopes them in production. -->
+    <aside class="sidebar" aria-label="Overview">
+      <div class="focusBody">
+        <div class="head"><div class="scope"><span>Investigate Evener Multi-Edit Support</span></div></div>
+        <div class="scopeBar"><div class="scope"><span>Developer &rsaquo; Investigate Evener Multi-Edit Support</span></div></div>
+        <div class="tabs-tablist" role="tablist" aria-label="Overview kind" aria-orientation="horizontal">
+          <button class="tabs-tab" type="button" role="tab" aria-selected="false" tabindex="-1">
+            <span class="tabs-stack"><span class="tabs-label">About</span></span>
+          </button>
+          <button class="tabs-tab" type="button" role="tab" aria-selected="false" tabindex="-1">
+            <span class="tabs-stack"><span class="tabs-label">Links</span><span class="tabs-detail">1</span></span>
+          </button>
+          <button class="tabs-tab" type="button" role="tab" aria-selected="false" tabindex="-1">
+            <span class="tabs-stack"><span class="tabs-label">Agents</span><span class="tabs-detail">100/100</span></span>
+          </button>
+          <button class="tabs-tab" type="button" role="tab" aria-selected="false" tabindex="-1">
+            <span class="tabs-stack"><span class="tabs-label">Jobs</span><span class="tabs-detail">100/100</span></span>
+          </button>
+          <button class="tabs-tab" type="button" role="tab" aria-selected="false" tabindex="-1">
+            <span class="tabs-stack"><span class="tabs-label">Watches</span><span class="tabs-detail">100/100</span></span>
+          </button>
+          <button class="tabs-tab" type="button" role="tab" aria-selected="false" tabindex="-1">
+            <span class="tabs-stack"><span class="tabs-label">Tasks</span><span class="tabs-detail">100/100</span></span>
+          </button>
+        </div>
+        <div class="body" role="tabpanel">
+          <p>Phase-2 Grand Tier-B Promotion Eval (80 trials) running</p>
+        </div>
+      </div>
+    </aside>
+  </section>
+</template>
+
+<script>
+const fixtures = __LAYOUTGUARD_WIDTH_MATRIX__;
+const template = document.querySelector("#fixture-template");
+const fixtureRoot = document.querySelector(".fixtures");
+for (const spec of fixtures) {
+  const fragment = template.content.cloneNode(true);
+  const fixture = fragment.querySelector(".fixture");
+  fixture.dataset.width = String(spec.width);
+  if (spec.yielded) fixture.dataset.yielded = "true";
+  fixture.querySelector(".fixtureLabel").textContent = `${spec.width}px Overview${spec.yielded ? " (compact-desktop yield)" : " (unyielded)"}`;
+  // The production sidebar takes its width from the --overview-width custom
+  // property ActivitySidebar sets inline from persisted prefs.
+  fixture.querySelector(".sidebar").style.setProperty("--overview-width", `${spec.width}px`);
+  fixtureRoot.append(fragment);
+}
+
+function box(el) {
+  const r = el.getBoundingClientRect();
+  return {
+    left: r.left,
+    right: r.right,
+    top: r.top,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
+    clientWidth: el.clientWidth,
+    clientHeight: el.clientHeight,
+    scrollWidth: el.scrollWidth,
+    scrollHeight: el.scrollHeight,
+  };
+}
+
+function textBox(el) {
+  const style = getComputedStyle(el);
+  return {
+    ...box(el),
+    text: el.textContent,
+    textOverflow: style.textOverflow,
+    whiteSpace: style.whiteSpace,
+    overflow: style.overflow,
+  };
+}
+
+function tabBox(el) {
+  const style = getComputedStyle(el);
+  return {
+    ...box(el),
+    paddingLeft: Number.parseFloat(style.paddingLeft),
+    paddingRight: Number.parseFloat(style.paddingRight),
+    paddingTop: Number.parseFloat(style.paddingTop),
+    paddingBottom: Number.parseFloat(style.paddingBottom),
+    label: textBox(el.querySelector(".tabs-label")),
+    detail: el.querySelector(".tabs-detail") === null ? null : textBox(el.querySelector(".tabs-detail")),
+  };
+}
+
+window.measure = () =>
+  [...document.querySelectorAll(".fixture")].map((fixture) => {
+    const sidebar = fixture.querySelector(".sidebar");
+    const tablist = fixture.querySelector(".tabs-tablist");
+    return {
+      width: Number(fixture.dataset.width),
+      yielded: fixture.dataset.yielded !== undefined,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      sidebar: box(sidebar),
+      tablist: {
+        ...box(tablist),
+        borderLeftWidth: Number.parseFloat(getComputedStyle(tablist).borderLeftWidth),
+      },
+      tabs: [...tablist.querySelectorAll(".tabs-tab")].map(tabBox),
+    };
+  });
+</script>
+</body>
+</html>

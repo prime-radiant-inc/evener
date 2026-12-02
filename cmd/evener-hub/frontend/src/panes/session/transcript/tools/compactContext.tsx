@@ -15,15 +15,7 @@
 // it.
 
 import type { ItemModel } from "@evener/appwire-client";
-import {
-  clip,
-  intentTextOf,
-  leftoverArgs,
-  parseArgs,
-  rawArgumentsText,
-  str,
-  TOOL_BODY_MAX_CHARS,
-} from "@evener/appwire-client";
+import { clip, intentDisposition, parseArgs, rawArgumentsText, str, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
@@ -71,7 +63,6 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   const note = str(args, "note_to_self");
   const instructions = str(args, "compaction_instructions");
   const skills = reloadSkillsOf(args);
-  const intent = str(args, "intent");
 
   // Everything the pretty blocks did not consume: keys outside the tool's
   // schema, and known keys whose values came in the wrong type (a
@@ -84,14 +75,13 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   if (note !== undefined) consumed.add("note_to_self");
   if (instructions !== undefined) consumed.add("compaction_instructions");
   if (skills !== undefined) consumed.add("reload_skills");
-  // The intent key is consumed whether its value rendered here or already
-  // rides the row's intent line - either way it must not also land in the
-  // additional-arguments block. A wrong-typed (non-string) intent stays
-  // unconsumed and surfaces there.
-  if (intent !== undefined) consumed.add("intent");
-  const leftovers = leftoverArgs(args, consumed, (key, value) => key === "reload_skills" && value === null);
+  const { text: intentText, leftovers } = intentDisposition(
+    item,
+    args,
+    consumed,
+    (key, value) => key === "reload_skills" && value === null,
+  );
 
-  const intentText = intentTextOf(item, intent);
   // An empty-string note is the tool's clearing request and renders nothing;
   // a whitespace-only note is a real pinned note (session_tools_compact.go
   // pins any non-empty string), so it renders like any other.

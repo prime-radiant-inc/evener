@@ -1,5 +1,6 @@
 import { canonicalSkillNames } from "../../composerInput";
 import type { ThreadModel, TurnModel } from "../../model";
+import { clip } from "../../toolCallText";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import { type ComposerVerb, composerVerb } from "./composerMethods";
 import type { ConsumedQueueEntry } from "./pendingMessages";
@@ -228,9 +229,10 @@ const DEFAULT_MAX_DISPLAY_LENGTH = 140;
 // The client-side visual cap layered on top of the daemon's own first-line
 // truncation - independent of and smaller than
 // most real messages, so this mostly matters for a single very long line.
+// It is the same head truncation clip performs, so a cut inside a surrogate
+// pair drops the pair whole rather than rendering a lone half.
 export function truncateForDisplay(text: string, max: number = DEFAULT_MAX_DISPLAY_LENGTH): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}…`;
+  return clip(text, max);
 }
 
 export function commandMarkers(names: readonly string[]): string {

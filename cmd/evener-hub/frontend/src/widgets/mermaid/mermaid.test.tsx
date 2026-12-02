@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { MermaidDiagram as FromBarrel } from "..";
+import { widthBucketFor } from "../internal/widthBucket";
 import { MermaidDiagram } from "./index";
 import { installJsdomSvgShims } from "./jsdomSvgShims";
 import { cachedMermaidSize, noteMermaidSize, resetMermaidRenderStateForTests } from "./renderState";
@@ -56,6 +57,56 @@ function installDiagramGeometry(containerWidth: number, renderedHeight: number):
 
 const WIDTH_BUCKET = Math.round(704 / 32) * 32;
 
+// jsdom has no ResizeObserver, so a case supplies a recorder: it fires the
+// observers watching the element that resized, as a browser would, and names
+// every element the widget asked to follow. `fire` returns how many observers
+// the resize delivered to, so a case can pin single observation.
+function installRecordingResizeObserver(): {
+  observed: Set<Element>;
+  fire: (target: Element) => Promise<number>;
+} {
+  const observed = new Set<Element>();
+  const watching = new Map<ResizeObserverCallback, Set<Element>>();
+  class RecordingResizeObserver implements ResizeObserver {
+    private readonly targets = new Set<Element>();
+    constructor(readonly callback: ResizeObserverCallback) {
+      watching.set(callback, this.targets);
+    }
+    observe(target: Element) {
+      this.targets.add(target);
+      observed.add(target);
+    }
+    unobserve(target: Element) {
+      this.targets.delete(target);
+    }
+    disconnect() {
+      watching.delete(this.callback);
+    }
+  }
+  vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
+  return {
+    observed,
+    fire: async (target) => {
+      let delivered = 0;
+      await act(async () => {
+        for (const [callback, targets] of watching) {
+          if (!targets.has(target)) continue;
+          delivered += 1;
+          const entry = { target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry;
+          callback([entry], {} as ResizeObserver);
+        }
+      });
+      return delivered;
+    },
+  };
+}
+
+// The height the pending placeholder reserves, which is what the size cache is
+// for.
+function pendingPlaceholderHeight(): string | undefined {
+  return document.querySelector<HTMLElement>('[data-mermaid-diagram] [aria-busy="true"]')?.style.minHeight;
+}
+
 describe("MermaidDiagram size reservation", () => {
   it("reserves a 180px loading box before any diagram has been measured", () => {
     renderPort.impl = () => new Promise<string>(() => {});
@@ -108,9 +159,8 @@ describe("MermaidDiagram size reservation", () => {
   });
 
   it("follows the settled diagram's width so a resize lands in a new cache bucket", async () => {
-    // jsdom has no layout engine and no ResizeObserver: the diagram's container
-    // reports the width this case controls, and the observer is a stand-in the
-    // case fires itself.
+    // jsdom has no layout engine: the diagram's container reports the width
+    // this case controls.
     let width = 704;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.hasAttribute("data-mermaid-diagram")) return new DOMRect(0, 0, width, 300);
@@ -118,23 +168,7 @@ describe("MermaidDiagram size reservation", () => {
       if (this.getAttribute("aria-hidden") === "true") return new DOMRect(0, 0, width, 300);
       return new DOMRect(0, 0, 0, 0);
     });
-    const observed = new Set<Element>();
-    const callbacks = new Set<ResizeObserverCallback>();
-    class RecordingResizeObserver implements ResizeObserver {
-      constructor(readonly callback: ResizeObserverCallback) {
-        callbacks.add(callback);
-      }
-      observe(target: Element) {
-        observed.add(target);
-      }
-      unobserve(target: Element) {
-        observed.delete(target);
-      }
-      disconnect() {
-        callbacks.delete(this.callback);
-      }
-    }
-    vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
+    const { observed, fire } = installRecordingResizeObserver();
     renderPort.impl = async () => '<svg role="graphics-document document"><text>hi</text></svg>';
     const source = "graph TD; A-->B";
 
@@ -149,9 +183,7 @@ describe("MermaidDiagram size reservation", () => {
     expect(settledRoot.isConnected).toBe(true);
 
     width = 1000;
-    await act(async () => {
-      for (const callback of callbacks) callback([], {} as ResizeObserver);
-    });
+    await fire(settledRoot);
 
     await waitFor(() => expect(cachedMermaidSize(source, "dark", 992)).toEqual({ height: 300 }));
   });
@@ -176,8 +208,6 @@ describe("MermaidDiagram size reservation", () => {
           <MermaidDiagram source={source} />
         </div>,
       );
-    const placeholderHeight = () =>
-      document.querySelector<HTMLElement>('[data-mermaid-diagram] [aria-busy="true"]')?.style.minHeight;
 
     const wide = mount();
     await waitFor(() => {
@@ -187,12 +217,80 @@ describe("MermaidDiagram size reservation", () => {
 
     renderPort.impl = () => new Promise<string>(() => {});
     const sameColumn = mount();
-    expect(placeholderHeight()).toBe("300px");
+    expect(pendingPlaceholderHeight()).toBe("300px");
     sameColumn.unmount();
 
     columnWidth = 400;
     mount();
-    expect(placeholderHeight()).toBe("180px");
+    expect(pendingPlaceholderHeight()).toBe("180px");
+  });
+
+  it("follows a reading-column resize that leaves the pending placeholder's own box unchanged", async () => {
+    // A fit-content user bubble gives the empty placeholder only its padding as
+    // a width, so resizing the transcript changes the column the diagram will
+    // lay out in without changing the box its root reports.
+    let columnWidth = 992;
+    const placeholderWidth = 32;
+    const narrowColumn = 400;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-reading-scroll-host")) return new DOMRect(0, 0, columnWidth, 800);
+      if (this.hasAttribute("data-mermaid-diagram")) return new DOMRect(0, 0, placeholderWidth, 300);
+      if (this.getAttribute("aria-hidden") === "true") return new DOMRect(0, 0, placeholderWidth, 300);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    const { observed, fire } = installRecordingResizeObserver();
+    // The render port stands in for the async render so the placeholder stays
+    // pending across the resize.
+    renderPort.impl = () => new Promise<string>(() => {});
+    const source = "graph TD; bubble-->column";
+    noteMermaidSize(source, "dark", widthBucketFor(narrowColumn), { height: 240 });
+
+    render(
+      <div data-reading-scroll-host="">
+        <MermaidDiagram source={source} />
+      </div>,
+    );
+    const columnHost = document.querySelector("[data-reading-scroll-host]");
+    if (columnHost === null) throw new Error("the case did not mount a reading host");
+
+    expect(pendingPlaceholderHeight()).toBe("180px");
+
+    columnWidth = narrowColumn;
+    const delivered = await fire(columnHost);
+
+    expect(pendingPlaceholderHeight()).toBe("240px");
+    expect(delivered).toBe(1);
+    // One observed element: the column that supplies the cache key, never the
+    // placeholder's own box as well.
+    expect([...observed]).toEqual([columnHost]);
+  });
+
+  it("observes the diagram root when no reading column surrounds it", async () => {
+    let rootWidth = 992;
+    const narrowRoot = 700;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-mermaid-diagram")) return new DOMRect(0, 0, rootWidth, 300);
+      if (this.getAttribute("aria-hidden") === "true") return new DOMRect(0, 0, rootWidth, 300);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    const { observed, fire } = installRecordingResizeObserver();
+    renderPort.impl = () => new Promise<string>(() => {});
+    const source = "graph TD; standalone-->root";
+    noteMermaidSize(source, "dark", widthBucketFor(rootWidth), { height: 300 });
+    noteMermaidSize(source, "dark", widthBucketFor(narrowRoot), { height: 210 });
+
+    render(<MermaidDiagram source={source} />);
+    const root = document.querySelector("[data-mermaid-diagram]");
+    if (root === null) throw new Error("the case did not mount a diagram");
+
+    expect(pendingPlaceholderHeight()).toBe("300px");
+    expect([...observed]).toEqual([root]);
+
+    rootWidth = narrowRoot;
+    const delivered = await fire(root);
+
+    expect(pendingPlaceholderHeight()).toBe("210px");
+    expect(delivered).toBe(1);
   });
 
   it("keys the reservation by the capped reading column, not the scroll host", async () => {
@@ -213,8 +311,6 @@ describe("MermaidDiagram size reservation", () => {
           <MermaidDiagram source={source} />
         </div>,
       );
-    const placeholderHeight = () =>
-      document.querySelector<HTMLElement>('[data-mermaid-diagram] [aria-busy="true"]')?.style.minHeight;
     try {
       renderPort.impl = async () => '<svg role="graphics-document document"><text>hi</text></svg>';
       document.body.dataset.transcriptMeasure = "reading";
@@ -226,15 +322,15 @@ describe("MermaidDiagram size reservation", () => {
       document.body.dataset.transcriptMeasure = "wide";
       const widePending = mount();
       // Reading's height belongs to the reading measure; Wide has nothing yet.
-      expect(placeholderHeight()).toBe("180px");
+      expect(pendingPlaceholderHeight()).toBe("180px");
       await act(async () => {
         document.body.dataset.transcriptMeasure = "reading";
       });
-      await waitFor(() => expect(placeholderHeight()).toBe("300px"));
+      await waitFor(() => expect(pendingPlaceholderHeight()).toBe("300px"));
       await act(async () => {
         document.body.dataset.transcriptMeasure = "wide";
       });
-      await waitFor(() => expect(placeholderHeight()).toBe("180px"));
+      await waitFor(() => expect(pendingPlaceholderHeight()).toBe("180px"));
       widePending.unmount();
 
       diagramHeight = 220;
@@ -245,11 +341,11 @@ describe("MermaidDiagram size reservation", () => {
 
       renderPort.impl = () => new Promise<string>(() => {});
       const wideAgain = mount();
-      expect(placeholderHeight()).toBe("220px");
+      expect(pendingPlaceholderHeight()).toBe("220px");
       wideAgain.unmount();
       document.body.dataset.transcriptMeasure = "reading";
       const readingAgain = mount();
-      expect(placeholderHeight()).toBe("300px");
+      expect(pendingPlaceholderHeight()).toBe("300px");
       readingAgain.unmount();
     } finally {
       if (previousMeasure === undefined) delete document.body.dataset.transcriptMeasure;

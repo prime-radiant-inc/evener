@@ -648,6 +648,132 @@ test("re-entering Full view reopens a run the reader closed there", () => {
   expect(run().open).toBe(true);
 });
 
+// The quiet-yield fixture both disclosure tests below share: a lone wake turn
+// renders as items, so an adjacent second quiet turn is what coalesces into
+// the group whose members the baseline has to reach.
+const quiet = (id: string): ItemModel => ({
+  id,
+  turnId: "t1",
+  type: "systemMessage",
+  text: "",
+  status: "completed",
+  eventKind: "quiet_yield",
+});
+const quietThought: ItemModel = {
+  id: "thought_1",
+  turnId: "t1",
+  type: "reasoning",
+  text: "",
+  status: "completed",
+  reasoningSummaries: [["Checking whether the build is still running."]],
+};
+const quietGroup = () => screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
+const quietMember = () => screen.getByTestId("quiet-yield-group-body").querySelector("details") as HTMLDetailsElement;
+const quietModel = (turns: ThreadModel["turns"]) =>
+  ({
+    ...makeTranscriptPreviewModel(),
+    ref: "preview:quiet",
+    threadId: "thread_quiet",
+    name: "Quiet",
+    turns,
+  }) as ThreadModel;
+
+// The same inventory rule for a quiet-yield group: its members render inside
+// the group's own disclosure, so Full's baseline only reaches them when the
+// row contributes their stable keys.
+test("re-entering Full view reopens a thought the reader closed inside a quiet-yield group", () => {
+  const model = quietModel([
+    { id: "t1", status: "completed", items: [quietThought, quiet("quiet_1")] },
+    { id: "t2", status: "completed", items: [quiet("quiet_2")] },
+  ] as ThreadModel["turns"]);
+  const view = (level: "tools" | "full") => (
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level })}
+      surface="preview"
+      disclosureScope="preview:quiet"
+    />
+  );
+  const { rerender } = render(view("full"));
+  const groupSummary = quietGroup().querySelector("summary");
+  if (groupSummary === null) throw new Error("the quiet-yield group rendered no summary");
+  fireEvent.click(groupSummary);
+  expect(quietGroup().open).toBe(true);
+  // The group's own disclosure opts out of the baseline, so its members are
+  // the only test of the inventory.
+  expect(quietMember().open).toBe(true);
+  const memberSummary = quietMember().querySelector("summary");
+  if (memberSummary === null) throw new Error("the nested thought rendered no summary");
+  fireEvent.click(memberSummary);
+  expect(quietMember().open).toBe(false);
+
+  rerender(view("tools"));
+  rerender(view("full"));
+
+  expect(quietGroup().open).toBe(true);
+  expect(quietMember().open).toBe(true);
+});
+
+// A close made after Full's baseline started is the reader's current choice,
+// not stale state the next inventory refresh may discard.
+test("a quiet-yield member the reader closes after entering Full stays closed", () => {
+  const later: ItemModel = { id: "u2", turnId: "t3", type: "userMessage", text: "again", status: "completed" };
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
+  const body = (turns: ThreadModel["turns"]) => (
+    <TranscriptBody model={quietModel(turns)} config={config} surface="preview" disclosureScope="preview:quiet" />
+  );
+  const firstTurns = [
+    { id: "t1", status: "completed", items: [quietThought, quiet("quiet_1")] },
+    { id: "t2", status: "completed", items: [quiet("quiet_2")] },
+  ] as ThreadModel["turns"];
+  const { rerender } = render(body(firstTurns));
+  const groupSummary = quietGroup().querySelector("summary");
+  if (groupSummary === null) throw new Error("the quiet-yield group rendered no summary");
+  fireEvent.click(groupSummary);
+  const memberSummary = quietMember().querySelector("summary");
+  if (memberSummary === null) throw new Error("the nested thought rendered no summary");
+  fireEvent.click(memberSummary);
+  expect(quietMember().open).toBe(false);
+
+  // A later turn joins the rendered transcript, so the Full inventory is
+  // re-established mid-view.
+  rerender(body([...firstTurns, { id: "t3", status: "completed", items: [later] }] as ThreadModel["turns"]));
+
+  expect(quietMember().open).toBe(false);
+});
+
+// Leaving Full must not shut a quiet-yield member the reader never touched: the
+// closed baseline belongs to the disclosures Full itself opened, and a thought
+// whose own preset keeps it open (Custom with "Thinking open by default") is
+// not one of them.
+test("a quiet-yield member the reader never toggled stays open when leaving Full", () => {
+  const fullConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
+  const customConfig = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: true,
+    toolCalls: true,
+    reasoning: true,
+    expandByDefault: false,
+    thinkingOpenByDefault: true,
+  });
+  const turns = [
+    { id: "t1", status: "completed", items: [quietThought, quiet("quiet_1")] },
+    { id: "t2", status: "completed", items: [quiet("quiet_2")] },
+  ] as ThreadModel["turns"];
+  const view = (config: ReturnType<typeof makeTranscriptDisplayConfig>) => (
+    <TranscriptBody model={quietModel(turns)} config={config} surface="preview" disclosureScope="preview:quiet" />
+  );
+  const { rerender } = render(view(fullConfig));
+  const groupSummary = quietGroup().querySelector("summary");
+  if (groupSummary === null) throw new Error("the quiet-yield group rendered no summary");
+  fireEvent.click(groupSummary);
+  expect(quietMember().open).toBe(true);
+
+  rerender(view(customConfig));
+
+  expect(quietMember().open).toBe(true);
+});
+
 test("an expanded tool run keeps the reading call in place when an older page prepends into it", async () => {
   const geometry: {
     width: number;
@@ -1256,6 +1382,198 @@ test("a collapsed quiet-yield group keeps the reader's summary when an older pag
     expect(port.querySelector<HTMLElement>('[data-view-anchor-id="item_turn_q0"]')?.getBoundingClientRect().top).toBe(
       -20,
     );
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a collapsed system notice group keeps the reader's summary when an older page prepends above it and into its leader", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      '[data-view-anchor-id="s2"]': { top: 0, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map(notice),
+  });
+  const head = (id: string): TurnModel => ({
+    id,
+    status: "completed",
+    items: [{ id: `${id}-entry`, turnId: id, type: "userMessage", text: id, status: "completed" }],
+  });
+  const base = makeTranscriptPreviewModel();
+  const body = (turns: TurnModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns }}
+      config={makeTranscriptDisplayConfig(
+        {
+          kind: "custom",
+          toolIntent: false,
+          toolCalls: false,
+          reasoning: false,
+          expandByDefault: false,
+          thinkingOpenByDefault: false,
+        },
+        { systemEvents: true },
+      )}
+      surface="readOnly"
+      disclosureScope="notice-summary-prepend"
+      viewId="notice-summary-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([head("head"), turnWith(["s2", "s3", "s4"])]));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    const readingSummary = () => port.querySelector<HTMLElement>('[data-view-anchor-id="s2"]');
+    await act(async () => {
+      port.scrollTop = 220;
+      fireEvent.scroll(port);
+    });
+    expect(readingSummary()).not.toBeNull();
+    expect(readingSummary()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("notice-summary-prepend")).toMatchObject({
+      anchorId: "s2",
+      anchorOffset: -20,
+    });
+    expect((screen.getByTestId("system-notice-group") as HTMLDetailsElement).open).toBe(false);
+
+    // The older page adds a whole turn above and an earlier notice into the
+    // same collapsed group. The group's summary now wears the new leader's id
+    // while the capture still names s2, which survives only as a member alias
+    // of the enlarged group.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="s1"]': { top: 0, height: 40 },
+    };
+    geometry.rowHeights = [200, 200, 740];
+    mounted.rerender(body([head("older"), head("head"), turnWith(["s1", "s2", "s3", "s4"])]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+
+    const grown = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe("system-group:s1");
+    expect(grown.open).toBe(false);
+    const summary = port.querySelector<HTMLElement>('[data-view-anchor-id="s1"]');
+    expect(summary).not.toBeNull();
+    expect(port.scrollTop).toBe(420);
+    expect(summary?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a collapsed system notice group does not resolve an old summary id the transcript no longer carries", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      '[data-view-anchor-id="s2"]': { top: 0, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map(notice),
+  });
+  const head: TurnModel = {
+    id: "head",
+    status: "completed",
+    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
+  };
+  const base = makeTranscriptPreviewModel();
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [head, turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig(
+        {
+          kind: "custom",
+          toolIntent: false,
+          toolCalls: false,
+          reasoning: false,
+          expandByDefault: false,
+          thinkingOpenByDefault: false,
+        },
+        { systemEvents: true },
+      )}
+      surface="readOnly"
+      disclosureScope="notice-summary-dropped"
+      viewId="notice-summary-dropped"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["s2", "s3", "s4"]));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 220;
+      fireEvent.scroll(port);
+    });
+    expect(captureTranscriptView("notice-summary-dropped")).toMatchObject({
+      anchorId: "s2",
+      anchorOffset: -20,
+    });
+
+    // The older page replaces the group's leader and drops s2 outright, so no
+    // row in the new plan carries the captured id, not even as a member
+    // alias: the restore must not claim the new summary for it.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="s1"]': { top: 0, height: 40 },
+    };
+    geometry.rowHeights = [200, 740];
+    mounted.rerender(body(["s1", "s3", "s4"]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    expect(group.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe("system-group:s1");
+    // Nothing names s2, so no restore arms: the list falls to its end rather
+    // than applying the captured offset to the new summary.
+    expect(port.scrollTop).toBe(540);
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="s1"]')?.getBoundingClientRect().top).not.toBe(-20);
   } finally {
     mounted?.unmount();
     external.restore();

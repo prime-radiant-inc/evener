@@ -2,6 +2,7 @@
 // warning row reads. Leaf module: depends only on the wire types and
 // warningText, so the transcript reducer imports it and never the reverse.
 
+import { isHighSurrogate } from "./surrogates";
 import type { WarningParams } from "./types.gen";
 import { hasWarningText } from "./warningText";
 
@@ -82,7 +83,7 @@ function boundedPrefix(s: string, maxCodePoints: number, start = 0): string {
   // its own broken "character" rather than dropping it; strip it before
   // expanding so the final bounded frame never ends on one.
   const lastUnit = bounded.charCodeAt(bounded.length - 1);
-  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) bounded = bounded.slice(0, -1);
+  if (isHighSurrogate(lastUnit)) bounded = bounded.slice(0, -1);
   // Array.from splits a string into code points, not UTF-16 units, so a
   // surrogate pair (an emoji, or anything outside the BMP) straddling the
   // bound is kept or dropped whole - a plain String#slice(0, N) can instead

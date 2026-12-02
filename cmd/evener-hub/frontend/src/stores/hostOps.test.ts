@@ -1210,6 +1210,231 @@ describe("operations polling (S15)", () => {
     expect(hostOperationView(ref).unavailable).toContain("no longer retains this operation's record");
   });
 
+  test("an empty latest page after journal retention clears a settled cached failure", async () => {
+    const fake = connectReadyFakeClient();
+    const failed = operationRecord({
+      state: "failed",
+      result: {
+        ok: false,
+        message: "deploy failed",
+        diagnostic: { code: "deploy-failed", summary: "deploy failed", detail: "raw stderr" },
+      },
+    });
+    // `retained` is the hub's journal: while the record (or its tombstone) sits
+    // there, the poll's detail read and any later read answer it; once retention
+    // has passed the tombstone's own bound, every read answers nothing.
+    let retained = true;
+    fake.on("evener/host/operations", () => ({ operations: retained ? [failed] : [] }));
+    fake.on("evener/host/plan", () => ({ outcome: "planned", plan: plan(), token: "tok-1" }));
+    let submissions = 0;
+    fake.on("evener/host/deploy", () => {
+      submissions += 1;
+      return submissions === 1
+        ? { id: "op-1", clientOperationId: "client-op-1", state: "pending" }
+        : { id: "op-2", clientOperationId: "client-op-2", state: "pending" };
+    });
+
+    await hostOpsStore.getState().plan("beta");
+    await hostOpsStore.getState().deploy("beta");
+    await hostOpsStore.getState().pollOperation("beta");
+    const settled = hostOpsStore.getState().operations.beta;
+    if (settled === undefined) throw new Error("unreachable");
+    expect(settled.state).toBe("failed");
+    // The failure is the rendered outcome while the hub still answers it.
+    expect(hostOperationView(settled).line).toBe("deploy failed");
+    // A settled ref owes no read, so nothing else would ever notice retention.
+    expect(operationNeedsRead(settled)).toBe(false);
+
+    // Retention drops the record and its tombstone; the sheet reopens against
+    // the empty listing it answers.
+    retained = false;
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const cleared = hostOpsStore.getState().operations.beta;
+    if (cleared === undefined) throw new Error("unreachable");
+    expect(cleared.gone).toBe(true);
+    // The cached outcome no longer renders as the host's current fact.
+    const view = hostOperationView(cleared);
+    expect(view.line).toBeNull();
+    expect(view.diagnostic).toBeNull();
+    expect(view.unavailable).not.toBeNull();
+    // The hydrate starts no tracked read of its own, so the next poll is not skipped.
+    expect(operationReadPending("beta", "op-1")).toBe(false);
+
+    // Locally tracked work survives: the same name's next request publishes.
+    hostOpsStore.getState().discardPlan("beta");
+    await hostOpsStore.getState().plan("beta");
+    await hostOpsStore.getState().deploy("beta");
+    expect(hostOpsStore.getState().operations.beta?.id).toBe("op-2");
+  });
+
+  test("an empty latest page replays a retained compacted outcome instead of calling it gone", async () => {
+    const fake = connectReadyFakeClient();
+    const failed = operationRecord({
+      state: "failed",
+      result: {
+        ok: false,
+        message: "deploy failed",
+        diagnostic: { code: "deploy-failed", summary: "deploy failed", detail: "raw stderr" },
+      },
+    });
+    // After compaction the record leaves the listed set but its tombstone still
+    // answers the id detail lookup, exactly as the hub does (operations.go:229-266).
+    const tombstone = { ...failed, compacted: true } as OperationRecord;
+    let compacted = false;
+    fake.on("evener/host/operations", (params) => {
+      if (!compacted) return { operations: [failed] };
+      return (params as { id?: string }).id === undefined ? { operations: [] } : { operations: [tombstone] };
+    });
+
+    fake.on("evener/host/plan", () => ({ outcome: "planned", plan: plan(), token: "tok-1" }));
+    fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
+    await hostOpsStore.getState().plan("beta");
+    await hostOpsStore.getState().deploy("beta");
+    await hostOpsStore.getState().pollOperation("beta");
+    compacted = true;
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const replayed = hostOpsStore.getState().operations.beta;
+    if (replayed === undefined) throw new Error("unreachable");
+    expect(replayed.compacted).toBe(true);
+    expect(replayed.gone).toBeUndefined();
+    // The hub's retained outcome is a current fact, marked as a replay.
+    const view = hostOperationView(replayed);
+    expect(view.replay).not.toBeNull();
+    expect(view.line).toBe("deploy failed");
+    expect(view.unavailable).toBeNull();
+  });
+
+  test("an empty latest page replays the tombstone an unread terminal seed owes", async () => {
+    const fake = connectReadyFakeClient();
+    const tombstone = {
+      ...operationRecord({ state: "complete", result: { ok: true, message: "deploy complete" } }),
+      compacted: true,
+    } as OperationRecord;
+    fake.on("evener/host/operations", (params) =>
+      (params as { id?: string }).id === undefined ? { operations: [] } : { operations: [tombstone] },
+    );
+    // A deduplicated deploy answers a seed carrying only the terminal state, so
+    // the owed read is the only way to learn the retained outcome. The sheet's
+    // hydrate opens before the poll tick does.
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-1",
+          clientOperationId: "client-op-1",
+          kind: "deploy",
+          state: "complete",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+        },
+      },
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const replayed = hostOpsStore.getState().operations.beta;
+    if (replayed === undefined) throw new Error("unreachable");
+    expect(replayed.compacted).toBe(true);
+    expect(replayed.gone).toBeUndefined();
+    expect(replayed.result?.message).toBe("deploy complete");
+    expect(operationNeedsRead(replayed)).toBe(false);
+  });
+
+  test("an empty latest page re-reads a replayed ref so an evicted tombstone clears it", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/operations", () => ({ operations: [] }));
+    // The sheet replayed this outcome earlier; the per-host tombstone bound has
+    // since dropped the tombstone, so the id lookup answers nothing either.
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-1",
+          clientOperationId: "client-op-1",
+          kind: "deploy",
+          state: "complete",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+          fetched: true,
+          compacted: true,
+          result: { ok: true, message: "deploy complete" },
+        },
+      },
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const kept = hostOpsStore.getState().operations.beta;
+    if (kept === undefined) throw new Error("unreachable");
+    expect(kept.gone).toBe(true);
+    expect(kept.result).toBeUndefined();
+    // The listing, then the detail lookup that would have replayed it.
+    const readIds = fake.calls
+      .filter((call) => call.method === "evener/host/operations")
+      .map((call) => (call.params as { id?: string }).id);
+    expect(readIds).toEqual([undefined, "op-1"]);
+  });
+
+  test("an empty latest page does not re-read a ref already marked gone", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/operations", () => ({ operations: [] }));
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-1",
+          clientOperationId: "client-op-1",
+          kind: "deploy",
+          state: "failed",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+          fetched: true,
+          gone: true,
+        },
+      },
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const kept = hostOpsStore.getState().operations.beta;
+    if (kept === undefined) throw new Error("unreachable");
+    expect(kept.gone).toBe(true);
+    // Nothing left to learn: only the listing was asked for.
+    const readIds = fake.calls
+      .filter((call) => call.method === "evener/host/operations")
+      .map((call) => (call.params as { id?: string }).id);
+    expect(readIds).toEqual([undefined]);
+  });
+
+  test("an empty latest page leaves an in-flight tracked operation alone", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/operations", () => ({ operations: [] }));
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-running",
+          clientOperationId: "client-op-running",
+          kind: "deploy",
+          state: "running",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+          fetched: true,
+        },
+      },
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const kept = hostOpsStore.getState().operations.beta;
+    if (kept === undefined) throw new Error("unreachable");
+    expect(kept.state).toBe("running");
+    expect(kept.gone).toBeUndefined();
+  });
+
   test("a repeated identical read failure is published once, not every tick", async () => {
     const fake = connectReadyFakeClient();
     await startedDeploy(fake, () => ({ operations: [operationRecord({ state: "running" })] }));

@@ -794,6 +794,7 @@ export {
   sessionControls,
   TURN_RUNNING,
 } from "./submitRouting";
+export { isHighSurrogate, isLowSurrogate } from "./surrogates";
 export { ERROR_EVENT_KIND, echoesTurnError, isErrorEvent, systemEventWords } from "./systemEventCopy";
 export type { TaskCounts, TaskRow, TaskStatus, TaskStatusValue } from "./taskListData";
 export { isKnownTaskStatus, parseTaskListData, taskAggregateLabel, taskSettledCount } from "./taskListData";
@@ -869,6 +870,7 @@ export {
   clipJobID,
   formatByteCount,
   formatToolDuration,
+  intentDisposition,
   intentTextOf,
   leftoverArgs,
   lineCount,

@@ -34,7 +34,7 @@ import {
   withDetail,
 } from "./stepWords";
 import { taskMutationSummary } from "./taskListStep";
-import { clip, formatByteCount, lineCount, parseArgs, str } from "./toolCallText";
+import { clip, formatByteCount, lineCount, parseArgs, statedIntentOf, str } from "./toolCallText";
 import { lastLine, outputTails, shellOutput, webFetchResult } from "./toolEvidence";
 import {
   findSessionsProgress,
@@ -529,8 +529,7 @@ const TOOLS: Record<string, ToolEntry> = {
 // A delegate call's line is its intent, the model's own words for the
 // subagent it starts; the prompt it hands over is far too long for one line.
 function delegateWords(step: ToolStep): StepWords {
-  const intent = step.description?.trim();
-  return { verb: intent || fallbackToolSummary(step) };
+  return { verb: statedIntentOf(step) ?? fallbackToolSummary(step) };
 }
 
 export const delegateSummary = summaryOf(delegateWords);
