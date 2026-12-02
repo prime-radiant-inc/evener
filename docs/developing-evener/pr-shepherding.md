@@ -58,7 +58,7 @@ File an issue for an unfixed non-blocking finding **only** when all three hold:
 1. **Concrete consequence:** the finding names a user-visible defect, data or work loss, crash/hang, broken contract, or real operational cost verified against current code.
 2. **Reachable trigger:** you can point to a realistic path that hits it (not an un-reproduced theoretical race or a multi-step sequence with no user harm). If a reviewer claims a crash window or subtle bug without a reproducer, verify with a minimal probe or drop it.
 3. **Outside over-engineering excess families:** do **not** file issues for:
-   - cosmetic, style, naming, or comment nits, or anything marked "no behavior change intended";
+   - cosmetic, style, naming, comment, or style-only cleanup nits with no measured operational cost;
    - speculative abstractions for future callers or hypothetical next variants (unifying two or three small switches, policy bags over a tiny closed union, meta-frameworks for "the next kind");
    - widening production wire, trace, or config schemas solely to shield a test script or pamper a rare edge case;
    - tests of test harnesses, unobserved theoretical guard windows, or extra machinery around one-time legacy migration paths;
