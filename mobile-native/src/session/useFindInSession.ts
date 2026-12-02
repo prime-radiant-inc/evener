@@ -90,6 +90,8 @@ export function useFindInSession({
 	// The wash lands on the match itself: the row, or the entry inside a
 	// details group that the target names.
 	const findKey = activeTarget?.key ?? null;
+	const activeRowIndex = activeTarget?.rowIndex ?? null;
+	const findRowKey = activeRowIndex === null ? null : readerKey(timelineRows[activeRowIndex]);
 	function stepFind(direction: 1 | -1) {
 		if (!find) return;
 		const next = stepMatch(findHits, findCurrent, direction);
@@ -165,7 +167,7 @@ export function useFindInSession({
 	const findAttempts = useRef(new ReaderRestoreAttempts());
 	const findRetryFrame = useRef<number | null>(null);
 	const findKeyNow = useRef<string | null>(null);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		findKeyNow.current = findKey;
 	});
 	// Each `details` entry's measured distance from the top of its group's
@@ -191,8 +193,11 @@ export function useFindInSession({
 		const cell = readerMeasurements.current.get(readerKey(timelineRows[target.rowIndex]));
 		const entryOffset = target.entry === undefined ? undefined : entryOffsets.current.get(key);
 		if (cell !== undefined && entryOffset !== undefined) {
-			// A group taller than the viewport: land on the entry, not the group.
-			timeline.current?.scrollToOffset({ offset: cell.y + entryOffset, animated: true });
+			// A group taller than the viewport: land on the entry, not the
+			// group, where the index jump would put a row: a third of the way
+			// down the viewport, clear of the header.
+			const desired = cell.y + entryOffset - readerViewportHeight.current * 0.3;
+			timeline.current?.scrollToOffset({ offset: Math.max(0, desired), animated: true });
 		} else {
 			timeline.current?.scrollToIndex({ index: target.rowIndex, viewPosition: 0.3, animated: true });
 		}
@@ -204,7 +209,11 @@ export function useFindInSession({
 	});
 	// A group entry reports where it laid out. When it is the current match,
 	// the jump that started before it measured lands on the entry now.
-	const noteEntryOffset = useCallback((entryKey: string, offset: number) => {
+	const noteEntryOffset = useCallback((entryKey: string, offset: number | null) => {
+		if (offset === null) {
+			entryOffsets.current.delete(entryKey);
+			return;
+		}
 		const previous = entryOffsets.current.get(entryKey);
 		entryOffsets.current.set(entryKey, offset);
 		if (previous === offset || entryKey !== findKeyNow.current) return;
@@ -233,6 +242,7 @@ export function useFindInSession({
 	return {
 		findHits,
 		findKey,
+		findRowKey,
 		findCurrent,
 		stepFind,
 		findJumping,

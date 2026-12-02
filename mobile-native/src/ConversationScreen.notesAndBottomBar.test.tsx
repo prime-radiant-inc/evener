@@ -1955,6 +1955,24 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 		expect(washed(tree)).toEqual([]);
 	});
 
+	it("leaves the list where the reader put it when the matched row lays out again", async () => {
+		const { tree } = await mount(findTurns("ref-find-relayout"));
+		chooseMenu("Find in session");
+		flatListCalls.length = 0;
+		await search(tree, "settle");
+		expect(findScrolls()).toEqual([1]);
+		// A streaming reply, a loaded image or an opened disclosure grows the
+		// row the match sits in; that must not animate the list back to it.
+		const cell = transcriptList(tree)
+			.findAll((node) => String(node.type) === "Item")[1]
+			?.findAll((node) => String(node.type) === "View" && node.props.onLayout)[0];
+		if (!cell) throw new Error("the matched cell has no layout");
+		act(() => cell.props.onLayout({ nativeEvent: { layout: { x: 0, y: 80, width: 390, height: 120 } } }));
+		await settle();
+		expect(findScrolls()).toEqual([1]);
+		expect(flatListCalls.filter((call) => call.method === "scrollToOffset")).toEqual([]);
+	});
+
 	describe("a match the list hasn't rendered yet", () => {
 		// Each retry waits a frame. The frames queue here and run when a test
 		// says, so a test can act between one try and the next.
@@ -2150,6 +2168,14 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 			if (!cell) throw new Error(`no cell at ${index}`);
 			act(() => cell.props.onLayout({ nativeEvent: { layout: { x: 0, y, width: 390, height: 120 } } }));
 		}
+		/** Lays out the list, so a jump can place a match a third down it. */
+		function layOutList(tree: ReactTestRenderer) {
+			act(() =>
+				transcriptList(tree).props.onLayout({
+					nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } },
+				}),
+			);
+		}
 		const eventBody = (tree: ReactTestRenderer) =>
 			tree.root.findAll((node) => String(node.type) === "View" && node.props.testID === "system-event-body")[0];
 		/** The `details` group's entries, in transcript order. */
@@ -2172,13 +2198,17 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 				.map((entry) => textOf(entry));
 		}
 		const findOffsets = () => flatListCalls.filter((call) => call.method === "scrollToOffset").map((call) => call.args);
-
-		it("scrolls to and washes the matching entry, not the group, as Find steps inside it", async () => {
-			const wakes = Array.from({ length: 12 }, (_, index) => ({
+		/** Twelve wakes, taller than a viewport, with matches on two of them. */
+		const tallWakes = () =>
+			Array.from({ length: 12 }, (_, index) => ({
 				id: `qy-tall-${index}`,
 				text: index === 2 || index === 9 ? `wake ${index} repeating-needle` : `wake ${index} quiet`,
 			}));
+
+		it("scrolls to and washes the matching entry, not the group, as Find steps inside it", async () => {
+			const wakes = tallWakes();
 			const { tree } = await mount(quietWakeThread("ref-find-tall", wakes, "an older repeating-needle match"));
+			layOutList(tree);
 			chooseMenu("Find in session");
 			flatListCalls.length = 0;
 			await search(tree, "repeating-needle");
@@ -2199,13 +2229,15 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 
 			// The newest match (wake 9) is where Find settles, and the jump
 			// lands on it inside the group.
-			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90), animated: true });
+			// The entry sits a third of the viewport down, as an index jump's
+			// viewPosition does.
+			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
 
 			// Stepping older moves the wash and the jump to wake 2, the other
 			// match in the same group.
 			await press(tree, "Older match");
 			expect(findMatches(tree)).toEqual({ position: 2, count: 3 });
-			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 2 * 90), animated: true });
+			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 2 * 90) - 180, animated: true });
 			expect(washedEntries(tree)).toEqual([expect.stringContaining("wake 2 repeating-needle")]);
 
 			// Stepping past the group's last match moves on to the row above it.
@@ -2223,16 +2255,56 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 					{ id: "qy-short-1", text: "wake b other" },
 				]),
 			);
+			layOutList(tree);
 			chooseMenu("Find in session");
 			flatListCalls.length = 0;
 			await search(tree, "repeating-needle");
 			expect(findMatches(tree)).toEqual({ position: 1, count: 1 });
 			expect(entries(tree)).toHaveLength(2);
 			expect(washedEntries(tree)).toEqual([expect.stringContaining("wake a repeating-needle")]);
-			layOutCell(tree, groupIndex(tree), 240);
-			layOutBody(tree, 44);
+			// An entry can report its layout before its group's cell does. The
+			// jump lands on the group first, then on the entry once the cell's
+			// own layout arrives.
 			layOutEntry(tree, 0, 60);
-			expect(findOffsets().at(-1)).toEqual({ offset: 240 + 44 + 60, animated: true });
+			layOutBody(tree, 44);
+			expect(findOffsets()).toEqual([]);
+			layOutCell(tree, groupIndex(tree), 240);
+			expect(findOffsets().at(-1)).toEqual({ offset: 240 + 44 + 60 - 180, animated: true });
+		});
+
+		it("forgets a closed group's offsets, so reopening it lands on the match again", async () => {
+			const wakes = tallWakes();
+			const { tree } = await mount(quietWakeThread("ref-find-reopen", wakes));
+			layOutList(tree);
+			chooseMenu("Find in session");
+			flatListCalls.length = 0;
+			await search(tree, "repeating-needle");
+			layOutCell(tree, groupIndex(tree), 480);
+			layOutBody(tree, 44);
+			for (let index = 0; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90);
+			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
+
+			// Closing the group throws away what its open layout measured.
+			act(() => pressable(tree, "12 quiet yields")?.props.onPress());
+			await settle();
+			expect(
+				tree.root.findAll((node) => String(node.type) === "View" && node.props.testID === "system-event-body"),
+			).toEqual([]);
+			const closed = flatListCalls.length;
+			await press(tree, "Older match");
+			// Nothing scrolls by the closed group's old geometry: the jump
+			// waits for the reopened group to measure.
+			expect(flatListCalls.slice(closed).filter((call) => call.method === "scrollToOffset")).toEqual([]);
+			expect(findMatches(tree)).toEqual({ position: 1, count: 2 });
+
+			// The reopened group's layouts arrive, and the jump lands on wake 2.
+			layOutBody(tree, 44);
+			for (let index = 0; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90);
+			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 2 * 90) - 180, animated: true });
+
+			// And stepping on from there still reaches wake 9.
+			await press(tree, "Newer match");
+			expect(findOffsets().at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
 		});
 	});
 

@@ -1773,6 +1773,7 @@ function ConversationScreenView({
 	const {
 		findHits,
 		findKey,
+		findRowKey,
 		findCurrent,
 		stepFind,
 		findJumping,
@@ -3473,6 +3474,19 @@ function ConversationScreenView({
 		},
 		onMore: openQueue,
 	};
+	// The cell renderer keeps one identity for the list's lifetime, so it reads
+	// the row Find is on and the jump through refs.
+	const findRowKeyNow = useRef<string | null>(null);
+	const findMatchesEntry = useRef(false);
+	const retryFindMatchNow = useRef(retryFindMatch);
+	useLayoutEffect(() => {
+		findRowKeyNow.current = findRowKey;
+		// Only a match inside a group needs the cell's layout to finish its
+		// jump; an ordinary row's selection already scrolled, and re-scrolling
+		// on its re-layout would drag the list back from the reader.
+		findMatchesEntry.current = findKey !== null && findRowKey !== null && findKey !== findRowKey;
+		retryFindMatchNow.current = retryFindMatch;
+	});
 	const readerCellRenderer = useMemo(
 		() =>
 			createReaderCell({
@@ -3484,6 +3498,9 @@ function ConversationScreenView({
 						pinOpeningToEnd();
 					}
 					restoreAfterLayout();
+					// A group cell's layout can arrive after its entries': the
+					// jump then landed on the group, and now it reaches the entry.
+					if (findMatchesEntry.current && key === findRowKeyNow.current) retryFindMatchNow.current();
 				},
 			}),
 		[],

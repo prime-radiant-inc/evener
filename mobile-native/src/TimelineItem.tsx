@@ -134,8 +134,9 @@ export function TimelineItem({
 	 * group. The entry carries the wash; the group does not. */
 	findEntryKey?: string | null;
 	/** An entry's measured position in this row's cell, as its layout
-	 * reports it, so Find can scroll to the entry rather than the group. */
-	onEntryOffset?: (entryKey: string, offset: number) => void;
+	 * reports it, so Find can scroll to the entry rather than the group.
+	 * Null forgets it: the group closed, so the old layout no longer holds. */
+	onEntryOffset?: (entryKey: string, offset: number | null) => void;
 }) {
 	const disclosureIds = rowDisclosureIds(hubId, sessionRef, item);
 	// Thinking rows follow their own "Open thinking by default" switch; every
@@ -177,6 +178,20 @@ export function TimelineItem({
 		if (onEntryOffset === undefined) return;
 		for (const [key, y] of detailsEntryY.current) onEntryOffset(key, detailsTop.current + detailsBody.current + y);
 	}
+	// A closed group has no entry layout to jump by: forget the offsets its
+	// open layout reported, so Find does not scroll to a stale one.
+	useEffect(() => {
+		const offsets = detailsEntryY.current;
+		if (!expanded) {
+			for (const key of offsets.keys()) onEntryOffset?.(key, null);
+			offsets.clear();
+			return;
+		}
+		return () => {
+			for (const key of offsets.keys()) onEntryOffset?.(key, null);
+			offsets.clear();
+		};
+	}, [expanded, onEntryOffset]);
 	const label = item.kind === "notice" ? noticeLabel(item) : undefined;
 	const noticeText = useMemo(() => {
 		if (item.kind !== "notice") return undefined;
