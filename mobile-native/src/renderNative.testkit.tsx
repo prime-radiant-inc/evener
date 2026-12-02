@@ -343,6 +343,14 @@ export function nativeModuleMock() {
 /** How many times a mocked swipeable's ref was closed; reset it per test. */
 export const swipeableCalls = { closes: 0 };
 
+/** The native markdown view as a host element that draws its source as a
+ * child, so a rendered tree reads what the view shows. */
+export function enrichedMarkdownModuleMock() {
+	return {
+		EnrichedMarkdownText: (props: { markdown: string }) => createElement("EnrichedMarkdownText", props, props.markdown),
+	};
+}
+
 /** react-native-gesture-handler/ReanimatedSwipeable as an inert host element:
  * it renders its children and carries every prop, so a test finds it by type
  * and drives its callbacks; its ref's close() is counted. */

@@ -3,30 +3,43 @@
 // beneath. While a question is still open the dock is the question, so the
 // transcript never shows the live one this way.
 import type { AskUserQuestion } from "@evener/appwire-client";
+import { useMemo } from "react";
 import { Text, View } from "react-native";
+import { MarkdownResponse } from "../MarkdownResponse";
+import { cappedRoles } from "../markdownStyle";
+import type { NativeFileOpenContext } from "../reader/markdownFileReferences";
 import { allowFontScaling, useColors, useTextScale } from "../ui";
 import { useReadingFace } from "../display/displayContext";
 
 export function QuestionHistory({
 	questions,
 	answer,
+	fileContext,
 }: {
 	questions: readonly AskUserQuestion[];
 	answer: string | undefined;
+	/** Where the session's files are, so a file link in a question opens. */
+	fileContext?: NativeFileOpenContext;
 }) {
 	const { palette } = useColors();
 	const scale = useTextScale();
 	const face = useReadingFace();
+	// The markdown view scales the glyph for Dynamic Type itself but draws the
+	// role's line height as given, so the leading carries the text scale.
+	const questionRoles = useMemo(
+		() => cappedRoles({ ...face.regular, fontSize: 15, lineHeight: 21 * scale }),
+		[face, scale],
+	);
 	return (
 		<View style={{ borderLeftWidth: 2, borderLeftColor: palette.attention, paddingLeft: 12, gap: 6 }}>
 			{questions.map((question) => (
-				<Text
+				<MarkdownResponse
 					key={`${question.header}\u0000${question.question}`}
-					allowFontScaling={allowFontScaling}
-					style={{ ...face.regular, fontSize: 15 * scale, lineHeight: 21 * scale, color: palette.prose }}
-				>
-					{question.question}
-				</Text>
+					markdown={question.question}
+					roles={questionRoles}
+					selectable={false}
+					fileContext={fileContext}
+				/>
 			))}
 			{answer ? (
 				<Text
