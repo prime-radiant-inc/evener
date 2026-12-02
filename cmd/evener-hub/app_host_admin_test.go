@@ -531,9 +531,12 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		// host's own configuration.
 		"evener/host/provision/inspect":     false,
 		"evener/host/provision/applyConfig": false,
-		"evener/instance/create":            true,
-		"evener/instance/edit":              true,
-		"evener/instance/list":              true,
+		// The plan is answered by the controller that holds the authored state
+		// being compared, so forwarding it would plan another hub's deploy.
+		"evener/host/provision/plan": false,
+		"evener/instance/create":     true,
+		"evener/instance/edit":       true,
+		"evener/instance/list":       true,
 		// Two instance methods landed on the catalog after this list was
 		// written (per-model enablement and its refresh). The proxy forwards the
 		// five instance handlers the settings panes drive remotely and nothing

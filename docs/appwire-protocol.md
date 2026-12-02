@@ -353,6 +353,7 @@ no router (reserved).
 | `evener/host/operations` | hub | [HostOperationsParams](#hostoperationsparams) | [HostOperationsResponse](#hostoperationsresponse) | Reads the operation store's deploy/restart records as one bounded listing, ascending by the controller-assigned id: host-pinned reads echo the effective (generation, incarnationId) pair, unfiltered cross-host reads list each host's current pair, and limit defaults to 50 and caps at 200. Never dials; a remote origin is refused. |
 | `evener/host/running` | hub | [HostRunningParams](#hostrunningparams) | [HostRunningResponse](#hostrunningresponse) | Serves one hub's own running build revision and authoritative health to the controller probing it over an attached session, presenting the caller's required fencing epoch: process start time is present exactly when the hub knows it, and healthy reflects the local restart-required predicate, the owner-set minimum-free-space knob, and the state-root write probe. |
 | `evener/host/pushCredentials` | hub | [HostPushCredentialsParams](#hostpushcredentialsparams) | [HostPushCredentialsResponse](#hostpushcredentialsresponse) | Copies the controller's local provider-instance keys to one named remote host (component 07c): each local store key is joined to the host's own instance by name (the lookup folds case), and the HOST's own spelling of the matched entry is what travels as Provider to evener/auth/status and evener/auth/apiKey/conditionalSet, the host classifies and writes its own store, and each entry reports added/updated/skipped/failed. |
+| `evener/host/provision/plan` | hub | [HostProvisionPlanParams](#hostprovisionplanparams) | [HostProvisionPlanResponse](#hostprovisionplanresponse) | Computes the selectable dry run for provisioning one named host: the controller inventories its own providers, credentials, marketplaces, plugins, AGENTS.md, portable launch defaults, mcp.json servers, skills, and commands, joins them against the attached host's secret-free evener/host/provision/inspect answer, and returns every item's action (add/unchanged/conflict/skip/action-needed/requires-upgrade), its default selection, dependency links, and overwrite policy. It never returns a secret value and is controller-local: it admits no remote origin. |
 | `evener/host/provision/inspect` | hub | [EmptyParams](#emptyparams) | [HostProvisionInspectResponse](#hostprovisioninspectresponse) | Serves one host's secret-free provisioning inventory to its controller over the attach bridge: provider and user-file digests, credential-source summaries, plugin and marketplace rows, the personal AGENTS.md digest, and the portable global launch defaults. It admits only the attached controller session. |
 | `evener/host/provision/applyConfig` | hub | [HostProvisionApplyConfigParams](#hostprovisionapplyconfigparams) | [HostProvisionApplyConfigResponse](#hostprovisionapplyconfigresponse) | Merges selected providers.toml entries, global mcp.json servers, user skills, and user commands into the host's own configuration under its local locks, returning secret-free per-item results. It admits only the attached controller session. |
 | `evener/session/image` | hub | [SessionImageParams](#sessionimageparams) | [SessionImageResponse](#sessionimageresponse) | Fetches one image out of the recipient hub's own local session state for the controller's host-qualified image routes (component 05): SHA addresses a replayed transcript image and Path a relative file in the session's current working directory, or an absolute file in that directory or its retained artifacts directory; the sha branch enforces the 8 MiB bound while scanning, and the media type is re-derived from the bytes. Never an HTTP route. |
@@ -1917,6 +1918,27 @@ Underlying Go kind: `string` (no struct fields).
 | `mcpServers` | [][appwire.ProvisionDigestEntry](#provisiondigestentry) |  |  |
 | `skills` | [][appwire.ProvisionDigestEntry](#provisiondigestentry) |  |  |
 | `commands` | [][appwire.ProvisionDigestEntry](#provisiondigestentry) |  |  |
+| `warnings` | []string | yes |  |
+
+
+### `HostProvisionPlanParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+
+
+### `HostProvisionPlanResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `host` | string |  |  |
+| `generation` | uint64 |  |  |
+| `incarnationId` | string |  |  |
+| `attached` | bool |  |  |
+| `remoteSupportsBundle` | bool |  |  |
+| `remoteHubVersion` | string | yes |  |
+| `items` | [][appwire.ProvisionPlanItem](#provisionplanitem) |  |  |
 | `warnings` | []string | yes |  |
 
 
@@ -3787,6 +3809,30 @@ Underlying Go kind: `string` (no struct fields).
 | `name` | string |  |  |
 | `rawJson` | jsontext.Value |  |  |
 | `overwrite` | bool | yes |  |
+
+
+### `ProvisionPlanAction`
+
+Underlying Go kind: `string` (no struct fields).
+
+
+### `ProvisionPlanItem`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `category` | [appwire.ProvisionCategory](#provisioncategory) |  |  |
+| `label` | string |  |  |
+| `kind` | string | yes |  |
+| `action` | [appwire.ProvisionPlanAction](#provisionplanaction) |  |  |
+| `defaultSelected` | bool |  |  |
+| `canSelect` | bool |  |  |
+| `canOverwrite` | bool | yes |  |
+| `defaultOverwrite` | bool | yes |  |
+| `dependsOn` | []string | yes |  |
+| `reason` | string | yes |  |
+| `advisory` | string | yes |  |
+| `instanceName` | string | yes |  |
 
 
 ### `ProvisionProviderDigest`

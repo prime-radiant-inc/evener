@@ -39,12 +39,17 @@ func PortableLayerSubset(l launchconfig.Layer) launchconfig.Layer {
 	portable.APILog = l.APILog
 	portable.ExportATIFProviderHandles = l.ExportATIFProviderHandles
 
+	// The modes are closed enums, never paths or secrets, and the planner
+	// needs a "file" mode to know the host's prompt is file-backed.
+	portable.SystemPromptMode = l.SystemPromptMode
+	portable.SystemPromptAppendMode = l.SystemPromptAppendMode
+	if portable.SystemPromptAppendMode == "" && len(l.SystemPromptAppend) > 0 {
+		portable.SystemPromptAppendMode = "file"
+	}
 	if l.SystemPromptMode == "inline" {
-		portable.SystemPromptMode = l.SystemPromptMode
 		portable.SystemPromptText = l.SystemPromptText
 	}
 	if l.SystemPromptAppendMode == "inline" {
-		portable.SystemPromptAppendMode = l.SystemPromptAppendMode
 		portable.SystemPromptAppendText = l.SystemPromptAppendText
 	}
 

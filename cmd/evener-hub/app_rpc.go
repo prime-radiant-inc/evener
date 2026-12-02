@@ -1049,8 +1049,9 @@ var navigationStatsLogFor = hubLogFor
 // pool); forwardedThreadMetadataRead admits non-subscribing metadata previews
 // per ref host so a stalled peer fills only its own pool and fails fast with
 // Unavailable; forwardedDaemonControl admits a daemon retire forwarded to the
-// local daemon (#4080, #3921). Each predicate keeps malformed or invalid params
-// inline so error order stays deterministic.
+// local daemon (#4080, #3921); forwardedProvisionPlan admits a plan whose
+// remote inventory reply can stall. Each predicate keeps malformed or invalid
+// params inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
 	if pool, ok := forwardedHostRead(method, params); ok {
 		return pool, true
@@ -1061,10 +1062,32 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 	if pool, ok := forwardedMutationStatus(method, params); ok {
 		return pool, true
 	}
+	if pool, ok := forwardedProvisionPlan(method, params); ok {
+		return pool, true
+	}
 	if pool, ok := forwardedThreadMetadataRead(method, params); ok {
 		return pool, true
 	}
 	return forwardedDaemonControl(method, params)
+}
+
+// forwardedProvisionPlan admits a provisioning plan for a named host into that
+// host's pool: its cost is the remote inventory reply, which must not
+// serialize behind the browser's other requests. Malformed or host-less
+// params stay inline so validation error ordering stays deterministic.
+func forwardedProvisionPlan(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerHostProvisionPlan {
+		return "", false
+	}
+	var plan appwire.HostProvisionPlanParams
+	if json.Unmarshal(params, &plan) != nil {
+		return "", false
+	}
+	host := strings.TrimSpace(plan.Name)
+	if host == "" {
+		return "", false
+	}
+	return host, true
 }
 
 // forwardedMutationStatus admits a reconnect status query into its target's
@@ -1460,6 +1483,21 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	// push) instead of a nil store one of them dereferences.
 	credsStore, credsErr := authController.credentialStore()
 	hostAdmin := registerHostAdminHandlers(server.Lifetime(), server, cfg.RemoteHostRegistry, sources, credsStore, credsErr)
+	// The controller-side planner: it reads this hub's own authored state and
+	// requests the host's secret-free inventory through the admin controller's
+	// per-host dispatch seam. It is not bridge-only — a browser asks its own
+	// hub what a named host would need — so it registers through the
+	// host-management origin guard instead.
+	registerHostProvisionHandlers(server, &hubHostProvisioner{
+		hosts:      hostManage,
+		admin:      hostAdmin,
+		instances:  instancesController,
+		plugins:    pluginsController,
+		agentsDoc:  agentsDocStore,
+		creds:      credsStore,
+		credsErr:   credsErr,
+		configRoot: hubLaunchConfigRoot(cfg),
+	})
 	return server, hostAdmin, hostManage, notices, authController, pairings
 }
 

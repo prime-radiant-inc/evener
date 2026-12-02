@@ -1768,6 +1768,21 @@ export interface HostProvisionInspectResponse {
   warnings?: string[];
 }
 
+export interface HostProvisionPlanParams {
+  name: string;
+}
+
+export interface HostProvisionPlanResponse {
+  host: string;
+  generation: number;
+  incarnationId: string;
+  attached: boolean;
+  remoteSupportsBundle: boolean;
+  remoteHubVersion?: string;
+  items: ProvisionPlanItem[];
+  warnings?: string[];
+}
+
 export interface HostPushCredentialsParams {
   host: string;
 }
@@ -3769,6 +3784,22 @@ export interface ProvisionMCPServerPayload {
   name: string;
   rawJson: unknown;
   overwrite?: boolean;
+}
+
+export interface ProvisionPlanItem {
+  id: string;
+  category: string;
+  label: string;
+  kind?: string;
+  action: string;
+  defaultSelected: boolean;
+  canSelect: boolean;
+  canOverwrite?: boolean;
+  defaultOverwrite?: boolean;
+  dependsOn?: string[];
+  reason?: string;
+  advisory?: string;
+  instanceName?: string;
 }
 
 export interface ProvisionProviderDigest {
@@ -6698,6 +6729,7 @@ export const METHOD_NAMES = [
   "evener/host/operations",
   "evener/host/running",
   "evener/host/pushCredentials",
+  "evener/host/provision/plan",
   "evener/host/provision/inspect",
   "evener/host/provision/applyConfig",
   "evener/session/image",
@@ -7392,6 +7424,7 @@ export interface MethodTypes {
   "evener/host/operations": { params: HostOperationsParams; result: HostOperationsResponse };
   "evener/host/running": { params: HostRunningParams; result: HostRunningResponse };
   "evener/host/pushCredentials": { params: HostPushCredentialsParams; result: HostPushCredentialsResponse };
+  "evener/host/provision/plan": { params: HostProvisionPlanParams; result: HostProvisionPlanResponse };
   "evener/host/provision/inspect": { params: EmptyParams; result: HostProvisionInspectResponse };
   "evener/host/provision/applyConfig": { params: HostProvisionApplyConfigParams; result: HostProvisionApplyConfigResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };

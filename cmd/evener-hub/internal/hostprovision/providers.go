@@ -53,6 +53,21 @@ func fullProviderDigest(name string, p registry.Provider) (string, error) {
 	return SHA256Hex(data), nil
 }
 
+// ProviderDigestRedacted reports whether ProviderDigest scrubbed a credential
+// value or secret URL part, so a matching wire digest cannot prove the
+// authored entry equals the host's.
+func ProviderDigestRedacted(name string, p registry.Provider) (bool, error) {
+	scrubbed, err := ProviderDigest(name, p)
+	if err != nil {
+		return false, err
+	}
+	full, err := fullProviderDigest(name, p)
+	if err != nil {
+		return false, err
+	}
+	return scrubbed != full, nil
+}
+
 func marshalSingleProvider(name string, p registry.Provider) ([]byte, error) {
 	data, err := registry.MarshalConfig(&registry.Layer{
 		Providers: map[string]registry.Provider{name: p},
@@ -160,6 +175,21 @@ func TopGlobsDigest(globs map[string]registry.Model) (string, error) {
 // fullTopGlobsDigest is the unscrubbed digest the local merge compares.
 func fullTopGlobsDigest(globs map[string]registry.Model) (string, error) {
 	return topGlobsDigest(globs)
+}
+
+// TopGlobsDigestRedacted reports whether TopGlobsDigest scrubbed a credential
+// value or secret URL part, so a matching wire digest cannot prove the
+// authored globs equal the host's.
+func TopGlobsDigestRedacted(globs map[string]registry.Model) (bool, error) {
+	scrubbed, err := TopGlobsDigest(globs)
+	if err != nil {
+		return false, err
+	}
+	full, err := fullTopGlobsDigest(globs)
+	if err != nil {
+		return false, err
+	}
+	return scrubbed != full, nil
 }
 
 func topGlobsDigest(globs map[string]registry.Model) (string, error) {

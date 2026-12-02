@@ -48,6 +48,65 @@ func (a ProvisionResultAction) Valid() bool {
 	return false
 }
 
+// ProvisionPlanAction is what a dry run proposes for one item. It is the
+// closed vocabulary a plan's items carry: "add" is work the run would do,
+// "unchanged" is already satisfied, "conflict" is held differently and needs
+// overwrite, "skip" is an item this kind of host cannot take,
+// "action-needed" is work only the operator can do (a device login), and
+// "requires-upgrade" is an item the attached host is too old to take.
+type ProvisionPlanAction string
+
+const (
+	ProvisionPlanAdd             ProvisionPlanAction = "add"
+	ProvisionPlanUnchanged       ProvisionPlanAction = "unchanged"
+	ProvisionPlanConflict        ProvisionPlanAction = "conflict"
+	ProvisionPlanSkip            ProvisionPlanAction = "skip"
+	ProvisionPlanActionNeeded    ProvisionPlanAction = "action-needed"
+	ProvisionPlanRequiresUpgrade ProvisionPlanAction = "requires-upgrade"
+)
+
+// HostProvisionPlanParams names the host a dry run is computed for.
+type HostProvisionPlanParams struct {
+	Name string `json:"name"`
+}
+
+// ProvisionPlanItem is one selectable line of a provisioning dry run.
+// DefaultSelected is what the dialog checks when it opens; CanSelect is
+// whether checking it means anything at all. CanOverwrite/DefaultOverwrite
+// describe the conflict class, DependsOn names the items this one cannot be
+// provisioned without, and InstanceName is populated on action-needed Codex
+// OAuth items so the UI can launch the device-code flow against the target
+// host.
+type ProvisionPlanItem struct {
+	ID               string              `json:"id"`
+	Category         ProvisionCategory   `json:"category"`
+	Label            string              `json:"label"`
+	Kind             string              `json:"kind,omitempty"`
+	Action           ProvisionPlanAction `json:"action"`
+	DefaultSelected  bool                `json:"defaultSelected"`
+	CanSelect        bool                `json:"canSelect"`
+	CanOverwrite     bool                `json:"canOverwrite,omitempty"`
+	DefaultOverwrite bool                `json:"defaultOverwrite,omitempty"`
+	DependsOn        []string            `json:"dependsOn,omitempty"`
+	Reason           string              `json:"reason,omitempty"`
+	Advisory         string              `json:"advisory,omitempty"`
+	InstanceName     string              `json:"instanceName,omitempty"`
+}
+
+// HostProvisionPlanResponse is the secret-free dry run a controller serves for
+// one host: the host's live identity, whether a bundle can be planned for it
+// at all, and every item the run could touch.
+type HostProvisionPlanResponse struct {
+	Host                 string              `json:"host"`
+	Generation           uint64              `json:"generation"`
+	IncarnationID        string              `json:"incarnationId"`
+	Attached             bool                `json:"attached"`
+	RemoteSupportsBundle bool                `json:"remoteSupportsBundle"`
+	RemoteHubVersion     string              `json:"remoteHubVersion,omitempty"`
+	Items                []ProvisionPlanItem `json:"items"`
+	Warnings             []string            `json:"warnings,omitempty"`
+}
+
 // ProvisionItemResult is one line of a provision operation's report.
 // InstanceName is populated on action-needed Codex OAuth items so the UI can
 // launch the device-code flow against the target host.

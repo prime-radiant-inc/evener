@@ -73,6 +73,21 @@ func MCPServerWireDigest(raw json.RawMessage) (string, error) {
 	return CanonicalJSONDigest(scrubbed)
 }
 
+// MCPServerDigestRedacted reports whether MCPServerWireDigest scrubbed a
+// credential value or secret URL part, so a matching wire digest cannot prove
+// the authored entry equals the host's.
+func MCPServerDigestRedacted(raw json.RawMessage) (bool, error) {
+	wire, err := MCPServerWireDigest(raw)
+	if err != nil {
+		return false, err
+	}
+	full, err := CanonicalJSONDigest(raw)
+	if err != nil {
+		return false, err
+	}
+	return wire != full, nil
+}
+
 // scrubMCPServerForDigest redacts URL secret parts, header and env values
 // (keeping each key and its empty-vs-present identity), and argument credentials.
 func scrubMCPServerForDigest(v any) {

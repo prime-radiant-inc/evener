@@ -96,8 +96,7 @@ func probeHostRunning(ctx context.Context, manager *sshconn.Manager, host hostre
 // (`handler-absent`, the one-time manual-upgrade migration path), kept apart
 // from every other probe failure.
 func isRunningHandlerAbsent(err error) bool {
-	var wire appwire.WireError
-	return errors.As(err, &wire) && wire.Code == appwire.CodeMethodNotFound
+	return isMethodNotFound(err)
 }
 
 // hostGateFor picks THE per-host gate (deploy pipeline 08b §5): the sshconn

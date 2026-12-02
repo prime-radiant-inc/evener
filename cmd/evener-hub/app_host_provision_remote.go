@@ -86,17 +86,9 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 			resp.ProvidersDiagnostics = append(resp.ProvidersDiagnostics, disabled)
 		}
 	}
-	for _, entry := range listed.Instances {
-		resp.Auth = append(resp.Auth, appwire.ProvisionAuthSummary{
-			Instance:       entry.Name,
-			Implicit:       entry.Implicit,
-			AuthScheme:     entry.Auth,
-			ActiveSource:   entry.ActiveSource,
-			HasStoredFile:  entry.HasStoredFile,
-			HasStoredOAuth: entry.HasStoredOAuth,
-			ConfigRevision: entry.ConfigRevision,
-		})
-	}
+	// Materialized instances and the addressable implicit providers the host
+	// resolves without an authored entry: the credential push accepts both.
+	resp.Auth = provisionAuthSummaries(listed)
 
 	if readErr != nil {
 		// A file the registry cannot read is a file it refuses to rewrite.
@@ -133,14 +125,7 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("marketplaces: %v", err))
 	} else if marketplaces.Marketplaces != nil {
 		// Advertised rows are copies with clone-URL credentials stripped.
-		resp.Marketplaces = make([]appwire.MarketplaceEntry, 0, len(marketplaces.Marketplaces))
-		for _, entry := range marketplaces.Marketplaces {
-			entry.Source.URL = hostprovision.ScrubURL(entry.Source.URL)
-			if strings.Contains(entry.Source.Repo, "://") {
-				entry.Source.Repo = hostprovision.ScrubURL(entry.Source.Repo)
-			}
-			resp.Marketplaces = append(resp.Marketplaces, entry)
-		}
+		resp.Marketplaces = scrubMarketplaceRows(marketplaces.Marketplaces)
 	}
 	if plugins, err := h.plugins.ListPlugins(ctx); err != nil {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("plugins: %v", err))
@@ -251,13 +236,19 @@ func (h *hostProvisionRemote) ApplyConfig(ctx context.Context, params appwire.Ho
 // launch.toml env overlay moves them with XDG_CONFIG_HOME or the OS home
 // directory. A root that is not absolute is no root, so nothing leaves the CWD.
 func (h *hostProvisionRemote) userFilesRoot(layer launchconfig.Layer) string {
-	if h.configRoot == "" {
+	return userFilesRootFor(h.configRoot, layer)
+}
+
+// userFilesRootFor is userFilesRoot for any config root, so the controller's
+// plan and this host's apply/inspect read the same user files.
+func userFilesRootFor(configRoot string, layer launchconfig.Layer) string {
+	if configRoot == "" {
 		return ""
 	}
 	if !userFilesEnvMovesRoot(layer.Env) {
 		// No override means the hub root already is that root; an embedder's
 		// isolated root must not fall back to the ambient environment.
-		return h.configRoot
+		return configRoot
 	}
 	values := make(map[string]string, len(layer.Env))
 	for _, entry := range envvars.ApplyOverlay(os.Environ(), layer.Env) {
@@ -281,14 +272,19 @@ func (h *hostProvisionRemote) userFilesRoot(layer launchconfig.Layer) string {
 
 // resolveUserFilesRoot names why a user-file root is unusable, if it is.
 func (h *hostProvisionRemote) resolveUserFilesRoot() (root, failure string) {
-	if h.configRoot == "" {
+	return resolveUserFilesRootFor(h.configRoot)
+}
+
+// resolveUserFilesRootFor is resolveUserFilesRoot for any config root.
+func resolveUserFilesRootFor(configRoot string) (root, failure string) {
+	if configRoot == "" {
 		return "", "config root unavailable"
 	}
-	layer, err := launchconfig.LoadLayer(filepath.Join(h.configRoot, "launch.toml"))
+	layer, err := launchconfig.LoadLayer(filepath.Join(configRoot, "launch.toml"))
 	if err != nil {
 		return "", err.Error()
 	}
-	root = h.userFilesRoot(layer)
+	root = userFilesRootFor(configRoot, layer)
 	if root == "" {
 		return "", "config root unavailable"
 	}
