@@ -1297,6 +1297,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 			FileInput:                  true,
 			MutationStatusV1:           true,
 			HistoryOutlineV1:           true,
+			HostProvisionV1:            true,
 		},
 	})
 	// One credentials store for every credential surface this server builds.
@@ -1415,7 +1416,20 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	registerPluginAutoUpgradeHandlers(server, pluginsController.mgr)
 	registerTranscriptDisplayHandlers(server, cfg.TranscriptDisplayStore)
 	registerKeybindingsHandlers(server, cfg.KeybindingsStore)
-	registerAgentsDocHandlers(server, hubAgentsDocPath(cfg))
+	agentsDocStore := registerAgentsDocHandlers(server, hubAgentsDocPath(cfg))
+	// Bridge-only: the host provisioning inventory and apply surface is served
+	// by the agent's own hub for peers that hold the host bridge origin, never
+	// forwarded from a browser. It reads and writes the hub's own providers.toml
+	// through the instance controller, so a hub that builds no registry serves
+	// no provisioning surface.
+	if instancesController != nil {
+		registerHostProvisionRemoteHandlers(server, hostProvisionRemoteDeps{
+			configRoot: hubLaunchConfigRoot(cfg),
+			instances:  instancesController,
+			plugins:    pluginsController,
+			agentsDoc:  agentsDocStore,
+		})
+	}
 	registerSkillDirsHandlers(server, hubLaunchConfigRoot(cfg))
 	// Component 07a: the remote-admin proxy and its host-tagged config
 	// notification fan-out. Nothing here reads or writes a credential.

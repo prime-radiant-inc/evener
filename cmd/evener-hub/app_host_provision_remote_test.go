@@ -1,0 +1,492 @@
+package hub
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/appwire"
+	authopenai "primeradiant.com/evener/auth/openai"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/credentials"
+)
+
+// dialProvisionBridge opens a hub connection carrying the attach bridge's
+// marker, the one origin the provisioning verbs admit.
+func dialProvisionBridge(t *testing.T, hub *httptest.Server) *appwire.Client {
+	t.Helper()
+	header := http.Header{}
+	header.Set(bridgeOriginHeader, "1")
+	transport, err := appwire.DialWebSocketWithHeaders(context.Background(),
+		"ws"+strings.TrimPrefix(hub.URL, "http")+"/rpc", nil, header)
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	client := appwire.NewClient(transport)
+	t.Cleanup(func() { _ = client.Close() })
+	client.Start(context.Background())
+	mustInitializeHubClient(t, client)
+	return client
+}
+
+// writeProvisionUserFiles seeds the user-config tree Inspect inventories.
+func writeProvisionUserFiles(t *testing.T, configRoot string) {
+	t.Helper()
+	writeFile := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(configRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	writeFile("mcp.json", `{"mcpServers":{"local":{"command":"run","env":{"TOKEN":"mcp-env-secret"}}},"otherKey":true}`)
+	writeFile(filepath.Join("skills", "review", "SKILL.md"), "skill-body-secret\n")
+	writeFile(filepath.Join("commands", "hello.md"), "command-body-secret\n")
+	writeFile(agent.UserDocFile, "agents-doc-secret\n")
+	writeFile("launch.toml", `model = "gpt-x"
+mcp_configs = ["/host/local/path"]
+env = { MY_TOKEN = "launch-secret" }
+`)
+}
+
+func writeAuthoredProvidersToml(t *testing.T, path string) {
+	t.Helper()
+	body := `schema = 2
+default = "personal"
+
+[providers.personal]
+base = "openai"
+api_key = "sk-authored-secret"
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write providers.toml: %v", err)
+	}
+}
+
+// provisionTestConfig builds the hub fixture: one authored provider on disk,
+// one stored credential, and the user-config tree.
+func provisionTestConfig(t *testing.T, env map[string]string) (hubcore.WebConfig, *credentials.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	configRoot := filepath.Join(dir, "config")
+	if err := os.MkdirAll(configRoot, 0o755); err != nil {
+		t.Fatalf("mkdir config root: %v", err)
+	}
+	tomlPath := filepath.Join(dir, "providers.toml")
+	writeAuthoredProvidersToml(t, tomlPath)
+	writeProvisionUserFiles(t, configRoot)
+	credsStore := newTestCredentialsStore(t)
+	if err := credsStore.Set("personal", "sk-stored-secret"); err != nil {
+		t.Fatalf("seed stored credential: %v", err)
+	}
+	// A stored OAuth record: the inventory reports its presence and no byte of
+	// the record's secret-bearing fields.
+	record := authopenai.AuthRecord{
+		Version:      1,
+		Provider:     "openai",
+		Source:       "oauth",
+		ObtainedAt:   time.Now().Add(-time.Hour),
+		TokenType:    "Bearer",
+		AccessToken:  "oauth-access-secret",
+		RefreshToken: "PRIVATE_KEY_SENTINEL",
+		Expiry:       time.Now().Add(time.Hour),
+	}
+	if err := authopenai.SaveAuth(dir, "personal", record); err != nil {
+		t.Fatalf("seed OAuth record: %v", err)
+	}
+	if _, statErr := os.Stat(authopenai.AuthFilePath(dir, "personal")); statErr != nil {
+		t.Fatalf("seeded OAuth record is not where the hub reads it: %v", statErr)
+	}
+	return hubcore.WebConfig{
+		Past:                hubcore.NewPastIndex(""),
+		Registry:            newTestRegistry(t, dir, tomlPath, credsStore, env),
+		ProvidersConfigPath: tomlPath,
+		HubStateRoot:        dir,
+		LaunchConfigRoot:    configRoot,
+		CredsStore:          credsStore,
+	}, credsStore
+}
+
+// TestProvisionRemoteRefusesBrowserAndAllowsBridge pins the origin boundary:
+// both provisioning verbs refuse a browser-originated connection as invalid
+// parameters, and the bridge origin reaches them.
+func TestProvisionRemote_RefusesBrowserAndAllowsBridge(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+
+	browser := dialHubRPCInitialized(t, hub)
+	for _, method := range []string{
+		appwire.MethodEvenerHostProvisionInspect,
+		appwire.MethodEvenerHostProvisionApplyConfig,
+	} {
+		var response json.RawMessage
+		err := browser.Request(context.Background(), method, map[string]any{}, &response)
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+	}
+
+	bridge := dialProvisionBridge(t, hub)
+	var inspect appwire.HostProvisionInspectResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspect); err != nil {
+		t.Fatalf("bridge inspect: %v", err)
+	}
+	if len(inspect.Providers) != 1 || inspect.Providers[0].Name != "personal" {
+		t.Fatalf("inspect providers = %+v, want the authored provider", inspect.Providers)
+	}
+}
+
+// TestProvisionRemoteInspectExcludesSecrets pins the read side's secret
+// boundary: the inventory reports digests and credential metadata for every
+// surface and carries no credential value, raw provider TOML, MCP environment,
+// or user-file content.
+func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	var inspect appwire.HostProvisionInspectResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspect); err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if len(inspect.Warnings) != 0 {
+		t.Errorf("inspect warnings = %v, want none", inspect.Warnings)
+	}
+	if !inspect.ConfigRootAvailable {
+		t.Error("config root reported unavailable")
+	}
+	if inspect.ProvidersDefault != "personal" {
+		t.Errorf("providers default = %q, want the authored default", inspect.ProvidersDefault)
+	}
+	if len(inspect.Providers) != 1 || inspect.Providers[0].Name != "personal" || len(inspect.Providers[0].SHA256) != 64 {
+		t.Fatalf("provider digests = %+v, want one digest for the authored provider", inspect.Providers)
+	}
+	if !inspect.Providers[0].HasAuthoredCredential {
+		t.Error("authored provider reported without an authored credential")
+	}
+	// No authored model globs means no globs identity at all.
+	if inspect.ProviderGlobsSHA256 != "" {
+		t.Errorf("provider globs digest = %q, want none for an absent glob set", inspect.ProviderGlobsSHA256)
+	}
+	if !inspect.AgentsDocExists {
+		t.Error("AGENTS.md reported absent")
+	}
+	wantDoc := sha256.Sum256([]byte("agents-doc-secret\n"))
+	if inspect.AgentsDocSHA256 != hex.EncodeToString(wantDoc[:]) {
+		t.Errorf("AGENTS.md digest = %q, want the file's digest", inspect.AgentsDocSHA256)
+	}
+	if inspect.LaunchGlobal == nil || inspect.LaunchGlobal.Model != "gpt-x" {
+		t.Errorf("launch global = %+v, want the portable model default", inspect.LaunchGlobal)
+	}
+	for _, row := range []struct {
+		name string
+		rows []appwire.ProvisionDigestEntry
+	}{
+		{name: "mcp", rows: inspect.MCPServers},
+		{name: "skills", rows: inspect.Skills},
+		{name: "commands", rows: inspect.Commands},
+	} {
+		if len(row.rows) != 1 || len(row.rows[0].SHA256) != 64 {
+			t.Errorf("%s rows = %+v, want one digest", row.name, row.rows)
+		}
+	}
+
+	// The auth summaries are the live listing's own credential rows: compare
+	// them field for field instead of re-deriving the registry's answers.
+	var list appwire.InstanceListResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, &list); err != nil {
+		t.Fatalf("instance/list: %v", err)
+	}
+	listed := map[string]appwire.InstanceEntry{}
+	for _, entry := range list.Instances {
+		listed[entry.Name] = entry
+	}
+	if len(inspect.Auth) != len(list.Instances) {
+		t.Fatalf("auth summaries = %d rows, live listing = %d", len(inspect.Auth), len(list.Instances))
+	}
+	for _, auth := range inspect.Auth {
+		entry, ok := listed[auth.Instance]
+		if !ok {
+			t.Fatalf("auth summary %+v names no live instance", auth)
+		}
+		want := appwire.ProvisionAuthSummary{
+			Instance:       entry.Name,
+			Implicit:       entry.Implicit,
+			AuthScheme:     entry.Auth,
+			ActiveSource:   entry.ActiveSource,
+			HasStoredFile:  entry.HasStoredFile,
+			HasStoredOAuth: entry.HasStoredOAuth,
+			ConfigRevision: entry.ConfigRevision,
+		}
+		if auth != want {
+			t.Errorf("auth summary = %+v, want the listing's row %+v", auth, want)
+		}
+	}
+	personal, ok := listed["personal"]
+	if !ok || personal.ActiveSource != "api_key" || !personal.HasStoredFile {
+		t.Errorf("live personal row = %+v, want an authored api_key with a stored file", personal)
+	}
+	if personal.ConfigRevision == "" {
+		t.Error("config revision is empty for an instance with credential material")
+	}
+
+	raw, err := json.Marshal(inspect)
+	if err != nil {
+		t.Fatalf("marshal inspect: %v", err)
+	}
+	for _, secret := range []string{
+		"sk-authored-secret",
+		"sk-stored-secret",
+		"oauth-access-secret",
+		"PRIVATE_KEY_SENTINEL",
+		"mcp-env-secret",
+		"launch-secret",
+		"/host/local/path",
+		"skill-body-secret",
+		"command-body-secret",
+		"agents-doc-secret",
+	} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("inspect response carries %q", secret)
+		}
+	}
+}
+
+// TestProvisionRemoteApplyConfigMergesProvidersPinsSymlinkAndBroadcast pins the
+// write side for providers.toml: the merge lands through the dotfiles symlink
+// rather than replacing it, an active implicit instance is skipped unless the
+// caller overwrites it, the registry reloads the new instance, and the commit
+// broadcasts evener/auth/updated.
+func TestProvisionRemote_ApplyConfigProvidersLocksReloadsAndBroadcasts(t *testing.T) {
+	dir := t.TempDir()
+	dotfiles := filepath.Join(dir, "dotfiles")
+	if err := os.MkdirAll(dotfiles, 0o755); err != nil {
+		t.Fatalf("mkdir dotfiles: %v", err)
+	}
+	target := filepath.Join(dotfiles, "providers.toml")
+	writeAuthoredProvidersToml(t, target)
+	tomlPath := filepath.Join(dir, "providers.toml")
+	if err := os.Symlink(target, tomlPath); err != nil {
+		t.Fatalf("symlink providers.toml: %v", err)
+	}
+	configRoot := filepath.Join(dir, "config")
+	if err := os.MkdirAll(configRoot, 0o755); err != nil {
+		t.Fatalf("mkdir config root: %v", err)
+	}
+	credsStore := newTestCredentialsStore(t)
+	hub, _ := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{
+		Past:                hubcore.NewPastIndex(""),
+		Registry:            newTestRegistry(t, dir, tomlPath, credsStore, map[string]string{"ANTHROPIC_API_KEY": "sk-live-secret"}),
+		ProvidersConfigPath: tomlPath,
+		HubStateRoot:        dir,
+		LaunchConfigRoot:    configRoot,
+		CredsStore:          credsStore,
+	})
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	incoming := `schema = 2
+default = "custom"
+
+[providers.custom]
+base = "openai"
+api_key_env = ["CUSTOM_KEY"]
+
+[providers.anthropic]
+base = "anthropic"
+api_key_env = ["AUTHORED_KEY"]
+`
+	apply := func(overwrite map[string]bool) appwire.HostProvisionApplyConfigResponse {
+		t.Helper()
+		var response appwire.HostProvisionApplyConfigResponse
+		if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+			ProvidersTOML:      incoming,
+			ProvidersOverwrite: overwrite,
+			OverwriteDefault:   true,
+		}, &response); err != nil {
+			t.Fatalf("applyConfig: %v", err)
+		}
+		return response
+	}
+
+	applied := apply(nil)
+	actionFor := func(results []appwire.ProvisionItemResult, id string) appwire.ProvisionResultAction {
+		t.Helper()
+		for _, result := range results {
+			if result.ID == id {
+				return result.Action
+			}
+		}
+		return ""
+	}
+	if got := actionFor(applied.Results, "provider:custom"); got != appwire.ProvisionResultAdded {
+		t.Errorf("custom provider action = %q, want added; results = %+v", got, applied.Results)
+	}
+	if got := actionFor(applied.Results, "provider:anthropic"); got != appwire.ProvisionResultSkipped {
+		t.Errorf("implicit anthropic action = %q, want skipped without overwrite; results = %+v", got, applied.Results)
+	}
+	// The authored default already exists, so an opted-in replace reports an
+	// update rather than an addition.
+	if got := actionFor(applied.Results, "provider-default"); got != appwire.ProvisionResultUpdated {
+		t.Errorf("default action = %q, want updated; results = %+v", got, applied.Results)
+	}
+
+	select {
+	case got := <-bridge.Notifications():
+		if got.Method != appwire.NotifyEvenerAuthUpdated {
+			t.Fatalf("broadcast method = %q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no evener/auth/updated broadcast after a providers.toml apply")
+	}
+
+	// The write landed in the dotfiles target, and the symlink still points at
+	// it rather than having been replaced by a regular file.
+	info, err := os.Lstat(tomlPath)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("providers.toml is no longer a symlink: %v mode=%v", err, info.Mode())
+	}
+	written, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read symlink target: %v", err)
+	}
+	if !strings.Contains(string(written), "custom") {
+		t.Errorf("symlink target does not hold the merged provider:\n%s", written)
+	}
+
+	// The registry reloaded: the new instance answers through the live listing.
+	var list appwire.InstanceListResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, &list); err != nil {
+		t.Fatalf("instance/list: %v", err)
+	}
+	found := false
+	for _, instance := range list.Instances {
+		if instance.Name == "custom" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("instance/list after apply = %+v, want the new instance", list.Instances)
+	}
+
+	// An explicit overwrite of the active implicit instance lands this time.
+	if got := actionFor(apply(map[string]bool{"anthropic": true}).Results, "provider:anthropic"); got != appwire.ProvisionResultAdded {
+		t.Errorf("overwritten anthropic action = %q, want added", got)
+	}
+}
+
+// TestProvisionRemoteApplyConfigWritesUserFilesDespiteUnreadableProviders pins
+// the failure containment: a host whose providers.toml cannot be read reports
+// every requested provider as failed and still applies the mcp, skill, and
+// command items in the same request.
+func TestProvisionRemote_ApplyConfigUnreadableProvidersKeepsUserFiles(t *testing.T) {
+	dir := t.TempDir()
+	configRoot := filepath.Join(dir, "config")
+	if err := os.MkdirAll(configRoot, 0o755); err != nil {
+		t.Fatalf("mkdir config root: %v", err)
+	}
+	tomlPath := filepath.Join(dir, "providers.toml")
+	writeAuthoredProvidersToml(t, tomlPath)
+	credsStore := newTestCredentialsStore(t)
+	// A registry whose load fails: the file is unreadable, so the controller
+	// refuses to rewrite it while the user-file categories stay independent.
+	broken := hubcore.NewProviderRegistry(testRegistryLoader(dir, tomlPath, credsStore, nil))
+	if err := broken.Reload(); err != nil {
+		t.Fatalf("initial registry load: %v", err)
+	}
+	if err := os.WriteFile(tomlPath, []byte("this is not toml [[[\n"), 0o600); err != nil {
+		t.Fatalf("break providers.toml: %v", err)
+	}
+	if err := broken.Reload(); err == nil {
+		t.Fatal("registry reloaded a malformed providers.toml")
+	}
+	hub, _ := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{
+		Past:                hubcore.NewPastIndex(""),
+		Registry:            broken,
+		ProvidersConfigPath: tomlPath,
+		HubStateRoot:        dir,
+		LaunchConfigRoot:    configRoot,
+		CredsStore:          credsStore,
+	})
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	var response appwire.HostProvisionApplyConfigResponse
+	err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		ProvidersTOML: `[providers.custom]
+base = "openai"
+api_key_env = ["CUSTOM_KEY"]
+`,
+		MCPServers: []appwire.ProvisionMCPServerPayload{
+			{Name: "local", RawJSON: json.RawMessage(`{"command":"run"}`)},
+		},
+		Skills: []appwire.ProvisionSkillPayload{
+			{Name: "review", Files: []appwire.ProvisionSkillFile{
+				{RelPath: "SKILL.md", ContentBase64: "c2tpbGwgYm9keQo="},
+			}},
+		},
+		Commands: []appwire.ProvisionCommandPayload{
+			{Name: "hello", Content: "command body\n"},
+		},
+	}, &response)
+	if err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	actionFor := func(id string) appwire.ProvisionResultAction {
+		t.Helper()
+		for _, result := range response.Results {
+			if result.ID == id {
+				return result.Action
+			}
+		}
+		return ""
+	}
+	if got := actionFor("provider:custom"); got != appwire.ProvisionResultFailed {
+		t.Errorf("provider action = %q, want failed; results = %+v", got, response.Results)
+	}
+	for _, id := range []string{"mcp:local", "skill:review", "command:hello"} {
+		if got := actionFor(id); got != appwire.ProvisionResultAdded && got != appwire.ProvisionResultUnchanged {
+			t.Errorf("%s action = %q, want the item applied; results = %+v", id, got, response.Results)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(configRoot, "mcp.json")); err != nil {
+		t.Errorf("mcp.json not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(configRoot, "skills", "review", "SKILL.md")); err != nil {
+		t.Errorf("skill not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(configRoot, "commands", "hello.md")); err != nil {
+		t.Errorf("command not written: %v", err)
+	}
+}
+
+// TestProvisionRemoteApplyConfigRejectsOversizedPayload pins the pre-write size
+// bound: a payload above the limit is refused and nothing is written.
+func TestProvisionRemote_ApplyConfigRejectsOversizedPayload(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	huge := strings.Repeat("x", 17<<20)
+	var response appwire.HostProvisionApplyConfigResponse
+	err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		Commands: []appwire.ProvisionCommandPayload{{Name: "huge", Content: huge}},
+	}, &response)
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+	if _, statErr := os.Stat(filepath.Join(cfg.LaunchConfigRoot, "commands", "huge.md")); statErr == nil {
+		t.Fatal("oversized payload wrote its command file")
+	}
+}

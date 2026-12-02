@@ -664,4 +664,9 @@ type FeatureSet struct {
 	// HistoryOutlineV1 marks a server that serves itemsView "outline" reads,
 	// outline item pages, and evener/thread/history/items/fetch.
 	HistoryOutlineV1 bool `json:"historyOutlineV1,omitempty"`
+	// HostProvisionV1 marks a hub that serves the bridge-only
+	// evener/host/provision/inspect and evener/host/provision/applyConfig
+	// methods, so a controller can provision providers.toml and user files on
+	// it.
+	HostProvisionV1 bool `json:"hostProvisionV1,omitempty"`
 }

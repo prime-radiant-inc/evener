@@ -453,6 +453,10 @@ func TestHostManageNotForwarded(t *testing.T) {
 		appwire.MethodEvenerHostStatus,
 		appwire.MethodEvenerHostRemove,
 		appwire.MethodEvenerHostUpdate,
+		// Provisioning reads and writes this hub's own config root, so a peer
+		// hub must never reach it by forwarding.
+		appwire.MethodEvenerHostProvisionInspect,
+		appwire.MethodEvenerHostProvisionApplyConfig,
 	} {
 		if appwire.IsHostRequestMethod(name) {
 			t.Errorf("controller-local %q is on the remote forward allow-list", name)

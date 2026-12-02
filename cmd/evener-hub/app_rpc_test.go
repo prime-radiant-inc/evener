@@ -1464,6 +1464,11 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerDaemonList,
 		appwire.MethodEvenerDaemonRetire,
 		appwire.MethodEvenerMutationStatus,
+		// Host provisioning's inventory and apply verbs (spec §7.4): served by
+		// the agent's own hub for the bridge origin only, so a peer hub cannot
+		// forward a browser's provisioning request.
+		appwire.MethodEvenerHostProvisionInspect,
+		appwire.MethodEvenerHostProvisionApplyConfig,
 	}
 
 	// The list is a lock, not a sample: nothing may be registered that it does

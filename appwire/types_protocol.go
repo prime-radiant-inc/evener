@@ -297,6 +297,19 @@ const (
 	// methods, and the host's own conditional set does the write. See
 	// HostPushCredentialsParams.
 	MethodEvenerHostPushCredentials = "evener/host/pushCredentials"
+	// MethodEvenerHostProvisionInspect serves one host's secret-free
+	// provisioning inventory to its controller over the attach bridge:
+	// provider and user-file digests, credential-source summaries, plugin and
+	// marketplace rows, the personal AGENTS.md digest, and the portable global
+	// launch defaults. It admits only the attached controller session. See
+	// HostProvisionInspectResponse.
+	MethodEvenerHostProvisionInspect = "evener/host/provision/inspect"
+	// MethodEvenerHostProvisionApplyConfig merges selected providers.toml
+	// entries, global mcp.json servers, user skills, and user commands into
+	// the host's own configuration under its local locks, returning per-item
+	// results. It admits only the attached controller session. See
+	// HostProvisionApplyConfigParams.
+	MethodEvenerHostProvisionApplyConfig = "evener/host/provision/applyConfig"
 	// MethodEvenerSessionImage fetches one image out of the recipient hub's own
 	// local session state (multi-host component 05). The controller's
 	// host-qualified image routes proxy through it when the route id names
