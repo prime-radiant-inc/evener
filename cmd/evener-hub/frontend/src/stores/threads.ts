@@ -170,6 +170,7 @@ import {
   outlineReadParams,
   outlineReadsDisabled,
   prefetchOlderOutlineChunk,
+  reclaimOutlineBodiesForBackground,
   resetOutlineTranscriptSyncForTests,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
@@ -6086,8 +6087,30 @@ async function publishAndReconcileThreadHydration(
   mutationStateGeneration?: number,
 ): Promise<ThreadModel | null> {
   if (pendingThreadHydrations.get(ref) !== pending || !canonicalThreadOwnerActive(ref)) return null;
+  const clearingSuppression = needsClearLifetimeReconciliation(ref);
   const published = publishThreadHydration(ref, pending, hydration.model, hydration.sourceBootGeneration);
   if (!published) return null;
+  // A fresh explicit foreground open after Settings Clear lifts suppression
+  // inside publishThreadHydration; re-seed the durable outline under a fresh
+  // post-Clear fence so subsequent live updates persist again.
+  if (
+    clearingSuppression &&
+    outlineProtocolEnabled(pending.client) &&
+    !outlineWritesSuppressed(ref) &&
+    !threadsStore.getState().deletedRefs.has(ref)
+  ) {
+    void commitOutlineRead({
+      client: pending.client,
+      ref,
+      model: published,
+      response: hydration.response,
+      readFreshFence: true,
+      stillValid: () =>
+        canonicalThreadOwnerActive(ref) &&
+        !threadsStore.getState().deletedRefs.has(ref) &&
+        !outlineWritesSuppressed(ref),
+    });
+  }
   pruneConsumedQueueRows(ref, published);
   const snapshotCurrent =
     mutationStateGeneration === undefined || (mutationStateGenerations.get(ref) ?? 0) === mutationStateGeneration;
@@ -7927,7 +7950,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // as skills and capabilities. A clear-suppressed ref owes an authoritative
     // read instead, and a cache row from another incarnation cannot answer this
     // display.
-    if (!needsClearLifetimeReconciliation(ref) && !inflightHydrates.has(ref) && client.state === "ready") {
+    if (
+      displayed !== undefined &&
+      !needsClearLifetimeReconciliation(ref) &&
+      !inflightHydrates.has(ref) &&
+      client.state === "ready"
+    ) {
       // A fresh foreground lifetime over a background-pruned projection holds
       // that projection's overlay back until the durable rows restore the
       // recorded bodies. Otherwise the historical notice would be the only
@@ -8024,14 +8052,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // A model still carrying background-pruned identity rows cannot act as a
     // heldSnapshot baseline: an empty delta from the source would leave those
     // rows empty, so omit the base and let the read fetch a fresh window.
-    const currentBeforeRead = threadsStore.getState().threads.get(ref);
+    const currentBeforeRead = needsClearLifetimeReconciliation(ref)
+      ? undefined
+      : threadsStore.getState().threads.get(ref);
     let cachedBase: ThreadModel | undefined = hasPrunedIdentityRows(currentBeforeRead) ? undefined : currentBeforeRead;
 
     const startHydration = (
       hydrationClient: AppwireClientLike,
       hydrationEpoch: number,
     ): Promise<ThreadModel | null> => {
-      const storeModel = threadsStore.getState().threads.get(ref);
+      const storeModel = needsClearLifetimeReconciliation(ref) ? undefined : threadsStore.getState().threads.get(ref);
       const pending = beginThreadHydration(
         ref,
         hydrationClient,
@@ -8177,7 +8207,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     if (pendingThreadHydrations.has(ref)) threadSubscriptions.get(ref)?.lease.retirePendingAcquisition();
     syncThreadSubscription(ref);
     releaseSubagentRows(ref);
-    if (canonicalThreadOwnerActive(ref)) return;
+    if (canonicalThreadOwnerActive(ref)) {
+      if (isEntryTranscriptBackgroundOnly(ref)) {
+        const current = threadsStore.getState().threads.get(ref);
+        if (current !== undefined && !hasPrunedIdentityRows(current)) {
+          putThreadModel(ref, pruneBackgroundHistoryBodies(current));
+        }
+        reclaimOutlineBodiesForBackground(ref);
+      }
+      return;
+    }
     // Release is terminal for this owner generation: cancel its scheduled
     // retry and wake anything still awaiting its first model.
     retireCanonicalThreadIfUnowned(ref);
@@ -9292,14 +9331,11 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
         await inflight.catch(() => null);
         return;
       }
-      // Paint a complete durable outline immediately; when no wire subscription
-      // is established yet, still run the confirming read with heldSnapshot so
-      // the hub subscribes this owner and streams subsequent live updates.
-      let paintedUnsubscribedCache = false;
-      if (!threadsStore.getState().threads.has(ref)) {
-        // A pane that just closed leaves its final outline write in flight;
-        // read the row it wrote, not the row it is replacing.
-        await settleOutlineWrites(5000);
+      // An already-subscribed background owner can answer directly from a
+      // complete durable outline without a wire read. An unsubscribed owner
+      // uses readThreadHydration directly so cold acquisition performs a single
+      // cache lookup, paints cached rows immediately, and confirms on the wire.
+      if (!threadsStore.getState().threads.has(ref) && syncThreadSubscription(ref, client)?.metadata() !== null) {
         const opened = await openCachedOutline(client, ref, {
           stillValid: () =>
             ownerGeneration(ref) === ownerGenerationAtAcquire &&
@@ -9313,11 +9349,10 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
           canonicalThreadOwnerActive(ref)
         ) {
           putThreadModel(ref, opened.model);
-          if (syncThreadSubscription(ref, client)?.metadata() !== null) return;
-          paintedUnsubscribedCache = true;
+          return;
         }
       }
-      if (!paintedUnsubscribedCache && threadsStore.getState().threads.has(ref)) return;
+      if (threadsStore.getState().threads.has(ref)) return;
       await refreshTrackedThread(client, epoch, ref, false, { intent: "background" });
     } catch {
       // `ready` settles after its first bounded attempt, not as a currentness

@@ -592,6 +592,18 @@ export class BodyHydrator {
     if (changed) this.#notify();
   }
 
+  /** Reclaims resident bodies not pinned by an active write or disclosure. */
+  evictUnpinned(): void {
+    let changed = false;
+    for (const [key, resident] of [...this.#bodies]) {
+      if (this.#pinnedKey(key)) continue;
+      this.#bytes -= resident.bytes;
+      this.#bodies.delete(key);
+      changed = true;
+    }
+    if (changed) this.#notify();
+  }
+
   close(): void {
     this.#closed = true;
     if (this.#timer !== undefined) {

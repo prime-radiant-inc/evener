@@ -65,6 +65,15 @@ export function currentTranscriptCachePort(): TranscriptCachePort {
   return portInstance;
 }
 
+/** Returns the active cache port, or undefined when durable storage is unavailable. */
+function tryCurrentTranscriptCachePort(): TranscriptCachePort | undefined {
+  try {
+    return currentTranscriptCachePort();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Slice 4 installs the native port through this seam. */
 export function setTranscriptCachePortFactory(factory: () => TranscriptCachePort): void {
   portInstance?.close();
@@ -416,7 +425,8 @@ export async function openCachedOutline(
 ): Promise<OutlineOpen | undefined> {
   if (client === undefined || !outlineProtocolEnabled(client)) return undefined;
   if (outlineReadsDisabled(ref)) return undefined;
-  const port = currentTranscriptCachePort();
+  const port = tryCurrentTranscriptCachePort();
+  if (port === undefined) return undefined;
   const hubScope = transcriptCacheHubScope();
   const captured = await withTimeout(
     port.getSessionByRef(hubScope, ref).catch(() => undefined),
@@ -590,11 +600,23 @@ function metaFor(
 }
 
 async function putOutlineSafely(write: OutlineCacheWrite): Promise<CacheWriteOutcome> {
+  const port = tryCurrentTranscriptCachePort();
+  if (port === undefined) return "skipped";
   try {
-    return await currentTranscriptCachePort().putOutline(write);
+    return await port.putOutline(write);
   } catch {
     return "skipped";
   }
+}
+
+async function readOutlineFenceNow(ref: string): Promise<CacheFence | undefined> {
+  const port = tryCurrentTranscriptCachePort();
+  if (port === undefined) return undefined;
+  return withTimeout(
+    port.readFence(transcriptCacheHubScope(), [ref]).catch(() => undefined),
+    OUTLINE_OPEN_LOOKUP_MS,
+    undefined as CacheFence | undefined,
+  );
 }
 
 function ensureSession(input: {
@@ -637,7 +659,7 @@ function ensureSession(input: {
     incarnation: input.authority.incarnation,
     threadId: input.threadId,
     ref: input.ref,
-    port: currentTranscriptCachePort(),
+    port: tryCurrentTranscriptCachePort(),
     hubScope,
     cacheKey,
     requestedRefs: input.requestedRefs ?? [input.ref],
@@ -706,6 +728,22 @@ export function closeOutlineSession(ref: string): void {
     // The durable row keeps the last committed outline either way.
   });
   session.hydrator.close();
+}
+
+/**
+ * Reclaims evictable resident bodies when a session drops to background-only
+ * ownership, flushing any debounced live write first so pinned write bodies
+ * settle cleanly while the shared hydrator stays open.
+ */
+export function reclaimOutlineBodiesForBackground(ref: string): void {
+  const session = sessions.get(ref);
+  if (session === undefined) return;
+  if (session.pending.timer !== undefined) {
+    void flushLiveWrite(session).catch(() => {
+      // The durable row keeps the last committed outline either way.
+    });
+  }
+  session.hydrator.evictUnpinned();
 }
 
 /** Takes a prefetched older page for this cursor when one is already held. */
@@ -871,11 +909,7 @@ async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOut
   clearPendingLive(session);
   let outcome: CacheWriteOutcome;
   try {
-    try {
-      outcome = await currentTranscriptCachePort().putOutline(write);
-    } catch {
-      outcome = "skipped";
-    }
+    outcome = await putOutlineSafely(write);
     if (outcome === "applied") {
       if (!headerOnly) {
         session.cacheSnapshotLength = authority.snapshotLength;
@@ -911,13 +945,9 @@ async function putLiveBodies(
     });
   }
   if (bodies.length === 0) return;
-  await currentTranscriptCachePort().putBodies(
-    session.hubScope,
-    session.cacheKey,
-    bodies,
-    session.fence,
-    session.requestedRefs,
-  );
+  const port = tryCurrentTranscriptCachePort();
+  if (port === undefined) return;
+  await port.putBodies(session.hubScope, session.cacheKey, bodies, session.fence, session.requestedRefs);
 }
 
 /** The cache rows a delta response names. */
@@ -952,6 +982,8 @@ export interface OutlineCommitInput {
   model: ThreadModel;
   response: ThreadReadResponse;
   fence?: CacheFence;
+  /** Reads a fresh fence when committing a qualifying post-Clear foreground open. */
+  readFreshFence?: boolean;
   cachedKey?: string;
   requestedRefs?: readonly string[];
   stillValid?: () => boolean;
@@ -969,11 +1001,13 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
   if (authority === undefined) return undefined;
   if (historyFallback(input.response)) return undefined;
   if (input.stillValid?.() === false) return undefined;
+  const fence = input.fence ?? (input.readFreshFence === true ? await readOutlineFenceNow(input.ref) : undefined);
+  if (input.stillValid?.() === false) return undefined;
   const existing = sessions.get(input.ref);
   const session = ensureSession({
     client: input.client,
     ref: input.ref,
-    fence: input.fence,
+    fence,
     authority,
     ...(input.cachedKey === undefined ? {} : { cacheKey: input.cachedKey }),
     ...(input.requestedRefs === undefined ? {} : { requestedRefs: input.requestedRefs }),
@@ -1032,7 +1066,7 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
   };
   // Without a captured fence there is no durable row this read may replace;
   // the in-memory session still serves the hydrator and the display.
-  const outcome = input.fence === undefined ? "session-missing" : await putOutlineSafely(replace);
+  const outcome = fence === undefined ? "session-missing" : await putOutlineSafely(replace);
   if (outcome === "applied") {
     session.cacheWritten = true;
     session.cacheSnapshotLength = authority.snapshotLength;
@@ -1224,7 +1258,7 @@ async function writeOlderOutlinePage(
     }),
     turns: turns.map(wireTurnScalarOf),
   };
-  const outcome = await currentTranscriptCachePort().putOutline(write);
+  const outcome = await putOutlineSafely(write);
   if (outcome === "applied") {
     session.outlineComplete = page.nextCursor === undefined;
     session.oldest = nextOldest;

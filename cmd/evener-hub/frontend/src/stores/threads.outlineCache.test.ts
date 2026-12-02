@@ -56,7 +56,13 @@ import {
   shouldPrefetchOlderOutline,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
-import { acquireBackgroundThread, putThreadModel, resetThreadsStoreForTests, threadsStore } from "./threads";
+import {
+  acquireBackgroundThread,
+  clearCachedSessions,
+  putThreadModel,
+  resetThreadsStoreForTests,
+  threadsStore,
+} from "./threads";
 import { MemoryTranscriptCachePort, type TranscriptCachePort } from "./transcriptCachePort";
 
 let REF = "local:outline-session";
@@ -1694,6 +1700,225 @@ describe("outline review regressions", () => {
       expect(readParams[readsBefore]?.heldSnapshot).toBeUndefined();
       expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.text).toBe("legacy full body");
       threadsStore.getState().releaseThread(REF);
+    } finally {
+      await bg.release();
+    }
+  });
+
+  it("proceeds with thread/read and hydrates omitted bodies when IndexedDB is unavailable", async () => {
+    setTranscriptCachePortForTests(undefined);
+    const savedIDB = globalThis.indexedDB;
+    // Simulate a browser profile where IndexedDB is disabled.
+    Object.defineProperty(globalThis, "indexedDB", { value: undefined, configurable: true });
+    try {
+      const fullText = `Full reply ${"body ".repeat(80)}hydrated without idb`;
+      connectOutlineClient((client) => {
+        client.on("thread/read", () =>
+          responseFixture({
+            turns: [
+              turnFixture("turn_0", [
+                itemFixture({
+                  id: "item_omitted",
+                  turnId: "turn_0",
+                  text: "Preview",
+                  bodyOmitted: true,
+                  position: { entry: 1, item: 0 },
+                  transcriptKey: "key_no_idb",
+                  version: 1,
+                }),
+              ]),
+            ],
+          }),
+        );
+        client.on("evener/thread/history/items/fetch", () => ({
+          items: [
+            itemFixture({
+              id: "item_omitted",
+              turnId: "turn_0",
+              text: fullText,
+              position: { entry: 1, item: 0 },
+              transcriptKey: "key_no_idb",
+              version: 1,
+            }),
+          ],
+        }));
+      });
+
+      await threadsStore.getState().ensureThread(REF);
+      const item = threadsStore.getState().threads.get(REF)?.turns[0]?.items[0];
+      expect(item?.id).toBe("item_omitted");
+      const hydrator = outlineHydratorFor(REF);
+      expect(hydrator).toBeDefined();
+      const fetched = await hydrator?.ensureBody({
+        position: { entry: 1, item: 0 },
+        transcriptKey: "key_no_idb",
+        version: 1,
+      });
+      expect(fetched?.text).toBe(fullText);
+      threadsStore.getState().releaseThread(REF);
+    } finally {
+      Object.defineProperty(globalThis, "indexedDB", { value: savedIDB, configurable: true });
+      setTranscriptCachePortForTests(port);
+    }
+  });
+
+  it("prunes completed display rows and reclaims unpinned hydrated bodies when releasing to background-only", async () => {
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [
+            turnFixture("turn_0", [
+              itemFixture({
+                id: "item_bg_prune",
+                turnId: "turn_0",
+                position: { entry: 1, item: 0 },
+                transcriptKey: "key_bg_prune",
+                text: "completed prose",
+              }),
+            ]),
+          ],
+        }),
+      );
+    });
+
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      await settleOutlineWritesForTests();
+      await threadsStore.getState().ensureThread(REF);
+      const hydrator = outlineHydratorFor(REF);
+      expect(hydrator).toBeDefined();
+      const evictableItem: ItemModel = {
+        ...wireItemToModel(
+          itemFixture({
+            id: "item_evict",
+            turnId: "turn_0",
+            position: { entry: 2, item: 0 },
+            transcriptKey: "key_evict",
+            text: "evictable resident body",
+          }),
+        ),
+        transcriptKey: "key_evict",
+        version: 1,
+      };
+      const pinnedItem: ItemModel = {
+        ...wireItemToModel(
+          itemFixture({
+            id: "item_pin",
+            turnId: "turn_0",
+            position: { entry: 3, item: 0 },
+            transcriptKey: "key_pin",
+            text: "pinned live write body",
+          }),
+        ),
+        transcriptKey: "key_pin",
+        version: 1,
+      };
+      hydrator?.remember([evictableItem]);
+      hydrator?.remember([pinnedItem], { pin: "liveWrite" });
+
+      // Closing the only foreground pane while the background lease stays active
+      // immediately prunes display rows and reclaims evictable hydrated bodies.
+      threadsStore.getState().releaseThread(REF);
+      const historyItem = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(historyItem && itemIsIdentityOnly(historyItem)).toBe(true);
+      expect(outlineHydratorFor(REF)).toBe(hydrator);
+      expect(hydrator?.bodyFor(evictableItem)).toBeUndefined();
+      expect(hydrator?.bodyFor(pinnedItem)?.text).toBe("pinned live write body");
+    } finally {
+      await bg.release();
+    }
+  });
+
+  it("re-seeds the durable outline cache and accepts live updates on a fresh foreground open after Settings Clear", async () => {
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [
+            turnFixture("turn_0", [
+              itemFixture({
+                id: "item_initial",
+                turnId: "turn_0",
+                position: { entry: 1, item: 0 },
+                transcriptKey: "key_initial",
+                text: "initial body",
+              }),
+            ]),
+          ],
+        }),
+      );
+    });
+
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      await settleOutlineWritesForTests();
+      expect((await port.getSessionByRef(HUB, REF)).session).toBeDefined();
+
+      // Clear cached sessions while the background lease holds the session.
+      const cleared = await clearCachedSessions();
+      expect(cleared.committed).toBe(true);
+      expect((await port.getSessionByRef(HUB, REF)).session).toBeUndefined();
+
+      // Fresh explicit foreground open lifts suppression and re-seeds the cache.
+      await threadsStore.getState().ensureThread(REF);
+      await settleOutlineWritesForTests();
+      expect((await port.getSessionByRef(HUB, REF)).session).toBeDefined();
+      expect(outlineSessionForTests(REF)?.paused).toBe(false);
+
+      // Subsequent live updates persist into the rebuilt outline cache.
+      fake.emitNotification({
+        method: "history/updated",
+        params: {
+          threadId: THREAD_ID,
+          ref: REF,
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length: 41 },
+          items: [
+            itemFixture({
+              id: "item_after_clear",
+              turnId: "turn_1",
+              position: { entry: 2, item: 0 },
+              transcriptKey: "key_after_clear",
+              text: "after clear update",
+            }),
+          ],
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await settleOutlineWritesForTests();
+      const rebuilt = await port.getSessionByRef(HUB, REF);
+      expect(rebuilt.session?.items.some((row) => row.transcriptKey === "key_after_clear")).toBe(true);
+      threadsStore.getState().releaseThread(REF);
+    } finally {
+      await bg.release();
+    }
+  });
+
+  it("performs only one cache lookup on cold foreground and unsubscribed background opens", async () => {
+    await seedCachedOutline(port, 40);
+    let lookups = 0;
+    const origGet = port.getSessionByRef.bind(port);
+    port.getSessionByRef = async (...args) => {
+      lookups += 1;
+      return origGet(...args);
+    };
+    connectOutlineClient((client) => {
+      client.on("thread/read", () => responseFixture({ response: { deltaOnly: true } }));
+    });
+
+    // Cold foreground open looks up the durable outline once (inside readThreadHydration).
+    await threadsStore.getState().ensureThread(REF);
+    expect(lookups).toBe(1);
+    threadsStore.getState().releaseThread(REF);
+
+    // Cold unsubscribed background open also looks up the durable outline once.
+    lookups = 0;
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      expect(lookups).toBe(1);
     } finally {
       await bg.release();
     }
