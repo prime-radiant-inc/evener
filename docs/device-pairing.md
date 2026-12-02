@@ -264,8 +264,9 @@ check, set `EVENER_PLAYDATE_CLIENT` to that checkout's absolute path and
 once for the frontend:
 
 ```sh
-# Install Playwright Chromium once from the repository root:
-(cd cmd/evener-hub/frontend && npx playwright install chromium)
+# Install frontend dependencies and pinned Playwright Chromium once from the repository root:
+make web-preflight
+(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
 
 # From cmd/evener-hub/frontend:
 node scripts/check-playdate-pairing.mjs

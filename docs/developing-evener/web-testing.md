@@ -73,10 +73,11 @@ Add a Playwright test only for a major end-to-end user workflow that crosses bro
 
 ### Running and debugging Playwright locally
 
-Install Playwright's pinned Chromium once per machine:
+Install frontend dependencies and Playwright's pinned Chromium once per machine:
 
 ```sh
-(cd cmd/evener-hub/frontend && npx playwright install chromium)
+make web-preflight
+(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
 ```
 
 Build the runtime binaries (with fresh embedded `frontend/dist`) and run the full smoke suite from the repository root:
@@ -88,14 +89,14 @@ make test-web-browser
 After `make build-runtime`, you can iterate on a single spec or run headed directly from `cmd/evener-hub/frontend`:
 
 ```sh
-cd cmd/evener-hub/frontend && npx playwright test e2e/session-lifecycle.spec.ts
-cd cmd/evener-hub/frontend && npx playwright test --headed
+cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright test e2e/session-lifecycle.spec.ts
+cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright test --headed
 ```
 
 Playwright records traces on first retry (`trace: "on-first-retry"` in `playwright.config.ts`). On a failure in CI, download the `playwright-e2e-artifacts-*` upload and open the trace locally:
 
 ```sh
-cd cmd/evener-hub/frontend && npx playwright show-trace test-results/<test-dir>/trace.zip
+cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright show-trace test-results/<test-dir>/trace.zip
 ```
 
 ### Browser coverage boundary

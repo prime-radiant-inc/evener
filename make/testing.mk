@@ -30,7 +30,8 @@ test-web: web-preflight build-dev
 ##   and desktop/mobile responsive layouts).
 ## trigger: Required CI web job; local pre-merge on a Chromium-capable host.
 ## requires: Go, Node 22+, frontend dependencies, and Playwright Chromium
-##   (`(cd cmd/evener-hub/frontend && npx playwright install chromium)`).
+##   (`make web-preflight` then
+##   `(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)`).
 ## fails-when: Any Playwright journey fails, reports runtime console/page
 ##   errors, or cannot launch Chromium or the local hub server.
 test-web-browser: build-runtime

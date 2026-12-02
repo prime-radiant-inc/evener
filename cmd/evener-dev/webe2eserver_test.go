@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )
@@ -121,6 +122,7 @@ func TestRenderE2EProvidersConfigHidesImplicitOllama(t *testing.T) {
 }
 
 func TestAnswerE2EModelCallRoutesPromptToolAndAttachment(t *testing.T) {
+	e2ecap.RequireLoopbackBind(t)
 	provider, err := fakellm.New()
 	if err != nil {
 		t.Fatalf("fakellm.New: %v", err)
