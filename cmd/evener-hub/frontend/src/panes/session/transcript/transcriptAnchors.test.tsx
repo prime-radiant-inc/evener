@@ -648,132 +648,98 @@ test("re-entering Full view reopens a run the reader closed there", () => {
   expect(run().open).toBe(true);
 });
 
+// The quiet-yield fixture both disclosure tests below share: a lone wake turn
+// renders as items, so an adjacent second quiet turn is what coalesces into
+// the group whose members the baseline has to reach.
+const quiet = (id: string): ItemModel => ({
+  id,
+  turnId: "t1",
+  type: "systemMessage",
+  text: "",
+  status: "completed",
+  eventKind: "quiet_yield",
+});
+const quietThought: ItemModel = {
+  id: "thought_1",
+  turnId: "t1",
+  type: "reasoning",
+  text: "",
+  status: "completed",
+  reasoningSummaries: [["Checking whether the build is still running."]],
+};
+const quietGroup = () => screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
+const quietMember = () => screen.getByTestId("quiet-yield-group-body").querySelector("details") as HTMLDetailsElement;
+const quietModel = (turns: ThreadModel["turns"]) =>
+  ({
+    ...makeTranscriptPreviewModel(),
+    ref: "preview:quiet",
+    threadId: "thread_quiet",
+    name: "Quiet",
+    turns,
+  }) as ThreadModel;
+
 // The same inventory rule for a quiet-yield group: its members render inside
 // the group's own disclosure, so Full's baseline only reaches them when the
 // row contributes their stable keys.
 test("re-entering Full view reopens a thought the reader closed inside a quiet-yield group", () => {
-  const quiet = (id: string): ItemModel => ({
-    id,
-    turnId: "t1",
-    type: "systemMessage",
-    text: "",
-    status: "completed",
-    eventKind: "quiet_yield",
-  });
-  const thought: ItemModel = {
-    id: "thought_1",
-    turnId: "t1",
-    type: "reasoning",
-    text: "",
-    status: "completed",
-    reasoningSummaries: [["Checking whether the build is still running."]],
-  };
-  const model = {
-    ref: "preview:quiet",
-    threadId: "thread_quiet",
-    name: "Quiet",
-    status: { type: "idle" },
-    modelProvider: "preview",
-    model: "preview-model",
-    askPending: false,
-    pendingEscalations: [],
-    turns: [
-      { id: "t1", status: "completed", items: [thought, quiet("quiet_1")] },
-      { id: "t2", status: "completed", items: [quiet("quiet_2")] },
-    ],
-  } as unknown as ThreadModel;
-  const preset = (level: "tools" | "full") => makeTranscriptDisplayConfig({ kind: "preset", level });
+  const model = quietModel([
+    { id: "t1", status: "completed", items: [quietThought, quiet("quiet_1")] },
+    { id: "t2", status: "completed", items: [quiet("quiet_2")] },
+  ] as ThreadModel["turns"]);
   const view = (level: "tools" | "full") => (
-    <TranscriptBody model={model} config={preset(level)} surface="preview" disclosureScope="preview:quiet" />
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level })}
+      surface="preview"
+      disclosureScope="preview:quiet"
+    />
   );
   const { rerender } = render(view("full"));
-  const group = () => screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
-  const groupSummary = group().querySelector("summary");
+  const groupSummary = quietGroup().querySelector("summary");
   if (groupSummary === null) throw new Error("the quiet-yield group rendered no summary");
   fireEvent.click(groupSummary);
-  expect(group().open).toBe(true);
+  expect(quietGroup().open).toBe(true);
   // The group's own disclosure opts out of the baseline, so its members are
   // the only test of the inventory.
-  const member = () => screen.getByTestId("quiet-yield-group-body").querySelector("details") as HTMLDetailsElement;
-  expect(member().open).toBe(true);
-  const memberSummary = member().querySelector("summary");
+  expect(quietMember().open).toBe(true);
+  const memberSummary = quietMember().querySelector("summary");
   if (memberSummary === null) throw new Error("the nested thought rendered no summary");
   fireEvent.click(memberSummary);
-  expect(member().open).toBe(false);
+  expect(quietMember().open).toBe(false);
 
   rerender(view("tools"));
   rerender(view("full"));
 
-  expect(group().open).toBe(true);
-  expect(member().open).toBe(true);
+  expect(quietGroup().open).toBe(true);
+  expect(quietMember().open).toBe(true);
 });
 
 // A close made after Full's baseline started is the reader's current choice,
 // not stale state the next inventory refresh may discard.
 test("a quiet-yield member the reader closes after entering Full stays closed", () => {
-  const quiet = (id: string): ItemModel => ({
-    id,
-    turnId: "t1",
-    type: "systemMessage",
-    text: "",
-    status: "completed",
-    eventKind: "quiet_yield",
-  });
-  const thought: ItemModel = {
-    id: "thought_1",
-    turnId: "t1",
-    type: "reasoning",
-    text: "",
-    status: "completed",
-    reasoningSummaries: [["Checking whether the build is still running."]],
-  };
   const later: ItemModel = { id: "u2", turnId: "t3", type: "userMessage", text: "again", status: "completed" };
-  const base = {
-    ref: "preview:quiet",
-    threadId: "thread_quiet",
-    name: "Quiet",
-    status: { type: "idle" },
-    modelProvider: "preview",
-    model: "preview-model",
-    askPending: false,
-    pendingEscalations: [],
-  };
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const body = (turns: ThreadModel["turns"]) => (
-    <TranscriptBody
-      model={{ ...base, turns } as unknown as ThreadModel}
-      config={config}
-      surface="preview"
-      disclosureScope="preview:quiet"
-    />
+    <TranscriptBody model={quietModel(turns)} config={config} surface="preview" disclosureScope="preview:quiet" />
   );
-  const { rerender } = render(
-    body([
-      { id: "t1", status: "completed", items: [thought, quiet("quiet_1")] },
-      { id: "t2", status: "completed", items: [quiet("quiet_2")] },
-    ]),
-  );
-  const group = () => screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
-  const groupSummary = group().querySelector("summary");
+  const firstTurns = [
+    { id: "t1", status: "completed", items: [quietThought, quiet("quiet_1")] },
+    { id: "t2", status: "completed", items: [quiet("quiet_2")] },
+  ] as ThreadModel["turns"];
+  const { rerender } = render(body(firstTurns));
+  const groupSummary = quietGroup().querySelector("summary");
   if (groupSummary === null) throw new Error("the quiet-yield group rendered no summary");
   fireEvent.click(groupSummary);
-  const member = () => screen.getByTestId("quiet-yield-group-body").querySelector("details") as HTMLDetailsElement;
-  const memberSummary = member().querySelector("summary");
+  const memberSummary = quietMember().querySelector("summary");
   if (memberSummary === null) throw new Error("the nested thought rendered no summary");
   fireEvent.click(memberSummary);
-  expect(member().open).toBe(false);
+  expect(quietMember().open).toBe(false);
 
   // A later turn joins the rendered transcript, so the Full inventory is
   // re-established mid-view.
-  rerender(
-    body([
-      { id: "t1", status: "completed", items: [thought, quiet("quiet_1")] },
-      { id: "t2", status: "completed", items: [quiet("quiet_2")] },
-      { id: "t3", status: "completed", items: [later] },
-    ]),
-  );
+  rerender(body([...firstTurns, { id: "t3", status: "completed", items: [later] }] as ThreadModel["turns"]));
 
-  expect(member().open).toBe(false);
+  expect(quietMember().open).toBe(false);
 });
 
 test("an expanded tool run keeps the reading call in place when an older page prepends into it", async () => {

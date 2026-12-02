@@ -6083,10 +6083,10 @@ describe("the error anchor's viewport intersection", () => {
     Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => rect });
   }
 
-  function mountViewport(el: HTMLDivElement): void {
+  function mountViewport(el: HTMLDivElement, height = 500): void {
     Object.defineProperty(el, "getBoundingClientRect", {
       configurable: true,
-      value: () => new DOMRect(0, 0, 300, 500),
+      value: () => new DOMRect(0, 0, 300, height),
     });
   }
 
@@ -6252,10 +6252,7 @@ describe("the error anchor's viewport intersection", () => {
 
     // The pane grows (a taller viewport, a rotation) until the cap is inside
     // it. scrollTop does not move, so no scroll event ever fires.
-    Object.defineProperty(handle.el, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(0, 0, 300, 700),
-    });
+    mountViewport(handle.el, 700);
     act(() => {
       result.current.restoreViewAnchorAfterMeasurement();
     });
@@ -6275,10 +6272,7 @@ describe("the error anchor's viewport intersection", () => {
     });
     expect(result.current.pillError).toBe(true);
 
-    Object.defineProperty(handle.el, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(0, 0, 300, 700),
-    });
+    mountViewport(handle.el, 700);
     act(() => {
       result.current.restoreViewAnchorAfterMeasurement();
     });

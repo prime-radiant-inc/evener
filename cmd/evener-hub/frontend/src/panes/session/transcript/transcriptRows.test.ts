@@ -493,4 +493,20 @@ describe("transcript row indexes and disclosure ids", () => {
     expect(runAnchors).toHaveLength(1);
     expect(runAnchors[0]?.members).toEqual(["key-run-a", "run_a", "run_b", "run_c"]);
   });
+
+  test("names an intent group's own disclosure and its members' body ids", () => {
+    const calls = [readCall("intent_a", "turn_1"), readCall("intent_b", "turn_1")];
+    const model = threadWith([turn("turn_1", calls)]);
+    const projection = projectThread(model, preset("intent"));
+    const rows = transcriptRowsForProjection(projection);
+    const ids = transcriptEligibleDisclosureIdsForRows(rows, projection);
+
+    const group = rows.find((row) => row.kind === "intentGroup");
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced intent group");
+    expect(ids).toContain(group.id);
+    // Intent entries never reach the projector's eligible set, so the group's
+    // members are in the inventory only because the row contributes them.
+    expect(ids).toContain("intent_a");
+    expect(ids).toContain("intent_b");
+  });
 });

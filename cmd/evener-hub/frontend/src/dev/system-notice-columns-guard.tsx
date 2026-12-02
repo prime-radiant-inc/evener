@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { TranscriptBody } from "../panes/session/transcript/TranscriptBody";
 import "../styles/global.css";
 import { makeTranscriptPreviewModel } from "../transcriptDisplay/previewFixture";
+import { harnessRoot } from "./mountHarness";
 
 const SESSION_REF = "dev-system-notice-columns";
 
@@ -17,8 +18,7 @@ function notice(id: string, turnId: string, text: string): ItemModel {
  * same left edge. Imported only by the system-notice-reading-column browser
  * case (jsdom computes no cascade, so only a real browser can see this). */
 export async function measureSystemNoticeColumns() {
-  const host = document.getElementById("root");
-  if (host === null) throw new Error("Missing #root");
+  const host = harnessRoot("system-notice-columns");
   const model = makeTranscriptPreviewModel();
   model.turns = [
     { id: "t1", status: "completed", items: [notice("column-alone", "t1", "Editing the build settings.")] },

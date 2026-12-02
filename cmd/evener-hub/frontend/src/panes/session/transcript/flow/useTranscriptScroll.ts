@@ -983,17 +983,15 @@ export function useTranscriptScroll({
     (layout?: CommittedVirtualListLayout) => {
       restorePendingViewAnchor(layout);
       if (layout) resumeOpening(layout);
-      // A committed layout change (a taller pane, a rotation, a reflow) can
-      // bring the failure cap into view with no scroll event, so the same
-      // intersection check the scroll listener runs applies here too. A
-      // reported layout that is not current yet is the virtualizer's
-      // pre-commit geometry, and waits for the commit that supersedes it.
-      if (!layout || layout.isCurrent()) {
-        if (errorAnchorIndexRef.current !== null) {
-          const port = listRef.current?.getScrollElement();
-          if (port) reconcileErrorAnchor(port);
-        }
-      }
+      // A mode change or a committed layout (a taller pane, a rotation, a
+      // reflow) can bring the failure cap into view with no scroll event, so
+      // the same intersection check the scroll listener runs applies here
+      // too. A reported layout that is not current yet is the virtualizer's
+      // pre-commit geometry; the superseding commit reruns this with the real
+      // one.
+      if (layout && !layout.isCurrent()) return;
+      const port = listRef.current?.getScrollElement();
+      if (port) reconcileErrorAnchor(port);
     },
     [restorePendingViewAnchor, resumeOpening, listRef, reconcileErrorAnchor],
   );
