@@ -1,0 +1,12 @@
+{
+  "name": "system-notice-reading-column",
+  "description": "A grouped run of system notices shares the standalone notice's reading column at desktop widths: the group's summary and members sit one speaker gutter in from the turn edge, exactly where a lone notice renders, rather than a gutter to its left.",
+  "cssFiles": ["styles/global.css"],
+  "viewport": { "width": 1200, "height": 900, "mobile": false, "deviceScaleFactor": 1 },
+  "mutation": {
+    "declaration": "panes/session/transcript/TurnBlock.tsx: TranscriptSystemGroupRowView's wrapper div loses className={CLASS.runContent}",
+    "verified": "2026-12-02",
+    "expect": "fail",
+    "note": "With the class removed the grouped notice lines measure `--speaker-gutter` (34px) left of the standalone line; with it they share one left edge."
+  }
+}

@@ -428,6 +428,7 @@ export function TranscriptSystemGroupRowView({
     `system-group-member:${stableEntryKey(entry)}`;
   return (
     <div
+      className={CLASS.runContent}
       {...anchor}
       data-view-anchor-members={[
         ...row.entries.map(memberIdFor),

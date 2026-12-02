@@ -795,7 +795,7 @@ export function transcriptEligibleDisclosureIdsForRows(
     seen.add(id);
     ids.push(id);
   };
-  const pushEntry = (entry: Exclude<ProjectedEntry, { kind: "intent" }>) => {
+  const pushEntry = (entry: ProjectedEntry) => {
     push(stableEntryKey(entry));
     push(entry.item.id);
     if (entry.item.type === "commandExecution") push(`summary:${entry.item.id}`);
@@ -824,6 +824,23 @@ export function transcriptEligibleDisclosureIdsForRows(
         for (const entry of row.entries) {
           if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);
         }
+        break;
+      }
+      case "intentGroup":
+      case "quietYieldGroup": {
+        // Both groups mount their members inside the group's own disclosure,
+        // so the baseline reaches a member only through the ids the row
+        // contributes here. A quiet-yield group's own disclosure opts out of
+        // every baseline and its demoted commentary stays closed until the
+        // reader opens it, so only members the projection marked eligible
+        // join Full's inventory. An intent group's members are all rendered
+        // tool rows, and its own disclosure is baseline-governed by the
+        // preset, so it contributes its row id as well.
+        for (const entry of row.entries) {
+          if (row.kind === "quietYieldGroup" && !eligible.has(entryDisplayKey(entry))) continue;
+          pushEntry(entry);
+        }
+        if (row.kind === "intentGroup") push(row.id);
         break;
       }
       default:
