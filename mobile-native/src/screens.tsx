@@ -176,6 +176,7 @@ import { type ModelHost, modelHosts } from "./session/ModelSheet";
 import { type CommandsHost, commandHosts, insertInvocation } from "./session/CommandsSheet";
 import { FindBar } from "./session/FindBar";
 import { useFindInSession } from "./session/useFindInSession";
+import { findMatchHighlight } from "./session/findMatchHighlight";
 import { historyForSession } from "./session/historyMemory";
 import { useOlderHistory } from "./session/useOlderHistory";
 import { type FindState, newFind, matchLabel, matchPosition } from "./session/findInSession";
@@ -1769,33 +1770,43 @@ function ConversationScreenView({
 		setFind,
 		binding: bindingInstance,
 	});
-	const { findHits, findKey, findCurrent, stepFind, findJumping, findAttempts, findRetryFrame, retryFindMatch } =
-		useFindInSession({
-			hubId: route.params.hubId,
-			sessionRef: route.params.ref,
-			find,
-			setFind,
-			timelineRows,
-			answersByRow,
-			answerStandIns,
-			conversation,
-			focused,
-			status: snapshot.status,
-			loadingOlder: snapshot.loadingOlder,
-			olderPage,
-			service,
-			connected,
-			olderHistory,
-			isCurrentReader,
-			findOlder,
-			follow,
-			timeline,
-			listOffset,
-			readerContentHeight,
-			readerViewportHeight,
-			listUnderBar,
-			captureSuppressed,
-		});
+	const {
+		findHits,
+		findKey,
+		findCurrent,
+		stepFind,
+		findJumping,
+		findAttempts,
+		findRetryFrame,
+		retryFindMatch,
+		noteEntryOffset,
+	} = useFindInSession({
+		hubId: route.params.hubId,
+		sessionRef: route.params.ref,
+		find,
+		setFind,
+		timelineRows,
+		answersByRow,
+		answerStandIns,
+		conversation,
+		focused,
+		status: snapshot.status,
+		loadingOlder: snapshot.loadingOlder,
+		olderPage,
+		service,
+		connected,
+		olderHistory,
+		isCurrentReader,
+		findOlder,
+		follow,
+		timeline,
+		readerMeasurements,
+		listOffset,
+		readerContentHeight,
+		readerViewportHeight,
+		listUnderBar,
+		captureSuppressed,
+	});
 	// Moves the list to the reading position once what it needs has laid out.
 	// It runs when what it reads changes: the effect below for the screen's
 	// state, and after the cells' layouts and the list's content size, which it
@@ -3502,18 +3513,15 @@ function ConversationScreenView({
 					<View
 						style={
 							findKey !== null && readerKey(item) === findKey
-								? {
-										// The current match (ruling 29): blue means selected.
-										backgroundColor: colors.palette.accentBg,
-										borderRadius: 12,
-										marginHorizontal: -8,
-										paddingHorizontal: 8,
-									}
+								? // The current match (ruling 29): blue means selected.
+									findMatchHighlight(colors.palette.accentBg)
 								: undefined
 						}
 					>
 						<TimelineItem
 							item={item}
+							findEntryKey={findKey}
+							onEntryOffset={noteEntryOffset}
 							hubId={route.params.hubId}
 							sessionRef={route.params.ref}
 							sourceTurns={conversation?.turns}
@@ -3563,6 +3571,7 @@ function ConversationScreenView({
 		},
 		[
 			findKey,
+			noteEntryOffset,
 			colors.palette.accentBg,
 			listRows,
 			route.params.hubId,

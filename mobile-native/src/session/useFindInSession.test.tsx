@@ -84,6 +84,7 @@ function Harness({ rows, initialFind }: { rows: readonly TimelineRow[]; initialF
 		findOlder: () => {},
 		follow: { state: { current: { following: true } }, dispatch: () => {} } as never,
 		timeline: { current: { scrollToIndex: () => {} } } as never,
+		readerMeasurements: { current: new Map() },
 		listOffset: { current: 0 },
 		readerContentHeight: { current: 0 },
 		readerViewportHeight: { current: 0 },
@@ -484,6 +485,7 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 				findOlder: findOlderSpy,
 				follow: { state: { current: { following: false } }, dispatch: () => {} } as never,
 				timeline: { current: { scrollToIndex: () => {} } } as never,
+				readerMeasurements: { current: new Map() },
 				listOffset: { current: 0 },
 				readerContentHeight: { current: 0 },
 				readerViewportHeight: { current: 0 },
@@ -505,6 +507,8 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 		});
 		expect(latestResult.findHits).toHaveLength(2);
 		expect(latestResult.findCurrent).toBe(1);
+		// The selection names the wake, not the group holding it.
+		expect(latestResult.findKey).toBe(w3.id);
 		expect(findOlderSpy).not.toHaveBeenCalled();
 
 		// Previous inside the group moves from w3 (2 of 2) to w2 (1 of 2) without paging.

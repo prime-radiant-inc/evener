@@ -1,11 +1,12 @@
-import { type RefObject, useEffect, useMemo, useRef } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { FlatList } from "react-native";
 import type { MobileConversation } from "../projectedRows";
-import { ReaderRestoreAttempts, readerKey } from "../readerPosition";
+import { type ReaderMeasurement, ReaderRestoreAttempts, readerKey } from "../readerPosition";
 import { atEnd, type useLiveEndFollow } from "./liveEndFollow";
 import {
 	type FindState,
 	findMatchTargets,
+	findTargetRow,
 	openDisclosuresForFindMatch,
 	selectedTargetIndex,
 	stepMatch,
@@ -34,6 +35,8 @@ export interface FindInSessionInputs {
 	findOlder(): void;
 	follow: ReturnType<typeof useLiveEndFollow>;
 	timeline: RefObject<FlatList | null>;
+	/** The list's measured cells, which place a group's entries in the content. */
+	readerMeasurements: RefObject<Map<string, ReaderMeasurement>>;
 	listOffset: RefObject<number>;
 	readerContentHeight: RefObject<number>;
 	readerViewportHeight: RefObject<number>;
@@ -64,6 +67,7 @@ export function useFindInSession({
 	findOlder,
 	follow,
 	timeline,
+	readerMeasurements,
 	listOffset,
 	readerContentHeight,
 	readerViewportHeight,
@@ -83,8 +87,9 @@ export function useFindInSession({
 	const selectedKey = find?.key ?? null;
 	const findCurrent = selectedTargetIndex(timelineRows, matchTargets, selectedKey, answerStandIns);
 	const activeTarget = findCurrent === null ? null : (matchTargets[findCurrent] ?? null);
-	const activeRowIndex = activeTarget?.rowIndex ?? null;
-	const findKey = activeRowIndex === null ? null : readerKey(timelineRows[activeRowIndex]);
+	// The wash lands on the match itself: the row, or the entry inside a
+	// details group that the target names.
+	const findKey = activeTarget?.key ?? null;
 	function stepFind(direction: 1 | -1) {
 		if (!find) return;
 		const next = stepMatch(findHits, findCurrent, direction);
@@ -159,33 +164,58 @@ export function useFindInSession({
 	const findJumping = useRef(false);
 	const findAttempts = useRef(new ReaderRestoreAttempts());
 	const findRetryFrame = useRef<number | null>(null);
-	const findCurrentNow = useRef(activeRowIndex);
+	const findKeyNow = useRef<string | null>(null);
 	useEffect(() => {
-		findCurrentNow.current = activeRowIndex;
+		findKeyNow.current = findKey;
 	});
+	// Each `details` entry's measured distance from the top of its group's
+	// cell. The entry's own layout is reported by the screen that renders it;
+	// until it arrives, a jump lands on the group and this measures the rest.
+	const entryOffsets = useRef(new Map<string, number>());
 	function cancelFindRetry() {
 		if (findRetryFrame.current !== null) cancelAnimationFrame(findRetryFrame.current);
 		findRetryFrame.current = null;
 	}
 	function retryFindMatch() {
 		findRetryFrame.current = null;
-		if (findCurrentNow.current !== null) scrollToFindMatch(findCurrentNow.current);
+		if (findKeyNow.current !== null) scrollToFindMatch(findKeyNow.current);
 	}
-	function scrollToFindMatch(index: number) {
+	function scrollToFindMatch(key: string) {
+		const target = findTargetRow(timelineRows, key);
+		if (target === null) return;
 		findLeftTheEnd.current = false;
 		follow.dispatch({ type: "unfollow" });
 		// The reading position follows the jump, so nothing pulls the list back.
 		captureSuppressed.current = false;
 		findJumping.current = true;
-		timeline.current?.scrollToIndex({ index, viewPosition: 0.3, animated: true });
+		const cell = readerMeasurements.current.get(readerKey(timelineRows[target.rowIndex]));
+		const entryOffset = target.entry === undefined ? undefined : entryOffsets.current.get(key);
+		if (cell !== undefined && entryOffset !== undefined) {
+			// A group taller than the viewport: land on the entry, not the group.
+			timeline.current?.scrollToOffset({ offset: cell.y + entryOffset, animated: true });
+		} else {
+			timeline.current?.scrollToIndex({ index: target.rowIndex, viewPosition: 0.3, animated: true });
+		}
 		findJumping.current = false;
 	}
+	const scrollToFindMatchNow = useRef(scrollToFindMatch);
+	useLayoutEffect(() => {
+		scrollToFindMatchNow.current = scrollToFindMatch;
+	});
+	// A group entry reports where it laid out. When it is the current match,
+	// the jump that started before it measured lands on the entry now.
+	const noteEntryOffset = useCallback((entryKey: string, offset: number) => {
+		const previous = entryOffsets.current.get(entryKey);
+		entryOffsets.current.set(entryKey, offset);
+		if (previous === offset || entryKey !== findKeyNow.current) return;
+		scrollToFindMatchNow.current(entryKey);
+	}, []);
 	const activeTargetKey = activeTarget?.key ?? null;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new current match scrolls; rows prepending above it keep it in view.
 	useEffect(() => {
 		cancelFindRetry();
 		findAttempts.current.reset();
-		if (activeRowIndex !== null) scrollToFindMatch(activeRowIndex);
+		if (findKey !== null) scrollToFindMatch(findKey);
 		return cancelFindRetry;
 	}, [activeTargetKey]);
 	useEffect(() => {
@@ -200,5 +230,15 @@ export function useFindInSession({
 			activeTarget.entry,
 		);
 	}, [activeTarget, answersByRow, conversation?.delegates, findQuery, hubId, sessionRef, timelineRows]);
-	return { findHits, findKey, findCurrent, stepFind, findJumping, findAttempts, findRetryFrame, retryFindMatch };
+	return {
+		findHits,
+		findKey,
+		findCurrent,
+		stepFind,
+		findJumping,
+		findAttempts,
+		findRetryFrame,
+		retryFindMatch,
+		noteEntryOffset,
+	};
 }
