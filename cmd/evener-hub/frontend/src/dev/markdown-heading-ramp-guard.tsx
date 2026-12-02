@@ -32,14 +32,25 @@ const CAPTION_HOSTS = [
   ["task-prompt", tasksPanel.promptBody],
 ] as const;
 
+/** The collapsed task-prompt preview renders only the prompt's first line, so
+ * a # or ## heading there needs its own one-line fixture: the preview's own
+ * class must compose it too, not only the expanded body's. */
+const PREVIEW_HOSTS = [
+  ["task-preview-h1", "# Preview heading"],
+  ["task-preview-h2", "## Preview heading"],
+] as const;
+
 function fontSizes(host: Element | null): HostMeasurement {
-  const size = (selector: string) => {
-    const element = host?.querySelector<HTMLElement>(selector);
-    return element === null || element === undefined
-      ? Number.NaN
-      : Number.parseFloat(getComputedStyle(element).fontSize);
+  const size = (element: Element | null | undefined) =>
+    element === null || element === undefined ? Number.NaN : Number.parseFloat(getComputedStyle(element).fontSize);
+  const query = (selector: string) => size(host?.querySelector<HTMLElement>(selector));
+  return {
+    h1: query("h1"),
+    h2: query("h2"),
+    h3: query("h3"),
+    // A one-line preview carries no paragraph; its own host size is its copy.
+    copy: size(host?.querySelector<HTMLElement>("p") ?? host),
   };
-  return { h1: size("h1"), h2: size("h2"), h3: size("h3"), copy: size("p") };
 }
 
 /** A font-size token's used value, read off a probe rather than parsed out of
@@ -69,6 +80,14 @@ export async function measureMarkdownHeadingRamp() {
             <Markdown source={HEADINGS} />
           </div>
         ))}
+        {PREVIEW_HOSTS.map(([name, source]) => (
+          <span key={name} className={tasksPanel.promptSummary} data-host={name}>
+            <span className={tasksPanel.promptLabel}>Prompt</span>
+            <span className={tasksPanel.promptPreview}>
+              <Markdown source={source} />
+            </span>
+          </span>
+        ))}
         <MarkdownBubble source={HEADINGS} density="compact" dataTestId="compact-bubble" />
         <div className={agentMessage.bubble} data-host="reading">
           <Markdown source={HEADINGS} />
@@ -84,6 +103,8 @@ export async function measureMarkdownHeadingRamp() {
       askWhy: byHost("ask-why"),
       askNote: byHost("ask-note"),
       taskPrompt: byHost("task-prompt"),
+      taskPreviewH1: byHost("task-preview-h1"),
+      taskPreviewH2: byHost("task-preview-h2"),
       compactBubble: fontSizes(host.querySelector('[data-testid="compact-bubble"]')),
     },
     reading: byHost("reading"),

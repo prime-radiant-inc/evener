@@ -11,10 +11,12 @@
 const EPS = 0.01;
 
 const CAPTION_HOSTS = [
-  ["askWhy", "the ask card's why line"],
-  ["askNote", "the transcript ask_user note line"],
-  ["taskPrompt", "the task prompt body"],
-  ["compactBubble", "the compact markdown bubble"],
+  ["askWhy", "the ask card's why line", ["h1", "h2", "h3"]],
+  ["askNote", "the transcript ask_user note line", ["h1", "h2", "h3"]],
+  ["taskPrompt", "the task prompt body", ["h1", "h2", "h3"]],
+  ["taskPreviewH1", "the collapsed task prompt preview's # heading", ["h1"]],
+  ["taskPreviewH2", "the collapsed task prompt preview's ## heading", ["h2"]],
+  ["compactBubble", "the compact markdown bubble", ["h1", "h2", "h3"]],
 ];
 
 function close(actual, expected) {
@@ -47,13 +49,13 @@ export default function assert(measurement) {
   for (const name of ["h1", "h2", "h3", "copy"]) {
     measured(`the reading surface's ${name}`, reading[name], failures);
   }
-  for (const [key] of CAPTION_HOSTS) {
+  for (const [key, , levels] of CAPTION_HOSTS) {
     const sizes = captionHosts[key];
     if (!sizes) {
       failures.push(`caption host ${key} measured nothing`);
       continue;
     }
-    for (const name of ["h1", "h2", "h3", "copy"]) {
+    for (const name of [...levels, "copy"]) {
       measured(`${key}'s ${name}`, sizes[name], failures);
     }
   }
@@ -66,22 +68,26 @@ export default function assert(measurement) {
   const captionCeiling = Math.max(steps.caption, steps.body);
   const readingCeiling = Math.max(steps.prose, steps.body);
 
-  for (const [key, label] of CAPTION_HOSTS) {
+  for (const [key, label, levels] of CAPTION_HOSTS) {
     const sizes = captionHosts[key];
-    for (const level of ["h1", "h2", "h3"]) {
+    for (const level of levels) {
       expectSize(`${label}'s ${level}`, sizes[level], captionCeiling, failures);
     }
     expectSize(`${label}'s body copy`, sizes.copy, steps.caption, failures);
     // The other side of the ceiling pinned above: never below the host's own
-    // copy. A reading surface's h1 stays the document ramp.
-    if (sizes.h1 < steps.caption - EPS) {
-      failures.push(`${label}'s h1 sits at ${sizes.h1}px, below its ${steps.caption}px copy`);
+    // copy. A heading that keeps the document ramp stays above both steps.
+    const level = levels[0];
+    const heading = sizes[level];
+    if (heading < steps.caption - EPS) {
+      failures.push(`${label}'s ${level} sits at ${heading}px, below its ${steps.caption}px copy`);
     }
-    if (!(sizes.h1 < steps.paneTitle - EPS)) {
-      failures.push(`${label}'s h1 at ${sizes.h1}px still uses the pane-title step ${steps.paneTitle}px`);
+    if (!(heading < steps.paneTitle - EPS)) {
+      failures.push(`${label}'s ${level} at ${heading}px still uses the pane-title step ${steps.paneTitle}px`);
     }
-    if (!(sizes.h1 < reading.h1 - EPS)) {
-      failures.push(`${label}'s h1 at ${sizes.h1}px is not below the reading surface's page-title h1 ${reading.h1}px`);
+    if (!(heading < reading.h1 - EPS)) {
+      failures.push(
+        `${label}'s ${level} at ${heading}px is not below the reading surface's page-title h1 ${reading.h1}px`,
+      );
     }
   }
 

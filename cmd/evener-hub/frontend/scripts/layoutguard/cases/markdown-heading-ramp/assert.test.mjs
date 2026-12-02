@@ -16,6 +16,8 @@ function measurement() {
       askWhy: captionHost(),
       askNote: captionHost(),
       taskPrompt: captionHost(),
+      taskPreviewH1: { h1: 15, copy: 12 },
+      taskPreviewH2: { h2: 15, copy: 12 },
       compactBubble: captionHost(),
     },
     reading: { h1: 26, h2: 20, h3: 16, copy: 16 },
@@ -34,6 +36,14 @@ describe("markdown-heading-ramp assertions", () => {
     const result = assert(m);
     expect(result.pass).toBe(false);
     expect(result.reason).toContain("why line");
+  });
+
+  test("fails when only the collapsed task preview keeps the document ramp", () => {
+    const m = measurement();
+    m.captionHosts.taskPreviewH1 = { h1: 26, copy: 12 };
+    const result = assert(m);
+    expect(result.pass).toBe(false);
+    expect(result.reason).toContain("collapsed task prompt preview's # heading");
   });
 
   test("fails when a caption host's headings fall below its own copy", () => {
