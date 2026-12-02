@@ -1263,6 +1263,195 @@ test("a collapsed quiet-yield group keeps the reader's summary when an older pag
   }
 });
 
+test("a collapsed system notice group keeps the reader's summary when an older page prepends above it and into its leader", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      '[data-view-anchor-id="s2"]': { top: 0, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map(notice),
+  });
+  const head = (id: string): TurnModel => ({
+    id,
+    status: "completed",
+    items: [{ id: `${id}-entry`, turnId: id, type: "userMessage", text: id, status: "completed" }],
+  });
+  const base = makeTranscriptPreviewModel();
+  const body = (turns: TurnModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns }}
+      config={makeTranscriptDisplayConfig(
+        {
+          kind: "custom",
+          toolIntent: false,
+          toolCalls: false,
+          reasoning: false,
+          expandByDefault: false,
+          thinkingOpenByDefault: false,
+        },
+        { systemEvents: true },
+      )}
+      surface="readOnly"
+      disclosureScope="notice-summary-prepend"
+      viewId="notice-summary-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([head("head"), turnWith(["s2", "s3", "s4"])]));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    const readingSummary = () => port.querySelector<HTMLElement>('[data-view-anchor-id="s2"]');
+    await act(async () => {
+      port.scrollTop = 220;
+      fireEvent.scroll(port);
+    });
+    expect(readingSummary()).not.toBeNull();
+    expect(readingSummary()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("notice-summary-prepend")).toMatchObject({
+      anchorId: "s2",
+      anchorOffset: -20,
+    });
+    expect((screen.getByTestId("system-notice-group") as HTMLDetailsElement).open).toBe(false);
+
+    // The older page adds a whole turn above and an earlier notice into the
+    // same collapsed group. The group's summary now wears the new leader's id
+    // while the capture still names s2, which survives only as a member alias
+    // of the enlarged group.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="s1"]': { top: 0, height: 40 },
+    };
+    geometry.rowHeights = [200, 200, 740];
+    mounted.rerender(body([head("older"), head("head"), turnWith(["s1", "s2", "s3", "s4"])]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+
+    const grown = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe("system-group:s1");
+    expect(grown.open).toBe(false);
+    const summary = port.querySelector<HTMLElement>('[data-view-anchor-id="s1"]');
+    expect(summary).not.toBeNull();
+    expect(port.scrollTop).toBe(420);
+    expect(summary?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a collapsed system notice group does not resolve an old summary id the transcript no longer carries", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      '[data-view-anchor-id="s2"]': { top: 0, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map(notice),
+  });
+  const head: TurnModel = {
+    id: "head",
+    status: "completed",
+    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
+  };
+  const base = makeTranscriptPreviewModel();
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [head, turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig(
+        {
+          kind: "custom",
+          toolIntent: false,
+          toolCalls: false,
+          reasoning: false,
+          expandByDefault: false,
+          thinkingOpenByDefault: false,
+        },
+        { systemEvents: true },
+      )}
+      surface="readOnly"
+      disclosureScope="notice-summary-dropped"
+      viewId="notice-summary-dropped"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["s2", "s3", "s4"]));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 220;
+      fireEvent.scroll(port);
+    });
+    expect(captureTranscriptView("notice-summary-dropped")).toMatchObject({
+      anchorId: "s2",
+      anchorOffset: -20,
+    });
+
+    // The older page replaces the group's leader and drops s2 outright, so no
+    // row in the new plan carries the captured id, not even as a member
+    // alias: the restore must not claim the new summary for it.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="s1"]': { top: 0, height: 40 },
+    };
+    geometry.rowHeights = [200, 740];
+    mounted.rerender(body(["s1", "s3", "s4"]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    expect(group.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe("system-group:s1");
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="s1"]')?.getBoundingClientRect().top).not.toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
 test("a collapsed intent group keeps the reader's summary when an older page prepends into its leader", async () => {
   const geometry: {
     width: number;
