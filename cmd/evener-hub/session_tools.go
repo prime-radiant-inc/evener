@@ -497,6 +497,11 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 		for _, thread := range discovery.Threads.Data {
 			response.FollowUps = append(response.FollowUps, statusFollowUp(thread.Evener.Ref))
 		}
+		if request.Discover.Limit <= 0 {
+			if err := fitDiscoveryResponse(&response); err != nil {
+				return response, err
+			}
+		}
 	} else if request.Read != nil {
 		read, err := o.read(appwire.WithHistoryServingFacts(ctx), *request.Read, false)
 		if err != nil {
@@ -871,6 +876,42 @@ func fetchSavedTranscriptItem(
 		return err
 	})
 	return response, err
+}
+
+// fitDiscoveryResponse drops trailing discovery rows, and their status
+// follow-ups, until the Manager response fits the bounded result. Creation
+// order and the row-count default already bound the page; fitting here counts
+// the envelope, the actor, and one follow-up per row. Only a page whose first
+// row alone overruns refuses, so a caller never gets an empty page it cannot
+// advance from.
+func fitDiscoveryResponse(response *appwire.SessionOperationResponse) error {
+	if response.Discover == nil {
+		return nil
+	}
+	page := response.Discover.Threads.Data
+	if len(page) == 0 {
+		return nil
+	}
+	more := response.Discover.Threads.NextCursor != ""
+	followUps := response.FollowUps
+	for keep := len(page); keep >= 1; keep-- {
+		discovery := *response.Discover
+		discovery.Threads.Data = page[:keep]
+		discovery.Threads.NextCursor = ""
+		if more || keep < len(page) {
+			discovery.Threads.NextCursor = encodeDiscoveryCursor(page[keep-1])
+		}
+		response.Discover = &discovery
+		response.FollowUps = followUps[:keep]
+		raw, err := json.Marshal(response)
+		if err != nil {
+			return err
+		}
+		if len(raw) <= managerReadMaxJSONBytes {
+			return nil
+		}
+	}
+	return appwire.InvalidRequest("Manager read exceeds bounded result; no data returned")
 }
 
 func statusFollowUp(ref string) appwire.SessionStatusFollowUp {

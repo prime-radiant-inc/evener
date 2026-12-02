@@ -290,6 +290,7 @@ func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 		{"wrong_type", `{"hub":{"mode":"discovery","cursor":123}}`, []string{"hub.cursor", "string"}, ""},
 		{"unknown_mode", `{"hub":{"mode":"nope"}}`, []string{"hub.mode", "nope", "discovery"}, ""},
 		{"negative_limit", `{"hub":{"mode":"discovery","limit":-5}}`, []string{"hub.limit", "zero or greater"}, ""},
+		{"statuses_wrong_item", `{"hub":{"mode":"discovery","statuses":[1]}}`, []string{"hub.statuses", "array of strings"}, ""},
 		{"missing_mode", `{"hub":{}}`, []string{"hub", "mode"}, ""},
 		{"activity_extra", `{"hub":{"mode":"activity","ref":"local:worker","resource":"summary","bogus":true}}`, []string{"bogus"}, ""},
 		{"activity_keeps_resource", `{"hub":{"mode":"activity","ref":"local:worker","resource":"jobs","bogus":true}}`, []string{"bogus"}, "jobs"},

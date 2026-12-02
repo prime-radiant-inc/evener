@@ -276,3 +276,31 @@ func TestManagerDiscoveryRefusesWhenTheFirstRowCannotFit(t *testing.T) {
 		t.Fatalf("oversized first row error = %v, want invalid request", err)
 	}
 }
+
+// The fitted page fits with its per-row status follow-ups: the Manager bound
+// covers the whole response, not just the discovery payload.
+func TestManagerDiscoveryPageFitsWithStatusFollowUps(t *testing.T) {
+	t.Parallel()
+	rows := make([]appwire.Thread, 0, discoveryDefaultPageSize)
+	for i := discoveryDefaultPageSize; i >= 1; i-- {
+		row := discoveryRow(fmt.Sprintf("row-%03d", i), int64(i), int64(i), nil)
+		row.Preview = strings.Repeat("x", 2050)
+		rows = append(rows, row)
+	}
+	owner, _, caller := discoveryPageFixture(t, rows...)
+
+	first := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{}})
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > managerReadMaxJSONBytes {
+		t.Fatalf("discovery answer with follow-ups = %d bytes, above the %d bound", len(raw), managerReadMaxJSONBytes)
+	}
+	if len(first.FollowUps) != len(first.Discover.Threads.Data) {
+		t.Fatalf("follow-ups = %d for %d rows, want one per row", len(first.FollowUps), len(first.Discover.Threads.Data))
+	}
+	if first.Discover.Threads.NextCursor == "" {
+		t.Fatal("fitted page returned no continuation cursor")
+	}
+}

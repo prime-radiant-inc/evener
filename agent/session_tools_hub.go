@@ -39,7 +39,7 @@ func managerReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefini
 			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"mode"}, "properties": map[string]any{
 				"mode":             map[string]any{"type": "string", "enum": []string{"discovery"}},
 				"cursor":           map[string]any{"type": "string"},
-				"limit":            map[string]any{"type": "integer"},
+				"limit":            map[string]any{"type": "integer", "minimum": 0},
 				"searchTerm":       map[string]any{"type": "string"},
 				"statuses":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"sourceIds":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -49,8 +49,8 @@ func managerReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefini
 			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"mode", "ref"}, "properties": map[string]any{
 				"mode":     map[string]any{"type": "string", "enum": []string{"tasks"}},
 				"ref":      map[string]any{"type": "string"},
-				"offset":   map[string]any{"type": "integer"},
-				"limit":    map[string]any{"type": "integer"},
+				"offset":   map[string]any{"type": "integer", "minimum": 0},
+				"limit":    map[string]any{"type": "integer", "minimum": 0},
 				"snapshot": map[string]any{"type": "string"},
 			}},
 			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"mode", "ref", "resource"}, "properties": map[string]any{
@@ -59,7 +59,7 @@ func managerReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefini
 				"resource": map[string]any{"type": "string", "enum": []string{"summary", "delegates", "jobs", "watches"}},
 				"scope":    map[string]any{"type": "string"},
 				"cursor":   map[string]any{"type": "string"},
-				"limit":    map[string]any{"type": "integer"},
+				"limit":    map[string]any{"type": "integer", "minimum": 0},
 			}},
 		}}
 		def.Description += " Manager hub discovery returns source-qualified sessions and every configured source, including empty hosts, at one builtAt moment. Local roster rows may carry activeTurnId, activeTurnStartedAt, quietForMs, and probeState (fresh or retained); crashed rows remain listed with status.type systemError and crashed true but cannot route live work. Sources reports answered, attempted-failed, skipped-unattached, or not-selected. Disk-index, alias, and remote rows omit local probe facts. Set hub.mode to discovery. Do not combine hub with ordinary job filters. Discovery rows are ordered by creation time, newest first, then by source-qualified ref, so successive reads are diffable; pass the returned nextCursor to continue after the last row of a page. statusOnly trims each row to its identity and lifecycle state, dropping preview, name, and per-job detail."
@@ -472,9 +472,9 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 		arm, found := hubListArmForMode(arms, mode)
 		if !found {
 			if mode == "" {
-				return fmt.Errorf("job_list: hub is missing required argument hub.mode; set hub.mode to one of %s.\nExample: %s", allowed, hubListExample(arms[0], hub))
+				return hubListRefusal(arms[0], hub, "hub is missing required argument hub.mode; set hub.mode to one of %s", allowed)
 			}
-			return fmt.Errorf("job_list: hub.mode %q is not one of %s.\nExample: %s", mode, allowed, hubListExample(arms[0], hub))
+			return hubListRefusal(arms[0], hub, "hub.mode %q is not one of %s", mode, allowed)
 		}
 		var extras []string
 		for field, value := range hub {
@@ -486,17 +486,8 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 				extras = append(extras, field)
 				continue
 			}
-			if !hubListValueMatchesType(value, declared.typ) {
-				return fmt.Errorf("job_list: hub.%s must be a %s.\nExample: %s", field, declared.typ, hubListExample(arm, hub))
-			}
-			// Every integer hub argument is a count or an offset; a negative
-			// one would read as "unset" to the page cut and silently return
-			// the whole roster.
-			if number, isNumber := value.(float64); isNumber && declared.typ == "integer" && number < 0 {
-				return fmt.Errorf("job_list: hub.%s must be zero or greater.\nExample: %s", field, hubListExample(arm, hub))
-			}
-			if text, isText := value.(string); isText && len(declared.enum) > 0 && !slices.Contains(declared.enum, text) {
-				return fmt.Errorf("job_list: hub.%s %q is not one of %s.\nExample: %s", field, text, strings.Join(declared.enum, ", "), hubListExample(arm, hub))
+			if problem := hubValueProblem(declared, value); problem != "" {
+				return hubListRefusal(arm, hub, "hub.%s %s", field, problem)
 			}
 		}
 		if len(extras) > 0 {
@@ -506,8 +497,8 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 				accepted = append(accepted, field)
 			}
 			slices.Sort(accepted)
-			return fmt.Errorf("job_list: hub does not accept %s for mode %s; hub.%s accepts %s.\nExample: %s",
-				strings.Join(extras, ", "), mode, mode, strings.Join(accepted, ", "), hubListExample(arm, hub))
+			return hubListRefusal(arm, hub, "hub does not accept %s for mode %s; hub.%s accepts %s",
+				strings.Join(extras, ", "), mode, mode, strings.Join(accepted, ", "))
 		}
 		for _, field := range arm.required {
 			if field == "mode" {
@@ -516,15 +507,16 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 			if value, ok := hub[field]; ok && value != nil {
 				continue
 			}
-			return fmt.Errorf("job_list: hub is missing required argument hub.%s for mode %s.\nExample: %s", field, mode, hubListExample(arm, hub))
+			return hubListRefusal(arm, hub, "hub is missing required argument hub.%s for mode %s", field, mode)
 		}
 		return nil
 	}
 }
 
 type hubListProp struct {
-	typ  string
-	enum []string
+	typ   string
+	items string
+	enum  []string
 }
 
 type hubListArm struct {
@@ -545,6 +537,9 @@ func hubListArms(hubSchema map[string]any) []hubListArm {
 			propSchema, _ := rawProp.(map[string]any)
 			prop := hubListProp{enum: hubListStrings(propSchema["enum"])}
 			prop.typ, _ = propSchema["type"].(string)
+			if items, ok := propSchema["items"].(map[string]any); ok {
+				prop.items, _ = items["type"].(string)
+			}
 			arm.props[field] = prop
 			if field == "mode" && len(prop.enum) > 0 {
 				arm.mode = prop.enum[0]
@@ -621,13 +616,7 @@ func hubListExample(arm hubListArm, hub map[string]any) string {
 			example[field] = usableHubRef(value)
 			continue
 		}
-		if !hubListValueMatchesType(value, declared.typ) {
-			continue
-		}
-		if number, isNumber := value.(float64); isNumber && declared.typ == "integer" && number < 0 {
-			continue
-		}
-		if text, isText := value.(string); isText && len(declared.enum) > 0 && !slices.Contains(declared.enum, text) {
+		if hubValueProblem(declared, value) != "" {
 			continue
 		}
 		example[field] = value
@@ -644,6 +633,50 @@ func hubListExample(arm hubListArm, hub map[string]any) string {
 		return `{"hub":` + rendered + `}`
 	}
 	return string(data)
+}
+
+// hubValueProblem reports why value is not an accepted value for a declared
+// hub property, or "" when the arm accepts it. The refusal naming and the
+// example carry-over both ask this one predicate, so the example can only
+// keep values the arm accepts.
+func hubValueProblem(declared hubListProp, value any) string {
+	if !hubListValueMatchesType(value, declared.typ) {
+		if declared.typ == "array" && declared.items != "" {
+			return "must be an array of " + declared.items + "s"
+		}
+		return "must be a " + declared.typ
+	}
+	if items, isArray := value.([]any); isArray && declared.items != "" {
+		for _, item := range items {
+			if !hubListValueMatchesType(item, declared.items) {
+				return "must be an array of " + declared.items + "s"
+			}
+		}
+	}
+	// Every integer hub argument is a count or an offset; a negative one
+	// would read as "unset" to the page cut and silently return the whole
+	// roster.
+	if number, isNumber := value.(float64); isNumber && declared.typ == "integer" && number < 0 {
+		return "must be zero or greater"
+	}
+	if text, isText := value.(string); isText && len(declared.enum) > 0 && !slices.Contains(declared.enum, text) {
+		return fmt.Sprintf("%q is not one of %s", text, strings.Join(declared.enum, ", "))
+	}
+	return ""
+}
+
+// hubListRefusal names the offending hub argument and shows an accepted call.
+// A ref-taking arm the caller left without a usable ref says where one comes
+// from, since no self-made ref names a real session.
+func hubListRefusal(arm hubListArm, hub map[string]any, format string, args ...any) error {
+	message := fmt.Sprintf(format, args...)
+	if _, needsRef := arm.props["ref"]; needsRef {
+		supplied, _ := hub["ref"].(string)
+		if !usableHubRefIsRef(supplied) {
+			message += "; ref must be a qualified session ref returned by hub discovery"
+		}
+	}
+	return fmt.Errorf("job_list: %s\nExample: %s", message, hubListExample(arm, hub))
 }
 
 func usableHubRefIsRef(text string) bool {
