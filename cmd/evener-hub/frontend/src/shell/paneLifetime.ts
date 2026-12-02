@@ -22,8 +22,17 @@ export interface PaneLifetime {
    * ownership (the Return target, the source read view's role, and the
    * source composer's ref) to the resumed identity. */
   adoptResumedSource(resumedRef: string): void;
-  dispose(): void;
+  dispose(cause?: PaneDisposalCause): void;
 }
+
+/**
+ * Why a pane's lifetime ended. A "primaryReplacement" is a navigation that
+ * swaps the primary pane for another route (Settings, Spawn): the reader did
+ * not close anything, so the place they were reading can be handed to the next
+ * view for the same session. A close passes no cause and keeps opening at the
+ * live end.
+ */
+export type PaneDisposalCause = "primaryReplacement";
 let nextSerial = 0;
 const lifetimes = new WeakMap<OpenPaneRecord, PaneLifetime>();
 
@@ -78,12 +87,12 @@ export function conversationPaneLifetime(pane: OpenPaneRecord): PaneLifetime {
       lifetime.composers.delete(sourceRef);
       sourceRef = resumedRef;
     },
-    dispose() {
+    dispose(cause?: PaneDisposalCause) {
       if (!alive) return;
       alive = false;
       for (const reader of lifetime.jobOutputReads.values()) reader.dispose();
       lifetime.jobOutputReads.clear();
-      for (const view of lifetime.readViews.values()) view.dispose();
+      for (const view of lifetime.readViews.values()) view.dispose(cause);
       lifetime.readViews.clear();
       lifetime.resolvedSessions.clear();
       for (const state of lifetime.composers.values()) state.dispose();
@@ -100,8 +109,8 @@ export function existingConversationPaneLifetime(pane: OpenPaneRecord): PaneLife
   return lifetimes.get(pane) ?? null;
 }
 
-export function disposeConversationPaneLifetime(pane: OpenPaneRecord): void {
-  lifetimes.get(pane)?.dispose();
+export function disposeConversationPaneLifetime(pane: OpenPaneRecord, cause?: PaneDisposalCause): void {
+  lifetimes.get(pane)?.dispose(cause);
 }
 
 onPaneRetype((previous, replacement) => {
@@ -115,7 +124,17 @@ onPaneRetype((previous, replacement) => {
 // stores. A reused ID is a different lifetime, focus is the same lifetime.
 workspaceStore.subscribe((state, previous) => {
   if (state.panes === previous.panes) return;
+  const incomingMain = state.mainPane();
   for (const pane of previous.panes) {
-    if (!state.panes.includes(pane)) disposeConversationPaneLifetime(pane);
+    if (state.panes.includes(pane)) continue;
+    // Navigating to another primary route (Settings, Spawn) replaces the
+    // reader's pane; anything else that drops one - closing it, promoting a
+    // sibling - is not a navigation and must keep opening at the live end.
+    const replacedPrimary =
+      pane.slot === "main" &&
+      incomingMain !== null &&
+      incomingMain.type !== pane.type &&
+      (incomingMain.type === "settings" || incomingMain.type === "spawn");
+    disposeConversationPaneLifetime(pane, replacedPrimary ? "primaryReplacement" : undefined);
   }
 });

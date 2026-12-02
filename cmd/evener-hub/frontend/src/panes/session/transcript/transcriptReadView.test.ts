@@ -1,9 +1,67 @@
 import { afterEach, expect, test } from "vitest";
 import { conversationPaneLifetime } from "../../../shell/paneLifetime";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
-import { retainedTranscriptReadView } from "./transcriptReadView";
+import { resetTranscriptReadViewResumesForTests, retainedTranscriptReadView } from "./transcriptReadView";
 
-afterEach(resetWorkspaceStoreForTests);
+afterEach(() => {
+  resetWorkspaceStoreForTests();
+  resetTranscriptReadViewResumesForTests();
+});
+
+const captured = { anchorId: "turn-20", anchorOffset: 12, normalizedOffset: 0.4, followingBottom: false };
+
+test("navigating to another primary route hands the reader's place to the next view for that session", () => {
+  const reader: OpenPaneRecord = { id: "reader", type: "session", params: { ref: "root" }, slot: "main" };
+  workspaceStore.setState({ panes: [reader], focusedPaneId: reader.id });
+  retainedTranscriptReadView(conversationPaneLifetime(reader), "root", "session").setCapture(captured);
+  const settings: OpenPaneRecord = {
+    id: "settings",
+    type: "settings",
+    params: { section: "appearance" },
+    slot: "main",
+  };
+  workspaceStore.setState({ panes: [settings], focusedPaneId: settings.id });
+  const reopened: OpenPaneRecord = { id: "reader:2", type: "session", params: { ref: "root" }, slot: "main" };
+  workspaceStore.setState({ panes: [reopened], focusedPaneId: reopened.id });
+  expect(retainedTranscriptReadView(conversationPaneLifetime(reopened), "root", "session").getCapture()).toEqual(
+    captured,
+  );
+});
+
+test("that hand-off is one shot and a session closed and opened again still lands at the live end", () => {
+  const reader: OpenPaneRecord = { id: "reader", type: "session", params: { ref: "root" }, slot: "main" };
+  workspaceStore.setState({ panes: [reader], focusedPaneId: reader.id });
+  retainedTranscriptReadView(conversationPaneLifetime(reader), "root", "session").setCapture(captured);
+  // A delivered close: the session leaves without another route replacing it.
+  workspaceStore.setState({ panes: [], focusedPaneId: null });
+  const reopened: OpenPaneRecord = { id: "reader:2", type: "session", params: { ref: "root" }, slot: "main" };
+  workspaceStore.setState({ panes: [reopened], focusedPaneId: reopened.id });
+  expect(
+    retainedTranscriptReadView(conversationPaneLifetime(reopened), "root", "session").getCapture(),
+  ).toBeUndefined();
+});
+
+test("the resumed place is consumed once and does not seed a later open", () => {
+  const reader: OpenPaneRecord = { id: "reader", type: "session", params: { ref: "root" }, slot: "main" };
+  workspaceStore.setState({ panes: [reader], focusedPaneId: reader.id });
+  retainedTranscriptReadView(conversationPaneLifetime(reader), "root", "session").setCapture(captured);
+  const settings: OpenPaneRecord = {
+    id: "settings",
+    type: "settings",
+    params: { section: "appearance" },
+    slot: "main",
+  };
+  workspaceStore.setState({ panes: [settings], focusedPaneId: settings.id });
+  const reopened: OpenPaneRecord = { id: "reader:2", type: "session", params: { ref: "root" }, slot: "main" };
+  workspaceStore.setState({ panes: [reopened], focusedPaneId: reopened.id });
+  expect(retainedTranscriptReadView(conversationPaneLifetime(reopened), "root", "session").getCapture()).toEqual(
+    captured,
+  );
+  workspaceStore.setState({ panes: [], focusedPaneId: null });
+  const again: OpenPaneRecord = { id: "reader:3", type: "session", params: { ref: "root" }, slot: "main" };
+  workspaceStore.setState({ panes: [again], focusedPaneId: again.id });
+  expect(retainedTranscriptReadView(conversationPaneLifetime(again), "root", "session").getCapture()).toBeUndefined();
+});
 
 test("newer reader input clears and invalidates the retained capture", () => {
   const pane: OpenPaneRecord = { id: "pane", type: "transcript", params: { ref: "root" }, slot: "main" };

@@ -1030,6 +1030,89 @@ async function main() {
       } catch (error) {
         failures.push(`the text-size settings round trip: ${error instanceof Error ? error.message : String(error)}`);
       }
+      // The same reader through the REAL shell and the REAL Settings URL.
+      try {
+        await navigateTo(page, `http://127.0.0.1:${vitePort}/transcriptscrollguard.html?appShell=1`, BOOT);
+        await waitForFonts(send);
+        const route = JSON.parse(
+          await evaluate(
+            send,
+            "(async () => JSON.stringify(await window.runFontSizeAnchorHoldAcrossSettingsRoute()))()",
+          ),
+        );
+        console.log("text-size settings-route hold", JSON.stringify(route));
+        // The live-end case needs a reader who arrived at the end, so it gets
+        // its own fresh open rather than the settled one the anchored pass left.
+        await navigateTo(page, `http://127.0.0.1:${vitePort}/transcriptscrollguard.html?appShell=1`, BOOT);
+        await waitForFonts(send);
+        const routeEnd = JSON.parse(
+          await evaluate(
+            send,
+            "(async () => JSON.stringify(await window.runFontSizeAnchorHoldAcrossSettingsRouteAtLiveEnd()))()",
+          ),
+        );
+        console.log("text-size live-end settings-route hold", JSON.stringify(routeEnd));
+        if (route.errors.length > 0)
+          failures.push(`page errors during the text-size settings-route hold: ${route.errors.join("; ")}`);
+        if (route.before.pill !== true) {
+          failures.push("the settings-route pass never left the live end (no new-content pill)");
+        }
+        if (Math.abs(route.before.anchorTop - FONT_ANCHOR_TOP_PX) > 1) {
+          failures.push(
+            `the settings-route pass did not place the reader's entry at ${FONT_ANCHOR_TOP_PX}px ` +
+              `(measured ${route.before.anchorTop}px)`,
+          );
+        }
+        for (const [name, away] of [
+          ["first", route.toSettings],
+          ["second", route.backToSettings],
+        ]) {
+          if (away.paneType !== "settings" || away.mounted) {
+            failures.push(
+              `the ${name} Settings route left the reader mounted (main ${away.paneType}, mounted ${away.mounted})`,
+            );
+          }
+        }
+        for (const [leg, away, sample, size] of [
+          ["enlargement", route.enlargedWhileAway, route.afterEnlargement, "xl"],
+          ["shrink", route.shrunkWhileAway, route.afterShrink, "m"],
+        ]) {
+          if (away.applied !== size) {
+            failures.push(`the ${leg} was not applied while the reader was away (applied ${away.applied})`);
+          }
+          if (sample.size !== size) {
+            failures.push(`the returning reader did not come back at text size ${size} (body says ${sample.size})`);
+          }
+          const drift = sample.anchorTop === null ? null : sample.anchorTop - route.before.anchorTop;
+          const sameEntry = sample.firstRowAnchorId === route.before.firstRowAnchorId;
+          if (drift === null || Math.abs(drift) > FONT_ANCHOR_DRIFT_TOLERANCE_PX || !sameEntry) {
+            const moved = drift === null ? "out of the rendered window" : `${drift}px`;
+            failures.push(
+              `returning from the Settings route after a text-size ${leg} moved the reader's entry ${moved} ` +
+                `(before ${route.before.anchorTop}px on ${route.before.firstRowAnchorId}, after ${sample.anchorTop}px on ` +
+                `${sample.firstRowAnchorId ?? "none"}, scrollTop ${route.before.scrollTop} -> ${sample.scrollTop}, ` +
+                `scrollHeight ${route.before.scrollHeight} -> ${sample.scrollHeight}, pill ${sample.pill})`,
+            );
+          }
+        }
+        if (routeEnd.errors.length > 0)
+          failures.push(`page errors during the live-end settings-route hold: ${routeEnd.errors.join("; ")}`);
+        for (const [leg, sample] of [
+          ["enlargement", routeEnd.afterEnlargement],
+          ["shrink", routeEnd.afterShrink],
+        ]) {
+          if (sample.pill || Math.abs(sample.bottomGap) > BOTTOM_TOLERANCE_PX) {
+            failures.push(
+              `returning from the Settings route after a text-size ${leg} left a reader at the live end ` +
+                `${sample.bottomGap}px off the true bottom (pill ${sample.pill})`,
+            );
+          }
+        }
+      } catch (error) {
+        failures.push(
+          `the text-size settings-route hold: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       // Hand the shared viewport back to the desktop pass size for anything
       // appended after this scenario.
       await applyViewport(send, VIEWPORT);
@@ -1059,7 +1142,8 @@ async function main() {
           `a reader scrolled back into history kept the same entry at the same offset through text-size changes ` +
           `in both directions while a reader at the live end stayed at the true bottom, and a reader who left the ` +
           `transcript for Settings and came back kept the same entry at the same offset through text-size changes ` +
-          `in both directions while a live-end reader returned to the true bottom`,
+          `in both directions while a live-end reader returned to the true bottom, on the real Settings route and ` +
+          `on the pane-focus seam when the reader's pane survives the round trip`,
       );
     } else {
       for (const failure of failures) console.error(`transcriptscrollguard FAIL: ${failure}`);

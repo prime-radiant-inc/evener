@@ -47,12 +47,14 @@ import { readingEntryPoint } from "../panes/session/transcript/flow/viewAnchor";
 import { openTranscript } from "../panes/session/transcript/openTranscript";
 import { pagingByRef } from "../panes/session/transcript/transcriptPaging";
 import Transcript from "../panes/transcript/Transcript";
+import { AppShell } from "../shell/AppShell";
 import { ClientProvider } from "../shell/clientContext";
 import { DockHost } from "../shell/DockHost";
 import { DockRegion } from "../shell/DockRegion";
 import { existingConversationPaneLifetime } from "../shell/paneLifetime";
 import { paneFor } from "../shell/paneRegistry";
 import { PaneVisibilityContext } from "../shell/paneVisibility";
+import { paneToURL } from "../shell/routing";
 import { sourcePaneSessionRef, useWorkspaceStore, workspaceStore } from "../shell/workspace";
 import { connectionStore } from "../stores/connection";
 import { type FontSizePref, prefsStore } from "../stores/prefs";
@@ -132,6 +134,10 @@ const DOCK = SEARCH.get("dock") === "1" || STALL || PREPEND_PASS === "replacemen
 // instead of the bare component, so a focus change unmounts the reader the
 // same way the Settings swap does.
 const PANE_FOCUS_HOST = SEARCH.get("paneHost") === "shell";
+// Mounts the REAL AppShell over this fixture's client, so a pass can take the
+// route a phone takes: the Settings URL replaces the primary pane (and with it
+// the session's pane lifetime) and the session URL opens the session again.
+const APP_SHELL = SEARCH.get("appShell") === "1";
 const READER_PANE_ID = "transcriptscrollguard";
 const SETTINGS_PANE_ID = "transcriptscrollguard-settings";
 function fixtureIdentity() {
@@ -718,7 +724,15 @@ rootEl.style.height = "100%";
 // This isolated browser origin belongs to this harness. Do not restore a
 // previous dock pass's layout into the ended fixture, or vice versa.
 if (DOCK) localStorage.removeItem("evener.workspace.layout.v2");
-if (PREPEND_PASS === "replacement") workspaceStore.getState().replacePrimary("session", { ref: REF });
+// Under the real shell the workspace owns the pane: open it the way AppShell's
+// session route does, and let the real hosts render it.
+if (APP_SHELL) {
+  // The shell renders from the route as well as from the panes, so stand on
+  // the session's own address; the fixture's navigation store has no location
+  // resource, which leaves the route's own placement deferred.
+  window.history.replaceState({}, "", paneToURL("session", { ref: REF }) ?? "/");
+  workspaceStore.getState().replacePrimary("session", { ref: REF });
+} else if (PREPEND_PASS === "replacement") workspaceStore.getState().replacePrimary("session", { ref: REF });
 else if (DOCK) workspaceStore.getState().openPane("session", { ref: REF });
 else
   workspaceStore.setState({
@@ -765,45 +779,49 @@ if (STALL) {
 const root = createRoot(rootEl);
 root.render(
   <ClientProvider client={fake}>
-    <div id="transcriptscrollguard-pane" style={{ height: STALL ? `${STALL_DOCK_HEIGHT}px` : "100%" }}>
-      {DOCK ? (
-        <>
-          <div style={{ position: "fixed", bottom: 0, right: 0, zIndex: 10000 }}>
-            <button type="button" onClick={() => openTranscript("local:observer", REF)}>
-              Open observer
-            </button>
-            <button type="button" onClick={() => openTranscript("local:grandchild", "local:observer")}>
-              Open grandchild
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const pane = workspaceStore.getState().mainPane();
-                if (pane) workspaceStore.getState().focusPane(pane.id);
-              }}
-            >
-              Focus root
-            </button>
-            <button type="button" onClick={() => openTranscript("local:observer", REF)}>
-              Focus observer
-            </button>
-          </div>
-          {ENDED ? (
-            <div data-testid="ended-dock-region" style={{ height: "100%" }}>
-              <DockRegion />
+    {APP_SHELL ? (
+      <AppShell client={fake} />
+    ) : (
+      <div id="transcriptscrollguard-pane" style={{ height: STALL ? `${STALL_DOCK_HEIGHT}px` : "100%" }}>
+        {DOCK ? (
+          <>
+            <div style={{ position: "fixed", bottom: 0, right: 0, zIndex: 10000 }}>
+              <button type="button" onClick={() => openTranscript("local:observer", REF)}>
+                Open observer
+              </button>
+              <button type="button" onClick={() => openTranscript("local:grandchild", "local:observer")}>
+                Open grandchild
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const pane = workspaceStore.getState().mainPane();
+                  if (pane) workspaceStore.getState().focusPane(pane.id);
+                }}
+              >
+                Focus root
+              </button>
+              <button type="button" onClick={() => openTranscript("local:observer", REF)}>
+                Focus observer
+              </button>
             </div>
-          ) : (
-            <DockHost />
-          )}
-        </>
-      ) : READONLY ? (
-        <Transcript params={{ ref: REF }} paneId={READER_PANE_ID} focused={false} />
-      ) : PANE_FOCUS_HOST ? (
-        <FocusedPaneSlot />
-      ) : (
-        <Session params={{ ref: REF }} paneId={READER_PANE_ID} focused />
-      )}
-    </div>
+            {ENDED ? (
+              <div data-testid="ended-dock-region" style={{ height: "100%" }}>
+                <DockRegion />
+              </div>
+            ) : (
+              <DockHost />
+            )}
+          </>
+        ) : READONLY ? (
+          <Transcript params={{ ref: REF }} paneId={READER_PANE_ID} focused={false} />
+        ) : PANE_FOCUS_HOST ? (
+          <FocusedPaneSlot />
+        ) : (
+          <Session params={{ ref: REF }} paneId={READER_PANE_ID} focused />
+        )}
+      </div>
+    )}
     <Toast />
   </ClientProvider>,
 );
@@ -2056,6 +2074,114 @@ async function runFontSizeAnchorHoldAcrossSettingsAtLiveEnd() {
   };
 }
 
+// The real route, through the real shell: AppShell's Settings handler IS
+// replacePrimary("settings", route.params) (AppShell.tsx:445) and needs no URL
+// to dispose a pane - paneLifetime's own subscription (paneLifetime.ts:113-120)
+// drops the lifetime of every record that leaves `panes`, and the read view's
+// capture goes with it. Returning runs the same replacePrimary("session", ...)
+// the session route uses. Driving those two calls keeps the real lifetime
+// disposal in the loop; only the router is out of it.
+async function replacePrimaryAndSettle(
+  type: "settings" | "session",
+  params: unknown,
+  mounted: boolean,
+  label: string,
+): Promise<{ paneType: string; paneId: string; mounted: boolean }> {
+  workspaceStore.getState().replacePrimary(type, params);
+  const deadline = performance.now() + SETTLE_TRIPWIRE_MS;
+  for (;;) {
+    await nextFrame();
+    throwOnPageErrors(label);
+    const main = workspaceStore.getState().mainPane();
+    const sample = {
+      paneType: main?.type ?? "none",
+      paneId: main?.id ?? "none",
+      mounted: findScrollElement() !== null,
+    };
+    if (sample.paneType === type && sample.mounted === mounted) return sample;
+    if (performance.now() > deadline) {
+      throw new Error(
+        `transcript harness: ${label} never reached ${type} (mounted ${mounted}); ${JSON.stringify(sample)}`,
+      );
+    }
+  }
+}
+
+async function runFontSizeAnchorHoldAcrossSettingsRoute() {
+  const label = "the text-size settings-route hold";
+  try {
+    await waitForTranscriptSettled();
+  } catch (error) {
+    const state = workspaceStore.getState();
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)} | panes ` +
+        `${state.panes.map((pane) => pane.type).join(",") || "none"} | focused ${state.focusedPaneId ?? "none"} | ` +
+        `text ${document.body.innerText.slice(0, 200)}`,
+    );
+  }
+  // One round trip before the measured one, so the shell has settled into the
+  // layout a reader actually sits in (the session header publishes after the
+  // session opens; its arrival shortens the port by its own height).
+  await replacePrimaryAndSettle("settings", { section: "appearance" }, false, `${label} warm-up settings`);
+  await replacePrimaryAndSettle("session", { ref: REF }, true, `${label} warm-up reader`);
+  await waitForTranscriptSettled();
+  const before = await placeFontAnchor(FONT_ANCHOR_TOP);
+  const toSettings = await replacePrimaryAndSettle("settings", { section: "appearance" }, false, `${label} settings`);
+  const enlargedWhileAway = applyFontSizeWhileAway("xl", `${label} enlargement`);
+  const backToReader = await replacePrimaryAndSettle("session", { ref: REF }, true, `${label} reader`);
+  const afterEnlargement = await waitForStableSample(fontAnchorSample, `${label} after enlargement`);
+  const backToSettings = await replacePrimaryAndSettle(
+    "settings",
+    { section: "appearance" },
+    false,
+    `${label} second settings`,
+  );
+  const shrunkWhileAway = applyFontSizeWhileAway("m", `${label} shrink`);
+  await replacePrimaryAndSettle("session", { ref: REF }, true, `${label} reader again`);
+  const afterShrink = await waitForStableSample(fontAnchorSample, `${label} after shrink`);
+  return {
+    before,
+    toSettings,
+    enlargedWhileAway,
+    backToReader,
+    afterEnlargement,
+    backToSettings,
+    shrunkWhileAway,
+    afterShrink,
+    errors: pageErrors(),
+  };
+}
+
+async function runFontSizeAnchorHoldAcrossSettingsRouteAtLiveEnd() {
+  const label = "the text-size live-end settings-route hold";
+  // A fresh open lands at the live end and follows it; this pass reads that
+  // place rather than writing the port to the bottom behind the reader's back.
+  const atEnd = await settleWhereverItIs(`${label} live end`);
+  const toSettings = await replacePrimaryAndSettle("settings", { section: "appearance" }, false, `${label} settings`);
+  const enlargedWhileAway = applyFontSizeWhileAway("xl", `${label} enlargement`);
+  await replacePrimaryAndSettle("session", { ref: REF }, true, `${label} reader`);
+  const afterEnlargement = await settleWhereverItIs(`${label} after enlargement`);
+  const backToSettings = await replacePrimaryAndSettle(
+    "settings",
+    { section: "appearance" },
+    false,
+    `${label} second settings`,
+  );
+  const shrunkWhileAway = applyFontSizeWhileAway("m", `${label} shrink`);
+  await replacePrimaryAndSettle("session", { ref: REF }, true, `${label} reader again`);
+  const afterShrink = await settleWhereverItIs(`${label} after shrink`);
+  return {
+    atEnd,
+    toSettings,
+    enlargedWhileAway,
+    afterEnlargement,
+    backToSettings,
+    shrunkWhileAway,
+    afterShrink,
+    errors: pageErrors(),
+  };
+}
+
 declare global {
   interface Window {
     endedPageState: typeof endedPageState;
@@ -2082,6 +2208,8 @@ declare global {
     runFontSizeAnchorHoldAtLiveEnd: typeof runFontSizeAnchorHoldAtLiveEnd;
     runFontSizeAnchorHoldAcrossSettings: typeof runFontSizeAnchorHoldAcrossSettings;
     runFontSizeAnchorHoldAcrossSettingsAtLiveEnd: typeof runFontSizeAnchorHoldAcrossSettingsAtLiveEnd;
+    runFontSizeAnchorHoldAcrossSettingsRoute: typeof runFontSizeAnchorHoldAcrossSettingsRoute;
+    runFontSizeAnchorHoldAcrossSettingsRouteAtLiveEnd: typeof runFontSizeAnchorHoldAcrossSettingsRouteAtLiveEnd;
   }
 }
 
@@ -2116,3 +2244,5 @@ window.runFontSizeAnchorHold = runFontSizeAnchorHold;
 window.runFontSizeAnchorHoldAtLiveEnd = runFontSizeAnchorHoldAtLiveEnd;
 window.runFontSizeAnchorHoldAcrossSettings = runFontSizeAnchorHoldAcrossSettings;
 window.runFontSizeAnchorHoldAcrossSettingsAtLiveEnd = runFontSizeAnchorHoldAcrossSettingsAtLiveEnd;
+window.runFontSizeAnchorHoldAcrossSettingsRoute = runFontSizeAnchorHoldAcrossSettingsRoute;
+window.runFontSizeAnchorHoldAcrossSettingsRouteAtLiveEnd = runFontSizeAnchorHoldAcrossSettingsRouteAtLiveEnd;
