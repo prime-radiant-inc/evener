@@ -95,18 +95,23 @@ func TestSandboxedProbeCannotReadAPersonBrief(t *testing.T) {
 	stubFluencyExecutable(t)
 
 	const brief = "The new name is Acme Robotics Ltd."
-	// Not t.TempDir(): each spawn gets a private /tmp, which would hide the
-	// probe's siblings instead of the sandbox's host read of `..`. A real run
-	// keeps --out under the checkout, so the probe's run dir does here too.
-	cwd, err := os.Getwd()
+	// Not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp, which would
+	// hide the probe's siblings instead of proving the host read of `..`
+	// reaches them. /var/tmp also stays traversable when the runner has
+	// elevated host privileges bwrap drops, and it keeps the fixture out of
+	// the checkout, whose enclosing repository provisioning would anchor its
+	// sandbox state on.
+	base, err := os.MkdirTemp("/var/tmp", "person-brief-run-")
 	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	// Provision against a fixture home, never the runner's own.
+	host.Home = filepath.Join(base, "home")
+	if err := os.MkdirAll(host.Home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runDir, err := os.MkdirTemp(cwd, "person-brief-run-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	runDir := filepath.Join(base, "run")
 	res := probeResult{WorkDir: filepath.Join(runDir, "work"), StateDir: filepath.Join(runDir, "state")}
 	for _, d := range []string{res.WorkDir, res.StateDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
