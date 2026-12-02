@@ -1,6 +1,7 @@
 package hostprovision
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -292,7 +293,39 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 		outcome.Reason = err.Error()
 		return outcome
 	}
-	if err := stageSkillFiles(stage, skill.Files); err != nil {
+	// A root SKILL.md that is a dotfiles symlink is the user's: recreate an
+	// unchanged link in the staged copy, and refuse one the payload would replace.
+	preserveManifestLink := ""
+	if exists && skill.Overwrite {
+		manifestPath := filepath.Join(swapDest, "SKILL.md")
+		minfo, lerr := os.Lstat(manifestPath)
+		switch {
+		case lerr == nil && minfo.Mode()&os.ModeSymlink != 0:
+			linkTarget, err := os.Readlink(manifestPath)
+			if err != nil {
+				return fail(err)
+			}
+			existingManifest, err := readFileLimit(manifestPath, MaxSkillFileBytes)
+			if err != nil {
+				return fail(err)
+			}
+			sinfo, err := os.Stat(manifestPath)
+			if err != nil {
+				return fail(err)
+			}
+			if !sinfo.Mode().IsRegular() {
+				return fail(errors.New("skill manifest SKILL.md is not a regular file"))
+			}
+			idx := slices.IndexFunc(skill.Files, func(file SkillFile) bool { return file.RelPath == "SKILL.md" })
+			if idx < 0 || !bytes.Equal(skill.Files[idx].Content, existingManifest) {
+				return fail(errors.New("skill manifest SKILL.md is a symlink; refusing to replace link"))
+			}
+			preserveManifestLink = linkTarget
+		case lerr != nil && !errors.Is(lerr, fs.ErrNotExist):
+			return fail(lerr)
+		}
+	}
+	if err := stageSkillFiles(stage, skill.Files, preserveManifestLink); err != nil {
 		return fail(err)
 	}
 	backup := ""
@@ -346,7 +379,9 @@ func containsGitMetadata(dir string) (bool, error) {
 // created empty. A path that already resolves to an entry on the target
 // filesystem is refused: an earlier file in the same skill whose name collides
 // case-insensitively on that volume would otherwise be silently overwritten.
-func stageSkillFiles(stage string, files []SkillFile) error {
+// When preserveManifestLink is set, the skill's root SKILL.md is staged as that
+// symlink instead of a regular copy of its bytes.
+func stageSkillFiles(stage string, files []SkillFile, preserveManifestLink string) error {
 	for _, file := range files {
 		destPath := filepath.Join(stage, filepath.FromSlash(file.RelPath))
 		if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
@@ -356,6 +391,12 @@ func stageSkillFiles(stage string, files []SkillFile) error {
 			return fmt.Errorf("skill file %q collides with an existing staged path on this filesystem", file.RelPath)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
+		}
+		if file.RelPath == "SKILL.md" && preserveManifestLink != "" {
+			if err := os.Symlink(preserveManifestLink, destPath); err != nil {
+				return err
+			}
+			continue
 		}
 		mode := os.FileMode(0o644)
 		if file.Executable {

@@ -67,6 +67,24 @@ type mcpServerJSON struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
+// ValidateServerJSON checks that raw is a JSON object decoding cleanly into
+// the runtime MCP server schema (mcpServerJSON) without expanding ${VAR} or
+// $(command) expressions, which remain deferred to session discovery.
+func ValidateServerJSON(name string, raw json.RawMessage) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("MCP server name must not be empty")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return errors.New("MCP server entry must be a JSON object")
+	}
+	var sj mcpServerJSON
+	if err := json.Unmarshal(raw, &sj); err != nil {
+		return err
+	}
+	return nil
+}
+
 // LoadFile parses one .mcp.json file and returns server configs
 // with env vars expanded.
 func LoadFile(path string) ([]ServerConfig, error) {

@@ -448,3 +448,105 @@ func TestUserSkills_OverwriteRefusesDirectGitWorktree(t *testing.T) {
 		t.Fatalf("the worktree was modified: %q err=%v", got, err)
 	}
 }
+
+// A dotfiles-managed root SKILL.md is the user's link. An overwrite that only
+// changes a sibling file keeps the link when the manifest bytes are unchanged,
+// and refuses the whole skill when the incoming manifest would replace it,
+// while the other skills in the batch still apply.
+func TestUserSkills_OverwritePreservesUnchangedLinkedManifestAndRefusesChanged(t *testing.T) {
+	t.Run("unchanged linked manifest is preserved", func(t *testing.T) {
+		root := t.TempDir()
+		skillsRoot := filepath.Join(root, "skills")
+		dotfiles := t.TempDir()
+		manifestTarget := filepath.Join(dotfiles, "SKILL.md")
+		if err := os.WriteFile(manifestTarget, []byte("# same"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(skillsRoot, "linked-manifest")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(manifestTarget, filepath.Join(dir, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+
+		outcomes, err := ApplyUserSkills(root, []SkillWrite{{
+			Name: "linked-manifest",
+			Files: []SkillFile{
+				{RelPath: "SKILL.md", Content: []byte("# same")},
+				{RelPath: "notes.md", Content: []byte("new")},
+			},
+			Overwrite: true,
+		}})
+		if err != nil {
+			t.Fatalf("ApplyUserSkills: %v", err)
+		}
+		if got := outcomes[0].Action; got != "updated" {
+			t.Fatalf("action = %q, want updated", got)
+		}
+		assertSymlinkTarget(t, filepath.Join(dir, "SKILL.md"), manifestTarget)
+		if got, err := os.ReadFile(manifestTarget); err != nil || string(got) != "# same" {
+			t.Fatalf("linked manifest target = %q err=%v, want the unchanged bytes", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "notes.md")); err != nil || string(got) != "new" {
+			t.Fatalf("notes.md = %q err=%v, want the overwritten bytes", got, err)
+		}
+		entries, err := os.ReadDir(dotfiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.Name() != "SKILL.md" {
+				t.Errorf("staging or backup entry %q left beside the linked manifest", entry.Name())
+			}
+		}
+	})
+
+	t.Run("changed linked manifest refuses and leaves siblings", func(t *testing.T) {
+		root := t.TempDir()
+		skillsRoot := filepath.Join(root, "skills")
+		dotfiles := t.TempDir()
+		manifestTarget := filepath.Join(dotfiles, "SKILL.md")
+		if err := os.WriteFile(manifestTarget, []byte("# old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(skillsRoot, "linked-manifest-changed")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(manifestTarget, filepath.Join(dir, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+
+		outcomes, err := ApplyUserSkills(root, []SkillWrite{
+			{Name: "linked-manifest-changed", Files: []SkillFile{{RelPath: "SKILL.md", Content: []byte("# different")}}, Overwrite: true},
+			{Name: "other-skill", Files: []SkillFile{{RelPath: "SKILL.md", Content: []byte("# other")}}},
+		})
+		if err != nil {
+			t.Fatalf("ApplyUserSkills: %v", err)
+		}
+		byName := outcomesByName(t, outcomes)
+		if got := byName["linked-manifest-changed"].Action; got != "failed" {
+			t.Fatalf("changed linked manifest action = %q, want failed", got)
+		}
+		assertSymlinkTarget(t, filepath.Join(dir, "SKILL.md"), manifestTarget)
+		if got, err := os.ReadFile(manifestTarget); err != nil || string(got) != "# old" {
+			t.Fatalf("refused overwrite changed the linked manifest: %q err=%v", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "notes.md")); err != nil || string(got) != "keep" {
+			t.Fatalf("refused overwrite changed the skill directory: %q err=%v", got, err)
+		}
+		if got := byName["other-skill"].Action; got != "added" {
+			t.Fatalf("sibling skill action = %q, want added", got)
+		}
+		if got, err := os.ReadFile(filepath.Join(skillsRoot, "other-skill", "SKILL.md")); err != nil || string(got) != "# other" {
+			t.Fatalf("sibling skill = %q err=%v, want it applied", got, err)
+		}
+	})
+}

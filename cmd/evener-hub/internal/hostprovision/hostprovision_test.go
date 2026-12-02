@@ -677,6 +677,69 @@ func TestMergeGlobalMCPServers_Mode0600AndSymlinkPreserve(t *testing.T) {
 	}
 }
 
+// A server entry that is valid JSON but not the runtime server shape must fail
+// on its own, leaving a previously working definition in place while valid
+// siblings in the same batch still merge, without expanding their expressions.
+func TestMergeGlobalMCPServers_RejectsMalformedServerShapeKeepingExisting(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "mcp.json")
+	seed := `{"mcpServers":{"existing":{"command":"ok","args":["--v"]}}}`
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	outcomes, err := MergeGlobalMCPServers(root, []MCPServerUpdate{
+		{Name: "existing", RawJSON: json.RawMessage(`{"command":"ok","args":"not-an-array"}`), Overwrite: true},
+		{Name: "bad-new", RawJSON: json.RawMessage(`null`)},
+		{Name: "valid-env", RawJSON: json.RawMessage(`{"type":"http","url":"https://api.example/mcp","headers":{"Authorization":"Bearer ${UNSET_HOST_TOKEN}"}}`)},
+	})
+	if err != nil {
+		t.Fatalf("MergeGlobalMCPServers: %v", err)
+	}
+	byName := outcomesByName(t, outcomes)
+	if got := byName["existing"].Action; got != "failed" {
+		t.Fatalf("existing action = %q, want failed for a malformed server shape", got)
+	}
+	if got := byName["bad-new"].Action; got != "failed" {
+		t.Fatalf("bad-new action = %q, want failed for a non-object entry", got)
+	}
+	if got := byName["valid-env"].Action; got != "added" {
+		t.Fatalf("valid-env action = %q, want added", got)
+	}
+
+	servers, err := ReadGlobalMCPServers(root)
+	if err != nil {
+		t.Fatalf("ReadGlobalMCPServers: %v", err)
+	}
+	var existing struct {
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+	}
+	if err := json.Unmarshal(servers["existing"], &existing); err != nil {
+		t.Fatalf("existing entry is not the working definition: %v", err)
+	}
+	if existing.Command != "ok" || len(existing.Args) != 1 || existing.Args[0] != "--v" {
+		t.Fatalf("existing server = %+v, want the pre-existing working definition", existing)
+	}
+	if _, ok := servers["bad-new"]; ok {
+		t.Fatalf("malformed bad-new entry was written to mcp.json")
+	}
+	var linked struct {
+		Type    string            `json:"type"`
+		URL     string            `json:"url"`
+		Headers map[string]string `json:"headers"`
+	}
+	if err := json.Unmarshal(servers["valid-env"], &linked); err != nil {
+		t.Fatalf("valid-env entry is not valid JSON: %v", err)
+	}
+	if linked.Type != "http" || linked.URL != "https://api.example/mcp" {
+		t.Fatalf("valid-env entry = %+v, want the incoming definition", linked)
+	}
+	if got := linked.Headers["Authorization"]; got != "Bearer ${UNSET_HOST_TOKEN}" {
+		t.Fatalf("Authorization header = %q, want the unexpanded reference preserved", got)
+	}
+}
+
 func TestGlobalMCPServers_CaseVariantKeyDetectedAndCanonicalized(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "mcp.json")
@@ -981,7 +1044,7 @@ func TestStageSkillFiles_RefusesExistingDestinationCollision(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := stageSkillFiles(stage, []SkillFile{{RelPath: "SKILL.md", Content: []byte("replacement")}})
+	err := stageSkillFiles(stage, []SkillFile{{RelPath: "SKILL.md", Content: []byte("replacement")}}, "")
 	if err == nil {
 		t.Fatal("stageSkillFiles accepted a file that collides with an existing staged path")
 	}

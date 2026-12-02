@@ -1393,6 +1393,37 @@ func TestDiscoverForProjectEnv_WorktreeOfSameRepositoryKeepsAuthorizedLayer(t *t
 	}
 }
 
+// ValidateServerJSON admits exactly the runtime server shape without touching
+// the expressions discovery defers, and refuses every entry discovery would
+// skip.
+func TestValidateServerJSON(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		serverName string
+		server     string
+		wantErr    bool
+	}{
+		{name: "stdio", serverName: "stdio", server: `{"command":"run","args":["--v"]}`},
+		{name: "http with deferred reference", serverName: "linked", server: `{"type":"http","url":"https://api.example/mcp","headers":{"Authorization":"Bearer ${UNSET_HOST_TOKEN}"}}`},
+		{name: "empty object", serverName: "empty", server: `{}`},
+		{name: "empty name", serverName: "  ", server: `{}`, wantErr: true},
+		{name: "null", serverName: "null", server: `null`, wantErr: true},
+		{name: "array", serverName: "array", server: `[1]`, wantErr: true},
+		{name: "string args", serverName: "string-args", server: `{"command":"run","args":"not-an-array"}`, wantErr: true},
+		{name: "numeric env", serverName: "numeric-env", server: `{"command":"run","env":123}`, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateServerJSON(tc.serverName, json.RawMessage(tc.server))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateServerJSON(%q) error = %v, wantErr %v", tc.server, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // A worktree whose copy of the layer differs from the authorized bytes is a
 // change, however it arrived there, and it stays restricted: the size and
 // digest comparison is on the FILE, not on the repository it sits in. The edit

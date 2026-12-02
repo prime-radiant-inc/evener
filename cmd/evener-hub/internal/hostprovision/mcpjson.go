@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
@@ -154,6 +155,11 @@ func MergeGlobalMCPServers(configRoot string, incoming []MCPServerUpdate) ([]Use
 			outcome.Action = actionFailed
 			outcome.Reason = "server entry is not valid JSON"
 		default:
+			if err := mcpconfig.ValidateServerJSON(update.Name, update.RawJSON); err != nil {
+				outcome.Action = actionFailed
+				outcome.Reason = err.Error()
+				break
+			}
 			existing, ok := servers[update.Name]
 			if !ok {
 				servers[update.Name] = update.RawJSON
