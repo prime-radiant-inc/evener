@@ -82,7 +82,7 @@ func ReadUserSkills(configRoot string) ([]LocalSkill, []string, error) {
 				continue
 			}
 		}
-		files, treeErr := readSkillTree(walkRoot)
+		files, treeErr := readSkillTree(walkRoot, false)
 		if treeErr != nil {
 			warnings = append(warnings, fmt.Sprintf("skill %q: %v", name, treeErr))
 			continue
@@ -119,7 +119,41 @@ func immediateChildDirectory(root string, entry os.DirEntry) (bool, error) {
 	return info.IsDir(), nil
 }
 
-func readSkillTree(root string) ([]SkillFile, error) {
+// ReadUserSkillFiles returns one user skill's files with their contents, for
+// the provisioning payload. It applies the same admission rules as
+// ReadUserSkills: an immediate-child directory symlink is followed, a root
+// SKILL.md symlink is admitted, and any other symlink, special file, oversize
+// file, oversize total, too many files, or too-deep path is an error rather
+// than a silently partial skill.
+func ReadUserSkillFiles(configRoot, name string) ([]SkillFile, error) {
+	if !validSkillName(name) {
+		return nil, fmt.Errorf("skill %q: name must be a single path component using [A-Za-z0-9._-]", name)
+	}
+	walkRoot := filepath.Join(configRoot, "skills", name)
+	info, err := os.Lstat(walkRoot)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("skill %q does not exist", name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read skill %q: %w", name, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		walkRoot, err = filepath.EvalSymlinks(walkRoot)
+		if err != nil {
+			return nil, fmt.Errorf("read skill %q: %w", name, err)
+		}
+	}
+	files, err := readSkillTree(walkRoot, true)
+	if err != nil {
+		return nil, fmt.Errorf("read skill %q: %w", name, err)
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("skill %q has no files", name)
+	}
+	return files, nil
+}
+
+func readSkillTree(root string, withContent bool) ([]SkillFile, error) {
 	var files []SkillFile
 	var total int64
 	err := filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
@@ -169,11 +203,15 @@ func readSkillTree(root string) ([]SkillFile, error) {
 		if total > MaxSkillTotalBytes {
 			return fmt.Errorf("skill exceeds %d total bytes", MaxSkillTotalBytes)
 		}
-		files = append(files, SkillFile{
+		file := SkillFile{
 			RelPath:    rel,
 			Executable: info.Mode().Perm()&0o111 != 0,
 			SHA256:     SHA256Hex(data),
-		})
+		}
+		if withContent {
+			file.Content = data
+		}
+		files = append(files, file)
 		return nil
 	})
 	if err != nil {

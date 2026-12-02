@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -81,7 +82,15 @@ type provisionPlanFixture struct {
 	calls       func() []hostAdminCall
 	creds       *credentials.Store
 	configRoot  string
+	manager     *hubHostManager
+	hostEntry   hostreg.Host
+	store       *hostops.Store
+	storePath   string
 }
+
+// provisionPlanOption adjusts the fixture's manager config before it is
+// constructed, so a worker fixture can add the durable operation store.
+type provisionPlanOption func(*hubcore.WebConfig, *provisionPlanFixture)
 
 func newProvisionPlanFixture(t *testing.T, online bool, inspect appwire.HostProvisionInspectResponse) *provisionPlanFixture {
 	t.Helper()
@@ -113,6 +122,7 @@ func newProvisionPlanFixtureWithRemote(
 	client *appwire.Client,
 	calls func() []hostAdminCall,
 	handshake func(string, *appwire.Client) (appwire.InitializeResponse, bool),
+	options ...provisionPlanOption,
 ) *provisionPlanFixture {
 	t.Helper()
 	source := appsource.NewRemoteHubSource("m4", nil, func(context.Context, string) (*appwire.Client, error) {
@@ -130,7 +140,7 @@ func newProvisionPlanFixtureWithRemote(
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
 	}
-	manager := newHubHostManager(sources, nil, hubcore.WebConfig{
+	cfg := hubcore.WebConfig{
 		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
 			if !online || host != "m4" {
 				return nil, false
@@ -138,7 +148,12 @@ func newProvisionPlanFixtureWithRemote(
 			return client, true
 		},
 		RemoteHostHandshake: handshake,
-	}, "", hosts, nil)
+	}
+	fixture := &provisionPlanFixture{}
+	for _, option := range options {
+		option(&cfg, fixture)
+	}
+	manager := newHubHostManager(sources, nil, cfg, "", hosts, nil)
 	admin := newHubHostAdminController(newRecordingBroadcaster(), hosts, sources)
 
 	dir := t.TempDir()
@@ -194,20 +209,21 @@ func newProvisionPlanFixtureWithRemote(
 	seedPlanPlugins(t, pluginRoot)
 	pluginsController := &hubPluginsController{mgr: plugins.NewManager(pluginRoot), launchConfigRoot: configRoot}
 
-	return &provisionPlanFixture{
-		provisioner: &hubHostProvisioner{
-			hosts:      manager,
-			admin:      admin,
-			instances:  instances,
-			plugins:    pluginsController,
-			agentsDoc:  newAgentsDocStore(agentsDocPath(configRoot)),
-			creds:      creds,
-			configRoot: configRoot,
-		},
-		calls:      calls,
+	fixture.provisioner = &hubHostProvisioner{
+		hosts:      manager,
+		admin:      admin,
+		instances:  instances,
+		plugins:    pluginsController,
+		agentsDoc:  newAgentsDocStore(agentsDocPath(configRoot)),
 		creds:      creds,
 		configRoot: configRoot,
 	}
+	fixture.calls = calls
+	fixture.creds = creds
+	fixture.configRoot = configRoot
+	fixture.manager = manager
+	fixture.hostEntry = hosts.All()[0]
+	return fixture
 }
 
 // seedPlanPlugins writes one portable git marketplace with one installed

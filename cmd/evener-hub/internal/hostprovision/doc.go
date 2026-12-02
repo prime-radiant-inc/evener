@@ -22,4 +22,8 @@ const (
 	MaxCommandFileBytes = 512 << 10
 	// MaxApplyConfigBytes bounds one applyConfig request payload.
 	MaxApplyConfigBytes = 16 << 20
+	// SkillBatchTargetBytes is the content budget one applyConfig batch of
+	// skills aims for. It stays below MaxApplyConfigBytes so base64 and JSON
+	// framing overhead cannot push a batch over the wire bound.
+	SkillBatchTargetBytes = 12 << 20
 )

@@ -1,11 +1,267 @@
 package hostprovision
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 )
+
+// LaunchMergeOutcome records what one portable launch field's merge did.
+// Action uses the wire's ProvisionResultAction vocabulary.
+type LaunchMergeOutcome struct {
+	Field  string
+	Action string
+	Reason string
+}
+
+const launchFieldConflictReason = "the host already sets a different value for this field"
+
+// MergePortableLaunchLayer overlays the selected portable launch defaults onto
+// the host's layer. Only fields the caller selected are considered, and a
+// field the host already sets differently is written only when its own
+// overwrite flag is set. Host-local path lists and file-backed prompt paths in
+// remote are never touched: a different machine's paths cannot be resolved
+// here, and the only way a prompt path is cleared is the deliberate
+// file-backed -> inline switch, whose inline text replaces the file the host
+// would otherwise read.
+func MergePortableLaunchLayer(
+	remote, local launchconfig.Layer,
+	selectedFields, overwriteFields map[string]bool,
+) (launchconfig.Layer, []LaunchMergeOutcome) {
+	portable := PortableLayerSubset(local)
+	merged := remote
+	var outcomes []LaunchMergeOutcome
+	appendOutcome := func(outcome LaunchMergeOutcome, apply bool, set func()) {
+		if apply {
+			set()
+		}
+		outcomes = append(outcomes, outcome)
+	}
+
+	for _, field := range []struct {
+		name   string
+		local  string
+		remote string
+		set    func(string)
+	}{
+		{"model", portable.Model, merged.Model, func(v string) { merged.Model = v }},
+		{"fast_cheap_model", portable.FastCheapModel, merged.FastCheapModel, func(v string) { merged.FastCheapModel = v }},
+		{"agent", portable.Agent, merged.Agent, func(v string) { merged.Agent = v }},
+		{"reasoning_effort", portable.ReasoningEffort, merged.ReasoningEffort, func(v string) { merged.ReasoningEffort = v }},
+		{"context_strategy", portable.ContextStrategy, merged.ContextStrategy, func(v string) { merged.ContextStrategy = v }},
+		{"openai_responses_continuation", portable.OpenAIResponsesContinuation, merged.OpenAIResponsesContinuation, func(v string) { merged.OpenAIResponsesContinuation = v }},
+		{"provider_idle_timeout", portable.ProviderIdleTimeout, merged.ProviderIdleTimeout, func(v string) { merged.ProviderIdleTimeout = v }},
+		{"sandbox", portable.Sandbox, merged.Sandbox, func(v string) { merged.Sandbox = v }},
+		{"commit_provenance", portable.CommitProvenance, merged.CommitProvenance, func(v string) { merged.CommitProvenance = v }},
+		{"export_atif_provider_handles", portable.ExportATIFProviderHandles, merged.ExportATIFProviderHandles, func(v string) { merged.ExportATIFProviderHandles = v }},
+		{"system_prompt_mode", portable.SystemPromptMode, merged.SystemPromptMode, func(v string) { merged.SystemPromptMode = v }},
+		{"system_prompt_append_mode", portable.SystemPromptAppendMode, merged.SystemPromptAppendMode, func(v string) { merged.SystemPromptAppendMode = v }},
+	} {
+		if !selectedFields[field.name] || strings.TrimSpace(field.local) == "" {
+			continue
+		}
+		outcome, apply := planLaunchMerge(field.name, field.local, field.remote, field.remote != "", selectedFields, overwriteFields)
+		appendOutcome(outcome, apply, func() { field.set(field.local) })
+	}
+
+	for _, field := range []struct {
+		name   string
+		local  *int
+		remote *int
+		set    func(*int)
+	}{
+		{"compact_at_percent", portable.CompactAtPercent, merged.CompactAtPercent, func(v *int) { merged.CompactAtPercent = v }},
+		{"max_rounds", portable.MaxRounds, merged.MaxRounds, func(v *int) { merged.MaxRounds = v }},
+		{"max_subagent_depth", portable.MaxSubagentDepth, merged.MaxSubagentDepth, func(v *int) { merged.MaxSubagentDepth = v }},
+		{"max_concurrent_delegate_turns", portable.MaxConcurrentDelegateTurns, merged.MaxConcurrentDelegateTurns, func(v *int) { merged.MaxConcurrentDelegateTurns = v }},
+		{"max_retained_terminal", portable.MaxRetainedTerminal, merged.MaxRetainedTerminal, func(v *int) { merged.MaxRetainedTerminal = v }},
+		{"app_replay_size", portable.AppReplaySize, merged.AppReplaySize, func(v *int) { merged.AppReplaySize = v }},
+	} {
+		if !selectedFields[field.name] || field.local == nil {
+			continue
+		}
+		outcome, apply := planLaunchMerge(field.name, *field.local, derefInt(field.remote), field.remote != nil, selectedFields, overwriteFields)
+		appendOutcome(outcome, apply, func() { field.set(cloneInt(field.local)) })
+	}
+
+	for _, field := range []struct {
+		name   string
+		local  *bool
+		remote *bool
+		set    func(*bool)
+	}{
+		{"sandbox_net", portable.SandboxNet, merged.SandboxNet, func(v *bool) { merged.SandboxNet = v }},
+		{"non_interactive", portable.NonInteractive, merged.NonInteractive, func(v *bool) { merged.NonInteractive = v }},
+		{"memory_enabled", portable.MemoryEnabled, merged.MemoryEnabled, func(v *bool) { merged.MemoryEnabled = v }},
+		{"verbose", portable.Verbose, merged.Verbose, func(v *bool) { merged.Verbose = v }},
+		{"api_log", portable.APILog, merged.APILog, func(v *bool) { merged.APILog = v }},
+	} {
+		if !selectedFields[field.name] || field.local == nil {
+			continue
+		}
+		outcome, apply := planLaunchMerge(field.name, *field.local, derefBool(field.remote), field.remote != nil, selectedFields, overwriteFields)
+		appendOutcome(outcome, apply, func() { field.set(cloneBool(field.local)) })
+	}
+
+	if selectedFields["model_fallbacks"] && portable.ModelFallbacks != nil {
+		switch {
+		case merged.ModelFallbacks != nil && slices.Equal(*merged.ModelFallbacks, *portable.ModelFallbacks):
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: actionUnchanged})
+		case merged.ModelFallbacks == nil:
+			merged.ModelFallbacks = cloneStringSlice(portable.ModelFallbacks)
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: actionAdded})
+		case overwriteFields["model_fallbacks"]:
+			merged.ModelFallbacks = cloneStringSlice(portable.ModelFallbacks)
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: actionUpdated})
+		default:
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "model_fallbacks", Action: actionSkipped, Reason: launchFieldConflictReason})
+		}
+	}
+
+	if selectedFields["system_prompt_text"] && strings.TrimSpace(portable.SystemPromptText) != "" {
+		// Inline text replaces a file-backed prompt only under an explicit
+		// overwrite. The path and the legacy append list name files on the
+		// host, so they are cleared together with the switch to inline.
+		switch {
+		case merged.SystemPromptMode == "inline" && merged.SystemPromptText == portable.SystemPromptText:
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: actionUnchanged})
+		case merged.SystemPromptText == "" && merged.SystemPromptMode != "file":
+			merged.SystemPromptText = portable.SystemPromptText
+			merged.SystemPromptMode = "inline"
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: actionAdded})
+		case overwriteFields["system_prompt_text"]:
+			merged.SystemPromptText = portable.SystemPromptText
+			merged.SystemPromptMode = "inline"
+			merged.SystemPromptFile = ""
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: actionUpdated})
+		default:
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_text", Action: actionSkipped, Reason: launchFieldConflictReason})
+		}
+	}
+
+	if selectedFields["system_prompt_append_text"] && strings.TrimSpace(portable.SystemPromptAppendText) != "" {
+		switch {
+		case merged.SystemPromptAppendMode == "inline" && merged.SystemPromptAppendText == portable.SystemPromptAppendText:
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: actionUnchanged})
+		case merged.SystemPromptAppendText == "" && merged.SystemPromptAppendFile == "" && len(merged.SystemPromptAppend) == 0:
+			merged.SystemPromptAppendText = portable.SystemPromptAppendText
+			merged.SystemPromptAppendMode = "inline"
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: actionAdded})
+		case overwriteFields["system_prompt_append_text"]:
+			merged.SystemPromptAppendText = portable.SystemPromptAppendText
+			merged.SystemPromptAppendMode = "inline"
+			merged.SystemPromptAppendFile = ""
+			merged.SystemPromptAppend = nil
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: actionUpdated})
+		default:
+			outcomes = append(outcomes, LaunchMergeOutcome{Field: "system_prompt_append_text", Action: actionSkipped, Reason: launchFieldConflictReason})
+		}
+	}
+
+	if selectedFields["env"] && len(portable.Env) > 0 {
+		if merged.Env == nil {
+			merged.Env = make(map[string]string, len(portable.Env))
+		} else {
+			merged.Env = maps.Clone(merged.Env)
+		}
+		keys := make([]string, 0, len(portable.Env))
+		for key := range portable.Env {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		added, updated, unchanged, skipped := 0, 0, 0, 0
+		for _, key := range keys {
+			remoteValue, ok := merged.Env[key]
+			switch {
+			case !ok:
+				merged.Env[key] = portable.Env[key]
+				added++
+			case remoteValue == portable.Env[key]:
+				unchanged++
+			case overwriteFields["env"]:
+				merged.Env[key] = portable.Env[key]
+				updated++
+			default:
+				skipped++
+			}
+		}
+		action := actionUnchanged
+		reason := ""
+		switch {
+		case updated > 0:
+			action = actionUpdated
+		case added > 0:
+			action = actionAdded
+		case skipped > 0:
+			action = actionSkipped
+			reason = "the host already sets a different value for an environment key"
+		}
+		outcomes = append(outcomes, LaunchMergeOutcome{Field: "env", Action: action, Reason: reason})
+	}
+
+	return merged, outcomes
+}
+
+// planLaunchMerge decides one scalar field's outcome. apply reports whether
+// the local value should be written.
+func planLaunchMerge[T comparable](
+	field string, local, remote T, remoteSet bool,
+	selectedFields, overwriteFields map[string]bool,
+) (LaunchMergeOutcome, bool) {
+	if !selectedFields[field] {
+		return LaunchMergeOutcome{}, false
+	}
+	switch {
+	case remoteSet && remote == local:
+		return LaunchMergeOutcome{Field: field, Action: actionUnchanged}, false
+	case !remoteSet:
+		return LaunchMergeOutcome{Field: field, Action: actionAdded}, true
+	case overwriteFields[field]:
+		return LaunchMergeOutcome{Field: field, Action: actionUpdated}, true
+	default:
+		return LaunchMergeOutcome{Field: field, Action: actionSkipped, Reason: launchFieldConflictReason}, false
+	}
+}
+
+func derefInt(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
+func derefBool(value *bool) bool {
+	if value == nil {
+		return false
+	}
+	return *value
+}
+
+func cloneInt(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func cloneBool(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func cloneStringSlice(value *[]string) *[]string {
+	if value == nil {
+		return nil
+	}
+	copied := append([]string(nil), (*value)...)
+	return &copied
+}
 
 // PortableLayerSubset copies the launch defaults that describe agent
 // behavior onto a layer a host can safely accept. Host-local paths and

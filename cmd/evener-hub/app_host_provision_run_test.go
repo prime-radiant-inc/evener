@@ -8,17 +8,21 @@ package hub
 // the record `interrupted` while preserving the report already flushed.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
@@ -71,6 +75,10 @@ func newProvisionRunFixture(t *testing.T, online bool) *provisionRunFixture {
 		HubBootID: "test-boot",
 	}, configPath, registry, nil)
 	admin := newHubHostAdminController(newRecordingBroadcaster(), registry, sources)
+	// The admission tests exercise the run's fences, not the six-step worker;
+	// a no-op worker keeps their background record on the lifecycle shape they
+	// assert. The worker itself is covered by the TestProvisionWorker_ tests.
+	manager.testOnlyProvisionWork = func(context.Context, string) {}
 	return &provisionRunFixture{
 		provisioner: &hubHostProvisioner{hosts: manager, admin: admin},
 		manager:     manager,
@@ -366,5 +374,616 @@ func TestProvisionRun_RefusesBridgeOrigin(t *testing.T) {
 	}
 	if got := len(m.cfg.hosts.All()); got != 1 {
 		t.Fatalf("the refused bridge run mutated the host set: %d hosts, want 1", got)
+	}
+}
+
+// newProvisionWorkerFixture is a plan fixture wired to a durable operation
+// store, so the ordered worker can be exercised through the real admission
+// path and its record read back from disk.
+func newProvisionWorkerFixture(
+	t *testing.T, handle func(method string, params json.RawMessage) hostAdminReply,
+) (*provisionPlanFixture, string) {
+	t.Helper()
+	client, calls, _ := newScriptedAdminClient(t, handle)
+	var storePath string
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, calls, nil,
+		func(cfg *hubcore.WebConfig, f *provisionPlanFixture) {
+			storePath = hostops.StorePath(t.TempDir())
+			store, err := hostops.Open(storePath, hostops.RetentionPolicy{})
+			if err != nil {
+				t.Fatalf("hostops.Open: %v", err)
+			}
+			cfg.RemoteHostOpsStore = store
+			cfg.HubBootID = "test-boot"
+			f.store = store
+		})
+	fixture.storePath = storePath
+	return fixture, storePath
+}
+
+// runProvisionSelections admits one worker run and waits for its terminal
+// state.
+func runProvisionSelections(
+	t *testing.T, fixture *provisionPlanFixture, operationID string, selections []appwire.ProvisionSelection,
+) hostops.Record {
+	t.Helper()
+	resp, err := fixture.provisioner.Run(context.Background(), appwire.HostProvisionRunParams{
+		Name:          fixture.hostEntry.Name,
+		OperationID:   operationID,
+		Generation:    fixture.hostEntry.Generation,
+		IncarnationID: fixture.hostEntry.IncarnationID,
+		Selections:    selections,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return waitProvisionTerminal(t, fixture.store, resp.ID)
+}
+
+func waitProvisionTerminal(t *testing.T, store *hostops.Store, id string) hostops.Record {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		record, ok := store.Record(id)
+		if ok {
+			switch record.State {
+			case hostops.StateComplete, hostops.StateFailed, hostops.StateInterrupted:
+				return record
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("provision operation %s did not settle; last record = %+v", id, record)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func workerResult(id string, category appwire.ProvisionCategory, label string, action appwire.ProvisionResultAction) appwire.ProvisionItemResult {
+	return appwire.ProvisionItemResult{ID: id, Category: category, Label: label, Action: action}
+}
+
+// methodIndex is the first call index for method, or -1.
+func methodIndex(calls []hostAdminCall, method string) int {
+	for i, call := range calls {
+		if call.method == method {
+			return i
+		}
+	}
+	return -1
+}
+
+// assertCountsMatchItems pins the report's invariant: aggregate counts equal
+// the per-item outcomes.
+func assertCountsMatchItems(t *testing.T, report *appwire.ProvisionReport) {
+	t.Helper()
+	if report == nil {
+		t.Fatal("the provision record carries no report")
+	}
+	counts := map[appwire.ProvisionResultAction]int{}
+	for _, item := range report.Items {
+		counts[item.Action]++
+	}
+	if report.Added != counts[appwire.ProvisionResultAdded] ||
+		report.Updated != counts[appwire.ProvisionResultUpdated] ||
+		report.Unchanged != counts[appwire.ProvisionResultUnchanged] ||
+		report.Skipped != counts[appwire.ProvisionResultSkipped] ||
+		report.Failed != counts[appwire.ProvisionResultFailed] ||
+		report.ActionNeeded != counts[appwire.ProvisionResultActionNeeded] {
+		t.Fatalf("aggregate counts do not match the items: %+v", report)
+	}
+}
+
+func recordItem(t *testing.T, report *appwire.ProvisionReport, id string) appwire.ProvisionItemResult {
+	t.Helper()
+	for _, item := range report.Items {
+		if item.ID == id {
+			return item
+		}
+	}
+	t.Fatalf("the report has no item %q: %+v", id, report.Items)
+	return appwire.ProvisionItemResult{}
+}
+
+// TestProvisionWorker_ExecutesInDependencyOrderAndSkipsFailedPrerequisites
+// pins the six-step order and the provider->credential dependency: a provider
+// the host refuses leaves its credential skipped without a status read or a
+// conditional write, while independent items still run.
+func TestProvisionWorker_ExecutesInDependencyOrderAndSkipsFailedPrerequisites(t *testing.T) {
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerHostProvisionApplyConfig:
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(params, &applied); err != nil {
+				t.Errorf("decode applyConfig: %v", err)
+			}
+			var results []appwire.ProvisionItemResult
+			if applied.ProvidersTOML != "" {
+				results = append(results,
+					workerResult("provider:lunaroute", appwire.ProvisionCategoryProviders, "lunaroute", appwire.ProvisionResultAdded),
+					appwire.ProvisionItemResult{
+						ID: "provider:shadowed-key", Category: appwire.ProvisionCategoryProviders, Label: "shadowed-key",
+						Action: appwire.ProvisionResultFailed, Reason: "the host refused this provider entry",
+					})
+			}
+			for _, server := range applied.MCPServers {
+				results = append(results, workerResult("mcp:"+server.Name, appwire.ProvisionCategoryUserFiles, server.Name, appwire.ProvisionResultAdded))
+			}
+			return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: results}}
+		case appwire.MethodEvenerAuthStatus:
+			return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "none"}}
+		case appwire.MethodEvenerAuthApiKeyConditionalSet:
+			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: "added"}}
+		case appwire.MethodEvenerMarketplaceList:
+			return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+		case appwire.MethodEvenerMarketplaceAdd:
+			return hostAdminReply{result: appwire.MarketplaceListResponse{}}
+		case appwire.MethodEvenerPluginList:
+			return hostAdminReply{result: appwire.PluginListResponse{}}
+		case appwire.MethodEvenerPluginInstall:
+			return hostAdminReply{result: appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
+				{Plugin: "p", Marketplace: "m", Enabled: true},
+			}}}
+		case appwire.MethodEvenerSettingsAgentsDocGet:
+			return hostAdminReply{result: appwire.AgentsDocResponse{Exists: false}}
+		case appwire.MethodEvenerSettingsAgentsDocSet:
+			return hostAdminReply{result: appwire.AgentsDocResponse{Exists: true}}
+		case appwire.MethodEvenerLaunchGetLayer:
+			return hostAdminReply{result: appwire.LaunchConfigLayer{}}
+		case appwire.MethodEvenerLaunchSetLayer:
+			return hostAdminReply{result: appwire.LaunchConfigResolved{}}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+	fixture, _ := newProvisionWorkerFixture(t, handle)
+	if err := fixture.creds.Set("shadowed-key", "sk-shadowed-dependency"); err != nil {
+		t.Fatalf("seed dependent credential: %v", err)
+	}
+	record := runProvisionSelections(t, fixture, "worker-order", []appwire.ProvisionSelection{
+		{ID: "provider:lunaroute"},
+		{ID: "provider:shadowed-key"},
+		{ID: "cred:lunaroute"},
+		{ID: "cred:shadowed-key"},
+		{ID: "marketplace:m"},
+		{ID: "plugin:p@m"},
+		{ID: "agents-doc"},
+		{ID: "launch:model"},
+		{ID: "mcp:local"},
+	})
+	if record.State != hostops.StateFailed {
+		t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+	}
+
+	calls := fixture.calls()
+	firstApply, lastApply := -1, -1
+	for i, call := range calls {
+		if call.method != appwire.MethodEvenerHostProvisionApplyConfig {
+			continue
+		}
+		if firstApply < 0 {
+			firstApply = i
+		}
+		lastApply = i
+	}
+	ordered := []struct {
+		name  string
+		index int
+	}{
+		{"providers applyConfig", firstApply},
+		{"auth/status", methodIndex(calls, appwire.MethodEvenerAuthStatus)},
+		{"marketplace/list", methodIndex(calls, appwire.MethodEvenerMarketplaceList)},
+		{"plugin/list", methodIndex(calls, appwire.MethodEvenerPluginList)},
+		{"plugin/install", methodIndex(calls, appwire.MethodEvenerPluginInstall)},
+		{"agentsDoc/get", methodIndex(calls, appwire.MethodEvenerSettingsAgentsDocGet)},
+		{"launch/getLayer", methodIndex(calls, appwire.MethodEvenerLaunchGetLayer)},
+		{"launch/setLayer", methodIndex(calls, appwire.MethodEvenerLaunchSetLayer)},
+		{"user-files applyConfig", lastApply},
+	}
+	for i := 1; i < len(ordered); i++ {
+		if ordered[i-1].index < 0 || ordered[i].index < 0 {
+			t.Fatalf("%s was not called: %+v", ordered[i].name, ordered)
+		}
+		if ordered[i-1].index >= ordered[i].index {
+			t.Fatalf("call order is wrong: %s at %d, then %s at %d",
+				ordered[i-1].name, ordered[i-1].index, ordered[i].name, ordered[i].index)
+		}
+	}
+	if firstApply == lastApply {
+		t.Fatal("user files did not get their own applyConfig call after the provider call")
+	}
+
+	for _, call := range calls {
+		var provider string
+		switch call.method {
+		case appwire.MethodEvenerAuthStatus:
+			var params appwire.AuthStatusParams
+			if err := json.Unmarshal(call.params, &params); err != nil {
+				t.Errorf("decode auth/status: %v", err)
+			}
+			provider = params.Provider
+		case appwire.MethodEvenerAuthApiKeyConditionalSet:
+			var params appwire.ApiKeyConditionalSetParams
+			if err := json.Unmarshal(call.params, &params); err != nil {
+				t.Errorf("decode conditionalSet: %v", err)
+			}
+			provider = params.Provider
+		default:
+			continue
+		}
+		if provider == "shadowed-key" {
+			t.Fatalf("the worker dialed the credential of a failed provider: %s %+v", call.method, call.params)
+		}
+	}
+
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if item := recordItem(t, report, "provider:shadowed-key"); item.Action != appwire.ProvisionResultFailed {
+		t.Fatalf("provider:shadowed-key action = %q, want failed", item.Action)
+	}
+	if item := recordItem(t, report, "cred:shadowed-key"); item.Action != appwire.ProvisionResultSkipped {
+		t.Fatalf("cred:shadowed-key action = %q, want skipped", item.Action)
+	}
+	for _, id := range []string{"cred:lunaroute", "agents-doc", "launch:model", "mcp:local", "marketplace:m", "plugin:p@m"} {
+		if item := recordItem(t, report, id); item.Action != appwire.ProvisionResultAdded {
+			t.Fatalf("%s action = %q, want added", id, item.Action)
+		}
+	}
+	if report.Failed != 1 || report.Skipped != 1 {
+		t.Fatalf("report = %+v, want exactly one failed and one skipped item", report)
+	}
+}
+
+// TestProvisionWorker_MultiSkillBatchingUnder12MiB pins Review Focus #1: five
+// skills that together exceed the batch target travel in more than one bundle
+// write, each batch stays under the batch target and the wire bound, and every
+// skill still lands.
+func TestProvisionWorker_MultiSkillBatchingUnder12MiB(t *testing.T) {
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		if method != appwire.MethodEvenerHostProvisionApplyConfig {
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		var applied appwire.HostProvisionApplyConfigParams
+		if err := json.Unmarshal(params, &applied); err != nil {
+			t.Errorf("decode applyConfig: %v", err)
+		}
+		var results []appwire.ProvisionItemResult
+		for _, skill := range applied.Skills {
+			results = append(results, workerResult("skill:"+skill.Name, appwire.ProvisionCategoryUserFiles, skill.Name, appwire.ProvisionResultAdded))
+		}
+		return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: results}}
+	}
+	fixture, _ := newProvisionWorkerFixture(t, handle)
+
+	const skillCount = 5
+	const fileCount = 5
+	block := bytes.Repeat([]byte{'x'}, hostprovision.MaxSkillFileBytes)
+	var selections []appwire.ProvisionSelection
+	for i := range skillCount {
+		name := fmt.Sprintf("bulk-%d", i)
+		dir := filepath.Join(fixture.configRoot, "skills", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("bulk skill\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for f := range fileCount {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("part-%d.bin", f)), block, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		selections = append(selections, appwire.ProvisionSelection{ID: "skill:" + name})
+	}
+	record := runProvisionSelections(t, fixture, "worker-skill-batches", selections)
+	if record.State != hostops.StateComplete {
+		t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+	}
+
+	batches := 0
+	for _, call := range fixture.calls() {
+		if call.method != appwire.MethodEvenerHostProvisionApplyConfig {
+			continue
+		}
+		var applied appwire.HostProvisionApplyConfigParams
+		if err := json.Unmarshal(call.params, &applied); err != nil {
+			t.Fatalf("decode applyConfig: %v", err)
+		}
+		if len(applied.Skills) == 0 {
+			continue
+		}
+		batches++
+		encoded := 0
+		for _, skill := range applied.Skills {
+			for _, file := range skill.Files {
+				encoded += len(file.ContentBase64)
+			}
+		}
+		if encoded > hostprovision.SkillBatchTargetBytes {
+			t.Fatalf("a skill batch carries %d encoded bytes, over the %d-byte target", encoded, hostprovision.SkillBatchTargetBytes)
+		}
+		if len(call.params) >= hostprovision.MaxApplyConfigBytes {
+			t.Fatalf("a skill batch is %d bytes, over the %d-byte wire bound", len(call.params), hostprovision.MaxApplyConfigBytes)
+		}
+	}
+	if batches < 2 {
+		t.Fatalf("five oversized skills traveled in %d bundle writes, want at least 2", batches)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if report.Added != skillCount {
+		t.Fatalf("report = %+v, want %d added skills", report, skillCount)
+	}
+	if len(record.Progress) < batches {
+		t.Fatalf("progress has %d entries for %d batches, want one flush per batch", len(record.Progress), batches)
+	}
+}
+
+// TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn pins the
+// credential table: a host store value is not touched without overwrite, an
+// overwrite goes through the conditional write with the observed source and
+// revision, host-side env/providers.toml sources are reported by the host, and
+// a Google credential JSON is sent only for a selected instance.
+func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testing.T) {
+	t.Run("store is skipped without overwrite and JSON is sent when selected", func(t *testing.T) {
+		handle := func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerAuthStatus:
+				var status appwire.AuthStatusParams
+				if err := json.Unmarshal(params, &status); err != nil {
+					t.Errorf("decode auth/status: %v", err)
+				}
+				switch status.Provider {
+				case "lunaroute":
+					return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "store", HasStoredFile: true, ConfigRevision: "rev-1"}}
+				case "vertex-arc":
+					return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "none"}}
+				case "shadowed-key":
+					return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "env:SHADOWED_KEY"}}
+				}
+			case appwire.MethodEvenerAuthApiKeyConditionalSet:
+				return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{
+					Action: "skipped", Reason: "the host's environment supplies this credential",
+				}}
+			case appwire.MethodEvenerAuthCredentialJsonSet:
+				return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "store", HasStoredFile: true}}
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		fixture, _ := newProvisionWorkerFixture(t, handle)
+		if err := fixture.creds.Set("shadowed-key", "sk-shadowed-secret"); err != nil {
+			t.Fatalf("seed env-shadowed credential: %v", err)
+		}
+		record := runProvisionSelections(t, fixture, "worker-credential-skip", []appwire.ProvisionSelection{
+			{ID: "cred:lunaroute"},
+			{ID: "cred:vertex-arc"},
+			{ID: "cred:shadowed-key"},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		var conditionalLunaroute, conditionalShadowed, jsonSets int
+		for _, call := range fixture.calls() {
+			switch call.method {
+			case appwire.MethodEvenerAuthApiKeyConditionalSet:
+				var params appwire.ApiKeyConditionalSetParams
+				if err := json.Unmarshal(call.params, &params); err != nil {
+					t.Errorf("decode conditionalSet: %v", err)
+				}
+				switch params.Provider {
+				case "lunaroute":
+					conditionalLunaroute++
+				case "shadowed-key":
+					conditionalShadowed++
+					if params.ExpectedSource != "env:SHADOWED_KEY" {
+						t.Fatalf("conditionalSet ExpectedSource = %q, want the host's env source", params.ExpectedSource)
+					}
+				}
+			case appwire.MethodEvenerAuthCredentialJsonSet:
+				var params appwire.AuthCredentialJsonSetParams
+				if err := json.Unmarshal(call.params, &params); err != nil {
+					t.Errorf("decode credentialJson/set: %v", err)
+				}
+				jsonSets++
+				if params.Provider != "vertex-arc" || params.Value != planCredentialJSON {
+					t.Fatalf("credentialJson/set = %+v, want the selected vertex-arc JSON", params)
+				}
+			}
+		}
+		if conditionalLunaroute != 0 {
+			t.Fatal("the worker called conditionalSet for a host store value without overwrite")
+		}
+		if conditionalShadowed != 1 {
+			t.Fatalf("conditionalSet calls for the env-shadowed credential = %d, want 1 (the host reports the skip)", conditionalShadowed)
+		}
+		if jsonSets != 1 {
+			t.Fatalf("credentialJson/set calls = %d, want exactly the explicitly selected instance", jsonSets)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		if item := recordItem(t, report, "cred:lunaroute"); item.Action != appwire.ProvisionResultSkipped {
+			t.Fatalf("cred:lunaroute action = %q, want skipped", item.Action)
+		}
+		if item := recordItem(t, report, "cred:vertex-arc"); item.Action != appwire.ProvisionResultAdded {
+			t.Fatalf("cred:vertex-arc action = %q, want added", item.Action)
+		}
+		if item := recordItem(t, report, "cred:shadowed-key"); item.Action != appwire.ProvisionResultSkipped {
+			t.Fatalf("cred:shadowed-key action = %q, want the host's skipped verdict", item.Action)
+		}
+	})
+
+	t.Run("overwrite replaces a host store value", func(t *testing.T) {
+		handle := func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerAuthStatus:
+				return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "store", HasStoredFile: true, ConfigRevision: "rev-1"}}
+			case appwire.MethodEvenerAuthApiKeyConditionalSet:
+				var conditional appwire.ApiKeyConditionalSetParams
+				if err := json.Unmarshal(params, &conditional); err != nil {
+					t.Errorf("decode conditionalSet: %v", err)
+				}
+				if conditional.ExpectedSource != "store" || conditional.ExpectedRevision != "rev-1" {
+					t.Errorf("conditionalSet fences = (%q, %q), want (store, rev-1)", conditional.ExpectedSource, conditional.ExpectedRevision)
+				}
+				return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: "updated"}}
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		fixture, _ := newProvisionWorkerFixture(t, handle)
+		record := runProvisionSelections(t, fixture, "worker-credential-overwrite", []appwire.ProvisionSelection{
+			{ID: "cred:lunaroute", Overwrite: true},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		if item := recordItem(t, record.Provision, "cred:lunaroute"); item.Action != appwire.ProvisionResultUpdated {
+			t.Fatalf("cred:lunaroute action = %q, want updated", item.Action)
+		}
+	})
+
+	t.Run("unselected Google JSON is never sent", func(t *testing.T) {
+		handle := func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerAuthStatus:
+				var status appwire.AuthStatusParams
+				if err := json.Unmarshal(params, &status); err != nil {
+					t.Errorf("decode auth/status: %v", err)
+				}
+				if status.Provider == "vertex-arc" {
+					t.Error("the worker read the status of an unselected Google instance")
+				}
+				return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "store"}}
+			case appwire.MethodEvenerAuthCredentialJsonSet:
+				t.Error("the worker sent a Google credential JSON that was not selected")
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		fixture, _ := newProvisionWorkerFixture(t, handle)
+		record := runProvisionSelections(t, fixture, "worker-credential-unselected", []appwire.ProvisionSelection{
+			{ID: "cred:lunaroute"},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+	})
+}
+
+// TestProvisionWorker_BrokenRemoteProvidersIsolated pins Review Focus #3: a
+// host that refuses providers.toml still receives AGENTS.md and launch
+// defaults, and the report counts the partial work exactly.
+func TestProvisionWorker_BrokenRemoteProvidersIsolated(t *testing.T) {
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerHostProvisionApplyConfig:
+			return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: []appwire.ProvisionItemResult{{
+				ID: "provider:lunaroute", Category: appwire.ProvisionCategoryProviders, Label: "lunaroute",
+				Action: appwire.ProvisionResultFailed, Reason: "providers.toml writes are refused on this host",
+			}}}}
+		case appwire.MethodEvenerSettingsAgentsDocGet:
+			return hostAdminReply{result: appwire.AgentsDocResponse{Exists: false}}
+		case appwire.MethodEvenerSettingsAgentsDocSet:
+			return hostAdminReply{result: appwire.AgentsDocResponse{Exists: true}}
+		case appwire.MethodEvenerLaunchGetLayer:
+			return hostAdminReply{result: appwire.LaunchConfigLayer{}}
+		case appwire.MethodEvenerLaunchSetLayer:
+			return hostAdminReply{result: appwire.LaunchConfigResolved{}}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+	fixture, _ := newProvisionWorkerFixture(t, handle)
+	record := runProvisionSelections(t, fixture, "worker-providers-refused", []appwire.ProvisionSelection{
+		{ID: "provider:lunaroute"},
+		{ID: "agents-doc"},
+		{ID: "launch:model"},
+	})
+	if record.State != hostops.StateFailed {
+		t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if report.Failed != 1 || report.Added != 2 || report.Skipped != 0 || report.Unchanged != 0 {
+		t.Fatalf("report = %+v, want one failed provider and two added items", report)
+	}
+	if item := recordItem(t, report, "provider:lunaroute"); item.Action != appwire.ProvisionResultFailed {
+		t.Fatalf("provider:lunaroute action = %q, want failed", item.Action)
+	}
+	for _, id := range []string{"agents-doc", "launch:model"} {
+		if item := recordItem(t, report, id); item.Action != appwire.ProvisionResultAdded {
+			t.Fatalf("%s action = %q, want added despite the provider failure", id, item.Action)
+		}
+	}
+}
+
+// TestProvisionWorker_OperationsJSONContainsZeroSecrets pins Review Focus #4:
+// secrets the run handles — the stored API key, a Google JSON private key, the
+// literal providers.toml key, and an mcp.json token — never reach
+// operations.json, even when the remote echoes them back in error messages.
+func TestProvisionWorker_OperationsJSONContainsZeroSecrets(t *testing.T) {
+	const privateKeySentinel = "PRIVATE-KEY-SENTINEL"
+	serviceAccount := `{"type":"service_account","client_email":"svc@example.com","private_key":"-----BEGIN PRIVATE KEY-----\n` +
+		privateKeySentinel + `\n-----END PRIVATE KEY-----\n","refresh_token":"` + planCredentialSecret + `"}`
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerHostProvisionApplyConfig:
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(params, &applied); err != nil {
+				t.Errorf("decode applyConfig: %v", err)
+			}
+			reason := "the host rejected the payload: " + string(params)
+			refusal := appwire.InternalError(reason)
+			return hostAdminReply{wireErr: &refusal}
+		case appwire.MethodEvenerAuthStatus:
+			return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "none"}}
+		case appwire.MethodEvenerAuthApiKeyConditionalSet:
+			var conditional appwire.ApiKeyConditionalSetParams
+			if err := json.Unmarshal(params, &conditional); err != nil {
+				t.Errorf("decode conditionalSet: %v", err)
+			}
+			refusal := appwire.InternalError("the host rejected the stored key " + conditional.Value)
+			return hostAdminReply{wireErr: &refusal}
+		case appwire.MethodEvenerAuthCredentialJsonSet:
+			var credential appwire.AuthCredentialJsonSetParams
+			if err := json.Unmarshal(params, &credential); err != nil {
+				t.Errorf("decode credentialJson/set: %v", err)
+			}
+			refusal := appwire.InternalError("the host rejected the credential JSON " + credential.Value)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+	fixture, storePath := newProvisionWorkerFixture(t, handle)
+	if err := fixture.creds.Set("vertex-arc", serviceAccount); err != nil {
+		t.Fatalf("seed service-account credential: %v", err)
+	}
+	record := runProvisionSelections(t, fixture, "worker-secret-hygiene", []appwire.ProvisionSelection{
+		{ID: "provider:shadowed-key"},
+		{ID: "cred:shadowed-key"},
+		{ID: "cred:lunaroute"},
+		{ID: "cred:vertex-arc"},
+		{ID: "mcp:local"},
+	})
+	if record.State != hostops.StateFailed {
+		t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+	}
+	raw, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read operations.json: %v", err)
+	}
+	for name, secret := range map[string]string{
+		"stored API key":              planAPIKeySecret,
+		"providers.toml literal key":  planProvidersSecret,
+		"Google JSON refresh token":   planCredentialSecret,
+		"Google JSON private key":     privateKeySentinel,
+		"mcp.json token":              planMCPEnvSecret,
+		"private key banner fragment": "BEGIN PRIVATE KEY",
+	} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("operations.json contains the %s", name)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package hostprovision
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -12,6 +13,44 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 )
+
+// SubsetProvidersTOML renders the providers.toml a host needs for the named
+// providers plus, when asked, the default provider and the top-level model
+// globs. The source layer is deep-cloned first, so the caller's own maps are
+// never shared with the returned bytes. Naming a provider the layer does not
+// hold is an error: a subset that silently omits one would apply a file the
+// plan never described.
+func SubsetProvidersTOML(src *registry.Layer, providers []string, includeDefault, includeGlobs bool) (string, error) {
+	if src == nil {
+		return "", errors.New("providers.toml is not loaded")
+	}
+	cloned := registry.CloneLayer(src)
+	subset := &registry.Layer{}
+	if len(providers) > 0 {
+		subset.Providers = make(map[string]registry.Provider, len(providers))
+		for _, name := range providers {
+			if strings.TrimSpace(name) == "" {
+				return "", errors.New("provider subset names an empty provider")
+			}
+			provider, ok := cloned.Providers[name]
+			if !ok {
+				return "", fmt.Errorf("provider %q is not in providers.toml", name)
+			}
+			subset.Providers[name] = provider
+		}
+	}
+	if includeDefault {
+		subset.Default = cloned.Default
+	}
+	if includeGlobs && len(cloned.TopGlobs) > 0 {
+		subset.TopGlobs = cloned.TopGlobs
+	}
+	data, err := registry.MarshalConfig(subset)
+	if err != nil {
+		return "", fmt.Errorf("render providers.toml subset: %w", err)
+	}
+	return string(data), nil
+}
 
 // Merge action values. They match the wire's ProvisionResultAction vocabulary
 // so a caller can map one to the other without a translation table.

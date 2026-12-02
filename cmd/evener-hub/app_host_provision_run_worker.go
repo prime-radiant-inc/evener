@@ -1,0 +1,1395 @@
+package hub
+
+// evener/host/provision/run's worker (spec §8): the ordered six-step execution
+// behind the durable record. Every step reads its local input at the moment it
+// runs — credentials are fetched just-in-time and never copied into the
+// record — and writes only secret-free results. Steps run in dependency order
+// (providers, credentials, marketplaces and plugins, AGENTS.md, portable launch
+// defaults, user files), a failed provider or marketplace skips its dependents
+// without dialing them, and the bounded report and its progress lines are
+// flushed after every category and every skill batch so an interrupted or
+// dropped run still shows what happened.
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
+	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/llm/registry"
+)
+
+// executeProvisionWork runs the six ordered steps for one persisted record and
+// settles it. The host gate is released by the caller on every path.
+func (p *hubHostProvisioner) executeProvisionWork(ctx context.Context, work provisionWork) {
+	ops := p.hosts.opsStore()
+	if ops == nil {
+		p.hosts.logf("provision operation %s: the host operation store is not configured, so the run cannot settle", work.record.ID)
+		return
+	}
+	entry, ok := p.hosts.liveHost(work.record.Host)
+	if !ok || p.admin == nil {
+		p.finishProvisionRun(ctx, ops, work.record.ID, appwire.ProvisionReport{},
+			"provision "+work.record.Host+" failed: the host is no longer registered")
+		return
+	}
+	remote, err := p.admin.remoteSourceFor(entry.Name)
+	if err != nil {
+		p.finishProvisionRun(ctx, ops, work.record.ID, appwire.ProvisionReport{},
+			p.sanitizeProvisionReason(err.Error()))
+		return
+	}
+
+	local, warnings := p.collectLocal(ctx)
+	state := &provisionRunState{
+		provisioner: p,
+		ctx:         ctx,
+		ops:         ops,
+		id:          work.record.ID,
+		remote:      remote,
+		host:        entry.Name,
+		work:        work,
+		local:       local,
+		done:        make(map[string]bool, len(work.selections)),
+	}
+	state.rememberLocalSecrets(local)
+	for _, warning := range warnings {
+		state.progress = append(state.progress, state.sanitize(warning))
+	}
+	state.recordUnknownSelections()
+	state.flush()
+
+	state.runProviders()
+	state.runCredentials()
+	state.runPlugins()
+	state.runAgentsDoc()
+	state.runLaunchDefaults()
+	state.runUserFiles()
+
+	state.finish()
+}
+
+// provisionRunState is one run's in-memory working set. Nothing here is
+// persisted except through flush's sanitized report and progress lines.
+type provisionRunState struct {
+	provisioner *hubHostProvisioner
+	ctx         context.Context
+	ops         *hostops.Store
+	id          string
+	remote      *appsource.RemoteHubSource
+	host        string
+	work        provisionWork
+	local       planLocalState
+
+	report       appwire.ProvisionReport
+	progress     []string
+	done         map[string]bool
+	secrets      []string
+	disconnected bool
+}
+
+// finish settles the record. Interruption wins over failure, which wins over
+// completion, and a dropped channel marks every unattempted selection skipped.
+func (s *provisionRunState) finish() {
+	if s.disconnected {
+		s.remainingSkipped("the host channel dropped before this item ran")
+	}
+	s.flush()
+	switch {
+	case s.ctx.Err() != nil:
+		s.provisioner.hosts.recordTerminal(s.id, hostops.StateInterrupted, false, operationsShutdownNote)
+	case s.disconnected || s.report.Failed > 0:
+		s.provisioner.hosts.recordTerminal(s.id, hostops.StateFailed, false, s.summary())
+	default:
+		s.provisioner.hosts.recordTerminal(s.id, hostops.StateComplete, true, s.summary())
+	}
+}
+
+func (s *provisionRunState) summary() string {
+	bound := hostops.BoundProvisionReport(s.report)
+	return fmt.Sprintf("provisioned %s: %d added, %d updated, %d unchanged, %d skipped, %d failed, %d action needed",
+		s.host, bound.Added, bound.Updated, bound.Unchanged, bound.Skipped, bound.Failed, bound.ActionNeeded)
+}
+
+// finishProvisionRun settles a run that could not even resolve its host.
+func (p *hubHostProvisioner) finishProvisionRun(
+	ctx context.Context, ops *hostops.Store, id string,
+	report appwire.ProvisionReport, message string,
+) {
+	bound := hostops.BoundProvisionReport(report)
+	if _, err := ops.Transition(id, hostops.StateRunning, func(record *hostops.Record) {
+		record.Provision = &bound
+	}); err != nil {
+		p.hosts.logf("provision operation %s: could not flush its report: %v", id, err)
+	}
+	if ctx.Err() != nil {
+		p.hosts.recordTerminal(id, hostops.StateInterrupted, false, operationsShutdownNote)
+		return
+	}
+	p.hosts.recordTerminal(id, hostops.StateFailed, false, p.sanitizeProvisionReason(message))
+}
+
+// sanitizeProvisionReason strips known secret values and URL credentials from
+// a message that may reach the durable record. It has no state to consult, so
+// callers that hold credentials use provisionRunState.sanitize instead.
+func (p *hubHostProvisioner) sanitizeProvisionReason(message string) string {
+	return scrubTextURLs(message)
+}
+
+// recordUnknownSelections counts selections that name no known item before any
+// step runs, so the report never silently loses one.
+func (s *provisionRunState) recordUnknownSelections() {
+	for _, selection := range s.work.selections {
+		if s.done[selection.ID] {
+			continue
+		}
+		if _, ok := provisionCategoryForSelection(selection.ID); ok {
+			continue
+		}
+		s.record(appwire.ProvisionItemResult{
+			ID:       selection.ID,
+			Category: appwire.ProvisionCategoryUserFiles,
+			Label:    selection.ID,
+			Action:   appwire.ProvisionResultFailed,
+			Reason:   "the selection names no provisioning item",
+		})
+	}
+}
+
+func provisionCategoryForSelection(id string) (appwire.ProvisionCategory, bool) {
+	switch {
+	case strings.HasPrefix(id, "provider:") || id == "provider-default" || id == "provider-globs":
+		return appwire.ProvisionCategoryProviders, true
+	case strings.HasPrefix(id, "cred:"):
+		return appwire.ProvisionCategoryCredentials, true
+	case strings.HasPrefix(id, "marketplace:") || strings.HasPrefix(id, "plugin:"):
+		return appwire.ProvisionCategoryPlugins, true
+	case id == "agents-doc":
+		return appwire.ProvisionCategoryAgentsDoc, true
+	case strings.HasPrefix(id, "launch:"):
+		return appwire.ProvisionCategoryLaunchDefaults, true
+	case strings.HasPrefix(id, "mcp:") || strings.HasPrefix(id, "skill:") || strings.HasPrefix(id, "command:"):
+		return appwire.ProvisionCategoryUserFiles, true
+	}
+	return "", false
+}
+
+// record adds one sanitized item and its aggregate count. A second result for
+// the same ID is ignored: one selection has one outcome.
+func (s *provisionRunState) record(item appwire.ProvisionItemResult) {
+	if s.done[item.ID] {
+		return
+	}
+	item.ID = s.sanitize(item.ID)
+	item.Label = s.sanitize(item.Label)
+	item.Reason = s.sanitize(item.Reason)
+	item.InstanceName = s.sanitize(item.InstanceName)
+	s.done[item.ID] = true
+	s.report.Items = append(s.report.Items, item)
+	switch item.Action {
+	case appwire.ProvisionResultAdded:
+		s.report.Added++
+	case appwire.ProvisionResultUpdated:
+		s.report.Updated++
+	case appwire.ProvisionResultUnchanged:
+		s.report.Unchanged++
+	case appwire.ProvisionResultSkipped:
+		s.report.Skipped++
+	case appwire.ProvisionResultFailed:
+		s.report.Failed++
+	case appwire.ProvisionResultActionNeeded:
+		s.report.ActionNeeded++
+	}
+}
+
+// flush writes the bounded report and the pending progress lines in one
+// transition. The store keeps the newest MaxProgressEntries lines.
+func (s *provisionRunState) flush() {
+	if len(s.report.Items) == 0 && len(s.progress) == 0 {
+		return
+	}
+	bound := hostops.BoundProvisionReport(s.report)
+	lines := s.progress
+	s.progress = nil
+	if _, err := s.ops.Transition(s.id, hostops.StateRunning, func(record *hostops.Record) {
+		record.Provision = &bound
+		now := time.Now().UTC()
+		for _, line := range lines {
+			record.Progress = append(record.Progress, hostops.ProgressEntry{TS: now, Message: line})
+		}
+	}); err != nil {
+		s.provisioner.hosts.logf("provision operation %s: could not flush progress: %v", s.id, err)
+	}
+}
+
+// remainingSkipped marks every selection without an outcome skipped.
+func (s *provisionRunState) remainingSkipped(reason string) {
+	for _, selection := range s.work.selections {
+		if s.done[selection.ID] {
+			continue
+		}
+		category, ok := provisionCategoryForSelection(selection.ID)
+		if !ok {
+			category = appwire.ProvisionCategoryUserFiles
+		}
+		label := selection.ID
+		if _, rest, found := strings.Cut(selection.ID, ":"); found {
+			label = rest
+		}
+		s.record(appwire.ProvisionItemResult{
+			ID:       selection.ID,
+			Category: category,
+			Label:    label,
+			Action:   appwire.ProvisionResultSkipped,
+			Reason:   reason,
+		})
+	}
+}
+
+// failed reports whether err ended the channel, and remembers that the
+// remaining work must settle failed.
+func (s *provisionRunState) failed(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isSessionUnavailableError(err) {
+		s.disconnected = true
+		return true
+	}
+	var wire appwire.WireError
+	if errors.As(err, &wire) && wire.Code == appwire.CodeUnavailable {
+		s.disconnected = true
+		return true
+	}
+	return s.disconnected
+}
+
+// interruption reports whether the controller is shutting down; every step
+// checks it between items.
+func (s *provisionRunState) interrupted() bool { return s.ctx.Err() != nil }
+
+// stop reports whether the worker must not start more remote work: either the
+// controller is shutting down or the host channel already dropped.
+func (s *provisionRunState) stop() bool { return s.interrupted() || s.disconnected }
+
+func (s *provisionRunState) call(params any, method string, out any) error {
+	return s.provisioner.remoteRead(s.ctx, s.remote, method, params, out)
+}
+
+// applyConfig sends one bundle write and indexes the per-item results.
+func (s *provisionRunState) applyConfig(params appwire.HostProvisionApplyConfigParams) (map[string]appwire.ProvisionItemResult, error) {
+	var resp appwire.HostProvisionApplyConfigResponse
+	if err := s.call(params, appwire.MethodEvenerHostProvisionApplyConfig, &resp); err != nil {
+		return nil, err
+	}
+	results := make(map[string]appwire.ProvisionItemResult, len(resp.Results))
+	for _, result := range resp.Results {
+		results[result.ID] = result
+	}
+	return results, nil
+}
+
+// applyResults records one outcome per expected item, failing the ones the
+// host did not answer for.
+func (s *provisionRunState) applyResults(expected []appwire.ProvisionItemResult, results map[string]appwire.ProvisionItemResult) {
+	for _, want := range expected {
+		result, ok := results[want.ID]
+		if !ok {
+			s.record(appwire.ProvisionItemResult{
+				ID: want.ID, Category: want.Category, Label: want.Label,
+				Action: appwire.ProvisionResultFailed,
+				Reason: "the host returned no result for this item",
+			})
+			continue
+		}
+		s.record(result)
+	}
+}
+
+// selectionsWithPrefix returns the selections whose IDs start with prefix.
+func (s *provisionRunState) selectionsWithPrefix(prefix string) []appwire.ProvisionSelection {
+	var out []appwire.ProvisionSelection
+	for _, selection := range s.work.selections {
+		if strings.HasPrefix(selection.ID, prefix) {
+			out = append(out, selection)
+		}
+	}
+	return out
+}
+
+func (s *provisionRunState) overwrite(id string) bool {
+	for _, selection := range s.work.selections {
+		if selection.ID == id {
+			return selection.Overwrite
+		}
+	}
+	return false
+}
+
+// rememberLocalSecrets collects every local value that must never appear in a
+// stored reason. Credential values are added just-in-time by runCredentials.
+func (s *provisionRunState) rememberLocalSecrets(local planLocalState) {
+	if local.layer != nil {
+		names := make([]string, 0, len(local.layer.Providers))
+		for name := range local.layer.Providers {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			s.rememberProviderSecrets(local.layer.Providers[name])
+		}
+	}
+	names := make([]string, 0, len(local.mcpServers))
+	for name := range local.mcpServers {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		s.rememberJSONSecrets(local.mcpServers[name])
+	}
+}
+
+func (s *provisionRunState) rememberProviderSecrets(provider registry.Provider) {
+	s.rememberSecret(provider.APIKey)
+	for _, value := range provider.CredentialHeaders {
+		s.rememberSecret(value)
+	}
+	for key, value := range provider.Headers {
+		if launchconfig.IsCredentialEnvKey(key) {
+			s.rememberSecret(value)
+		}
+	}
+	for key, value := range provider.Transport.Vars {
+		if launchconfig.IsCredentialEnvKey(key) {
+			s.rememberSecret(value)
+		}
+	}
+	for _, model := range provider.Models {
+		if model.Transport != nil {
+			for key, value := range model.Transport.Vars {
+				if launchconfig.IsCredentialEnvKey(key) {
+					s.rememberSecret(value)
+				}
+			}
+		}
+	}
+}
+
+// rememberCredentialSecrets adds one credential's value, and the string values
+// of a Google credential JSON, to the redaction set.
+func (s *provisionRunState) rememberCredentialSecrets(value string) {
+	s.rememberSecret(value)
+	s.rememberJSONSecrets([]byte(value))
+}
+
+func (s *provisionRunState) rememberJSONSecrets(raw []byte) {
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return
+	}
+	var walk func(any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			s.rememberSecret(typed)
+		case []any:
+			for _, entry := range typed {
+				walk(entry)
+			}
+		case map[string]any:
+			for _, entry := range typed {
+				walk(entry)
+			}
+		}
+	}
+	walk(decoded)
+}
+
+func (s *provisionRunState) rememberSecret(value string) {
+	trimmed := strings.TrimSpace(value)
+	if len(trimmed) < 4 || slices.Contains(s.secrets, trimmed) {
+		return
+	}
+	s.secrets = append(s.secrets, trimmed)
+}
+
+// sanitize replaces known secret values, then strips credentials out of any
+// URL the text carries. Longest values go first so a substring of another
+// secret cannot leave part of it behind.
+func (s *provisionRunState) sanitize(text string) string {
+	out := text
+	if len(s.secrets) > 0 {
+		ordered := append([]string(nil), s.secrets...)
+		slices.SortFunc(ordered, func(a, b string) int { return len(b) - len(a) })
+		for _, secret := range ordered {
+			out = strings.ReplaceAll(out, secret, "[redacted]")
+		}
+	}
+	return scrubTextURLs(out)
+}
+
+// scrubTextURLs removes userinfo, query, and fragment from URL-shaped tokens
+// in prose, leaving the surrounding text intact.
+func scrubTextURLs(text string) string {
+	if !strings.Contains(text, "://") {
+		return text
+	}
+	fields := strings.Fields(text)
+	for i, field := range fields {
+		if strings.Contains(field, "://") {
+			fields[i] = hostprovision.ScrubURL(field)
+		}
+	}
+	return strings.Join(fields, " ")
+}
+
+// --- step 1: providers -------------------------------------------------------
+
+// runProviders subsets the local providers.toml to the selected rows and merges
+// it into the host's file. A failed provider is remembered so its credential is
+// skipped rather than dialed.
+func (s *provisionRunState) runProviders() {
+	if s.stop() {
+		return
+	}
+	var names []string
+	var defaultSelection, globsSelection *appwire.ProvisionSelection
+	for i := range s.work.selections {
+		selection := s.work.selections[i]
+		switch {
+		case selection.ID == "provider-default":
+			defaultSelection = &s.work.selections[i]
+		case selection.ID == "provider-globs":
+			globsSelection = &s.work.selections[i]
+		case strings.HasPrefix(selection.ID, "provider:"):
+			names = append(names, strings.TrimPrefix(selection.ID, "provider:"))
+		}
+	}
+	if len(names) == 0 && defaultSelection == nil && globsSelection == nil {
+		return
+	}
+	expected := make([]appwire.ProvisionItemResult, 0, len(names)+2)
+	overwrite := make(map[string]bool, len(names))
+	for _, selection := range s.work.selections {
+		if name, ok := strings.CutPrefix(selection.ID, "provider:"); ok {
+			expected = append(expected, appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryProviders, Label: name,
+			})
+			overwrite[name] = selection.Overwrite
+		}
+	}
+	if defaultSelection != nil {
+		expected = append(expected, appwire.ProvisionItemResult{
+			ID: "provider-default", Category: appwire.ProvisionCategoryProviders, Label: "default",
+		})
+	}
+	if globsSelection != nil {
+		expected = append(expected, appwire.ProvisionItemResult{
+			ID: "provider-globs", Category: appwire.ProvisionCategoryProviders, Label: "globs",
+		})
+	}
+	failAll := func(reason string) {
+		for _, want := range expected {
+			s.record(appwire.ProvisionItemResult{
+				ID: want.ID, Category: want.Category, Label: want.Label,
+				Action: appwire.ProvisionResultFailed, Reason: reason,
+			})
+		}
+		s.progress = append(s.progress, "providers: "+s.sanitize(reason))
+		s.flush()
+	}
+	if s.local.layer == nil {
+		reason := "the controller's providers.toml is not readable"
+		if s.local.readErr != nil {
+			reason = s.local.readErr.Error()
+		}
+		failAll(reason)
+		return
+	}
+	toml, err := hostprovision.SubsetProvidersTOML(s.local.layer, names, defaultSelection != nil, globsSelection != nil)
+	if err != nil {
+		failAll(err.Error())
+		return
+	}
+	params := appwire.HostProvisionApplyConfigParams{
+		ProvidersTOML:      toml,
+		ProvidersOverwrite: overwrite,
+	}
+	if defaultSelection != nil {
+		params.OverwriteDefault = defaultSelection.Overwrite
+	}
+	if globsSelection != nil {
+		params.OverwriteGlobs = globsSelection.Overwrite
+	}
+	results, err := s.applyConfig(params)
+	if err != nil {
+		if s.failed(err) {
+			for _, want := range expected {
+				s.record(appwire.ProvisionItemResult{
+					ID: want.ID, Category: want.Category, Label: want.Label,
+					Action: appwire.ProvisionResultFailed,
+					Reason: "the host channel dropped while providers were being written",
+				})
+			}
+			return
+		}
+		failAll(err.Error())
+		return
+	}
+	s.applyResults(expected, results)
+	s.progress = append(s.progress, fmt.Sprintf("providers: %d selected", len(expected)))
+	s.flush()
+}
+
+// failedProviders names the providers whose step-1 outcome failed, keyed
+// case-insensitively for credential dependency matching.
+func (s *provisionRunState) failedProviders() map[string]bool {
+	failed := map[string]bool{}
+	for _, item := range s.report.Items {
+		if item.Category == appwire.ProvisionCategoryProviders && item.Action == appwire.ProvisionResultFailed {
+			name, ok := strings.CutPrefix(item.ID, "provider:")
+			if ok {
+				failed[strings.ToLower(strings.TrimSpace(name))] = true
+			}
+		}
+	}
+	return failed
+}
+
+// --- step 2: credentials -----------------------------------------------------
+
+// runCredentials pushes selected credentials. The store value is read here and
+// never copied out of this function; the host's own source classification wins
+// for api_key, credential_headers, and env sources, and a host that already
+// holds a store credential is left alone unless overwrite was requested.
+func (s *provisionRunState) runCredentials() {
+	if s.stop() {
+		return
+	}
+	selections := s.selectionsWithPrefix("cred:")
+	if len(selections) == 0 {
+		return
+	}
+	failedProviders := s.failedProviders()
+	for _, selection := range selections {
+		if s.stop() {
+			return
+		}
+		name := strings.TrimPrefix(selection.ID, "cred:")
+		label := name
+		base := appwire.ProvisionItemResult{
+			ID: selection.ID, Category: appwire.ProvisionCategoryCredentials, Label: label,
+		}
+		if failedProviders[strings.ToLower(strings.TrimSpace(name))] {
+			base.Action = appwire.ProvisionResultSkipped
+			base.Reason = "the provider entry this credential belongs to failed to apply"
+			s.record(base)
+			continue
+		}
+		if s.codexInstance(name) {
+			base.Action = appwire.ProvisionResultActionNeeded
+			base.InstanceName = name
+			base.Reason = "sign in to this instance on the host; OAuth tokens are never copied"
+			s.record(base)
+			continue
+		}
+		store := s.local.creds
+		if store == nil {
+			base.Action = appwire.ProvisionResultSkipped
+			base.Reason = "the controller's credential store is not readable"
+			s.record(base)
+			continue
+		}
+		value, ok := store.Get(name)
+		if !ok || strings.TrimSpace(value) == "" {
+			base.Action = appwire.ProvisionResultSkipped
+			base.Reason = "the controller has no stored credential for this instance"
+			s.record(base)
+			continue
+		}
+		s.rememberCredentialSecrets(value)
+		if s.pushCredential(selection, name, value, base) {
+			return
+		}
+	}
+	s.progress = append(s.progress, fmt.Sprintf("credentials: %d selected", len(selections)))
+	s.flush()
+}
+
+// pushCredential pushes one credential and records its outcome. It returns
+// true when the run must stop because the channel dropped.
+func (s *provisionRunState) pushCredential(selection appwire.ProvisionSelection, name, value string, base appwire.ProvisionItemResult) bool {
+	var status appwire.AuthStatusResponse
+	if err := s.call(appwire.AuthStatusParams{Provider: name}, appwire.MethodEvenerAuthStatus, &status); err != nil {
+		base.Action = appwire.ProvisionResultFailed
+		base.Reason = err.Error()
+		s.record(base)
+		return s.failed(err)
+	}
+	kind := classifyStoredCredential(value)
+	if kind == credKindGoogleJSON {
+		return s.pushGoogleCredential(selection, name, value, status, base)
+	}
+	// A host store value can only be replaced through the conditional write.
+	if status.ActiveSource == "store" && !selection.Overwrite {
+		base.Action = appwire.ProvisionResultSkipped
+		base.Reason = "the host already stores a credential for this instance; overwrite was not requested"
+		s.record(base)
+		return false
+	}
+	var resp appwire.ApiKeyConditionalSetResponse
+	params := appwire.ApiKeyConditionalSetParams{
+		Provider:         name,
+		Value:            value,
+		ExpectedSource:   status.ActiveSource,
+		ExpectedRevision: status.ConfigRevision,
+	}
+	if err := s.call(params, appwire.MethodEvenerAuthApiKeyConditionalSet, &resp); err != nil {
+		base.Action = appwire.ProvisionResultFailed
+		base.Reason = err.Error()
+		s.record(base)
+		return s.failed(err)
+	}
+	base.Action = conditionalSetAction(resp.Action)
+	base.Reason = resp.Reason
+	s.record(base)
+	return false
+}
+
+// pushGoogleCredential sends a Google credential JSON only when the instance is
+// explicitly selected. An ambient ADC source or an existing host store value is
+// left alone unless the selection asks to overwrite it.
+func (s *provisionRunState) pushGoogleCredential(
+	selection appwire.ProvisionSelection, name, value string,
+	status appwire.AuthStatusResponse, base appwire.ProvisionItemResult,
+) bool {
+	existing := status.HasStoredFile || status.ActiveSource == "store"
+	if !selection.Overwrite && existing {
+		base.Action = appwire.ProvisionResultSkipped
+		base.Reason = "the host already stores Google credentials for this instance; overwrite was not requested"
+		s.record(base)
+		return false
+	}
+	if !selection.Overwrite && status.ActiveSource == "adc" {
+		base.Action = appwire.ProvisionResultSkipped
+		base.Reason = "the host resolves this instance from ambient Google application-default credentials"
+		s.record(base)
+		return false
+	}
+	var resp appwire.AuthStatusResponse
+	params := appwire.AuthCredentialJsonSetParams{
+		Provider:                    name,
+		Value:                       value,
+		ExpectedEndpointFingerprint: "",
+	}
+	if err := s.call(params, appwire.MethodEvenerAuthCredentialJsonSet, &resp); err != nil {
+		base.Action = appwire.ProvisionResultFailed
+		base.Reason = err.Error()
+		s.record(base)
+		return s.failed(err)
+	}
+	base.Action = appwire.ProvisionResultAdded
+	if existing {
+		base.Action = appwire.ProvisionResultUpdated
+	}
+	s.record(base)
+	return false
+}
+
+// codexInstance reports whether the controller holds a signed-in Codex OAuth
+// instance under this name, whose token is never copied to another host.
+func (s *provisionRunState) codexInstance(name string) bool {
+	for _, instance := range s.local.listing.Instances {
+		if !strings.EqualFold(instance.Name, name) {
+			continue
+		}
+		if instance.Auth == registry.AuthOAuthOpenAICodex {
+			return true
+		}
+	}
+	return false
+}
+
+func conditionalSetAction(action string) appwire.ProvisionResultAction {
+	switch action {
+	case "added":
+		return appwire.ProvisionResultAdded
+	case "updated":
+		return appwire.ProvisionResultUpdated
+	case "skipped":
+		return appwire.ProvisionResultSkipped
+	}
+	return appwire.ProvisionResultFailed
+}
+
+// --- step 3: marketplaces and plugins ---------------------------------------
+
+// runPlugins reconciles selected marketplaces first, then the selected plugins.
+// A marketplace that failed, or a conflict left skipped without overwrite,
+// skips every plugin that depends on it without dialing.
+func (s *provisionRunState) runPlugins() {
+	if s.stop() {
+		return
+	}
+	marketplaces := s.selectionsWithPrefix("marketplace:")
+	plugins := s.selectionsWithPrefix("plugin:")
+	if len(marketplaces) == 0 && len(plugins) == 0 {
+		return
+	}
+	blocked := map[string]bool{}
+	var remoteMarketplaces appwire.MarketplaceListResponse
+	marketplacesRead := false
+	if len(marketplaces) > 0 {
+		if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerMarketplaceList, &remoteMarketplaces); err != nil {
+			for _, selection := range marketplaces {
+				s.record(appwire.ProvisionItemResult{
+					ID: selection.ID, Category: appwire.ProvisionCategoryPlugins,
+					Label:  strings.TrimPrefix(selection.ID, "marketplace:"),
+					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+				})
+			}
+			if s.failed(err) {
+				return
+			}
+		} else {
+			marketplacesRead = true
+		}
+	}
+	if marketplacesRead {
+		localMarketplaces := make(map[string]appwire.MarketplaceEntry, len(s.local.marketplaces))
+		for _, entry := range s.local.marketplaces {
+			localMarketplaces[entry.Name] = entry
+		}
+		for _, selection := range marketplaces {
+			if s.stop() {
+				return
+			}
+			name := strings.TrimPrefix(selection.ID, "marketplace:")
+			base := appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryPlugins, Label: name,
+			}
+			local, ok := localMarketplaces[name]
+			if !ok {
+				base.Action = appwire.ProvisionResultFailed
+				base.Reason = "the controller no longer has this marketplace"
+				s.record(base)
+				continue
+			}
+			remote, found := findMarketplace(remoteMarketplaces.Marketplaces, name)
+			switch {
+			case !found:
+				var resp appwire.MarketplaceListResponse
+				if err := s.call(appwire.MarketplaceAddParams{Name: name, Source: local.Source}, appwire.MethodEvenerMarketplaceAdd, &resp); err != nil {
+					base.Action = appwire.ProvisionResultFailed
+					base.Reason = err.Error()
+					s.record(base)
+					blocked[name] = true
+					if s.failed(err) {
+						return
+					}
+					continue
+				}
+				base.Action = appwire.ProvisionResultAdded
+			case reflect.DeepEqual(remote.Source, local.Source):
+				base.Action = appwire.ProvisionResultUnchanged
+			case !selection.Overwrite:
+				base.Action = appwire.ProvisionResultSkipped
+				base.Reason = "the host already registers this marketplace with a different source; overwrite was not requested"
+				blocked[name] = true
+			default:
+				var resp appwire.MarketplaceListResponse
+				source := local.Source
+				params := appwire.MarketplaceEditParams{Name: name, Source: &source}
+				if err := s.call(params, appwire.MethodEvenerMarketplaceEdit, &resp); err != nil {
+					base.Action = appwire.ProvisionResultFailed
+					base.Reason = err.Error()
+					s.record(base)
+					blocked[name] = true
+					if s.failed(err) {
+						return
+					}
+					continue
+				}
+				base.Action = appwire.ProvisionResultUpdated
+			}
+			s.record(base)
+		}
+	}
+	s.progress = append(s.progress, fmt.Sprintf("marketplaces: %d selected", len(marketplaces)))
+	s.flush()
+
+	if len(plugins) == 0 {
+		return
+	}
+	var remotePlugins appwire.PluginListResponse
+	if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerPluginList, &remotePlugins); err != nil {
+		for _, selection := range plugins {
+			s.record(appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryPlugins,
+				Label:  pluginSelectionLabel(selection.ID),
+				Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+			})
+		}
+		s.failed(err)
+		return
+	}
+	localPlugins := make(map[string]appwire.PluginEntry, len(s.local.plugins))
+	for _, entry := range s.local.plugins {
+		localPlugins[pluginKey(entry.Plugin, entry.Marketplace)] = entry
+	}
+	for _, selection := range plugins {
+		if s.stop() {
+			return
+		}
+		plugin, marketplace, ok := splitPluginSelection(selection.ID)
+		base := appwire.ProvisionItemResult{
+			ID: selection.ID, Category: appwire.ProvisionCategoryPlugins,
+			Label: pluginSelectionLabel(selection.ID),
+		}
+		if !ok {
+			base.Action = appwire.ProvisionResultFailed
+			base.Reason = "the plugin selection is not in plugin@marketplace form"
+			s.record(base)
+			continue
+		}
+		local, ok := localPlugins[pluginKey(plugin, marketplace)]
+		if !ok {
+			base.Action = appwire.ProvisionResultFailed
+			base.Reason = "the controller no longer has this plugin"
+			s.record(base)
+			continue
+		}
+		if blocked[marketplace] {
+			base.Action = appwire.ProvisionResultSkipped
+			base.Reason = "the marketplace this plugin comes from did not apply"
+			s.record(base)
+			continue
+		}
+		remote, found := findPlugin(remotePlugins.Plugins, plugin, marketplace)
+		changed := false
+		if !found {
+			var resp appwire.PluginListResponse
+			params := appwire.PluginRefParams{Plugin: plugin, Marketplace: marketplace}
+			if err := s.call(params, appwire.MethodEvenerPluginInstall, &resp); err != nil {
+				base.Action = appwire.ProvisionResultFailed
+				base.Reason = err.Error()
+				s.record(base)
+				if s.failed(err) {
+					return
+				}
+				continue
+			}
+			base.Action = appwire.ProvisionResultAdded
+			changed = true
+			// A fresh install is enabled and not auto-upgrading.
+			remote = appwire.PluginEntry{Plugin: plugin, Marketplace: marketplace, Enabled: true}
+			if entry, ok := findPlugin(resp.Plugins, plugin, marketplace); ok {
+				remote = entry
+			}
+		}
+		ok, disconnected := s.reconcilePlugin(plugin, marketplace, local, remote)
+		if disconnected {
+			return
+		}
+		if !ok {
+			base.Action = appwire.ProvisionResultFailed
+			base.Reason = "the host refused the plugin state change"
+			s.record(base)
+			continue
+		}
+		if !changed {
+			if local.Enabled != remote.Enabled || local.AutoUpgrade != remote.AutoUpgrade {
+				changed = true
+			}
+			base.Action = appwire.ProvisionResultUnchanged
+			if changed {
+				base.Action = appwire.ProvisionResultUpdated
+			}
+		}
+		s.record(base)
+		s.flush()
+	}
+	s.progress = append(s.progress, fmt.Sprintf("plugins: %d selected", len(plugins)))
+	s.flush()
+}
+
+// reconcilePlugin applies the local enable/disable and auto-upgrade state.
+func (s *provisionRunState) reconcilePlugin(plugin, marketplace string, local, remote appwire.PluginEntry) (bool, bool) {
+	params := appwire.PluginRefParams{Plugin: plugin, Marketplace: marketplace}
+	if local.Enabled != remote.Enabled {
+		var resp appwire.PluginListResponse
+		method := appwire.MethodEvenerPluginDisable
+		if local.Enabled {
+			method = appwire.MethodEvenerPluginEnable
+		}
+		if err := s.call(params, method, &resp); err != nil {
+			return false, s.failed(err)
+		}
+	}
+	if local.AutoUpgrade != remote.AutoUpgrade {
+		var resp appwire.PluginListResponse
+		params := appwire.PluginSetAutoUpgradeParams{
+			Plugin: plugin, Marketplace: marketplace, AutoUpgrade: local.AutoUpgrade,
+		}
+		if err := s.call(params, appwire.MethodEvenerPluginSetAutoUpgrade, &resp); err != nil {
+			return false, s.failed(err)
+		}
+	}
+	return true, false
+}
+
+func pluginKey(plugin, marketplace string) string { return plugin + "\x00" + marketplace }
+
+func findMarketplace(entries []appwire.MarketplaceEntry, name string) (appwire.MarketplaceEntry, bool) {
+	for _, entry := range entries {
+		if entry.Name == name {
+			return entry, true
+		}
+	}
+	return appwire.MarketplaceEntry{}, false
+}
+
+func findPlugin(entries []appwire.PluginEntry, plugin, marketplace string) (appwire.PluginEntry, bool) {
+	for _, entry := range entries {
+		if entry.Plugin == plugin && entry.Marketplace == marketplace {
+			return entry, true
+		}
+	}
+	return appwire.PluginEntry{}, false
+}
+
+// splitPluginSelection splits plugin:<plugin>@<marketplace> at the last @, so a
+// plugin name that itself contains one still resolves.
+func splitPluginSelection(id string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(id, "plugin:")
+	if !ok {
+		return "", "", false
+	}
+	at := strings.LastIndex(rest, "@")
+	if at <= 0 || at == len(rest)-1 {
+		return "", "", false
+	}
+	return rest[:at], rest[at+1:], true
+}
+
+func pluginSelectionLabel(id string) string {
+	rest, _ := strings.CutPrefix(id, "plugin:")
+	return rest
+}
+
+// --- step 4: AGENTS.md -------------------------------------------------------
+
+func (s *provisionRunState) runAgentsDoc() {
+	if s.stop() || !s.selected("agents-doc") {
+		return
+	}
+	base := appwire.ProvisionItemResult{
+		ID: "agents-doc", Category: appwire.ProvisionCategoryAgentsDoc, Label: agent.UserDocFile,
+	}
+	local, err := s.agentsDocContent()
+	if err != nil {
+		base.Action = appwire.ProvisionResultFailed
+		base.Reason = err.Error()
+		s.record(base)
+		return
+	}
+	var remote appwire.AgentsDocResponse
+	if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerSettingsAgentsDocGet, &remote); err != nil {
+		base.Action = appwire.ProvisionResultFailed
+		base.Reason = err.Error()
+		s.record(base)
+		s.failed(err)
+		return
+	}
+	switch {
+	case remote.Exists && remote.Content == local:
+		base.Action = appwire.ProvisionResultUnchanged
+	case remote.Exists && !s.overwrite("agents-doc"):
+		base.Action = appwire.ProvisionResultSkipped
+		base.Reason = "the host holds a different AGENTS.md; overwrite was not requested"
+	default:
+		var resp appwire.AgentsDocResponse
+		if err := s.call(appwire.AgentsDocSetParams{Content: local}, appwire.MethodEvenerSettingsAgentsDocSet, &resp); err != nil {
+			base.Action = appwire.ProvisionResultFailed
+			base.Reason = err.Error()
+			s.record(base)
+			s.failed(err)
+			return
+		}
+		base.Action = appwire.ProvisionResultAdded
+		if remote.Exists {
+			base.Action = appwire.ProvisionResultUpdated
+		}
+	}
+	s.record(base)
+	s.progress = append(s.progress, "AGENTS.md applied")
+	s.flush()
+}
+
+func (s *provisionRunState) selected(id string) bool {
+	for _, selection := range s.work.selections {
+		if selection.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *provisionRunState) agentsDocContent() (string, error) {
+	if s.provisioner.agentsDoc == nil {
+		return "", errors.New("the controller's AGENTS.md store is not configured")
+	}
+	doc, err := s.provisioner.agentsDoc.Get()
+	if err != nil {
+		return "", err
+	}
+	return doc.Content, nil
+}
+
+// --- step 5: portable launch defaults ---------------------------------------
+
+func (s *provisionRunState) runLaunchDefaults() {
+	if s.stop() {
+		return
+	}
+	selections := s.selectionsWithPrefix("launch:")
+	if len(selections) == 0 {
+		return
+	}
+	failAll := func(reason string) {
+		for _, selection := range selections {
+			s.record(appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryLaunchDefaults,
+				Label:  strings.TrimPrefix(selection.ID, "launch:"),
+				Action: appwire.ProvisionResultFailed, Reason: reason,
+			})
+		}
+		s.progress = append(s.progress, "launch defaults: "+s.sanitize(reason))
+		s.flush()
+	}
+	if s.local.launchErr != nil {
+		failAll(s.local.launchErr.Error())
+		return
+	}
+	var wire appwire.LaunchConfigLayer
+	if err := s.call(appwire.LaunchConfigGetLayerParams{CWD: "/", Layer: "global"}, appwire.MethodEvenerLaunchGetLayer, &wire); err != nil {
+		failAll(err.Error())
+		s.failed(err)
+		return
+	}
+	selectedFields := make(map[string]bool, len(selections))
+	overwriteFields := make(map[string]bool, len(selections))
+	for _, selection := range selections {
+		field := strings.TrimPrefix(selection.ID, "launch:")
+		selectedFields[field] = true
+		if selection.Overwrite {
+			overwriteFields[field] = true
+		}
+	}
+	merged, outcomes := hostprovision.MergePortableLaunchLayer(launchconfig.FromWire(wire), s.local.launch, selectedFields, overwriteFields)
+	seen := make(map[string]bool, len(outcomes))
+	changed := false
+	for _, outcome := range outcomes {
+		seen[outcome.Field] = true
+		if outcome.Action == hostprovisionActionAdded || outcome.Action == hostprovisionActionUpdated {
+			changed = true
+		}
+	}
+	if changed {
+		params := appwire.LaunchConfigSetLayerParams{CWD: "/", Layer: "global", Config: launchconfig.ToWire(merged)}
+		var resp appwire.LaunchConfigResolved
+		if err := s.call(params, appwire.MethodEvenerLaunchSetLayer, &resp); err != nil {
+			for _, selection := range selections {
+				s.record(appwire.ProvisionItemResult{
+					ID: selection.ID, Category: appwire.ProvisionCategoryLaunchDefaults,
+					Label:  strings.TrimPrefix(selection.ID, "launch:"),
+					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+				})
+			}
+			s.failed(err)
+			return
+		}
+	}
+	for _, selection := range selections {
+		field := strings.TrimPrefix(selection.ID, "launch:")
+		base := appwire.ProvisionItemResult{
+			ID: selection.ID, Category: appwire.ProvisionCategoryLaunchDefaults, Label: field,
+		}
+		if !seen[field] {
+			base.Action = appwire.ProvisionResultSkipped
+			base.Reason = "the controller no longer sets this field"
+			s.record(base)
+			continue
+		}
+		found := false
+		for _, outcome := range outcomes {
+			if outcome.Field != field {
+				continue
+			}
+			found = true
+			base.Action = provisionResultAction(outcome.Action)
+			base.Reason = outcome.Reason
+		}
+		if !found {
+			base.Action = appwire.ProvisionResultSkipped
+			base.Reason = "the controller no longer sets this field"
+		}
+		s.record(base)
+	}
+	s.progress = append(s.progress, fmt.Sprintf("launch defaults: %d selected", len(selections)))
+	s.flush()
+}
+
+// The hostprovision merge actions use the wire vocabulary as plain strings.
+const (
+	hostprovisionActionAdded   = "added"
+	hostprovisionActionUpdated = "updated"
+)
+
+func provisionResultAction(action string) appwire.ProvisionResultAction {
+	switch action {
+	case "added":
+		return appwire.ProvisionResultAdded
+	case "updated":
+		return appwire.ProvisionResultUpdated
+	case "unchanged":
+		return appwire.ProvisionResultUnchanged
+	case "skipped":
+		return appwire.ProvisionResultSkipped
+	}
+	return appwire.ProvisionResultFailed
+}
+
+// --- step 6: user files ------------------------------------------------------
+
+func (s *provisionRunState) runUserFiles() {
+	if s.stop() {
+		return
+	}
+	userRoot := s.local.userRoot
+	if userRoot == "" {
+		if s.local.userRootErr != "" {
+			s.failUserFileSelections(s.local.userRootErr)
+			return
+		}
+		userRoot = s.provisioner.configRoot
+	}
+	s.runMCPAndCommands(userRoot)
+	if s.stop() {
+		return
+	}
+	s.runSkillBatches(userRoot)
+}
+
+// failUserFileSelections records every user-file selection failed for one
+// category-level reason.
+func (s *provisionRunState) failUserFileSelections(reason string) {
+	for _, selection := range s.work.selections {
+		if selection.ID == "" || s.done[selection.ID] {
+			continue
+		}
+		if !strings.HasPrefix(selection.ID, "mcp:") && !strings.HasPrefix(selection.ID, "skill:") && !strings.HasPrefix(selection.ID, "command:") {
+			continue
+		}
+		s.record(appwire.ProvisionItemResult{
+			ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles,
+			Label:  userFileLabel(selection.ID),
+			Action: appwire.ProvisionResultFailed, Reason: reason,
+		})
+	}
+}
+
+func (s *provisionRunState) runMCPAndCommands(userRoot string) {
+	var params appwire.HostProvisionApplyConfigParams
+	var expected []appwire.ProvisionItemResult
+	for _, selection := range s.work.selections {
+		if name, ok := strings.CutPrefix(selection.ID, "mcp:"); ok {
+			want := appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
+			}
+			expected = append(expected, want)
+			raw, ok := s.local.mcpServers[name]
+			if !ok {
+				s.record(appwire.ProvisionItemResult{
+					ID: selection.ID, Category: want.Category, Label: name,
+					Action: appwire.ProvisionResultFailed, Reason: "the controller's mcp.json no longer has this server",
+				})
+				continue
+			}
+			params.MCPServers = append(params.MCPServers, appwire.ProvisionMCPServerPayload{
+				Name: name, RawJSON: raw, Overwrite: selection.Overwrite,
+			})
+		}
+		if name, ok := strings.CutPrefix(selection.ID, "command:"); ok {
+			want := appwire.ProvisionItemResult{
+				ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
+			}
+			expected = append(expected, want)
+			content, err := readUserCommandFile(userRoot, name)
+			if err != nil {
+				s.record(appwire.ProvisionItemResult{
+					ID: selection.ID, Category: want.Category, Label: name,
+					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+				})
+				continue
+			}
+			params.Commands = append(params.Commands, appwire.ProvisionCommandPayload{
+				Name: name, Content: content, Overwrite: selection.Overwrite,
+			})
+		}
+	}
+	if len(params.MCPServers) == 0 && len(params.Commands) == 0 {
+		return
+	}
+	results, err := s.applyConfig(params)
+	if err != nil {
+		for _, want := range expected {
+			if s.done[want.ID] {
+				continue
+			}
+			s.record(appwire.ProvisionItemResult{
+				ID: want.ID, Category: want.Category, Label: want.Label,
+				Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+			})
+		}
+		s.failed(err)
+		return
+	}
+	var pending []appwire.ProvisionItemResult
+	for _, want := range expected {
+		if !s.done[want.ID] {
+			pending = append(pending, want)
+		}
+	}
+	s.applyResults(pending, results)
+	s.progress = append(s.progress, fmt.Sprintf("mcp.json and commands: %d selected", len(pending)))
+	s.flush()
+}
+
+// runSkillBatches reads each selected skill and sends it in the smallest number
+// of bundle writes that keeps every batch at or under SkillBatchTargetBytes.
+// Progress is flushed after each batch, so a long skill transfer is visible
+// while it runs.
+func (s *provisionRunState) runSkillBatches(userRoot string) {
+	selections := s.selectionsWithPrefix("skill:")
+	if len(selections) == 0 {
+		return
+	}
+	type pendingSkill struct {
+		selection appwire.ProvisionSelection
+		payload   appwire.ProvisionSkillPayload
+		size      int
+	}
+	var pending []pendingSkill
+	for _, selection := range selections {
+		if s.stop() {
+			return
+		}
+		name := strings.TrimPrefix(selection.ID, "skill:")
+		want := appwire.ProvisionItemResult{
+			ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
+		}
+		files, err := hostprovision.ReadUserSkillFiles(userRoot, name)
+		if err != nil {
+			s.record(appwire.ProvisionItemResult{
+				ID: selection.ID, Category: want.Category, Label: name,
+				Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+			})
+			continue
+		}
+		payload := appwire.ProvisionSkillPayload{Name: name, Overwrite: selection.Overwrite}
+		size := 0
+		for _, file := range files {
+			encoded := base64.StdEncoding.EncodeToString(file.Content)
+			payload.Files = append(payload.Files, appwire.ProvisionSkillFile{
+				RelPath:       file.RelPath,
+				ContentBase64: encoded,
+				Executable:    file.Executable,
+			})
+			size += len(encoded) + len(file.RelPath) + 64
+		}
+		pending = append(pending, pendingSkill{selection: selection, payload: payload, size: size})
+	}
+	for len(pending) > 0 {
+		if s.stop() {
+			return
+		}
+		batchSize := 0
+		count := 0
+		for count < len(pending) {
+			next := pending[count].size
+			if count > 0 && batchSize+next > hostprovision.SkillBatchTargetBytes {
+				break
+			}
+			batchSize += next
+			count++
+		}
+		batch := pending[:count]
+		pending = pending[count:]
+		params := appwire.HostProvisionApplyConfigParams{}
+		var expected []appwire.ProvisionItemResult
+		for _, entry := range batch {
+			params.Skills = append(params.Skills, entry.payload)
+			expected = append(expected, appwire.ProvisionItemResult{
+				ID: entry.selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: entry.payload.Name,
+			})
+		}
+		results, err := s.applyConfig(params)
+		if err != nil {
+			for _, want := range expected {
+				s.record(appwire.ProvisionItemResult{
+					ID: want.ID, Category: want.Category, Label: want.Label,
+					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
+				})
+			}
+			s.failed(err)
+			return
+		}
+		s.applyResults(expected, results)
+		s.progress = append(s.progress, fmt.Sprintf("skills: batch of %d applied", len(batch)))
+		s.flush()
+	}
+}
+
+func userFileLabel(id string) string {
+	if _, rest, ok := strings.Cut(id, ":"); ok {
+		return rest
+	}
+	return id
+}
+
+// readUserCommandFile reads one command file within its byte bound.
+func readUserCommandFile(userRoot, name string) (string, error) {
+	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
+		return "", errors.New("the command selection names an invalid file")
+	}
+	path := filepath.Join(userRoot, "commands", name)
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("command %q is not a regular file", name)
+	}
+	if info.Size() > hostprovision.MaxCommandFileBytes {
+		return "", fmt.Errorf("command %q exceeds %d bytes", name, hostprovision.MaxCommandFileBytes)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}

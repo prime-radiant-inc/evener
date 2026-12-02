@@ -23,9 +23,9 @@ import (
 )
 
 // Run implements evener/host/provision/run. Admission order is spec §8.1's:
-// validate, resolve the live host, dedup, refuse a stale pair, fence a remnant,
-// take the gate, re-check the registration and the attached channel, write the
-// durable record, publish the gate holder, and launch the worker.
+// validate, resolve the live host, dedup, fence a remnant, take the gate,
+// re-check the registration and the attached channel, write the durable
+// record, publish the gate holder, and launch the worker.
 func (p *hubHostProvisioner) Run(ctx context.Context, params appwire.HostProvisionRunParams) (appwire.HostProvisionRunResponse, error) {
 	if err := guardControllerLocalHosts(ctx); err != nil {
 		return appwire.HostProvisionRunResponse{}, err
@@ -76,10 +76,6 @@ func (p *hubHostProvisioner) Run(ctx context.Context, params appwire.HostProvisi
 		return provisionRunResponse(record)
 	}
 
-	if entry.Generation != params.Generation || entry.IncarnationID != params.IncarnationID {
-		return appwire.HostProvisionRunResponse{}, appwire.StaleEntry(appwire.StaleEntryBindingGeneration, fmt.Sprintf(
-			"host %q's registration does not match the intended (generation, incarnationId) pair; re-plan and retry", entry.Name))
-	}
 	if remnantID := p.hosts.remnantOpen(entry.Name); remnantID != "" {
 		return appwire.HostProvisionRunResponse{}, appwire.RemnantOpen(remnantID, fmt.Sprintf(
 			"host %q has an open teardown remnant; resume it through teardown-retry before provisioning", entry.Name))
@@ -209,11 +205,10 @@ func (p *hubHostProvisioner) startProvisionWorker(work provisionWork) {
 }
 
 // runProvisionWork executes one persisted provisioning run under the
-// controller lifetime. Task 9 grows the six-step execution from this shell;
-// what it pins today is the lifecycle contract: the record moves `pending` to
-// `running`, the worker's context is the controller's, a shutdown settles the
-// record `interrupted` without clearing any provision report already flushed,
-// and the gate is released on every path.
+// controller lifetime: the record moves `pending` to `running`, the six
+// ordered steps execute, a shutdown settles the record `interrupted` without
+// clearing any provision report already flushed, and the gate is released on
+// every path.
 func (p *hubHostProvisioner) runProvisionWork(ctx context.Context, work provisionWork) {
 	defer work.release()
 	ops := p.hosts.opsStore()
@@ -228,10 +223,12 @@ func (p *hubHostProvisioner) runProvisionWork(ctx context.Context, work provisio
 	p.hosts.recordProgress(work.record.ID, fmt.Sprintf("%d selected items", len(work.selections)))
 	if p.hosts.testOnlyProvisionWork != nil {
 		p.hosts.testOnlyProvisionWork(ctx, work.record.ID)
-	}
-	if ctx.Err() != nil {
-		p.hosts.recordTerminal(work.record.ID, hostops.StateInterrupted, false, operationsShutdownNote)
+		if ctx.Err() != nil {
+			p.hosts.recordTerminal(work.record.ID, hostops.StateInterrupted, false, operationsShutdownNote)
+			return
+		}
+		p.hosts.recordTerminal(work.record.ID, hostops.StateComplete, true, "Provisioned "+work.record.Host)
 		return
 	}
-	p.hosts.recordTerminal(work.record.ID, hostops.StateComplete, true, "Provisioned "+work.record.Host)
+	p.executeProvisionWork(ctx, work)
 }
