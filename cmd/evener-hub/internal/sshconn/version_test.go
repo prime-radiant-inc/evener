@@ -26,7 +26,7 @@ func TestDetachedStartCommand(t *testing.T) {
 }
 
 func TestValidateExecutableWrapsErrPendingLaunchDrift(t *testing.T) {
-	pending := pendingRestartState{command: "nohup evener hub", expectedVersion: "target"}
+	pending := pendingRestartState{start: true, expectedVersion: "target"}
 	err := pending.validateExecutable("m5max", Preflight{LaunchCheckKnown: true, Version: "drifted"})
 	if !errors.Is(err, ErrPendingLaunchDrift) {
 		t.Fatalf("validateExecutable err = %v, want errors.Is(ErrPendingLaunchDrift)", err)
@@ -228,7 +228,7 @@ func TestStartStoppedHubEndpointOnly(t *testing.T) {
 		ep := modelEndpoint(t, fr, "v1.0.0", "")
 		ep.stopped = false
 		m := newTestManager(t, testRegistry(t, host), fr, Options{})
-		m.setPendingStart(host.Name, detachedStartCommand([]string{host.EvenerPath, "hub"}), "v1.0.0", "", nil)
+		m.setPendingStart(host.Name, "v1.0.0", "", nil)
 		got, fresh, err := m.startStoppedHub(t.Context(), host, endpointTestFacts(), "v1.0.0", "", nil, false)
 		if err != nil || !fresh || got.version != "v1.0.0" || ep.starts != 0 || m.pendingRestart(host.Name).active() {
 			t.Fatalf("settle pending start = (%+v, fresh=%t, err=%v, starts=%d, pending=%+v)", got, fresh, err, ep.starts, m.pendingRestart(host.Name))
@@ -514,7 +514,6 @@ func TestPendingStartNotSettledForWrongSnapshotCommit(t *testing.T) {
 
 	pending := pendingRestartState{
 		start:           true,
-		command:         "nohup /opt/evener hub </dev/null >/dev/null 2>&1 &",
 		expectedVersion: "snapshot",
 		expectedGitSHA:  "wantedsha",
 	}

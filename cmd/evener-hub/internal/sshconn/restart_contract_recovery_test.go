@@ -83,7 +83,7 @@ func TestRestartRecoveryValidatesExecutableBeforeMutation(t *testing.T) {
 						t.Fatalf("initial interruption: %v", err)
 					}
 					pending := m.pendingRestart(host.Name)
-					if pending.command == "" || pending.deployment || !pending.start || pending.expectedVersion != target || pending.expectedGitSHA != expectedPin || effects != 1 || writes != 0 {
+					if pending.deployment || !pending.start || pending.expectedVersion != target || pending.expectedGitSHA != expectedPin || effects != 1 || writes != 0 {
 						t.Fatalf("launch intent: %+v, effects=%d writes=%d", pending, effects, writes)
 					}
 					m.opts.controllerVersionOverride, buildinfo.GitSHA = "later-controller", "later-pin"

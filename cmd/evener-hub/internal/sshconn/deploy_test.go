@@ -2031,7 +2031,7 @@ func TestEnsureRestartOnlyMismatchAttachesTheServingBuild(t *testing.T) {
 		sleep:                     func(context.Context, time.Duration) error { return nil },
 		BuildBinary:               writeStageBinary,
 	})
-	m.setPendingStart(host.Name, detachedStartCommand([]string{"/opt/evener/bin/evener", "hub"}), "newsha", "", nil)
+	m.setPendingStart(host.Name, "newsha", "", nil)
 	testRestartRecorder(t, m)
 
 	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {

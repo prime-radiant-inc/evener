@@ -265,7 +265,6 @@ func (m *Manager) startStoppedHub(ctx context.Context, host hostreg.Host, facts 
 	next.start = true
 	next.deployment = false
 	next.inPlaceDispatched = false
-	next.command = cmd
 	if expectVersion != "" {
 		next.expectedVersion = expectVersion
 	}

@@ -94,12 +94,12 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 				t.Fatalf("explicit first start: launches=%d err=%v", launches, err)
 			}
 			pending := m.pendingRestart(host.Name)
-			if !pending.active() || !pending.start || pending.command == "" {
+			if !pending.active() || !pending.start {
 				t.Fatalf("missing retained intent: %+v", pending)
 			}
 			deploy, restart := m.ensureDecision(host.Name, facts, false, false)
 			if deploy || !restart {
-				t.Errorf("retained selection missed: command-present=%t deploy=%t restart=%t", pending.command != "", deploy, restart)
+				t.Errorf("retained selection missed: start=%t deploy=%t restart=%t", pending.start, deploy, restart)
 			}
 			_, err = m.ensureOnce(t.Context(), host, false)
 			switch mode {

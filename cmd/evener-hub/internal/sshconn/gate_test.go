@@ -526,7 +526,7 @@ func ensureRestartTestHarness(t *testing.T, restartErr error) (*Manager, *hostop
 		return innerRun(ctx, argv, stdin)
 	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha", sleep: func(context.Context, time.Duration) error { return nil }})
-	m.setPendingStart(host.Name, detachedStartCommand([]string{"/opt/evener/bin/evener", "hub"}), "newsha", "", nil)
+	m.setPendingStart(host.Name, "newsha", "", nil)
 	m.SetEnsureRestartHook(func(host hostreg.Host) (func(error), error) {
 		outcome, err := store.Create(hostops.OperationCreateRequest{
 			ClientOperationID: "ensure-restart-1",
@@ -640,7 +640,7 @@ func TestEnsureRestartOnlyRefusesWithoutARecorder(t *testing.T) {
 	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha"})
 
-	m.setPendingStart(host.Name, detachedStartCommand([]string{"/opt/evener/bin/evener", "hub"}), "newsha", "", nil)
+	m.setPendingStart(host.Name, "newsha", "", nil)
 	_, err := m.Ensure(context.Background(), "alpha")
 	if err == nil || !strings.Contains(err.Error(), "no restart recorder wired") {
 		t.Fatalf("Ensure error = %v, want the no-recorder refusal", err)

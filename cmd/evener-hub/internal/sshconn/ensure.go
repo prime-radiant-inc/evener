@@ -974,7 +974,7 @@ func (m *Manager) ensureDecision(name string, facts Preflight, liveIncompatible,
 		return false, true
 	}
 	deploy = liveIncompatible || m.deployRequired(facts) || pending.needsDeployment(facts)
-	restart = (deploy && hubPresent) || pending.command != ""
+	restart = deploy && hubPresent
 	if pending.deployment {
 		restart = pending.restart
 	}

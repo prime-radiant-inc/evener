@@ -223,7 +223,7 @@ func TestOperationRestartReconcilesFreshDeploymentDrift(t *testing.T) {
 							wantWrites, wantAcknowledged = 2, true
 							wantRestart = true
 						}
-						if !errors.Is(err, refusal) || writes != wantWrites || restarts != 0 || running != "" || !after.deployment || after.restart != wantRestart || after.start || after.command != "" || after.writeAcknowledged != wantAcknowledged || after.expectedVersion != pending.expectedVersion || after.expectedGitSHA != pending.expectedGitSHA {
+						if !errors.Is(err, refusal) || writes != wantWrites || restarts != 0 || running != "" || !after.deployment || after.restart != wantRestart || after.start || after.writeAcknowledged != wantAcknowledged || after.expectedVersion != pending.expectedVersion || after.expectedGitSHA != pending.expectedGitSHA {
 							t.Fatalf("guard changed owned intent or process: err=%v writes=%d restarts=%d pending=%+v", err, writes, restarts, after)
 						}
 						if drift == "guard-before-repair" && !reflect.DeepEqual(after, pending) {
@@ -499,7 +499,7 @@ func TestDeployWithSpec(t *testing.T) {
 	seedRetained := func(t *testing.T, m *Manager, host hostreg.Host) {
 		t.Helper()
 		m.storePendingRestart(host.Name, pendingRestartState{
-			deployment: true, restart: true, command: "evener hub start --config x",
+			deployment: true, restart: true, start: true,
 			expectedVersion: "oldsha", installTarget: targetPath,
 		})
 	}
@@ -518,8 +518,8 @@ func TestDeployWithSpec(t *testing.T) {
 			t.Fatalf("DeployForOperationWithSpec = (%q, %v), want %q", target, err, targetPath)
 		}
 		pending := m.pendingRestart(host.Name)
-		if pending.command != "" || !pending.deployment || !pending.restart {
-			t.Fatalf("pending after deploy = %+v, want active deployment with cleared command", pending)
+		if pending.start || !pending.deployment || !pending.restart {
+			t.Fatalf("pending after deploy = %+v, want active deployment with cleared start", pending)
 		}
 		if pending.installTarget != targetPath || pending.expectedVersion != "newsha" {
 			t.Fatalf("pending write identity = %+v, want target %q and version %q", pending, targetPath, "newsha")
@@ -537,7 +537,7 @@ func TestDeployWithSpec(t *testing.T) {
 		fr := newRunner()
 		m := newTestManager(t, registry, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
 		prior := pendingRestartState{
-			deployment: true, restart: true, command: "evener hub start --config x",
+			deployment: true, restart: true, start: true,
 			expectedVersion: "oldsha", installTarget: targetPath,
 			binding: &effectBinding{registration: host, operationID: "op-1"},
 		}
@@ -553,8 +553,8 @@ func TestDeployWithSpec(t *testing.T) {
 		if err != nil || target != targetPath || superseded != "op-1" {
 			t.Fatalf("DeployForOperationWithSpec = (%q, %v, superseded %q), want %q and op-1", target, err, superseded, targetPath)
 		}
-		if pending := m.pendingRestart(host.Name); pending.command != "" {
-			t.Fatalf("pending after an explicit supersession = %+v, want cleared command", pending)
+		if pending := m.pendingRestart(host.Name); pending.start {
+			t.Fatalf("pending after an explicit supersession = %+v, want cleared start", pending)
 		}
 		requireNoRemoteOps(t, fr, "explicit spec deploy", opHubEndpoint, opProcessFiles, opProcessArgv, opLaunchdList, opUserName, opSystemdUnits)
 	})

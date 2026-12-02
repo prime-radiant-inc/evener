@@ -496,11 +496,10 @@ func (h hubIdentity) differentProcessFrom(other hubIdentity) bool {
 	return !h.startedAt.IsZero() && !other.startedAt.IsZero() && !h.startedAt.Equal(other.startedAt)
 }
 
-// pendingRestartState retains a deployment or restart before its first remote
-// write, together with the requested build and the process it must replace.
-// A deployment may not yet have resolved its restart command.
+// pendingRestartState retains a deployment or start before its first remote
+// write or launch, together with the requested build and the process it must
+// replace.
 type pendingRestartState struct {
-	command         string
 	replaced        hubIdentity
 	expectedVersion string
 	expectedGitSHA  string
@@ -508,7 +507,7 @@ type pendingRestartState struct {
 	allowChannelTip bool
 	binding         *effectBinding
 	// deployment retains a write whose installed build has not yet been
-	// reconciled, including the interval before a restart command is known.
+	// reconciled.
 	deployment        bool
 	writeAcknowledged bool
 	// installTarget is the canonical destination recorded before the write.
@@ -518,11 +517,11 @@ type pendingRestartState struct {
 	// dispatched for this intent. Until verification settles it, ensureOnce may
 	// attach to the restarted hub without running a second SSH restart leg.
 	inPlaceDispatched bool
-	// start records that this command STARTS a hub where none was serving (the
-	// bootstrap path, which refuses to run while a listener holds the address)
-	// rather than replacing a process. A recovered start has no predecessor to
-	// exclude, so its health verification accepts the expected version alone; a
-	// recovered replacement must still prove it replaced the process it recorded.
+	// start records a pending hub start (the bootstrap path, which refuses to
+	// run while a listener holds the address) rather than replacing a running
+	// process. A recovered start has no predecessor to exclude, so its health
+	// verification accepts the expected version alone; a recovered replacement
+	// must still prove it replaced the process it recorded.
 	start bool
 }
 
@@ -1620,10 +1619,7 @@ func (m *Manager) pendingRestart(name string) pendingRestartState {
 }
 
 func (p pendingRestartState) active() bool {
-	// start is retained on its own by RetainStartupRecoveryForOperation: an
-	// ad-hoc hub that crashed after an in-place restart has no command left to
-	// record, but the next reconnect must still recover it.
-	return p.command != "" || p.deployment || p.start
+	return p.deployment || p.start
 }
 
 // Equal build labels do not prove an interrupted write installed its bytes.
@@ -1647,7 +1643,7 @@ func (p pendingRestartState) completedBy(running hubIdentity, facts Preflight) b
 		(p.start || running.differentProcessFrom(p.replaced))
 }
 
-// A saved command has no authority to install its target or adopt different
+// A pending start has no authority to install its target or adopt different
 // bytes. Check fresh disk facts only after a completed effect could settle.
 func (p pendingRestartState) validateExecutable(name string, facts Preflight) error {
 	if p.active() && !p.deployment && facts.LaunchCheckKnown && facts.Version != "" &&
@@ -1720,7 +1716,6 @@ func (m *Manager) HasExplicitDeploySource() bool {
 func (m *Manager) recordDeployment(name string, intent pendingRestartState, target string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	intent.command = ""
 	intent.writeAcknowledged = false
 	intent.installTarget = target
 	m.resolvedTargets[name] = target

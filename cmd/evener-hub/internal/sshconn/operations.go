@@ -409,7 +409,7 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 		restartCtx, cancel = context.WithTimeout(ctx, m.opts.deployLimit())
 		defer cancel()
 	}
-	if err != nil && (pending.deployment || pending.command == "") {
+	if err != nil {
 		return RestartResult{}, err
 	}
 	pending = m.pendingRestart(host.Name)
@@ -418,9 +418,6 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 		version, pin = pending.expectedVersion, pending.expectedGitSHA
 	}
 	result := RestartResult{TargetVersion: version, ReplacedStartedAt: pending.replaced.startedAt}
-	if err != nil {
-		return result, err
-	}
 	if err := pending.validateExecutable(host.Name, facts); err != nil {
 		return result, err
 	}

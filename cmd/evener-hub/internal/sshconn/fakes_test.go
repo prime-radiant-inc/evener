@@ -644,20 +644,13 @@ func modelEndpoint(t *testing.T, fr *fakeRunner, version, sha string) *endpointF
 	return f
 }
 
-// setPendingRestart seeds a command that restarts a serving hub.
-func (m *Manager) setPendingRestart(name, remote, expectedVersion, expectedGitSHA string, replaced hubIdentity, binding *effectBinding) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.pendingRestarts[name] = pendingRestartState{command: remote, expectedVersion: expectedVersion, expectedGitSHA: expectedGitSHA, replaced: replaced, binding: binding}
-}
-
-// setPendingStart seeds a command that starts a hub where nothing was serving,
+// setPendingStart seeds a pending hub start where nothing was serving,
 // keeping any known original predecessor.
-func (m *Manager) setPendingStart(name, remote, expectedVersion, expectedGitSHA string, binding *effectBinding) {
+func (m *Manager) setPendingStart(name, expectedVersion, expectedGitSHA string, binding *effectBinding) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	replaced := m.pendingRestarts[name].replaced
-	m.pendingRestarts[name] = pendingRestartState{command: remote, expectedVersion: expectedVersion, expectedGitSHA: expectedGitSHA, replaced: replaced, start: true, binding: binding}
+	m.pendingRestarts[name] = pendingRestartState{expectedVersion: expectedVersion, expectedGitSHA: expectedGitSHA, replaced: replaced, start: true, binding: binding}
 }
 
 // Answers the fake runners give a port probe; the production restart path no

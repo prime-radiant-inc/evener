@@ -161,7 +161,7 @@ func TestRecoveryEntryBindingDeploymentWriteAndReplay(t *testing.T) {
 				t.Fatalf("command interruption: err=%v launches=%d", err, launches)
 			}
 			command := m.pendingRestart(host.Name)
-			if command.command == "" || command.binding != pending.binding || command.expectedVersion != pending.expectedVersion || command.expectedGitSHA != pending.expectedGitSHA || !command.start {
+			if command.binding != pending.binding || command.expectedVersion != pending.expectedVersion || command.expectedGitSHA != pending.expectedGitSHA || !command.start {
 				t.Fatalf("deployment to command lost ownership: before=%+v after=%+v", pending, command)
 			}
 			valid = false

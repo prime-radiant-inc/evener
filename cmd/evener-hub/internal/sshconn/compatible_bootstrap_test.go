@@ -138,7 +138,7 @@ func TestEnsureSnapshotBootstrapDoesNotRequireControllerCommit(t *testing.T) {
 				if _, err := m.Ensure(t.Context(), "alpha"); !errors.Is(err, ErrRestart) {
 					t.Fatalf("interrupted start: %v", err)
 				}
-				if pending := m.pendingRestart("alpha"); pending.command == "" || !pending.start {
+				if pending := m.pendingRestart("alpha"); !pending.start {
 					t.Fatalf("start was not retained: %+v", pending)
 				}
 			}
@@ -150,7 +150,7 @@ func TestEnsureSnapshotBootstrapDoesNotRequireControllerCommit(t *testing.T) {
 			if mode == "interrupted-before-start" {
 				wantStarts = 2
 			}
-			if s.starts != wantStarts || s.deploys != 0 || m.pendingRestart("alpha").command != "" {
+			if s.starts != wantStarts || s.deploys != 0 || m.pendingRestart("alpha").active() {
 				t.Fatalf("starts=%d deploys=%d pending=%+v", s.starts, s.deploys, m.pendingRestart("alpha"))
 			}
 		})
@@ -232,7 +232,7 @@ func TestEnsureCompatibleLiveHubDoesNotSettlePendingRestart(t *testing.T) {
 			}
 			_ = deployed
 			pending := m.pendingRestart("alpha")
-			if pending.command == "" || !pending.start || len(*ids) != 1 {
+			if !pending.start || len(*ids) != 1 {
 				t.Fatalf("pending=%+v journal=%v", pending, *ids)
 			}
 			wantErr := ErrRestart
@@ -261,7 +261,7 @@ func TestEnsureCompatibleLiveHubDoesNotSettlePendingRestart(t *testing.T) {
 			}
 			version, sha, started, present = "dev", "deployed-sha", "2026-01-03T00:00:00Z", true
 			beforeRestarts, beforeWrites = restarts, writes
-			if ch, err := m.Ensure(t.Context(), "alpha"); err != nil || ch == nil || m.pendingRestart("alpha").command != "" {
+			if ch, err := m.Ensure(t.Context(), "alpha"); err != nil || ch == nil || m.pendingRestart("alpha").active() {
 				t.Fatalf("proved replacement did not recover: channel=%v err=%v pending=%+v", ch, err, m.pendingRestart("alpha"))
 			}
 			if restarts != beforeRestarts || writes != beforeWrites {
