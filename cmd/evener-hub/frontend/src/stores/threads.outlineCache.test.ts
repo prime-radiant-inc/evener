@@ -1762,7 +1762,7 @@ describe("outline review regressions", () => {
     }
   });
 
-  it("prunes completed display rows and reclaims unpinned hydrated bodies when releasing to background-only", async () => {
+  it("reclaims unpinned hydrated bodies while keeping background rows and liveWrite pins when releasing to background-only", async () => {
     connectOutlineClient((client) => {
       client.on("thread/read", () =>
         responseFixture({
@@ -1818,10 +1818,11 @@ describe("outline review regressions", () => {
       hydrator?.remember([pinnedItem], { pin: "liveWrite" });
 
       // Closing the only foreground pane while the background lease stays active
-      // immediately prunes display rows and reclaims evictable hydrated bodies.
+      // keeps the background owner's outline rows (useThreadClaim.handoff.test.tsx)
+      // while immediately reclaiming evictable hydrated bodies and preserving liveWrite pins.
       threadsStore.getState().releaseThread(REF);
       const historyItem = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
-      expect(historyItem && itemIsIdentityOnly(historyItem)).toBe(true);
+      expect(historyItem?.id).toBe("item_bg_prune");
       expect(outlineHydratorFor(REF)).toBe(hydrator);
       expect(hydrator?.bodyFor(evictableItem)).toBeUndefined();
       expect(hydrator?.bodyFor(pinnedItem)?.text).toBe("pinned live write body");

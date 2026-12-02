@@ -8034,6 +8034,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       } finally {
         if (openingToken !== undefined) settleLocalOpening(ref, openingToken);
       }
+    } else if (displayed === undefined) {
+      // Yield one microtask before issuing a cold wire read so a same-tick
+      // claim handoff (such as a pane's layout-committed readView superseding
+      // its initial mount effect) retires without sending a duplicate read.
+      await Promise.resolve();
+      if (ensureGenerations.get(ref) !== generation || foregroundHolds(ref) <= 0) return;
     }
 
     const claimEpoch = getReadyEpoch();
@@ -8208,13 +8214,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     syncThreadSubscription(ref);
     releaseSubagentRows(ref);
     if (canonicalThreadOwnerActive(ref)) {
-      if (isEntryTranscriptBackgroundOnly(ref)) {
-        const current = threadsStore.getState().threads.get(ref);
-        if (current !== undefined && !hasPrunedIdentityRows(current)) {
-          putThreadModel(ref, pruneBackgroundHistoryBodies(current));
-        }
-        reclaimOutlineBodiesForBackground(ref);
-      }
+      // Final visible departure keeps completed outline rows with the
+      // background owner (useThreadClaim.handoff.test.tsx) while reclaiming
+      // evictable hydrated bodies and flushing any debounced live write.
+      if (isEntryTranscriptBackgroundOnly(ref)) reclaimOutlineBodiesForBackground(ref);
       return;
     }
     // Release is terminal for this owner generation: cancel its scheduled
