@@ -46,7 +46,7 @@ Triage every finding from evidence rather than reflex:
 Keep review fixes proportional to the change and avoid designing for speculative future cases nobody reported:
 
 - **Blocking findings (medium or above):** every valid finding at medium severity or higher blocks merge until fixed. Refute wrong findings with evidence.
-- **Non-blocking findings (drop by default):** fix a non-blocking finding in the PR only when it invalidates the change's own behavior, even when the fix looks small and local. Drop low-severity, cosmetic, speculative, and un-reproduced findings instead of turning them into backlog noise.
+- **Non-blocking findings (drop by default):** fix a non-blocking finding in the PR only when it invalidates the change's own behavior, even when the fix looks small and local. Drop cosmetic, speculative, and un-reproduced findings by default instead of turning them into backlog noise; file an unfixed non-blocking finding only when it meets all three criteria below.
 - **Size budget:** keep each PR inside the size budget Jesse set (default: a couple hundred production lines). Escalate to Jesse if a PR outgrows its budget or review rounds instead of absorbing more findings.
 - **New machinery:** a finding whose fix requires new machinery is a scope decision for Jesse at any severity, never an automatic review-round addition.
 - **Round-five stop check:** if findings are still arriving at round five, re-verify the root diagnosis against current `main` and bring the scope to Jesse. A growing round count on a large diff signals a design issue rather than polish.
