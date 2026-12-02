@@ -1,0 +1,36 @@
+{
+  "name": "transcript-toolcall-rail-wash",
+  "description": "The failed tool call's --surface-1 slab and a folded tool run's --hover-1 (hovered) / --hover-2 (open) wash read as one band across the transcript's icon rail above 700px: the paint reaches the rail's left edge (turn.left) and spans to the turn's right edge, while the kind icon, the rail chevron, every text line and each expanded body keep their base x on the 34px reading margin; below 700px the paint stays on the row's own edges with the slot leading inline and nothing moved",
+  "cssFiles": [
+    "styles/global.css",
+    "styles/tokens.css",
+    "styles/railseat.module.css",
+    "styles/text.module.css",
+    "styles/surface.module.css",
+    "styles/motion.module.css",
+    "widgets/chevron/chevron.module.css",
+    "widgets/internal/foldHeader.module.css",
+    "widgets/disclosure/disclosure.module.css",
+    "panes/session/transcript/turnblock.module.css",
+    "panes/session/transcript/toolcallitem.module.css",
+    "panes/session/transcript/toolrungroup.module.css"
+  ],
+  "cssClassPrefixes": {
+    "widgets/disclosure/disclosure.module.css": "disclosure-",
+    "panes/session/transcript/toolcallitem.module.css": "toolcall-",
+    "panes/session/transcript/toolrungroup.module.css": "toolrun-"
+  },
+  "allowlist": {
+    ".body": "disclosure, toolcallitem and toolrungroup are each prefixed via cssClassPrefixes, so resolved.css emits distinct selectors with no collision.",
+    ".chevron": "disclosure and toolcallitem are prefixed via cssClassPrefixes; widgets/chevron keeps bare .chevron.",
+    ".summary": "disclosure and toolrungroup are each prefixed via cssClassPrefixes, so resolved.css has no shared .summary selector."
+  },
+  "viewport": { "width": 1200, "height": 1200, "deviceScaleFactor": 1, "mobile": false },
+  "forcePseudoStates": [{ "selector": "[data-hover-summary]", "pseudoClasses": ["hover"] }],
+  "mutation": {
+    "declaration": "the desktop bleed rules reverted one at a time: panes/session/transcript/toolcallitem.module.css @media (min-width: 700px) .call[data-failed=\"true\"] margin-left/padding-left; toolrungroup.module.css @media (min-width: 700px) .summary margin-left/padding-left; and, separately, that block's border-top-left-radius/border-bottom-left-radius",
+    "verified": "2026-12-02",
+    "expect": "fail",
+    "note": "On origin/main (no bleed rules) the case fails on exactly the painted left edges: the failed slab and the hovered/open run summary start at the 34px content edge instead of turn.left, at both the top-document hover fixture and the desktop iframe, while every text, icon, chevron and expanded-body assertion already passes. Reverting only the two radius declarations fails on the rail-side corner: 'the rail-side corner keeps a 8px radius' in both the hover fixture and the desktop iframe, while the phone frame's symmetric radius keeps passing. Restoring the block returns it to PASS."
+  }
+}

@@ -47,7 +47,11 @@ export async function checkRemeasurement({ read, viewport, controls, edges, stat
     );
     const note = `${width}/${size}/${density}/${theme}: ${JSON.stringify(m)}`;
     check(m.width === width && m.coarse === coarse && m.overflow === 0, note);
-    check(width < 700 ? m.iconOffset === 0 && m.textOffset > 0 : m.iconOffset < 0 && m.textOffset === 0, note);
+    // The failed call's own box is the band: its --surface-1 slab spans the
+    // icon rail above 700px (toolcallitem.module.css), so its leading glyph
+    // sits on the box's left edge with the text one gutter in - the shape a
+    // phone row already has, where the gutter has collapsed.
+    check(m.iconOffset === 0 && m.textOffset > 0, note);
     check(Math.abs(m.firstLineOffset) < 1 && m.dividerPadding === "2px", note);
     if (!coarse) check(m.dividerHeight < 44, `desktop header ${note}`);
     for (const selector of controls) {
