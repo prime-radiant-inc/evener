@@ -21,7 +21,6 @@ import {
 } from "@evener/appwire-client";
 import { projectedSearchTexts, rowShowsOwnText } from "../../panes/session/find/findHits";
 import { messageAsShown } from "../../panes/session/find/messageText";
-import { type BodyHydrator, layerHydratedTurns } from "../../stores/bodyHydrator";
 
 // One text run of a highlighted string: `mark` true means it is the matched
 // substring (rendered inside <mark>), false means surrounding context.
@@ -84,21 +83,15 @@ export function findInSessionMatches(
   model: ThreadModel,
   query: string,
   config: TranscriptDisplayConfigV1,
-  hydrator?: BodyHydrator,
 ): InSessionMatch[] {
   // The shared find needle: case and the shape of whitespace never decide a
   // match, here or in the session's Find.
   const q = findNeedle(query);
   if (!q) return [];
-  // The same resident bodies the session's Find scans: an outline row whose
-  // body has been read is searched as its full text, and reading one never
-  // touches the network.
-  const viewed: ThreadModel =
-    hydrator === undefined ? model : { ...model, turns: layerHydratedTurns(model.turns, hydrator) };
-  const projected = projectedSearchTexts(viewed, config);
+  const projected = projectedSearchTexts(model, config);
   const out: InSessionMatch[] = [];
   let turnNumber = 0;
-  for (const turn of viewed.turns) {
+  for (const turn of model.turns) {
     turnNumber += 1;
     for (const item of turn.items) {
       for (const raw of new Set(itemSearchTexts(item, projected))) {

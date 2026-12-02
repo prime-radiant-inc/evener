@@ -9,7 +9,6 @@ import {
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { notificationWireItem } from "@evener/appwire-client/testing/notificationWireFixtures";
 import { expect, test } from "vitest";
-import { BodyHydrator } from "../../stores/bodyHydrator";
 import { ALL_CAPABILITIES } from "../../threadTestUtils";
 import { buildSnippet, fetchSearch, findInSessionMatches, highlightParts } from "./search";
 
@@ -572,23 +571,4 @@ test("findInSessionMatches reads a job card's rendered fields and excerpt, not i
   expect(findInSessionMatches(model, "12.3s", VIEW).map((hit) => hit.itemId)).toEqual(["steer"]);
   // The frame's own words are not.
   expect(findInSessionMatches(model, 'event="completed"', VIEW)).toEqual([]);
-});
-
-test("findInSessionMatches reads resident bodies the hydrator holds for outline rows", () => {
-  const hydrator = new BodyHydrator({
-    client: { threadHistoryItemsFetch: async () => ({ items: [] }) },
-    incarnation: "inc-1",
-  });
-  const outline = itemWith("i1", {
-    text: "a short preview",
-    transcriptKey: "key-i1",
-    bodyOmitted: true,
-  });
-  const model = modelWithTurns([turn("t1", [outline])]);
-  // The preview does not hold the words, so the palette cannot offer the row yet.
-  expect(findInSessionMatches(model, "archive", VIEW)).toEqual([]);
-
-  hydrator.remember([{ ...outline, text: "the archive words", bodyOmitted: false }]);
-  expect(findInSessionMatches(model, "archive", VIEW, hydrator).map((hit) => hit.itemId)).toEqual(["i1"]);
-  hydrator.close();
 });

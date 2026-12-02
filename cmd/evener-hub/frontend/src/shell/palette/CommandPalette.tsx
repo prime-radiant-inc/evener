@@ -659,11 +659,10 @@ function PaletteBody({
   const trimmedQuery = query.trim();
   const inSessionMatches = useMemo(() => {
     if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_IN_SESSION;
-    // The session's own resident bodies: the palette offers the words Find
-    // can already land on, and typing never reads a body.
-    const hydrator = ctx.sessionRef === null ? undefined : outlineHydratorFor(ctx.sessionRef);
-    return findInSessionMatches(activeThread, trimmedQuery, transcriptDisplayStore.getState().effective(), hydrator);
-  }, [mode, trimmedQuery, activeThread, ctx.sessionRef]);
+    // activeThread already carries the session's resident bodies, so this
+    // offers the same words Find can land on without a second hydration pass.
+    return findInSessionMatches(activeThread, trimmedQuery, transcriptDisplayStore.getState().effective());
+  }, [mode, trimmedQuery, activeThread]);
   const inSessionItemIds = useMemo<ReadonlySet<string>>(
     () => (inSessionMatches.length > 0 ? new Set(inSessionMatches.map((match) => match.itemId)) : EMPTY_FINDABLE_IDS),
     [inSessionMatches],
