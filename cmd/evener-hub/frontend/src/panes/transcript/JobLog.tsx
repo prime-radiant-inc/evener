@@ -342,7 +342,7 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
 
   const job = snapshot.job;
   const command = job ? jobCommandLabel(job) : undefined;
-  const title = (job ? statedIntentOf(job) : undefined) || command?.split("\n")[0] || jobId;
+  const title = statedIntentOf(job) || command?.split("\n")[0] || jobId;
   const { older, live } = snapshot.windows;
   const sourceBytes = jobLogSourceBytes(snapshot.windows);
   const newline = (end: number) =>

@@ -588,6 +588,11 @@ test("recipient names follow renames without subscribing to unrelated thread dat
   expect(screen.getByText("Notifies local:parent")).toBeTruthy();
 });
 
+const outputTargetDescriptions: Record<string, string> = {
+  "missing description": "",
+  "blank description": "   ",
+};
+
 test.each(["missing entity", "missing description", "blank description", "wrong owner"])(
   "keeps the stable output target with %s",
   (scenario) => {
@@ -616,12 +621,7 @@ test.each(["missing entity", "missing description", "blank description", "wrong 
                     job: activityJob({
                       jobId: "job_equal",
                       ownerRef: scenario === "wrong owner" ? "local:parent" : "local:child",
-                      description:
-                        scenario === "missing description"
-                          ? ""
-                          : scenario === "blank description"
-                            ? "   "
-                            : "Wrong owner's label",
+                      description: outputTargetDescriptions[scenario] ?? "Wrong owner's label",
                     }),
                   },
                 ],
