@@ -299,8 +299,14 @@ func (p *hubHostProvisioner) supplementLaunchModes(
 	if inventory.LaunchGlobal.SystemPromptMode == "" {
 		inventory.LaunchGlobal.SystemPromptMode = layer.SystemPromptMode
 	}
+	appendMode := layer.SystemPromptAppendMode
+	if appendMode == "" && len(layer.SystemPromptAppend) > 0 {
+		// A legacy append list resolves to the file mode the launch merge
+		// applies; its paths stay on the host.
+		appendMode = "file"
+	}
 	if inventory.LaunchGlobal.SystemPromptAppendMode == "" {
-		inventory.LaunchGlobal.SystemPromptAppendMode = layer.SystemPromptAppendMode
+		inventory.LaunchGlobal.SystemPromptAppendMode = appendMode
 	}
 	return nil
 }

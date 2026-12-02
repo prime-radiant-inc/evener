@@ -43,6 +43,9 @@ func PortableLayerSubset(l launchconfig.Layer) launchconfig.Layer {
 	// needs a "file" mode to know the host's prompt is file-backed.
 	portable.SystemPromptMode = l.SystemPromptMode
 	portable.SystemPromptAppendMode = l.SystemPromptAppendMode
+	if portable.SystemPromptAppendMode == "" && len(l.SystemPromptAppend) > 0 {
+		portable.SystemPromptAppendMode = "file"
+	}
 	if l.SystemPromptMode == "inline" {
 		portable.SystemPromptText = l.SystemPromptText
 	}

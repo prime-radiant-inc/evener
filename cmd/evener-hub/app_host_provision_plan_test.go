@@ -503,11 +503,12 @@ func TestProvisionPlan_SecretFreeResponse(t *testing.T) {
 }
 
 // TestProvisionPlan_StoredKeySkippedWhenIncomingProviderSetsInlineKey pins the
-// credential rows for providers this plan adds: an authored api_key or
-// credential_headers outranks the target's credential store, so a stored key
-// for that name is an unselectable skip; a provider that only names
-// api_key_env still resolves from the store, so the key stays a selected add
-// behind the provider add.
+// credential rows for providers this plan adds: an authored api_key or the
+// credential header its transport writes its credential to outranks the
+// target's credential store, so a stored key for that name is an unselectable
+// skip. A supplemental credential header and an api_key_env expression leave
+// the auth slot to the store, so those keys stay selected adds behind the
+// provider add.
 func TestProvisionPlan_StoredKeySkippedWhenIncomingProviderSetsInlineKey(t *testing.T) {
 	const providersTOML = `schema = 2
 
@@ -515,9 +516,19 @@ func TestProvisionPlan_StoredKeySkippedWhenIncomingProviderSetsInlineKey(t *test
 base = "openai"
 api_key = "` + planProvidersSecret + `"
 
-[providers.header-key]
+[providers.auth-header-key]
 base = "openai"
+credential_headers = { Authorization = "` + planProvidersSecret + `" }
+
+[providers.xapikey-key]
+base = "anthropic"
+auth = "header"
+auth_header = "x-api-key"
 credential_headers = { X-Api-Key = "` + planProvidersSecret + `" }
+
+[providers.tenant-header-key]
+base = "openai"
+credential_headers = { X-Tenant-Secret = "tenant-val" }
 
 [providers.env-key]
 base = "openai"
@@ -528,7 +539,7 @@ api_key_env = ["ENV_KEY_SENTINEL"]
 	if err := os.WriteFile(tomlPath, []byte(providersTOML), 0o600); err != nil {
 		t.Fatalf("author providers.toml: %v", err)
 	}
-	for _, name := range []string{"inline-key", "header-key", "env-key"} {
+	for _, name := range []string{"inline-key", "auth-header-key", "xapikey-key", "tenant-header-key", "env-key"} {
 		if err := fixture.creds.Set(name, planAPIKeySecret); err != nil {
 			t.Fatalf("seed %s key: %v", name, err)
 		}
@@ -539,18 +550,20 @@ api_key_env = ["ENV_KEY_SENTINEL"]
 		t.Fatalf("Plan: %v", err)
 	}
 	items := planItemsByID(resp.Items)
-	for _, id := range []string{"cred:inline-key", "cred:header-key"} {
+	for _, id := range []string{"cred:inline-key", "cred:auth-header-key", "cred:xapikey-key"} {
 		item := wantPlanItem(t, items, id)
 		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect || item.DefaultSelected {
 			t.Fatalf("%s = %+v, want an unselectable skip because the incoming provider shadows the stored key", id, item)
 		}
 	}
-	stored := wantPlanItem(t, items, "cred:env-key")
-	if stored.Action != appwire.ProvisionPlanAdd || !stored.DefaultSelected || !stored.CanSelect {
-		t.Fatalf("cred:env-key = %+v, want a selected add", stored)
-	}
-	if !slices.Contains(stored.DependsOn, "provider:env-key") {
-		t.Fatalf("cred:env-key dependsOn = %v, want provider:env-key", stored.DependsOn)
+	for _, name := range []string{"tenant-header-key", "env-key"} {
+		stored := wantPlanItem(t, items, "cred:"+name)
+		if stored.Action != appwire.ProvisionPlanAdd || !stored.DefaultSelected || !stored.CanSelect {
+			t.Fatalf("cred:%s = %+v, want a selected add because the incoming provider leaves the auth slot to the store", name, stored)
+		}
+		if !slices.Contains(stored.DependsOn, "provider:"+name) {
+			t.Fatalf("cred:%s dependsOn = %v, want provider:%s", name, stored.DependsOn, name)
+		}
 	}
 }
 
@@ -894,24 +907,34 @@ func TestProvisionPlan_ProviderDigestLookupFoldsCase(t *testing.T) {
 	}
 }
 
-// TestProvisionPlan_MarketplaceNameFoldsCase pins case-folded marketplace
-// matching: a host that spells a marketplace differently from the controller
-// holds the same registration, never an add the host would refuse.
-func TestProvisionPlan_MarketplaceNameFoldsCase(t *testing.T) {
+// TestProvisionPlan_MarketplaceAndPluginNamesMatchCaseSensitively pins the
+// matching internal/plugins performs: a host that spells a marketplace or
+// plugin differently from the controller holds a different registration, so
+// the plan adds the controller's name and links its plugin to that add.
+func TestProvisionPlan_MarketplaceAndPluginNamesMatchCaseSensitively(t *testing.T) {
 	inspect := freshPlanInspect()
 	inspect.Marketplaces = []appwire.MarketplaceEntry{{
 		Name:   "M",
 		Source: appwire.MarketplaceSourceInput{Kind: "github", Repo: "owner/repo"},
 	}}
+	inspect.Plugins = []appwire.PluginEntry{{Plugin: "p", Marketplace: "M", Enabled: true, AutoUpgrade: false}}
 	fixture := newProvisionPlanFixture(t, true, inspect)
 
 	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
-	item := wantPlanItem(t, planItemsByID(resp.Items), "marketplace:m")
-	if item.Action != appwire.ProvisionPlanUnchanged || item.CanSelect {
-		t.Fatalf("marketplace:m = %+v, want unchanged against the host's M entry", item)
+	items := planItemsByID(resp.Items)
+	marketplace := wantPlanItem(t, items, "marketplace:m")
+	if marketplace.Action != appwire.ProvisionPlanAdd || !marketplace.DefaultSelected || !marketplace.CanSelect {
+		t.Fatalf("marketplace:m = %+v, want a selected add beside the host's differently spelled M entry", marketplace)
+	}
+	plugin := wantPlanItem(t, items, "plugin:p@m")
+	if plugin.Action != appwire.ProvisionPlanAdd || !plugin.DefaultSelected || !plugin.CanSelect {
+		t.Fatalf("plugin:p@m = %+v, want a selected add of the controller's plugin name", plugin)
+	}
+	if !slices.Contains(plugin.DependsOn, "marketplace:m") {
+		t.Fatalf("plugin:p@m dependsOn = %v, want marketplace:m", plugin.DependsOn)
 	}
 }
 
@@ -1545,6 +1568,42 @@ func TestProvisionPlan_BundleInspectorCategoryWarningsSkipUnreadCategories(t *te
 	}
 }
 
+// TestProvisionPlan_InvalidLocalMCPServerSchemaSkipsWithoutLeakingValues pins
+// that a controller mcp.json entry the runtime's own validator refuses is an
+// unselectable skip, that a healthy sibling still plans, and that the refused
+// entry's values never reach the plan.
+func TestProvisionPlan_InvalidLocalMCPServerSchemaSkipsWithoutLeakingValues(t *testing.T) {
+	const brokenArgs = "secret-bad-args-sentinel"
+	fixture := newProvisionPlanFixture(t, true, freshPlanInspect())
+	body := `{"mcpServers":{` +
+		`"broken":{"command":"run","args":"` + brokenArgs + `"},` +
+		`"healthy":{"command":"ok"}}}`
+	if err := os.WriteFile(filepath.Join(fixture.configRoot, "mcp.json"), []byte(body), 0o600); err != nil {
+		t.Fatalf("author mcp.json: %v", err)
+	}
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	broken := wantPlanItem(t, items, "mcp:broken")
+	if broken.Action != appwire.ProvisionPlanSkip || broken.CanSelect || broken.DefaultSelected {
+		t.Fatalf("mcp:broken = %+v, want an unselectable skip for an entry the runtime schema refuses", broken)
+	}
+	healthy := wantPlanItem(t, items, "mcp:healthy")
+	if healthy.Action != appwire.ProvisionPlanAdd || !healthy.DefaultSelected || !healthy.CanSelect {
+		t.Fatalf("mcp:healthy = %+v, want a selected add beside the refused entry", healthy)
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	if strings.Contains(string(raw), brokenArgs) {
+		t.Fatalf("plan response carries the refused mcp.json value %q", brokenArgs)
+	}
+}
+
 // TestProvisionPlan_InventoryWarningsSkipOnlyTheirCategory pins the warning
 // prefix each category-level inspector failure maps to, and that a per-item
 // warning (a broken skill beside healthy ones) does not degrade its category.
@@ -1630,11 +1689,11 @@ func TestProvisionPlan_InlinePromptConflictsWithFileBackedRemotePrompt(t *testin
 		SystemPromptAppendText: "controller append",
 	}}
 	remoteLayer := launchconfig.Layer{
-		SystemPromptMode:       "file",
-		SystemPromptFile:       promptPath,
-		SystemPromptText:       "remote inline text must not travel",
-		SystemPromptAppendMode: "file",
-		SystemPromptAppendFile: appendPath,
+		SystemPromptMode: "file",
+		SystemPromptFile: promptPath,
+		SystemPromptText: "remote inline text must not travel",
+		// A legacy append list with no mode is file-backed once merged.
+		SystemPromptAppend:     []string{appendPath},
 		SystemPromptAppendText: "remote append text must not travel",
 	}
 	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(remoteLayer))
@@ -1863,6 +1922,7 @@ base = "anthropic"
 func TestProvisionPlan_OlderBundleInspectSupplementedForPromptModesAndImplicitCreds(t *testing.T) {
 	const (
 		promptPath   = "/secret/host/prompt.md"
+		appendPath   = "/secret/host/append.md"
 		remotePrompt = "remote prompt text must not travel"
 		localLaunch  = `model = "gpt-x"
 sandbox = "none"
@@ -1881,6 +1941,8 @@ system_prompt_append_text = "controller append"
 			SystemPromptMode: "file",
 			SystemPromptFile: promptPath,
 			SystemPromptText: remotePrompt,
+			// A legacy append list with no mode is file-backed once merged.
+			SystemPromptAppend: []string{appendPath},
 		}
 		listing := appwire.InstanceListResponse{AvailableProviders: []appwire.ProviderDescriptor{{
 			ID: "openai", Auth: "api-key", Implicit: true,
@@ -1929,7 +1991,10 @@ system_prompt_append_text = "controller append"
 			t.Fatal("a supplemented bundle host reported RemoteSupportsBundle=false")
 		}
 		items := planItemsByID(resp.Items)
-		for _, id := range []string{"launch:system_prompt_mode", "launch:system_prompt_text"} {
+		for _, id := range []string{
+			"launch:system_prompt_mode", "launch:system_prompt_text",
+			"launch:system_prompt_append_mode", "launch:system_prompt_append_text",
+		} {
 			item := wantPlanItem(t, items, id)
 			if item.Action != appwire.ProvisionPlanConflict || !item.CanSelect || item.DefaultSelected || !item.CanOverwrite || item.DefaultOverwrite {
 				t.Fatalf("%s = %+v, want an opt-in conflict from the supplemented file-backed mode", id, item)
@@ -1952,7 +2017,7 @@ system_prompt_append_text = "controller append"
 		if err != nil {
 			t.Fatalf("marshal plan: %v", err)
 		}
-		for _, leaked := range []string{promptPath, remotePrompt} {
+		for _, leaked := range []string{promptPath, appendPath, remotePrompt} {
 			if strings.Contains(string(raw), leaked) {
 				t.Fatalf("plan response carries the host's prompt value %q", leaked)
 			}

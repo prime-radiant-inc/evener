@@ -2,11 +2,13 @@ package hub
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
@@ -386,23 +388,49 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 }
 
 // incomingProviderShadowsStore reports whether the provider this plan adds
-// authors an api_key or credential_headers. On the target those authored
-// values outrank the credential store, so a pushed key would be one nothing
-// reads. An api_key_env expression does not shadow the store.
+// fills the target's auth slot itself. On the target that authored value
+// outranks the credential store, so a pushed key would be one nothing reads.
+// Only an api_key or the credential header the transport writes its credential
+// to owns the slot: a supplemental credential header and an api_key_env
+// expression leave it to the store.
 func incomingProviderShadowsStore(local planLocalState, providerName string) bool {
 	provider, ok := local.layer.Providers[providerName]
 	if !ok {
 		return false
 	}
+	// The controller's own listing already resolved the registry's credential
+	// precedence, including inherited transports, so it answers first.
+	for _, instance := range local.listing.Instances {
+		if !strings.EqualFold(strings.TrimSpace(instance.Name), strings.TrimSpace(providerName)) {
+			continue
+		}
+		switch instance.ActiveSource {
+		case "api_key", "credential_headers":
+			return true
+		case "store":
+			return false
+		}
+	}
 	if strings.TrimSpace(provider.APIKey) != "" {
 		return true
 	}
-	for _, value := range provider.CredentialHeaders {
-		if strings.TrimSpace(value) != "" {
+	authHeader := authHeaderNameFor(provider)
+	for name, value := range provider.CredentialHeaders {
+		if strings.TrimSpace(value) != "" && strings.EqualFold(strings.TrimSpace(name), authHeader) {
 			return true
 		}
 	}
 	return false
+}
+
+// authHeaderNameFor names the header a provider's transport writes its
+// credential to: the author's auth_header when set, else Authorization for
+// every other scheme, matching llm/registry's own choice.
+func authHeaderNameFor(provider registry.Provider) string {
+	if strings.TrimSpace(provider.Transport.AuthHeader) != "" {
+		return provider.Transport.AuthHeader
+	}
+	return "Authorization"
 }
 
 // targetAuthScheme resolves the auth scheme the target would use for key: the
@@ -467,11 +495,11 @@ func planPlugins(local planLocalState, inspect planInventory) []appwire.Provisio
 	}
 	remoteMarketplaces := make(map[string]appwire.MarketplaceEntry, len(inspect.Marketplaces))
 	for _, entry := range inspect.Marketplaces {
-		remoteMarketplaces[strings.ToLower(entry.Name)] = entry
+		remoteMarketplaces[entry.Name] = entry
 	}
 	remotePlugins := make(map[string]appwire.PluginEntry, len(inspect.Plugins))
 	for _, entry := range inspect.Plugins {
-		remotePlugins[strings.ToLower(entry.Plugin+"@"+entry.Marketplace)] = entry
+		remotePlugins[entry.Plugin+"@"+entry.Marketplace] = entry
 	}
 	marketplacesErr := inspect.marketplacesErr
 	pluginsErr := inspect.readErrors[appwire.ProvisionCategoryPlugins]
@@ -479,7 +507,7 @@ func planPlugins(local planLocalState, inspect planInventory) []appwire.Provisio
 	var items []appwire.ProvisionPlanItem
 	marketplaceAction := make(map[string]appwire.ProvisionPlanAction, len(local.marketplaces))
 	for _, marketplace := range local.marketplaces {
-		nameKey := strings.ToLower(marketplace.Name)
+		nameKey := marketplace.Name
 		item := planItem("marketplace:"+marketplace.Name, appwire.ProvisionCategoryPlugins, marketplace.Name, "marketplace", appwire.ProvisionPlanAdd)
 		switch {
 		case marketplacesErr != "":
@@ -508,10 +536,10 @@ func planPlugins(local planLocalState, inspect planInventory) []appwire.Provisio
 		case marketplacesErr != "":
 			item = markPlanSkip(item, marketplacesErr)
 		default:
-			action, known := marketplaceAction[strings.ToLower(plugin.Marketplace)]
+			action, known := marketplaceAction[plugin.Marketplace]
 			if !known || action == appwire.ProvisionPlanSkip {
 				item = markPlanSkip(item, "its marketplace is a local directory that cannot be provisioned remotely")
-			} else if existing, ok := remotePlugins[strings.ToLower(plugin.Plugin+"@"+plugin.Marketplace)]; ok {
+			} else if existing, ok := remotePlugins[plugin.Plugin+"@"+plugin.Marketplace]; ok {
 				if existing.Enabled == plugin.Enabled && existing.AutoUpgrade == plugin.AutoUpgrade {
 					item = markPlanUnchanged(item)
 				} else {
@@ -827,9 +855,16 @@ func planDigestItems(entries []planDigestEntry, remote map[string]string, unavai
 	return items
 }
 
+// errLocalMCPServerSchema is the static reason an mcp.json entry the runtime's
+// own validator refuses gets a skip: it never echoes the entry's values.
+var errLocalMCPServerSchema = errors.New("local MCP server configuration does not match the runtime schema")
+
 // planUserFiles compares the controller's global mcp.json servers, user
 // skills, and user commands with the host's digests. When the host's user
 // config root is unavailable, every item is an unselectable skip.
+//
+// An mcp.json entry the runtime's own validator refuses is a skip too: the
+// host's merge would reject it, and its reason never echoes the entry.
 func planUserFiles(local planLocalState, inspect planInventory) []appwire.ProvisionPlanItem {
 	digests := func(entries []appwire.ProvisionDigestEntry) map[string]string {
 		out := make(map[string]string, len(entries))
@@ -851,10 +886,14 @@ func planUserFiles(local planLocalState, inspect planInventory) []appwire.Provis
 
 	mcpEntries := make([]planDigestEntry, 0, len(local.mcpServers))
 	for _, name := range slices.Sorted(maps.Keys(local.mcpServers)) {
-		digest, err := hostprovision.MCPServerWireDigest(local.mcpServers[name])
-		redacted, redactedErr := hostprovision.MCPServerDigestRedacted(local.mcpServers[name])
+		raw := local.mcpServers[name]
+		digest, err := hostprovision.MCPServerWireDigest(raw)
+		redacted, redactedErr := hostprovision.MCPServerDigestRedacted(raw)
 		if err == nil {
 			err = redactedErr
+		}
+		if err == nil && mcpconfig.ValidateServerJSON(name, raw) != nil {
+			err = errLocalMCPServerSchema
 		}
 		mcpEntries = append(mcpEntries, planDigestEntry{label: name, kind: "mcp", digest: digest, digestErr: err, redacted: redacted,
 			advisory: func() string { return mcpServerAdvisory(local.mcpServers[name]) }})
