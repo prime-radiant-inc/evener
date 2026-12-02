@@ -449,15 +449,26 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 	}
 	in.probe = probe
 	canPush := m.willPushTarget(in.facts.OS, in.facts.Arch)
-	if target, err := resolvedDeployTarget(in.entry, in.facts.Home, launchPathForDeployTarget(canPush, runningLaunchPath(probe))); err == nil {
-		in.target = target
+	target, targetErr := m.resolveDeployTargetForHost(ctx, in.entry, in.facts.Home, probe, canPush)
+	if targetErr != nil {
+		if errors.Is(targetErr, errTargetPathMismatch) {
+			return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch, targetErr.Error(), "", in.attached, "")
+		}
+		return planNoToken(appwire.HostPlanReasonRefreshFailed,
+			fmt.Sprintf("resolving host %q's deploy target failed: %v", name, targetErr), in.attached, "")
 	}
+	in.target = target
 	strategy, refusal, err := m.chooseAttachedStrategy(ctx, in, canPush)
 	if err != nil {
 		return appwire.HostPlanResult{}, err
 	}
 	if refusal != nil {
 		return *refusal, nil
+	}
+	if strategy.restartFollows && !probeSupportsInPlaceRestart(probe) {
+		return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
+			fmt.Sprintf("host %q runs an older hub build that does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host, then plan again", name),
+			"", in.attached, "")
 	}
 	in.strategy = strategy
 	return m.mintPlannedToken(name, in)
@@ -662,6 +673,13 @@ func launchPathForDeployTarget(canPush bool, launchPath string) string {
 	return lp
 }
 
+// probeSupportsInPlaceRestart reports whether the attached running hub probe
+// carries both restart capability and launch-path evidence required to invoke
+// in-place evener/hub/restart over AppWire after deploying.
+func probeSupportsInPlaceRestart(probe hubcore.HostRuntimeProbe) bool {
+	return probe.RestartSupported && runningLaunchPath(probe) != ""
+}
+
 // runningLaunchPath is the remote hub's observed invocation path, preferring
 // the symlink-preserving one the probe reports.
 func runningLaunchPath(probe hubcore.HostRuntimeProbe) string {
@@ -686,6 +704,69 @@ func resolvedDeployTarget(entry hostreg.Host, home, runningLaunchPath string) (s
 		}
 	}
 	return sshconn.DeployRunTargetFor(entry, home)
+}
+
+// resolveManagedBackingLauncher verifies the sibling managed launcher symlink
+// (<prefix>/bin/evener) when an unset-evener_path cross-platform host is
+// running directly from its managed backing binary
+// (<prefix>/share/evener/bin/evener). Returning (launcher, true, nil) lets Plan
+// bind that launcher and Deploy pass it explicitly to install.sh so SSH PATH
+// discovery never overwrites a different binary; a missing or diverged launcher
+// returns errTargetPathMismatch before any write runs.
+func (m *hubHostManager) resolveManagedBackingLauncher(ctx context.Context, entry hostreg.Host, probe hubcore.HostRuntimeProbe) (string, bool, error) {
+	if strings.TrimSpace(entry.EvenerPath) != "" || m.cfg.resolveRemotePath == nil {
+		return "", false, nil
+	}
+	lp := runningLaunchPath(probe)
+	if lp == "" {
+		return "", false, nil
+	}
+	launcher, isManagedBacking := sshconn.ManagedBackingLauncher(lp)
+	if !isManagedBacking {
+		return "", false, nil
+	}
+	servingCanonical := strings.TrimSpace(probe.ResolvedLaunchPath)
+	if servingCanonical == "" {
+		got, err := m.resolveRemotePathWithTimeout(ctx, entry, lp)
+		if errors.Is(err, sshconn.ErrRemotePathMissing) {
+			return "", false, fmt.Errorf("%w: host %q's running backing binary %q could not be resolved on disk; update evener_path in Host Settings or stop the running hub before deploying",
+				errTargetPathMismatch, entry.Name, lp)
+		}
+		if err != nil {
+			return "", false, err
+		}
+		servingCanonical = strings.TrimSpace(got)
+	}
+	launcherCanonical, err := m.resolveRemotePathWithTimeout(ctx, entry, launcher)
+	if errors.Is(err, sshconn.ErrRemotePathMissing) {
+		return "", false, fmt.Errorf("%w: host %q is running from %q, and managed launcher %q does not exist; update evener_path in Host Settings or stop the running hub before deploying",
+			errTargetPathMismatch, entry.Name, lp, launcher)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	launcherCanonical = strings.TrimSpace(launcherCanonical)
+	if launcherCanonical == "" || servingCanonical == "" || !sameCleanPath(launcherCanonical, servingCanonical) {
+		return "", false, fmt.Errorf("%w: host %q is running from %q, but managed launcher %q resolves to %q; update evener_path in Host Settings or stop the running hub before deploying",
+			errTargetPathMismatch, entry.Name, servingCanonical, launcher, launcherCanonical)
+	}
+	return launcher, true, nil
+}
+
+// resolveDeployTargetForHost resolves the install target consistently across
+// Plan and Deploy admission, verifying the managed launcher symlink when a
+// cross-platform host with unset evener_path runs from a managed backing binary.
+func (m *hubHostManager) resolveDeployTargetForHost(ctx context.Context, entry hostreg.Host, home string, probe hubcore.HostRuntimeProbe, canPush bool) (string, error) {
+	if !canPush && strings.TrimSpace(entry.EvenerPath) == "" {
+		launcher, verified, err := m.resolveManagedBackingLauncher(ctx, entry, probe)
+		if err != nil {
+			return "", err
+		}
+		if verified {
+			return launcher, nil
+		}
+	}
+	return resolvedDeployTarget(entry, home, launchPathForDeployTarget(canPush, runningLaunchPath(probe)))
 }
 
 // inPlaceTargetMatches reports whether an in-place evener/hub/restart acts on
@@ -743,6 +824,9 @@ func (m *hubHostManager) inPlaceInstalledTargetMatches(ctx context.Context, entr
 	}
 	want := strings.TrimSpace(targetPath)
 	launch := strings.TrimSpace(launchPath)
+	if launch == "" {
+		launch = strings.TrimSpace(resolvedLaunchPath)
+	}
 	if want == "" || launch == "" {
 		return false
 	}

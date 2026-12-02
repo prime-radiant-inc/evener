@@ -2753,6 +2753,7 @@ func TestDeployInPlaceRestartMatchesTargetPath(t *testing.T) {
 		canonicalTarget    string
 		installerFallback  bool
 		wantInPlace        bool
+		wantPreWriteRefuse bool
 	}{
 		{
 			name:               "distinct configured installation skips in-place restart",
@@ -2763,11 +2764,12 @@ func TestDeployInPlaceRestartMatchesTargetPath(t *testing.T) {
 			wantInPlace:        false,
 		},
 		{
-			name:               "unset evener_path with omitted launch path skips in-place restart",
+			name:               "unset evener_path with omitted launch path refuses before writing",
 			configuredPath:     "",
 			launchPath:         "",
 			resolvedLaunchPath: "",
 			wantInPlace:        false,
+			wantPreWriteRefuse: true,
 		},
 		{
 			name:               "symlink alias to same file uses in-place restart",
@@ -2821,7 +2823,9 @@ func TestDeployInPlaceRestartMatchesTargetPath(t *testing.T) {
 				}
 				return p, nil
 			}
+			var deploys atomic.Int32
 			m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+				deploys.Add(1)
 				facts.Version = buildinfo.Version()
 				return buildinfo.Version(), facts, nil
 			}
@@ -2831,6 +2835,19 @@ func TestDeployInPlaceRestartMatchesTargetPath(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatalf("Deploy: %v", err)
+			}
+			if tc.wantPreWriteRefuse {
+				record := waitOperationState(t, store, response.ID, hostops.StateFailed)
+				if record.Result == nil || record.Result.Diagnostic == nil || record.Result.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
+					t.Fatalf("record.Result = %+v, want diagnostic %q", record.Result, appwire.HostDiagnosticCodeOldRemoteBinary)
+				}
+				if deploys.Load() != 0 {
+					t.Fatalf("deploys = %d, want 0 (must refuse before writing)", deploys.Load())
+				}
+				if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+					t.Fatalf("restarts = (inPlace=%v ssh=%d), want false and 0", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+				}
+				return
 			}
 			waitOperationState(t, store, response.ID, hostops.StateComplete)
 			if script.called(appwire.MethodEvenerHubRestart) != tc.wantInPlace {

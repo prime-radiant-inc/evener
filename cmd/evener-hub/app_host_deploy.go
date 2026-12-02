@@ -258,7 +258,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 
 	// The under-gate re-resolution: a mutation can legally commit between the
 	// resolution above and this gate.
-	if err := m.revalidateUnderGate(entry, req, probe, facts); err != nil {
+	if err := m.revalidateUnderGate(ctx, entry, req, probe, facts); err != nil {
 		return hostops.Record{}, err
 	}
 
@@ -514,7 +514,7 @@ func (m *hubHostManager) attachedFactsFor(name string) (sshconn.Preflight, bool)
 // resolves (or resolves elsewhere), facts past the token-bound freshness
 // bound, and a re-probed running revision or health that differs from the
 // token's bindings.
-func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRequest, probe hubcore.HostRuntimeProbe, facts sshconn.Preflight) error {
+func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.Host, req operationRequest, probe hubcore.HostRuntimeProbe, facts sshconn.Preflight) error {
 	if !m.cfg.hosts.SameRegistration(entry.Name, entry) {
 		return appwire.StaleEntry(appwire.StaleEntryBindingGeneration, fmt.Sprintf(
 			"host %q's registration moved while this operation held its gate; retry", entry.Name))
@@ -547,8 +547,7 @@ func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRe
 		}); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
-		target, targetErr := resolvedDeployTarget(entry, facts.Home, launchForTarget)
+		target, targetErr := m.resolveDeployTargetForHost(ctx, entry, facts.Home, probe, m.willPushTarget(facts.OS, facts.Arch))
 		if targetErr != nil || target == "" {
 			return appwire.StaleEntry(appwire.StaleEntryBindingTarget, fmt.Sprintf(
 				"host %q: the deploy target this operation resolved no longer resolves: %v", entry.Name, targetErr))
@@ -884,14 +883,24 @@ func (r *opRun) fail(err error) {
 	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
-func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) string {
+func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) (string, error) {
 	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
-		return r.work.token.TargetPath
+		return r.work.token.TargetPath, nil
 	}
-	if lp := launchPathForDeployTarget(canUseInPlacePush, plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
-		return r.work.token.TargetPath
+	lp := runningLaunchPath(plan.beforeProbe)
+	if target := launchPathForDeployTarget(canUseInPlacePush, lp); target != "" && target == r.work.token.TargetPath {
+		return r.work.token.TargetPath, nil
 	}
-	return ""
+	if !canUseInPlacePush {
+		launcher, verified, err := r.m.resolveManagedBackingLauncher(r.ctx, r.work.entry, plan.beforeProbe)
+		if err != nil {
+			return "", err
+		}
+		if verified && sameCleanPath(launcher, r.work.token.TargetPath) {
+			return r.work.token.TargetPath, nil
+		}
+	}
+	return "", nil
 }
 
 // deploy pushes the controller's build, then runs the planned restart when the
@@ -912,8 +921,15 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if !ok {
 		return hostDetachedRefusal(entry.Name)
 	}
+	if plan.restartFollows && !probeSupportsInPlaceRestart(plan.beforeProbe) {
+		return fmt.Errorf("%w: host %q's running hub does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host",
+			sshconn.ErrEndpointMigration, entry.Name)
+	}
 	canUseInPlacePush := m.willPushTarget(facts.OS, facts.Arch)
-	targetPath := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
+	targetPath, err := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
+	if err != nil {
+		return err
+	}
 	spec := sshconn.DeployTargetSpec{
 		TargetPath:           targetPath,
 		ExpectedVersion:      plan.targetVersion,

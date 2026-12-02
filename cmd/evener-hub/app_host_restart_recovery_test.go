@@ -400,6 +400,7 @@ func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testi
 	for _, tc := range []struct {
 		name        string
 		launchPath  string
+		wantPlanOK  bool
 		wantState   hostops.State
 		wantInPlace int
 		wantVersion string
@@ -408,15 +409,16 @@ func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testi
 		{
 			name:        "shared backing binary restarts in place over AppWire",
 			launchPath:  installedBacking,
+			wantPlanOK:  true,
 			wantState:   hostops.StateComplete,
 			wantInPlace: 1,
 			wantVersion: "v1.0.0",
 			wantStarted: endpointStartB,
 		},
 		{
-			name:        "diverged backing binary refuses in-place restart",
+			name:        "diverged backing binary refuses before writing with EvenerPathMismatch",
 			launchPath:  otherBacking,
-			wantState:   hostops.StateFailed,
+			wantPlanOK:  false,
 			wantInPlace: 0,
 			wantVersion: "v0.9.0",
 			wantStarted: endpointStartA,
@@ -448,6 +450,22 @@ func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testi
 				t.Fatalf("Ensure: %v", err)
 			}
 			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+			if !tc.wantPlanOK {
+				if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+					t.Fatalf("Plan = (%+v, %v), want target-path-mismatch no-token", plan, err)
+				}
+				if plan.Diagnostic == nil || plan.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
+					t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, appwire.HostDiagnosticCodeEvenerPathMismatch)
+				}
+				runner.mu.Lock()
+				installs := runner.installs
+				runner.mu.Unlock()
+				if installs != 0 {
+					t.Fatalf("installs = %d, want 0 (must refuse before writing)", installs)
+				}
+				runner.assertState(t, 0, 0, 0, 0, tc.wantVersion, tc.wantStarted)
+				return
+			}
 			if err != nil || plan.HostPlanPlanned == nil {
 				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
 			}
@@ -733,6 +751,244 @@ func TestRestartOnStoppedDetachedHubStartsOnceWithoutReplacement(t *testing.T) {
 	})
 }
 
+// TestDeployRefusesPreWriteWithoutAppWireRestartEvidence proves that both Plan
+// and opRun.deploy refuse a Deploy+restart before writing to disk when the
+// attached running hub omits AppWire restart evidence (such as v0.3.34).
+func TestDeployRefusesPreWriteWithoutAppWireRestartEvidence(t *testing.T) {
+	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+
+	t.Run("Plan refuses v0.3.34-style hub before minting a token", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:           "v0.3.34",
+			runningVersion:        "v0.3.34",
+			startedAt:             endpointStartA,
+			restartSupported:      false,
+			omitLaunchPathOnProbe: true,
+		}
+		m, manager, store, host := newEndpointHub(t, runner, buildinfo.Version)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration {
+			t.Fatalf("Plan = (%+v, %v), want endpoint-migration no-token", plan, err)
+		}
+		if plan.Diagnostic == nil || plan.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
+			t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, appwire.HostDiagnosticCodeOldRemoteBinary)
+		}
+		if _, ok := store.OutstandingToken(host.Name); ok {
+			t.Fatal("Plan minted a token despite missing AppWire restart evidence")
+		}
+		runner.assertState(t, 0, 0, 0, 0, "v0.3.34", endpointStartA)
+	})
+
+	t.Run("opRun.deploy refuses before writing if probe omits restart evidence", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:      endpointBuildA,
+			runningVersion:   endpointBuildA,
+			startedAt:        endpointStartA,
+			restartSupported: true,
+		}
+		m, manager, store, host := newEndpointHub(t, runner, buildinfo.Version)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanPlanned == nil || !plan.Plan.RestartFollows {
+			t.Fatalf("Plan = (%+v, %v), want planned with RestartFollows=true", plan, err)
+		}
+		// Simulate the running probe omitting restart capability when Deploy runs.
+		runner.mu.Lock()
+		runner.restartSupported = false
+		runner.omitLaunchPathOnProbe = true
+		runner.mu.Unlock()
+
+		deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+			Name: host.Name, Token: plan.Token, OperationID: "deploy-no-restart-evidence",
+		})
+		if err != nil {
+			t.Fatalf("Deploy admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		record := assertOpState(t, store, deploy.ID, hostops.StateFailed)
+		if record.Result == nil || record.Result.Diagnostic == nil || record.Result.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
+			t.Fatalf("record.Result = %+v, want diagnostic %q", record.Result, appwire.HostDiagnosticCodeOldRemoteBinary)
+		}
+		runner.assertState(t, 0, 0, 0, 0, endpointBuildA, endpointStartA)
+	})
+}
+
+// TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher proves that when
+// an attached cross-platform host with unset evener_path runs from its managed
+// backing binary (~/.local/share/evener/bin/evener) while SSH PATH also has a
+// separate /usr/local/bin/evener, Plan verifies and binds ~/.local/bin/evener
+// and Deploy installs there without overwriting /usr/local/bin/evener; when
+// ~/.local/bin/evener resolves to a different binary, Plan and Deploy refuse
+// with HostDiagnosticCodeEvenerPathMismatch before writing anything.
+func TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher(t *testing.T) {
+	sha, dirty, channel, tag := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag
+	t.Cleanup(func() {
+		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = sha, dirty, channel, tag
+	})
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = "v1.0.0", "", "release", "v1.0.0"
+
+	const (
+		managedLauncher = "/home/ops/.local/bin/evener"
+		managedBacking  = "/home/ops/.local/share/evener/bin/evener"
+		pathBinary      = "/usr/local/bin/evener"
+		pathBacking     = "/usr/local/share/evener/bin/evener"
+		otherBacking    = "/opt/other/share/evener/bin/evener"
+	)
+	remoteOS, remoteArch := "Darwin", "arm64"
+	if runtime.GOOS == "darwin" {
+		remoteOS, remoteArch = "Linux", "arm64"
+	}
+
+	t.Run("verified managed launcher binds and installs without overwriting SSH PATH binary", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:        "v0.9.0",
+			runningVersion:     "v0.9.0",
+			startedAt:          endpointStartA,
+			restartSupported:   true,
+			unameS:             remoteOS,
+			unameM:             remoteArch,
+			pathEvener:         pathBinary,
+			defaultLauncher:    managedLauncher,
+			launchPath:         managedBacking,
+			resolvedLaunchPath: managedBacking,
+			installVersion:     "v1.0.0",
+			resolvePaths: map[string]string{
+				managedLauncher: managedBacking,
+				managedBacking:  managedBacking,
+				pathBinary:      pathBacking,
+			},
+		}
+		host := deployTestHost()
+		host.EvenerPath = ""
+		m, manager, store, host := newEndpointHubForHost(t, host, runner, nil)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanPlanned == nil {
+			t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+		}
+		if plan.Plan.TargetPath != managedLauncher {
+			t.Fatalf("Plan.TargetPath = %q, want %q", plan.Plan.TargetPath, managedLauncher)
+		}
+		deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+			Name: host.Name, Token: plan.Token, OperationID: "managed-launcher-bound",
+		})
+		if err != nil {
+			t.Fatalf("Deploy admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		assertOpState(t, store, deploy.ID, hostops.StateComplete)
+		runner.assertState(t, 0, 0, 0, 1, "v1.0.0", endpointStartB)
+		runner.mu.Lock()
+		bindir, shareDir, installs := runner.lastInstallBindir, runner.lastInstallShareDir, runner.installs
+		runner.mu.Unlock()
+		if installs != 1 || bindir != "/home/ops/.local/bin" || shareDir != "/home/ops/.local/share/evener/bin" {
+			t.Fatalf("install dirs = (installs=%d BINDIR=%q EVENER_SHARE_BINDIR=%q), want 1, /home/ops/.local/bin, /home/ops/.local/share/evener/bin (must never overwrite %s)",
+				installs, bindir, shareDir, pathBinary)
+		}
+	})
+
+	t.Run("diverged managed launcher refuses before writing with EvenerPathMismatch", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:        "v0.9.0",
+			runningVersion:     "v0.9.0",
+			startedAt:          endpointStartA,
+			restartSupported:   true,
+			unameS:             remoteOS,
+			unameM:             remoteArch,
+			pathEvener:         pathBinary,
+			defaultLauncher:    managedLauncher,
+			launchPath:         managedBacking,
+			resolvedLaunchPath: managedBacking,
+			installVersion:     "v1.0.0",
+			resolvePaths: map[string]string{
+				managedLauncher: otherBacking,
+				managedBacking:  managedBacking,
+				pathBinary:      pathBacking,
+			},
+		}
+		host := deployTestHost()
+		host.EvenerPath = ""
+		m, manager, store, host := newEndpointHubForHost(t, host, runner, nil)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch no-token", plan, err)
+		}
+		if plan.Diagnostic == nil || plan.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
+			t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, appwire.HostDiagnosticCodeEvenerPathMismatch)
+		}
+		if _, ok := store.OutstandingToken(host.Name); ok {
+			t.Fatal("Plan minted a token despite diverged managed launcher")
+		}
+		runner.mu.Lock()
+		installs := runner.installs
+		runner.mu.Unlock()
+		if installs != 0 {
+			t.Fatalf("installs = %d, want 0 (must refuse before writing)", installs)
+		}
+		runner.assertState(t, 0, 0, 0, 0, "v0.9.0", endpointStartA)
+	})
+
+	t.Run("launcher diverging after Plan refuses Deploy before writing", func(t *testing.T) {
+		runner := &endpointRemoteRunner{
+			diskVersion:        "v0.9.0",
+			runningVersion:     "v0.9.0",
+			startedAt:          endpointStartA,
+			restartSupported:   true,
+			unameS:             remoteOS,
+			unameM:             remoteArch,
+			pathEvener:         pathBinary,
+			defaultLauncher:    managedLauncher,
+			launchPath:         managedBacking,
+			resolvedLaunchPath: managedBacking,
+			installVersion:     "v1.0.0",
+			resolvePaths: map[string]string{
+				managedLauncher: managedBacking,
+				managedBacking:  managedBacking,
+				pathBinary:      pathBacking,
+			},
+		}
+		host := deployTestHost()
+		host.EvenerPath = ""
+		m, manager, _, host := newEndpointHubForHost(t, host, runner, nil)
+		if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+		if err != nil || plan.HostPlanPlanned == nil || plan.Plan.TargetPath != managedLauncher {
+			t.Fatalf("Plan = (%+v, %v), want planned with TargetPath=%q", plan, err, managedLauncher)
+		}
+		// Repoint managedLauncher elsewhere before Deploy executes.
+		runner.mu.Lock()
+		runner.resolvePaths[managedLauncher] = otherBacking
+		runner.mu.Unlock()
+		_, err = m.Deploy(t.Context(), appwire.HostDeployParams{
+			Name: host.Name, Token: plan.Token, OperationID: "managed-launcher-drifted",
+		})
+		if err == nil {
+			t.Fatal("Deploy succeeded after managed launcher diverged from running backing binary")
+		}
+		runner.mu.Lock()
+		installs := runner.installs
+		runner.mu.Unlock()
+		if installs != 0 {
+			t.Fatalf("installs = %d, want 0 (must refuse before writing)", installs)
+		}
+		runner.assertState(t, 0, 0, 0, 0, "v0.9.0", endpointStartA)
+	})
+}
+
 func exitCodeErr(t *testing.T, code int) error {
 	t.Helper()
 	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
@@ -774,7 +1030,7 @@ func newEndpointHubForHost(t *testing.T, host hostreg.Host, runner *endpointRemo
 	opts := sshconn.Options{
 		Runner:      runner,
 		Stderr:      io.Discard,
-		BackoffBase: 10 * time.Millisecond,
+		BackoffBase: time.Hour,
 	}
 	if artifact != nil {
 		opts.BuildBinary = func(_ context.Context, _, _, out string) error {
@@ -806,6 +1062,7 @@ type endpointRemoteRunner struct {
 	unameS                string
 	unameM                string
 	defaultLauncher       string
+	pathEvener            string
 	launchPath            string
 	resolvedLaunchPath    string
 	installVersion        string
@@ -909,7 +1166,10 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 		}
 		return nil, nil
 	case strings.Contains(command, "command -v evener"):
-		// Simulate non-interactive SSH PATH lacking ~/.local/bin.
+		// Simulate non-interactive SSH PATH (optionally exposing a separate binary).
+		if r.pathEvener != "" {
+			return []byte(r.pathEvener + "\n"), nil
+		}
 		return nil, nil
 	case strings.Contains(command, "evener_resolve"):
 		if len(r.resolvePaths) > 0 {

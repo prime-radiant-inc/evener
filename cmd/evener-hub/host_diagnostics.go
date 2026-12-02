@@ -23,6 +23,10 @@ import (
 // can never push a truncated value over hostops.MaxOperationMessageBytes.
 const diagnosticTruncationSuffix = "… (truncated)"
 
+// errTargetPathMismatch marks a pre-write refusal where the deploy target
+// launcher does not resolve to the running hub's executable.
+var errTargetPathMismatch = errors.New("running hub executable does not match deploy target launcher")
+
 // classifyHostError maps one deploy, restart, or attach failure onto the wire's
 // closed HostDiagnostic vocabulary. Summary is concise human prose and Detail
 // is the verbatim error bounded for the operation store.
@@ -57,6 +61,9 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
 	case isLaunchCheckExecutionFailure(err, raw):
 		return appwire.HostDiagnosticCodePreflightFailed,
 			fmt.Sprintf("host %q's configured Evener binary could not be executed during preflight; check its file permissions and executable format", hostName)
+	case errors.Is(err, errTargetPathMismatch):
+		return appwire.HostDiagnosticCodeEvenerPathMismatch,
+			fmt.Sprintf("host %q is running a hub from a different installation than the target launcher; update evener_path in Host Settings or stop the running hub before deploying", hostName)
 	case errors.Is(err, sshconn.ErrEndpointMigration),
 		errors.Is(err, errPlanHandlerAbsent),
 		errors.Is(err, sshconn.ErrLaunchContract):

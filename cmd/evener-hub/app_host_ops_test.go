@@ -77,7 +77,12 @@ func planTestFacts(host hostreg.Host) hubcore.HostPlanFacts {
 
 // planTestProbe is the running-state probe the happy path plans from.
 func planTestProbe() hubcore.HostRuntimeProbe {
-	return hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true}
+	return hubcore.HostRuntimeProbe{
+		Version:          "v0.9.0",
+		RunningHealthy:   true,
+		LaunchPath:       planTestHost().EvenerPath,
+		RestartSupported: true,
+	}
 }
 
 // planSeams is the test's control over the plan's seams: nil fields take the
@@ -517,6 +522,65 @@ func TestHostPlanRefusesDriftAndConcurrentTerminalOp(t *testing.T) {
 		}
 		if _, ok := store.OutstandingToken("m4"); ok {
 			t.Fatal("a plan after a concurrent terminal operation stored a token")
+		}
+	})
+}
+
+// TestPlanRefusesRestartRequiredDeployWithoutAppWireRestartEvidence proves that
+// Plan refuses a Deploy+restart token before any write when the attached
+// running hub omits AppWire restart evidence (such as v0.3.34), while still
+// allowing a deploy-only plan when no restart is required.
+func TestPlanRefusesRestartRequiredDeployWithoutAppWireRestartEvidence(t *testing.T) {
+	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+
+	t.Run("restart-required plan refuses with OldRemoteBinary and mints no token", func(t *testing.T) {
+		entry := planTestHost()
+		configPath := filepath.Join(t.TempDir(), "hub.toml")
+		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{entry})), 0o600); err != nil {
+			t.Fatalf("write hub.toml: %v", err)
+		}
+		m, store, _ := planTestManager(t, configPath, []hostreg.Host{entry}, planSeams{
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				return hubcore.HostRuntimeProbe{
+					Version:          "v0.3.34",
+					RunningHealthy:   true,
+					ProcessStartTime: &before,
+				}, nil
+			},
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration {
+			t.Fatalf("Plan = (%+v, %v), want endpoint-migration no-token", res, err)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
+			t.Fatalf("diagnostic = %+v, want %q", res.Diagnostic, appwire.HostDiagnosticCodeOldRemoteBinary)
+		}
+		if _, ok := store.OutstandingToken(entry.Name); ok {
+			t.Fatal("Plan minted a deploy token for a hub lacking AppWire restart evidence")
+		}
+	})
+
+	t.Run("deploy-only plan remains allowed when no restart is required", func(t *testing.T) {
+		origSHA, origDirty := buildinfo.GitSHA, buildinfo.GitDirty
+		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty = origSHA, origDirty })
+		buildinfo.GitSHA, buildinfo.GitDirty = "1234567", ""
+		entry := planTestHost()
+		configPath := filepath.Join(t.TempDir(), "hub.toml")
+		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{entry})), 0o600); err != nil {
+			t.Fatalf("write hub.toml: %v", err)
+		}
+		m, _, _ := planTestManager(t, configPath, []hostreg.Host{entry}, planSeams{
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				return hubcore.HostRuntimeProbe{
+					Version:          buildinfo.Version(),
+					RunningHealthy:   true,
+					ProcessStartTime: &before,
+				}, nil
+			},
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || res.HostPlanPlanned == nil || res.Plan.RestartFollows {
+			t.Fatalf("deploy-only Plan = (%+v, %v), want planned with RestartFollows=false", res, err)
 		}
 	})
 }
