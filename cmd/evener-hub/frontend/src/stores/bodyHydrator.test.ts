@@ -612,8 +612,12 @@ describe("normalizeItemToOutline", () => {
 
   test("automatic body reads held by a typing landing run after release", async () => {
     const { hydrator, calls } = makeHydrator();
-    hydrator.holdFetches(10_000);
+    hydrator.holdFetches();
     hydrator.request([{ position: at(1), transcriptKey: "tk1", version: 2 }]);
+    expect(calls).toHaveLength(0);
+
+    // The window expiring is not the reader acting: typing alone stays local.
+    await vi.advanceTimersByTimeAsync(2000);
     expect(calls).toHaveLength(0);
 
     hydrator.releaseFetchHold();

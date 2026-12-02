@@ -195,14 +195,6 @@ function matchOf(hit: FindHit | undefined): Pick<FindState, "key" | "item" | "ro
   return hit === undefined ? NO_MATCH : { key: hit.key, item: hit.itemId, round: hit.roundId ?? null };
 }
 
-/** The answer a sweep got from a body that did not match, without the body.
- * The marker is the outline row itself with its body mark cleared: the fields
- * Find would search are exactly the fields the outline scan already saw, so a
- * missing argument cannot be turned into a summary the fetched body never had. */
-function scannedBodyMarker(outline: ItemModel): ItemModel {
-  return { ...outline, text: "", output: undefined, bodyOmitted: false };
-}
-
 // What hides a hit's words, as one comparable value: a hit can open more than
 // one disclosure (a steer with several matching cards, or a card whose words
 // sit inside its raw frame), and the landing reruns only when the list changes.
@@ -263,12 +255,26 @@ export function useFindInSession({
   // Bodies this search read transiently. They are searchable while the words
   // stay the same, but only a landed match is adopted into the hydrator.
   const swept = useRef(new Map<string, ItemModel>());
+  // The version at which a scanned body answered no match. The outline's
+  // stripped text cannot answer for the body it left out, so a row whose scan
+  // found nothing is skipped until a newer version or another transcript key
+  // makes it a different recording.
+  const scannedNoMatch = useRef(new Map<string, { version?: number; transcriptKey?: string }>());
   const [sweptVersion, setSweptVersion] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: sweptVersion and hydratorRevision invalidate the lookup when a body arrives; the bodies themselves are read imperatively
   const bodyFor = useCallback(
     (item: ItemModel): ItemModel | undefined => hydrator?.bodyFor(item) ?? swept.current.get(item.id),
     [hydrator, hydratorRevision, sweptVersion],
   );
+  const scannedFor = useCallback((item: ItemModel): boolean => {
+    const scanned = scannedNoMatch.current.get(item.id);
+    if (scanned === undefined || scanned.version !== item.version) return false;
+    return (
+      scanned.transcriptKey === undefined ||
+      item.transcriptKey === undefined ||
+      scanned.transcriptKey === item.transcriptKey
+    );
+  }, []);
   // A diagram renders asynchronously: one can fail while Find is open, which
   // puts its source on screen and must add matches without the query or the
   // rows changing. The counter re-runs the search below when that happens.
@@ -279,7 +285,16 @@ export function useFindInSession({
   // being redone for nothing.
   const lastHits = useRef<FindHit[]>([]);
   const hits = useMemo(() => {
-    const next = isOpen ? findHits(rows, query, { config, version: renderVersion, sessionRef: ref, cwd, bodyFor }) : [];
+    const next = isOpen
+      ? findHits(rows, query, {
+          config,
+          version: renderVersion,
+          sessionRef: ref,
+          cwd,
+          bodyFor,
+          scannedFor,
+        })
+      : [];
     const previous = lastHits.current;
     const same =
       next.length === previous.length &&
@@ -297,7 +312,7 @@ export function useFindInSession({
       });
     if (!same) lastHits.current = next;
     return lastHits.current;
-  }, [isOpen, rows, query, renderVersion, config, ref, cwd, bodyFor]);
+  }, [isOpen, rows, query, renderVersion, config, ref, cwd, bodyFor, scannedFor]);
   const currentIndex =
     find == null || find.key === null || find.item === null
       ? -1
@@ -307,8 +322,8 @@ export function useFindInSession({
   // The bodies the loaded outline still holds unread. Nothing here is fetched
   // while the reader types: this only says how much of the answer is unread.
   const pendingBodies = useMemo(
-    () => (isOpen && needle !== "" ? unsearchedBodyItems(rows, config, bodyFor) : []),
-    [isOpen, needle, rows, config, bodyFor],
+    () => (isOpen && needle !== "" ? unsearchedBodyItems(rows, config, bodyFor, scannedFor) : []),
+    [isOpen, needle, rows, config, bodyFor, scannedFor],
   );
   const searchOrder = useMemo(() => entrySearchOrder(rows), [rows]);
   const currentOrder = current === null ? undefined : searchOrder.get(current.itemId);
@@ -354,6 +369,7 @@ export function useFindInSession({
     unpinFindBody();
     cancelFindOlderRef.current();
     swept.current.clear();
+    scannedNoMatch.current.clear();
     setSweptVersion((version) => version + 1);
   }, [hydrator, unpinFindBody]);
 
@@ -376,12 +392,18 @@ export function useFindInSession({
       setState((previous) => {
         const kept = previous?.ref === ref ? previous : null;
         if (request?.query === undefined) return kept ?? { ref, query: "", ...NO_MATCH, seek: null };
-        const found = findHits(rowsRef.current, request.query, { config, sessionRef: ref, cwd, bodyFor });
+        const found = findHits(rowsRef.current, request.query, {
+          config,
+          sessionRef: ref,
+          cwd,
+          bodyFor,
+          scannedFor,
+        });
         const picked = found.find((hit) => hit.itemId === request.itemId) ?? found.at(-1);
         return { ref, query: request.query, ...matchOf(picked), seek: null };
       });
     },
-    [ref, listRef, ownerDocument, config, cwd, bodyFor, cancelSweep],
+    [ref, listRef, ownerDocument, config, cwd, bodyFor, scannedFor, cancelSweep],
   );
   const open = useCallback(() => openWith(), [openWith]);
 
@@ -413,7 +435,7 @@ export function useFindInSession({
       // Typing lands on the newest loaded match, as the reader is usually at
       // the end. It never reads older history by itself: each keystroke of a
       // longer word would otherwise page the whole session for a prefix.
-      const found = findHits(rowsRef.current, next, { config, sessionRef: ref, cwd, bodyFor });
+      const found = findHits(rowsRef.current, next, { config, sessionRef: ref, cwd, bodyFor, scannedFor });
       const newest = found.at(-1);
       // A typing landing scrolls and may open a disclosure. Neither is a
       // reader demand for a body: the landed row and the viewport stay local
@@ -421,11 +443,11 @@ export function useFindInSession({
       if (newest === undefined) {
         hydrator?.releaseFetchHold();
       } else {
-        hydrator?.holdFetches(SETTLE_WINDOW_MS);
+        hydrator?.holdFetches();
       }
       setState({ ref, query: next, ...matchOf(newest), seek: null });
     },
-    [ref, config, cwd, bodyFor, cancelSweep, hydrator],
+    [ref, config, cwd, bodyFor, scannedFor, cancelSweep, hydrator],
   );
 
   // --- Phase 2: reading outline bodies on an explicit step ---
@@ -606,17 +628,18 @@ export function useFindInSession({
         sessionRef: ref,
         cwd: cwdRef.current,
         bodyFor,
+        scannedFor,
       });
     // A batch answers per item: keep each matching body so its hit stays on
-    // the list, and a marker for each body that did not match so the payload
-    // is released without counting its preview again.
+    // the list, and record a no-match answer at the item's version so the
+    // outline's stripped text is not searched as if it were the body.
     const keepScanned = (
       read: ReadonlyMap<string, ItemModel>,
       matched: readonly FindHit[],
       batch: readonly UnsearchedBodyItem[],
     ) => {
       const matchedIds = new Set(matched.map((hit) => hit.itemId));
-      const outlineById = new Map(batch.map((candidate) => [candidate.itemId, candidate.item]));
+      const scannedById = new Map(batch.map((candidate) => [candidate.itemId, candidate.item]));
       const next = new Map<string, ItemModel>();
       for (const [itemId, item] of swept.current) {
         if (!read.has(itemId)) next.set(itemId, item);
@@ -624,8 +647,12 @@ export function useFindInSession({
       for (const [itemId, body] of read) {
         if (matchedIds.has(itemId)) next.set(itemId, body);
         else {
-          const outline = outlineById.get(itemId);
-          if (outline !== undefined) next.set(itemId, scannedBodyMarker(outline));
+          const scanned = scannedById.get(itemId);
+          if (scanned !== undefined)
+            scannedNoMatch.current.set(scanned.id, {
+              version: scanned.version,
+              transcriptKey: scanned.transcriptKey,
+            });
         }
       }
       swept.current.clear();

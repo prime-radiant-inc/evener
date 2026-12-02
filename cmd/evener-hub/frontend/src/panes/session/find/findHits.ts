@@ -93,6 +93,9 @@ export interface FindView {
    * it has not been read. The caller supplies its resident and scanned
    * layers; Find never fetches from here. */
   readonly bodyFor?: (item: ItemModel) => ItemModel | undefined;
+  /** Whether a body scan at the item's current version already found no
+   * match, so the outline row's stripped text is not searched again. */
+  readonly scannedFor?: (item: ItemModel) => boolean;
 }
 
 // A reply still arriving is an overlay item until it is recorded: a streamed
@@ -472,6 +475,15 @@ export function bodyAnswersFor(item: ItemModel, body: ItemModel): boolean {
   return true;
 }
 
+/** Whether the outline entry's current version was already scanned and
+ * answered no match. A body that answers for the item still wins: a newer
+ * recording is searched even when an older scan found nothing there. */
+function scanSkips(entry: ProjectedEntry, view: FindView): boolean {
+  if (view.scannedFor?.(entry.item) !== true) return false;
+  const body = view.bodyFor?.(entry.item);
+  return body === undefined || body === entry.item || !bodyAnswersFor(entry.item, body);
+}
+
 /** The items whose bodies the outline left out and no supplied layer holds:
  * the bodies a Phase 1 scan has not searched. Only items the view actually
  * shows count, so a hidden thought or a suppressed row is never "unsearched". */
@@ -479,6 +491,7 @@ export function unsearchedBodyItems(
   rows: readonly TranscriptBodyRow[],
   config: TranscriptDisplayConfigV1,
   bodyFor?: (item: ItemModel) => ItemModel | undefined,
+  scannedFor?: (item: ItemModel) => boolean,
 ): UnsearchedBodyItem[] {
   const pending: UnsearchedBodyItem[] = [];
   let order = 0;
@@ -493,6 +506,7 @@ export function unsearchedBodyItems(
       needsBodyForIntent &&
       item.bodyOmitted === true &&
       bodyIsSearchable(item, config) &&
+      scannedFor?.(item) !== true &&
       (held === undefined || !bodyAnswersFor(item, held));
     if (unread) {
       pending.push({
@@ -647,7 +661,9 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
   // row that will paint it - including every member absorbed into a
   // systemGroup or a folded tool run.
   for (const entry of searchEntries(rows)) {
-    add(withBody(entry.entry), entry.rowIndex, entry.turn, entry.groupId, entry.ignoreGroupBaseline, entry.keyOverride);
+    const projected = withBody(entry.entry);
+    if (!scanSkips(projected, view))
+      add(projected, entry.rowIndex, entry.turn, entry.groupId, entry.ignoreGroupBaseline, entry.keyOverride);
   }
   return hits;
 }

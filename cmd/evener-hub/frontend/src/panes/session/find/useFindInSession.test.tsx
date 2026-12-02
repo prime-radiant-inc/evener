@@ -1521,6 +1521,32 @@ test("a scanned body with no match does not turn a missing argument into a summa
   hydrator.close();
 });
 
+test("a stripped shell outline does not regenerate a summary hit from a scanned body", async () => {
+  const newest = outlineBody("newest", "ran a command here", 2, false);
+  const call = { ...outlineBody("call", "", 1), type: "commandExecution", toolName: "shell", description: "run echo" };
+  const body = {
+    ...call,
+    bodyOmitted: false,
+    argumentsJSON: JSON.stringify({ command: `echo ${"x".repeat(3000)}` }),
+    output: "plain output",
+  };
+  const script = servingFetch(new Map([["call", body]]));
+  const hydrator = hydrationHydrator();
+  render(<HydrationHarness model={hydrationModel([call, newest])} hydrator={hydrator} itemsFetch={script.fetch} />);
+  openHydration();
+  hydraType("ran a command");
+  // The argument-free outline paints a regenerated summary, so it counts
+  // until a scan reads the real body and records that it holds no match.
+  expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true });
+
+  hydraOlder();
+  await waitFor(() => expect(script.calls).toEqual([[call.position]]));
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: false }));
+  // The rejected body is not installed as a resident body, not even a marker.
+  expect(hydrator.bodyFor(call)).toBeUndefined();
+  hydrator.close();
+});
+
 test("an older sweep evaluates one bounded batch and never fetches the rest after a match", async () => {
   const items = Array.from({ length: 70 }, (_, index) => outlineBody(`m${index}`, `preview ${index}`, index));
   const bodies = new Map(items.map((item) => [item.id, { ...item, text: `body ${item.id}`, bodyOmitted: false }]));

@@ -441,15 +441,15 @@ export class BodyHydrator {
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
   readonly #listeners = new Set<() => void>();
-  // The window in which every automatic body read stays local while a Find
-  // keystroke settles. See holdFetches.
-  #holdUntil = 0;
+  // While a Find typing landing owns the view, every automatic body read stays
+  // local. Only an explicit step, gesture, or Find close releases them. See
+  // holdFetches.
+  #held = false;
   #bytes = 0;
   #inFlight = 0;
   #sequence = 0;
   #revision = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #holdTimer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
   constructor(options: BodyHydratorOptions) {
@@ -523,17 +523,12 @@ export class BodyHydrator {
   /** While a Find keystroke lands, every automatic body read stays local: the
    * outline preview shows and no items read fires. Explicit reader input
    * releases the hold before its disclosure asks. */
-  holdFetches(ms: number): void {
-    this.#holdUntil = this.#now() + ms;
-    this.#armHoldTimer();
+  holdFetches(): void {
+    this.#held = true;
   }
 
   releaseFetchHold(): void {
-    this.#holdUntil = 0;
-    if (this.#holdTimer !== undefined) {
-      clearTimeout(this.#holdTimer);
-      this.#holdTimer = undefined;
-    }
+    this.#held = false;
     if (this.#pending.size > 0) this.#schedule();
   }
 
@@ -548,7 +543,7 @@ export class BodyHydrator {
     // the hold to expire instead of being dropped: the row would otherwise
     // stay on its loading placeholder until it is remounted. A real disclosure
     // action releases the hold first.
-    const held = this.#now() < this.#holdUntil;
+    const held = this.#held;
     const admitted = requests;
     if (priority !== "disclosure") this.#dropQueuedOverscan();
     let added = false;
@@ -573,10 +568,7 @@ export class BodyHydrator {
       added = true;
     }
     if (!added) return;
-    if (held) {
-      this.#armHoldTimer();
-      return;
-    }
+    if (held) return;
     if (immediate) this.#flush();
     else this.#schedule();
   }
@@ -655,10 +647,6 @@ export class BodyHydrator {
       clearTimeout(this.#timer);
       this.#timer = undefined;
     }
-    if (this.#holdTimer !== undefined) {
-      clearTimeout(this.#holdTimer);
-      this.#holdTimer = undefined;
-    }
     for (const pending of this.#pending.values()) {
       for (const resolve of pending.waiters) resolve(undefined);
     }
@@ -692,10 +680,7 @@ export class BodyHydrator {
 
   #flush(): void {
     if (this.#closed) return;
-    if (this.#now() < this.#holdUntil) {
-      this.#armHoldTimer();
-      return;
-    }
+    if (this.#held) return;
     while (this.#inFlight < this.#maxConcurrent) {
       const batch = this.#takeBatch();
       if (batch.length === 0) return;
@@ -705,19 +690,6 @@ export class BodyHydrator {
         this.#flush();
       });
     }
-  }
-
-  #armHoldTimer(): void {
-    if (this.#holdTimer !== undefined) {
-      clearTimeout(this.#holdTimer);
-      this.#holdTimer = undefined;
-    }
-    const remaining = this.#holdUntil - this.#now();
-    if (this.#closed || remaining <= 0) return;
-    this.#holdTimer = setTimeout(() => {
-      this.#holdTimer = undefined;
-      this.#flush();
-    }, remaining);
   }
 
   #takeBatch(): PendingBodyRequest[] {
