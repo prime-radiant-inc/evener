@@ -519,14 +519,14 @@ func delegateTerminalOutcome(elementKind string, attrs map[string]string, body s
 }
 
 func notificationTone(kind string, attrs map[string]string, status string) string {
-	// A failed watch delivery is an attention row: the watcher missed
-	// something, so it warns rather than folding into a routine neutral
-	// header. The notification card applies the same reason rule ahead of its
-	// watch short-circuit.
-	if watchDeliveryFailure(attrs["reason"]) {
-		return "warning"
-	}
 	if kind == "watch" {
+		// A failed watch delivery is an attention row: the watcher missed
+		// something, so it warns rather than folding into a routine neutral
+		// header. The notification card applies the same reason rule ahead of
+		// its watch short-circuit.
+		if watchDeliveryFailure(attrs["reason"]) {
+			return "warning"
+		}
 		// A firing watch is the expected outcome even when its frame carries
 		// the watched job's own nonzero exit: the watch delivered, and the
 		// job's ending is what it observed.
@@ -557,12 +557,14 @@ func notificationTone(kind string, attrs map[string]string, status string) strin
 // delivery rather than a trigger. It mirrors the clients'
 // isWatchDeliveryFailure, which the notification card checks before its watch
 // short-circuit: the whole send-rail family ("watch send " — failed, dropped,
-// pending, evicted, and any later send diagnostic), the feed guard, the
-// attach-scan skip, and the runtime fallback drop. A missed delivery may
-// never present as a trigger on either surface.
+// pending, evicted, and any later send diagnostic), the runaway guard's
+// dropped notification, the feed guard, the attach-scan skip, and the runtime
+// fallback drop. A missed delivery may never present as a trigger on either
+// surface.
 func watchDeliveryFailure(reason string) bool {
 	reason = strings.TrimSpace(reason)
 	return strings.HasPrefix(reason, "watch send ") ||
+		strings.HasPrefix(reason, "watch notification dropped:") ||
 		strings.HasPrefix(reason, "output dropped:") ||
 		strings.HasPrefix(reason, "output_match attach scan skipped:") ||
 		strings.HasPrefix(reason, "child unreachable:")
