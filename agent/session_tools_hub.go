@@ -489,6 +489,12 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 			if !hubListValueMatchesType(value, declared.typ) {
 				return fmt.Errorf("job_list: hub.%s must be a %s.\nExample: %s", field, declared.typ, hubListExample(arm))
 			}
+			// Every integer hub argument is a count or an offset; a negative
+			// one would read as "unset" to the page cut and silently return
+			// the whole roster.
+			if number, isNumber := value.(float64); isNumber && declared.typ == "integer" && number < 0 {
+				return fmt.Errorf("job_list: hub.%s must be zero or greater.\nExample: %s", field, hubListExample(arm))
+			}
 			if text, isText := value.(string); isText && len(declared.enum) > 0 && !slices.Contains(declared.enum, text) {
 				return fmt.Errorf("job_list: hub.%s %q is not one of %s.\nExample: %s", field, text, strings.Join(declared.enum, ", "), hubListExample(arm))
 			}
