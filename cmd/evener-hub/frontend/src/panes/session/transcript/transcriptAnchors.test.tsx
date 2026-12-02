@@ -1444,6 +1444,9 @@ test("a collapsed system notice group does not resolve an old summary id the tra
 
     const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
     expect(group.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe("system-group:s1");
+    // Nothing names s2, so no restore arms: the list falls to its end rather
+    // than applying the captured offset to the new summary.
+    expect(port.scrollTop).toBe(540);
     expect(port.querySelector<HTMLElement>('[data-view-anchor-id="s1"]')?.getBoundingClientRect().top).not.toBe(-20);
   } finally {
     mounted?.unmount();
