@@ -230,6 +230,9 @@ func mergePromptGroup(
 			switch {
 			case remoteText == portableText:
 				outcomes = append(outcomes, LaunchMergeOutcome{Field: textField, Action: ActionUnchanged})
+			case strings.TrimSpace(remoteText) == "":
+				setInline(portableText)
+				outcomes = append(outcomes, LaunchMergeOutcome{Field: textField, Action: ActionAdded})
 			case overwriteFields[textField]:
 				setInline(portableText)
 				outcomes = append(outcomes, LaunchMergeOutcome{Field: textField, Action: ActionUpdated})

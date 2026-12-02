@@ -104,7 +104,8 @@ func provisionMutatesHost(method string) bool {
 	switch method {
 	case appwire.MethodEvenerMarketplaceList, appwire.MethodEvenerPluginList,
 		appwire.MethodEvenerAuthStatus, appwire.MethodEvenerInstanceList,
-		appwire.MethodEvenerSettingsAgentsDocGet, appwire.MethodEvenerLaunchGetLayer:
+		appwire.MethodEvenerSettingsAgentsDocGet, appwire.MethodEvenerLaunchGetLayer,
+		appwire.MethodEvenerHostProvisionInspect:
 		return false
 	}
 	return true
@@ -136,8 +137,14 @@ type provisionRunState struct {
 // finish settles the record. Interruption wins over failure, which wins over
 // completion, and a dropped channel marks every unattempted selection skipped.
 func (s *provisionRunState) finish() {
-	if s.disconnected {
-		s.remainingSkipped("the host channel dropped before this item ran")
+	if s.ctx.Err() == nil {
+		if s.disconnected {
+			s.remainingSkipped("the host channel dropped before this item ran")
+		} else {
+			// A settled run must account for every selection even when the
+			// worker stopped early; an interrupted snapshot stays as flushed.
+			s.remainingSkipped("the provisioning worker stopped before this item ran")
+		}
 	}
 	s.flush()
 	switch {
@@ -312,17 +319,33 @@ func (s *provisionRunState) stop() bool { return s.interrupted() || s.disconnect
 func (s *provisionRunState) call(params any, method string, out any) error {
 	callCtx, cancel := context.WithTimeout(s.ctx, provisionCallTimeout(method))
 	defer cancel()
-	err := s.provisioner.remoteRead(callCtx, s.remote, method, params, out)
+	var err error
+	if provisionMutatesHost(method) {
+		err = s.provisioner.remoteMutation(callCtx, s.remote, method, params, out)
+	} else {
+		err = s.provisioner.remoteRead(callCtx, s.remote, method, params, out)
+	}
 	if err == nil {
 		return nil
 	}
-	// The controller's own shutdown still cancels immediately and settles the
-	// run interrupted; only the bound this call added makes a stall a failed
-	// item.
-	if s.ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && provisionMutatesHost(method) {
-		return fmt.Errorf("remote %s timed out; outcome on host is unknown: %w", method, err)
+	// AdminMutationCall converts a mid-call channel drop into
+	// ErrorMutationOutcomeUnknown instead of CodeUnavailable. When our own
+	// context did not end, that means the transport dropped mid-mutation, so
+	// mark the channel disconnected to stop starting further remote work.
+	if callCtx.Err() == nil && isMutationOutcomeUnknownError(err) {
+		s.disconnected = true
 	}
 	return err
+}
+
+// isMutationOutcomeUnknownError reports whether err is a forwarded mutation's
+// lost-response classification.
+func isMutationOutcomeUnknownError(err error) bool {
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		return false
+	}
+	return evenerErrorInfoFromData(wire.Data) == string(appwire.ErrorMutationOutcomeUnknown)
 }
 
 // applyConfig sends one bundle write and indexes the per-item results.
@@ -630,16 +653,7 @@ func (s *provisionRunState) runProviders() {
 	}
 	results, err := s.applyConfig(params)
 	if err != nil {
-		if s.failed(err) {
-			for _, want := range expected {
-				s.record(appwire.ProvisionItemResult{
-					ID: want.ID, Category: want.Category, Label: want.Label,
-					Action: appwire.ProvisionResultFailed,
-					Reason: "the host channel dropped while providers were being written",
-				})
-			}
-			return
-		}
+		s.failed(err)
 		failAll(err.Error())
 		return
 	}
@@ -726,6 +740,13 @@ func (s *provisionRunState) runCredentials() {
 // pushCredential pushes one credential and records its outcome. It returns
 // true when the run must stop because the channel dropped.
 func (s *provisionRunState) pushCredential(selection appwire.ProvisionSelection, name, value string, base appwire.ProvisionItemResult) bool {
+	kind := classifyStoredCredential(value)
+	if kind == credKindUnrecognized {
+		base.Action = appwire.ProvisionResultSkipped
+		base.Reason = "the stored value begins with a brace or bracket, so it cannot be told apart from a credential document and is never copied"
+		s.record(base)
+		return false
+	}
 	var status appwire.AuthStatusResponse
 	if err := s.call(appwire.AuthStatusParams{Provider: name}, appwire.MethodEvenerAuthStatus, &status); err != nil {
 		base.Action = appwire.ProvisionResultFailed
@@ -733,7 +754,6 @@ func (s *provisionRunState) pushCredential(selection appwire.ProvisionSelection,
 		s.record(base)
 		return s.failed(err)
 	}
-	kind := classifyStoredCredential(value)
 	if kind == credKindGoogleJSON {
 		return s.pushGoogleCredential(selection, name, value, status, base)
 	}
@@ -1075,14 +1095,13 @@ func (s *provisionRunState) runPlugins() {
 			}
 			base.Action = appwire.ProvisionResultUpdated
 		}
-		ok, disconnected := s.reconcilePlugin(plugin, marketplace, local, remote)
-		if disconnected {
-			return
-		}
-		if !ok {
+		if err := s.reconcilePlugin(plugin, marketplace, local, remote); err != nil {
 			base.Action = appwire.ProvisionResultFailed
-			base.Reason = "the host refused the plugin state change"
+			base.Reason = err.Error()
 			s.record(base)
+			if s.failed(err) {
+				return
+			}
 			continue
 		}
 		s.record(base)
@@ -1092,7 +1111,7 @@ func (s *provisionRunState) runPlugins() {
 }
 
 // reconcilePlugin applies the local enable/disable and auto-upgrade state.
-func (s *provisionRunState) reconcilePlugin(plugin, marketplace string, local, remote appwire.PluginEntry) (bool, bool) {
+func (s *provisionRunState) reconcilePlugin(plugin, marketplace string, local, remote appwire.PluginEntry) error {
 	params := appwire.PluginRefParams{Plugin: plugin, Marketplace: marketplace}
 	if local.Enabled != remote.Enabled {
 		var resp appwire.PluginListResponse
@@ -1101,7 +1120,7 @@ func (s *provisionRunState) reconcilePlugin(plugin, marketplace string, local, r
 			method = appwire.MethodEvenerPluginEnable
 		}
 		if err := s.call(params, method, &resp); err != nil {
-			return false, s.failed(err)
+			return err
 		}
 	}
 	if local.AutoUpgrade != remote.AutoUpgrade {
@@ -1110,10 +1129,10 @@ func (s *provisionRunState) reconcilePlugin(plugin, marketplace string, local, r
 			Plugin: plugin, Marketplace: marketplace, AutoUpgrade: local.AutoUpgrade,
 		}
 		if err := s.call(params, appwire.MethodEvenerPluginSetAutoUpgrade, &resp); err != nil {
-			return false, s.failed(err)
+			return err
 		}
 	}
-	return true, false
+	return nil
 }
 
 func pluginKey(plugin, marketplace string) string { return plugin + "\x00" + marketplace }
@@ -1493,8 +1512,11 @@ func (s *provisionRunState) runSkillBatches(userRoot string) {
 					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
 				})
 			}
-			s.failed(err)
-			return
+			if s.failed(err) || s.stop() {
+				return
+			}
+			s.flush()
+			continue
 		}
 		s.applyResults(expected, results)
 		s.progress = append(s.progress, fmt.Sprintf("skills: batch of %d applied", len(batch)))

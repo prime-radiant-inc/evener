@@ -263,4 +263,63 @@ func TestMergePortableLaunchLayer_MergesEachPromptFamilyAsAUnit(t *testing.T) {
 				merged.SystemPromptMode, merged.SystemPromptText)
 		}
 	})
+
+	t.Run("blank inline host prompt text is added without overwrite", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			remote    launchconfig.Layer
+			textField string
+			wantText  string
+			readMode  func(launchconfig.Layer) string
+			readText  func(launchconfig.Layer) string
+		}{
+			{
+				name:      "system prompt",
+				remote:    launchconfig.Layer{SystemPromptMode: "inline", SystemPromptText: "  \n"},
+				textField: "system_prompt_text",
+				wantText:  "local prompt",
+				readMode:  func(l launchconfig.Layer) string { return l.SystemPromptMode },
+				readText:  func(l launchconfig.Layer) string { return l.SystemPromptText },
+			},
+			{
+				name:      "system prompt append",
+				remote:    launchconfig.Layer{SystemPromptAppendMode: "inline"},
+				textField: "system_prompt_append_text",
+				wantText:  "local append",
+				readMode:  func(l launchconfig.Layer) string { return l.SystemPromptAppendMode },
+				readText:  func(l launchconfig.Layer) string { return l.SystemPromptAppendText },
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				local := localPrompt
+				if tc.textField == "system_prompt_append_text" {
+					local = localAppend
+				}
+				merged, outcomes := MergePortableLaunchLayer(tc.remote, local,
+					map[string]bool{tc.textField: true}, nil)
+				if !hasLaunchOutcome(outcomes, tc.textField, ActionAdded) {
+					t.Fatalf("outcomes = %+v, want %s added for a host holding no inline text", outcomes, tc.textField)
+				}
+				if got := tc.readMode(merged); got != "inline" {
+					t.Fatalf("mode = %q, want the host's inline mode", got)
+				}
+				if got := tc.readText(merged); got != tc.wantText {
+					t.Fatalf("text = %q, want %q", got, tc.wantText)
+				}
+			})
+		}
+	})
+
+	t.Run("different nonempty inline prompt text is skipped without overwrite", func(t *testing.T) {
+		remote := launchconfig.Layer{SystemPromptMode: "inline", SystemPromptText: "host prompt"}
+		merged, outcomes := MergePortableLaunchLayer(remote, localPrompt,
+			map[string]bool{"system_prompt_text": true}, nil)
+		if !hasLaunchOutcome(outcomes, "system_prompt_text", ActionSkipped) {
+			t.Fatalf("outcomes = %+v, want the prompt text skipped without overwrite", outcomes)
+		}
+		if merged.SystemPromptMode != "inline" || merged.SystemPromptText != "host prompt" {
+			t.Fatalf("prompt = mode %q text %q, want the host's inline prompt untouched",
+				merged.SystemPromptMode, merged.SystemPromptText)
+		}
+	})
 }

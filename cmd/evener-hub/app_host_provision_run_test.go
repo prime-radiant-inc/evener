@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -899,6 +900,52 @@ func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testin
 			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
 		}
 	})
+
+	t.Run("unrecognized stored JSON is skipped before any remote call", func(t *testing.T) {
+		handle := func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerAuthStatus:
+				t.Error("the worker read auth status for a value it cannot tell apart from a credential document")
+				return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "none"}}
+			case appwire.MethodEvenerAuthApiKeyConditionalSet, appwire.MethodEvenerAuthCredentialJsonSet:
+				t.Errorf("the worker tried to push an unrecognized stored document through %s", method)
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		fixture, storePath := newProvisionWorkerFixture(t, handle)
+		const leaked = "secret-json-doc"
+		if err := fixture.creds.Set("custom", `{"custom_token":"`+leaked+`"}`); err != nil {
+			t.Fatalf("seed unrecognized credential: %v", err)
+		}
+		record := runProvisionSelections(t, fixture, "worker-credential-unrecognized", []appwire.ProvisionSelection{
+			{ID: "cred:custom", Overwrite: true},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		if item := recordItem(t, report, "cred:custom"); item.Action != appwire.ProvisionResultSkipped {
+			t.Fatalf("cred:custom action = %q, want skipped (reason %q)", item.Action, item.Reason)
+		}
+		for _, method := range []string{
+			appwire.MethodEvenerAuthStatus,
+			appwire.MethodEvenerAuthApiKeyConditionalSet,
+			appwire.MethodEvenerAuthCredentialJsonSet,
+		} {
+			if methodIndex(fixture.calls(), method) >= 0 {
+				t.Fatalf("the worker dialed %s for a stored value it cannot classify", method)
+			}
+		}
+		raw, err := os.ReadFile(storePath)
+		if err != nil {
+			t.Fatalf("read operations.json: %v", err)
+		}
+		if strings.Contains(string(raw), leaked) {
+			t.Fatal("the durable record carries the unrecognized stored document")
+		}
+	})
 }
 
 // TestProvisionWorker_MarketplaceListFailureBlocksPlugins pins the
@@ -1460,4 +1507,294 @@ func TestProvisionWorker_ReportIDsSurviveRedactionAndEscapedSecretsDoNot(t *test
 			t.Fatalf("operations.json contains the %s", name)
 		}
 	}
+}
+
+// TestProvisionWorker_CallMarksDroppedMutationOutcomeUnknown pins the dispatch
+// seam: every mutating method travels through AdminMutationCall, so a response
+// lost after dispatch is a typed unknown outcome with a blocked retry, and the
+// state stops starting further remote work instead of treating the loss as a
+// plain channel refusal.
+func TestProvisionWorker_CallMarksDroppedMutationOutcomeUnknown(t *testing.T) {
+	handle := func(string, json.RawMessage) hostAdminReply {
+		return hostAdminReply{closeConn: true}
+	}
+	for _, tc := range []struct {
+		name   string
+		method string
+		params any
+	}{
+		{"agents doc set", appwire.MethodEvenerSettingsAgentsDocSet, appwire.AgentsDocSetParams{Content: "doc"}},
+		{"apply config", appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, calls, _ := scriptedAdminRemote(t, handle, false)
+			fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
+			remote, err := fixture.provisioner.admin.remoteSourceFor(fixture.hostEntry.Name)
+			if err != nil {
+				t.Fatalf("resolve the scripted remote: %v", err)
+			}
+			state := &provisionRunState{
+				provisioner: fixture.provisioner,
+				ctx:         context.Background(),
+				remote:      remote,
+			}
+			var out json.RawMessage
+			err = state.call(tc.params, tc.method, &out)
+			if err == nil {
+				t.Fatalf("%s succeeded despite the dropped response", tc.method)
+			}
+			var wire appwire.WireError
+			if !errors.As(err, &wire) {
+				t.Fatalf("%s error = %T %v, want a typed WireError", tc.method, err, err)
+			}
+			data, ok := appwire.DecodedErrorData(wire.Data)
+			if !ok ||
+				data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown ||
+				data.MutationOutcome != appwire.MutationOutcomeUnknown ||
+				data.RetryDisposition != appwire.RetryDispositionBlocked {
+				t.Fatalf("%s decoded error data = %+v, %v; want an unknown outcome with a blocked retry",
+					tc.method, data, ok)
+			}
+			if !state.disconnected {
+				t.Fatalf("%s was not marked disconnected after the response loss", tc.method)
+			}
+		})
+	}
+}
+
+// TestProvisionWorker_DroppedBridgeMidMutationPreservesCompletedAndSkipsRemaining
+// pins the end-to-end shape of a response lost mid-mutation: the provider that
+// completed stays in the report, the AGENTS.md write that lost its answer is
+// failed with the transport's own unknown-outcome reason, every later item is
+// skipped without a dial, and the gate is released.
+func TestProvisionWorker_DroppedBridgeMidMutationPreservesCompletedAndSkipsRemaining(t *testing.T) {
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		switch method {
+		case appwire.MethodEvenerHostProvisionApplyConfig:
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(params, &applied); err != nil {
+				t.Errorf("decode applyConfig: %v", err)
+			}
+			return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: []appwire.ProvisionItemResult{
+				workerResult("provider:lunaroute", appwire.ProvisionCategoryProviders, "lunaroute", appwire.ProvisionResultAdded),
+			}}}
+		case appwire.MethodEvenerSettingsAgentsDocGet:
+			return hostAdminReply{result: appwire.AgentsDocResponse{Exists: false}}
+		case appwire.MethodEvenerSettingsAgentsDocSet:
+			// The host saves the document, then the bridge drops before the
+			// answer reaches the controller.
+			return hostAdminReply{closeConn: true}
+		}
+		refusal := appwire.InvalidParams("unexpected remote method " + method)
+		return hostAdminReply{wireErr: &refusal}
+	}
+
+	// Compute the reason the transport reports for this loss from the same
+	// AdminMutationCall, so the assertion never hardcodes its prose.
+	probeClient, probeCalls, _ := scriptedAdminRemote(t, handle, false)
+	probeFixture, _ := newProvisionWorkerStoreFixture(t, probeClient, probeCalls)
+	probeRemote, err := probeFixture.provisioner.admin.remoteSourceFor(probeFixture.hostEntry.Name)
+	if err != nil {
+		t.Fatalf("resolve the probe remote: %v", err)
+	}
+	probeState := &provisionRunState{
+		provisioner: probeFixture.provisioner,
+		ctx:         context.Background(),
+		remote:      probeRemote,
+	}
+	var probeResult appwire.AgentsDocResponse
+	wantErr := probeState.call(appwire.AgentsDocSetParams{Content: "local agents doc\n"},
+		appwire.MethodEvenerSettingsAgentsDocSet, &probeResult)
+	var wantWire appwire.WireError
+	if !errors.As(wantErr, &wantWire) {
+		t.Fatalf("probe call error = %T %v, want the transport's typed outcome-unknown WireError", wantErr, wantErr)
+	}
+	if data, _ := appwire.DecodedErrorData(wantWire.Data); data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown {
+		t.Fatalf("probe decoded error data = %+v, want %q", data, appwire.ErrorMutationOutcomeUnknown)
+	}
+	wantReason := wantWire.Error()
+
+	fixture, _ := newProvisionWorkerFixture(t, handle)
+	record := runProvisionSelections(t, fixture, "worker-dropped-mid-mutation", []appwire.ProvisionSelection{
+		{ID: "provider:lunaroute"},
+		{ID: "agents-doc"},
+		{ID: "mcp:docs"},
+	})
+	if record.State != hostops.StateFailed {
+		t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if item := recordItem(t, report, "provider:lunaroute"); item.Action != appwire.ProvisionResultAdded {
+		t.Fatalf("provider:lunaroute action = %q, want the completed item retained (reason %q)", item.Action, item.Reason)
+	}
+	if item := recordItem(t, report, "agents-doc"); item.Action != appwire.ProvisionResultFailed || item.Reason != wantReason {
+		t.Fatalf("agents-doc = (%q, %q), want failed with the transport's reason %q", item.Action, item.Reason, wantReason)
+	}
+	if item := recordItem(t, report, "mcp:docs"); item.Action != appwire.ProvisionResultSkipped {
+		t.Fatalf("mcp:docs action = %q, want skipped (reason %q)", item.Action, item.Reason)
+	}
+	calls := fixture.calls()
+	agentsDocSet := methodIndex(calls, appwire.MethodEvenerSettingsAgentsDocSet)
+	if agentsDocSet < 0 {
+		t.Fatal("the worker never attempted the AGENTS.md write")
+	}
+	if agentsDocSet != len(calls)-1 {
+		t.Fatalf("the worker made %d remote calls after the dropped AGENTS.md write: %+v",
+			len(calls)-agentsDocSet-1, calls[agentsDocSet+1:])
+	}
+	waitPlanGateReleased(t, fixture)
+}
+
+// seedOversizedSkills writes the largest skills ReadUserSkillFiles accepts.
+// Three of them exceed the batch target once base64-encoded, so they split
+// into a full first batch and a second batch.
+func seedOversizedSkills(t *testing.T, configRoot string, names ...string) []appwire.ProvisionSelection {
+	t.Helper()
+	block := bytes.Repeat([]byte{'x'}, hostprovision.MaxSkillFileBytes)
+	selections := make([]appwire.ProvisionSelection, 0, len(names))
+	for _, name := range names {
+		dir := filepath.Join(configRoot, "skills", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("bulk skill\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// 7 files of MaxSkillFileBytes stay under the per-skill total cap but
+		// encode to more than a third of the batch target.
+		for file := range 7 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("part-%d.bin", file)), block, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		selections = append(selections, appwire.ProvisionSelection{ID: "skill:" + name})
+	}
+	return selections
+}
+
+// TestProvisionWorker_SkillBatchTimeoutContinuesLaterBatches pins the batch
+// loop: one batch's own timeout fails only that batch's skills while the
+// channel is still attached, so later independent batches still travel; a
+// dropped channel stops the later batch but every unattempted selection is
+// still accounted for in the settled report.
+func TestProvisionWorker_SkillBatchTimeoutContinuesLaterBatches(t *testing.T) {
+	t.Run("timeout continues later batches", func(t *testing.T) {
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseFirst := func() { releaseOnce.Do(func() { close(release) }) }
+		handle := func(method string, params json.RawMessage) hostAdminReply {
+			if method != appwire.MethodEvenerHostProvisionApplyConfig {
+				refusal := appwire.InvalidParams("unexpected remote method " + method)
+				return hostAdminReply{wireErr: &refusal}
+			}
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(params, &applied); err != nil {
+				t.Errorf("decode applyConfig: %v", err)
+			}
+			if len(applied.Skills) > 0 && applied.Skills[0].Name == "stall-0" {
+				// A host that accepted the batch but never answers it.
+				<-release
+			}
+			var results []appwire.ProvisionItemResult
+			for _, skill := range applied.Skills {
+				results = append(results, workerResult("skill:"+skill.Name, appwire.ProvisionCategoryUserFiles,
+					skill.Name, appwire.ProvisionResultAdded))
+			}
+			return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: results}}
+		}
+		client, calls, _ := scriptedAdminRemote(t, handle, true)
+		fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
+		t.Cleanup(releaseFirst)
+		previousTimeout := provisionRPCTimeout
+		// Long enough for the second batch's multi-megabyte round trip, short
+		// enough that the stalled first batch settles within the test.
+		provisionRPCTimeout = 2 * time.Second
+		t.Cleanup(func() { provisionRPCTimeout = previousTimeout })
+
+		selections := seedOversizedSkills(t, fixture.configRoot, "stall-0", "stall-1", "stall-2")
+		record := runProvisionSelections(t, fixture, "worker-skill-batch-timeout", selections)
+		if record.State != hostops.StateFailed {
+			t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		if item := recordItem(t, report, "skill:stall-0"); item.Action != appwire.ProvisionResultFailed || item.Reason == "" {
+			t.Fatalf("skill:stall-0 = (%q, %q), want failed with the timeout reason", item.Action, item.Reason)
+		}
+		if item := recordItem(t, report, "skill:stall-1"); item.Action != appwire.ProvisionResultFailed {
+			t.Fatalf("skill:stall-1 action = %q, want failed with the batch that timed out (reason %q)", item.Action, item.Reason)
+		}
+		if item := recordItem(t, report, "skill:stall-2"); item.Action != appwire.ProvisionResultAdded {
+			t.Fatalf("skill:stall-2 action = %q, want added by the later batch (reason %q)", item.Action, item.Reason)
+		}
+		batches := 0
+		for _, call := range fixture.calls() {
+			if call.method != appwire.MethodEvenerHostProvisionApplyConfig {
+				continue
+			}
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(call.params, &applied); err != nil {
+				t.Fatalf("decode applyConfig: %v", err)
+			}
+			if len(applied.Skills) > 0 {
+				batches++
+			}
+		}
+		if batches != 2 {
+			t.Fatalf("skill batches sent = %d, want the second batch attempted after the first timed out", batches)
+		}
+	})
+
+	t.Run("dropped channel skips later batches but accounts for them", func(t *testing.T) {
+		handle := func(method string, params json.RawMessage) hostAdminReply {
+			if method != appwire.MethodEvenerHostProvisionApplyConfig {
+				refusal := appwire.InvalidParams("unexpected remote method " + method)
+				return hostAdminReply{wireErr: &refusal}
+			}
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(params, &applied); err != nil {
+				t.Errorf("decode applyConfig: %v", err)
+			}
+			if len(applied.Skills) > 0 && applied.Skills[0].Name == "drop-0" {
+				return hostAdminReply{closeConn: true}
+			}
+			t.Errorf("the worker sent a skill batch after the channel dropped: %+v", applied.Skills)
+			refusal := appwire.InvalidParams("the channel already dropped")
+			return hostAdminReply{wireErr: &refusal}
+		}
+		fixture, _ := newProvisionWorkerFixture(t, handle)
+		selections := seedOversizedSkills(t, fixture.configRoot, "drop-0", "drop-1", "drop-2")
+		record := runProvisionSelections(t, fixture, "worker-skill-batch-dropped", selections)
+		if record.State != hostops.StateFailed {
+			t.Fatalf("state = %q, want failed: %+v", record.State, record.Result)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		if item := recordItem(t, report, "skill:drop-0"); item.Action != appwire.ProvisionResultFailed {
+			t.Fatalf("skill:drop-0 action = %q, want failed (reason %q)", item.Action, item.Reason)
+		}
+		if item := recordItem(t, report, "skill:drop-1"); item.Action != appwire.ProvisionResultFailed {
+			t.Fatalf("skill:drop-1 action = %q, want failed with the batch that lost its response", item.Action)
+		}
+		if item := recordItem(t, report, "skill:drop-2"); item.Action != appwire.ProvisionResultSkipped {
+			t.Fatalf("skill:drop-2 action = %q, want skipped so the terminal report accounts for it", item.Action)
+		}
+		batches := 0
+		for _, call := range fixture.calls() {
+			if call.method != appwire.MethodEvenerHostProvisionApplyConfig {
+				continue
+			}
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(call.params, &applied); err != nil {
+				t.Fatalf("decode applyConfig: %v", err)
+			}
+			if len(applied.Skills) > 0 {
+				batches++
+			}
+		}
+		if batches != 1 {
+			t.Fatalf("skill batches sent = %d, want only the batch the dropped channel killed", batches)
+		}
+	})
 }

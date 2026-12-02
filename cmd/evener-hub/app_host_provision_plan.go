@@ -340,12 +340,29 @@ func (p *hubHostProvisioner) supplementAuthSummaries(
 // remoteRead sends one read RPC through the shared per-host dispatch seam and
 // decodes its result into out.
 func (p *hubHostProvisioner) remoteRead(ctx context.Context, remote *appsource.RemoteHubSource, method string, params any, out any) error {
+	return p.remoteRPC(ctx, remote, method, params, out, false)
+}
+
+// remoteMutation sends one host-changing RPC. It uses AdminMutationCall so a
+// response lost after dispatch is reported as an unknown outcome rather than a
+// safe retry that would apply the change twice.
+func (p *hubHostProvisioner) remoteMutation(ctx context.Context, remote *appsource.RemoteHubSource, method string, params any, out any) error {
+	return p.remoteRPC(ctx, remote, method, params, out, true)
+}
+
+// remoteRPC sends one RPC through the shared per-host dispatch seam and decodes
+// its result into out.
+func (p *hubHostProvisioner) remoteRPC(ctx context.Context, remote *appsource.RemoteHubSource, method string, params any, out any, mutate bool) error {
 	rawParams, err := json.Marshal(params)
 	if err != nil {
 		return appwire.InternalError(fmt.Sprintf("encode %s params: %v", method, err))
 	}
 	var raw json.RawMessage
-	if err := remote.AdminCall(ctx, method, rawParams, &raw); err != nil {
+	call := remote.AdminCall
+	if mutate {
+		call = remote.AdminMutationCall
+	}
+	if err := call(ctx, method, rawParams, &raw); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
