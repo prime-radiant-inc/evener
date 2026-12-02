@@ -3217,6 +3217,34 @@ describe("unread marker", () => {
     expect(screen.getByTestId("rail-row-unread")).toBeTruthy();
     expect(screen.queryByTestId("rail-row-signal")).toBeNull();
   });
+
+  // A thread that answered its first prompt is no longer dormant, so the same
+  // session-progress fact that keeps "Not started" out of its slot also lets its
+  // unread marker through. Both come from the row's state, never from the row
+  // guessing at the transcript.
+  test("a row that has answered keeps its unread marker and is not shown as not started", () => {
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ state: "idle", dormant: false }), { unseen: true })}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+    expect(screen.getByTestId("rail-row-unread")).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-not-started")).toBeNull();
+  });
+
+  test("a row that has never run spends its slot on not started and shows no unread marker", () => {
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ state: "idle", dormant: true }), { unseen: true })}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+    expect(screen.getByTestId("rail-row-not-started")).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+  });
 });
 
 describe("band row counts", () => {

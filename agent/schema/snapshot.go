@@ -557,23 +557,54 @@ func AppendSessionObservedBy(dir, workerSessionID, observerSessionID string) err
 }
 
 func appendSessionObservedByWithFS(fs afero.Fs, dir, workerSessionID, observerSessionID string) error {
-	if err := ValidateSessionID(workerSessionID); err != nil {
-		return err
-	}
-	lock := sessionMetaWriteLock(workerSessionID)
-	lock.Lock()
-	defer lock.Unlock()
-	// The load must happen under the cross-process lock too: loading first and
-	// saving later would write this process's stale copy of every other field
-	// over a concurrent writer's newer one.
-	return withSessionMetaCrossProcessLock(fs, dir, workerSessionID, func() error {
-		meta, err := loadSessionMetaFS(fs, dir, workerSessionID)
-		if err != nil {
-			return err
-		}
+	return mutateSessionMetaWithFS(fs, dir, workerSessionID, func(meta *SessionMeta) bool {
 		// Only workerSessionID is validated: it names the file being written, while
 		// observerSessionID is persisted as data and never joined into a path here.
 		meta.ObservedBy = stableUnion(meta.ObservedBy, []string{observerSessionID})
+		return true
+	})
+}
+
+// SetSessionTurnProgress publishes a session's durable turn progress: how many
+// turns it accepted and how many model responses it recorded. Every other
+// metadata field keeps its most recent writer's value, because the load and the
+// write happen under the same cross-process lock. Unlike an observer link, new
+// progress is new activity, so it moves UpdatedAt and the row's age with it.
+func SetSessionTurnProgress(dir, id string, acceptedInputTurns, turnCount int) error {
+	return setSessionTurnProgressWithFS(sessionMetaFS, dir, id, acceptedInputTurns, turnCount)
+}
+
+func setSessionTurnProgressWithFS(fs afero.Fs, dir, id string, acceptedInputTurns, turnCount int) error {
+	return mutateSessionMetaWithFS(fs, dir, id, func(meta *SessionMeta) bool {
+		if meta.AcceptedInputTurns == acceptedInputTurns && meta.TurnCount == turnCount {
+			return false
+		}
+		meta.AcceptedInputTurns, meta.TurnCount = acceptedInputTurns, turnCount
+		meta.UpdatedAt = time.Now().UTC()
+		return true
+	})
+}
+
+// mutateSessionMetaWithFS loads a session's metadata with the in-process and
+// cross-process write locks held, applies mutate, and writes the result back
+// when mutate reports a change. The load happens under the cross-process lock
+// so a caller changing one field cannot write this process's stale copy of
+// every other field over a concurrent writer's newer one.
+func mutateSessionMetaWithFS(fs afero.Fs, dir, id string, mutate func(*SessionMeta) bool) error {
+	if err := ValidateSessionID(id); err != nil {
+		return err
+	}
+	lock := sessionMetaWriteLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	return withSessionMetaCrossProcessLock(fs, dir, id, func() error {
+		meta, err := loadSessionMetaFS(fs, dir, id)
+		if err != nil {
+			return err
+		}
+		if !mutate(&meta) {
+			return nil
+		}
 		return writeSessionMetaLocked(fs, dir, meta)
 	})
 }
