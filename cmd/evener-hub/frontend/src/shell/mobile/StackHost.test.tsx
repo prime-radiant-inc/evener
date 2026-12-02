@@ -3565,6 +3565,33 @@ test("a reversal that arrives with a measurement height change still reveals Not
     // the change is not the reader's travel and must not swallow it.
     scroll(scroller.scrollTop - 16);
     await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
+
+    // A row above the reader can measure shorter than its estimate while the
+    // reader reverses upward: the browser re-anchors the offset by the shrink,
+    // so that event's step and its height change agree in direction and size.
+    // The finger's recorded upward direction is what tells this step from a
+    // measurement landing the reader, and the chrome must still return.
+    let extent = 2356;
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => extent });
+    scroll(300);
+    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).not.toBeNull());
+    expect(bar.getAttribute("data-collapsed")).toBe("true");
+    fireEvent.touchStart(scroller, { touches: [{ clientY: 300 }] });
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 340 }] });
+    extent = 2312;
+    scroll(250);
+    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
+    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
+
+    // That recorded direction outlives the finger through momentum, so a row
+    // measuring TALLER is still a pure re-anchor when the step is exactly its
+    // size: nothing but the measurement moved the offset, and content loading
+    // must not tuck the chrome under a direction the reader is no longer using.
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 300 }] });
+    extent = 2356;
+    scroll(294);
+    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
+    expect(notes.closest("[data-notes-hidden]")).toBeNull();
     host.unmount();
   } finally {
     topNotesStore.getState().resetForTests();

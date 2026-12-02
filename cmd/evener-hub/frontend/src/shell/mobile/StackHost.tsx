@@ -745,17 +745,25 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       // the opening mount, which may carry an end jump and is never a gesture.
       // An event that leaves the reader at the extent's end is a layout clamp,
       // as a short history reaching its last line while the chrome folds.
+      // A row above the reader measuring shorter than its estimate re-anchors
+      // the offset by the shrink, so that event's step and its height change
+      // agree in both direction and size. A pure re-anchor moves the offset by
+      // exactly that change; the reader's own reversal adds travel on top of
+      // it. Their recorded direction is what tells the two apart, and it
+      // outlives the finger through momentum, so only a step beyond the change
+      // counts as the reader's.
       const heightDelta = target.scrollHeight - previousScrollHeight;
       const atExtentEnd = scrollTop >= target.scrollHeight - target.clientHeight;
+      const direction = Math.sign(step);
+      const readerTravel = typeof input === "number" && input === direction && Math.abs(step) > Math.abs(heightDelta);
       if (
         heightChanged &&
         (previousScrollHeight === 0 ||
           atExtentEnd ||
-          (Math.sign(step) === Math.sign(heightDelta) && Math.abs(step) >= Math.abs(heightDelta)))
+          (!readerTravel && direction === Math.sign(heightDelta) && Math.abs(step) >= Math.abs(heightDelta)))
       )
         return;
       collapseScrollerRef.current = target;
-      const direction = Math.sign(step);
       if (input === "followingEnd") {
         // Measurement can extend the tail again after the first confirmed
         // arrival. A native thumb drag leaves that end at stable geometry.
