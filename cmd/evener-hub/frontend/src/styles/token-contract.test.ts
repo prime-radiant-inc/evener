@@ -1486,7 +1486,6 @@ test("--markdown-heading-size is declared only by caption-sized Markdown hosts, 
     "panes/session/chrome/taskspanel.module.css",
     "panes/session/composer/askDock/askquestioncard.module.css",
     "panes/session/transcript/tools/askuser.module.css",
-    "widgets/markdown/markdown.module.css",
   ]);
   const markdownCss = (STYLESHEETS["widgets/markdown/markdown.module.css"] ?? "").replace(COMMENT_RE, " ");
   const h3Step = markdownCss.match(/\.root h3\s*\{[^}]*?font-size:\s*([^;]+);/)?.[1]?.trim() ?? "";

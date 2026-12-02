@@ -1,6 +1,6 @@
 {
   "name": "markdown-heading-ramp",
-  "description": "Markdown h1/h2 compose with the host's own heading step in every caption-sized host that opts in (the ask card's why, the ask_user note line, the task prompt body and its collapsed one-line preview, the compact bubble) and stay no larger than that step, while the agent message reading surface keeps the fixed document ramp: page-title h1 and pane-title h2",
+  "description": "Markdown h1/h2 compose with the host's own heading step in every caption-sized host that opts in (the ask card's why, the ask_user note line, the task prompt body and its collapsed one-line preview) and stay no larger than that step, while the agent message reading surface keeps the fixed document ramp: page-title h1 and pane-title h2",
   "cssFiles": ["styles/global.css"],
   "viewport": { "width": 1200, "height": 900, "mobile": false, "deviceScaleFactor": 1 },
   "mutation": {

@@ -4,7 +4,7 @@ import tasksPanel from "../panes/session/chrome/taskspanel.module.css";
 import askCard from "../panes/session/composer/askDock/askquestioncard.module.css";
 import agentMessage from "../panes/session/transcript/messages/agentmessageitem.module.css";
 import askUser from "../panes/session/transcript/tools/askuser.module.css";
-import { Markdown, MarkdownBubble } from "../widgets/markdown";
+import { Markdown } from "../widgets/markdown";
 import { harnessRoot } from "./mountHarness";
 
 const HEADINGS = [
@@ -88,7 +88,6 @@ export async function measureMarkdownHeadingRamp() {
             </span>
           </span>
         ))}
-        <MarkdownBubble source={HEADINGS} density="compact" dataTestId="compact-bubble" />
         <div className={agentMessage.bubble} data-host="reading">
           <Markdown source={HEADINGS} />
         </div>
@@ -105,7 +104,6 @@ export async function measureMarkdownHeadingRamp() {
       taskPrompt: byHost("task-prompt"),
       taskPreviewH1: byHost("task-preview-h1"),
       taskPreviewH2: byHost("task-preview-h2"),
-      compactBubble: fontSizes(host.querySelector('[data-testid="compact-bubble"]')),
     },
     reading: byHost("reading"),
     steps: {

@@ -372,7 +372,5 @@
   margin-top: var(--space-1);
   padding: var(--space-1) var(--space-2);
   --markdown-ink: var(--ink-mid);
-  /* A caption-sized host opts its headings out of the document ramp. */
-  --markdown-heading-size: max(1em, var(--font-size-body));
   font-size: var(--font-size-caption);
 }

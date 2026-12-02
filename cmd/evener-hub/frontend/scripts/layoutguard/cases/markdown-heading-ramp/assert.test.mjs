@@ -18,66 +18,42 @@ function measurement() {
       taskPrompt: captionHost(),
       taskPreviewH1: { h1: 15, copy: 12 },
       taskPreviewH2: { h2: 15, copy: 12 },
-      compactBubble: captionHost(),
     },
     reading: { h1: 26, h2: 20, h3: 16, copy: 16 },
   };
 }
 
+// The browser case reports live computed sizes, so it cannot produce a node
+// that resolved no size, a truncated measurement, or a step table that does
+// not match the tokens it read; those are this module's own failure modes.
 describe("markdown-heading-ramp assertions", () => {
-  test("passes the composed caption ramp beside the unchanged document ramp", () => {
-    const result = assert(measurement());
-    expect(result.pass).toBe(true);
+  test("passes a composed caption ramp beside the unchanged document ramp", () => {
+    expect(assert(measurement()).pass).toBe(true);
   });
 
-  test("fails when a caption host renders the document ramp again", () => {
+  test("fails when a node resolved no size instead of passing vacuously", () => {
     const m = measurement();
-    m.captionHosts.askWhy = { h1: 26, h2: 20, h3: 15, copy: 12 };
+    m.captionHosts.taskPreviewH2 = { h2: Number.NaN, copy: 12 };
     const result = assert(m);
     expect(result.pass).toBe(false);
-    expect(result.reason).toContain("why line");
+    expect(result.reason).toContain("## heading");
   });
 
-  test("fails when only the collapsed task preview keeps the document ramp", () => {
-    const m = measurement();
-    m.captionHosts.taskPreviewH1 = { h1: 26, copy: 12 };
-    const result = assert(m);
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain("collapsed task prompt preview's # heading");
-  });
-
-  test("fails when a caption host's headings fall below its own copy", () => {
-    const m = measurement();
-    m.captionHosts.askNote = { h1: 11, h2: 11, h3: 15, copy: 12 };
-    const result = assert(m);
-    expect(result.pass).toBe(false);
-  });
-
-  test("fails when a caption host's body copy changes size", () => {
-    const m = measurement();
-    m.captionHosts.taskPrompt = { h1: 15, h2: 15, h3: 15, copy: 16 };
-    const result = assert(m);
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain("body copy");
-  });
-
-  test("fails when the reading surface loses the page-title h1", () => {
-    const m = measurement();
-    m.reading = { h1: 15, h2: 20, h3: 16, copy: 16 };
-    const result = assert(m);
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain("page-title");
-  });
-
-  test("fails when a measurement resolved no size instead of passing vacuously", () => {
-    const m = measurement();
-    m.captionHosts.compactBubble = { h1: Number.NaN, h2: 15, h3: 15, copy: 12 };
-    const result = assert(m);
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain("compactBubble");
-  });
-
-  test("fails when the harness returns no measurement", () => {
+  test("fails when the harness returns a partial measurement", () => {
     expect(assert(undefined).pass).toBe(false);
+    const m = measurement();
+    delete m.captionHosts.askNote;
+    const result = assert(m);
+    expect(result.pass).toBe(false);
+    expect(result.reason).toContain("ask_user note line measured nothing");
+  });
+
+  test("fails when the step table does not match the headings it read", () => {
+    const m = measurement();
+    m.steps.caption = 16;
+    m.steps.body = 16;
+    const result = assert(m);
+    expect(result.pass).toBe(false);
+    expect(result.reason).toContain("expected 16px");
   });
 });
