@@ -160,6 +160,13 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		Description:   shellFailed.Description,
 		Intent:        shellFailed.Intent,
 	})
+	// The four send-rail diagnostic wordings: a failed send, a dropped feed, a
+	// skipped attach scan, and the runtime fallback drop. Each names a failed
+	// delivery, never a trigger.
+	watchSendFailed := watchSendDiagnosticNotification("watch_2", "job_7", "watch send failed: delivery_id=wd_2: child unreachable: output_match: PASS")
+	watchOutputDropped := newTestJM(t).watchNotificationFromWatch(&watchConfig{watchID: "watch_4"}, "job_7", "output dropped: feed offset regressed from 10 to 5", nil)
+	watchAttachScanSkipped := newTestJM(t).watchNotificationFromWatch(&watchConfig{watchID: "watch_5"}, "job_7", "output_match attach scan skipped: offset outside the readable window", nil)
+	watchChildUnreachable := watchSendDiagnosticNotification("watch_6", "job_7", "child unreachable: output_match: PASS")
 	completedExcerpt := notificationExcerpt{text: "ok  \tprimeradiant.com/evener/agent\t12.3s", complete: true}
 	failedExcerpt := notificationExcerpt{
 		text:     "--- FAIL: TestTreeSettle (0.02s)\n    tree_test.go:88: drain ran before settle\nFAIL",
@@ -310,6 +317,26 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 			name: "job-watch-exit-nonzero",
 			note: "A job-targeted watch delivers the finished job's own identity; the watched job exited 1, so the watch frame carries a nonzero exit.",
 			turn: notificationWireReminder(frame(watchOnFailedJob, failedExcerpt)),
+		},
+		{
+			name: "job-watch-send-failed",
+			note: "A send-rail diagnostic: the watch's delivery failed, so the frame names a failure reason rather than a trigger.",
+			turn: notificationWireReminder(frame(watchSendFailed, notificationExcerpt{})),
+		},
+		{
+			name: "job-watch-output-dropped",
+			note: "The feed guard dropped a watch's output, so the frame names a failed delivery.",
+			turn: notificationWireReminder(frame(watchOutputDropped, notificationExcerpt{})),
+		},
+		{
+			name: "job-watch-attach-scan-skipped",
+			note: "The attach scan could not install the watch's level-trigger, so the frame names a failed delivery.",
+			turn: notificationWireReminder(frame(watchAttachScanSkipped, notificationExcerpt{})),
+		},
+		{
+			name: "job-watch-child-unreachable",
+			note: "The runtime fallback drop for an unreachable child, carried on a send-rail diagnostic frame.",
+			turn: notificationWireReminder(frame(watchChildUnreachable, notificationExcerpt{})),
 		},
 	}
 
