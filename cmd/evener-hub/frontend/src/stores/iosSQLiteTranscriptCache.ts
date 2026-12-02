@@ -159,9 +159,11 @@ function chunkKey(docNonce: string, id: string): string {
 /**
  * The durable iOS SQLite cache behind `HubWebView`. Every request is bound to
  * the native hub profile, so the web hub scope argument is deliberately not
- * sent. A storage fault or the 5 s deadline returns a clean miss so the live
- * transcript always stays readable; a bfcache restore rotates the document
- * nonce and rejects whatever was still in flight.
+ * sent. A failed fence read, body read, or write degrades to a clean miss so
+ * the live transcript stays readable. A session lookup rejects at the 5 s
+ * deadline so the open path falls back to live hydration after one wait
+ * instead of spending a second deadline; a bfcache restore rotates the
+ * document nonce and rejects whatever was still in flight.
  */
 export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
   readonly kind = "ios-sqlite" as const;
@@ -378,12 +380,11 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
     _hubScope: string,
     ref: string,
   ): Promise<{ fence: CacheFence; session?: CachedSessionOutline }> {
-    return this.#attempt<{ fence: CacheFence; session?: CachedSessionOutline }>(
-      "getSessionByRef",
-      { ref },
-      () => ({ fence: fenceFor([ref]) }),
-      isSessionResult,
-    );
+    const result = await this.#request("getSessionByRef", { ref });
+    if (!isSessionResult(result)) {
+      throw new CacheBridgeFailure("invalid transcript cache response", "storage");
+    }
+    return result;
   }
 
   async getSession(
