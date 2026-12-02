@@ -408,3 +408,175 @@ func TestInterruptRedeliveryNeverTargetsLaterPrompt(t *testing.T) {
 		})
 	}
 }
+
+// sessionProgress is the durable view the hub's rail reads to tell a thread
+// that has answered from one that has never been given a prompt.
+func sessionProgress(t *testing.T, dir string) schema.SessionMeta {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(dir, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return meta
+}
+
+func assertProgress(t *testing.T, dir string, accepted, responses int) schema.SessionMeta {
+	t.Helper()
+	meta := sessionProgress(t, dir)
+	if meta.AcceptedInputTurns != accepted || meta.TurnCount != responses {
+		t.Fatalf("progress = accepted:%d responses:%d, want accepted:%d responses:%d",
+			meta.AcceptedInputTurns, meta.TurnCount, accepted, responses)
+	}
+	return meta
+}
+
+// admitTurn admits one fresh prompt and returns its receipt.
+func admitTurn(t *testing.T, s *Store, mutation, text string) Receipt {
+	t.Helper()
+	r, send, err := s.Begin(mutation, text, []byte("same"))
+	if err != nil || !send {
+		t.Fatalf("begin %s: %v %v", mutation, send, err)
+	}
+	return r
+}
+
+// completeTurn admits one prompt, records one response, and settles it.
+func completeTurn(t *testing.T, s *Store, mutation, text string) {
+	t.Helper()
+	r := admitTurn(t, s, mutation, text)
+	if err := s.Append(r.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(r.TurnID, "completed", "end_turn"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// failProgressWrites makes session-metadata publication fail until the test
+// restores schema.SetSessionTurnProgress itself.
+func failProgressWrites(t *testing.T) {
+	t.Helper()
+	setTurnProgress = func(string, string, int, int) error { return errors.New("metadata write failed") }
+	t.Cleanup(func() { setTurnProgress = schema.SetSessionTurnProgress })
+}
+
+func TestSessionProgressStartsIdleBeforeAnyPrompt(t *testing.T) {
+	dir := t.TempDir()
+	openStore(t, dir)
+	assertProgress(t, dir, 0, 0)
+}
+
+func TestFirstPromptPublishesTurnProgress(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	// Another metadata writer's fields must survive every progress write.
+	meta := sessionProgress(t, dir)
+	meta.Name = "Named by the hub"
+	if err := schema.SaveSessionMeta(dir, meta); err != nil {
+		t.Fatal(err)
+	}
+	r := admitTurn(t, s, "m1", "hello")
+	assertProgress(t, dir, 1, 0)
+	for _, text := range []string{"hi", "and more"} {
+		if err := s.Append(r.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant(text))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each assistant record is one observed model response.
+	assertProgress(t, dir, 1, 2)
+	if err := s.Finish(r.TurnID, "completed", "end_turn"); err != nil {
+		t.Fatal(err)
+	}
+	meta = assertProgress(t, dir, 1, 2)
+	if meta.Name != "Named by the hub" || meta.ACPHarness != "pi" || meta.ProfileID != "pi" {
+		t.Fatalf("progress write clobbered other metadata: %+v", meta)
+	}
+}
+
+func TestRedeliveredMutationDoesNotDoubleCountProgress(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	completeTurn(t, s, "m1", "hello")
+	for range 3 {
+		if _, send, err := s.Begin("m1", "hello", []byte("same")); err != nil || send {
+			t.Fatalf("redelivery: %v %v", send, err)
+		}
+	}
+	assertProgress(t, dir, 1, 1)
+	// A replacement owner recovers the same turn from the transcript; replaying
+	// the mutation against it must still count the turn once.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openStore(t, dir)
+	if _, send, err := s.Begin("m1", "hello", []byte("same")); err != nil || send {
+		t.Fatalf("redelivery after restart: %v %v", send, err)
+	}
+	assertProgress(t, dir, 1, 1)
+}
+
+func TestSettlementRepublishesProgressAfterAFailedWrite(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	r := admitTurn(t, s, "m1", "hello")
+	failProgressWrites(t)
+	if err := s.Append(r.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi"))); err != nil {
+		t.Fatal(err)
+	}
+	assertProgress(t, dir, 1, 0)
+	setTurnProgress = schema.SetSessionTurnProgress
+	if err := s.Finish(r.TurnID, "completed", "end_turn"); err != nil {
+		t.Fatal(err)
+	}
+	assertProgress(t, dir, 1, 1)
+}
+
+func TestOwnerStillOpensWhenProgressPublicationFails(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	r := admitTurn(t, s, "m1", "hello")
+	if err := s.Finish(r.TurnID, "completed", "end_turn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	meta := sessionProgress(t, dir)
+	meta.AcceptedInputTurns, meta.TurnCount = 0, 0
+	if err := schema.SaveSessionMeta(dir, meta); err != nil {
+		t.Fatal(err)
+	}
+	failProgressWrites(t)
+	// A cosmetic counter must never keep a saved thread from being prompted.
+	s = openStore(t, dir)
+	next, send, err := s.Begin("m2", "again", nil)
+	if err != nil || !send {
+		t.Fatalf("begin after failed publication: %v %v", send, err)
+	}
+	setTurnProgress = schema.SetSessionTurnProgress
+	if err := s.Append(next.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(next.TurnID, "completed", "end_turn"); err != nil {
+		t.Fatal(err)
+	}
+	assertProgress(t, dir, 2, 1)
+}
+
+func TestSessionProgressRecoversFromTranscriptAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	completeTurn(t, s, "m1", "hello")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A metadata file written without the counters, by an older owner or a
+	// writer that only rewrote its own fields, must not erase a thread's history.
+	meta := sessionProgress(t, dir)
+	meta.AcceptedInputTurns, meta.TurnCount = 0, 0
+	if err := schema.SaveSessionMeta(dir, meta); err != nil {
+		t.Fatal(err)
+	}
+	openStore(t, dir)
+	assertProgress(t, dir, 1, 1)
+}

@@ -66,12 +66,19 @@ type Store struct {
 	mu                      sync.Mutex
 	disk                    journal
 	journalPath, path, boot string
+	stateDir                string
 	release                 func()
 	writer                  *transcript.Writer
 	published               func(int64, *appwire.ConversationProvenanceState)
 	// A failed write may already be visible but not proven durable. Only reopen,
 	// under sole ownership, may decide what crossed the boundary.
 	fault error
+	// Turn progress is derived from the durable transcript, so a replacement
+	// owner republishes the thread's real history instead of trusting a stale
+	// metadata copy. Accepted inputs are counted per turn; responses are counted
+	// per assistant record, the observation the native session counts as a model
+	// response (a response that both speaks and calls a tool records two).
+	acceptedCount, responseCount int
 }
 
 // ProfileForSession returns the saved owner even when its journal cannot be
@@ -176,7 +183,7 @@ func Open(stateDir, threadID, profile, cwd string) (*Store, error) {
 	if !applied {
 		return nil, errors.New("ACP ownership lock unavailable")
 	}
-	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: filepath.Join(dir, "acp.json"), release: release}
+	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: filepath.Join(dir, "acp.json"), stateDir: stateDir, release: release}
 	if err := s.open(stateDir, threadID, profile, cwd); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -230,6 +237,7 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 	if err := s.writer.EstablishDurability(); err != nil {
 		return err
 	}
+	s.acceptedCount, s.responseCount = turnProgress(entries)
 	if err := fsatomic.SyncDir(schema.SessionsDir(stateDir)); err != nil {
 		return err
 	}
@@ -244,7 +252,43 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 	if err != nil {
 		return err
 	}
+	_ = s.publishProgress()
 	return s.recover(entries)
+}
+
+// turnProgress counts what the durable transcript already holds: the turns with
+// a user record (an accepted input) and the assistant records (model responses
+// the harness produced). A redelivered mutation replays its turn ID without
+// recording again, so counting turns, not user records, keeps a replay from
+// doubling the accepted-input count. The two counts mirror the native session's
+// own fields (agent/session_state.go: AcceptedInputTurns from s.turns,
+// TurnCount from s.modelResponses).
+func turnProgress(entries []transcript.Entry) (accepted, responses int) {
+	turns := make(map[string]bool)
+	for _, e := range entries {
+		switch e.Turn.Kind {
+		case schema.TurnUserInput:
+			if e.Turn.TurnID != "" {
+				turns[e.Turn.TurnID] = true
+			}
+		case schema.TurnAssistant:
+			responses++
+		}
+	}
+	return len(turns), responses
+}
+
+// setTurnProgress is the session-metadata publication seam: tests fail a write
+// to prove settlement republishes what the transcript already holds.
+var setTurnProgress = schema.SetSessionTurnProgress
+
+// publishProgress republishes this thread's turn counts into the session
+// metadata the hub's rail reads to tell a thread that has answered from one
+// that has never been prompted. A failed publication is not fatal: the
+// transcript is the durable source, and the next record or the next owner
+// republishes from it.
+func (s *Store) publishProgress() error {
+	return setTurnProgress(s.stateDir, s.disk.ThreadID, s.acceptedCount, s.responseCount)
 }
 
 func (s *Store) recover(entries []transcript.Entry) error {
@@ -411,7 +455,12 @@ func (s *Store) recordUser(a *admission) error {
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(s.disk.PendingText))
 	turn.ClientMutationID = s.disk.Active
 	turn.StableTurnID = a.TurnID
-	return s.record(turn, transcript.PlaceSession)
+	if err := s.record(turn, transcript.PlaceSession); err != nil {
+		return err
+	}
+	s.acceptedCount++
+	_ = s.publishProgress()
+	return nil
 }
 
 // Interrupt binds a session-scoped stop to the turn that was running when
@@ -484,7 +533,14 @@ func (s *Store) Append(turnID string, turn schema.Turn) error {
 	default:
 		return errors.New("not an ACP text or tool observation")
 	}
-	return s.record(turn, transcript.PlaceInTurn(turnID))
+	if err := s.record(turn, transcript.PlaceInTurn(turnID)); err != nil {
+		return err
+	}
+	if turn.Kind == schema.TurnAssistant {
+		s.responseCount++
+		_ = s.publishProgress()
+	}
+	return nil
 }
 
 func (s *Store) Finish(turnID string, status ReceiptStatus, reason string) error {
@@ -530,7 +586,13 @@ func (s *Store) settle(a *admission, terminal bool) error {
 		}
 	}
 	s.disk.Active = ""
-	return s.save()
+	if err := s.save(); err != nil {
+		return err
+	}
+	// Last chance to publish a count whose earlier write failed: the thread is
+	// idle now, so no later record will republish it.
+	_ = s.publishProgress()
+	return nil
 }
 
 func (s *Store) Close() error {
