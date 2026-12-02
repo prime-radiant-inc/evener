@@ -1,5 +1,6 @@
 import {
   createDocumentReadDemand,
+  DOC_IMAGE_MAX_BYTES,
   type DocFileContent,
   DocFileError,
   type DocFileErrorKind,
@@ -31,6 +32,11 @@ interface Publication {
   imageGeneration?: string;
 }
 
+interface RawRead {
+  outcome: "success" | "transient" | "terminal";
+  content?: DocFileContent;
+}
+
 export function useDocumentRead(
   session: string,
   reference: FileReference,
@@ -44,6 +50,9 @@ export function useDocumentRead(
   const demand = useRef<DocumentReadDemand | undefined>(undefined);
   const abandonImage = useRef<(() => void) | undefined>(undefined);
   const previous = useRef({ identity, reopen });
+  // The identity whose image is on screen. A failed refresh of that image keeps
+  // it; an image that never displayed falls back to the raw file.
+  const shownImage = useRef<string | undefined>(undefined);
 
   // Committed reads snapshot this binding. Rendering below independently
   // suppresses a previous identity, before any layout or passive effect runs.
@@ -63,15 +72,15 @@ export function useDocumentRead(
           ...next,
         }));
       };
-      const readRawFile = async (): Promise<"success" | "transient" | "terminal"> => {
+      const readRawFile = async (): Promise<RawRead> => {
         try {
           const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port);
           publish({ content });
-          return "success";
+          return { outcome: "success", content };
         } catch (error) {
           const errorKind = error instanceof DocFileError ? error.kind : "error";
           publish({ errorKind, notice: error instanceof Error ? error.message : String(error) }, true);
-          return errorKind === "error" ? "transient" : "terminal";
+          return { outcome: errorKind === "error" ? "transient" : "terminal" };
         }
       };
       // A file-forced image (an upload over the inline byte cap) must come
@@ -92,15 +101,37 @@ export function useDocumentRead(
               return;
             }
             if (loaded) {
+              // A retired probe's load says nothing about what the pane shows.
+              if (canPublish()) shownImage.current = captured.identity;
               publish({ imageGeneration: attempt.generation });
               resolve("success");
               return;
             }
-            // An attached upload whose filename looks like an image (for example,
-            // an unreadable PNG that fell back to a file attachment) falls back to
-            // /doc/file so the pane still offers its file preview and local download.
-            if (captured.reference.root === "attached") {
-              void readRawFile().then(resolve);
+            // A retired probe must not fetch for a publication it cannot make.
+            if (!canPublish()) {
+              resolve("success");
+              return;
+            }
+            // An image the pane cannot display still falls back to the bounded raw
+            // read so the pane offers its file preview and whole-file download:
+            // an upload whose filename looks like an image, or an ordinary image
+            // above the image route's own cap. A failed refresh of the image
+            // already on screen keeps that image instead.
+            if (captured.reference.root === "attached" || shownImage.current !== captured.identity) {
+              // An image probe carries no HTTP status, so an ordinary image the raw
+              // route has not got yet keeps its paced retries. A readable fallback
+              // keeps them too until the producer finishes the image, while the pane
+              // shows that file; a total size past the image route's own ceiling
+              // proves the probe can never load, so that fallback is final.
+              void readRawFile().then(({ outcome, content }) => {
+                if (captured.reference.root === "attached") return resolve(outcome);
+                if (outcome !== "success") return resolve(outcome === "terminal" ? "transient" : outcome);
+                resolve(
+                  content?.totalBytes !== undefined && content.totalBytes > DOC_IMAGE_MAX_BYTES
+                    ? "success"
+                    : "transient",
+                );
+              });
               return;
             }
             publish(
@@ -123,7 +154,7 @@ export function useDocumentRead(
           );
         });
       }
-      return readRawFile();
+      return (await readRawFile()).outcome;
     });
     demand.current = owner;
     const updateActive = () =>
@@ -160,6 +191,7 @@ export function useDocumentRead(
     owner?.setActive(visible && document.visibilityState !== "hidden" && connectionStore.getState().state === "ready");
     if (previous.current.identity !== identity) {
       setPublication(undefined);
+      shownImage.current = undefined;
       owner?.replace();
     } else if (previous.current.reopen !== reopen) owner?.refresh();
     previous.current = { identity, reopen };

@@ -355,6 +355,7 @@ no router (reserved).
 | `evener/host/pushCredentials` | hub | [HostPushCredentialsParams](#hostpushcredentialsparams) | [HostPushCredentialsResponse](#hostpushcredentialsresponse) | Copies the controller's local provider-instance keys to one named remote host (component 07c): each local store key is joined to the host's own instance by name (the lookup folds case), and the HOST's own spelling of the matched entry is what travels as Provider to evener/auth/status and evener/auth/apiKey/conditionalSet, the host classifies and writes its own store, and each entry reports added/updated/skipped/failed. |
 | `evener/session/image` | hub | [SessionImageParams](#sessionimageparams) | [SessionImageResponse](#sessionimageresponse) | Fetches one image out of the recipient hub's own local session state for the controller's host-qualified image routes (component 05): SHA addresses a replayed transcript image and Path a relative file in the session's current working directory, or an absolute file in that directory or its retained artifacts directory; the sha branch enforces the 8 MiB bound while scanning, and the media type is re-derived from the bytes. Never an HTTP route. |
 | `evener/session/document` | hub | [SessionDocumentParams](#sessiondocumentparams) | [SessionDocumentResponse](#sessiondocumentresponse) | Reads one document out of the recipient hub's own local session state for the controller's host-qualified /doc/file proxy (S7): the path is resolved inside the session's working directory by the local route's rule and refused as pathOutsideSession when it leads out; the answer is the file's first 512 KiB, its true size, the sha256 of the whole file (up to 16 MiB) and its modification time. Never an HTTP route. |
+| `evener/session/documentDownloadChunk` | hub | [SessionDocumentChunkParams](#sessiondocumentchunkparams) | [SessionDocumentChunkResponse](#sessiondocumentchunkresponse) | Serves one bounded window of a document out of the recipient hub's own local session state for the controller's host-qualified format=download route: the path is resolved by the local route's rule and refused as pathOutsideSession when it leads out; each answer names its offset, the file's size, a version token that changes when the file does, and at most 512 KiB of bytes, and an owner that cannot read the whole window refuses instead of answering short. Never an HTTP route. |
 
 ## Notifications (server → client)
 
@@ -3187,6 +3188,7 @@ Underlying Go kind: `string` (no struct fields).
 | `updatedAt` | string |  |  |
 | `hostRemoved` | bool |  |  |
 | `compacted` | bool | yes |  |
+| `provision` | \*[appwire.ProvisionReport](#provisionreport) | yes |  |
 
 
 ### `OperationResult`
@@ -3686,6 +3688,42 @@ Underlying Go kind: `string` (no struct fields).
 | `setup` | \*[appwire.InstanceEntry](#instanceentry) | yes |  |
 
 
+### `ProvisionCategory`
+
+Underlying Go kind: `string` (no struct fields).
+
+
+### `ProvisionItemResult`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `category` | [appwire.ProvisionCategory](#provisioncategory) |  |  |
+| `label` | string |  |  |
+| `action` | [appwire.ProvisionResultAction](#provisionresultaction) |  |  |
+| `reason` | string | yes |  |
+| `instanceName` | string | yes |  |
+
+
+### `ProvisionReport`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `added` | int |  |  |
+| `updated` | int |  |  |
+| `unchanged` | int |  |  |
+| `skipped` | int |  |  |
+| `failed` | int |  |  |
+| `actionNeeded` | int |  |  |
+| `items` | [][appwire.ProvisionItemResult](#provisionitemresult) | yes |  |
+| `itemsTruncated` | bool | yes |  |
+
+
+### `ProvisionResultAction`
+
+Underlying Go kind: `string` (no struct fields).
+
+
 ### `QueueState`
 
 | Field | Go type | Omitempty | Embedded |
@@ -4153,6 +4191,27 @@ Underlying Go kind: `string` (no struct fields).
 | `threads` | [appwire.ThreadListResponse](#threadlistresponse) |  |  |
 | `sources` | [][appwire.SessionSource](#sessionsource) |  |  |
 | `builtAt` | int64 |  |  |
+
+
+### `SessionDocumentChunkParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `sessionId` | string |  |  |
+| `path` | string |  |  |
+| `offset` | int64 | yes |  |
+| `length` | int64 | yes |  |
+
+
+### `SessionDocumentChunkResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `offset` | int64 |  |  |
+| `totalSize` | int64 |  |  |
+| `version` | string |  |  |
+| `modifiedAt` | int64 | yes |  |
+| `data` | []uint8 | yes |  |
 
 
 ### `SessionDocumentParams`

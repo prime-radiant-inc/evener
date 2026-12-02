@@ -88,7 +88,12 @@ import { AttachmentTile } from "../session/composer/AttachmentTile";
 import { AttachControl } from "../session/composer/attachments/AttachControl";
 import { filesFromClipboard } from "../session/composer/attachments/clipboard";
 import { ImagePickerInput } from "../session/composer/attachments/ImagePickerInput";
-import { type TextEditor, useAttachments } from "../session/composer/attachments/useAttachments";
+import {
+  carriesBytes,
+  stagedIdsOf,
+  type TextEditor,
+  useAttachments,
+} from "../session/composer/attachments/useAttachments";
 import { FileCompletionMenu } from "../session/composer/FileCompletionMenu";
 import { SkillEditor, type SkillEditorHandle, type SkillEditorValue } from "../session/composer/SkillEditor";
 import { SlashCompletionMenu } from "../session/composer/SlashCompletionMenu";
@@ -123,7 +128,6 @@ import {
   applySpawnURL,
   carryPendingShare,
   controllerDefaultDirectory,
-  dropPendingShareFile,
   markModelChoice,
   prepareShareAppend,
   reseedSpawnDirectory,
@@ -766,20 +770,19 @@ function SpawnForm({
       const { prompt, start } = prepareShareAppend(draft, text);
       updatePrompt(prompt);
       draft.fields.setState({
-        pendingShares: [...draft.fields.getState().pendingShares, { id, text, start, markers: [], complete: true }],
+        pendingShares: [...draft.fields.getState().pendingShares, { id, text, start, stagedIds: [], filesBrought: 0 }],
         selectionRestoreRevision: current.selectionRestoreRevision + 1,
       });
       return;
     }
     const hasText = text.trim() !== "";
-    const beforeMarkers = new Set(draft.attachments.getState().items.map((item) => item.marker));
+    const beforeIds = new Set(stagedIdsOf(draft.attachments.getState().items));
     attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"), {
       insertAt: "end",
     });
-    const shareAttachmentMarkers = draft.attachments
-      .getState()
-      .items.map((item) => item.marker)
-      .filter((marker) => !beforeMarkers.has(marker));
+    const shareStagedIds = stagedIdsOf(draft.attachments.getState().items).filter(
+      (stagedId) => !beforeIds.has(stagedId),
+    );
     const caption = hasText ? prepareShareAppend(draft, text) : null;
     if (caption !== null) updatePrompt(caption.prompt);
     draft.fields.setState({
@@ -789,8 +792,8 @@ function SpawnForm({
           id,
           text: hasText ? text : null,
           start: caption?.start ?? null,
-          markers: shareAttachmentMarkers,
-          complete: shareAttachmentMarkers.length === files.length,
+          stagedIds: shareStagedIds,
+          filesBrought: files.length,
         },
       ],
       selectionRestoreRevision: current.selectionRestoreRevision + 1,
@@ -2381,12 +2384,14 @@ function SpawnForm({
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
     const submittedAttachments = attachments.toInputAttachments();
+    // The identities of exactly the tiles `toInputAttachments` carries: a tile
+    // still encoding has no bytes on the launch and cannot place its share.
+    const submittedStagedIds = new Set(stagedIdsOf(attachments.items.filter(carriesBytes)));
     const submittedMarkers = new Set(submittedAttachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
-    const submittedMarkerNumbers = new Set(submittedAttachments.map((item) => item.marker));
     return {
       revision: promptRevision,
       shareIds: pendingShares
-        .filter((share) => shareIsPlaced(share, prompt, submittedMarkerNumbers))
+        .filter((share) => shareIsPlaced(share, prompt, submittedStagedIds))
         .map((share) => share.id),
       attachments: submittedAttachments,
       submittedMarkers,
@@ -3077,8 +3082,8 @@ function SpawnForm({
                 key={item.marker}
                 item={item}
                 onRemove={() => {
-                  // A share whose tile leaves can never claim its own placement.
-                  dropPendingShareFile(draft, item.marker);
+                  // The share keeps the tile's id, which the launch no longer
+                  // carries, so a removed tile can never claim a placement.
                   attachments.removeItem(item.marker, item.kind);
                 }}
               />

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// mockFileInfo implements os.FileInfo for testing FileIdentity and fileChangeIdentity.
+// mockFileInfo implements os.FileInfo for testing FileIdentity and FileChangeIdentity.
 type mockFileInfo struct {
 	sys any
 }
@@ -133,22 +133,22 @@ func TestFileIdentityNoMatchingFields(t *testing.T) {
 }
 
 func TestFileChangeIdentityNilInfo(t *testing.T) {
-	if got := fileChangeIdentity(nil); got != "" {
-		t.Fatalf("fileChangeIdentity(nil) should return empty, got %q", got)
+	if got := FileChangeIdentity(nil); got != "" {
+		t.Fatalf("FileChangeIdentity(nil) should return empty, got %q", got)
 	}
 }
 
 func TestFileChangeIdentityNoSys(t *testing.T) {
 	info := mockFileInfo{sys: nil}
-	if got := fileChangeIdentity(info); got != "" {
-		t.Fatalf("fileChangeIdentity with nil Sys should return empty, got %q", got)
+	if got := FileChangeIdentity(info); got != "" {
+		t.Fatalf("FileChangeIdentity with nil Sys should return empty, got %q", got)
 	}
 }
 
 func TestFileChangeIdentityNonStructSys(t *testing.T) {
 	info := mockFileInfo{sys: "not a struct"}
-	if got := fileChangeIdentity(info); got != "" {
-		t.Fatalf("fileChangeIdentity with non-struct Sys should return empty, got %q", got)
+	if got := FileChangeIdentity(info); got != "" {
+		t.Fatalf("FileChangeIdentity with non-struct Sys should return empty, got %q", got)
 	}
 }
 
@@ -158,7 +158,7 @@ func TestFileChangeIdentityWindowsHighLow(t *testing.T) {
 		ChangeTimeLow  uint64
 	}
 	info := mockFileInfo{sys: winStat{ChangeTimeHigh: 5, ChangeTimeLow: 10}}
-	got := fileChangeIdentity(info)
+	got := FileChangeIdentity(info)
 	if !strings.HasPrefix(got, "ChangeTime:") {
 		t.Fatalf("expected 'ChangeTime:' prefix for Windows change identity, got %q", got)
 	}
@@ -178,7 +178,7 @@ func TestFileChangeIdentityHighDateTime(t *testing.T) {
 		ChangeTime winTimespec
 	}
 	info := mockFileInfo{sys: winStat{ChangeTime: winTimespec{HighDateTime: 100, LowDateTime: 200}}}
-	got := fileChangeIdentity(info)
+	got := FileChangeIdentity(info)
 	if !strings.HasPrefix(got, "ChangeTime:") {
 		t.Fatalf("expected 'ChangeTime:' prefix for Windows HighDateTime, got %q", got)
 	}
@@ -198,7 +198,7 @@ func TestFileChangeIdentityCTime(t *testing.T) {
 		Sec  int64
 		Nsec int64
 	}{Sec: 42, Nsec: 99}}}
-	got := fileChangeIdentity(info)
+	got := FileChangeIdentity(info)
 	if !strings.HasPrefix(got, "Ctime:") {
 		t.Fatalf("expected 'Ctime:' prefix, got %q", got)
 	}

@@ -7,12 +7,17 @@ package hub
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 )
 
 func docDownloadRequest(t *testing.T, web *WebServer, session, path string) *httptest.ResponseRecorder {
@@ -58,6 +63,39 @@ func TestDocDownload_NamesTheFileAndItsType(t *testing.T) {
 	disposition, params, err := mime.ParseMediaType(resp.Header().Get("Content-Disposition"))
 	if err != nil || disposition != "attachment" || params["filename"] != "onboarding.mp4" {
 		t.Fatalf("Content-Disposition = %q, want an attachment named onboarding.mp4", resp.Header().Get("Content-Disposition"))
+	}
+}
+
+// A composer upload keeps the name the person attached while its bytes are
+// staged under a different name. Download reads the staged target and suggests
+// the display name; the suggested name never decides what the bytes are.
+func TestDocDownload_SuggestsTheDisplayNameForStagedBytes(t *testing.T) {
+	web, _, sessionID, scratch := docScratchTestServer(t)
+	stored := filepath.Join(scratch, "report-cfb8a6b9.csv")
+	if err := os.WriteFile(stored, []byte("gamma,3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	request := func(name string) *httptest.ResponseRecorder {
+		u := "/doc/file?format=download&session=" + sessionID + "&path=" + stored + "&name=" + name
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		req.Host = "127.0.0.1:9180"
+		rec := httptest.NewRecorder()
+		web.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	resp := request("report.csv")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.Code)
+	}
+	if got := resp.Body.String(); got != "gamma,3\n" {
+		t.Fatalf("body = %q, want the staged bytes", got)
+	}
+	_, params, err := mime.ParseMediaType(resp.Header().Get("Content-Disposition"))
+	if err != nil || params["filename"] != "report.csv" {
+		t.Fatalf("Content-Disposition = %q, want an attachment named report.csv", resp.Header().Get("Content-Disposition"))
+	}
+	if ct := request("report.png").Header().Get("Content-Type"); ct != "text/csv" {
+		t.Fatalf("Content-Type = %q, want the stored file's text/csv", ct)
 	}
 }
 
@@ -134,16 +172,59 @@ func TestDocDownload_RefusesAPathOutsideTheSession(t *testing.T) {
 	}
 }
 
-// The host-to-host read carries only the raw head, so a download of a remote
-// session is refused rather than served short.
-func TestDocDownload_RefusesAHostQualifiedSession(t *testing.T) {
-	web, _, _ := docServeTestServer(t)
+// A host-qualified session is downloaded from its owner. A controller with no
+// such host refuses it instead of reading a local file of the same name; an
+// owner that lacks the method is a 501, checked against a real controller in
+// TestDocDownloadRouteRefusesAnOwnerWithoutTheMethod.
+func TestDocDownload_UnknownHostIsRefusedWithoutALocalRead(t *testing.T) {
+	web, cwd, _ := docServeTestServer(t)
+	if err := os.WriteFile(filepath.Join(cwd, "onboarding.mp4"), []byte("local bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	resp := docDownloadRequest(t, web, "studio:02wMz5Txv1C3Hut0M8GCeB", "onboarding.mp4")
-	if resp.Code != http.StatusNotImplemented {
-		t.Fatalf("status = %d, want 501", resp.Code)
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.Code)
 	}
 	if disposition := resp.Header().Get("Content-Disposition"); disposition != "" {
 		t.Fatalf("the refusal was shaped as a file download (%q)", disposition)
+	}
+	if bytes.Contains(resp.Body.Bytes(), []byte("local bytes")) {
+		t.Fatalf("the refused request read the controller's filesystem")
+	}
+}
+
+// The host-qualified ref names a thread id this controller also has a local
+// session for, with a file of the same name. A host that says the file is gone
+// produces a 404, never a local read of that decoy.
+func TestDocDownload_HostMissDoesNotReadTheSameNamedLocalFile(t *testing.T) {
+	web, cwd, sessionID := docServeTestServer(t)
+	if err := os.WriteFile(filepath.Join(cwd, "onboarding.mp4"), []byte("local bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodEvenerSessionDocumentChunk:
+			return appwire.ResourceNotFound("document not found")
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
+		return client, nil
+	})
+	source.SetHostClientIfAttached(func(host string) (*appwire.Client, bool) {
+		return client, host == "h1"
+	})
+	web.sources.Add(source)
+
+	resp := docDownloadRequest(t, web, "h1:"+sessionID, "onboarding.mp4")
+	if resp.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want the host's 404", resp.Code)
+	}
+	if bytes.Contains(resp.Body.Bytes(), []byte("local bytes")) {
+		t.Fatalf("a host miss read the controller's same-named file")
 	}
 }
 

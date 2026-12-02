@@ -1,0 +1,272 @@
+package transcriptindex
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/appitempaging"
+	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/llm"
+)
+
+// missingOuterBraceWrite is an ordinary write_file call missing one outer brace.
+const missingOuterBraceWrite = `{"file_path":"notes.txt","content":"hello"`
+
+func writeFileFixture(raw string, settlement *llm.ContentPart) fixture {
+	input := opens("turn_w", schema.TurnSpanExecution, user("write notes"))
+	invocation := inTurn("turn_w", assistant(callRaw("write_1", "write_file", raw)))
+	lines := []fixtureLine{entryLine(input), entryLine(invocation)}
+	if settlement != nil {
+		lines = append(lines, entryLine(inTurn("turn_w", results(*settlement))))
+	}
+	return fixture{header: transcript.Header{SessionID: "write"}, lines: lines}
+}
+
+func writeItem(t testing.TB, candidates []appitempaging.TranscriptItemCandidate) appwire.ThreadItem {
+	t.Helper()
+	for _, candidate := range candidates {
+		if candidate.Item.CallID == "write_1" {
+			return candidate.Item
+		}
+	}
+	t.Fatal("no item for write_1")
+	return appwire.ThreadItem{}
+}
+
+// writtenSourceOf is the parse writtenSource (bodies.tsx) performs on
+// argumentsJson: a content string is a source, anything else a receipt.
+func writtenSourceOf(t testing.TB, item appwire.ThreadItem) (path, content string, ok bool) {
+	t.Helper()
+	var args struct {
+		FilePath string  `json:"file_path"`
+		Content  *string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(item.ArgumentsJSON), &args); err != nil || args.Content == nil {
+		return "", "", false
+	}
+	return args.FilePath, *args.Content, true
+}
+
+func TestWriteFileSourceAppearsWhenTheResultIsAppended(t *testing.T) {
+	fx := writeFileFixture(missingOuterBraceWrite, new(result("write_1", "write_file", "wrote 5 bytes to notes.txt")))
+	path, lines := writeHeaderOnly(t, fx)
+	appendBytes(t, path, lines[0])
+	appendBytes(t, path, lines[1])
+	x := openIndex(t, path, t.TempDir())
+	catchUp(t, x)
+	window, err := x.Latest(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if running := writeItem(t, window.Candidates); running.Status != appwire.TurnStatusInProgress || running.ArgumentsJSON != missingOuterBraceWrite {
+		t.Fatalf("in-progress write = %s", dump(running))
+	}
+	appendBytes(t, path, lines[2])
+	catchUp(t, x)
+	window, err = x.Latest(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAllCandidates(t, x, path)
+	settled := writeItem(t, window.Candidates)
+	if path, content, ok := writtenSourceOf(t, settled); settled.Status != appwire.TurnStatusCompleted || !ok || path != "notes.txt" || content != "hello" {
+		t.Fatalf("appended settled write = %s", dump(settled))
+	}
+	onDisk, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(onDisk, lines[1]) {
+		t.Fatalf("recorded invocation line changed on disk: %v", err)
+	}
+}
+
+func TestWriteFileArgumentsStayFaithfulOutsideRecoverableSuccess(t *testing.T) {
+	failed := result("write_1", "write_file", "permission denied")
+	failed.ToolResult.IsError = true
+	success := result("write_1", "write_file", "wrote 0 bytes to notes.txt")
+	for _, tc := range []struct {
+		name       string
+		raw        string
+		settlement *llm.ContentPart
+		interrupt  bool
+		wantStatus string
+		wantSource bool
+	}{
+		{"failed", missingOuterBraceWrite, &failed, false, appwire.TurnStatusFailed, false},
+		{"in progress", missingOuterBraceWrite, nil, false, appwire.TurnStatusInProgress, false},
+		{"interrupted", missingOuterBraceWrite, nil, true, appwire.TurnStatusInterrupted, false},
+		{"missing content", `{"file_path":"notes.txt"`, &success, false, appwire.TurnStatusCompleted, false},
+		{"valid empty", `{"file_path":"notes.txt","content":""}`, &success, false, appwire.TurnStatusCompleted, true},
+		{"failed alias", `{"filename":"notes.txt","contents":"hello"}`, &failed, false, appwire.TurnStatusFailed, false},
+		{"sourceless alias", `{"filename":"notes.txt"}`, &success, false, appwire.TurnStatusCompleted, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := writeFileFixture(tc.raw, tc.settlement)
+			if tc.interrupt {
+				fx.lines = append(fx.lines, entryLine(completion("turn_w", schema.TurnInterrupted, 4, 10)))
+			}
+			item := writeItem(t, indexedCandidates(t, fx, -1))
+			_, content, ok := writtenSourceOf(t, item)
+			if item.Status != tc.wantStatus || item.ArgumentsJSON != tc.raw || ok != tc.wantSource || content == "hello" {
+				t.Fatalf("status %s, argumentsJson %q show source %q ok %v; want %s, %q, source %v",
+					item.Status, item.ArgumentsJSON, content, ok, tc.wantStatus, tc.raw, tc.wantSource)
+			}
+		})
+	}
+}
+
+func TestWriteFileSourceAppearsForAcceptedAliases(t *testing.T) {
+	settlement := new(result("write_1", "write_file", "wrote 5 bytes to notes.txt"))
+	for _, tc := range []struct {
+		name        string
+		raw         string
+		wantPath    string
+		wantContent string
+		wantIntent  string
+	}{
+		{"contents and filename", `{"filename":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"contents and filepath", `{"filepath":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"contents and path", `{"path":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"empty contents", `{"filename":"notes.txt","contents":""}`, "notes.txt", "", ""},
+		{"canonical wins over alias", `{"file_path":"notes.txt","content":"canonical","contents":"alias"}`, "notes.txt", "canonical", ""},
+		{"literal and intent survive", `{"filename":"notes.txt","contents":"a<b>&c","intent":"write the note"}`, "notes.txt", "a<b>&c", "write the note"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := writeFileFixture(tc.raw, settlement)
+			path, lines := writeHeaderOnly(t, fx)
+			invocation := lines[1]
+			for _, line := range lines {
+				appendBytes(t, path, line)
+			}
+			x := openIndex(t, path, t.TempDir())
+			catchUp(t, x)
+			window, err := x.Latest(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := writeItem(t, window.Candidates)
+			gotPath, gotContent, ok := writtenSourceOf(t, item)
+			if item.Status != appwire.TurnStatusCompleted || !ok || gotPath != tc.wantPath || gotContent != tc.wantContent {
+				t.Fatalf("settled alias write = %s", dump(item))
+			}
+			var extra struct {
+				Intent string `json:"intent"`
+			}
+			if err := json.Unmarshal([]byte(item.ArgumentsJSON), &extra); err != nil || extra.Intent != tc.wantIntent {
+				t.Fatalf("argumentsJson %q lost unrelated intent %q", item.ArgumentsJSON, tc.wantIntent)
+			}
+			onDisk, err := os.ReadFile(path)
+			if err != nil || !bytes.Contains(onDisk, invocation) {
+				t.Fatalf("recorded invocation line changed on disk: %v", err)
+			}
+		})
+	}
+}
+
+// TestOldWriteSummaryTargetOutlineIsNeverServed pins the projectionID bump: a
+// sidecar built while a settled write_file's accepted aliases were not folded
+// into its summary target still holds that old target in its stored outline.
+// The schema and record layout are unchanged, so only the projection name tells
+// the two apart; a handle must rebuild rather than serve the stale target.
+func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
+	contents := strings.Repeat("s", 3<<10)
+	aliases := `{"filename":"notes.txt","contents":"` + contents + `"}`
+	fx := writeFileFixture(aliases, new(result("write_1", "write_file", "wrote 3072 bytes to notes.txt")))
+	path := writeFixture(t, fx)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	x := openIndex(t, path, dir)
+
+	fresh, err := x.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlined := writeItem(t, fresh.Candidates)
+	if outlined.OutlineMeta == nil || outlined.OutlineMeta.SummaryTarget != "notes.txt" {
+		t.Fatalf("fresh outline target = %+v, want notes.txt", outlined.OutlineMeta)
+	}
+	full, err := x.CandidateAt(*outlined.Position)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A build under the current projection, then relabel it as the previous
+	// projection and plant the outline that projection stored: the recorded
+	// alias arguments, whose summary target was the tool name.
+	oldItem := full.Item
+	oldItem.ArgumentsJSON = aliases
+	old := apptranscript.StripToOutline(oldItem)
+	if old.OutlineMeta == nil || old.OutlineMeta.SummaryTarget != "write_file" {
+		t.Fatalf("planted outline target = %+v, want the old write_file target", old.OutlineMeta)
+	}
+	planted, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := false
+	for slot := uint64(0); slot < x.items.n; slot++ {
+		buf, err := x.items.read(slot, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := decodeItem(buf)
+		if record.Entry != outlined.Position.Entry || record.Part != outlined.Position.Item {
+			continue
+		}
+		if record.Outline, err = x.outlines.put(planted); err != nil {
+			t.Fatal(err)
+		}
+		record.BodyBytes = uint32(old.BodyBytes)
+		if err := x.items.write(slot, encodeItemInto(make([]byte, itemRecordSize), record)); err != nil {
+			t.Fatal(err)
+		}
+		replaced = true
+	}
+	if !replaced {
+		t.Fatal("no item record matched the write item")
+	}
+	x.meta.OutlineBytes = x.outlines.n
+	if err := x.writeMeta(); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rewriteMetaField(t, dir, "projection",
+		strconv.Quote("transcript-read-model-v17:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+
+	reopened := openIndex(t, path, dir)
+	if reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the old-target sidecar rebuilt, not served", reopened.rebuilds)
+	}
+	window, err := reopened.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlined = writeItem(t, window.Candidates)
+	if outlined.OutlineMeta == nil || outlined.OutlineMeta.SummaryTarget != "notes.txt" {
+		t.Fatalf("rebuilt outline target = %+v, want notes.txt", outlined.OutlineMeta)
+	}
+	expanded, err := reopened.CandidateAt(*outlined.Position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath, gotContent, ok := writtenSourceOf(t, expanded.Item); !ok || gotPath != "notes.txt" || gotContent != contents {
+		t.Fatalf("expanded write = %s", dump(expanded.Item))
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, original) {
+		t.Fatal("rebuild rewrote the authoritative transcript")
+	}
+}

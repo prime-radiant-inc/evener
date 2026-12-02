@@ -119,6 +119,9 @@ every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
+A stored outline belongs to the projection that produced it, so a projection
+bump that changes a row's summary target rebuilds the index from the journal
+and transcript instead of serving the older row.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
@@ -394,6 +397,17 @@ migrated: the schema upgrade to v5 discards its stores and their sessions
 refetch from the server. The outline is written per snapshot while item bodies
 hydrate in batches, so a browser never rewrites a live session model to record
 one update.
+
+Inside the iPhone app, `HubWebView` advertises `EvenerSQLiteCache/1` and
+answers cache frames through a chunked `(docNonce, id)` bridge. When the token
+is present, the outline sync selects
+[`IOSQLiteTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/iosSQLiteTranscriptCache.ts)
+instead of IndexedDB. The port rotates its document nonce on a `pageshow`
+restore, rejecting in-flight work as a clean miss, and a storage fault or the
+5 s bridge deadline is also a miss. The native app owns the store behind the
+bridge: one SQLite database in the backup-excluded
+`transcriptCacheDirectory()`, holding every hub under a single 512 MiB
+two-tier LRU budget that evicts item bodies before whole sessions.
 
 Publication precedes persistence. An accepted update folds into the published
 model synchronously, then queues the cache write; a reader sees new history

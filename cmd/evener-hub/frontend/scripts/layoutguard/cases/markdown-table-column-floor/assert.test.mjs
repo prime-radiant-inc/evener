@@ -51,12 +51,60 @@ function reflowedTable(count, paneWidth, longWidth, shortHeight = 18.2, ch = 8.5
   };
 }
 
+function tokenCell({
+  nowrapWidth = 40,
+  cellWidth = 120,
+  lines = 1,
+  right = cellWidth + 8,
+  longestRunWidth = nowrapWidth,
+}) {
+  return {
+    token: {
+      lines,
+      maxRight: right,
+      width: nowrapWidth,
+      nowrapWidth,
+      longestRunWidth,
+      cellWidth,
+      cellContentWidth: cellWidth - 16,
+      cellRight: cellWidth + 8,
+    },
+    prose: null,
+  };
+}
+
+function proseCell(width, right = 380) {
+  return { token: null, prose: { maxRight: right, width, right } };
+}
+
+function tokenTable(cells, paneWidth = 390, scrollWidth = paneWidth) {
+  return {
+    ch: 9,
+    wrapClientWidth: paneWidth,
+    wrapScrollWidth: scrollWidth,
+    wrapRight: paneWidth,
+    tableWidth: paneWidth,
+    tableRight: paneWidth,
+    colWidths: [],
+    cells,
+  };
+}
+
+const longCells = [
+  tokenCell({ nowrapWidth: 700, cellWidth: 250, lines: 4, right: 258 }),
+  tokenCell({ nowrapWidth: 25, cellWidth: 40, lines: 1, right: 48 }),
+  proseCell(189),
+];
+
 const green390 = {
   width: 390,
   paneWidth: 390,
   plain: reflowedTable(5, 390, 360),
   wide: reflowedTable(8, 390, 360),
   entity: tabularTable([195, 195], 390),
+  long: tokenTable(longCells),
+  revision: tokenTable([tokenCell({ nowrapWidth: 47, cellWidth: 60, right: 68 })]),
+  label: tokenTable([tokenCell({ nowrapWidth: 240, longestRunWidth: 100, cellWidth: 140, lines: 2, right: 148 })]),
   chipWidth: 185,
   chipRight: 193,
   chipCellRight: 195,
@@ -68,6 +116,9 @@ const green700 = {
   plain: tabularTable([140, 140, 140, 140, 140], 700),
   wide: tabularTable([87.5, 87.5, 87.5, 87.5, 87.5, 87.5, 87.5, 87.5], 700),
   entity: tabularTable([350, 350], 700),
+  long: tokenTable(longCells, 700),
+  revision: tokenTable([tokenCell({ nowrapWidth: 47, cellWidth: 60, right: 68 })], 700),
+  label: tokenTable([tokenCell({ nowrapWidth: 240, longestRunWidth: 100, cellWidth: 140, lines: 2, right: 148 })], 700),
   chipWidth: 276,
   chipRight: 348,
   chipCellRight: 350,
@@ -109,5 +160,54 @@ describe("markdown-table-column-floor assert", () => {
   test("fails when an entity chip escapes its cell", () => {
     const escaped = { ...green390, chipRight: 260, chipCellRight: 195 };
     expect(assert([escaped]).pass).toBe(false);
+  });
+
+  test("fails when a long token widens its table into a sideways-scrolling wrapper", () => {
+    const overflowing = { ...green390, long: tokenTable(longCells, 390, 747) };
+    expect(assert([overflowing]).pass).toBe(false);
+  });
+
+  test("fails when a long token stays on one line past its cell width", () => {
+    const unwrapped = {
+      ...green390,
+      long: tokenTable([tokenCell({ nowrapWidth: 700, cellWidth: 250, lines: 1 }), proseCell(100)], 390, 747),
+    };
+    expect(assert([unwrapped]).pass).toBe(false);
+  });
+
+  test("fails when a short token beside a long one splits although it fits", () => {
+    const split = {
+      ...green390,
+      long: tokenTable([
+        tokenCell({ nowrapWidth: 700, cellWidth: 250, lines: 4, right: 258 }),
+        tokenCell({ nowrapWidth: 25, cellWidth: 40, lines: 2, right: 48 }),
+        proseCell(100),
+      ]),
+    };
+    expect(assert([split]).pass).toBe(false);
+  });
+
+  test("fails when a short revision token's column is narrower than the token", () => {
+    const squeezed = {
+      ...green390,
+      revision: tokenTable([tokenCell({ nowrapWidth: 47, cellWidth: 26.8, lines: 2, right: 34 })]),
+    };
+    expect(assert([squeezed]).pass).toBe(false);
+  });
+
+  test("fails when a prose column beside a long token is starved to one word", () => {
+    const starved = {
+      ...green390,
+      long: tokenTable([tokenCell({ nowrapWidth: 700, cellWidth: 300, lines: 4, right: 308 }), proseCell(45)]),
+    };
+    expect(assert([starved]).pass).toBe(false);
+  });
+
+  test("fails when a multiword label column is narrower than its longest word", () => {
+    const splitWords = {
+      ...green390,
+      label: tokenTable([tokenCell({ nowrapWidth: 240, longestRunWidth: 100, cellWidth: 60, lines: 3, right: 68 })]),
+    };
+    expect(assert([splitWords]).pass).toBe(false);
   });
 });

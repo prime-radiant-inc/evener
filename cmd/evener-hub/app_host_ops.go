@@ -1536,5 +1536,6 @@ func operationRecordWire(record hostops.Record) (appwire.OperationRecord, error)
 			Diagnostic: cloneHostDiagnostic(record.Result.Diagnostic),
 		}
 	}
+	wire.Provision = record.Provision
 	return wire, nil
 }

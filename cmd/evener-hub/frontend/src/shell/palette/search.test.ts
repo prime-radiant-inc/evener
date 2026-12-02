@@ -9,6 +9,9 @@ import {
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { notificationWireItem } from "@evener/appwire-client/testing/notificationWireFixtures";
 import { expect, test } from "vitest";
+import { findableItemIds } from "../../panes/session/find/findHits";
+import { hydrateThreadModel } from "../../panes/session/transcript/bodyHydration";
+import { BodyHydrator } from "../../stores/bodyHydrator";
 import { ALL_CAPABILITIES } from "../../threadTestUtils";
 import { buildSnippet, fetchSearch, findInSessionMatches, highlightParts } from "./search";
 
@@ -571,4 +574,102 @@ test("findInSessionMatches reads a job card's rendered fields and excerpt, not i
   expect(findInSessionMatches(model, "12.3s", VIEW).map((hit) => hit.itemId)).toEqual(["steer"]);
   // The frame's own words are not.
   expect(findInSessionMatches(model, 'event="completed"', VIEW)).toEqual([]);
+});
+
+// --- Hydration: both in-session search rules read the transcript's one
+// hydrated view, so a body layered in after the outline arrived is matchable
+// in Find and in the palette without either reading the wire. ---
+
+function hydratorWith(bodies: ItemModel[]): BodyHydrator {
+  const hydrator = new BodyHydrator({ client: new FakeClient(), incarnation: "inc-1" });
+  hydrator.remember(bodies);
+  return hydrator;
+}
+
+function outlineOnlyModel(): ThreadModel {
+  return modelWithTurns([
+    turn("t1", [
+      {
+        id: "reply",
+        turnId: "t1",
+        type: "agentMessage",
+        text: "Outline preview opening.",
+        bodyOmitted: true,
+        bodyBytes: 4096,
+        transcriptKey: "key-reply",
+        version: 1,
+        status: "completed",
+      },
+      {
+        id: "call",
+        turnId: "t1",
+        type: "commandExecution",
+        text: "",
+        toolName: "shell",
+        callId: "call-1",
+        output: "",
+        bodyOmitted: true,
+        bodyBytes: 4096,
+        transcriptKey: "key-call",
+        version: 1,
+        status: "completed",
+      },
+    ]),
+  ]);
+}
+
+const HYDRATED_REPLY: ItemModel = {
+  id: "reply",
+  turnId: "t1",
+  type: "agentMessage",
+  text: `Outline preview opening. ${"padding ".repeat(80)}palettehydratedneedle`,
+  transcriptKey: "key-reply",
+  version: 1,
+  status: "completed",
+};
+
+const HYDRATED_CALL: ItemModel = {
+  id: "call",
+  turnId: "t1",
+  type: "commandExecution",
+  text: "",
+  toolName: "shell",
+  callId: "call-1",
+  output: "shellhydratedneedle in the output",
+  transcriptKey: "key-call",
+  version: 1,
+  status: "completed",
+};
+
+test("an outline body is not searchable until it hydrates, then the in-session rule lists it", () => {
+  const outline = outlineOnlyModel();
+  expect(findInSessionMatches(outline, "palettehydratedneedle", TOOLS)).toEqual([]);
+  expect(findableItemIds(outline, TOOLS, "palettehydratedneedle")).toEqual(new Set());
+
+  const hydrated = hydrateThreadModel(outline, hydratorWith([HYDRATED_REPLY, HYDRATED_CALL]));
+  expect(findInSessionMatches(hydrated, "palettehydratedneedle", TOOLS).map((hit) => hit.itemId)).toEqual(["reply"]);
+});
+
+test("the palette's In session rows and Find name the same items over one hydrated model", () => {
+  const hydrated = hydrateThreadModel(outlineOnlyModel(), hydratorWith([HYDRATED_REPLY, HYDRATED_CALL]));
+  // Each rule is pinned against its own expected ids, then against the other,
+  // so one side's regression cannot hide behind the other's.
+  const cases = [
+    { query: "palettehydratedneedle", expected: ["reply"] },
+    { query: "shellhydratedneedle", expected: ["call"] },
+    { query: "outline preview opening", expected: ["reply"] },
+  ];
+  for (const { query, expected } of cases) {
+    const paletteRows = new Set(findInSessionMatches(hydrated, query, TOOLS).map((hit) => hit.itemId));
+    expect(paletteRows).toEqual(new Set(expected));
+    expect(findableItemIds(hydrated, TOOLS, query)).toEqual(new Set(expected));
+  }
+});
+
+test("a body that never hydrates still matches on the outline text it shows", () => {
+  const outline = outlineOnlyModel();
+  expect(findInSessionMatches(outline, "outline preview opening", TOOLS).map((hit) => hit.itemId)).toEqual(["reply"]);
+  const hydrated = hydrateThreadModel(outline, hydratorWith([HYDRATED_CALL]));
+  expect(findInSessionMatches(hydrated, "outline preview opening", TOOLS).map((hit) => hit.itemId)).toEqual(["reply"]);
+  expect(findableItemIds(hydrated, TOOLS, "outline preview opening")).toEqual(new Set(["reply"]));
 });

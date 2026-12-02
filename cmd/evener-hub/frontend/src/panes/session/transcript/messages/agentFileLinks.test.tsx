@@ -722,8 +722,8 @@ test.each([
   expect(workspaceStore.getState().panes).toEqual([]);
 });
 
-// A thread snapshot that names no artifacts directory (a remote session) can
-// only bind cwd paths, so an artifacts file URL must not be guessed at.
+// Without an advertised artifacts directory, the client cannot bind an
+// artifacts file URL to the session.
 test("an artifacts file URL without an advertised directory stays a plain link", () => {
   render(message(`[report](file://${reportPath})`));
   const link = screen.getByRole("link", { name: "report" });

@@ -27,7 +27,9 @@ vi.mock("react-native", async () => ({
 	useColorScheme: () => mode.scheme,
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView" }));
-vi.mock("react-native-enriched-markdown", () => ({ EnrichedMarkdownText: "EnrichedMarkdownText" }));
+vi.mock("react-native-enriched-markdown", async () =>
+	(await import("./renderNative.testkit")).enrichedMarkdownModuleMock(),
+);
 vi.mock("react-native-gesture-handler", async () =>
 	(await import("./renderNative.testkit")).gestureDetectorModuleMock(),
 );

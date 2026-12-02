@@ -21,13 +21,26 @@ export interface DocumentShareTarget {
 	 * A Reader holding an absolute target still names the share from here, so
 	 * the host's own path never reaches the file name another app receives. */
 	namePath?: string;
+	/** An explicit Download, rather than the sheet's "Open in…": the whole
+	 * original file, saved under its own name. */
+	explicitDownload?: boolean;
+}
+
+/** A local file staged for the share sheet, plus the means to reclaim it once
+ * the sheet has settled. */
+export interface StagedShare {
+	/** The file:// URL offered to the sheet. */
+	url: string;
+	/** Removes this transfer's own private copy. Absent for a file that must
+	 * outlive its sheet, such as the ordinary "Open in…" cache. */
+	release?: () => void;
 }
 
 export interface ShareDocumentDeps {
 	/** Whether the platform can share files at all. */
 	available: () => Promise<boolean>;
-	/** Saves the document to a local file and returns its file:// URL. */
-	download: (target: DocumentShareTarget) => Promise<string>;
+	/** Saves the document to a local file, with how to reclaim it afterwards. */
+	download: (target: DocumentShareTarget) => Promise<StagedShare>;
 	/** Opens the share sheet for a local file:// URL. */
 	share: (url: string) => Promise<void>;
 }
@@ -97,8 +110,19 @@ function pathHash(path: string): string {
  * happened instead of leaving a press with no visible effect. */
 export async function shareDocument(target: DocumentShareTarget, deps: ShareDocumentDeps): Promise<void> {
 	if (!(await deps.available())) throw new ShareUnavailable();
-	const url = await deps.download(target);
-	await deps.share(url);
+	const staged = await deps.download(target);
+	try {
+		await deps.share(staged.url);
+	} finally {
+		// The sheet resolves on dismissal, not on a save, so the private copy is
+		// disposable either way; a failed removal must not replace the sheet's
+		// own outcome.
+		try {
+			staged.release?.();
+		} catch {
+			// Cached bytes are disposable; the share already has its result.
+		}
+	}
 }
 
 /** The platform cannot share files (the web build, which cannot share a local

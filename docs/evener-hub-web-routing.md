@@ -176,20 +176,29 @@ opens through whichever root accepted the path, a session fenced for deletion
 serves nothing from it, and a scratch directory that no longer exists on disk
 answers as not-served rather than refused.
 
-`Thread.evener.scratchDir` announces that directory for a local session whose
-scratch exists, with the same absent-means-absent rule as the artifacts
-directory: empty for a remote thread, an unknown ref, a session with no
-scratch on disk, or a hub serving no state directory.
-
-`Thread.evener.artifactsDir` announces that directory for a local session, so a
-client can tell an openable `file://` link from one the hub would refuse without
-guessing. It is empty for a remote thread, an unknown ref, or a hub serving no
-state directory. Clients bind a link through the shared resolver
+The owning hub announces `Thread.evener.scratchDir` when the session's scratch
+exists and `Thread.evener.artifactsDir` when it serves an artifacts directory.
+An unknown session supplies neither root. For a session on another host, the
+controller forwards the roots its owner announced; it never substitutes its
+own directories. A client can therefore open an absolute path from a remote
+write without guessing where that session ran. Clients bind a link through
+the shared resolver
 ([docContent.ts](../appwire-client/typescript/docContent.ts)), which tries the
 working directory and then the artifacts and scratch roots, so the web
 transcript and the phone's Reader offer the same document for the same link.
 A link that names no root is left an ordinary link rather than promising a
 read the hub would refuse.
+
+Expanding a successful `write_file` in the web transcript shows the literal
+text recorded with the call. If the transcript lacks the text, it shows the
+tool result. **Open beside** opens the current file from the session that
+wrote it, so later edits appear in the pane without changing the transcript.
+The hub sends a settled successful call's recovered literal source to clients,
+with the aliases the dispatcher accepted shown under their canonical names; the
+recorded call and its agent events keep the model's original bytes for audit.
+For Markdown, **Raw** shows the source of the same preview; **Rendered**
+switches back without another read. **Download** saves the file's original
+bytes in either view, including bytes beyond the preview limit.
 
 A missing archived metadata file returns `ResourceNotFound` (HTTP 404). Other
 metadata read or decode failures return `SessionUnavailable` (HTTP 503), so the
@@ -205,20 +214,27 @@ paces retries while the reader is visible and connected. Hidden or disconnected
 readers preserve demand for re-entry. A text HTTP 404 ends the current paced
 retry series. Reload, reopen, visibility or connection re-entry, and reader
 refresh triggers start a new series. Image load callbacks do not expose HTTP
-status, so failed image loads keep paced retries.
+status. A failed first probe falls back to the bounded raw read: a readable
+ordinary image within the image route's limit keeps its binary file and
+whole-file download while paced probes continue; a known total past that limit
+settles on the download. A missing file keeps paced retries, and an image
+already on screen is kept through a failed refresh.
 
-`/doc/file?format=download` is the one representation that does not stop at the
-pane cap: the body is the file itself, with its type from its extension and its
-own name in `Content-Disposition`. It shares the raw read's containment rules
-(the path must resolve inside the session's folder or its retained artifacts
-directory, and the open goes through whichever of those roots accepted it) and
-refuses a non-regular file. The body is served as
-content, so `HEAD` and `Range` work and an interrupted transfer resumes. Its
-type table is the whole answer: an extension it does not list is
-`application/octet-stream`, never a type borrowed from the host's mime tables.
-It serves local sessions only; a host-qualified id answers 501 rather than
-reading locally. Proxying a whole file to the owning host is not implemented:
-`evener/session/document` answers only the first 512 KiB, so a session on
-another host cannot be shared yet. Native saves the body to its cache and opens
-the system share sheet for it (the Reader, and a touch-and-hold on a transcript
-document chip).
+`/doc/file?format=download` serves the whole regular file through the same
+three roots as a raw read. It supplies the filename in `Content-Disposition`,
+supports `HEAD` and byte ranges, and uses `application/octet-stream` for an
+extension outside its type table. For a host-qualified session the controller
+requests bounded chunks from the owning hub. It never opens a same-named file
+on the controller. If the owner disconnects or the file changes during the
+transfer, the download stops. Ordinary reads still stop at 512 KiB. Native
+saves the attachment to its cache and opens the system share sheet from the
+Reader or a touch-and-hold on a transcript document chip. An explicit Download
+always saves the whole file under its original basename; Open in… keeps the
+preview image the reader was showing. The explicit Download reclaims its own
+private copy, and its per-transfer folder once empty, when that sheet settles;
+Open in… keeps its cached copy.
+
+When the owning hub predates this method and reports method-not-found, the
+controller's HTTP route answers 501, even when the owner's working preview
+carried every byte; the pane's Download help tells the reader that updating
+Evener on the session's host enables downloads.

@@ -369,3 +369,85 @@ test("a delegate row's unpainted summary is not counted, its brief is", async ()
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(painted("evener-find-current")).toContain("needlesum"));
 });
+
+// write_file's settled body paints the submitted source above its recorded
+// receipt. Both are words on the page, so Find counts and lands on them.
+test("a settled write_file's visible source and its recorded receipt are searched and landed on", async () => {
+  const source = "const needleWrittenSource = 1;\n";
+  const receipt = "wrote 31 bytes to notes.ts";
+  const model = modelOf([
+    turn([
+      call("c1", {
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "notes.ts", content: source }),
+        output: `[WARNING: Writing to file that has not been read in this session. Consider reading first.]\n${receipt}`,
+        status: "completed",
+      }),
+    ]),
+  ]);
+  render(<Harness model={model} config={TOOLS} />);
+
+  act(() => requestFindInSession(REF, { query: "needleWrittenSource" }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() => {
+    expect(callRow("c1")?.querySelector('[data-testid="tool-call-body"]')?.textContent).toContain(
+      "needleWrittenSource",
+    );
+    expect(painted("evener-find-current")).toContain("needleWrittenSource");
+    expect(landingIn("tool-call-body")).toBe(true);
+  });
+  expect(callRow("c1")?.querySelector("[data-find-excerpt]")).toBeNull();
+
+  act(() => requestFindInSession(REF, { query: receipt }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() =>
+    expect(callRow("c1")?.querySelector('[data-testid="tool-call-body"]')?.textContent).toContain(receipt),
+  );
+});
+
+// A write still running or already failed paints only its receipt, never the
+// submitted source, so that input is not text Find could land on.
+test("a write's unrendered source is not counted while running or after failure", async () => {
+  const source = "const needleUnrenderedWrite = 1;\n";
+  const model = modelOf([
+    turn([
+      call("c1", {
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "a.ts", content: source }),
+        status: "inProgress",
+      }),
+      call("c2", {
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "b.ts", content: source }),
+        status: "failed",
+        error: "permission denied",
+      }),
+    ]),
+  ]);
+  render(<Harness model={model} config={TOOLS} />);
+
+  act(() => requestFindInSession(REF, { query: "needleUnrenderedWrite" }));
+  await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
+  expect(count()).toBe(0);
+});
+
+// The source preview stops at the shared body budget; words past it are not
+// on screen, so Find must not count them.
+test("a write source word past the clipped preview is not counted", async () => {
+  const content = `${"x".repeat(8_000)}tailNeedleHidden`;
+  const model = modelOf([
+    turn([
+      call("c1", {
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "long.ts", content }),
+        output: "wrote 8016 bytes to long.ts",
+        status: "completed",
+      }),
+    ]),
+  ]);
+  render(<Harness model={model} config={TOOLS} />);
+
+  act(() => requestFindInSession(REF, { query: "tailNeedleHidden" }));
+  await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
+  expect(count()).toBe(0);
+});

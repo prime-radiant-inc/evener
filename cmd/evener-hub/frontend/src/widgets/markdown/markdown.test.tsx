@@ -252,6 +252,21 @@ test("takes its font-size from --prose-font-size, composing with its host at 1em
   expect(css).toContain("font-size: var(--prose-font-size, 1em)");
 });
 
+// h1/h2 keep the fixed document ramp by default, so every reading surface is
+// unchanged; a caption-sized host opts out through the one property seam and
+// they compose with it the way h3 already does. The rendered geometry is
+// pinned by the markdown-heading-ramp layoutguard case (jsdom computes no
+// cascade); this asserts the widget's own fallback wiring.
+test("h1/h2 compose with --markdown-heading-size, keeping the document ramp when the host sets nothing", () => {
+  const css = readModuleCss(import.meta.url, "markdown.module.css");
+  const h1 = css.match(/\.root h1\s*\{[^}]*\}/)?.[0] ?? "";
+  const h2 = css.match(/\.root h2\s*\{[^}]*\}/)?.[0] ?? "";
+  const h3 = css.match(/\.root h3\s*\{[^}]*\}/)?.[0] ?? "";
+  expect(h1).toContain("font-size: var(--markdown-heading-size, var(--font-size-page-title))");
+  expect(h2).toContain("font-size: var(--markdown-heading-size, var(--font-size-pane-title))");
+  expect(h3).toContain("font-size: max(1em, var(--font-size-body))");
+});
+
 test("inline code is a quiet underline, not a filled chip: no background, no radius, sized relative to the surrounding prose", () => {
   const css = readModuleCss(import.meta.url, "markdown.module.css");
   const rule = css.match(/\.inlineCode\s*\{[^}]*\}/)?.[0] ?? "";
@@ -346,6 +361,23 @@ test("still escapes authored raw HTML carrying data-label attributes", () => {
   const { container } = render(<Markdown source='<div data-label="spoofed">text</div>' />);
   expect(container.querySelector("[data-label]")).toBeNull();
   expect(container.textContent).toContain('<div data-label="spoofed">text</div>');
+});
+
+// Long paths and URLs must be able to break inside a table cell (data-long-token
+// drives overflow-wrap: anywhere in markdown.module.css). Short code tokens stay
+// untagged so their column keeps its word-level min-content width.
+test("tags long inline code and link labels for in-cell wrapping and leaves short tokens untagged", () => {
+  const source = [
+    "| # | File | Evidence |",
+    "| - | ---- | -------- |",
+    "| `9520a74` | `cmd/evener-hub/frontend/src/widgets/markdown/markdown.module.css` | [https://github.com/prime-radiant-inc/evener/blob/main/README.md](https://github.com/prime-radiant-inc/evener/blob/main/README.md) |",
+    "| `ok` | [Authentication configuration guide](https://example.com/auth) | plain prose |",
+  ].join("\n");
+  const { container } = render(<Markdown source={source} />);
+  const codes = Array.from(container.querySelectorAll("tbody code"));
+  expect(codes.map((code) => code.hasAttribute("data-long-token"))).toEqual([false, true, false]);
+  const links = Array.from(container.querySelectorAll("tbody a"));
+  expect(links.map((link) => link.hasAttribute("data-long-token"))).toEqual([true, false]);
 });
 
 // --- windowed live path: link definitions across the split ------------------

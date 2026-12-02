@@ -767,6 +767,16 @@ func (s *RemoteHubSource) FetchSessionDocument(ctx context.Context, params appwi
 	return out, nil
 }
 
+// FetchSessionDocumentChunk reads one bounded window of a document from the
+// owning host's session folder.
+func (s *RemoteHubSource) FetchSessionDocumentChunk(ctx context.Context, params appwire.SessionDocumentChunkParams) (appwire.SessionDocumentChunkResponse, error) {
+	var out appwire.SessionDocumentChunkResponse
+	if err := s.call(ctx, appwire.MethodEvenerSessionDocumentChunk, params, &out); err != nil {
+		return appwire.SessionDocumentChunkResponse{}, err
+	}
+	return out, nil
+}
+
 // SearchFiles forwards one session-scoped evener/files/search request to the
 // owning remote host's hub using the attached-only RPC channel.
 func (s *RemoteHubSource) SearchFiles(ctx context.Context, params appwire.FilesSearchParams) (appwire.FilesSearchResponse, error) {

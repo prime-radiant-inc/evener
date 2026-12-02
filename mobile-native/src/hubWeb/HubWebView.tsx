@@ -17,8 +17,10 @@ import type { SharePort, WorkspaceShare } from "../share/sharePayload";
 import { Button } from "../sheet/Grouped";
 import { ErrorMessage, useColors } from "../ui";
 import { type ButtonFrame, CreateSessionButton, isButtonFrame } from "./CreateSessionButton";
+import { sharedHubTranscriptCache } from "./hubTranscriptCache";
 import { hubPagePath, hubPageSource } from "./hubWebPolicy";
 import { chunkBase64, type HeicEncoder, prepareSharedFile } from "./shareFilePrep";
+import { type HubTranscriptCacheBackend, createTranscriptCacheBridge } from "./transcriptCacheBridge";
 import {
 	type EdgeAction,
 	EdgeSessionToolbar,
@@ -48,6 +50,8 @@ interface HubWebViewProps {
 	/** A HEIC encoder seam for unit tests; production loads the native picker
 	 * lazily when a photo converts. */
 	encodeSharedHeic?: HeicEncoder;
+	/** Test seam: the native SQLite cache backend. Production loads it lazily. */
+	transcriptCacheBackend?: HubTranscriptCacheBackend;
 }
 
 interface HubCapabilities {
@@ -101,12 +105,23 @@ export function HubWebView({
 	onSharePlaced,
 	sharePort,
 	encodeSharedHeic,
+	transcriptCacheBackend,
 }: HubWebViewProps) {
 	const { origin } = profile;
 	const { palette } = useColors();
 	const web = useRef<WebView<unknown>>(null);
 	const reportRoute = useRef(onPath);
 	reportRoute.current = onPath;
+	const transcriptCacheBridge = useMemo(
+		() =>
+			createTranscriptCacheBridge({
+				hubId: profile.id,
+				backend: transcriptCacheBackend ?? sharedHubTranscriptCache(),
+				postMessage: (message) => web.current?.postMessage(JSON.stringify(message)),
+			}),
+		[profile.id, transcriptCacheBackend],
+	);
+	useEffect(() => () => transcriptCacheBridge.dispose(), [transcriptCacheBridge]);
 	const [entryPath, setEntryPath] = useState(() => initialEntryPath(initialPath, origin, share));
 	const currentPath = useRef(initialEntryPath(initialPath, origin, share));
 	const pendingNeedsYou = useRef(isNeedsYouPath(initialPath, origin));
@@ -281,11 +296,19 @@ export function HubWebView({
 	const shareFile = async (
 		ref: string,
 		path: string,
+		explicitDownload = false,
 		namePath = path.startsWith("/") ? path.slice(path.lastIndexOf("/") + 1) : path,
 	) => {
 		try {
 			const { shareSessionDocument } = await import("../reader/shareDocumentNative");
-			await shareSessionDocument({ origin, token, sessionRef: ref, path, namePath });
+			await shareSessionDocument({
+				origin,
+				token,
+				sessionRef: ref,
+				path,
+				namePath,
+				...(explicitDownload ? { explicitDownload: true } : {}),
+			});
 		} catch {
 			Alert.alert("Could not share this document", "It could not be saved from this hub. Try again.");
 		}
@@ -430,6 +453,7 @@ export function HubWebView({
 			return;
 		}
 		if (!data || typeof data !== "object") return;
+		if (transcriptCacheBridge.handleMessage(data)) return;
 		const onRestoredSession =
 			restoringSession !== null &&
 			workspaceSessionRef(documentPath) === restoringSession &&
@@ -564,7 +588,7 @@ export function HubWebView({
 				break;
 			case "shareDocument":
 				if (typeof data.ref === "string" && data.ref && typeof data.path === "string" && data.path)
-					void shareFile(data.ref, data.path, typeof data.namePath === "string" ? data.namePath : undefined);
+					void shareFile(data.ref, data.path, false, typeof data.namePath === "string" ? data.namePath : undefined);
 				break;
 			case "haptic":
 				if (data.kind === "light") haptic(data.kind);
@@ -579,7 +603,7 @@ export function HubWebView({
 			const ref = url.searchParams.get("session");
 			const path = url.searchParams.get("path");
 			if (url.pathname === "/doc/file" && url.searchParams.get("format") === "download" && ref && path) {
-				void shareFile(ref, path);
+				void shareFile(ref, path, true, url.searchParams.get("name") || undefined);
 			} else {
 				const page = hubPagePath(origin, href);
 				if (page && page !== currentPath.current)
@@ -623,7 +647,7 @@ export function HubWebView({
 				<WebView<unknown>
 					ref={web}
 					source={source}
-					applicationNameForUserAgent="EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1"
+					applicationNameForUserAgent="EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1 EvenerSQLiteCache/1"
 					injectedJavaScriptBeforeContentLoaded={`window.evenerEdgeToolbar = ${edgeToolbar}; true;`}
 					// A whitelist miss makes RNCWebView open the URL in the OS itself.
 					// Route every scheme through our user-navigation check instead.
@@ -659,7 +683,10 @@ export function HubWebView({
 							);
 						}
 					}}
-					onContentProcessDidTerminate={() => setError("Reopening the hub workspace…")}
+					onContentProcessDidTerminate={() => {
+						transcriptCacheBridge.reset();
+						setError("Reopening the hub workspace…");
+					}}
 					startInLoadingState
 					renderLoading={() => (
 						<View

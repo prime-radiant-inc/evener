@@ -786,10 +786,17 @@ Markdown keeps the prose face but composes with its host's size (the root falls 
 reading surfaces pin `--prose-font-size: var(--font-size-prose)` on the host that owns their
 prose, `--markdown-ink` stays the ink hook, and `--markdown-strong-weight` is the emphasis hook:
 strong defaults to semibold, so a host that already renders its body semibold (the ask question
-cards) opts strong into the bold token. Inline code stays JetBrains Mono at 0.86em with a quiet underline; fenced code
+cards) opts strong into the bold token. `--markdown-heading-size` is the caption-sized host's
+opt-out from the document heading ramp: a host that renders Markdown at caption size sets it to
+`max(1em, var(--font-size-body))`, and h1/h2 then compose with that host exactly as h3 already
+does. Unset means the fixed page-title/pane-title ramp, so every reading surface (agent messages,
+the doc pane) keeps the document ramp unchanged. Inline code stays JetBrains Mono at 0.86em with a quiet underline; fenced code
 explicitly keeps the mono face. Markdown tables use the sans face at UI size (`--font-size-ui`,
 `--line-height-ui`), tabular figures, content-sized columns (`table-layout: auto` with word-level
-wrapping and horizontal scroll fallback for very wide tables), transparent headers and fine
+wrapping and horizontal scroll fallback for very wide tables; the renderer tags long inline code
+and link labels, and those wrap anywhere inside the cell, so a long path or URL breaks inside its
+column instead of widening the table while short code tokens and plain words keep their
+word-level floor), transparent headers and fine
 horizontal rules; wide tables (five or more columns with body rows) reflow into bordered
 list-style record cards when their container narrows to 559px or below, while four-column and
 narrower tables stay tabular. PaneScaffold and EmptyState headings use the serif;

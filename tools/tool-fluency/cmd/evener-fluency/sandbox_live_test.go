@@ -106,6 +106,95 @@ func enforceableSandboxHost(t *testing.T) sandbox.HostFacts {
 	return sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/bin/true", BwrapCapable: true}
 }
 
+// TestRestrictedProbeCannotReadItsTaskManifest: a task's answer key is the
+// manifest it was loaded from, and that file sits in the operator's checkout.
+// Under workspace-write a sandboxed probe reads it — the same leak #8001 fixed
+// for the written brief — so person-backed probes run restricted, where reads
+// stay inside the probe's work tree and the fixture remains readable.
+func TestRestrictedProbeCannotReadItsTaskManifest(t *testing.T) {
+	host := sandbox.RealProber{}.Probe()
+	if host.OS != "linux" || !host.BwrapCapable || host.BwrapPath == "" {
+		t.Skip("bwrap cannot create namespaces on this host")
+	}
+	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+
+	person := decodeTaskStrict(t, filepath.Join(promptEvalTasksDir, "customer-rename.yaml"))
+	if person.Person == nil {
+		t.Fatal("customer-rename has no person block")
+	}
+
+	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
+	base, err := os.MkdirTemp("/var/tmp", "person-manifest-")
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	host.Home = filepath.Join(base, "home")
+	if err := os.MkdirAll(host.Home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(base, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(work, "fixture.txt"), "fixture")
+	// The manifest is copied into the fixture, not read from the checkout: a
+	// checkout under /tmp would be hidden by the sandbox's own /tmp, and a
+	// checkout path with a space would split in the command string.
+	shipped, err := filepath.Abs(filepath.Join(promptEvalTasksDir, "customer-rename.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(base, "manifest.yaml")
+	content, err := os.ReadFile(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, manifest, string(content))
+
+	ctx := context.Background()
+	cat := func(mode string) (string, error) {
+		env := newSandboxTestEnv(t, work)
+		cfg := agent.SessionConfig{}
+		if err := cmdutil.ConfigureSandbox(&cfg, mode, "on"); err != nil {
+			t.Fatalf("configure %s: %v", mode, err)
+		}
+		if err := cmdutil.ProvisionSandboxWithHost(env, &cfg, work, host); err != nil {
+			t.Fatalf("provision %s: %v", mode, err)
+		}
+		out, err := env.ExecArgv(ctx, "cat", []string{manifest}, 5000, "", nil)
+		return out.Stdout, err
+	}
+
+	// The leak's premise: the run's own default reaches the manifest, brief
+	// included.
+	read, err := cat(sandboxModeOrDefault(""))
+	if err != nil || !strings.Contains(read, "Acme Robotics Ltd") {
+		t.Fatalf("the run default's probe read the manifest = %q, %v; want it readable, the leak the person default closes", read, err)
+	}
+
+	// The mode a person-backed probe runs under keeps the manifest out of reach
+	// and the fixture readable.
+	// runSuiteWithConfig normalizes an unset --sandbox to the run default, so
+	// this is the mode a person-backed probe sees in a real run.
+	mode := probeSandbox(runConfig{model: "lunaroute/glm-5.3", sandbox: sandboxModeOrDefault("")}, person)
+	if read, err := cat(mode); err == nil {
+		t.Fatalf("a %s probe read its task manifest: %q", mode, read)
+	}
+	env := newSandboxTestEnv(t, work)
+	cfg := agent.SessionConfig{}
+	if err := cmdutil.ConfigureSandbox(&cfg, mode, "on"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdutil.ProvisionSandboxWithHost(env, &cfg, work, host); err != nil {
+		t.Fatalf("provision %s: %v", mode, err)
+	}
+	fixture, err := env.ExecArgv(ctx, "cat", []string{"fixture.txt"}, 5000, "", nil)
+	if err != nil || !strings.Contains(fixture.Stdout, "fixture") {
+		t.Fatalf("a %s probe read its own fixture = %q, %v", mode, fixture.Stdout, err)
+	}
+}
+
 // newSandboxTestEnv builds a local environment rooted at dir and registers its
 // teardown, so a provisioned scratch (lease and directory) never outlives the
 // test.

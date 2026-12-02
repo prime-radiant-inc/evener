@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
 import {
   ACTION_SUMMARY_UNAVAILABLE,
+  applyReadResponse,
   hydrateThread,
   makeTranscriptDisplayConfig,
   projectThread,
@@ -13,8 +14,9 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { memo, type ReactNode } from "react";
 import { afterEach, expect, test } from "vitest";
 import { accessibleName } from "../../../accessibleNameTestUtils";
+import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { readModuleCss } from "../../../styles/cssBlock";
-import { TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
+import { createTranscriptRenderContext, TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { isItemLive, ProjectedIntentGroup } from "./TurnBlock";
 import { TurnBlock } from "./TurnBlockTestUtils";
@@ -27,6 +29,7 @@ import "./tools";
 afterEach(() => {
   cleanup();
   resetDisclosureStoreForTests();
+  resetWorkspaceStoreForTests();
 });
 
 function item(overrides: Partial<ItemModel> = {}): ItemModel {
@@ -1332,4 +1335,88 @@ test("an answered round renders its reply text in the thread", () => {
   expect(screen.getByTestId("tool-row-summary").textContent).toContain(
     '— answered: "Authorize a bounded Jobs investigation"',
   );
+});
+
+// A thread read refreshes snapshot metadata - served roots included - without
+// replacing the items it did not change (mergeHistory keeps every unchanged
+// row by reference). The mounted write row must follow that refresh: its Open
+// beside control appears when the scratch root arrives and retires when the
+// root is withdrawn, on the same row instance.
+test("a served root arriving after the write row mounted adds Open beside without replacing the item", () => {
+  const scratchDir = "/tmp/evener-scratch-sess/sess";
+  const reportPath = `${scratchDir}/report.md`;
+  const writeItem = {
+    id: "item_write",
+    turnId: "turn_1",
+    type: "commandExecution",
+    toolName: "write_file",
+    callId: "call_write",
+    description: "Write the report",
+    argumentsJson: JSON.stringify({ file_path: reportPath, content: "# Report\n" }),
+    output: `wrote 9 bytes to ${reportPath}`,
+    status: "completed",
+    version: 1,
+  };
+  const wireRead = (servedRoot?: string) => ({
+    thread: {
+      id: "thread_scratch",
+      sessionId: "sess_scratch",
+      source: "local",
+      status: { type: "idle" },
+      cwd: "/home/proj",
+      turns: [{ id: "turn_1", itemsView: "full", status: "completed", version: 1, items: [writeItem] }],
+      evener: {
+        ref: "ref_a",
+        queue: { revision: 0 },
+        ...(servedRoot === undefined ? {} : { scratchDir: servedRoot }),
+      },
+    },
+    snapshot: { incarnation: "inc-1", length: 1 },
+  });
+  const initial = hydrateThread(wireRead() as unknown as Parameters<typeof hydrateThread>[0], "ref_a", 1000);
+  const refreshed = applyReadResponse(
+    initial,
+    wireRead(scratchDir) as unknown as Parameters<typeof applyReadResponse>[1],
+    2000,
+  );
+  // The read merge the store applies kept the row the transcript already holds.
+  expect(refreshed.turns[0]?.items[0]).toBe(initial.turns[0]?.items[0]);
+
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" });
+  const projected = projectThread(initial, config).turns[0];
+  if (projected === undefined) throw new Error("test turn did not project");
+  // The transcript body's own context is stable across a metadata refresh; only
+  // the thread snapshot handed to each row changes.
+  const stableContext = createTranscriptRenderContext({
+    config,
+    surface: "live",
+    disclosureScope: "turnblock:served-root",
+  });
+  const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref: "ref_a" });
+  const view = (thread: ThreadModel) => (
+    <TranscriptRenderProvider
+      config={config}
+      surface="live"
+      disclosureScope="turnblock:served-root"
+      sourcePaneId={sourcePaneId}
+      thread={thread}
+    >
+      <TurnBlock turn={projected} thread={thread} sessionRef="ref_a" renderContext={stableContext} />
+    </TranscriptRenderProvider>
+  );
+  const { rerender } = render(view(initial));
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+
+  rerender(view(refreshed));
+  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  expect(document !== undefined ? documentPaneState(document)?.reference : undefined).toMatchObject({
+    path: "report.md",
+    cwd: scratchDir,
+    readTarget: reportPath,
+    root: "scratch",
+  });
+
+  rerender(view(initial));
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
 });

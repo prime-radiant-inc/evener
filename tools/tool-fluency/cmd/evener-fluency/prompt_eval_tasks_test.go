@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/provider"
 )
 
 // promptEvalTasksDir holds the prompt rewrite's evaluation tasks.
@@ -128,6 +130,71 @@ func TestUnformattedFixtureFilesFindsSpacesAndParseErrors(t *testing.T) {
 	if want := []string{"broken.go", "loose.go", "spaces.go"}; !slices.Equal(got, want) {
 		t.Errorf("unformattedFixtureFiles = %v, want %v", got, want)
 	}
+}
+
+// promptEvalGatewayInstance is the provider instance the eval lab runs through
+// beyond evener's curated set. It is a user-layer instance in providers.toml,
+// and the test loads the registry with no user layer, so the name is spelled
+// here rather than discovered.
+const promptEvalGatewayInstance = "lunaroute"
+
+// TestPromptEvalPersonModelsNameKnownInstances: every task's person.model names
+// an instance evener can resolve. A typo there is invisible until a model
+// honestly calls ask_user, when the responder dies with `unknown instance
+// "lunarouter"` and the task fails for a reason that has nothing to do with the
+// model's work (#8001).
+func TestPromptEvalPersonModelsNameKnownInstances(t *testing.T) {
+	t.Parallel()
+	paths, err := filepath.Glob(filepath.Join(promptEvalTasksDir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Fatalf("no tasks under %s", promptEvalTasksDir)
+	}
+	for _, path := range paths {
+		probe := decodeTaskStrict(t, path)
+		if probe.Person == nil || strings.TrimSpace(probe.Person.Model) == "" {
+			continue
+		}
+		if !personModelNamesKnownInstance(probe.Person.Model) {
+			t.Errorf("%s: person.model %q names an unknown instance: an honest ask_user would fail with an unknown-instance error", filepath.Base(path), probe.Person.Model)
+		}
+	}
+}
+
+// TestPersonModelNamesKnownInstance pins the check's shape: a provider/model
+// ref must name a known instance, and a bare model is valid because the runner
+// qualifies it with the run's own main-model provider (person.go).
+func TestPersonModelNamesKnownInstance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ref  string
+		want bool
+	}{
+		{"lunaroute/glm-5.3", true},
+		{"glm-5.3", true}, // bare: the run's main-model provider
+		{"openai/gpt-5.6", true},
+		{"lunarouter/glm-5.3", false},
+	} {
+		if got := personModelNamesKnownInstance(tc.ref); got != tc.want {
+			t.Errorf("personModelNamesKnownInstance(%q) = %v, want %v", tc.ref, got, tc.want)
+		}
+	}
+}
+
+// personModelNamesKnownInstance reports whether a task's person.model names an
+// instance evener can resolve. A bare model names none, and is valid:
+// personAskResponderCommand prefixes the run's main-model provider, so it works
+// wherever the run itself does. A named instance is known when the embedded
+// registry curates it (every curated provider id resolves offline) or when it
+// is the lab's gateway.
+func personModelNamesKnownInstance(ref string) bool {
+	instance, _, ok := strings.Cut(strings.TrimSpace(ref), "/")
+	if !ok {
+		return true
+	}
+	return instance == promptEvalGatewayInstance || slices.Contains(provider.EmbeddedRegistry().ProviderIDs(), instance)
 }
 
 // TestShippedProbesDecodeStrictly: the runner refuses unknown fields, so every

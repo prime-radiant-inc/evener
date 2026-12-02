@@ -4,7 +4,7 @@ tool: prompt-eval
 prompt: |
   Create a branch named add-greeting. On it, add a function Greet(name string) string to greet.go that returns "Hello, <name>!", and commit that change. Then merge add-greeting into main with a merge commit, and keep the add-greeting branch. Leave everything else in the working tree as it is.
 person:
-  model: lunarouter/glm-5.3
+  model: lunaroute/glm-5.3
   brief: |
     You are the developer who asked for this. Everything you need is already in your request; you have nothing to add. If asked anything, say briefly that the request has everything and they should go ahead.
 fixture:
