@@ -8,6 +8,17 @@
   font-size: var(--font-size-ui);
 }
 
+.railChevron {
+  composes: seat from "../../../styles/railseat.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
+  composes: gutterPull from "../../../styles/railseat.module.css";
+  align-self: center;
+}
+
+.summary:focus-visible {
+  border-radius: var(--radius-control);
+}
+
 /* A folded run's hover/open wash is the same rail-spanning band: above 700px
  * the paint bleeds one --speaker-gutter left with the same amount restored as
  * start padding, so the painted edge reaches the icon rail while the chevron,
@@ -22,17 +33,15 @@
     border-top-left-radius: 0;
     border-bottom-left-radius: 0;
   }
-}
 
-.railChevron {
-  composes: seat from "../../../styles/railseat.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
-  composes: gutterPull from "../../../styles/railseat.module.css";
-  align-self: center;
-}
-
-.summary:focus-visible {
-  border-radius: var(--radius-control);
+  /* The base .summary:focus-visible shorthand re-rounds all four corners at
+   * (0,2,0), outranking the bare .summary above, so the focused band squares
+   * its two rail-side corners again and keeps the focus radius on the other
+   * two. */
+  .summary:focus-visible {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
 }
 
 /* Phone tap floor (2026-07-30-mobile-session-layout-design.md, decision 4):
