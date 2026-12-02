@@ -602,6 +602,11 @@ func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.P
 		if !launchValueSet(localValue) {
 			continue
 		}
+		if (field.name == "system_prompt_mode" || field.name == "system_prompt_append_mode") && localValue.(string) != "inline" {
+			// A file-backed prompt names a path that stays on this machine,
+			// so its mode alone is not portable.
+			continue
+		}
 		item := planItem("launch:"+field.name, appwire.ProvisionCategoryLaunchDefaults, field.name, "", appwire.ProvisionPlanAdd)
 		if readFailure != "" {
 			item = markPlanSkip(item, readFailure)
@@ -609,9 +614,14 @@ func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.P
 			continue
 		}
 		remoteValue := field.get(remote)
-		if field.name == "env" {
+		switch {
+		case field.name == "env":
 			item = planLaunchEnv(item, localValue.(map[string]string), remoteValue.(map[string]string))
-		} else if launchValueSet(remoteValue) {
+		case field.name == "system_prompt_text":
+			item = planLaunchPromptText(item, remote.SystemPromptMode, localValue, remoteValue)
+		case field.name == "system_prompt_append_text":
+			item = planLaunchPromptText(item, remote.SystemPromptAppendMode, localValue, remoteValue)
+		case launchValueSet(remoteValue):
 			if reflect.DeepEqual(localValue, remoteValue) {
 				item = markPlanUnchanged(item)
 			} else {
@@ -628,6 +638,22 @@ func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.P
 		items = append(items, markPlanSkip(item, "host-local path fields stay on this controller"))
 	}
 	return items
+}
+
+// planLaunchPromptText compares one inline prompt text with the host's prompt
+// mode: a file-backed host prompt is a conflict, because applying inline text
+// would replace the file it reads.
+func planLaunchPromptText(item appwire.ProvisionPlanItem, remoteMode string, local, remote any) appwire.ProvisionPlanItem {
+	if remoteMode != "" && remoteMode != "inline" {
+		return markPlanConflict(item, "the host uses a file-backed prompt; replacing it needs overwrite")
+	}
+	if !launchValueSet(remote) {
+		return item
+	}
+	if reflect.DeepEqual(local, remote) {
+		return markPlanUnchanged(item)
+	}
+	return markPlanConflict(item, "the host already sets a different value for this field")
 }
 
 // unreadLaunchReason names why the inventory carries no launch layer: the
@@ -667,8 +693,8 @@ func planLaunchEnv(item appwire.ProvisionPlanItem, local, remote map[string]stri
 }
 
 // launchValueSet reports whether a launch field carries a value. Pointer
-// scalars are set when non-nil, strings when non-empty, and collections when
-// non-empty.
+// scalars are set when non-nil, strings when non-empty, maps when non-empty,
+// and string lists when non-nil: an explicit empty list is the clear state.
 func launchValueSet(value any) bool {
 	switch typed := value.(type) {
 	case string:
@@ -678,7 +704,7 @@ func launchValueSet(value any) bool {
 	case *bool:
 		return typed != nil
 	case []string:
-		return len(typed) > 0
+		return typed != nil
 	case map[string]string:
 		return len(typed) > 0
 	}
@@ -731,6 +757,12 @@ func planUserFiles(local planLocalState, inspect planInventory) []appwire.Provis
 	if !inspect.ConfigRootAvailable {
 		unavailable = "the host's user config root is unavailable"
 	}
+	unread := func(err string) string {
+		if unavailable != "" {
+			return unavailable
+		}
+		return err
+	}
 
 	mcpEntries := make([]planDigestEntry, 0, len(local.mcpServers))
 	for _, name := range slices.Sorted(maps.Keys(local.mcpServers)) {
@@ -747,9 +779,9 @@ func planUserFiles(local planLocalState, inspect planInventory) []appwire.Provis
 		commandEntries = append(commandEntries, planDigestEntry{label: command.Name, kind: "command", digest: command.SHA256})
 	}
 
-	items := planDigestItems(mcpEntries, digests(inspect.MCPServers), unavailable, "the host defines a different server under this name")
-	items = append(items, planDigestItems(skillEntries, digests(inspect.Skills), unavailable, "the host defines a different skill under this name")...)
-	items = append(items, planDigestItems(commandEntries, digests(inspect.Commands), unavailable, "the host defines a different command under this name")...)
+	items := planDigestItems(mcpEntries, digests(inspect.MCPServers), unread(inspect.mcpErr), "the host defines a different server under this name")
+	items = append(items, planDigestItems(skillEntries, digests(inspect.Skills), unread(inspect.skillsErr), "the host defines a different skill under this name")...)
+	items = append(items, planDigestItems(commandEntries, digests(inspect.Commands), unread(inspect.commandsErr), "the host defines a different command under this name")...)
 	return items
 }
 

@@ -505,8 +505,8 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 	if portable.TraceFile != "" || portable.CPUProfile != "" || portable.ExportATIFPath != "" {
 		t.Fatalf("trace/profile paths leaked into portable layer")
 	}
-	if portable.SystemPromptMode != "" || portable.SystemPromptAppendMode != "" {
-		t.Fatalf("non-inline prompt modes leaked into portable layer")
+	if portable.SystemPromptMode != "file" || portable.SystemPromptAppendMode != "file" {
+		t.Fatalf("file prompt modes were not preserved: %+v", portable)
 	}
 	if portable.SystemPromptText != "" || portable.SystemPromptAppendText != "" {
 		t.Fatalf("prompt text leaked without inline mode")

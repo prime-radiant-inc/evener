@@ -108,7 +108,7 @@ func (p *hubHostProvisioner) Plan(ctx context.Context, params appwire.HostProvis
 		switch {
 		case inspectErr == nil:
 			resp.Warnings = append(resp.Warnings, inspected.Warnings...)
-			inventory = planInventory{HostProvisionInspectResponse: inspected}
+			inventory = inspected
 		case isMethodNotFound(inspectErr):
 			// A handshake that omits the feature can belong to a host that
 			// serves the method, and one that advertises it to a host that
@@ -144,18 +144,50 @@ type planInventory struct {
 	// marketplacesErr is why evener/marketplace/list failed, when it did: a
 	// marketplace row cannot be matched against a list never read.
 	marketplacesErr string
+	// mcpErr, skillsErr, and commandsErr are the bundle inspector's
+	// category-level failures for the user-file families.
+	mcpErr, skillsErr, commandsErr string
 	// supportsBundle reports whether the host serves the provisioning bundle,
 	// so an item only a bundle can create is never promised on an older host.
 	supportsBundle bool
 }
 
 // inspectRemote reads the host's secret-free inventory over the attach bridge.
-func (p *hubHostProvisioner) inspectRemote(ctx context.Context, remote *appsource.RemoteHubSource) (appwire.HostProvisionInspectResponse, error) {
-	var inspect appwire.HostProvisionInspectResponse
-	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspect); err != nil {
-		return appwire.HostProvisionInspectResponse{}, err
+func (p *hubHostProvisioner) inspectRemote(ctx context.Context, remote *appsource.RemoteHubSource) (planInventory, error) {
+	var inspected appwire.HostProvisionInspectResponse
+	if err := p.remoteRead(ctx, remote, appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspected); err != nil {
+		return planInventory{}, err
 	}
-	return inspect, nil
+	inventory := planInventory{HostProvisionInspectResponse: inspected}
+	populateBundleReadErrors(&inventory)
+	return inventory, nil
+}
+
+// populateBundleReadErrors maps the bundle inspector's category-level warning
+// prefixes onto the category they could not read, so that category's items
+// degrade to unselectable skips instead of adds against an empty slice.
+func populateBundleReadErrors(inv *planInventory) {
+	if inv.readErrors == nil {
+		inv.readErrors = make(map[appwire.ProvisionCategory]string, 4)
+	}
+	for _, warning := range inv.Warnings {
+		switch {
+		case strings.HasPrefix(warning, "marketplaces:"):
+			inv.marketplacesErr = warning
+		case strings.HasPrefix(warning, "plugins:"):
+			inv.readErrors[appwire.ProvisionCategoryPlugins] = warning
+		case strings.HasPrefix(warning, "AGENTS.md:"):
+			inv.readErrors[appwire.ProvisionCategoryAgentsDoc] = warning
+		case strings.HasPrefix(warning, "launch.toml:"):
+			inv.readErrors[appwire.ProvisionCategoryLaunchDefaults] = warning
+		case strings.HasPrefix(warning, "mcp.json:"):
+			inv.mcpErr = warning
+		case strings.HasPrefix(warning, "skills:"):
+			inv.skillsErr = warning
+		case strings.HasPrefix(warning, "commands:"):
+			inv.commandsErr = warning
+		}
+	}
 }
 
 // remoteRead sends one read RPC through the shared per-host dispatch seam and

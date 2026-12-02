@@ -3,12 +3,15 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
@@ -1344,5 +1347,310 @@ func TestProvisionPlan_LegacyHostWithoutCodexInstanceRequiresUpgrade(t *testing.
 	item := wantPlanItem(t, planItemsByID(codexResp.Items), "cred:oai-jrv")
 	if item.Action != appwire.ProvisionPlanActionNeeded || item.CanSelect || item.InstanceName != "oai-jrv" {
 		t.Fatalf("cred:oai-jrv = %+v, want an unselectable action-needed against the host's Codex instance", item)
+	}
+}
+
+// TestProvisionPlan_ExplicitEmptyModelFallbacks pins that an explicit
+// model_fallbacks = [] is a configured value: it survives the portable layer
+// as a non-nil empty slice and compares as set, never as absent.
+func TestProvisionPlan_ExplicitEmptyModelFallbacks(t *testing.T) {
+	empty := func() *[]string {
+		value := []string{}
+		return &value
+	}
+	list := func(items ...string) *[]string { return &items }
+	remote := func(fallbacks *[]string) planInventory {
+		portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(launchconfig.Layer{ModelFallbacks: fallbacks}))
+		inspected := appwire.HostProvisionInspectResponse{LaunchGlobal: &portable}
+		return planInventory{HostProvisionInspectResponse: inspected}
+	}
+	item := func(local, host *[]string) appwire.ProvisionPlanItem {
+		items := planItemsByID(planLaunchDefaults(
+			planLocalState{launch: launchconfig.Layer{ModelFallbacks: local}},
+			remote(host),
+		))
+		return wantPlanItem(t, items, "launch:model_fallbacks")
+	}
+
+	if got := item(empty(), nil); got.Action != appwire.ProvisionPlanAdd || !got.DefaultSelected {
+		t.Fatalf("explicit empty controller vs unset host = %+v, want a selected add", got)
+	}
+	if got := item(empty(), empty()); got.Action != appwire.ProvisionPlanUnchanged {
+		t.Fatalf("explicit empty controller vs explicit empty host = %+v, want unchanged", got)
+	}
+	for name, got := range map[string]appwire.ProvisionPlanItem{
+		"controller list vs empty host": item(list("a"), empty()),
+		"controller empty vs host list": item(empty(), list("a")),
+	} {
+		if got.Action != appwire.ProvisionPlanConflict || !got.CanOverwrite || got.DefaultOverwrite || got.DefaultSelected {
+			t.Fatalf("%s = %+v, want an opt-in conflict", name, got)
+		}
+	}
+}
+
+// TestProvisionPlan_UnresolvedOpenAICompatibleIsNotConflict pins the
+// distinction between a live keyless implicit instance and a setup-only
+// provider the host advertises without a destination: only the live one
+// conflicts with an authored entry, because the merge rule only protects an
+// instance whose BaseURL is set.
+func TestProvisionPlan_UnresolvedOpenAICompatibleIsNotConflict(t *testing.T) {
+	const authored = `schema = 2
+
+[providers.openai-compatible]
+base = "openai-compatible"
+base_url = "https://authored.example/v1"
+api_key_env = ["AUTHORED_KEY"]
+`
+	plan := func(t *testing.T, env map[string]string) appwire.ProvisionPlanItem {
+		t.Helper()
+		cfg, _ := provisionTestConfig(t, env)
+		client := provisionPlanRealHub(t, cfg)
+		fixture := newProvisionPlanFixtureWithRemote(t, true, client, nil, nil)
+		tomlPath := filepath.Join(filepath.Dir(fixture.configRoot), "providers.toml")
+		if err := os.WriteFile(tomlPath, []byte(authored), 0o600); err != nil {
+			t.Fatalf("author openai-compatible: %v", err)
+		}
+		resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		return wantPlanItem(t, planItemsByID(resp.Items), "provider:openai-compatible")
+	}
+
+	unresolved := plan(t, nil)
+	if unresolved.Action != appwire.ProvisionPlanAdd || !unresolved.DefaultSelected || !unresolved.CanSelect {
+		t.Fatalf("unresolved openai-compatible = %+v, want a selected add", unresolved)
+	}
+	live := plan(t, map[string]string{"OPENAI_COMPATIBLE_BASE_URL": "https://local.example/v1"})
+	if live.Action != appwire.ProvisionPlanConflict || !live.CanOverwrite || live.DefaultOverwrite || live.DefaultSelected {
+		t.Fatalf("live openai-compatible = %+v, want an opt-in conflict", live)
+	}
+}
+
+// TestProvisionPlan_BundleInspectorCategoryWarningsSkipUnreadCategories pins
+// that a bundle inspector's category-level read failure degrades only the
+// category it could not read: an unread mcp.json is an unselectable skip while
+// the healthy user-file siblings still plan adds.
+func TestProvisionPlan_BundleInspectorCategoryWarningsSkipUnreadCategories(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	if err := os.WriteFile(filepath.Join(cfg.LaunchConfigRoot, "mcp.json"), []byte("{bad"), 0o600); err != nil {
+		t.Fatalf("write malformed mcp.json: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(cfg.LaunchConfigRoot, "skills", "review")); err != nil {
+		t.Fatalf("remove remote skill: %v", err)
+	}
+	if err := os.Remove(filepath.Join(cfg.LaunchConfigRoot, "commands", "hello.md")); err != nil {
+		t.Fatalf("remove remote command: %v", err)
+	}
+	if err := os.Remove(filepath.Join(cfg.LaunchConfigRoot, agent.UserDocFile)); err != nil {
+		t.Fatalf("remove remote agents doc: %v", err)
+	}
+	client := provisionPlanRealHub(t, cfg)
+	fixture := newProvisionPlanFixtureWithRemote(t, true, client, nil, nil)
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	mcp := wantPlanItem(t, items, "mcp:local")
+	if mcp.Action != appwire.ProvisionPlanSkip || mcp.CanSelect || mcp.DefaultSelected {
+		t.Fatalf("mcp:local = %+v, want an unselectable skip after its category was unread", mcp)
+	}
+	if !slices.ContainsFunc(resp.Warnings, func(warning string) bool {
+		return strings.HasPrefix(warning, "mcp.json:")
+	}) {
+		t.Fatalf("plan warnings = %v, want the inspector's mcp.json failure", resp.Warnings)
+	}
+	for _, id := range []string{"skill:review", "command:hello", "agents-doc"} {
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanAdd || !item.DefaultSelected {
+			t.Fatalf("%s = %+v, want a selected add from a healthy sibling category", id, item)
+		}
+	}
+}
+
+// TestProvisionPlan_InventoryWarningsSkipOnlyTheirCategory pins the warning
+// prefix each category-level inspector failure maps to, and that a per-item
+// warning (a broken skill beside healthy ones) does not degrade its category.
+func TestProvisionPlan_InventoryWarningsSkipOnlyTheirCategory(t *testing.T) {
+	local := planLocalState{
+		mcpServers: map[string]json.RawMessage{"local": json.RawMessage(`{"command":"run"}`)},
+		skills:     []hostprovision.LocalSkill{{Name: "review", SHA256: "skill-digest"}},
+		commands:   []hostprovision.LocalCommand{{Name: "hello", SHA256: "command-digest"}},
+		marketplaces: []appwire.MarketplaceEntry{{
+			Name:   "m",
+			Source: appwire.MarketplaceSourceInput{Kind: "github", Repo: "owner/repo"},
+		}},
+		plugins:   []appwire.PluginEntry{{Plugin: "p", Marketplace: "m", Enabled: true}},
+		agentsDoc: appwire.AgentsDocResponse{Exists: true, Content: "local agents doc\n"},
+	}
+	all := []string{"mcp:local", "skill:review", "command:hello", "marketplace:m", "plugin:p@m", "agents-doc"}
+	itemsFor := func(warnings ...string) map[string]appwire.ProvisionPlanItem {
+		inventory := planInventory{HostProvisionInspectResponse: freshPlanInspect()}
+		inventory.Warnings = warnings
+		populateBundleReadErrors(&inventory)
+		items := planUserFiles(local, inventory)
+		items = append(items, planPlugins(local, inventory)...)
+		items = append(items, planAgentsDoc(local, inventory)...)
+		return planItemsByID(items)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		warning string
+		skipped []string
+	}{
+		{"mcp", "mcp.json: unreadable", []string{"mcp:local"}},
+		{"skills", "skills: unreadable", []string{"skill:review"}},
+		{"commands", "commands: unreadable", []string{"command:hello"}},
+		{"marketplaces", "marketplaces: unreadable", []string{"marketplace:m", "plugin:p@m"}},
+		{"plugins", "plugins: unreadable", []string{"plugin:p@m"}},
+		{"agents doc", "AGENTS.md: unreadable", []string{"agents-doc"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := itemsFor(tc.warning)
+			skipped := make(map[string]bool, len(tc.skipped))
+			for _, id := range tc.skipped {
+				skipped[id] = true
+				item := wantPlanItem(t, items, id)
+				if item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
+					t.Fatalf("%s = %+v, want an unselectable skip", id, item)
+				}
+			}
+			for _, id := range all {
+				if skipped[id] {
+					continue
+				}
+				if item := wantPlanItem(t, items, id); item.Action == appwire.ProvisionPlanSkip {
+					t.Fatalf("%s was skipped by the unrelated warning %q", id, tc.warning)
+				}
+			}
+		})
+	}
+
+	t.Run("per-item warning", func(t *testing.T) {
+		items := itemsFor(`skill "broken": unreadable`)
+		for _, id := range all {
+			if item := wantPlanItem(t, items, id); item.Action == appwire.ProvisionPlanSkip {
+				t.Fatalf("%s was skipped by a per-item warning", id)
+			}
+		}
+	})
+}
+
+// TestProvisionPlan_InlinePromptConflictsWithFileBackedRemotePrompt pins that
+// an inline controller prompt never silently replaces a file-backed host
+// prompt: the host's file path does not travel, but its mode does, so every
+// prompt item is an opt-in conflict and the path stays off the wire.
+func TestProvisionPlan_InlinePromptConflictsWithFileBackedRemotePrompt(t *testing.T) {
+	const (
+		promptPath = "/remote/private/system-prompt.md"
+		appendPath = "/remote/private/append-prompt.md"
+	)
+	local := planLocalState{launch: launchconfig.Layer{
+		SystemPromptMode:       "inline",
+		SystemPromptText:       "controller prompt",
+		SystemPromptAppendMode: "inline",
+		SystemPromptAppendText: "controller append",
+	}}
+	remoteLayer := launchconfig.Layer{
+		SystemPromptMode:       "file",
+		SystemPromptFile:       promptPath,
+		SystemPromptText:       "remote inline text must not travel",
+		SystemPromptAppendMode: "file",
+		SystemPromptAppendFile: appendPath,
+		SystemPromptAppendText: "remote append text must not travel",
+	}
+	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(remoteLayer))
+	inspect := freshPlanInspect()
+	inspect.LaunchGlobal = &portable
+	resp := appwire.HostProvisionPlanResponse{
+		Items: planItems(local, planInventory{HostProvisionInspectResponse: inspect}, true),
+	}
+	items := planItemsByID(resp.Items)
+	for _, id := range []string{
+		"launch:system_prompt_mode",
+		"launch:system_prompt_text",
+		"launch:system_prompt_append_mode",
+		"launch:system_prompt_append_text",
+	} {
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanConflict || !item.CanOverwrite || item.DefaultOverwrite || item.DefaultSelected {
+			t.Fatalf("%s = %+v, want an opt-in conflict against the file-backed prompt", id, item)
+		}
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	for _, leaked := range []string{promptPath, appendPath} {
+		if strings.Contains(string(raw), leaked) {
+			t.Fatalf("plan response carries the host's prompt path %q", leaked)
+		}
+	}
+}
+
+// TestProvisionPlan_DoesNotBlockLocalRequestsOnSameConnection pins that a plan
+// whose remote inventory is slow leaves the browser connection's serial worker
+// free: a local request on the same connection answers before the remote
+// inspect is released.
+func TestProvisionPlan_DoesNotBlockLocalRequestsOnSameConnection(t *testing.T) {
+	gate, openGate := remoteGate()
+	defer openGate()
+	remote, calls, _ := scriptedAdminRemote(t, func(method string, _ json.RawMessage) hostAdminReply {
+		if method == appwire.MethodEvenerHostProvisionInspect {
+			<-gate
+		}
+		return hostAdminReply{result: freshPlanInspect()}
+	}, true)
+	sources, hosts := scriptedRemoteHost(t, remote, true)
+	cfg := testWebConfig(t, hubcore.WebConfig{
+		RemoteHostRegistry: hosts,
+		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
+			return remote, host == "m4"
+		},
+	})
+	server := newHubAppServer(cfg, sources)
+	wire := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
+	t.Cleanup(wire.Close)
+	client := dialHubRPC(t, wire)
+	t.Cleanup(func() { _ = client.Close() })
+	mustInitializeHubClient(t, client)
+
+	plan := make(chan error, 1)
+	go func() {
+		var out appwire.HostProvisionPlanResponse
+		plan <- client.Request(context.Background(), appwire.MethodEvenerHostProvisionPlan,
+			appwire.HostProvisionPlanParams{Name: "m4"}, &out)
+	}()
+	forwardedCallSeen(t, calls, appwire.MethodEvenerHostProvisionInspect)
+
+	local := make(chan error, 1)
+	go func() {
+		var out appwire.AgentsDocResponse
+		local <- client.Request(context.Background(), appwire.MethodEvenerSettingsAgentsDocGet, appwire.EmptyParams{}, &out)
+	}()
+	select {
+	case err := <-local:
+		if err != nil {
+			t.Fatalf("local request beside a pending plan: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a local request waited behind the plan's pending remote inspect")
+	}
+	select {
+	case err := <-plan:
+		t.Fatalf("plan answered before its remote inspect was released: %v", err)
+	default:
+	}
+	openGate()
+	select {
+	case err := <-plan:
+		if err != nil {
+			t.Fatalf("plan after releasing its remote inspect: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("plan never answered after its remote inspect was released")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // legacyInventory synthesizes the host inventory a plan needs from the read
@@ -45,16 +46,7 @@ func (p *hubHostProvisioner) legacyInventory(ctx context.Context, remote *appsou
 	})
 	wg.Wait()
 
-	inventory := planInventory{
-		Providers:    []appwire.ProvisionProviderDigest{},
-		Auth:         []appwire.ProvisionAuthSummary{},
-		Marketplaces: []appwire.MarketplaceEntry{},
-		Plugins:      []appwire.PluginEntry{},
-		MCPServers:   []appwire.ProvisionDigestEntry{},
-		Skills:       []appwire.ProvisionDigestEntry{},
-		Commands:     []appwire.ProvisionDigestEntry{},
-		readErrors:   make(map[appwire.ProvisionCategory]string, 4),
-	}
+	inventory := planInventory{readErrors: make(map[appwire.ProvisionCategory]string, 4)}
 	// The warnings are assembled in a fixed order after the reads join, so the
 	// concurrent fan-out cannot reorder the plan's reasons.
 	var warnings []string
@@ -112,11 +104,18 @@ func provisionAuthSummaries(listing appwire.InstanceListResponse) []appwire.Prov
 	seen := make(map[string]bool, len(listing.Instances))
 	for _, entry := range listing.Instances {
 		seen[strings.ToLower(strings.TrimSpace(entry.Name))] = true
+		activeSource := entry.ActiveSource
+		if entry.Implicit && activeSource == "none" && strings.TrimSpace(entry.BaseURL) == "" &&
+			(entry.Auth == registry.AuthNone || entry.Auth == registry.AuthOptionalBearer) {
+			// A keyless instance without a destination is not live: the
+			// merge only protects an instance whose BaseURL resolves.
+			activeSource = ""
+		}
 		summaries = append(summaries, appwire.ProvisionAuthSummary{
 			Instance:       entry.Name,
 			Implicit:       entry.Implicit,
 			AuthScheme:     entry.Auth,
-			ActiveSource:   entry.ActiveSource,
+			ActiveSource:   activeSource,
 			HasStoredFile:  entry.HasStoredFile,
 			HasStoredOAuth: entry.HasStoredOAuth,
 			ConfigRevision: entry.ConfigRevision,
@@ -139,6 +138,11 @@ func provisionAuthSummaries(listing appwire.InstanceListResponse) []appwire.Prov
 		if setup := provider.Setup; setup != nil {
 			summary.AuthScheme = setup.Auth
 			summary.ActiveSource = setup.ActiveSource
+			if summary.ActiveSource == "none" {
+				// Setup-only entries describe a provider the host advertises
+				// without an instance; that is not a live keyless resolution.
+				summary.ActiveSource = ""
+			}
 			summary.HasStoredFile = setup.HasStoredFile
 			summary.HasStoredOAuth = setup.HasStoredOAuth
 			summary.ConfigRevision = setup.ConfigRevision
