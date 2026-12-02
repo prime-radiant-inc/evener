@@ -424,6 +424,40 @@ test("a redacted thought is searched by its rendered label and summaries", () =>
   expect(keys("raw needle")).toEqual([]);
 });
 
+test("a critical command entry is searched by its summary and its body", () => {
+  const item = {
+    id: "c1",
+    turnId: "t1",
+    type: "commandExecution",
+    text: "",
+    toolName: "shell",
+    argumentsJSON: '{"command":"echo hi"}',
+    output: "the needle output",
+    status: "interrupted",
+  } as ItemModel;
+  const model = {
+    ref: "r",
+    turns: [{ id: "t1", status: "interrupted", items: [item] }],
+  } as unknown as ThreadModel;
+  // A custom vector that hides both tool detail levels keeps a terminal call
+  // visible as a critical row, with its own expandable body.
+  const noTools = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: false,
+    toolCalls: false,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: false,
+  });
+  const rows = transcriptRowsForProjection(projectThread(model, noTools));
+  expect(findHits(rows, "echo hi", { config: noTools })).toEqual([
+    { key: "c1", itemId: "c1", itemType: "commandExecution", rowIndex: 0, opens: ["summary:c1"] },
+  ]);
+  expect(findHits(rows, "needle output", { config: noTools })).toEqual([
+    { key: "c1", itemId: "c1", itemType: "commandExecution", rowIndex: 0, opens: ["c1"] },
+  ]);
+});
+
 test("an action is searched by its rationale and the hit opens its collapsed group", () => {
   const rows = [...turnRows("t", [intentEntry("c1", "list the repo"), intentEntry("c2", "grep for the needle")])];
   expect(findHits(rows, "grep for the needle", { config: COLLAPSED_INTENT })).toEqual([

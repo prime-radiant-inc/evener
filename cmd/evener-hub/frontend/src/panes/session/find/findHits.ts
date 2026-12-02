@@ -263,7 +263,7 @@ function intentText(entry: Extract<ProjectedEntry, { kind: "intent" }>): string 
 // A tool call's own lines, as its row paints them: the intent line, the
 // descriptor's summary, and what only the body holds. The intent is the same
 // rule ToolCallItem paints (a delegate's clipped brief included).
-function toolCall(entry: Extract<ProjectedEntry, { kind: "item" }>, cwd: string | undefined) {
+function toolCall(entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>, cwd: string | undefined) {
   return toolCallTexts(entry.item, { intent: displayedIntentOf(entry.item), cwd });
 }
 
@@ -272,7 +272,7 @@ function toolCall(entry: Extract<ProjectedEntry, { kind: "item" }>, cwd: string 
  * opens the body, and the row shows an excerpt of it where the body's own fold
  * or clip keeps the words off screen. */
 function toolCallOpens(
-  entry: Extract<ProjectedEntry, { kind: "item" }>,
+  entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>,
   needle: string,
   view: FindView,
 ): readonly string[] | null {
@@ -309,7 +309,7 @@ function shownTexts(
   if (entry.item.type === "systemMessage") {
     return config === undefined ? [] : systemMessageTexts(entry.item, turn, config, version);
   }
-  if (entry.kind === "item" && entry.item.type === "commandExecution") {
+  if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
     const texts = toolCall(entry, cwd);
     return texts === null ? [] : [texts.intent, texts.summary, ...texts.body].filter((text) => text !== "");
   }
@@ -571,7 +571,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     // disclosure carry, so a hit opens the row it names and `markTranscript`
     // finds the mounted anchor.
     const key = keyOverride ?? stableEntryKey(entry);
-    if (entry.kind === "item" && entry.item.type === "commandExecution") {
+    if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
       // A tool call's own lines are classified by where they sit (its intent
       // line, its summary line, its body).
       const own = toolCallOpens(entry, needle, view);

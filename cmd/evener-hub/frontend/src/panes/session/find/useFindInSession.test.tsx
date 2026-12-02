@@ -2044,6 +2044,14 @@ test("a typing landing holds body fetches while an explicit disclosure on anothe
   });
   expect(fetchCalls).toEqual([]);
 
+  // Extending the words past every loaded match is still typing: it must not
+  // release the hold and flush the landing's queued reads.
+  hydraType("needle beyond anything loaded");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  });
+  expect(fetchCalls).toEqual([]);
+
   fireEvent.pointerDown(screen.getByTestId("hydra-port"));
   hydrator.requestItems([hidden], "disclosure", true);
   // The release runs the reads the hold deferred, including the landing row,

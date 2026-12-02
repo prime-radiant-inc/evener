@@ -365,13 +365,12 @@ export function useFindInSession({
     sweepEpoch.current += 1;
     sweeping.current = false;
     sweepWaiting.current = null;
-    hydrator?.releaseFetchHold();
     unpinFindBody();
     cancelFindOlderRef.current();
     swept.current.clear();
     scannedNoMatch.current.clear();
     setSweptVersion((version) => version + 1);
-  }, [hydrator, unpinFindBody]);
+  }, [unpinFindBody]);
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -416,6 +415,7 @@ export function useFindInSession({
 
   const close = useCallback(() => {
     cancelSweep();
+    hydrator?.releaseFetchHold();
     setState(null);
     const target = returnFocus.current;
     returnFocus.current = null;
@@ -425,7 +425,7 @@ export function useFindInSession({
     // the window the reader is in.
     if (isFocusable(target) && target.isConnected && target.ownerDocument === ownerDocument) target.focus();
     else requestComposerFocus(ref, paneId);
-  }, [ref, paneId, ownerDocument, cancelSweep]);
+  }, [ref, paneId, ownerDocument, cancelSweep, hydrator]);
 
   const setQuery = useCallback(
     (next: string) => {
@@ -437,14 +437,10 @@ export function useFindInSession({
       // longer word would otherwise page the whole session for a prefix.
       const found = findHits(rowsRef.current, next, { config, sessionRef: ref, cwd, bodyFor, scannedFor });
       const newest = found.at(-1);
-      // A typing landing scrolls and may open a disclosure. Neither is a
-      // reader demand for a body: the landed row and the viewport stay local
-      // while the landing settles.
-      if (newest === undefined) {
-        hydrator?.releaseFetchHold();
-      } else {
-        hydrator?.holdFetches();
-      }
+      // Typing is never a reader demand for a body, including words that match
+      // nothing loaded: the hold stays until an explicit step, a transcript
+      // gesture, or closing Find releases it.
+      hydrator?.holdFetches();
       setState({ ref, query: next, ...matchOf(newest), seek: null });
     },
     [ref, config, cwd, bodyFor, scannedFor, cancelSweep, hydrator],
@@ -834,7 +830,13 @@ export function useFindInSession({
     cancelSweep();
   }, [ref, incarnation, cancelSweep]);
 
-  useEffect(() => () => cancelSweep(), [cancelSweep]);
+  useEffect(
+    () => () => {
+      cancelSweep();
+      hydrator?.releaseFetchHold();
+    },
+    [cancelSweep, hydrator],
+  );
 
   // A refresh or a resync after reconnecting replaces the loaded window with
   // the newest page, which can drop the page the current match was found on.
