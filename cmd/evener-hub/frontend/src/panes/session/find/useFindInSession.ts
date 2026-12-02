@@ -580,6 +580,10 @@ export function useFindInSession({
     if (start === null || start.seek === "restore" || findNeedle(start.query) === "") return;
     const run = sweepEpoch.current;
     const anchorOrder = currentOrder;
+    // The reader can select a preview whose body the outline still holds
+    // unread; that row sits at the anchor's own order and is the next body an
+    // Older step must read, so it stays a candidate.
+    const anchorUnread = anchorOrder !== undefined && pendingBodies.some((pending) => pending.order === anchorOrder);
     // A hit whose body is already searchable bounds the sweep: the reader
     // lands on it before any unread body beyond it is considered.
     const unreadIds = new Set(pendingBodies.map((pending) => pending.itemId));
@@ -610,7 +614,10 @@ export function useFindInSession({
     const candidates = pendingBodies
       .filter((pending) => {
         if (direction === "older") {
-          if (anchorOrder !== undefined && pending.order >= anchorOrder) return false;
+          if (anchorOrder !== undefined) {
+            if (pending.order > anchorOrder) return false;
+            if (pending.order === anchorOrder && !anchorUnread) return false;
+          }
           return nextKnownOrder === undefined || pending.order > nextKnownOrder;
         }
         if (anchorOrder === undefined || pending.order <= anchorOrder) return false;
@@ -1145,7 +1152,7 @@ export function useFindInSession({
   const olderUnread =
     currentOrder === undefined
       ? pendingBodies.length > 0
-      : pendingBodies.some((pending) => pending.order < currentOrder);
+      : pendingBodies.some((pending) => pending.order <= currentOrder);
   const newerUnread = currentOrder !== undefined && pendingBodies.some((pending) => pending.order > currentOrder);
   const olderHitExists = currentIndex < 0 ? hits.length > 0 : currentIndex > 0;
   const newerHitExists = currentIndex < 0 ? hits.length > 0 : currentIndex < hits.length - 1;

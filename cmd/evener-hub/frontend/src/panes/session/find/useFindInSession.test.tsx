@@ -1546,6 +1546,42 @@ test("a stripped shell outline does not regenerate a summary hit from a scanned 
   hydrator.close();
 });
 
+test("an older step verifies the only preview hit when its body is the last unread body", async () => {
+  const call = {
+    ...outlineBody("call", "", 0),
+    type: "commandExecution",
+    toolName: "shell",
+    description: "run echo",
+  };
+  const body = {
+    ...call,
+    bodyOmitted: false,
+    argumentsJSON: JSON.stringify({ command: `echo ${"x".repeat(3000)}` }),
+    output: "plain output",
+  };
+  const script = servingFetch(new Map([["call", body]]));
+  const hydrator = hydrationHydrator();
+  render(<HydrationHarness model={hydrationModel([call])} hydrator={hydrator} itemsFetch={script.fetch} />);
+  openHydration();
+  hydraType("Ran a command");
+  // The argument-free outline paints the regenerated summary, and its body is
+  // the only unread body, so Older must stay available to check it.
+  expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true });
+  expect(screen.getByTestId("find-older").hasAttribute("disabled")).toBe(false);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  });
+  expect(script.calls).toEqual([]);
+
+  hydraOlder();
+  await waitFor(() => expect(script.calls).toEqual([[call.position]]));
+  // The full body does not hold the words: the preview hit is removed and the
+  // search settles with nothing left unread.
+  await waitFor(() => expect(state()).toEqual({ status: "none", position: 0, count: 0, more: false }));
+  expect(hydrator.bodyFor(call)).toBeUndefined();
+  hydrator.close();
+});
+
 test("an older sweep evaluates one bounded batch and never fetches the rest after a match", async () => {
   const items = Array.from({ length: 70 }, (_, index) => outlineBody(`m${index}`, `preview ${index}`, index));
   const bodies = new Map(items.map((item) => [item.id, { ...item, text: `body ${item.id}`, bodyOmitted: false }]));
