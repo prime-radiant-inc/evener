@@ -387,7 +387,7 @@ func runSuite(args []string) error {
 	// so only a non-empty value counts as a deliberate choice.
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "sandbox" {
-			cfg.sandboxExplicit = strings.TrimSpace(f.Value.String()) != ""
+			cfg.sandboxExplicit = sandboxNamed(f.Value.String())
 		}
 	})
 	// Decide the process-wide hermetic setting once, right after parsing and
@@ -1070,6 +1070,13 @@ func cliProbeCommand(ctx context.Context, cfg runConfig, probe probeFile, res pr
 	}
 	return cmd, nil
 }
+
+// sandboxNamed reports whether a --sandbox occurrence asks for a mode rather
+// than the default: --sandbox "$MODE" with MODE unset names the flag but not a
+// mode, so the run default still applies. Both the run and matrix command
+// settle cfg.sandboxExplicit through this rule, because probeSandbox lets a
+// named mode win over a person-backed probe's restricted default.
+func sandboxNamed(value string) bool { return strings.TrimSpace(value) != "" }
 
 // probeSandbox is the sandbox mode a probe runs under. A person-backed probe
 // defaults to restricted even when the run left --sandbox at its own default:

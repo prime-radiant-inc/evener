@@ -80,6 +80,8 @@ func runMatrixCommand(args []string) error {
 		switch f.Name {
 		case "model", "evener-bin", "build", "harness":
 			misused = append(misused, "--"+f.Name)
+		case "sandbox":
+			base.sandboxExplicit = sandboxNamed(f.Value.String())
 		}
 	})
 	if len(misused) > 0 {

@@ -118,14 +118,11 @@ func TestRestrictedProbeCannotReadItsTaskManifest(t *testing.T) {
 	}
 	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
 
-	manifest, err := filepath.Abs(filepath.Join(promptEvalTasksDir, "customer-rename.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	person := decodeTaskStrict(t, manifest)
+	person := decodeTaskStrict(t, filepath.Join(promptEvalTasksDir, "customer-rename.yaml"))
 	if person.Person == nil {
 		t.Fatal("customer-rename has no person block")
 	}
+
 	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
 	base, err := os.MkdirTemp("/var/tmp", "person-manifest-")
 	if err != nil {
@@ -141,6 +138,19 @@ func TestRestrictedProbeCannotReadItsTaskManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(work, "fixture.txt"), "fixture")
+	// The manifest is copied into the fixture, not read from the checkout: a
+	// checkout under /tmp would be hidden by the sandbox's own /tmp, and a
+	// checkout path with a space would split in the command string.
+	shipped, err := filepath.Abs(filepath.Join(promptEvalTasksDir, "customer-rename.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(base, "manifest.yaml")
+	content, err := os.ReadFile(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, manifest, string(content))
 
 	ctx := context.Background()
 	cat := func(mode string) (string, error) {
@@ -152,7 +162,7 @@ func TestRestrictedProbeCannotReadItsTaskManifest(t *testing.T) {
 		if err := cmdutil.ProvisionSandboxWithHost(env, &cfg, work, host); err != nil {
 			t.Fatalf("provision %s: %v", mode, err)
 		}
-		out, err := env.ExecCommand(ctx, "cat "+manifest, 5000, "", nil)
+		out, err := env.ExecArgv(ctx, "cat", []string{manifest}, 5000, "", nil)
 		return out.Stdout, err
 	}
 
@@ -179,7 +189,7 @@ func TestRestrictedProbeCannotReadItsTaskManifest(t *testing.T) {
 	if err := cmdutil.ProvisionSandboxWithHost(env, &cfg, work, host); err != nil {
 		t.Fatalf("provision %s: %v", mode, err)
 	}
-	fixture, err := env.ExecCommand(ctx, "cat fixture.txt", 5000, "", nil)
+	fixture, err := env.ExecArgv(ctx, "cat", []string{"fixture.txt"}, 5000, "", nil)
 	if err != nil || !strings.Contains(fixture.Stdout, "fixture") {
 		t.Fatalf("a %s probe read its own fixture = %q, %v", mode, fixture.Stdout, err)
 	}
