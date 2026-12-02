@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -3178,11 +3179,6 @@ func (c *hubInstancesController) reloadAndCheckProvider(name string) error {
 	if err := c.reg.Reload(); err != nil {
 		return err
 	}
-	// An empty name asks only that the merged layer load; the caller's own
-	// validator checks the individual entries it changed.
-	if name == "" {
-		return nil
-	}
 	return c.reg.Get().ProviderError(name)
 }
 
@@ -3213,6 +3209,96 @@ func (c *hubInstancesController) writeAndReload(before, l *registry.Layer, name,
 		return appwire.InvalidParams(fmt.Sprintf("this %s would leave %q unable to load: %v", verb, name, err))
 	}
 	return nil
+}
+
+// writeAndReloadPreservingRaw persists a merged layer and reloads the registry,
+// restoring the file exactly as it was on disk when the reload or validate
+// rejects it: the same bytes, the same mode, and the same symlink. A provision
+// merge edits a file the user hand-maintains, so re-marshaling the parsed layer
+// on rollback would silently strip their comments and reset their mode. A path
+// that held no file before the write ends with no file, rather than an empty
+// layer the registry would then read.
+func (c *hubInstancesController) writeAndReloadPreservingRaw(merged *registry.Layer, validate func(*registry.Registry) error) error {
+	origBytes, err := os.ReadFile(c.providersConfigPath)
+	existed := err == nil
+	absentBefore := false
+	origPerm := os.FileMode(0o644)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// A dangling symlink reads as absent but is still something on disk;
+		// only a path with no directory entry at all is restored by removal.
+		_, lstatErr := os.Lstat(c.providersConfigPath)
+		absentBefore = errors.Is(lstatErr, os.ErrNotExist)
+	case err != nil:
+		return err
+	default:
+		info, statErr := os.Stat(c.providersConfigPath)
+		if statErr != nil {
+			return statErr
+		}
+		if perm := info.Mode().Perm(); perm != 0 {
+			origPerm = perm
+		}
+	}
+
+	if err := c.writeLoadable(merged); err != nil {
+		return err
+	}
+	err = c.reg.Reload()
+	if err == nil && validate != nil {
+		err = validate(c.reg.Get())
+	}
+	if err == nil {
+		return nil
+	}
+	if restoreErr := c.restoreProvidersFile(origBytes, origPerm, existed, absentBefore); restoreErr != nil {
+		// Like writeAndReload's failed rollback: the merged layer is still in
+		// the file, so the applied mark stands and the commit port broadcasts
+		// the change this call made.
+		return fmt.Errorf("%w (and %w: %w)", err, errConfigRestoreFailed, restoreErr)
+	}
+	c.applied.resetApplied()
+	_ = c.reg.Reload() // best-effort: put the last-good registry view back
+	return appwire.InvalidParams(fmt.Sprintf("providers.toml could not load after provision: %v", err))
+}
+
+// restoreProvidersFile puts providers.toml back the way writeAndReloadPreservingRaw
+// found it. A file that was there keeps its bytes, mode, and symlink; a path
+// that held nothing keeps nothing.
+func (c *hubInstancesController) restoreProvidersFile(origBytes []byte, origPerm os.FileMode, existed, absentBefore bool) error {
+	switch {
+	case existed:
+		target := c.providersConfigPath
+		resolved, err := filepath.EvalSymlinks(c.providersConfigPath)
+		switch {
+		case err == nil:
+			target = resolved
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("providers.toml: resolve: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return fmt.Errorf("providers.toml: mkdir: %w", err)
+		}
+		if err := fsatomic.Write(target, origBytes, origPerm); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+			return fmt.Errorf("providers.toml: write: %w", err)
+		}
+		c.providerFileSignature = providerConfigSignature(origBytes)
+		return nil
+	case absentBefore:
+		if err := fsatomic.Remove(c.providersConfigPath); err != nil {
+			return err
+		}
+		c.providerFileSignature = ""
+		return nil
+	default:
+		// A dangling symlink stood where the file now is: there was no content
+		// to put back, so remove the merged file rather than leave it behind.
+		if err := fsatomic.Remove(c.providersConfigPath); err != nil {
+			return err
+		}
+		c.providerFileSignature = ""
+		return nil
+	}
 }
 
 // SetModelDisabled flips one model row's disabled flag, writing through

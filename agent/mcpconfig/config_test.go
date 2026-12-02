@@ -563,9 +563,9 @@ func TestDiscoverRefusesProjectLayerCommandWithSyntaxError(t *testing.T) {
 // The untrusted loading path refuses a $(command) expression where the trusted
 // loaders expand it: only config the user authors directly may run commands.
 //
-// This drives loadLayerEvidence, which is the function production discovery uses
-// for the project and plugin layers, so the refusal is exercised on the path that
-// actually parses model-writable config rather than on a convenience wrapper.
+// This drives readLayer, the function production discovery uses for the project
+// and plugin layers, so the refusal is exercised on the path that actually
+// parses model-writable config.
 func TestProjectLayerLoadRefusesCommandExpressions(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "mcp.json")
@@ -587,8 +587,8 @@ func TestProjectLayerLoadRefusesCommandExpressions(t *testing.T) {
 		ran = append(ran, name)
 		return "minted", nil
 	}
-	if _, _, err := loadLayerEvidence(path, expandEnvVarsUntrusted); err == nil {
-		t.Fatal("loadLayerEvidence accepted a command expression in an untrusted layer")
+	if _, err := readLayer(path, layerReadOptions{expand: expandEnvVarsUntrusted}); err == nil {
+		t.Fatal("readLayer accepted a command expression in an untrusted layer")
 	}
 	if len(ran) != 0 {
 		t.Fatalf("the untrusted layer ran %v; a model-writable config must never execute a command", ran)
@@ -732,6 +732,77 @@ func TestDiscoverMissing_GlobalFile(t *testing.T) {
 	}
 	if len(warnings) != 0 {
 		t.Errorf("expected 0 warnings for a missing global file, got %v", warnings)
+	}
+}
+
+// TestDiscover_GlobalUnsetVarKeepsHealthyServers pins the global layer's
+// per-entry parse. Provisioning can copy a controller-side server whose token
+// is not set on this host yet; that one entry must be skipped while the
+// healthy global servers beside it still load. The layer stays INCONCLUSIVE —
+// a variable unset here can be set in a child without the file changing — so
+// the recorded evidence path is cleared.
+func TestDiscover_GlobalUnsetVarKeepsHealthyServers(t *testing.T) {
+	globalDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", globalDir)
+	// An empty value is an unresolved reference, so this pins the unset arm
+	// whatever the ambient environment holds.
+	t.Setenv("MCP_PROVISION_MISSING_TOKEN", "")
+
+	evenerDir := filepath.Join(globalDir, "evener")
+	if err := os.MkdirAll(evenerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mcpPath := filepath.Join(evenerDir, "mcp.json")
+	body := `{
+		"mcpServers": {
+			"healthy": {"command": "healthy-cmd"},
+			"needs-env": {
+				"type": "http",
+				"url": "https://mcp.example.test/rpc",
+				"headers": {"Authorization": "Bearer ${MCP_PROVISION_MISSING_TOKEN}"}
+			}
+		}
+	}`
+	if err := os.WriteFile(mcpPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	configs, _, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(nil, nil, nil, nil, false, false)
+	if err != nil {
+		t.Fatalf("discovery: %v", err)
+	}
+	byName := serverConfigByName(configs)
+	if got := byName["healthy"]; got.Command != "healthy-cmd" {
+		t.Fatalf("healthy global server did not load beside an unexpanded entry: configs = %+v", configs)
+	}
+	if _, ok := byName["needs-env"]; ok {
+		t.Fatalf("needs-env loaded without its token: configs = %+v", configs)
+	}
+	if len(warnings) == 0 {
+		t.Fatalf("no warning for the unexpanded global entry: warnings = %v", warnings)
+	}
+	if evidence.Global.Path != "" {
+		t.Fatalf("evidence.Global.Path = %q; an unresolved reference is inconclusive, so the evidence must not vouch for the layer", evidence.Global.Path)
+	}
+
+	// With the variable set, the same bytes yield both servers and no warning.
+	t.Setenv("MCP_PROVISION_MISSING_TOKEN", "provision-token")
+	configs, _, evidence, warnings, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(nil, nil, nil, nil, false, false)
+	if err != nil {
+		t.Fatalf("discovery with the token set: %v", err)
+	}
+	byName = serverConfigByName(configs)
+	if got := byName["healthy"].Command; got != "healthy-cmd" {
+		t.Fatalf("healthy global server did not load: configs = %+v", configs)
+	}
+	if got := byName["needs-env"].Headers["Authorization"]; got != "Bearer provision-token" {
+		t.Fatalf("Authorization = %q; want the expanded token, configs = %+v", got, configs)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v; want none once every entry expands", warnings)
+	}
+	if evidence.Global.Path != mcpPath {
+		t.Fatalf("evidence.Global.Path = %q, want the layer %q", evidence.Global.Path, mcpPath)
 	}
 }
 

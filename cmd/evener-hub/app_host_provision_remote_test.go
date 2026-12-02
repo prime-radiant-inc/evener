@@ -1,15 +1,16 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,6 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
-	"primeradiant.com/evener/llm/registry"
 )
 
 // dialProvisionBridge opens a hub connection carrying the attach bridge's
@@ -579,13 +579,38 @@ func TestProvisionRemote_HostProvisionFeatureFollowsRegistry(t *testing.T) {
 // corrective edit, and an independent command category still applies.
 func TestProvisionRemote_ApplyConfigRollsBackUnloadableProviders(t *testing.T) {
 	cfg, _ := provisionTestConfig(t, nil)
-	original, err := os.ReadFile(cfg.ProvidersConfigPath)
-	if err != nil {
-		t.Fatalf("read original providers.toml: %v", err)
+	// The host's file is hand-edited and lives in a dotfiles repository: the
+	// rollback has to put back the exact bytes, the owner's custom mode, and
+	// the link itself, not a re-marshaled copy that drops comments and modes.
+	dotfiles := filepath.Join(t.TempDir(), "dotfiles")
+	if err := os.MkdirAll(dotfiles, 0o700); err != nil {
+		t.Fatalf("mkdir dotfiles: %v", err)
 	}
-	originalLayer, err := registry.ParseConfig(original)
+	original := []byte(`# hand-edited comment
+schema = 2
+default = "personal"
+
+# why personal exists
+[providers.personal]
+base = "openai"
+api_key = "sk-authored-secret"
+`)
+	target := filepath.Join(dotfiles, "providers.toml")
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatalf("write dotfiles providers.toml: %v", err)
+	}
+	if err := os.Remove(cfg.ProvidersConfigPath); err != nil {
+		t.Fatalf("remove seeded providers.toml: %v", err)
+	}
+	if err := os.Symlink(target, cfg.ProvidersConfigPath); err != nil {
+		t.Fatalf("symlink providers.toml: %v", err)
+	}
+	if err := cfg.Registry.Reload(); err != nil {
+		t.Fatalf("reload registry over the symlinked config: %v", err)
+	}
+	linkTarget, err := os.Readlink(cfg.ProvidersConfigPath)
 	if err != nil {
-		t.Fatalf("parse original providers.toml: %v", err)
+		t.Fatalf("read providers.toml link: %v", err)
 	}
 	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
 	defer hub.Close()
@@ -608,22 +633,13 @@ api_key_env = ["CUSTOM_KEY"]
 	}, &response); err != nil {
 		t.Fatalf("applyConfig: %v", err)
 	}
-	actionFor := func(results []appwire.ProvisionItemResult, id string) appwire.ProvisionResultAction {
-		t.Helper()
-		for _, result := range results {
-			if result.ID == id {
-				return result.Action
-			}
-		}
-		return ""
-	}
-	if got := actionFor(response.Results, "provider:custom"); got != appwire.ProvisionResultFailed {
+	if got := provisionActionFor(response.Results, "provider:custom"); got != appwire.ProvisionResultFailed {
 		t.Errorf("provider action = %q, want failed; results = %+v", got, response.Results)
 	}
-	if got := actionFor(response.Results, "provider-default"); got != appwire.ProvisionResultFailed {
+	if got := provisionActionFor(response.Results, "provider-default"); got != appwire.ProvisionResultFailed {
 		t.Errorf("default action = %q, want failed; results = %+v", got, response.Results)
 	}
-	if got := actionFor(response.Results, "command:independent"); got != appwire.ProvisionResultAdded {
+	if got := provisionActionFor(response.Results, "command:independent"); got != appwire.ProvisionResultAdded {
 		t.Errorf("command action = %q, want added despite the provider refusal; results = %+v", got, response.Results)
 	}
 
@@ -631,12 +647,25 @@ api_key_env = ["CUSTOM_KEY"]
 	if err != nil {
 		t.Fatalf("read restored providers.toml: %v", err)
 	}
-	restoredLayer, err := registry.ParseConfig(restored)
-	if err != nil {
-		t.Fatalf("parse restored providers.toml: %v", err)
+	if !bytes.Equal(restored, original) {
+		t.Errorf("providers.toml bytes changed across the rejected apply:\n got %q\nwant %q", restored, original)
 	}
-	if !reflect.DeepEqual(restoredLayer, originalLayer) {
-		t.Errorf("providers.toml was not restored after the unloadable merge:\n%s", restored)
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat dotfiles providers.toml: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("dotfiles providers.toml mode = %#o, want the owner's 0o600", got)
+	}
+	linkInfo, err := os.Lstat(cfg.ProvidersConfigPath)
+	if err != nil {
+		t.Fatalf("lstat providers.toml: %v", err)
+	}
+	if linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("providers.toml is no longer a symlink after the rejected apply: mode %v", linkInfo.Mode())
+	}
+	if got, err := os.Readlink(cfg.ProvidersConfigPath); err != nil || got != linkTarget {
+		t.Errorf("providers.toml link target = %q (err %v), want %q", got, err, linkTarget)
 	}
 
 	var inspect appwire.HostProvisionInspectResponse
@@ -659,9 +688,55 @@ api_key_env = ["FOLLOWUP_KEY"]
 	}, &followUp); err != nil {
 		t.Fatalf("follow-up applyConfig: %v", err)
 	}
-	if got := actionFor(followUp.Results, "provider:followup"); got != appwire.ProvisionResultAdded {
+	if got := provisionActionFor(followUp.Results, "provider:followup"); got != appwire.ProvisionResultAdded {
 		t.Errorf("follow-up provider action = %q, want added; results = %+v", got, followUp.Results)
 	}
+}
+
+// TestProvisionRemote_ApplyConfigRollbackRestoresAbsentProvidersToml pins the
+// other rollback arm: a host with no providers.toml at all must still have
+// none after a rejected apply, not the merged layer it could not load.
+func TestProvisionRemote_ApplyConfigRollbackRestoresAbsentProvidersToml(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	if err := os.Remove(cfg.ProvidersConfigPath); err != nil {
+		t.Fatalf("remove seeded providers.toml: %v", err)
+	}
+	if err := cfg.Registry.Reload(); err != nil {
+		t.Fatalf("reload registry with no providers.toml: %v", err)
+	}
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	var response appwire.HostProvisionApplyConfigResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		ProvidersTOML: `schema = 2
+default = "missing-provider"
+
+[providers.custom]
+base = "openai"
+api_key_env = ["CUSTOM_KEY"]
+`,
+		OverwriteDefault: true,
+	}, &response); err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	if got := provisionActionFor(response.Results, "provider:custom"); got != appwire.ProvisionResultFailed {
+		t.Errorf("provider action = %q, want failed; results = %+v", got, response.Results)
+	}
+	if _, err := os.Lstat(cfg.ProvidersConfigPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("providers.toml survived a rejected apply on a host that had none: lstat err = %v", err)
+	}
+}
+
+// provisionActionFor returns one apply item's action.
+func provisionActionFor(results []appwire.ProvisionItemResult, id string) appwire.ProvisionResultAction {
+	for _, result := range results {
+		if result.ID == id {
+			return result.Action
+		}
+	}
+	return ""
 }
 
 // TestProvisionRemoteApplyConfigNullMCPDocumentKeepsOtherCategories pins the

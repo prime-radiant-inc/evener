@@ -263,7 +263,7 @@ func (h *hostProvisionRemote) applyProviders(params appwire.HostProvisionApplyCo
 			}
 			return nil
 		}
-		if err := h.instances.writeAndReload(remote, merged, "", "provision", validate); err != nil {
+		if err := h.instances.writeAndReloadPreservingRaw(merged, validate); err != nil {
 			applyErr = err
 			return failedProviderResults(incoming, err.Error()), nil
 		}
