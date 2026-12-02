@@ -3753,11 +3753,28 @@ test("tablet board column unmounts and reopens immediately without sliding under
 
     const expandedToggle = within(screen.getByTestId("board-column")).getByTestId("board-toggle");
     expandedToggle.focus();
+    // A reduced-motion collapse has no exit to play, so the column must leave
+    // in the same commit as the toggle: no render may ever mark it
+    // data-motion="closing". A MutationObserver sees every committed mutation,
+    // including one whose node a later commit has already removed.
+    const isClosingBoard = (record: MutationRecord) =>
+      (record.target as HTMLElement).dataset.testid === "board-column" &&
+      (record.target as HTMLElement).dataset.motion === "closing";
+    const closingFrames: MutationRecord[] = [];
+    const committed = new MutationObserver((records) => closingFrames.push(...records.filter(isClosingBoard)));
+    committed.observe(screen.getByTestId("board-split"), {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-motion"],
+    });
     await user.keyboard("{Enter}");
 
     // Under reduced motion the board skips exit animation and unmounts at once.
     expect(screen.queryByTestId("board-column")).toBeNull();
     expect(document.activeElement).toBe(within(screen.getByTestId("topbar")).getByTestId("board-toggle"));
+    closingFrames.push(...committed.takeRecords().filter(isClosingBoard));
+    committed.disconnect();
+    expect(closingFrames).toEqual([]);
 
     await user.keyboard("{Enter}");
     const reopenedBoard = screen.getByTestId("board-column");
