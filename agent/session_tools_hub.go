@@ -531,6 +531,7 @@ type hubListArm struct {
 	mode     string
 	required []string
 	props    map[string]hubListProp
+	schema   map[string]any
 }
 
 func hubListArms(hubSchema map[string]any) []hubListArm {
@@ -539,7 +540,7 @@ func hubListArms(hubSchema map[string]any) []hubListArm {
 	for _, raw := range rawArms {
 		armSchema, _ := raw.(map[string]any)
 		props, _ := armSchema["properties"].(map[string]any)
-		arm := hubListArm{required: hubListStrings(armSchema["required"]), props: make(map[string]hubListProp, len(props))}
+		arm := hubListArm{required: hubListStrings(armSchema["required"]), props: make(map[string]hubListProp, len(props)), schema: armSchema}
 		for field, rawProp := range props {
 			propSchema, _ := rawProp.(map[string]any)
 			prop := hubListProp{enum: hubListStrings(propSchema["enum"])}
@@ -597,33 +598,11 @@ func hubListValueMatchesType(value any, want string) bool {
 	return true
 }
 
-// hubListExample renders the smallest call the arm's own schema accepts: its
-// mode plus every other required argument, each at its first declared value.
+// hubListExample renders the smallest call the arm's own schema accepts, with
+// the repair package's renderer so the example matches the one every other
+// refusal shows.
 func hubListExample(arm hubListArm) string {
-	hub := map[string]any{"mode": arm.mode}
-	for _, field := range arm.required {
-		if field == "mode" {
-			continue
-		}
-		declared := arm.props[field]
-		var value any = "..."
-		switch {
-		case len(declared.enum) > 0:
-			value = declared.enum[0]
-		case declared.typ == "integer":
-			value = 0
-		case declared.typ == "boolean":
-			value = false
-		case declared.typ == "array":
-			value = []any{}
-		}
-		hub[field] = value
-	}
-	data, err := json.Marshal(map[string]any{"hub": hub})
-	if err != nil {
-		return "{}"
-	}
-	return string(data)
+	return `{"hub":` + repair.MinimalExample(arm.schema) + `}`
 }
 
 type managerCreateStage struct {

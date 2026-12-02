@@ -17,10 +17,12 @@ import (
 // discovery tests can pin an order and a page boundary no source owns.
 type discoveryPageSource struct {
 	*scriptedAppSource
-	rows []appwire.Thread
+	rows   []appwire.Thread
+	limits []int
 }
 
-func (s *discoveryPageSource) ListThreads(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+func (s *discoveryPageSource) ListThreads(_ context.Context, params appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+	s.limits = append(s.limits, params.Limit)
 	return appwire.ThreadListResponse{Data: append([]appwire.Thread(nil), s.rows...)}, nil
 }
 
@@ -94,6 +96,20 @@ func TestManagerDiscoveryPagesInStableCreatedOrder(t *testing.T) {
 	}
 	if second.Discover.Threads.NextCursor != "" {
 		t.Fatalf("last discovery page advertised another cursor: %q", second.Discover.Threads.NextCursor)
+	}
+}
+
+func TestManagerDiscoveryAsksForTheWholeRoster(t *testing.T) {
+	t.Parallel()
+	owner, source, caller := discoveryPageFixture(t, discoveryRow("alpha", 1000, 1000, nil))
+	managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Limit: 2}})
+	if len(source.limits) != 1 {
+		t.Fatalf("source list calls = %v, want one", source.limits)
+	}
+	// The disk index reads 100 saved entries when the limit is unset, so a
+	// page-sized request would hide every session past the first hundred.
+	if limit := source.limits[0]; limit <= 100 {
+		t.Fatalf("source asked for limit %d, want the whole roster above the index default", limit)
 	}
 }
 

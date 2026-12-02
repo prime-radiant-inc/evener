@@ -26,16 +26,23 @@ const managerReadMaxJSONBytes = 256 << 10
 
 const managerTaskPageMaxJSONBytes = managerReadMaxJSONBytes - 4096
 
+// discoveryRosterLimit collects a whole roster before discovery pages it.
+// A zero limit is not whole-roster: app_threadlist reads past entries with a
+// 100-row default when the limit is unset, so saved sessions beyond the first
+// hundred would never reach the merge, the sort, or a page. The caller's own
+// limit is applied after the cursor.
+const discoveryRosterLimit = 1 << 20
+
 func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadListParams) (appwire.SessionDiscovery, error) {
 	builtAtTime := time.Now()
 	builtAt := builtAtTime.UnixMilli()
 	ctx = appsource.WithThreadListBuiltAt(ctx, builtAtTime)
 	// Discovery owns the roster order and its page boundary, so it asks every
-	// source for its whole roster: a source-side limit would cut a different
-	// page than the documented order, and a cursor would then resume in the
-	// wrong place.
+	// source, and the disk index, for the whole roster: a source-side limit
+	// would cut a different page than the documented order, and a cursor would
+	// then resume in the wrong place.
 	listParams := params
-	listParams.Limit = 0
+	listParams.Limit = discoveryRosterLimit
 	threads, sourceStates, err := hubThreadListWithSourceStates(ctx, o.cfg, o.sources, listParams)
 	if err != nil {
 		return appwire.SessionDiscovery{}, err
