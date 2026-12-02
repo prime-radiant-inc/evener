@@ -221,8 +221,7 @@ registerToolRenderer({
   // contract) - the complete base prefix, matching summary()'s own text
   // exactly, so ToolRow can verify it with startsWith rather than search for
   // it. Undefined when there is no transcript to open, so the row never
-  // builds a dead anchor-split wrapper for a button it will render nothing
-  // for (ToolCallItem's own fileDocParams-gating idiom).
+  // builds a dead anchor-split wrapper for a button it will render nothing for.
   openTranscriptInline: (item) => (delegateSendTranscriptRef(item) !== undefined ? delegateSendBase(item) : undefined),
   body: DelegateSendBody,
 });

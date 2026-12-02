@@ -1488,8 +1488,14 @@ func applyHubCapabilities(cfg hubcore.WebConfig, thread appwire.Thread) appwire.
 	thread = stampHubThreadKind(cfg, thread)
 	thread.Evener.Capabilities.PageBefore = hubPagesBefore(cfg, thread.Evener.Ref)
 	thread.Evener.Capabilities.VoiceArm = hubVoiceArm(cfg, thread)
-	thread.Evener.ArtifactsDir = hubArtifactsDir(cfg, thread.Evener.Ref)
-	thread.Evener.ScratchDir = hubScratchDir(cfg, thread.Evener.Ref)
+	// The roots of a remote thread live on the host that serves it, so this
+	// hub cannot resolve them. Keep the owning source's answer when the thread's
+	// own source is the ref's host; any other value names no path this hub can
+	// stand behind and stays empty.
+	if ref, err := appwire.ParseRef(thread.Evener.Ref); err != nil || ref.SourceID == appwire.LocalSourceID || ref.SourceID != thread.Source {
+		thread.Evener.ArtifactsDir = hubArtifactsDir(cfg, thread.Evener.Ref)
+		thread.Evener.ScratchDir = hubScratchDir(cfg, thread.Evener.Ref)
+	}
 	return thread
 }
 

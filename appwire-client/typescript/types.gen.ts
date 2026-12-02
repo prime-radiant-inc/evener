@@ -1057,8 +1057,8 @@ export interface EvenerThread {
   sessionUrls?: SessionURL[];
   /**
    * ArtifactsDir is the session's retained artifacts directory on the hub
-   * that serves it, empty when no local path names one (a remote thread, an
-   * unknown ref, or a hub serving no state directory). Agent reports filed
+   * that serves it. A controller forwards the owner's path. An unknown ref
+   * or an owner serving no state directory leaves it empty. Agent reports filed
    * there are linked by file:// URL in assistant prose; the transcript turns
    * such a link into a document-pane request, and this is the directory the
    * hub's doc route serves that request out of. Clients compare a link
@@ -1067,8 +1067,8 @@ export interface EvenerThread {
   artifactsDir?: string;
   /**
    * ScratchDir is the session's named scratch directory on the hub that
-   * serves it, empty when no local path names one (a remote thread, an
-   * unknown ref, a session with no scratch directory on disk). Tools write
+   * serves it. A controller forwards the owner's path. An unknown ref or a
+   * session with no scratch directory on disk leaves it empty. Tools write
    * screenshots and other session-local output there and name those files by
    * absolute path in messages and tool results; the transcript turns such a
    * path into a document-pane request, and this is the directory the hub's
@@ -4344,6 +4344,21 @@ export interface SessionDiscovery {
   builtAt: number;
 }
 
+export interface SessionDocumentChunkParams {
+  sessionId: string;
+  path: string;
+  offset?: number;
+  length?: number;
+}
+
+export interface SessionDocumentChunkResponse {
+  offset: number;
+  totalSize: number;
+  version: string;
+  modifiedAt?: number;
+  data?: string;
+}
+
 export interface SessionDocumentParams {
   sessionId: string;
   path: string;
@@ -6596,6 +6611,7 @@ export const METHOD_NAMES = [
   "evener/host/pushCredentials",
   "evener/session/image",
   "evener/session/document",
+  "evener/session/documentDownloadChunk",
 ] as const;
 
 export type MethodName = (typeof METHOD_NAMES)[number];
@@ -7287,6 +7303,7 @@ export interface MethodTypes {
   "evener/host/pushCredentials": { params: HostPushCredentialsParams; result: HostPushCredentialsResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };
   "evener/session/document": { params: SessionDocumentParams; result: SessionDocumentResponse };
+  "evener/session/documentDownloadChunk": { params: SessionDocumentChunkParams; result: SessionDocumentChunkResponse };
 }
 
 export interface NotificationTypes {

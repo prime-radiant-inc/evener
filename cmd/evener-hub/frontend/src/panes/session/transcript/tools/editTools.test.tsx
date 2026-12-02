@@ -1,8 +1,11 @@
 import type { ItemModel } from "@evener/appwire-client";
+import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { expect, test, vi } from "vitest";
 import rawDiffStyles from "../../../../widgets/diffblock/diffblock.module.css";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { clipCodePoints } from "../clipCodePoints";
 import { toolRendererFor } from "../toolRenderers";
 import "./editTools";
 
@@ -168,6 +171,231 @@ test("write_file: body shows the tool's own confirmation output verbatim", () =>
   const Body = d.body!;
   render(<Body item={item({ toolName: "write_file", output: "wrote 128 bytes to new.ts" })} live={false} />);
   expect(screen.getByText("wrote 128 bytes to new.ts")).toBeTruthy();
+});
+
+test("write_file: the recorded call's body shows the submitted source literally alongside its recorded result", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const step = toolWireStep("call_write_file");
+  const recorded = JSON.parse(step.argumentsJSON ?? "{}") as { content?: string };
+  const recordedResult =
+    "[WARNING: Writing to file that has not been read in this session. Consider reading first.]\n" +
+    "wrote 14 bytes to agent/tree_order.go";
+  const { container } = render(<Body item={{ ...step, output: recordedResult }} live={false} />);
+
+  expect(recorded.content).toBeDefined();
+  expect(container.querySelectorAll("pre code")).toHaveLength(1);
+  expect(container.querySelector("pre code")?.textContent).toBe(recorded.content);
+  expect(container.textContent?.split(recordedResult)).toHaveLength(2);
+});
+
+test("write_file: a successful empty write is marked empty, distinct from a missing legacy source", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const emptyResult =
+    "[WARNING: Writing to file that has not been read in this session. Consider reading first.]\n" +
+    "wrote 0 bytes to empty.txt";
+  const empty = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "empty.txt", content: "" }),
+        output: emptyResult,
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+  expect(empty.container.querySelector("[data-empty-source]")).toBeTruthy();
+  expect(empty.container.querySelector("pre")).toBeNull();
+  expect(empty.container.textContent?.split(emptyResult)).toHaveLength(2);
+  empty.unmount();
+
+  const legacy = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "empty.txt" }),
+        output: "wrote 0 bytes to empty.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+  expect(legacy.container.querySelector("[data-empty-source]")).toBeNull();
+  expect(legacy.container.querySelector("pre")).toBeNull();
+  expect(legacy.container.textContent).toBe("wrote 0 bytes to empty.txt");
+});
+
+test("write_file: source past the inline budget is clipped visibly without splitting a code point", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const content = "x".repeat(8_001);
+  const { container, unmount } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "long.txt", content }),
+        output: "wrote 8001 bytes to long.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre code")?.textContent).toBe(`${"x".repeat(8_000)}…`);
+  unmount();
+
+  const boundary = `${"a".repeat(7_999)}🦊z`;
+  const { container: boundaryContainer } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "long.txt", content: boundary }),
+        output: "wrote 8001 code points to long.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(boundaryContainer.querySelector("pre code")?.textContent).toBe(`${"a".repeat(7_999)}🦊…`);
+});
+
+test("write_file: an all-astral source is shown whole at the budget and clipped one code point past it", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const renderSource = (content: string) =>
+    render(
+      <Body
+        item={item({
+          toolName: "write_file",
+          argumentsJSON: JSON.stringify({ file_path: "long.txt", content }),
+          output: "wrote long.txt",
+          status: "completed",
+        })}
+        live={false}
+      />,
+    );
+
+  // 8,000 code points occupy exactly 16,000 UTF-16 units: the largest prefix
+  // that is still at the budget, so it must come back verbatim.
+  const atBudget = "😀".repeat(8_000);
+  const exact = renderSource(atBudget);
+  expect(exact.container.querySelector("pre code")?.textContent).toBe(atBudget);
+  exact.unmount();
+
+  const overBudget = renderSource("😀".repeat(8_001));
+  expect(overBudget.container.querySelector("pre code")?.textContent).toBe(`${"😀".repeat(8_000)}…`);
+});
+
+test("write_file: mixed and unpaired Unicode previews as the full clip does, and Copy keeps every code unit", async () => {
+  const Body = toolRendererFor("write_file").body!;
+  // A lone high surrogate before the cutoff and an astral character straddling
+  // it: the bounded preview must match clipping the whole source.
+  const content = `${"🦊".repeat(3_999)}\uD83E${"🦊".repeat(4_001)}${"b".repeat(500)}`;
+  // user-event installs the clipboard stub; spy on that rather than a mock of
+  // our own (see CodeBlock's own copy test).
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "mixed.txt", content }),
+        output: "wrote mixed.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre code")?.textContent).toBe(clipCodePoints(content, 8_000));
+  await user.click(screen.getByRole("button", { name: "Copy source" }));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(content);
+});
+
+test("write_file: a long multiline source shows its first and last lines without a second reveal", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const content = Array.from({ length: 101 }, (_, i) => `line ${i + 1}`).join("\n");
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "long.ts", content }),
+        output: "wrote 101 lines to long.ts",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+
+  const text = container.querySelector("pre code")?.textContent ?? "";
+  expect(text.startsWith("line 1\n")).toBe(true);
+  expect(text.endsWith("\nline 101")).toBe(true);
+});
+
+test("write_file: a failed write does not present its input as saved source", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "secret.ts", content: "secret source" }),
+        error: "permission denied",
+        status: "failed",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre")).toBeNull();
+  expect(container.querySelector("[data-empty-source]")).toBeNull();
+});
+
+test("write_file: an interrupted write does not present its input as saved source", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+        output: "write interrupted",
+        status: "interrupted",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre")).toBeNull();
+  expect(container.querySelector("[data-empty-source]")).toBeNull();
+});
+
+test("write_file: an inProgress write seen without live context still shows no source", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+        status: "inProgress",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre")).toBeNull();
+  expect(container.querySelector("[data-empty-source]")).toBeNull();
+});
+
+test("write_file: a pending call shows no source preview until it settles", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const pending = item({
+    toolName: "write_file",
+    argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+    status: "inProgress",
+  });
+  const view = render(<Body item={pending} live={true} />);
+  expect(view.container.querySelector("pre")).toBeNull();
+
+  view.rerender(<Body item={{ ...pending, status: "completed", output: "wrote 19 bytes to new.ts" }} live={false} />);
+  expect(view.container.querySelector("pre code")?.textContent).toBe("const ready = true;\n");
 });
 
 // --- apply_patch ------------------------------------------------------

@@ -281,11 +281,19 @@ export function HubWebView({
 	const shareFile = async (
 		ref: string,
 		path: string,
+		explicitDownload = false,
 		namePath = path.startsWith("/") ? path.slice(path.lastIndexOf("/") + 1) : path,
 	) => {
 		try {
 			const { shareSessionDocument } = await import("../reader/shareDocumentNative");
-			await shareSessionDocument({ origin, token, sessionRef: ref, path, namePath });
+			await shareSessionDocument({
+				origin,
+				token,
+				sessionRef: ref,
+				path,
+				namePath,
+				...(explicitDownload ? { explicitDownload: true } : {}),
+			});
 		} catch {
 			Alert.alert("Could not share this document", "It could not be saved from this hub. Try again.");
 		}
@@ -564,7 +572,7 @@ export function HubWebView({
 				break;
 			case "shareDocument":
 				if (typeof data.ref === "string" && data.ref && typeof data.path === "string" && data.path)
-					void shareFile(data.ref, data.path, typeof data.namePath === "string" ? data.namePath : undefined);
+					void shareFile(data.ref, data.path, false, typeof data.namePath === "string" ? data.namePath : undefined);
 				break;
 			case "haptic":
 				if (data.kind === "light") haptic(data.kind);
@@ -579,7 +587,7 @@ export function HubWebView({
 			const ref = url.searchParams.get("session");
 			const path = url.searchParams.get("path");
 			if (url.pathname === "/doc/file" && url.searchParams.get("format") === "download" && ref && path) {
-				void shareFile(ref, path);
+				void shareFile(ref, path, true, url.searchParams.get("name") || undefined);
 			} else {
 				const page = hubPagePath(origin, href);
 				if (page && page !== currentPath.current)

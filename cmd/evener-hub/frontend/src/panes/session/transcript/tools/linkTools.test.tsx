@@ -1,8 +1,9 @@
 import type { ItemModel } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig, toolStepSummary } from "@evener/appwire-client";
 import { toolWireCwd, toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
+import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { createTranscriptRenderContext, TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { ToolRow } from "../ToolRow";
 import { toolRendererFor } from "../toolRenderers";
@@ -64,9 +65,11 @@ test("a live add renders the link from its arguments before the settled entry ex
 test("a file link keeps its visible path and offers the in-app open-beside control", () => {
   const Body = toolRendererFor("urls_add").body;
   if (Body === undefined) throw new Error("urls_add has no body");
+  resetWorkspaceStoreForTests();
+  const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref: "ref_a" });
   const context = createTranscriptRenderContext({
     config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-    sourcePaneId: "pane_a",
+    sourcePaneId,
   });
   render(
     <TranscriptRenderProvider value={context}>
@@ -84,7 +87,50 @@ test("a file link keeps its visible path and offers the in-app open-beside contr
 
   expect(screen.getByText("file:///home/proj/docs/x.md")).toBeTruthy();
   expect(screen.queryByRole("link", { name: "file:///home/proj/docs/x.md" })).toBe(null);
-  expect(screen.getByRole("button", { name: /open beside/i })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+
+  const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!document) throw new Error("the open-beside control did not open a document pane");
+  expect(document.params).toEqual({ session: "ref_a", path: "docs/x.md", kind: "file" });
+  expect(documentPaneState(document)?.origin?.id).toBe(sourcePaneId);
+});
+
+test("a file link outside the session cwd, or without a session, offers no open-beside action", () => {
+  const Body = toolRendererFor("urls_add").body;
+  if (Body === undefined) throw new Error("urls_add has no body");
+  const context = createTranscriptRenderContext({
+    config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+    sourcePaneId: "pane_a",
+  });
+  const { rerender } = render(
+    <TranscriptRenderProvider value={context}>
+      <Body
+        item={item({
+          toolName: "urls_add",
+          argumentsJSON: JSON.stringify({ url: "file:///home/elsewhere/x.md" }),
+        })}
+        live={false}
+        sessionRef="ref_a"
+        cwd="/home/proj"
+      />
+    </TranscriptRenderProvider>,
+  );
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+
+  rerender(
+    <TranscriptRenderProvider value={context}>
+      <Body
+        item={item({
+          toolName: "urls_add",
+          argumentsJSON: JSON.stringify({ url: "file:///home/proj/docs/x.md" }),
+        })}
+        live={false}
+        cwd="/home/proj"
+      />
+    </TranscriptRenderProvider>,
+  );
+  expect(screen.getByText("file:///home/proj/docs/x.md")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
 });
 
 test("an unlabelled add links the URL its own summary names", () => {

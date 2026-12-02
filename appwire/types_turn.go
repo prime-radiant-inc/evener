@@ -952,6 +952,28 @@ type SessionDocumentResponse struct {
 	ModifiedAt int64  `json:"modifiedAt,omitempty"`
 }
 
+// DocumentDownloadChunkMax bounds the bytes one documentDownloadChunk answer
+// carries, so no request buffers or frames a whole file.
+const DocumentDownloadChunkMax = 512 * 1024
+
+// SessionDocumentChunkParams names one bounded window on the owner.
+type SessionDocumentChunkParams struct {
+	SessionID string `json:"sessionId"`
+	Path      string `json:"path"`
+	Offset    int64  `json:"offset,omitempty"`
+	Length    int64  `json:"length,omitempty"`
+}
+
+// SessionDocumentChunkResponse is one window; Version is opaque and changes
+// when the file does.
+type SessionDocumentChunkResponse struct {
+	Offset     int64  `json:"offset"`
+	TotalSize  int64  `json:"totalSize"`
+	Version    string `json:"version"`
+	ModifiedAt int64  `json:"modifiedAt,omitempty"`
+	Data       []byte `json:"data,omitempty"`
+}
+
 type ThreadTranscriptListParams struct {
 	Ref string `json:"ref"`
 }

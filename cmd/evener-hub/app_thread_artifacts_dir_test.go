@@ -1,6 +1,8 @@
 package hub
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,7 +10,9 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -77,8 +81,8 @@ func TestHubArtifactsDirStaysEmptyForRefsThisHubDoesNotServe(t *testing.T) {
 }
 
 // A remote thread's artifacts live on its own host, so this hub advertises no
-// local path for one: it clears whatever value the thread arrived with rather
-// than letting a path this hub served stand in for the remote's files.
+// local path for one. A value that arrives without an owning source is cleared
+// rather than letting an unowned path stand in for the remote's files.
 func TestThreadReadLeavesRemoteArtifactsDirUnset(t *testing.T) {
 	web, _, session := docServeTestServer(t)
 	thread := appwire.Thread{
@@ -87,6 +91,107 @@ func TestThreadReadLeavesRemoteArtifactsDirUnset(t *testing.T) {
 	}
 	if got := applyHubCapabilities(web.cfg, thread).Evener.ArtifactsDir; got != "" {
 		t.Fatalf("remote thread advertised %q, want no local path", got)
+	}
+}
+
+// A remote hub announces the scratch and artifacts directories on the host
+// that serves them. The controller cannot resolve a remote ref to a local
+// path, but clearing the owner's answer would hide every file a remote write
+// card can open through the host-qualified document route. The answer survives
+// only because the thread's own source is the ref's host: a value that arrived
+// under no such ownership is still cleared.
+func TestThreadReadPreservesTheOwningHubsRoots(t *testing.T) {
+	const scratch = "/tmp/evener-scratch-remote/remote"
+	const artifacts = "/remote/state/sessions/remote/artifacts"
+	remote, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadRead:
+			return appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID: "remote", Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:remote", ScratchDir: scratch, ArtifactsDir: artifacts},
+			}}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
+	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
+	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+
+	read, err := operations.Read(t.Context(), appwire.ThreadReadParams{Ref: "host-b:remote"})
+	if err != nil {
+		t.Fatalf("remote thread read: %v", err)
+	}
+	if read.Thread.Evener.ScratchDir != scratch {
+		t.Errorf("ScratchDir = %q, want the owning hub's %q", read.Thread.Evener.ScratchDir, scratch)
+	}
+	if read.Thread.Evener.ArtifactsDir != artifacts {
+		t.Errorf("ArtifactsDir = %q, want the owning hub's %q", read.Thread.Evener.ArtifactsDir, artifacts)
+	}
+}
+
+// The list projection is the other surface that advertises served roots: a
+// session picked from the fleet must already know the directories its files
+// live in, before its transcript is read.
+func TestThreadListPreservesTheOwningHubsRoots(t *testing.T) {
+	const scratch = "/tmp/evener-scratch-remote/remote"
+	const artifacts = "/remote/state/sessions/remote/artifacts"
+	remote, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadList:
+			return appwire.ThreadListResponse{Data: []appwire.Thread{{
+				ID: "remote", Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:remote", ScratchDir: scratch, ArtifactsDir: artifacts},
+			}}}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
+
+	list, err := hubThreadList(t.Context(), cfg, sources, appwire.ThreadListParams{SourceIDs: []string{"host-b"}})
+	if err != nil {
+		t.Fatalf("remote thread list: %v", err)
+	}
+	if len(list.Data) != 1 {
+		t.Fatalf("remote thread list returned %d threads, want 1", len(list.Data))
+	}
+	if got := list.Data[0].Evener.ScratchDir; got != scratch {
+		t.Errorf("ScratchDir = %q, want the owning hub's %q", got, scratch)
+	}
+	if got := list.Data[0].Evener.ArtifactsDir; got != artifacts {
+		t.Errorf("ArtifactsDir = %q, want the owning hub's %q", got, artifacts)
+	}
+}
+
+// A root is only the owning source's answer. A thread whose source does not
+// match its ref's host arrived without that ownership, so its paths are
+// cleared like any other unowned value.
+func TestHubCapabilitiesClearsRootsWithoutTheOwningSource(t *testing.T) {
+	web, _, session := docServeTestServer(t)
+	for _, source := range []string{"", "other-host"} {
+		thread := appwire.Thread{
+			ID: session, SessionID: session, Source: source,
+			Evener: appwire.EvenerThread{
+				Ref:          "remote:" + session,
+				ArtifactsDir: "/remote/host/artifacts",
+				ScratchDir:   "/remote/host/scratch",
+			},
+		}
+		got := applyHubCapabilities(web.cfg, thread)
+		if got.Evener.ArtifactsDir != "" || got.Evener.ScratchDir != "" {
+			t.Errorf("source %q advertised (%q, %q), want no path", source, got.Evener.ArtifactsDir, got.Evener.ScratchDir)
+		}
 	}
 }
 
