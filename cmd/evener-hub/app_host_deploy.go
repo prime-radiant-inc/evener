@@ -29,6 +29,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -200,15 +201,13 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 	}
 	pair := hostops.OperationPair{Generation: entry.Generation, IncarnationID: entry.IncarnationID}
 
-	query, replay, tokenStrategy, err := m.admitOperation(entry, req, pair)
+	query, replay, err := m.admitOperation(entry, req, pair)
 	if err != nil {
 		return hostops.Record{}, err
 	}
 	if replay != nil {
 		return *replay, nil
 	}
-
-	legacy := req.kind == hostops.KindDeploy && tokenStrategy == appwire.HostDeployStrategyLegacySSHUpgrade
 
 	// (3) The gate, then the probe window and the under-gate re-resolution.
 	release, err := m.acquireHostGate(entry.Name, hostops.Holder{Kind: hostops.HolderOperation})
@@ -227,7 +226,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 			"host %q's registration moved while this operation was being resolved; retry", entry.Name))
 	}
 	client, attached := m.attachedClient(entry)
-	if req.kind == hostops.KindDeploy && !attached && !legacy {
+	if req.kind == hostops.KindDeploy && !attached {
 		// §6's detached-during-deploy rule: deploy must not consume its
 		// single-use token to open a worker that then attach-firsts into an
 		// unvalidated channel.
@@ -250,13 +249,8 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 	}()
 	var probe hubcore.HostRuntimeProbe
 	var facts sshconn.Preflight
-	var legacyTarget string
 	if req.kind == hostops.KindDeploy {
-		if legacy {
-			epoch, legacyTarget, facts, err = m.probeLegacyDeployUnderGate(ctx, entry, attached, client)
-		} else {
-			epoch, probe, facts, err = m.probeDeployUnderGate(ctx, entry, client)
-		}
+		epoch, probe, facts, err = m.probeDeployUnderGate(ctx, entry, client)
 		if err != nil {
 			return hostops.Record{}, err
 		}
@@ -264,7 +258,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 
 	// The under-gate re-resolution: a mutation can legally commit between the
 	// resolution above and this gate.
-	if err := m.revalidateUnderGate(ctx, entry, req, probe, facts, legacy, legacyTarget); err != nil {
+	if err := m.revalidateUnderGate(ctx, entry, req, probe, facts); err != nil {
 		return hostops.Record{}, err
 	}
 
@@ -307,7 +301,6 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 		entry:       entry,
 		probe:       probe,
 		fingerprint: req.fingerprint,
-		gateFacts:   facts,
 		release:     release,
 	}
 	if req.kind == hostops.KindDeploy {
@@ -326,7 +319,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 // admitOperation is the start path's pre-gate half: §6 steps 1 and 2. It
 // returns the dedup query the atomic write re-runs, and the existing record when
 // the request is a replay.
-func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest, pair hostops.OperationPair) (hostops.OperationDedupQuery, *hostops.Record, string, error) {
+func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest, pair hostops.OperationPair) (hostops.OperationDedupQuery, *hostops.Record, error) {
 	ops := m.opsStore()
 
 	// (1) Dedup first: a hit returns the record with no token validation and no
@@ -335,29 +328,27 @@ func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest
 	query := m.operationDedupQuery(entry, req, pair)
 	record, hit, err := ops.LookupOperation(query)
 	if err != nil {
-		return query, nil, "", operationRefusal(entry.Name, err)
+		return query, nil, operationRefusal(entry.Name, err)
 	}
 	if hit {
-		return query, &record, "", nil
+		return query, &record, nil
 	}
 
 	// (2) The provisional token check (deploy) is a fail-fast readability check
 	// only: nothing is decided here, and a concurrent plan can supersede the
 	// value before the gate is acquired. Then the remnant fence: a fenced name
 	// never reaches the gate.
-	var tokenStrategy string
 	if req.kind == hostops.KindDeploy {
-		token, err := ops.ValidateToken(entry.Name, req.tokenValue)
+		_, err := ops.ValidateToken(entry.Name, req.tokenValue)
 		if err != nil {
-			return query, nil, "", tokenRefusalWire(entry.Name, err)
+			return query, nil, tokenRefusalWire(entry.Name, err)
 		}
-		tokenStrategy = token.Strategy
 	}
 	if remnantID := m.remnantOpen(entry.Name); remnantID != "" {
-		return query, nil, "", appwire.RemnantOpen(remnantID, fmt.Sprintf(
+		return query, nil, appwire.RemnantOpen(remnantID, fmt.Sprintf(
 			"host %q has an open teardown remnant; resume it through teardown-retry before deploying or restarting", entry.Name))
 	}
-	return query, nil, tokenStrategy, nil
+	return query, nil, nil
 }
 
 // operationDedupQuery is the identity a retry of req is looked up by.
@@ -416,54 +407,6 @@ func (m *hubHostManager) probeDeployUnderGate(ctx context.Context, entry hostreg
 		return epoch, probe, sshconn.Preflight{}, hostDetachedRefusal(entry.Name)
 	}
 	return epoch, probe, facts, nil
-}
-
-// probeLegacyDeployUnderGate is the legacy-ssh-upgrade deploy's §6 step 3
-// substitute: the probe epoch is still persisted for post-upgrade verification,
-// while the running probe is replaced by the channel-free SSH preflight a
-// pre-endpoint host can still answer.
-func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry hostreg.Host, attached bool, client *appwire.Client) (hostops.ProbeEpoch, string, sshconn.Preflight, error) {
-	epoch, err := m.persistProbeEpochOrRefuse(entry)
-	if err != nil {
-		return epoch, "", sshconn.Preflight{}, err
-	}
-	stillAttached := attached
-	runningProbeOK := false
-	if stillAttached && client != nil && m.cfg.planProbe != nil {
-		_, probeErr := m.probeForOperation(ctx, entry, client, epoch)
-		switch {
-		case probeErr == nil:
-			runningProbeOK = true
-		case errors.Is(probeErr, errHostDetached):
-			stillAttached = false
-		case !errors.Is(probeErr, errPlanHandlerAbsent):
-			return epoch, "", sshconn.Preflight{}, m.operationProbeRefusal(entry.Name, probeErr)
-		}
-	}
-	if m.cfg.legacyPreflight == nil {
-		return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
-			"host %q: no channel-free SSH preflight is wired for the legacy upgrade", entry.Name))
-	}
-	probe := m.probeLegacyTarget(ctx, entry)
-	// Require a pre-endpoint target whenever the host is detached or serves the
-	// running probe (v0.3.15 serves evener/host/running while lacking
-	// hub_endpoint_schema). Only an attached handler-absent host may proceed
-	// when disk already carries schema 1.
-	if refusal, refused := checkDetachedLegacyProbe(entry.Name, probe, !stillAttached || runningProbeOK); refused {
-		switch refusal.planReason {
-		case appwire.HostPlanReasonTargetMissingPrereq:
-			return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingTarget, refusal.message)
-		case appwire.HostPlanReasonRefreshFailed:
-			return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, refusal.message)
-		default:
-			if runningProbeOK {
-				return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingRunningVersion, fmt.Sprintf(
-					"host %q now supports managed endpoints and the running probe; re-plan and run ordinary Deploy", entry.Name))
-			}
-			return epoch, "", sshconn.Preflight{}, appwire.HostDetached(refusal.message)
-		}
-	}
-	return epoch, probe.target, probe.facts, nil
 }
 
 // createOperationRecord is §6 step 4's atomic write. For a deploy it re-reads
@@ -571,12 +514,12 @@ func (m *hubHostManager) attachedFactsFor(name string) (sshconn.Preflight, bool)
 // resolves (or resolves elsewhere), facts past the token-bound freshness
 // bound, and a re-probed running revision or health that differs from the
 // token's bindings.
-func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.Host, req operationRequest, probe hubcore.HostRuntimeProbe, facts sshconn.Preflight, legacy bool, legacyTarget string) error {
+func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.Host, req operationRequest, probe hubcore.HostRuntimeProbe, facts sshconn.Preflight) error {
 	if !m.cfg.hosts.SameRegistration(entry.Name, entry) {
 		return appwire.StaleEntry(appwire.StaleEntryBindingGeneration, fmt.Sprintf(
 			"host %q's registration moved while this operation held its gate; retry", entry.Name))
 	}
-	if _, attached := m.attachedClient(entry); !attached && req.kind == hostops.KindDeploy && !legacy {
+	if _, attached := m.attachedClient(entry); !attached && req.kind == hostops.KindDeploy {
 		// The deploy's detached-during-deploy rule. A restart proceeds without a
 		// channel: §6's attach-first arm attaches the host under this same held
 		// gate.
@@ -604,14 +547,7 @@ func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.
 		}); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		var target string
-		var targetErr error
-		if legacy {
-			target = legacyTarget
-		} else {
-			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
-			target, targetErr = resolvedDeployTarget(entry, facts.Home, launchForTarget)
-		}
+		target, targetErr := m.resolveDeployTargetForHost(ctx, entry, facts.Home, probe, m.willPushTarget(facts.OS, facts.Arch))
 		if targetErr != nil || target == "" {
 			return appwire.StaleEntry(appwire.StaleEntryBindingTarget, fmt.Sprintf(
 				"host %q: the deploy target this operation resolved no longer resolves: %v", entry.Name, targetErr))
@@ -622,14 +558,12 @@ func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.
 		if err := hostops.CheckTokenFactsAge(token, ops.EffectiveNow()); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		if !legacy {
-			if err := hostops.CheckTokenRunningState(token, hostops.TokenRunningState{
-				Version:          probe.Version,
-				Healthy:          probe.RunningHealthy,
-				ProcessStartTime: probe.ProcessStartTime,
-			}); err != nil {
-				return staleEntryWire(entry.Name, err)
-			}
+		if err := hostops.CheckTokenRunningState(token, hostops.TokenRunningState{
+			Version:          probe.Version,
+			Healthy:          probe.RunningHealthy,
+			ProcessStartTime: probe.ProcessStartTime,
+		}); err != nil {
+			return staleEntryWire(entry.Name, err)
 		}
 		return nil
 	}
@@ -715,7 +649,6 @@ type opWork struct {
 	probe       hubcore.HostRuntimeProbe
 	epoch       appwire.FencingEpoch
 	fingerprint string
-	gateFacts   sshconn.Preflight
 	release     func()
 }
 
@@ -890,6 +823,9 @@ type opPlan struct {
 	// post-drop failure retains startup recovery so an ad-hoc hub is not
 	// stranded.
 	inPlaceDispatched bool
+	// recoveredTarget carries the verified installed path returned by
+	// RecoverDeploymentForRestart when handing back an in-place restart.
+	recoveredTarget string
 }
 
 // planOperationRun is the plan an operation starts with, before either flow has
@@ -947,14 +883,26 @@ func (r *opRun) fail(err error) {
 	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
-func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) string {
-	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
-		return r.work.token.TargetPath
+func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) (string, error) {
+	target := strings.TrimSpace(r.work.token.TargetPath)
+	if !canUseInPlacePush && strings.TrimSpace(r.work.entry.EvenerPath) == "" {
+		launcher, verified, err := r.m.resolveManagedBackingLauncher(r.ctx, r.work.entry, plan.beforeProbe)
+		if err != nil {
+			return "", err
+		}
+		if verified {
+			if target != "" && !sameCleanPath(launcher, target) {
+				return "", fmt.Errorf("%w: confirmed deploy target %q does not match managed launcher %q",
+					errTargetPathMismatch, target, launcher)
+			}
+			target = launcher
+		}
 	}
-	if lp := launchPathForDeployTarget(canUseInPlacePush, plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
-		return r.work.token.TargetPath
+	if plan.restartFollows && !r.m.deployTargetMatchesRunning(r.ctx, r.work.entry, target, plan.beforeProbe) {
+		return "", fmt.Errorf("%w: host %q is running a hub from %q, which deploy target %q cannot update in place; update evener_path in Host Settings or stop the running hub before deploying",
+			errTargetPathMismatch, r.work.entry.Name, runningLaunchPath(plan.beforeProbe), target)
 	}
-	return ""
+	return target, nil
 }
 
 // deploy pushes the controller's build, then runs the planned restart when the
@@ -964,9 +912,6 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	m, id, entry := r.m, r.id, r.work.entry
 	if m.cfg.deployDisabled != nil && m.cfg.deployDisabled() {
 		return fmt.Errorf("%w: deploying is disabled on this controller (-no-deploy)", sshconn.ErrDeployDisabled)
-	}
-	if plan.strategy == appwire.HostDeployStrategyLegacySSHUpgrade {
-		return r.deployLegacy(plan, beforeMutation)
 	}
 	if err := beforeMutation(); err != nil {
 		return err
@@ -978,21 +923,22 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if !ok {
 		return hostDetachedRefusal(entry.Name)
 	}
-	canUseInPlacePush := m.willPushTarget(facts.OS, facts.Arch)
-	targetPath := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
-	var skipOwnerProbe bool
-	if plan.strategy == appwire.HostDeployStrategyRemoteInstaller {
-		// install.sh replaces targetPath itself rather than following a
-		// cross-prefix alias, so in-place restart is safe only when targetPath
-		// directly matches the serving hub's LaunchPath.
-		skipOwnerProbe = targetPath != "" && targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath)
-	} else {
-		skipOwnerProbe = canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
+	if plan.restartFollows && !probeSupportsInPlaceRestart(plan.beforeProbe) {
+		return fmt.Errorf("%w: host %q's running hub does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host",
+			sshconn.ErrEndpointMigration, entry.Name)
 	}
+	canUseInPlacePush := m.willPushTarget(facts.OS, facts.Arch)
+	targetPath, err := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
+	if err != nil {
+		return err
+	}
+	createImplicitDefaultDir := strings.TrimSpace(entry.EvenerPath) == "" &&
+		targetPath != "" && facts.Home != "" &&
+		sameCleanPath(targetPath, path.Join(facts.Home, ".local", "bin", "evener"))
 	spec := sshconn.DeployTargetSpec{
 		TargetPath:           targetPath,
+		CreateTargetDir:      createImplicitDefaultDir,
 		ExpectedVersion:      plan.targetVersion,
-		SkipOwnerProbe:       skipOwnerProbe,
 		PredecessorStartedAt: plan.beforeProbe.ProcessStartTime,
 	}
 	installing, installed := "pushing the controller's build", "the controller's build is installed and verified"
@@ -1006,7 +952,7 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 		spec.ExpectedGitSHA = buildinfo.GitSHA
 	}
 	m.recordProgress(id, installing)
-	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
+	installedTarget, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
 	if err != nil {
 		return err
 	}
@@ -1023,8 +969,19 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if err := beforeMutation(); err != nil {
 		return err
 	}
-	if skipOwnerProbe {
-		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, targetPath, beforeMutation); err != nil {
+	verifyTarget := strings.TrimSpace(installedTarget)
+	if !path.IsAbs(verifyTarget) {
+		verifyTarget = targetPath
+	}
+	if m.inPlaceInstalledTargetMatches(
+		r.ctx,
+		entry,
+		verifyTarget,
+		plan.beforeProbe.LaunchPath,
+		plan.beforeProbe.ResolvedLaunchPath,
+		plan.strategy != appwire.HostDeployStrategyRemoteInstaller && canUseInPlacePush,
+	) {
+		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, verifyTarget, beforeMutation, false); err != nil {
 			return err
 		} else if dispatched {
 			return nil
@@ -1032,82 +989,6 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	}
 	_, err = m.runRestartStep(r.ctx, id, entry, afterDeploy, beforeMutation)
 	return err
-}
-
-// deployLegacy heals a pre-endpoint host over SSH: installs the confirmed build
-// using the preflight facts captured under the gate (letting sshconn verify the
-// installed endpoint schema) and restarts through the legacy-predecessor-aware
-// SSH restart path.
-func (r *opRun) deployLegacy(plan *opPlan, beforeMutation func() error) error {
-	m, id, entry := r.m, r.id, r.work.entry
-	if err := beforeMutation(); err != nil {
-		return err
-	}
-	if m.cfg.deployHostWithSpec == nil && m.cfg.deployHost == nil {
-		return errors.New("this hub has no deploy step wired, so the operation cannot run")
-	}
-	spec := sshconn.DeployTargetSpec{
-		TargetPath:             r.work.token.TargetPath,
-		ExpectedVersion:        plan.targetVersion,
-		AllowChannelTip:        channelAllowsTipMove(plan.channel),
-		Channel:                plan.channel,
-		CheckChannelTip:        m.cfg.checkChannelTip,
-		SkipOwnerProbe:         true,
-		AllowLegacyPredecessor: true,
-	}
-	if plan.channel == "" {
-		spec.ExpectedGitSHA = buildinfo.GitSHA
-	}
-	m.recordProgress(id, "installing the legacy upgrade over SSH")
-	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, r.work.gateFacts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
-	if err != nil {
-		return err
-	}
-	if spec.AllowChannelTip && afterDeploy.Version != "" {
-		plan.targetVersion = afterDeploy.Version
-	}
-	m.recordProgress(id, "the legacy build is installed and serves the endpoint schema")
-	if !plan.restartFollows {
-		return nil
-	}
-	if err := beforeMutation(); err != nil {
-		return err
-	}
-	result, err := m.runLegacyRestartStep(r.ctx, id, entry, afterDeploy, beforeMutation)
-	if err != nil {
-		return err
-	}
-	applyRestartResult(plan, result)
-	return nil
-}
-
-func (m *hubHostManager) runLegacyRestartStep(ctx context.Context, id string, entry hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error) {
-	if m.cfg.restartLegacyHostWithResult == nil {
-		return sshconn.RestartResult{}, errors.New("this hub has no legacy restart step wired, so the operation cannot run")
-	}
-	m.recordProgress(id, "restarting the host")
-	result, err := m.cfg.restartLegacyHostWithResult(ctx, entry, facts, beforeMutation)
-	if err != nil {
-		return sshconn.RestartResult{}, err
-	}
-	m.recordProgress(id, "restart verified healthy")
-	return result, nil
-}
-
-// applyRestartResult folds the verified successor identity a restart reports
-// into the plan the post-operation refresh compares against.
-func applyRestartResult(plan *opPlan, result sshconn.RestartResult) {
-	if result.TargetVersion != "" {
-		plan.targetVersion = result.TargetVersion
-	}
-	switch {
-	case !result.StartedAt.IsZero():
-		plan.startedAt = result.StartedAt
-		plan.beforeProbe.ProcessStartTime = nil
-	case !result.ReplacedStartedAt.IsZero():
-		started := result.ReplacedStartedAt
-		plan.beforeProbe.ProcessStartTime = &started
-	}
 }
 
 func (m *hubHostManager) deploymentJournal(id string) *sshconn.DeploymentJournal {
@@ -1198,7 +1079,7 @@ func isRequestNotSent(err error) bool {
 // SSH fallback intact; accepted or ambiguous requests wait for channel loss and
 // report an uncertain outcome without blind SSH fallback when the bridge stays
 // open.
-func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, plan *opPlan, entry hostreg.Host, facts sshconn.Preflight, checkPath string, beforeMutation func() error) (bool, error) {
+func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, plan *opPlan, entry hostreg.Host, facts sshconn.Preflight, checkPath string, beforeMutation func() error, allowMissingProbeMetadata bool) (bool, error) {
 	if m.cfg.restartHub == nil {
 		return false, nil
 	}
@@ -1206,7 +1087,7 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, plan
 	if !attached || client == nil {
 		return false, nil
 	}
-	if !plan.beforeProbe.RestartSupported {
+	if !allowMissingProbeMetadata && !plan.beforeProbe.RestartSupported {
 		return false, nil
 	}
 	lost, ok := m.liveChannelLost(entry)
@@ -1318,18 +1199,23 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 			return err
 		}
 		if result != nil {
-			// The pending installation already authorized repair. Recovery has
-			// replaced its original predecessor under this persisted operation,
-			// not attached a predecessor that needs another restart. Keep that
-			// identity for the independent epoch-bearing post-reattach probe.
-			plan.beforeProbe.ProcessStartTime = nil
-			if !result.ReplacedStartedAt.IsZero() {
-				plan.beforeProbe.ProcessStartTime = &result.ReplacedStartedAt
-			}
 			plan.targetVersion = result.TargetVersion
-			plan.startedAt = result.StartedAt
-			plan.restartFollows = true
-			m.recordProgress(id, "the pending deployment was recovered and its replacement verified before attachment")
+			if result.NeedsInPlaceRestart {
+				plan.recoveredTarget = strings.TrimSpace(result.InstalledTarget)
+				m.recordProgress(id, "the pending deployment is verified on disk; restarting the running hub in place")
+			} else {
+				// The pending installation already authorized repair. Recovery has
+				// replaced its original predecessor under this persisted operation,
+				// not attached a predecessor that needs another restart. Keep that
+				// identity for the independent epoch-bearing post-reattach probe.
+				plan.beforeProbe.ProcessStartTime = nil
+				if !result.ReplacedStartedAt.IsZero() {
+					plan.beforeProbe.ProcessStartTime = &result.ReplacedStartedAt
+				}
+				plan.startedAt = result.StartedAt
+				plan.restartFollows = true
+				m.recordProgress(id, "the pending deployment was recovered and its replacement verified before attachment")
+			}
 		}
 	}
 	if plan.restartFollows {
@@ -1347,63 +1233,90 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 			}
 			return err
 		}
-		plan.beforeProbe = probe
-		inPlaceTarget := runningLaunchPath(probe)
-		restartTarget := strings.TrimSpace(entry.EvenerPath)
-		if restartTarget == "" {
-			restartTarget = inPlaceTarget
+		return r.restartProbedHost(plan, probe, beforeMutation, true)
+	}
+	return r.attachFirstRestart(plan, beforeMutation)
+}
+
+// restartProbedHost finishes a standalone restart once the host is attached and
+// probed: it prefers in-place evener/hub/restart over AppWire when supported
+// and matching the configured target, falling back to the SSH restart/start
+// step otherwise.
+func (r *opRun) restartProbedHost(plan *opPlan, probe hubcore.HostRuntimeProbe, beforeMutation func() error, attachOnDrop bool) error {
+	m, id, entry := r.m, r.id, r.work.entry
+	plan.beforeProbe = probe
+	inPlaceTarget := runningLaunchPath(probe)
+	restartTarget := strings.TrimSpace(entry.EvenerPath)
+	if restartTarget == "" {
+		restartTarget = inPlaceTarget
+	}
+	targetMatches := false
+	if plan.recoveredTarget != "" {
+		targetMatches = m.inPlaceInstalledTargetMatches(r.ctx, entry, plan.recoveredTarget, probe.LaunchPath, probe.ResolvedLaunchPath, false)
+	} else {
+		targetMatches = m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath)
+	}
+	hasExplicitTarget := strings.TrimSpace(entry.EvenerPath) != "" || plan.recoveredTarget != ""
+	if probeSupportsInPlaceRestart(probe) && !targetMatches && hasExplicitTarget {
+		wantTarget := strings.TrimSpace(entry.EvenerPath)
+		if plan.recoveredTarget != "" {
+			wantTarget = plan.recoveredTarget
 		}
-		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath) {
-			if facts, ok := m.attachedFactsFor(entry.Name); ok {
-				serviceManaged := false
-				if m.cfg.isServiceManaged != nil {
-					checkHost := entry
+		return fmt.Errorf("%w: host %q is running a hub from %q, which does not match target %q; update evener_path in Host Settings or stop the running hub before restarting",
+			errTargetPathMismatch, entry.Name, inPlaceTarget, wantTarget)
+	}
+	// Older hubs such as v0.3.34 implement evener/hub/restart but omit
+	// launchPath and restartSupported from evener/host/running. For a
+	// standalone Restart of a verified attached endpoint with no explicit
+	// evener_path override and no pending deployment target, try the AppWire
+	// restart RPC directly and fall back if the peer reports it unsupported.
+	allowMissingProbeMetadata := !hasExplicitTarget && plan.targetVersion == "" &&
+		inPlaceTarget == "" && !probe.RestartSupported
+	if m.cfg.restartHub != nil && m.cfg.channelLost != nil &&
+		((inPlaceTarget != "" && probe.RestartSupported && targetMatches) || allowMissingProbeMetadata) {
+		if facts, ok := m.attachedFactsFor(entry.Name); ok {
+			if m.cfg.checkInstalledProtocol != nil {
+				checkHost := entry
+				if inPlaceTarget != "" {
 					checkHost.EvenerPath = inPlaceTarget
-					managed, err := m.cfg.isServiceManaged(r.ctx, checkHost, facts)
-					if err != nil {
-						return fmt.Errorf("%w: %w", sshconn.ErrRestart, err)
-					}
-					serviceManaged = managed
 				}
-				if !serviceManaged {
-					if m.cfg.checkInstalledProtocol != nil {
-						checkHost := entry
-						checkHost.EvenerPath = inPlaceTarget
-						stagedVersion, err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts)
-						if err != nil {
-							return err
-						}
-						if plan.targetVersion == "" && stagedVersion != "" {
-							plan.targetVersion = stagedVersion
-						}
-					}
-					if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, facts, inPlaceTarget, beforeMutation); err != nil {
-						return err
-					} else if dispatched {
-						return nil
-					}
+				stagedVersion, err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts)
+				if err != nil {
+					return err
+				}
+				if plan.targetVersion == "" && stagedVersion != "" {
+					plan.targetVersion = stagedVersion
 				}
 			}
+			if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, facts, inPlaceTarget, beforeMutation, allowMissingProbeMetadata); err != nil {
+				return err
+			} else if dispatched {
+				return nil
+			}
 		}
+	}
+	if attachOnDrop {
 		if _, stillAttached := m.attachedClient(entry); !stillAttached {
 			return r.attachFirstRestart(plan, beforeMutation)
 		}
-		if err := beforeMutation(); err != nil {
-			return err
-		}
-		facts, ok := m.attachedFactsFor(entry.Name)
-		if !ok {
+	}
+	if err := beforeMutation(); err != nil {
+		return err
+	}
+	facts, ok := m.attachedFactsFor(entry.Name)
+	if !ok {
+		if attachOnDrop {
 			return r.attachFirstRestart(plan, beforeMutation)
 		}
-		target, err := m.runRestartStep(r.ctx, id, entry, facts, beforeMutation)
-		if err != nil {
-			return err
-		}
-		plan.targetVersion = target
-		plan.restartFollows = true
-		return nil
+		return hostDetachedRefusal(entry.Name)
 	}
-	return r.attachFirstRestart(plan, beforeMutation)
+	target, err := m.runRestartStep(r.ctx, id, entry, facts, beforeMutation)
+	if err != nil {
+		return err
+	}
+	plan.targetVersion = target
+	plan.restartFollows = true
+	return nil
 }
 
 // attachFirstRestart is §6's attach-first arm: a restart with no usable
@@ -1417,6 +1330,7 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 // that records no failure — so a failed probe or restart cannot strand it.
 func (r *opRun) attachFirstRestart(plan *opPlan, beforeMutation func() error) error {
 	m, id, entry := r.m, r.id, r.work.entry
+	attachedNow := false
 	if _, attached := m.attachedClient(entry); !attached {
 		h, err := m.attachOperationChannel(r.ctx, id, entry,
 			"attach-first: the host had no usable attached channel, so the restart attaches it under the held host gate", true)
@@ -1428,6 +1342,20 @@ func (r *opRun) attachFirstRestart(plan *opPlan, beforeMutation func() error) er
 		if err != nil {
 			return err
 		}
+		attachedNow = true
+	}
+	if attachedNow && m.cfg.channelBootstrapped != nil {
+		if m.cfg.channelBootstrapped(entry.Name) {
+			// Starting a stopped hub satisfied Restart: no running predecessor
+			// existed to replace, and bootstrap already verified endpoint startup.
+			// Leave startedAt unset so verify() checks health and expected build
+			// over AppWire without comparing endpoint StartedAt against AppWire
+			// ProcessStartTime (older builds such as v0.3.34 sample them separately).
+			plan.startedAt = time.Time{}
+			plan.restartFollows = false
+			m.recordProgress(id, "the stopped hub was started and attached; verifying")
+			return nil
+		}
 	}
 	// Restart has no pre-operation probe step of its own (no token, no
 	// plan), so the worker takes the "pre-operation probe" value the
@@ -1437,17 +1365,7 @@ func (r *opRun) attachFirstRestart(plan *opPlan, beforeMutation func() error) er
 	if err != nil {
 		return err
 	}
-	plan.beforeProbe = probe
-	facts, ok := m.attachedFactsFor(entry.Name)
-	if !ok {
-		return hostDetachedRefusal(entry.Name)
-	}
-	plan.targetVersion, err = m.runRestartStep(r.ctx, id, entry, facts, beforeMutation)
-	if err != nil {
-		return err
-	}
-	plan.restartFollows = true
-	return nil
+	return r.restartProbedHost(plan, probe, beforeMutation, false)
 }
 
 // verify finishes an operation whose irreversible steps ran: the operation-owned

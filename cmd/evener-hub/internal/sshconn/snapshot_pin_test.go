@@ -49,22 +49,26 @@ func TestRestartHubPinsSnapshotBuildFromBuildChannel(t *testing.T) {
 
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	newManager := func(body string) *Manager {
-		fr, _ := supervisorRestartRunner(nil, func(int) ([]byte, error) { return []byte(body), nil })
-		run := fr.runFn
+		fr := &fakeRunner{}
 		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if strings.Contains(strings.Join(argv, " "), "launch-check") {
+			switch classifyRemote(argv) {
+			case opLaunchCheck:
 				return launchContract("newsha"), nil
+			case opCommandLookup:
+				return []byte("/opt/evener/bin/evener\n"), nil
+			default:
+				return cannedRun(nil)(ctx, argv, stdin)
 			}
-			return run(ctx, argv, stdin)
 		}
-		modelLegacySelectedProcess(t, fr, host)
+		ep := modelEndpoint(t, fr, "newsha", body)
+		ep.stopped = true
 		return newTestManager(t, testRegistry(t, host), fr, Options{
 			controllerVersionOverride: "newsha",
 			sleep:                     func(context.Context, time.Duration) error { return nil },
 		})
 	}
 
-	_, err := newManager(`{"version":"newsha","backend_git_sha":"othersha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`).
+	_, err := newManager("othersha").
 		RestartForOperation(context.Background(), host, Preflight{OS: "linux"}, nil)
 	if !errors.Is(err, ErrRestart) {
 		t.Fatalf("err = %v, want ErrRestart (the version matched but the commit did not)", err)
@@ -73,7 +77,7 @@ func TestRestartHubPinsSnapshotBuildFromBuildChannel(t *testing.T) {
 		t.Fatalf("error does not name the mismatched build identity: %v", err)
 	}
 
-	if _, err := newManager(`{"version":"newsha","backend_git_sha":"expectedsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`).
+	if _, err := newManager("expectedsha").
 		RestartForOperation(context.Background(), host, Preflight{OS: "linux"}, nil); err != nil {
 		t.Fatalf("restartHub: %v (a matching snapshot commit must verify)", err)
 	}
@@ -89,22 +93,22 @@ func TestFirstAttachBootstrapPinsSnapshotBuild(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 	for _, tc := range []struct {
 		name    string
-		body    string
+		sha     string
 		wantErr bool
 	}{
 		{
 			name:    "a different backend_git_sha is not a healthy start",
-			body:    `{"version":"newsha","backend_git_sha":"othersha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`,
+			sha:     "othersha",
 			wantErr: true,
 		},
 		{
 			name:    "an empty backend_git_sha is not a healthy start",
-			body:    `{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`,
+			sha:     "",
 			wantErr: true,
 		},
 		{
 			name:    "the controller's commit verifies the start",
-			body:    `{"version":"newsha","backend_git_sha":"expectedsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`,
+			sha:     "expectedsha",
 			wantErr: false,
 		},
 	} {
@@ -132,26 +136,21 @@ func TestFirstAttachBootstrapPinsSnapshotBuild(t *testing.T) {
 					return nil, nil
 				case strings.Contains(joined, "test -d /opt/evener/bin"):
 					return nil, nil
-				case strings.Contains(joined, "api/health"):
-					if !launched {
-						return nil, errors.New("curl: (7) Failed to connect")
-					}
-					return []byte(tc.body), nil
-				case strings.Contains(joined, "list-units"):
-					return nil, nil // no supervisor: the ad hoc start path
-				case strings.Contains(joined, "lsof -ti :9180"):
-					return []byte(noListenerMarker + "\n"), nil
 				case strings.Contains(joined, "evener_resolve /opt/evener/bin/evener"):
 					return []byte("/opt/evener/bin/evener\n"), nil
-				case strings.Contains(joined, "nohup"):
-					launched = true
-					return nil, nil
 				default:
 					return nil, fmt.Errorf("unexpected remote command: %v", argv)
 				}
 			}, startFn: goodStartFn(t)}
-			fixture := modelLegacySelectedProcess(t, fr, host)
-			fixture.adhoc = true
+			ep := modelEndpoint(t, fr, "newsha", tc.sha)
+			ep.stopped = true
+			innerRun := fr.runFn
+			fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+				if classifyRemote(argv) == opRelaunch {
+					launched = true
+				}
+				return innerRun(ctx, argv, stdin)
+			}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{
 				controllerVersionOverride: "newsha",
 				BuildBinary:               writeStageBinary,

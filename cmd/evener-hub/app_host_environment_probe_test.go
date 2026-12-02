@@ -52,7 +52,6 @@ func TestHostRestartFixtureEnvironmentProbeAllowlists(t *testing.T) {
 		name, want string
 		runner     sshconn.Runner
 	}{
-		{"restart-recovery", "HOME=/home/ops\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n", &restartRecoveryRunner{}},
 		{"probe", "HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n", &probeFakeRunner{}},
 		{"attached-update", "HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n", &attachedUpdateRunner{}},
 	} {
@@ -68,18 +67,5 @@ func TestHostRestartFixtureEnvironmentProbeAllowlists(t *testing.T) {
 				t.Fatalf("unknown command lost strict refusal: %v", err)
 			}
 		})
-	}
-}
-
-func TestHostRestartFixtureDirectoryProbe(t *testing.T) {
-	runner := &restartRecoveryRunner{}
-	argv := []string{"ssh", "--", "host", "CDPATH='' cd -P -- /home/ops && pwd -P"}
-	out, err := runner.Run(t.Context(), argv, nil)
-	if err != nil || string(out) != "/home/ops\n" {
-		t.Fatalf("physical fixture cwd=%q err=%v", out, err)
-	}
-	argv[len(argv)-1] = "CDPATH='' cd -P -- /home/other && pwd -P"
-	if _, err := runner.Run(t.Context(), argv, nil); err == nil || !strings.Contains(err.Error(), "unexpected remote command") {
-		t.Fatalf("different cwd lost strict refusal: %v", err)
 	}
 }

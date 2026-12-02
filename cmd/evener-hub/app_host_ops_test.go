@@ -77,7 +77,12 @@ func planTestFacts(host hostreg.Host) hubcore.HostPlanFacts {
 
 // planTestProbe is the running-state probe the happy path plans from.
 func planTestProbe() hubcore.HostRuntimeProbe {
-	return hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true}
+	return hubcore.HostRuntimeProbe{
+		Version:          "v0.9.0",
+		RunningHealthy:   true,
+		LaunchPath:       planTestHost().EvenerPath,
+		RestartSupported: true,
+	}
 }
 
 // planSeams is the test's control over the plan's seams: nil fields take the
@@ -521,6 +526,65 @@ func TestHostPlanRefusesDriftAndConcurrentTerminalOp(t *testing.T) {
 	})
 }
 
+// TestPlanRefusesRestartRequiredDeployWithoutAppWireRestartEvidence proves that
+// Plan refuses a Deploy+restart token before any write when the attached
+// running hub omits AppWire restart evidence (such as v0.3.34), while still
+// allowing a deploy-only plan when no restart is required.
+func TestPlanRefusesRestartRequiredDeployWithoutAppWireRestartEvidence(t *testing.T) {
+	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+
+	t.Run("restart-required plan refuses with OldRemoteBinary and mints no token", func(t *testing.T) {
+		entry := planTestHost()
+		configPath := filepath.Join(t.TempDir(), "hub.toml")
+		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{entry})), 0o600); err != nil {
+			t.Fatalf("write hub.toml: %v", err)
+		}
+		m, store, _ := planTestManager(t, configPath, []hostreg.Host{entry}, planSeams{
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				return hubcore.HostRuntimeProbe{
+					Version:          "v0.3.34",
+					RunningHealthy:   true,
+					ProcessStartTime: &before,
+				}, nil
+			},
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration {
+			t.Fatalf("Plan = (%+v, %v), want endpoint-migration no-token", res, err)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
+			t.Fatalf("diagnostic = %+v, want %q", res.Diagnostic, appwire.HostDiagnosticCodeOldRemoteBinary)
+		}
+		if _, ok := store.OutstandingToken(entry.Name); ok {
+			t.Fatal("Plan minted a deploy token for a hub lacking AppWire restart evidence")
+		}
+	})
+
+	t.Run("deploy-only plan remains allowed when no restart is required", func(t *testing.T) {
+		origSHA, origDirty := buildinfo.GitSHA, buildinfo.GitDirty
+		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty = origSHA, origDirty })
+		buildinfo.GitSHA, buildinfo.GitDirty = "1234567", ""
+		entry := planTestHost()
+		configPath := filepath.Join(t.TempDir(), "hub.toml")
+		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{entry})), 0o600); err != nil {
+			t.Fatalf("write hub.toml: %v", err)
+		}
+		m, _, _ := planTestManager(t, configPath, []hostreg.Host{entry}, planSeams{
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				return hubcore.HostRuntimeProbe{
+					Version:          buildinfo.Version(),
+					RunningHealthy:   true,
+					ProcessStartTime: &before,
+				}, nil
+			},
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || res.HostPlanPlanned == nil || res.Plan.RestartFollows {
+			t.Fatalf("deploy-only Plan = (%+v, %v), want planned with RestartFollows=false", res, err)
+		}
+	})
+}
+
 // TestHostPlanRefusesRemoteOriginAndUnknownNames directly pins the two
 // refusals every host-management method owes: the origin guard and the unknown
 // name.
@@ -856,7 +920,7 @@ func TestHostPlanCarriesTheProbedProcessStartTimePrecisely(t *testing.T) {
 	}
 }
 
-func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
+func TestHostPlanDriftDisabledAndDiagnostics(t *testing.T) {
 	newPlanManager := func(t *testing.T, host hostreg.Host, seams planSeams) (*hubHostManager, *hostops.Store) {
 		t.Helper()
 		configPath := filepath.Join(t.TempDir(), "hub.toml")
@@ -882,7 +946,7 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 		}
 	})
 
-	t.Run("controller on-disk drift refuses own-executable push with restart-controller heal", func(t *testing.T) {
+	t.Run("controller on-disk drift refuses own-executable push with controller-restart-required diagnostic", func(t *testing.T) {
 		m, _ := newPlanManager(t, planTestHost(), planSeams{})
 		m.cfg.pushesOwnExecutable = func() bool { return true }
 		m.cfg.controllerRestartPending = func() bool { return true }
@@ -891,11 +955,10 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 			t.Fatalf("Plan = (%+v, %v), want no-token", res, err)
 		}
 		if res.StaleFacts.Reason != appwire.HostPlanReasonControllerRestartRequired || res.Terminal {
-			t.Fatalf("no-token = %+v, want healable controller-restart-required", res.HostPlanNoToken)
+			t.Fatalf("no-token = %+v, want retryable controller-restart-required", res.HostPlanNoToken)
 		}
-		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeControllerRestartRequired ||
-			res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindRestartController {
-			t.Fatalf("diagnostic = %+v, want controller-restart-required + restart-controller heal", res.Diagnostic)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeControllerRestartRequired || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want controller-restart-required diagnostic", res.Diagnostic)
 		}
 
 		// Explicit -deploy-binary (pushesOwnExecutable == false) is not blocked by controller disk drift.
@@ -922,7 +985,7 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 		}
 	})
 
-	t.Run("detached host with retained old-remote-binary attach diagnostic refuses with upgrade-legacy-binary heal and zero dials", func(t *testing.T) {
+	t.Run("detached host with retained old-remote-binary attach diagnostic refuses with endpoint-migration and zero dials", func(t *testing.T) {
 		factsCalled := false
 		host := planTestHost()
 		m, _ := newPlanManager(t, host, planSeams{
@@ -945,11 +1008,10 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 			t.Fatal("Plan dialed facts for a detached host with a retained old-remote-binary diagnostic")
 		}
 		if res.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration || res.StaleFacts.Attached || res.Terminal {
-			t.Fatalf("no-token = %+v, want detached healable endpoint-migration", res.HostPlanNoToken)
+			t.Fatalf("no-token = %+v, want detached endpoint-migration", res.HostPlanNoToken)
 		}
-		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary ||
-			res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindUpgradeLegacyBinary {
-			t.Fatalf("diagnostic = %+v, want old-remote-binary + upgrade-legacy-binary", res.Diagnostic)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want old-remote-binary diagnostic", res.Diagnostic)
 		}
 
 		// Retiring that generation drops the stale pre-edit diagnostic.
@@ -962,7 +1024,7 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 	})
 }
 
-func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
+func TestHostPlanTargetPathMismatch(t *testing.T) {
 	newPlanManager := func(t *testing.T, host hostreg.Host, probe hubcore.HostRuntimeProbe, factsErr error, resolveFn func(context.Context, hostreg.Host, string) (string, error)) (*hubHostManager, *hostops.Store) {
 		t.Helper()
 		configPath := filepath.Join(t.TempDir(), "hub.toml")
@@ -984,7 +1046,7 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		return m, store
 	}
 
-	t.Run("configured evener_path differing from running hub offers adopt-running-path", func(t *testing.T) {
+	t.Run("configured evener_path differing from running hub reports evener-path-mismatch", func(t *testing.T) {
 		host := planTestHost()
 		host.EvenerPath = "/opt/old/bin/evener"
 		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
@@ -1008,16 +1070,14 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 			t.Fatalf("Plan = (%+v, %v), want no-token", res, err)
 		}
 		if res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch || res.Terminal {
-			t.Fatalf("no-token = %+v, want healable target-path-mismatch", res.HostPlanNoToken)
+			t.Fatalf("no-token = %+v, want target-path-mismatch", res.HostPlanNoToken)
 		}
-		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
-			res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
-			res.Diagnostic.Heal.TargetPath != "/Users/jesse/.local/bin/evener" {
-			t.Fatalf("diagnostic = %+v, want adopt-running-path /Users/jesse/.local/bin/evener", res.Diagnostic)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want evener-path-mismatch diagnostic", res.Diagnostic)
 		}
 	})
 
-	t.Run("direct managed backing launch refuses with edit-host instead of adopting bare backing path", func(t *testing.T) {
+	t.Run("direct managed backing launch reports evener-path-mismatch", func(t *testing.T) {
 		const backing = "/Users/jesse/.local/share/evener/bin/evener"
 		host := planTestHost()
 		host.EvenerPath = "/opt/other/bin/evener"
@@ -1034,12 +1094,12 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
 			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch", res, err)
 		}
-		if res.Diagnostic == nil || res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
-			t.Fatalf("heal = %+v, want edit-host (must not adopt bare managed backing path)", res.Diagnostic)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want evener-path-mismatch", res.Diagnostic)
 		}
 	})
 
-	t.Run("custom-named running binary refuses with edit-host instead of adopt-running-path", func(t *testing.T) {
+	t.Run("custom-named running binary reports evener-path-mismatch", func(t *testing.T) {
 		host := planTestHost()
 		host.EvenerPath = "/opt/evener/bin/evener"
 		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
@@ -1055,8 +1115,8 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
 			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch", res, err)
 		}
-		if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
-			t.Fatalf("heal = %+v, want edit-host for custom basename", res.Diagnostic.Heal)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want evener-path-mismatch for custom basename", res.Diagnostic)
 		}
 	})
 
@@ -1079,9 +1139,8 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
 			t.Fatalf("Plan(dangling symlink ErrEndpointMigration) = (%+v, %v), want target-path-mismatch", res, err)
 		}
-		if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
-			res.Diagnostic.Heal.TargetPath != "/Users/jesse/.local/bin/evener" {
-			t.Fatalf("heal = %+v, want adopt-running-path /Users/jesse/.local/bin/evener", res.Diagnostic.Heal)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want evener-path-mismatch", res.Diagnostic)
 		}
 	})
 
@@ -1113,14 +1172,12 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
 			t.Fatalf("Plan(custom-named evener_path with installable running hub) = (%+v, %v), want target-path-mismatch", res, err)
 		}
-		if res.Diagnostic == nil || res.Diagnostic.Heal == nil ||
-			res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
-			res.Diagnostic.Heal.TargetPath != runningLauncher {
-			t.Fatalf("heal = %+v, want adopt-running-path %q", res.Diagnostic, runningLauncher)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want evener-path-mismatch", res.Diagnostic)
 		}
 
 		// When the hub actually serves from the custom-named binary itself,
-		// keep the basename refusal (target-missing-prereq with edit-host).
+		// keep the basename refusal (target-missing-prereq with invalid-host-config).
 		mSame, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
 			Version:            "v0.3.36",
 			RunningHealthy:     true,
@@ -1134,8 +1191,8 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if err != nil || sameRes.HostPlanNoToken == nil || sameRes.StaleFacts.Reason != appwire.HostPlanReasonTargetMissingPrereq {
 			t.Fatalf("Plan(custom-named evener_path matching running hub) = (%+v, %v), want target-missing-prereq", sameRes, err)
 		}
-		if sameRes.Diagnostic == nil || sameRes.Diagnostic.Heal == nil || sameRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
-			t.Fatalf("heal(matching custom-named hub) = %+v, want edit-host", sameRes.Diagnostic)
+		if sameRes.Diagnostic == nil || sameRes.Diagnostic.Code != appwire.HostDiagnosticCodeInvalidHostConfig || sameRes.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic(matching custom-named hub) = %+v, want invalid-host-config", sameRes.Diagnostic)
 		}
 	})
 
@@ -1158,7 +1215,7 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		}
 	})
 
-	t.Run("dangling configured launcher matching modern probe launchPath with empty resolvedLaunchPath offers edit-host instead of legacy upgrade", func(t *testing.T) {
+	t.Run("dangling configured launcher matching modern probe launchPath with empty resolvedLaunchPath reports target-path-mismatch instead of old-remote-binary", func(t *testing.T) {
 		const launcher = "/Users/jesse/.local/bin/evener"
 		host := planTestHost()
 		host.EvenerPath = launcher
@@ -1175,8 +1232,8 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
 			t.Fatalf("Plan(dangling configured launcher) = (%+v, %v), want target-path-mismatch", res, err)
 		}
-		if res.Diagnostic == nil || res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
-			t.Fatalf("heal(dangling configured launcher) = %+v, want edit-host", res.Diagnostic)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic(dangling configured launcher) = %+v, want evener-path-mismatch", res.Diagnostic)
 		}
 
 		// Same case with a tilde-prefixed evener_path ("~/.local/bin/evener"):
@@ -1199,14 +1256,14 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if err != nil || tildeRes.HostPlanNoToken == nil || tildeRes.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
 			t.Fatalf("Plan(tilde dangling configured launcher) = (%+v, %v), want target-path-mismatch", tildeRes, err)
 		}
-		if tildeRes.Diagnostic == nil || tildeRes.Diagnostic.Heal == nil || tildeRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
-			t.Fatalf("heal(tilde dangling configured launcher) = %+v, want edit-host", tildeRes.Diagnostic)
+		if tildeRes.Diagnostic == nil || tildeRes.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch || tildeRes.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic(tilde dangling configured launcher) = %+v, want evener-path-mismatch", tildeRes.Diagnostic)
 		}
 		if resolvedArg != "~/.local/bin/evener" {
 			t.Fatalf("resolveRemotePath arg = %q, want configured spelling %q", resolvedArg, "~/.local/bin/evener")
 		}
 
-		// A peer that lacks the running probe keeps its legacy upgrade offer.
+		// A peer that lacks the running probe keeps the old-remote-binary diagnostic.
 		mLegacy, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{}, sshconn.ErrEndpointMigration, func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
 			return "", sshconn.ErrRemotePathMissing
 		})
@@ -1217,8 +1274,8 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if err != nil || legacyRes.HostPlanNoToken == nil || legacyRes.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration {
 			t.Fatalf("Plan(legacy peer without running probe) = (%+v, %v), want endpoint-migration", legacyRes, err)
 		}
-		if legacyRes.Diagnostic == nil || legacyRes.Diagnostic.Heal == nil || legacyRes.Diagnostic.Heal.Kind != appwire.HostHealKindUpgradeLegacyBinary {
-			t.Fatalf("heal(legacy peer) = %+v, want upgrade-legacy-binary", legacyRes.Diagnostic)
+		if legacyRes.Diagnostic == nil || legacyRes.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary || legacyRes.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic(legacy peer) = %+v, want old-remote-binary", legacyRes.Diagnostic)
 		}
 	})
 }

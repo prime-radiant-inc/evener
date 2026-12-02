@@ -124,8 +124,15 @@ func (h *freshInstallerHost) runner(t *testing.T) *fakeRunner {
 		}
 		return goodStartFn(t)(ctx, argv, stderr)
 	}
-	selected := modelSelectedProcess(t, fr, runTarget, h.installedVersion, h.installedVersion)
-	selected.stopped, selected.adhoc = true, true
+	ep := modelEndpoint(t, fr, h.installedVersion, "")
+	ep.stopped = true
+	innerRun := fr.runFn
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		if classifyRemote(argv) == opRelaunch {
+			h.relaunched = true
+		}
+		return innerRun(ctx, argv, stdin)
+	}
 	return fr
 }
 
@@ -257,38 +264,31 @@ func TestEnsureUpgradeToMovedSnapshotTipRestartsOnTheInstalledCommit(t *testing.
 	diskVersion, diskProtocol := "old-build", "evener-appwire-v5"
 	runningVersion := "old-build"
 	restarted := false
-	fr, selected := deployRunnerForFixture(t, hostOS, hostArch, func(int) ([]byte, error) {
+	fr, ep := deployRunnerForFixture(t, hostOS, hostArch, func(int) ([]byte, error) {
 		return []byte(fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, diskProtocol, diskVersion)), nil
 	}, func(int) ([]byte, error) {
-		started := "2026-01-01T00:00:00Z"
-		if restarted {
-			started = "2026-01-02T00:00:00Z"
+		if !restarted {
+			return nil, errors.New("stopped")
 		}
-		return []byte(fmt.Sprintf(`{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":%q}`, runningVersion, started)), nil
+		return []byte(fmt.Sprintf(`{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":"2026-01-02T00:00:00Z"}`, runningVersion)), nil
 	})
+	_ = ep
 	base := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		switch classifyRemote(argv) {
 		case opBinaryInstall:
 			diskVersion, diskProtocol = "29e22a5", appwire.ProtocolVersion
-		case opSystemdRestart:
+		case opRelaunch:
 			restarted = true
 			runningVersion = "29e22a5"
-		case opLaunchdKick:
-			restarted = true
-			runningVersion = "29e22a5"
-			selected.mutated = true
-			return nil, nil
 		}
 		return base(ctx, argv, stdin)
 	}
 	attempts := 0
 	fr.startFn = func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
 		attempts++
-		if attempts == 1 {
-			return initializeReplyBridge(func(request appwire.Request) appwire.Message {
-				return appwire.ErrorMessage(request.ID, legacyIncompatibleRefusal("evener-appwire-v5"))
-			}), nil
+		if !restarted {
+			return nil, errors.New("stopped")
 		}
 		return goodStartFn(t)(ctx, argv, stderr)
 	}
@@ -307,8 +307,8 @@ func TestEnsureUpgradeToMovedSnapshotTipRestartsOnTheInstalledCommit(t *testing.
 	if err != nil || ch == nil {
 		t.Fatalf("Ensure: channel=%v err=%v (the moved tip the installer fetched must be the expected serving build)", ch, err)
 	}
-	if !restarted || attempts != 2 {
-		t.Fatalf("restarted=%t attempts=%d, want one upgrade restart and a post-restart attach", restarted, attempts)
+	if !restarted || attempts != 1 {
+		t.Fatalf("restarted=%t attempts=%d, want one upgrade start and attach", restarted, attempts)
 	}
 }
 
@@ -327,37 +327,30 @@ func TestEnsureUpgradeRecoversAfterTransientChannelTipLookupFailure(t *testing.T
 	diskVersion, diskProtocol := "old-build", "evener-appwire-v5"
 	runningVersion := "old-build"
 	installs, restarted := 0, false
-	fr, selected := deployRunnerForFixture(t, hostOS, hostArch, func(int) ([]byte, error) {
+	fr, ep := deployRunnerForFixture(t, hostOS, hostArch, func(int) ([]byte, error) {
 		return []byte(fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, diskProtocol, diskVersion)), nil
 	}, func(int) ([]byte, error) {
-		started := "2026-01-01T00:00:00Z"
-		if restarted {
-			started = "2026-01-02T00:00:00Z"
+		if !restarted {
+			return nil, errors.New("stopped")
 		}
-		return []byte(fmt.Sprintf(`{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":%q}`, runningVersion, started)), nil
+		return []byte(fmt.Sprintf(`{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":"2026-01-02T00:00:00Z"}`, runningVersion)), nil
 	})
+	_ = ep
 	base := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		switch classifyRemote(argv) {
 		case opBinaryInstall:
 			installs++
 			diskVersion, diskProtocol = "29e22a5", appwire.ProtocolVersion
-		case opSystemdRestart:
+		case opRelaunch:
 			restarted = true
 			runningVersion = "29e22a5"
-		case opLaunchdKick:
-			restarted = true
-			runningVersion = "29e22a5"
-			selected.mutated = true
-			return nil, nil
 		}
 		return base(ctx, argv, stdin)
 	}
 	fr.startFn = func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
 		if !restarted {
-			return initializeReplyBridge(func(request appwire.Request) appwire.Message {
-				return appwire.ErrorMessage(request.ID, legacyIncompatibleRefusal("evener-appwire-v5"))
-			}), nil
+			return nil, errors.New("stopped")
 		}
 		return goodStartFn(t)(ctx, argv, stderr)
 	}

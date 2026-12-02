@@ -68,8 +68,7 @@ func TestPathConsumerBytes(t *testing.T) {
 			return m.resolveDeployOrCreateTarget(t.Context(), host, filepath.Join(home, "new "))
 		}, filepath.Join(home, "new ")},
 		{"PATH", func() (string, error) { return m.evenerOnPath(t.Context(), host) }, filepath.Join(home, "evener")},
-		{"executable-name", func() (string, error) { return m.resolveExecutableName(t.Context(), host, "evener") }, filepath.Join(home, "evener")},
-		{"expected-executable", func() (string, error) { return m.expectedHubExecutable(t.Context(), host) }, filepath.Join(home, "evener")},
+		{"start-target", func() (string, error) { return m.startExecutableTarget(t.Context(), host) }, filepath.Join(home, "evener")},
 		{"installer-default", func() (string, error) { return m.installerDefaultForPreflight(t.Context(), host) }, filepath.Join(home, ".local", "bin", "evener")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,18 +142,6 @@ func TestPathConsumerBytes(t *testing.T) {
 			t.Fatalf("target=%q err=%v", target, err)
 		}
 	})
-	for _, name := range []string{filepath.Join(home, "log  with") + "\ttabs ", filepath.Join(home, "plain")} {
-		t.Run("log", func(t *testing.T) {
-			if err := os.WriteFile(name, []byte("log"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			data := fmt.Appendf(nil, "evener 4242 dev 1w REG 1,2 123 456 %s\nevener 4242 dev 2w REG 1,2 123 456 %s\n", name, name)
-			got, ok := parseLogPath(data)
-			if !ok || got != name {
-				t.Fatalf("log=%q ok=%t want=%q", got, ok, name)
-			}
-		})
-	}
 }
 
 func TestPathConsumerOutputFraming(t *testing.T) {
@@ -179,8 +166,7 @@ func TestPathConsumerOutputFraming(t *testing.T) {
 				{"deploy", func() (string, error) { return m.resolveDeployTarget(t.Context(), host, "/alias") }},
 				{"remote", func() (string, error) { return m.resolveRemotePath(t.Context(), host, "/alias") }},
 				{"PATH", func() (string, error) { return m.evenerOnPath(t.Context(), host) }},
-				{"executable-name", func() (string, error) { return m.resolveExecutableName(t.Context(), host, "evener") }},
-				{"expected", func() (string, error) { return m.expectedHubExecutable(t.Context(), host) }},
+				{"start-target", func() (string, error) { return m.startExecutableTarget(t.Context(), host) }},
 				{"installer-default", func() (string, error) { return m.installerDefaultForPreflight(t.Context(), host) }},
 			} {
 				t.Run(tc.name, func(t *testing.T) {

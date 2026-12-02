@@ -19,9 +19,9 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 			host := hostreg.Host{Name: "alpha", SSH: "fixture.invalid", EvenerPath: "/opt/evener/bin/evener"}
 			launches, attaches, recorded, finished := 0, 0, 0, 0
 			attachBoundary := errors.New("fixture attach boundary")
-			launch := "CDPATH='' cd -P -- /home/dev || exit; unset HOME XDG_CONFIG_HOME XDG_STATE_HOME EVENER_HUB_LISTEN_ADDR; export HOME=/home/dev; nohup /opt/evener/bin/evener hub </dev/null >/dev/null 2>&1 &"
+			launch := detachedStartCommand([]string{"/opt/evener/bin/evener", "hub"})
 			base := cannedRun(nil)
-			var f *selectedProcessFixture
+			var f *endpointFixture
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
 				if sshRemoteCommand(argv) == launch {
 					launches++
@@ -29,7 +29,7 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 						t.Fatal("background mutation preceded recorder")
 					}
 					if mode == "completed-successor" {
-						f.stopped, f.mutated = false, true
+						f.stopped, f.started = false, true
 					}
 					return nil, errReplacementFixture
 				}
@@ -38,11 +38,26 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 				attaches++
 				return nil, attachBoundary
 			}}
-			f = modelSelectedProcess(t, fr, host.EvenerPath, "dev", "dev")
-			f.stopped, f.adhoc = true, true
+			f = modelEndpoint(t, fr, "dev", "")
+			f.stopped = true
+			// Ensure our launch interceptor sees the nohup command before modelEndpoint.
+			wrapped := fr.runFn
+			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
+				if sshRemoteCommand(argv) == launch {
+					launches++
+					if launches > 1 && recorded != 1 {
+						t.Fatal("background mutation preceded recorder")
+					}
+					if mode == "completed-successor" {
+						f.stopped, f.started = false, true
+					}
+					return nil, errReplacementFixture
+				}
+				return wrapped(ctx, argv, in)
+			}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{sleep: func(context.Context, time.Duration) error { return nil }})
 			host, _ = m.reg.Get(host.Name)
-			facts := selectedRestartFacts()
+			facts := endpointTestFacts()
 			facts.Version = "dev"
 			if mode != "unwired-recorder" {
 				m.SetEnsureRestartHook(func(hostreg.Host) (func(error), error) {
@@ -62,7 +77,7 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 			if mode == "no-pending" {
 				deploy, restart := m.ensureDecision(host.Name, facts, false, false)
 				_, err := m.ensureOnce(t.Context(), host, false)
-				if deploy || restart || !errors.Is(err, attachBoundary) || launches != 0 || attaches != 1 || recorded != 0 || m.pendingRestart(host.Name).selected != nil {
+				if deploy || restart || !errors.Is(err, attachBoundary) || launches != 0 || attaches != 1 || recorded != 0 || m.pendingRestart(host.Name).active() {
 					t.Fatalf("unrequested background start: deploy=%t restart=%t launches=%d attaches=%d recorded=%d err=%v", deploy, restart, launches, attaches, recorded, err)
 				}
 				return
@@ -71,7 +86,7 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 			// operations.go documents. Only that outer durable admission is omitted.
 			var err error
 			if mode == "recorded-bootstrap-command" {
-				err = m.bootstrapHub(t.Context(), host, facts, "dev", "")
+				_, _, err = m.bootstrapHub(t.Context(), host, facts, "dev", "")
 			} else {
 				_, err = m.RestartForOperation(t.Context(), host, facts, nil)
 			}
@@ -79,25 +94,25 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 				t.Fatalf("explicit first start: launches=%d err=%v", launches, err)
 			}
 			pending := m.pendingRestart(host.Name)
-			if pending.selected == nil || (mode == "recorded-bootstrap-command" && pending.command == "") {
+			if !pending.active() || !pending.start {
 				t.Fatalf("missing retained intent: %+v", pending)
 			}
 			deploy, restart := m.ensureDecision(host.Name, facts, false, false)
 			if deploy || !restart {
-				t.Errorf("retained selection missed: command-present=%t deploy=%t restart=%t", pending.command != "", deploy, restart)
+				t.Errorf("retained selection missed: start=%t deploy=%t restart=%t", pending.start, deploy, restart)
 			}
 			_, err = m.ensureOnce(t.Context(), host, false)
 			switch mode {
 			case "unwired-recorder":
-				if err == nil || errors.Is(err, attachBoundary) || launches != 1 || attaches != 0 || m.pendingRestart(host.Name).selected == nil {
+				if err == nil || errors.Is(err, attachBoundary) || launches != 1 || attaches != 0 || !m.pendingRestart(host.Name).active() {
 					t.Fatalf("recorder gate bypassed: launches=%d attaches=%d err=%v", launches, attaches, err)
 				}
 			case "completed-successor":
-				if !errors.Is(err, attachBoundary) || launches != 1 || attaches != 1 || recorded != 1 || finished != 1 || m.pendingRestart(host.Name).selected != nil {
+				if !errors.Is(err, attachBoundary) || launches != 1 || attaches != 1 || recorded != 0 || finished != 0 || m.pendingRestart(host.Name).active() {
 					t.Fatalf("successor relaunched or unreconciled: launches=%d attaches=%d recorded=%d finished=%d pending=%+v err=%v", launches, attaches, recorded, finished, m.pendingRestart(host.Name), err)
 				}
 			default:
-				if !errors.Is(err, errReplacementFixture) || launches != 2 || attaches != 0 || recorded != 1 || finished != 1 || m.pendingRestart(host.Name).selected == nil {
+				if !errors.Is(err, errReplacementFixture) || launches != 2 || attaches != 0 || recorded != 1 || finished != 1 || !m.pendingRestart(host.Name).active() {
 					t.Fatalf("retained recovery not retried: launches=%d attaches=%d recorded=%d finished=%d err=%v", launches, attaches, recorded, finished, err)
 				}
 			}

@@ -1574,7 +1574,6 @@ export interface HostDiagnostic {
   code: string;
   summary: string;
   detail?: string;
-  heal?: HostHealAction;
 }
 
 export interface HostEntry {
@@ -1589,11 +1588,6 @@ export interface HostEntry {
 }
 
 export interface HostForwardedResult {
-}
-
-export interface HostHealAction {
-  kind: string;
-  targetPath?: string;
 }
 
 export interface HostListResponse {
@@ -1710,13 +1704,6 @@ export interface HostPlanNoToken {
 
 export interface HostPlanParams {
   name: string;
-  /**
-   * AllowLegacyUpgrade admits the pre-endpoint upgrade path: a detached host
-   * whose sshconn.ErrEndpointMigration prevented attach, or an attached host
-   * whose hub predates evener/host/running, may plan a legacy SSH upgrade.
-   * Absent means the standard attached-channel plan.
-   */
-  allowLegacyUpgrade?: boolean;
 }
 
 export interface HostPlanPlanned {

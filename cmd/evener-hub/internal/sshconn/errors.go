@@ -2,7 +2,6 @@ package sshconn
 
 import (
 	"errors"
-	"fmt"
 )
 
 // Named sentinels for the failure classes spec 04's "Error handling" section
@@ -111,28 +110,3 @@ var (
 	// so no channel created after it would ever be supervised.
 	ErrManagerClosed = errors.New("sshconn: manager closed")
 )
-
-// ExecutableMismatchError reports a running hub whose executable is not the
-// manager's configured deploy target: the recovered launch path canonicalizes
-// to a different file than evener_path (or the fallback target). RunningPath is
-// always absolute — the post-`command -v` path a client may adopt as
-// evener_path — and ResolvedRunningPath is its canonical form. The error
-// unwraps to errOwnerSelectionMismatch so existing owner-evidence callers keep
-// their refusals; hubExecutableMatches also wraps it in ErrRestart at the
-// restart boundary.
-type ExecutableMismatchError struct {
-	Host                   string
-	RunningPath            string
-	ResolvedRunningPath    string
-	ConfiguredPath         string
-	ResolvedConfiguredPath string
-}
-
-func (e *ExecutableMismatchError) Error() string {
-	return fmt.Sprintf("%v: host %q hub executable %q (resolves to %q) is not the configured target %q (resolves to %q); refusing to restart it",
-		errOwnerSelectionMismatch, e.Host, e.RunningPath, e.ResolvedRunningPath, e.ConfiguredPath, e.ResolvedConfiguredPath)
-}
-
-// Unwrap makes every executable mismatch answer errors.Is against the owner
-// selection sentinel.
-func (e *ExecutableMismatchError) Unwrap() error { return errOwnerSelectionMismatch }

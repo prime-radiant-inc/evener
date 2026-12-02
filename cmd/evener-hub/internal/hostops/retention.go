@@ -177,10 +177,6 @@ func CloneDiagnostic(diag *appwire.HostDiagnostic) *appwire.HostDiagnostic {
 		return nil
 	}
 	copied := *diag
-	if diag.Heal != nil {
-		heal := *diag.Heal
-		copied.Heal = &heal
-	}
 	return &copied
 }
 

@@ -10,9 +10,16 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/internal/testfs"
 )
+
+func configIdentityTestHost() (hostreg.Host, Preflight) {
+	return hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener", ConfigPath: "/srv/selected.toml"},
+		Preflight{Host: "alpha", OS: "linux", Arch: "amd64", Home: "/home/dev", LaunchCheckKnown: true, HubEndpointSchema: 1, Protocol: appwire.ProtocolVersion, Version: "dev", LaunchFlags: []string{"api-log"}}
+}
 
 func TestConfigFileIdentityAssociation(t *testing.T) {
 	for _, name := range []string{"hard-link", "symlink", "distinct-same-content", "missing", "invalid-path", "invalid-canonical"} {
@@ -51,13 +58,12 @@ func TestConfigFileIdentityAssociation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, site := range []string{"endpoint-selector", "endpoint-record", "owner-argv", "owner-report"} {
+			for _, site := range []string{"endpoint-selector", "endpoint-record"} {
 				t.Run(site, func(t *testing.T) {
-					host, _ := ownerCommands(t)
+					host, facts := configIdentityTestHost()
 					host.ConfigPath = canonical
 					selected := remoteEndpointFixture(canonical, "127.0.0.1:19371", "boot-one")
 					report := selected
-					argv := []string{"/opt/evener", "hub", "--config=" + canonical}
 					switch site {
 					case "endpoint-selector":
 						host.ConfigPath = alias
@@ -68,39 +74,26 @@ func TestConfigFileIdentityAssociation(t *testing.T) {
 						if name == "distinct-same-content" {
 							host.ConfigPath = alias
 						}
-					case "owner-argv":
-						argv[2] = "--config=" + alias
-					case "owner-report":
-						report = remoteEndpointFixture(alias, "127.0.0.1:19371", "boot-one")
 					}
-					prefix := ownerContext(root, []string{"HOME=" + root})
 					endpoint := "/opt/evener hub endpoint --json --config " + shellquote.RemoteWord(strings.TrimSpace(host.ConfigPath))
-					ownerEndpoint := prefix + "/opt/evener hub endpoint --json --config " + shellquote.RemoteWord(strings.TrimPrefix(argv[2], "--config="))
 					fr := &fakeRunner{runFn: func(ctx context.Context, args []string, _ io.Reader) ([]byte, error) {
 						remote := sshRemoteCommand(args)
-						if remote == endpoint || remote == ownerEndpoint {
-							return []byte(mustOwnerJSON(t, report)), nil
+						if remote == endpoint {
+							return []byte(mustEndpointJSON(t, report)), nil
 						}
 						for _, path := range []string{canonical, alias} {
 							stat := "stat -Lc '%d %i' " + shellquote.RemoteWord(path) + " 2>/dev/null || stat -L -f '%d %i' " + shellquote.RemoteWord(path)
-							for _, context := range []string{"", prefix} {
-								if remote == context+resolveDeployCommand(path) || remote == context+stat {
-									return exec.CommandContext(ctx, "/bin/sh", "-c", remote).Output()
-								}
+							if remote == resolveDeployCommand(path) || remote == stat {
+								return exec.CommandContext(ctx, "/bin/sh", "-c", remote).Output()
 							}
 						}
 						t.Fatalf("unexpected remote command: %s", remote)
-						return nil, errOwnerEvidence
+						return nil, ErrPreflightDecode
 					}}
 					m := newTestManager(t, testRegistry(t, host), fr, Options{})
-					var err error
-					if strings.HasPrefix(site, "endpoint-") {
-						_, err = m.resolveHostEndpoint(t.Context(), host, selectedRestartFacts())
-						if !want && !errors.Is(err, ErrPreflightDecode) {
-							t.Fatalf("endpoint error classification: %v", err)
-						}
-					} else {
-						err = m.checkOwnerConfig(t.Context(), host, argv, root, []string{"HOME=" + root}, selected)
+					_, err := m.resolveHostEndpoint(t.Context(), host, facts)
+					if !want && !errors.Is(err, ErrPreflightDecode) {
+						t.Fatalf("endpoint error classification: %v", err)
 					}
 					if (err == nil) != want {
 						t.Fatalf("accepted=%v want=%v err=%v", err == nil, want, err)
@@ -114,7 +107,7 @@ func TestConfigFileIdentityAssociation(t *testing.T) {
 func TestConfigFileIdentityStatEvidence(t *testing.T) {
 	for _, value := range []string{"", "1", "1 2 3", "device 2", "1 inode", "1 -2", "1 2\n1 2\n"} {
 		t.Run(strings.ReplaceAll(value, "\n", "_"), func(t *testing.T) {
-			host, _ := ownerCommands(t)
+			host, _ := configIdentityTestHost()
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
 				remote := sshRemoteCommand(argv)
 				if remote == resolveDeployCommand("/srv/alias.toml") {
@@ -126,7 +119,7 @@ func TestConfigFileIdentityStatEvidence(t *testing.T) {
 				return []byte(value), nil
 			}}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{})
-			if same, err := m.configPathMatches(t.Context(), host, "/srv/alias.toml", "/srv/selected.toml", ""); same || !errors.Is(err, errOwnerEvidence) {
+			if same, err := m.configPathMatches(t.Context(), host, "/srv/alias.toml", "/srv/selected.toml", ""); same || !errors.Is(err, ErrPreflightDecode) {
 				t.Fatalf("same=%v err=%v", same, err)
 			}
 		})
@@ -145,7 +138,7 @@ func TestConfigFileIdentityBSDFallback(t *testing.T) {
 	// Execute the exact fallback command with a modeled BSD stat front end.
 	// Its successful branch delegates device/inode lookup to the native stat.
 	stub := "stat() { printf '%s\\n' \"$1\" >> " + shellquote.RemoteWord(log) + "; [ \"$1\" != -Lc ] || return 1; [ \"$#\" -eq 4 ] && [ \"$1\" = -L ] && [ \"$2\" = -f ] && [ \"$3\" = '%d %i' ] || return 1; command stat -Lc \"$3\" \"$4\" 2>/dev/null || command stat -L -f \"$3\" \"$4\"; }; "
-	host, _ := ownerCommands(t)
+	host, _ := configIdentityTestHost()
 	fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
 		remote := sshRemoteCommand(argv)
 		for _, path := range []string{alias, canonical} {
@@ -155,7 +148,7 @@ func TestConfigFileIdentityBSDFallback(t *testing.T) {
 			}
 		}
 		t.Fatalf("unexpected remote command: %s", remote)
-		return nil, errOwnerEvidence
+		return nil, ErrPreflightDecode
 	}}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{})
 	if same, err := m.configPathMatches(t.Context(), host, alias, canonical, ""); !same || err != nil {

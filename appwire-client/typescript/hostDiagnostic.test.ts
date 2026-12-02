@@ -2,8 +2,6 @@
 import { describe, expect, test } from "vitest";
 import {
   type HostDiagnostic,
-  type HostRow,
-  hostEntryWithEvenerPath,
   latestOperationFromPage,
   normalizeHostDiagnostic,
   type OperationRecord,
@@ -38,7 +36,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "evener-path-mismatch",
       summary: diagnostic.summary,
       detail: diagnostic.detail,
-      heal: null,
     });
   });
 
@@ -53,7 +50,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "deploy-disabled",
       summary: diagnostic.summary,
       detail: null,
-      heal: null,
     });
   });
 
@@ -64,7 +60,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "restart-failed",
       summary: diagnostic.summary,
       detail: null,
-      heal: null,
     });
   });
 
@@ -76,7 +71,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: "process did not start within 30s",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -87,7 +81,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: "Host key verification failed.",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -99,7 +92,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: "[hub] unexpected arguments: endpoint --json",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -134,7 +126,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: "Connection closed by remote host",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -197,7 +188,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: message,
       detail: null,
-      heal: null,
     });
   });
 
@@ -218,7 +208,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: "Permission denied (publickey)",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -299,7 +288,6 @@ describe("resolveAttachDiagnostic", () => {
       code: "deploy-failed",
       summary: rowDiag.summary,
       detail: rawDetail,
-      heal: null,
     });
   });
 
@@ -318,7 +306,6 @@ describe("resolveAttachDiagnostic", () => {
       code: "unknown",
       summary: "request timed out",
       detail: null,
-      heal: null,
     });
   });
 
@@ -340,50 +327,5 @@ describe("resolveAttachDiagnostic", () => {
     );
     expect(resolved?.summary).toBe(freshDiag.summary);
     expect(resolved?.detail).toBe(freshDiag.detail);
-  });
-});
-
-describe("hostDiagnostic heal and hostEntryWithEvenerPath", () => {
-  test("preserves heal metadata on normalized diagnostics", () => {
-    const normalized = normalizeHostDiagnostic("fallback", {
-      code: "evener-path-mismatch",
-      summary: "path mismatch",
-      detail: "raw detail",
-      heal: { kind: "adopt-running-path", targetPath: "/Users/jesse/.local/bin/evener" },
-    });
-    expect(normalized).toEqual({
-      code: "evener-path-mismatch",
-      summary: "path mismatch",
-      detail: "raw detail",
-      heal: { kind: "adopt-running-path", targetPath: "/Users/jesse/.local/bin/evener" },
-    });
-  });
-
-  test("hostEntryWithEvenerPath replaces only evenerPath and preserves every other field", () => {
-    const row: HostRow = {
-      name: "m5max",
-      address: "m5max.ts.net",
-      user: "jesse",
-      keyPath: "/home/jesse/.ssh/id_ed25519",
-      evenerPath: "/old/path/evener",
-      configPath: "/Users/jesse/.config/evener/hub.toml",
-      addr: "127.0.0.1:9180",
-      roots: ["/Users/jesse/git", "/srv/work"],
-      origin: "hub.toml",
-      generation: 3,
-      incarnationId: "inc-3",
-      attached: true,
-      midAttach: false,
-      removed: false,
-    };
-    expect(hostEntryWithEvenerPath(row, "/Users/jesse/.local/bin/evener")).toEqual({
-      address: "m5max.ts.net",
-      user: "jesse",
-      keyPath: "/home/jesse/.ssh/id_ed25519",
-      evenerPath: "/Users/jesse/.local/bin/evener",
-      configPath: "/Users/jesse/.config/evener/hub.toml",
-      addr: "127.0.0.1:9180",
-      roots: ["/Users/jesse/git", "/srv/work"],
-    });
   });
 });

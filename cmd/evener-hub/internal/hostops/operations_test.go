@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -586,10 +587,6 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 			Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
 			Summary: "summary",
 			Detail:  "raw",
-			Heal: &appwire.HostHealAction{
-				Kind:       appwire.HostHealKindAdoptRunningPath,
-				TargetPath: "/opt/evener/bin/evener",
-			},
 		}
 		if _, err := store.Transition(record.ID, StateFailed, func(r *Record) {
 			r.Result = &Result{OK: false, Message: "summary", Diagnostic: diagnostic}
@@ -598,16 +595,13 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 		}
 
 		// The store owns every value it adopts: mutating the caller's
-		// diagnostic or nested heal must not reach the stored record.
+		// diagnostic must not reach the stored record.
 		diagnostic.Detail = "tampered"
-		diagnostic.Heal.TargetPath = "/tampered/evener"
 		stored, ok := store.Record(record.ID)
 		if !ok || stored.Result == nil || stored.Result.Diagnostic == nil {
 			t.Fatalf("stored record = %+v, want its diagnostic", stored)
 		}
-		if stored.Result.Diagnostic.Detail != "raw" ||
-			stored.Result.Diagnostic.Heal == nil ||
-			stored.Result.Diagnostic.Heal.TargetPath != "/opt/evener/bin/evener" {
+		if stored.Result.Diagnostic.Detail != "raw" {
 			t.Fatalf("stored diagnostic aliases the caller's value: %+v", stored.Result.Diagnostic)
 		}
 
@@ -617,18 +611,15 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 			t.Fatalf("reloaded record = %+v, want its diagnostic", got)
 		}
 		if got.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
-			got.Result.Diagnostic.Summary != "summary" || got.Result.Diagnostic.Detail != "raw" ||
-			got.Result.Diagnostic.Heal == nil ||
-			got.Result.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
-			got.Result.Diagnostic.Heal.TargetPath != "/opt/evener/bin/evener" {
+			got.Result.Diagnostic.Summary != "summary" || got.Result.Diagnostic.Detail != "raw" {
 			t.Fatalf("reloaded diagnostic = %+v", got.Result.Diagnostic)
 		}
 	})
 
-	t.Run("invalid heal UTF-8 rejected", func(t *testing.T) {
+	t.Run("invalid diagnostic detail UTF-8 rejected", func(t *testing.T) {
 		store, _ := openTestStore(t)
 		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
-		record := readTestRecord(t, store, "m5max", "op-bad-heal", 2, "inc-m5max")
+		record := readTestRecord(t, store, "m5max", "op-bad-diag", 2, "inc-m5max")
 		_, err := store.Transition(record.ID, StateFailed, func(r *Record) {
 			r.Result = &Result{
 				OK:      false,
@@ -636,15 +627,12 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 				Diagnostic: &appwire.HostDiagnostic{
 					Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
 					Summary: "summary",
-					Heal: &appwire.HostHealAction{
-						Kind:       appwire.HostHealKindAdoptRunningPath,
-						TargetPath: string([]byte{0xff, 0xfe}),
-					},
+					Detail:  string([]byte{0xff, 0xfe}),
 				},
 			}
 		})
 		if !errors.Is(err, ErrInvalidRecord) {
-			t.Fatalf("Transition(invalid heal UTF-8) = %v, want ErrInvalidRecord", err)
+			t.Fatalf("Transition(invalid detail UTF-8) = %v, want ErrInvalidRecord", err)
 		}
 	})
 
@@ -661,6 +649,29 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 		}
 		if records[0].Result.Diagnostic != nil {
 			t.Fatalf("legacy record decoded a diagnostic: %+v", records[0].Result.Diagnostic)
+		}
+	})
+
+	t.Run("legacy record with retired diagnostic heal field loads cleanly", func(t *testing.T) {
+		path := StorePath(t.TempDir())
+		withHeal := strings.Replace(
+			legacyTerminalRecordStoreJSON,
+			`"result":{"ok":false,"message":"legacy summary"}`,
+			`"result":{"ok":false,"message":"legacy summary","diagnostic":{"code":"evener-path-mismatch","summary":"mismatch","detail":"raw","heal":{"kind":"adopt-running-path","targetPath":"/opt/evener/bin/evener"}}}`,
+			1,
+		)
+		if withHeal == legacyTerminalRecordStoreJSON {
+			t.Fatal("test fixture replacement did not match legacyTerminalRecordStoreJSON")
+		}
+		writeRawStore(t, path, 0o600, withHeal)
+		store, err := Open(path, RetentionPolicy{})
+		if err != nil {
+			t.Fatalf("Open(legacy heal store): %v", err)
+		}
+		records := store.Records()
+		if len(records) != 1 || records[0].Result == nil || records[0].Result.Diagnostic == nil ||
+			records[0].Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
+			t.Fatalf("records = %+v, want decoded diagnostic without quarantine", records)
 		}
 	})
 }

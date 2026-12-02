@@ -45,6 +45,10 @@ type Channel struct {
 	// exits. An attach-handoff reads it to avoid starting a second loop for a
 	// channel that already has one.
 	supervised atomic.Bool
+	// bootstrapped records that the attach attempt which published this channel
+	// started a stopped (or waited out a starting) hub rather than attaching to
+	// an already-running process. Written once before publish, never mutated.
+	bootstrapped bool
 }
 
 // Client returns the initialized AppWire client over this channel.
@@ -52,6 +56,12 @@ func (c *Channel) Client() *appwire.Client { return c.client }
 
 // Transport returns the StreamTransport carrying AppWire over ssh stdio.
 func (c *Channel) Transport() appwire.Transport { return c.transport }
+
+// Bootstrapped reports whether the attach attempt that published this channel
+// started a stopped hub (or waited for one already starting).
+func (c *Channel) Bootstrapped() bool {
+	return c.bootstrapped
+}
 
 // Preflight returns the host facts learned before attaching: GOOS/GOARCH,
 // HOME, and the resolved config/state roots. The value owns its slice, so a
