@@ -152,6 +152,14 @@ func planProviders(local planLocalState, inspect planInventory) ([]appwire.Provi
 		case inspect.ProvidersDefault != "":
 			item = markPlanConflict(item, "the host already sets a different default provider")
 		}
+		// A default naming a provider this plan adds cannot be applied
+		// without that provider: the target's reload would reject a default
+		// it cannot resolve and roll back the selected adds.
+		if refusal == "" && item.Action != appwire.ProvisionPlanUnchanged {
+			if providerName, willAdd := adds[strings.ToLower(strings.TrimSpace(local.layer.Default))]; willAdd {
+				item.DependsOn = append(item.DependsOn, "provider:"+providerName)
+			}
+		}
 		items = append(items, item)
 	}
 
@@ -288,6 +296,13 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 			items = append(items, item)
 			continue
 		}
+		if kind == credKindAPIKey {
+			if providerName := providerAdds[key]; providerName != "" && incomingProviderShadowsStore(local, providerName) {
+				item = markPlanSkip(item, "the incoming provider definition sets its own api_key or credential_headers, which shadows a stored key")
+				items = append(items, item)
+				continue
+			}
+		}
 		if provider, dependent := providerAdds[key]; dependent {
 			item.DependsOn = append(item.DependsOn, "provider:"+provider)
 		}
@@ -368,6 +383,26 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 		items = append(items, item)
 	}
 	return items
+}
+
+// incomingProviderShadowsStore reports whether the provider this plan adds
+// authors an api_key or credential_headers. On the target those authored
+// values outrank the credential store, so a pushed key would be one nothing
+// reads. An api_key_env expression does not shadow the store.
+func incomingProviderShadowsStore(local planLocalState, providerName string) bool {
+	provider, ok := local.layer.Providers[providerName]
+	if !ok {
+		return false
+	}
+	if strings.TrimSpace(provider.APIKey) != "" {
+		return true
+	}
+	for _, value := range provider.CredentialHeaders {
+		if strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // targetAuthScheme resolves the auth scheme the target would use for key: the

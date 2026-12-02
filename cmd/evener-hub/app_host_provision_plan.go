@@ -247,7 +247,12 @@ func supplementaryAuthNeeded(local planLocalState, inventory *planInventory) boo
 	for _, entry := range inventory.Auth {
 		known[strings.ToLower(strings.TrimSpace(entry.Instance))] = true
 	}
-	if local.layer != nil {
+	// An authored provider only resolves a credential once the plan can add
+	// it. A host that refuses providers.toml writes can add none of them, so
+	// its inventory's own answer is the only one that can satisfy the
+	// credential; the supplementary list is what discovers the implicit
+	// instance the older inspector omitted.
+	if local.layer != nil && !inventory.ProvidersWritesRefused {
 		for name := range local.layer.Providers {
 			known[strings.ToLower(name)] = true
 		}

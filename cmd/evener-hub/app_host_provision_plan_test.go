@@ -37,14 +37,14 @@ const (
 
 // planProvidersTOML authors the instances the local half of the plan reads:
 // two custom instances, one implicit-style provider a remote host may already
-// resolve, a Codex instance that carries a stored OAuth login, and one entry
-// holding a literal key the wire must never echo.
+// resolve, a Codex instance that carries a stored OAuth login, a provider that
+// resolves its credential from the controller's store, and one entry holding a
+// literal key the wire must never echo.
 const planProvidersTOML = `schema = 2
 default = "lunaroute"
 
 [providers.lunaroute]
 base = "openai"
-api_key = "` + planProvidersSecret + `"
 
 [providers.vertex-arc]
 base = "google-vertex"
@@ -57,6 +57,10 @@ base = "openai"
 
 [providers.oai-jrv]
 base = "openai-codex"
+
+[providers.shadowed-key]
+base = "openai"
+api_key = "` + planProvidersSecret + `"
 `
 
 const planCredentialJSON = `{"type":"authorized_user","client_id":"client-id","client_secret":"client-secret","refresh_token":"` + planCredentialSecret + `","token_uri":"https://oauth2.googleapis.com/token"}`
@@ -333,6 +337,10 @@ func TestProvisionPlan_FreshHostDiffAndDependencyLinks(t *testing.T) {
 			t.Fatalf("%s = action %q defaultSelected %v, want add and selected", id, item.Action, item.DefaultSelected)
 		}
 	}
+	defaultProvider := wantPlanItem(t, items, "provider-default")
+	if !slices.Contains(defaultProvider.DependsOn, "provider:lunaroute") {
+		t.Fatalf("provider-default dependsOn = %v, want provider:lunaroute so the default cannot be selected without the provider it names", defaultProvider.DependsOn)
+	}
 
 	apiKey := wantPlanItem(t, items, "cred:lunaroute")
 	if apiKey.Action != appwire.ProvisionPlanAdd || !apiKey.DefaultSelected || !apiKey.CanSelect {
@@ -456,6 +464,12 @@ func TestProvisionPlan_ConflictsAndActiveImplicitProviders(t *testing.T) {
 	wantConflict("provider:local-llm")
 	// A stored API key the host already holds.
 	wantConflict("cred:lunaroute")
+	// The target already defines lunaroute, so the default needs no provider
+	// added first and stays independently selectable.
+	defaultProvider := wantPlanItem(t, items, "provider-default")
+	if len(defaultProvider.DependsOn) != 0 {
+		t.Fatalf("provider-default dependsOn = %v, want none when the target already defines the default provider", defaultProvider.DependsOn)
+	}
 	wantConflict("agents-doc")
 	wantConflict("mcp:local")
 	wantConflict("skill:review")
@@ -485,6 +499,58 @@ func TestProvisionPlan_SecretFreeResponse(t *testing.T) {
 		if strings.Contains(body, secret) {
 			t.Fatalf("plan response carries the %s", name)
 		}
+	}
+}
+
+// TestProvisionPlan_StoredKeySkippedWhenIncomingProviderSetsInlineKey pins the
+// credential rows for providers this plan adds: an authored api_key or
+// credential_headers outranks the target's credential store, so a stored key
+// for that name is an unselectable skip; a provider that only names
+// api_key_env still resolves from the store, so the key stays a selected add
+// behind the provider add.
+func TestProvisionPlan_StoredKeySkippedWhenIncomingProviderSetsInlineKey(t *testing.T) {
+	const providersTOML = `schema = 2
+
+[providers.inline-key]
+base = "openai"
+api_key = "` + planProvidersSecret + `"
+
+[providers.header-key]
+base = "openai"
+credential_headers = { X-Api-Key = "` + planProvidersSecret + `" }
+
+[providers.env-key]
+base = "openai"
+api_key_env = ["ENV_KEY_SENTINEL"]
+`
+	fixture := newProvisionPlanFixture(t, true, freshPlanInspect())
+	tomlPath := filepath.Join(filepath.Dir(fixture.configRoot), "providers.toml")
+	if err := os.WriteFile(tomlPath, []byte(providersTOML), 0o600); err != nil {
+		t.Fatalf("author providers.toml: %v", err)
+	}
+	for _, name := range []string{"inline-key", "header-key", "env-key"} {
+		if err := fixture.creds.Set(name, planAPIKeySecret); err != nil {
+			t.Fatalf("seed %s key: %v", name, err)
+		}
+	}
+
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	for _, id := range []string{"cred:inline-key", "cred:header-key"} {
+		item := wantPlanItem(t, items, id)
+		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect || item.DefaultSelected {
+			t.Fatalf("%s = %+v, want an unselectable skip because the incoming provider shadows the stored key", id, item)
+		}
+	}
+	stored := wantPlanItem(t, items, "cred:env-key")
+	if stored.Action != appwire.ProvisionPlanAdd || !stored.DefaultSelected || !stored.CanSelect {
+		t.Fatalf("cred:env-key = %+v, want a selected add", stored)
+	}
+	if !slices.Contains(stored.DependsOn, "provider:env-key") {
+		t.Fatalf("cred:env-key dependsOn = %v, want provider:env-key", stored.DependsOn)
 	}
 }
 
@@ -1806,7 +1872,7 @@ system_prompt_append_mode = "inline"
 system_prompt_append_text = "controller append"
 `
 	)
-	build := func(t *testing.T, failSupplement bool) *provisionPlanFixture {
+	build := func(t *testing.T, failSupplement bool, configure func(*appwire.HostProvisionInspectResponse, *provisionPlanFixture)) *provisionPlanFixture {
 		t.Helper()
 		inspect := freshPlanInspect()
 		inspect.LaunchGlobal = &appwire.LaunchConfigLayer{}
@@ -1847,11 +1913,14 @@ system_prompt_append_text = "controller append"
 		if err := fixture.creds.Set("openai", planAPIKeySecret); err != nil {
 			t.Fatalf("seed openai key: %v", err)
 		}
+		if configure != nil {
+			configure(&inspect, fixture)
+		}
 		return fixture
 	}
 
 	t.Run("supplemented", func(t *testing.T) {
-		fixture := build(t, false)
+		fixture := build(t, false, nil)
 		resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
 		if err != nil {
 			t.Fatalf("Plan: %v", err)
@@ -1891,7 +1960,7 @@ system_prompt_append_text = "controller append"
 	})
 
 	t.Run("supplementary read failure", func(t *testing.T) {
-		fixture := build(t, true)
+		fixture := build(t, true, nil)
 		resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
 		if err != nil {
 			t.Fatalf("Plan: %v", err)
@@ -1915,6 +1984,37 @@ system_prompt_append_text = "controller append"
 		}
 		if len(resp.Warnings) == 0 {
 			t.Fatal("failed supplementary reads produced no warnings")
+		}
+	})
+
+	t.Run("writes-refused host still reads implicit providers", func(t *testing.T) {
+		fixture := build(t, false, func(inspect *appwire.HostProvisionInspectResponse, fixture *provisionPlanFixture) {
+			inspect.ProvidersWritesRefused = true
+			tomlPath := filepath.Join(filepath.Dir(fixture.configRoot), "providers.toml")
+			authored := planProvidersTOML + "\n[providers.openai]\nbase = \"openai\"\n"
+			if err := os.WriteFile(tomlPath, []byte(authored), 0o600); err != nil {
+				t.Fatalf("author openai override: %v", err)
+			}
+		})
+		resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		sent := make(map[string]bool, len(fixture.calls()))
+		for _, call := range fixture.calls() {
+			sent[call.method] = true
+		}
+		if !sent[appwire.MethodEvenerInstanceList] {
+			t.Fatal("plan never sent the supplementary instance list for a writes-refused host's omitted implicit provider")
+		}
+		items := planItemsByID(resp.Items)
+		provider := wantPlanItem(t, items, "provider:openai")
+		if provider.Action != appwire.ProvisionPlanSkip || provider.CanSelect {
+			t.Fatalf("provider:openai = %+v, want an unselectable skip because the host refuses providers.toml writes", provider)
+		}
+		credential := wantPlanItem(t, items, "cred:openai")
+		if credential.Action != appwire.ProvisionPlanAdd || !credential.DefaultSelected || !credential.CanSelect {
+			t.Fatalf("cred:openai = %+v, want a selected add discovered through the supplementary instance list", credential)
 		}
 	})
 }
