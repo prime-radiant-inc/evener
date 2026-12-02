@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )
 
@@ -30,20 +31,92 @@ func TestParseWebE2EOptions(t *testing.T) {
 	}
 }
 
-func TestIsolatedE2EEnvScrubsEvenerVars(t *testing.T) {
+func TestIsolatedE2EEnvUsesMinimalAllowlist(t *testing.T) {
 	got := isolatedE2EEnv(
-		[]string{"PATH=/usr/bin", "EVENER_PROVIDERS_CONFIG=/real/providers.toml", "HOME=/real/home", "KEEP=1"},
+		[]string{
+			"PATH=/usr/bin",
+			"LANG=C.UTF-8",
+			"LC_ALL=C.UTF-8",
+			"LC_CTYPE=C.UTF-8",
+			"USER=alice",
+			"LOGNAME=alice",
+			"SHELL=/bin/sh",
+			"TERM=xterm-256color",
+			"TZ=UTC",
+			"HOME=/real/home",
+			"EVENER_PROVIDERS_CONFIG=/real/providers.toml",
+			"OPENAI_API_KEY=sk-openai-leak",
+			"ANTHROPIC_API_KEY=sk-ant-leak",
+			"GEMINI_API_KEY=gm-leak",
+			"OLLAMA_HOST=http://10.0.0.5:11434",
+			"OLLAMA_BASE_URL=http://10.0.0.5:11434/v1",
+			"OPENROUTER_API_KEY=sk-or-leak",
+			"UNRELATED_AMBIENT=should-not-leak",
+		},
 		"/t/home", "/t/cfg", "/t/state", "/t/cache", "/t/tmp",
 	)
+	forbidden := []string{
+		"EVENER_PROVIDERS_CONFIG=",
+		"HOME=/real/home",
+		"OPENAI_API_KEY=",
+		"ANTHROPIC_API_KEY=",
+		"GEMINI_API_KEY=",
+		"OLLAMA_HOST=",
+		"OLLAMA_BASE_URL=",
+		"OPENROUTER_API_KEY=",
+		"UNRELATED_AMBIENT=",
+	}
 	for _, entry := range got {
-		if strings.HasPrefix(entry, "EVENER_PROVIDERS_CONFIG=") || entry == "HOME=/real/home" {
-			t.Errorf("leaked ambient env entry: %s", entry)
+		for _, bad := range forbidden {
+			if strings.HasPrefix(entry, bad) {
+				t.Errorf("leaked ambient env entry: %s", entry)
+			}
 		}
 	}
-	for _, want := range []string{"PATH=/usr/bin", "KEEP=1", "HOME=/t/home", "XDG_CONFIG_HOME=/t/cfg", "EVENER_HOST_TEMP_BASES=/t/tmp"} {
+	for _, want := range []string{
+		"PATH=/usr/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "LC_CTYPE=C.UTF-8",
+		"USER=alice", "LOGNAME=alice", "SHELL=/bin/sh", "TERM=xterm-256color", "TZ=UTC",
+		"HOME=/t/home", "XDG_CONFIG_HOME=/t/cfg", "XDG_STATE_HOME=/t/state",
+		"XDG_CACHE_HOME=/t/cache", "TMPDIR=/t/tmp",
+		"EVENER_HOST_TEMP_BASES=/t/tmp", "EVENER_OFFLINE=1",
+	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("missing %q in %v", want, got)
 		}
+	}
+}
+
+func TestRenderE2EProvidersConfigHidesImplicitOllama(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "providers.toml")
+	data, err := renderE2EProvidersConfig("http://127.0.0.1:19999/v1")
+	if err != nil {
+		t.Fatalf("renderE2EProvidersConfig: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := registry.Load(
+		registry.WithConfigPath(cfgPath),
+		registry.WithStateRoot(dir),
+		registry.WithEnv(func(key string) (string, bool) {
+			if key == "EVENER_OFFLINE" {
+				return "1", true
+			}
+			return "", false
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	var visible []string
+	for _, inst := range reg.Instances() {
+		if !inst.Hidden {
+			visible = append(visible, inst.Name)
+		}
+	}
+	if !slices.Equal(visible, []string{e2eFakeProviderName}) {
+		t.Fatalf("visible instances = %v, want only [%s]", visible, e2eFakeProviderName)
 	}
 }
 
@@ -120,6 +193,27 @@ func TestAnswerE2EModelCallRoutesPromptToolAndAttachment(t *testing.T) {
 	})
 	if name != "communicate" || !strings.Contains(args["message"].(string), "E2E_TOOL_DONE "+e2eNotesSentinel) {
 		t.Fatalf("tool result -> %s(%v)", name, args)
+	}
+
+	// Trigger text WITHOUT an actual materialized attachment must NOT emit E2E_ATTACH_ACK.
+	name, args = send([]map[string]any{{"role": "user", "content": "E2E_ATTACH_TRIGGER E2E_NO_FILE"}})
+	if name != "communicate" || strings.Contains(args["message"].(string), "E2E_ATTACH_ACK") {
+		t.Fatalf("trigger text without attachment must not emit E2E_ATTACH_ACK, got %s(%v)", name, args)
+	}
+
+	// Trigger text WITH the materialized fixture attachment manifest -> attachment ack.
+	name, args = send([]map[string]any{{
+		"role": "user",
+		"content": []map[string]any{
+			{"type": "text", "text": "E2E_ATTACH_TRIGGER E2E_ATTACH_MSG_503"},
+			{
+				"type": "text",
+				"text": "<system-notification>\nThe attachments to this message were saved to disk and can be read again later with the read_file tool:\nattached file 1: e2e-artifact.txt (text/plain, 27 bytes) at /tmp/scratch/uploads/e2e-artifact.txt\n</system-notification>",
+			},
+		},
+	}})
+	if name != "communicate" || !strings.Contains(args["message"].(string), "E2E_ATTACH_ACK") {
+		t.Fatalf("materialized attachment manifest -> %s(%v)", name, args)
 	}
 
 	// Image attachment part -> attachment ack.

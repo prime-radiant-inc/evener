@@ -21,19 +21,19 @@ import (
 	"syscall"
 	"time"
 
+	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/test/e2e/fakellm"
-	"primeradiant.com/evener/test/e2e/providers"
 )
 
 const (
-	e2eDefaultPort       = 4183
-	e2eFakeProviderName  = "fake"
-	e2eFakeModel         = e2eFakeProviderName + "/" + fakellm.ModelID
-	e2eNotesSentinel     = "E2E_NOTES_SENTINEL_7F3A"
-	e2eToolTrigger       = "E2E_TOOL_TRIGGER"
-	e2eAttachTrigger     = "E2E_ATTACH_TRIGGER"
-	e2eShutdownGrace     = 5 * time.Second
-	e2eDaemonReapTimeout = 10 * time.Second
+	e2eDefaultPort        = 4183
+	e2eFakeProviderName   = "fake"
+	e2eFakeModel          = e2eFakeProviderName + "/" + fakellm.ModelID
+	e2eNotesSentinel      = "E2E_NOTES_SENTINEL_7F3A"
+	e2eToolTrigger        = "E2E_TOOL_TRIGGER"
+	e2eAttachmentFilename = "e2e-artifact.txt"
+	e2eShutdownGrace      = 5 * time.Second
+	e2eDaemonReapTimeout  = 10 * time.Second
 )
 
 // webE2EServerInfo is written to --info-file before the hub starts so
@@ -135,11 +135,7 @@ func serveWebE2E(ctx context.Context, opts webE2EOptions, stdout, stderr io.Writ
 	}
 	defer provider.Close()
 
-	providersTOML, err := providers.Render(providers.Config{
-		Name:    e2eFakeProviderName,
-		BaseURL: provider.BaseURL(),
-		APIKey:  "fakellm-not-a-secret",
-	})
+	providersTOML, err := renderE2EProvidersConfig(provider.BaseURL())
 	if err != nil {
 		return err
 	}
@@ -230,6 +226,29 @@ func serveWebE2E(ctx context.Context, opts webE2EOptions, stdout, stderr io.Writ
 	return nil
 }
 
+func renderE2EProvidersConfig(baseURL string) ([]byte, error) {
+	// Shadow curated implicit ollama with an unset template variable so
+	// registry.Load marks it hidden and hub startup discovery only sees fake.
+	layer := &registry.Layer{
+		Default: e2eFakeProviderName,
+		Providers: map[string]registry.Provider{
+			e2eFakeProviderName: {
+				Base:      "openai-compatible",
+				Transport: registry.Transport{BaseURL: baseURL},
+				APIKey:    "fakellm-not-a-secret",
+			},
+			"ollama": {
+				Transport: registry.Transport{BaseURL: "{E2E_DISABLED_OLLAMA}"},
+			},
+		},
+	}
+	data, err := registry.MarshalConfig(layer)
+	if err != nil {
+		return nil, fmt.Errorf("render providers.toml: %w", err)
+	}
+	return data, nil
+}
+
 func writeServerInfo(path string, info webE2EServerInfo) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create info-file dir: %w", err)
@@ -249,18 +268,16 @@ func writeServerInfo(path string, info webE2EServerInfo) error {
 	return nil
 }
 
+// isolatedE2EEnv keeps only minimal system variables plus isolated temp/XDG
+// roots so ambient provider keys and endpoint overrides never reach the hub.
 func isolatedE2EEnv(base []string, home, configDir, stateDir, cacheDir, tmpDir string) []string {
-	env := make([]string, 0, len(base)+6)
+	env := make([]string, 0, 16)
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(key, "EVENER_") {
-			continue
-		}
 		switch key {
-		case "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMPDIR":
-			continue
+		case "PATH", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "SHELL", "TERM", "TZ":
+			env = append(env, entry)
 		}
-		env = append(env, entry)
 	}
 	return append(env,
 		"HOME="+home,
@@ -269,6 +286,7 @@ func isolatedE2EEnv(base []string, home, configDir, stateDir, cacheDir, tmpDir s
 		"XDG_CACHE_HOME="+cacheDir,
 		"TMPDIR="+tmpDir,
 		"EVENER_HOST_TEMP_BASES="+tmpDir,
+		"EVENER_OFFLINE=1",
 	)
 }
 
@@ -293,7 +311,7 @@ func answerE2EModelCall(call *fakellm.Call, notesFile string) {
 	if len(trimmed) > 160 {
 		trimmed = trimmed[:160]
 	}
-	if hasAttachment || strings.Contains(text, e2eAttachTrigger) {
+	if hasAttachment {
 		respondCommunicate(call, "E2E_ATTACH_ACK "+trimmed)
 		return
 	}
@@ -324,7 +342,9 @@ func inspectLastMessage(body map[string]any) (role, text string, hasAttachment b
 }
 
 func mentionsAttachment(s string) bool {
-	return strings.Contains(s, "attached_files") || strings.Contains(s, "/uploads/")
+	return strings.Contains(s, "The attachments to this message were saved to disk") &&
+		strings.Contains(s, "/uploads/") &&
+		strings.Contains(s, e2eAttachmentFilename)
 }
 
 func extractMessageContent(content any) (text string, hasAttachment bool) {

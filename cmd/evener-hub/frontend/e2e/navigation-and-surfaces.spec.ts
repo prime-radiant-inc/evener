@@ -69,10 +69,10 @@ test.describe("navigation and surfaces", () => {
     await editor.fill("E2E_ATTACH_TRIGGER E2E_ATTACH_MSG_503");
     await page.getByTestId("composer-submit").click();
 
-    const userRowWithFile = page
-      .getByTestId("user-message-item")
-      .filter({ has: page.locator('[data-testid="file-attachment-button"], [data-testid="file-attachment-chip"]') });
-    await expect(userRowWithFile).toBeVisible();
+    const settledFileButton = page
+      .locator('[data-testid="user-message-item"]:not([data-provisional])')
+      .getByTestId("file-attachment-button");
+    await expect(settledFileButton.filter({ hasText: "e2e-artifact.txt" })).toBeVisible();
     await expect(settledAgentMessages(page).filter({ hasText: "E2E_ATTACH_ACK" })).toBeVisible();
   });
 });

@@ -302,8 +302,7 @@ func TestWebChecksFailureReplaysOnlyTheFailingLog(t *testing.T) {
 
 // Each check is `npm run <check>` in the frontend, contained in private roots
 // under its own scratch directory, with Node's compile cache off and Vite's dep
-// cache pointed at that root rather than the checkout. Nothing is built first
-// and nothing needs a private Go home.
+// cache pointed at that root rather than the checkout.
 func TestWebChecksLaunchEachCheckContained(t *testing.T) {
 	launcher := newFakeLauncher()
 	tg := startWebChecks(t, launcher)
@@ -311,12 +310,9 @@ func TestWebChecksLaunchEachCheckContained(t *testing.T) {
 		launcher.awaitStart(t).exit <- 0
 	}
 	tg.await(t)
-	if launcher.built {
-		t.Fatal("the web checks built the frontend")
-	}
 	for _, check := range webChecks {
 		spec := launcher.specs[check]
-		if !slices.Equal(spec.argv, []string{"npm", "run", check}) || spec.dir != frontendDir || spec.privateGoHome {
+		if !slices.Equal(spec.argv, []string{"npm", "run", check}) || spec.dir != frontendDir {
 			t.Errorf("%s spec = %+v", check, spec)
 		}
 		env := map[string]string{}

@@ -2,9 +2,6 @@ package dev
 
 import (
 	"bytes"
-	"context"
-	"errors"
-	"io"
 	"os"
 	"sync"
 	"testing"
@@ -47,12 +44,6 @@ type fakeLauncher struct {
 	started       chan string
 	output        map[string]string
 	terminateExit map[string]int
-	buildStatus   int
-	buildOutput   string
-	built         bool
-	startErr      error
-	homeEnv       []string
-	homeFailure   string
 }
 
 func newFakeLauncher() *fakeLauncher {
@@ -61,31 +52,11 @@ func newFakeLauncher() *fakeLauncher {
 		specs:         map[string]guardSpec{},
 		started:       make(chan string, 16),
 		output:        map[string]string{},
-		homeEnv:       []string{"HOME=/private-go-home"},
 		terminateExit: map[string]int{},
 	}
 }
 
-func (l *fakeLauncher) BuildFrontend(_ context.Context, log io.Writer) int {
-	l.mu.Lock()
-	l.built = true
-	l.mu.Unlock()
-	_, _ = io.WriteString(log, l.buildOutput)
-	return l.buildStatus
-}
-
-func (l *fakeLauncher) PrivateGoHome(_ string, log io.Writer) ([]string, error) {
-	if l.homeFailure != "" {
-		_, _ = io.WriteString(log, l.homeFailure)
-		return nil, errors.New("exit status 1")
-	}
-	return l.homeEnv, nil
-}
-
 func (l *fakeLauncher) Start(spec guardSpec, log *os.File) (guardProcess, error) {
-	if l.startErr != nil {
-		return nil, l.startErr
-	}
 	g := &fakeGuard{
 		name:       spec.name,
 		exit:       make(chan int, 1),
