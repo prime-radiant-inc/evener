@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"primeradiant.com/evener/llm/registry"
 )
@@ -39,7 +40,7 @@ func ProviderDigest(name string, p registry.Provider) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("digest provider %q: %w", name, err)
 	}
-	return sha256hex(data), nil
+	return SHA256Hex(data), nil
 }
 
 // TopGlobsDigest is the SHA-256 hex of the canonical providers.toml bytes for
@@ -49,7 +50,19 @@ func TopGlobsDigest(globs map[string]registry.Model) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("digest top globs: %w", err)
 	}
-	return sha256hex(data), nil
+	return SHA256Hex(data), nil
+}
+
+// HasAuthoredCredential reports whether a provider entry names its own
+// credential source. The value itself never leaves the host.
+func HasAuthoredCredential(p registry.Provider) bool {
+	return strings.TrimSpace(p.APIKey) != "" || len(p.APIKeyEnv) > 0 || len(p.CredentialHeaders) > 0
+}
+
+// Changed reports whether the outcome wrote the merged file: added and
+// updated rows only.
+func (o ProviderMergeOutcome) Changed() bool {
+	return o.Action == actionAdded || o.Action == actionUpdated
 }
 
 // MergeProvidersLayer overlays incoming authored entries onto dst and reports
@@ -65,20 +78,23 @@ func MergeProvidersLayer(
 	overwriteDefault, overwriteGlobs bool,
 	activeImplicit map[string]string,
 ) (*registry.Layer, []ProviderMergeOutcome, error) {
-	merged := cloneLayer(dst)
-	src := incoming
-	if src == nil {
-		src = &registry.Layer{}
+	merged := registry.CloneLayer(dst)
+	if merged == nil {
+		merged = &registry.Layer{
+			Transports: map[string]registry.Transport{},
+			TopGlobs:   map[string]registry.Model{},
+			Providers:  map[string]registry.Provider{},
+		}
 	}
 
 	var outcomes []ProviderMergeOutcome
-	names := make([]string, 0, len(src.Providers))
-	for name := range src.Providers {
+	names := make([]string, 0, len(incoming.Providers))
+	for name := range incoming.Providers {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		p := src.Providers[name]
+		p := incoming.Providers[name]
 		outcome := ProviderMergeOutcome{Name: name, Kind: "provider"}
 		existing, ok := merged.Providers[name]
 		if ok {
@@ -106,17 +122,17 @@ func MergeProvidersLayer(
 		outcomes = append(outcomes, outcome)
 	}
 
-	if src.Default != "" {
+	if incoming.Default != "" {
 		outcome := ProviderMergeOutcome{Kind: "default"}
 		switch {
-		case merged.Default == src.Default:
+		case merged.Default == incoming.Default:
 			outcome.Action = actionUnchanged
 		case merged.Default == "" || overwriteDefault:
 			outcome.Action = actionUpdated
 			if merged.Default == "" {
 				outcome.Action = actionAdded
 			}
-			merged.Default = src.Default
+			merged.Default = incoming.Default
 		default:
 			outcome.Action = actionSkipped
 			outcome.Reason = "host already sets a different default provider"
@@ -124,9 +140,9 @@ func MergeProvidersLayer(
 		outcomes = append(outcomes, outcome)
 	}
 
-	if len(src.TopGlobs) > 0 {
+	if len(incoming.TopGlobs) > 0 {
 		outcome := ProviderMergeOutcome{Kind: "globs"}
-		same, err := sameTopGlobs(merged.TopGlobs, src.TopGlobs)
+		same, err := sameTopGlobs(merged.TopGlobs, incoming.TopGlobs)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -138,7 +154,8 @@ func MergeProvidersLayer(
 			if len(merged.TopGlobs) == 0 {
 				outcome.Action = actionAdded
 			}
-			merged.TopGlobs = copyTopGlobs(src.TopGlobs)
+			merged.TopGlobs = make(map[string]registry.Model, len(incoming.TopGlobs))
+			maps.Copy(merged.TopGlobs, incoming.TopGlobs)
 		default:
 			outcome.Action = actionSkipped
 			outcome.Reason = "host already defines different top-level model globs"
@@ -154,28 +171,6 @@ func MergeProvidersLayer(
 		return nil, nil, fmt.Errorf("validate merged providers: %w", err)
 	}
 	return merged, outcomes, nil
-}
-
-func cloneLayer(src *registry.Layer) *registry.Layer {
-	out := &registry.Layer{Transports: map[string]registry.Transport{}, Providers: map[string]registry.Provider{}, TopGlobs: map[string]registry.Model{}}
-	if src == nil {
-		return out
-	}
-	out.Tag = src.Tag
-	out.Default = src.Default
-	out.DefaultOrder = slices.Clone(src.DefaultOrder)
-	out.Transports = make(map[string]registry.Transport, len(src.Transports))
-	maps.Copy(out.Transports, src.Transports)
-	out.TopGlobs = copyTopGlobs(src.TopGlobs)
-	out.Providers = make(map[string]registry.Provider, len(src.Providers))
-	maps.Copy(out.Providers, src.Providers)
-	return out
-}
-
-func copyTopGlobs(src map[string]registry.Model) map[string]registry.Model {
-	out := make(map[string]registry.Model, len(src))
-	maps.Copy(out, src)
-	return out
 }
 
 func sameProvider(name string, a, b registry.Provider) (bool, error) {
@@ -202,7 +197,9 @@ func sameTopGlobs(a, b map[string]registry.Model) (bool, error) {
 	return ah == bh, nil
 }
 
-func sha256hex(data []byte) string {
+// SHA256Hex is the lower-case hex SHA-256 of data, the digest form every
+// provisioning report uses.
+func SHA256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }

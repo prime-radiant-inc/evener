@@ -490,3 +490,77 @@ func TestProvisionRemote_ApplyConfigRejectsOversizedPayload(t *testing.T) {
 		t.Fatal("oversized payload wrote its command file")
 	}
 }
+
+// TestProvisionRemoteApplyConfigWithoutConfigRootNeverWritesCWD pins the
+// guard for a hub that resolved no user config root: every requested mcp,
+// skill, and command item reports failed, and none of them is written into
+// the process working directory.
+func TestProvisionRemote_ApplyConfigWithoutConfigRootNeverWritesCWD(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	remote := &hostProvisionRemote{}
+	ctx := withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge)
+	response, err := remote.ApplyConfig(ctx, appwire.HostProvisionApplyConfigParams{
+		MCPServers: []appwire.ProvisionMCPServerPayload{
+			{Name: "local", RawJSON: json.RawMessage(`{"command":"run"}`)},
+		},
+		Skills: []appwire.ProvisionSkillPayload{
+			{Name: "review", Files: []appwire.ProvisionSkillFile{
+				{RelPath: "SKILL.md", ContentBase64: "c2tpbGwgYm9keQo="},
+			}},
+		},
+		Commands: []appwire.ProvisionCommandPayload{
+			{Name: "hello", Content: "command body\n"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	actionFor := func(id string) appwire.ProvisionResultAction {
+		t.Helper()
+		for _, result := range response.Results {
+			if result.ID == id {
+				return result.Action
+			}
+		}
+		return ""
+	}
+	for _, id := range []string{"mcp:local", "skill:review", "command:hello"} {
+		if got := actionFor(id); got != appwire.ProvisionResultFailed {
+			t.Errorf("%s action = %q, want failed; results = %+v", id, got, response.Results)
+		}
+	}
+	for _, rel := range []string{"mcp.json", "skills", "commands"} {
+		if _, statErr := os.Stat(filepath.Join(cwd, rel)); !os.IsNotExist(statErr) {
+			t.Errorf("%s exists in the working directory after an apply with no config root (stat err %v)", rel, statErr)
+		}
+	}
+}
+
+// TestProvisionRemoteHostProvisionFeatureFollowsRegistry pins the advertised
+// feature on the same condition as the handlers: a hub that builds no
+// registry serves no provisioning surface and must not advertise one.
+func TestProvisionRemote_HostProvisionFeatureFollowsRegistry(t *testing.T) {
+	without, _ := startHubRPCTestServer(t, hubcore.WebConfig{
+		HubStateRoot: t.TempDir(),
+		PluginRoot:   t.TempDir(),
+		CredsStore:   newTestCredentialsStore(t),
+	})
+	defer without.Close()
+	withoutClient := dialHubRPC(t, without)
+	t.Cleanup(func() { _ = withoutClient.Close() })
+	mustInitializeHubClient(t, withoutClient)
+	if withoutClient.Features().HostProvisionV1 {
+		t.Error("HostProvisionV1 advertised by a hub built with no registry")
+	}
+
+	cfg, _ := provisionTestConfig(t, nil)
+	with, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer with.Close()
+	withClient := dialHubRPC(t, with)
+	t.Cleanup(func() { _ = withClient.Close() })
+	mustInitializeHubClient(t, withClient)
+	if !withClient.Features().HostProvisionV1 {
+		t.Error("HostProvisionV1 not advertised by a hub built with a registry")
+	}
+}

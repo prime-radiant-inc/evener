@@ -1,0 +1,372 @@
+package hostprovision
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
+)
+
+// SkillFile is one file in a skill. Read results carry RelPath, Executable,
+// and SHA256; write payloads also carry Content.
+type SkillFile struct {
+	RelPath    string
+	Executable bool
+	SHA256     string
+	Content    []byte
+}
+
+// LocalSkill is one discovered skill directory and its deterministic digest.
+type LocalSkill struct {
+	Name   string
+	SHA256 string
+}
+
+// SkillWrite is one incoming skill directory.
+type SkillWrite struct {
+	Name      string
+	Files     []SkillFile
+	Overwrite bool
+}
+
+// ReadUserSkills lists the immediate child directories of <configRoot>/skills
+// that contain a SKILL.md. An immediate-child directory symlink is followed,
+// matching agent/skill/candidate.go; symlinks inside a skill, special files,
+// oversized files, too many files, and paths deeper than MaxSkillDepth are
+// rejected for that skill only, with a warning, so one broken skill never
+// hides healthy siblings. Each digest covers the sorted (relPath, executable,
+// fileSHA256) tuples and is computed without returning file bodies.
+func ReadUserSkills(configRoot string) ([]LocalSkill, []string, error) {
+	root := filepath.Join(configRoot, "skills")
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read skills directory: %w", err)
+	}
+
+	var skills []LocalSkill
+	var warnings []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".provision-") {
+			continue
+		}
+		isDir, dirErr := immediateChildDirectory(root, entry)
+		if dirErr != nil {
+			warnings = append(warnings, fmt.Sprintf("skill %q: %v", name, dirErr))
+			continue
+		}
+		if !isDir {
+			continue
+		}
+		if !validSkillName(name) {
+			warnings = append(warnings, fmt.Sprintf("skill %q: name must be a single path component using [A-Za-z0-9._-]", name))
+			continue
+		}
+		walkRoot := filepath.Join(root, name)
+		if entry.Type()&os.ModeSymlink != 0 {
+			walkRoot, dirErr = filepath.EvalSymlinks(walkRoot)
+			if dirErr != nil {
+				warnings = append(warnings, fmt.Sprintf("skill %q: %v", name, dirErr))
+				continue
+			}
+		}
+		files, treeErr := readSkillTree(walkRoot)
+		if treeErr != nil {
+			warnings = append(warnings, fmt.Sprintf("skill %q: %v", name, treeErr))
+			continue
+		}
+		hasManifest := false
+		for _, file := range files {
+			if file.RelPath == "SKILL.md" {
+				hasManifest = true
+				break
+			}
+		}
+		if !hasManifest {
+			continue
+		}
+		skills = append(skills, LocalSkill{Name: name, SHA256: skillDigest(files)})
+	}
+	slices.SortFunc(skills, func(a, b LocalSkill) int { return strings.Compare(a.Name, b.Name) })
+	return skills, warnings, nil
+}
+
+// immediateChildDirectory accepts a real directory and a readable
+// immediate-child directory symlink, resolving only to classify the child.
+func immediateChildDirectory(root string, entry os.DirEntry) (bool, error) {
+	if entry.IsDir() {
+		return true, nil
+	}
+	if entry.Type()&os.ModeSymlink == 0 {
+		return false, nil
+	}
+	info, err := os.Stat(filepath.Join(root, entry.Name()))
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir(), nil
+}
+
+func readSkillTree(root string) ([]SkillFile, error) {
+	var files []SkillFile
+	var total int64
+	err := filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if current == root {
+			return nil
+		}
+		rel, err := filepath.Rel(root, current)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if entry.IsDir() {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("skill contains symlink %q", rel)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("skill contains non-regular file %q", rel)
+		}
+		if err := validateSkillRelPath(rel); err != nil {
+			return err
+		}
+		if info.Size() > MaxSkillFileBytes {
+			return fmt.Errorf("skill file %q exceeds %d bytes", rel, MaxSkillFileBytes)
+		}
+		if len(files) >= MaxSkillFiles {
+			return fmt.Errorf("skill exceeds %d files", MaxSkillFiles)
+		}
+		data, err := readFileLimit(current, MaxSkillFileBytes)
+		if err != nil {
+			return err
+		}
+		total += int64(len(data))
+		if total > MaxSkillTotalBytes {
+			return fmt.Errorf("skill exceeds %d total bytes", MaxSkillTotalBytes)
+		}
+		files = append(files, SkillFile{
+			RelPath:    rel,
+			Executable: info.Mode().Perm()&0o111 != 0,
+			SHA256:     SHA256Hex(data),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(files, func(a, b SkillFile) int { return strings.Compare(a.RelPath, b.RelPath) })
+	return files, nil
+}
+
+func skillDigest(files []SkillFile) string {
+	h := sha256.New()
+	for _, file := range files {
+		h.Write([]byte(file.RelPath))
+		h.Write([]byte{0})
+		if file.Executable {
+			h.Write([]byte{'1'})
+		} else {
+			h.Write([]byte{'0'})
+		}
+		h.Write([]byte{0})
+		h.Write([]byte(file.SHA256))
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ApplyUserSkills stages each incoming skill in a sibling temp directory,
+// then swaps it into <configRoot>/skills/<name>. An existing destination is
+// skipped unless the payload asks to overwrite; an overwrite moves the old
+// directory aside first and restores it if the swap fails.
+// Callers serialize concurrent remote applies.
+func ApplyUserSkills(configRoot string, incoming []SkillWrite) ([]UserFileOutcome, error) {
+	if len(incoming) == 0 {
+		return nil, nil
+	}
+	root := filepath.Join(configRoot, "skills")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, fmt.Errorf("create skills directory: %w", err)
+	}
+	outcomes := make([]UserFileOutcome, 0, len(incoming))
+	for _, skill := range incoming {
+		outcomes = append(outcomes, applySkill(root, skill))
+	}
+	return outcomes, nil
+}
+
+func applySkill(root string, skill SkillWrite) UserFileOutcome {
+	outcome := UserFileOutcome{Name: skill.Name}
+	if err := validateSkillWrite(skill); err != nil {
+		outcome.Action = actionFailed
+		outcome.Reason = err.Error()
+		return outcome
+	}
+	dest := filepath.Join(root, skill.Name)
+	_, statErr := os.Lstat(dest)
+	exists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		outcome.Action = actionFailed
+		outcome.Reason = statErr.Error()
+		return outcome
+	}
+	if exists && !skill.Overwrite {
+		outcome.Action = actionSkipped
+		outcome.Reason = "host already has this skill; overwrite was not requested"
+		return outcome
+	}
+
+	stage, err := os.MkdirTemp(root, ".provision-*.tmp")
+	if err != nil {
+		outcome.Action = actionFailed
+		outcome.Reason = err.Error()
+		return outcome
+	}
+	fail := func(err error) UserFileOutcome {
+		_ = os.RemoveAll(stage)
+		outcome.Action = actionFailed
+		outcome.Reason = err.Error()
+		return outcome
+	}
+	for _, file := range skill.Files {
+		destPath := filepath.Join(stage, filepath.FromSlash(file.RelPath))
+		if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
+			return fail(err)
+		}
+		mode := os.FileMode(0o644)
+		if file.Executable {
+			mode = 0o755
+		}
+		if err := fsatomic.Write(destPath, file.Content, mode); err != nil {
+			return fail(err)
+		}
+	}
+	backup := ""
+	if exists {
+		backup, err = os.MkdirTemp(root, ".provision-backup-*.tmp")
+		if err != nil {
+			return fail(err)
+		}
+		if err := os.Remove(backup); err != nil {
+			return fail(err)
+		}
+		if err := os.Rename(dest, backup); err != nil {
+			return fail(err)
+		}
+	}
+	if err := os.Rename(stage, dest); err != nil {
+		if exists {
+			_ = os.Rename(backup, dest)
+		}
+		return fail(err)
+	}
+	if exists {
+		_ = os.RemoveAll(backup)
+	}
+	if exists {
+		outcome.Action = actionUpdated
+	} else {
+		outcome.Action = actionAdded
+	}
+	return outcome
+}
+func validateSkillWrite(skill SkillWrite) error {
+	if !validSkillName(skill.Name) {
+		return errors.New("skill name must be a single path component using [A-Za-z0-9._-]")
+	}
+	if len(skill.Files) == 0 {
+		return errors.New("skill has no files")
+	}
+	if len(skill.Files) > MaxSkillFiles {
+		return fmt.Errorf("skill exceeds %d files", MaxSkillFiles)
+	}
+	seen := make(map[string]bool, len(skill.Files))
+	var total int64
+	for _, file := range skill.Files {
+		if err := validateSkillRelPath(file.RelPath); err != nil {
+			return err
+		}
+		if seen[file.RelPath] {
+			return fmt.Errorf("skill repeats file path %q", file.RelPath)
+		}
+		seen[file.RelPath] = true
+		if len(file.Content) > MaxSkillFileBytes {
+			return fmt.Errorf("skill file %q exceeds %d bytes", file.RelPath, MaxSkillFileBytes)
+		}
+		total += int64(len(file.Content))
+	}
+	if total > MaxSkillTotalBytes {
+		return fmt.Errorf("skill exceeds %d total bytes", MaxSkillTotalBytes)
+	}
+	for relPath := range seen {
+		parts := strings.Split(relPath, "/")
+		for i := 1; i < len(parts); i++ {
+			if seen[strings.Join(parts[:i], "/")] {
+				return fmt.Errorf("skill file path %q is both a file and a directory", relPath)
+			}
+		}
+	}
+	return nil
+}
+
+func validateSkillRelPath(rel string) error {
+	if rel == "" {
+		return errors.New("skill file path is empty")
+	}
+	if strings.Contains(rel, "\\") {
+		return errors.New("skill file path must use forward slashes")
+	}
+	if path.IsAbs(rel) {
+		return errors.New("skill file path must be relative")
+	}
+	if path.Clean(rel) != rel {
+		return fmt.Errorf("skill file path %q is not clean", rel)
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) > MaxSkillDepth {
+		return fmt.Errorf("skill file path %q exceeds depth %d", rel, MaxSkillDepth)
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("skill file path %q has an invalid component", rel)
+		}
+	}
+	return nil
+}
+
+func validSkillName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".provision-") {
+		return false
+	}
+	for _, r := range name {
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			continue
+		}
+		switch r {
+		case '.', '_', '-':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}

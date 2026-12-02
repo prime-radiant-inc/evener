@@ -2,10 +2,7 @@ package hub
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -67,9 +64,10 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		Commands:            []appwire.ProvisionDigestEntry{},
 	}
 
-	// List takes mu and credMu itself, so it must be called before the
-	// authored layer's own read lock and never while this handler holds one.
-	listed := h.instances.List()
+	// The listing and the authored layer come from one locked generation, so
+	// provider membership and the digests below describe the same
+	// providers.toml bytes.
+	listed, layer, _, readErr := h.instances.inspectProvisionSnapshot()
 	resp.ProvidersWritesRefused = listed.WritesRefused
 	resp.ProvidersDiagnostics = listed.Diagnostics
 	for _, entry := range listed.Instances {
@@ -84,9 +82,6 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		})
 	}
 
-	h.instances.mu.RLock()
-	layer, _, readErr := h.instances.read()
-	h.instances.mu.RUnlock()
 	if readErr != nil {
 		// A file the registry cannot read is a file it refuses to rewrite.
 		resp.ProvidersWritesRefused = true
@@ -103,7 +98,7 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 			resp.Providers = append(resp.Providers, appwire.ProvisionProviderDigest{
 				Name:                  name,
 				SHA256:                digest,
-				HasAuthoredCredential: hasAuthoredCredential(provider),
+				HasAuthoredCredential: hostprovision.HasAuthoredCredential(provider),
 			})
 		}
 		// The canonical empty-layer digest is not an answer for a host with
@@ -134,7 +129,7 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 	} else {
 		resp.AgentsDocExists = doc.Exists
 		if doc.Exists {
-			resp.AgentsDocSHA256 = sha256Hex([]byte(doc.Content))
+			resp.AgentsDocSHA256 = hostprovision.SHA256Hex([]byte(doc.Content))
 		}
 	}
 
@@ -193,8 +188,7 @@ func (h *hostProvisionRemote) ApplyConfig(ctx context.Context, params appwire.Ho
 	if err := guardAttachedProvisionSession(ctx, appwire.MethodEvenerHostProvisionApplyConfig); err != nil {
 		return appwire.HostProvisionApplyConfigResponse{}, err
 	}
-	payload, err := json.Marshal(params)
-	if err != nil || len(payload) > hostprovision.MaxApplyConfigBytes {
+	if estimateApplyConfigBytes(params) > hostprovision.MaxApplyConfigBytes {
 		return appwire.HostProvisionApplyConfigResponse{}, appwire.InvalidParams(fmt.Sprintf(
 			"%s: request payload exceeds the %d-byte limit", appwire.MethodEvenerHostProvisionApplyConfig, hostprovision.MaxApplyConfigBytes))
 	}
@@ -240,11 +234,11 @@ func (h *hostProvisionRemote) applyProviders(params appwire.HostProvisionApplyCo
 	}
 	merged, outcomes, err := hostprovision.MergeProvidersLayer(remote, incoming,
 		params.ProvidersOverwrite, params.OverwriteDefault, params.OverwriteGlobs,
-		h.activeImplicitProviders(remote))
+		h.instances.activeImplicitSourcesLocked(remote))
 	if err != nil {
 		return failedProviderResults(incoming, err.Error()), nil
 	}
-	if providerMergeChanged(outcomes) {
+	if slices.ContainsFunc(outcomes, hostprovision.ProviderMergeOutcome.Changed) {
 		if err := h.instances.write(merged); err != nil {
 			return failedProviderResults(incoming, err.Error()), nil
 		}
@@ -256,38 +250,18 @@ func (h *hostProvisionRemote) applyProviders(params appwire.HostProvisionApplyCo
 	return providerOutcomeResults(outcomes), nil
 }
 
-// activeImplicitProviders names every live instance the host resolves without
-// an authored providers.toml entry and whose credential source is live. An
-// authored entry for the same name can silently shift that resolution, so the
-// merge treats these as conflicts unless the caller opts into overwrite.
-//
-// The caller holds mu and auth.credMu, so the live registry snapshot and the
-// per-instance status describe one view. No key is resolved here: the
-// endpoint fingerprint key can repair its file, and doing that under credMu
-// would stall every credential writer.
-func (h *hostProvisionRemote) activeImplicitProviders(remote *registry.Layer) map[string]string {
-	reg := h.instances.reg.Get()
-	if reg == nil {
-		return nil
-	}
-	active := map[string]string{}
-	for _, inst := range reg.Instances() {
-		if _, authored := remote.Providers[inst.Name]; authored {
-			continue
-		}
-		status := h.instances.auth.instanceStatusKeyed(nil, inst)
-		if status.ActiveSource != "none" {
-			active[inst.Name] = status.ActiveSource
-		}
-	}
-	return active
-}
-
 // applyMCPServers merges the incoming global mcp.json servers, preserving
 // unknown top-level keys and remote-only servers.
 func (h *hostProvisionRemote) applyMCPServers(incoming []appwire.ProvisionMCPServerPayload) []appwire.ProvisionItemResult {
 	if len(incoming) == 0 {
 		return nil
+	}
+	names := make([]string, 0, len(incoming))
+	for _, server := range incoming {
+		names = append(names, server.Name)
+	}
+	if h.configRoot == "" {
+		return failedUserFileResults("mcp", names, "config root unavailable")
 	}
 	updates := make([]hostprovision.MCPServerUpdate, 0, len(incoming))
 	for _, server := range incoming {
@@ -299,7 +273,7 @@ func (h *hostProvisionRemote) applyMCPServers(incoming []appwire.ProvisionMCPSer
 	}
 	outcomes, err := hostprovision.MergeGlobalMCPServers(h.configRoot, updates)
 	if err != nil {
-		return failedUserFileResults("mcp", incomingNames(len(incoming), func(i int) string { return incoming[i].Name }), err.Error())
+		return failedUserFileResults("mcp", names, err.Error())
 	}
 	return userFileResults("mcp", outcomes)
 }
@@ -309,6 +283,13 @@ func (h *hostProvisionRemote) applyMCPServers(incoming []appwire.ProvisionMCPSer
 func (h *hostProvisionRemote) applySkills(incoming []appwire.ProvisionSkillPayload) []appwire.ProvisionItemResult {
 	if len(incoming) == 0 {
 		return nil
+	}
+	if h.configRoot == "" {
+		names := make([]string, 0, len(incoming))
+		for _, skill := range incoming {
+			names = append(names, skill.Name)
+		}
+		return failedUserFileResults("skill", names, "config root unavailable")
 	}
 	writes := make([]hostprovision.SkillWrite, 0, len(incoming))
 	var failed []appwire.ProvisionItemResult
@@ -354,6 +335,13 @@ func (h *hostProvisionRemote) applyCommands(incoming []appwire.ProvisionCommandP
 	if len(incoming) == 0 {
 		return nil
 	}
+	names := make([]string, 0, len(incoming))
+	for _, command := range incoming {
+		names = append(names, command.Name)
+	}
+	if h.configRoot == "" {
+		return failedUserFileResults("command", names, "config root unavailable")
+	}
 	writes := make([]hostprovision.CommandWrite, 0, len(incoming))
 	for _, command := range incoming {
 		writes = append(writes, hostprovision.CommandWrite{
@@ -364,7 +352,7 @@ func (h *hostProvisionRemote) applyCommands(incoming []appwire.ProvisionCommandP
 	}
 	outcomes, err := hostprovision.ApplyUserCommands(h.configRoot, writes)
 	if err != nil {
-		return failedUserFileResults("command", incomingNames(len(incoming), func(i int) string { return incoming[i].Name }), err.Error())
+		return failedUserFileResults("command", names, err.Error())
 	}
 	return userFileResults("command", outcomes)
 }
@@ -434,63 +422,47 @@ func providerOutcomeResults(outcomes []hostprovision.ProviderMergeOutcome) []app
 // failedProviderResults marks every item the incoming layer would have applied
 // with one reason, so the caller sees exactly which rows did not land.
 func failedProviderResults(incoming *registry.Layer, reason string) []appwire.ProvisionItemResult {
+	row := func(id, label string) appwire.ProvisionItemResult {
+		return appwire.ProvisionItemResult{
+			ID:       id,
+			Category: appwire.ProvisionCategoryProviders,
+			Label:    label,
+			Action:   appwire.ProvisionResultFailed,
+			Reason:   reason,
+		}
+	}
 	var results []appwire.ProvisionItemResult
 	for _, name := range slices.Sorted(maps.Keys(incoming.Providers)) {
-		results = append(results, appwire.ProvisionItemResult{
-			ID:       "provider:" + name,
-			Category: appwire.ProvisionCategoryProviders,
-			Label:    name,
-			Action:   appwire.ProvisionResultFailed,
-			Reason:   reason,
-		})
+		results = append(results, row("provider:"+name, name))
 	}
 	if incoming.Default != "" {
-		results = append(results, appwire.ProvisionItemResult{
-			ID:       "provider-default",
-			Category: appwire.ProvisionCategoryProviders,
-			Label:    "default",
-			Action:   appwire.ProvisionResultFailed,
-			Reason:   reason,
-		})
+		results = append(results, row("provider-default", "default"))
 	}
 	if len(incoming.TopGlobs) > 0 {
-		results = append(results, appwire.ProvisionItemResult{
-			ID:       "provider-globs",
-			Category: appwire.ProvisionCategoryProviders,
-			Label:    "model globs",
-			Action:   appwire.ProvisionResultFailed,
-			Reason:   reason,
-		})
+		results = append(results, row("provider-globs", "model globs"))
 	}
 	return results
 }
 
-// providerMergeChanged reports whether the merge wants a write: added and
-// updated rows only. An unchanged or skipped merge leaves the file alone.
-func providerMergeChanged(outcomes []hostprovision.ProviderMergeOutcome) bool {
-	for _, outcome := range outcomes {
-		if outcome.Action == "added" || outcome.Action == "updated" {
-			return true
+// estimateApplyConfigBytes bounds one applyConfig request without marshalling
+// it: every string and raw JSON body the request carries, plus a fixed
+// per-item overhead covering names, booleans, and JSON syntax.
+func estimateApplyConfigBytes(params appwire.HostProvisionApplyConfigParams) int {
+	total := len(params.ProvidersTOML)
+	for key := range params.ProvidersOverwrite {
+		total += len(key) + 16
+	}
+	for _, server := range params.MCPServers {
+		total += len(server.Name) + len(server.RawJSON) + 64
+	}
+	for _, skill := range params.Skills {
+		total += len(skill.Name) + 64
+		for _, file := range skill.Files {
+			total += len(file.RelPath) + len(file.ContentBase64) + 64
 		}
 	}
-	return false
-}
-
-// hasAuthoredCredential reports whether a provider entry names its own
-// credential source. The value itself never leaves the host.
-func hasAuthoredCredential(provider registry.Provider) bool {
-	return provider.APIKey != "" || len(provider.APIKeyEnv) > 0 || len(provider.CredentialHeaders) > 0
-}
-
-func incomingNames(count int, name func(int) string) []string {
-	names := make([]string, 0, count)
-	for i := range count {
-		names = append(names, name(i))
+	for _, command := range params.Commands {
+		total += len(command.Name) + len(command.Content) + 64
 	}
-	return names
-}
-
-func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return total
 }

@@ -273,6 +273,56 @@ func (c *hubInstancesController) List() appwire.InstanceListResponse {
 	return c.listLocked(key, keyErr)
 }
 
+// inspectProvisionSnapshot returns the listing and the authored providers.toml
+// layer from one locked generation: the provisioning inventory must not pair
+// one generation's provider membership with another's digests. It resolves the
+// fingerprint key before taking the locks and then takes them in List's order.
+func (c *hubInstancesController) inspectProvisionSnapshot() (appwire.InstanceListResponse, *registry.Layer, bool, error) {
+	key, keyErr := resolveEndpointFingerprintKey(c.authStateDir())
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.auth != nil {
+		c.auth.credMu.RLock()
+		defer c.auth.credMu.RUnlock()
+	}
+	layer, exists, err := c.read()
+	return c.listLocked(key, keyErr), layer, exists, err
+}
+
+// activeImplicitSourcesLocked names every live instance the host resolves
+// without an authored providers.toml entry and whose credential source is live.
+// An authored entry for the same name can silently shift that resolution, so the
+// merge treats these as conflicts unless the caller opts into overwrite.
+//
+// The caller holds mu and auth.credMu, so the live registry snapshot and the
+// per-instance status describe one view. No key is resolved here: the endpoint
+// fingerprint key can repair its file, and doing that under credMu would stall
+// every credential writer.
+func (c *hubInstancesController) activeImplicitSourcesLocked(remote *registry.Layer) map[string]string {
+	if c.auth == nil || c.reg == nil {
+		return nil
+	}
+	reg := c.reg.Get()
+	if reg == nil {
+		return nil
+	}
+	authored := map[string]registry.Provider(nil)
+	if remote != nil {
+		authored = remote.Providers
+	}
+	active := map[string]string{}
+	for _, inst := range reg.Instances() {
+		if _, ok := authored[inst.Name]; ok {
+			continue
+		}
+		status := c.auth.instanceStatusKeyed(nil, inst)
+		if status.ActiveSource != "none" {
+			active[inst.Name] = status.ActiveSource
+		}
+	}
+	return active
+}
+
 // listLocked builds the listing from state the caller has ALREADY locked, using
 // a fingerprint key resolved before that lock. A mutation that captured its
 // answer under its own write lock uses this so the answer is the state that

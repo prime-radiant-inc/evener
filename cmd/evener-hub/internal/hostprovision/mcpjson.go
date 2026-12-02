@@ -1,0 +1,190 @@
+package hostprovision
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
+)
+
+// UserFileOutcome records what an apply call did with one user-file item.
+// Action matches the wire's ProvisionResultAction vocabulary.
+type UserFileOutcome struct {
+	Name   string
+	Action string
+	Reason string
+}
+
+// MCPServerUpdate is one incoming global mcp.json server entry.
+type MCPServerUpdate struct {
+	Name      string
+	RawJSON   json.RawMessage
+	Overwrite bool
+}
+
+// ReadGlobalMCPServers returns the top-level mcpServers entries of
+// <configRoot>/mcp.json. An absent file is an empty map.
+func ReadGlobalMCPServers(configRoot string) (map[string]json.RawMessage, error) {
+	doc, exists, err := readMCPDocument(filepath.Join(configRoot, "mcp.json"))
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return map[string]json.RawMessage{}, nil
+	}
+	servers, err := mcpServersFromDocument(doc)
+	if err != nil {
+		return nil, err
+	}
+	return servers, nil
+}
+
+// CanonicalJSONDigest hashes a JSON value after canonicalizing whitespace and
+// object key order. Invalid JSON is an error.
+func CanonicalJSONDigest(raw json.RawMessage) (string, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", fmt.Errorf("canonicalize JSON: %w", err)
+	}
+	canonical, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize JSON: %w", err)
+	}
+	return SHA256Hex(canonical), nil
+}
+
+// MergeGlobalMCPServers merges selected server entries into
+// <configRoot>/mcp.json, preserving unknown top-level keys and remote-only
+// servers. The write is atomic, follows a dotfiles symlink, and keeps the
+// existing mode; a newly created file is 0o600.
+// Callers serialize concurrent remote applies.
+func MergeGlobalMCPServers(configRoot string, incoming []MCPServerUpdate) ([]UserFileOutcome, error) {
+	if len(incoming) == 0 {
+		return nil, nil
+	}
+	mcpPath := filepath.Join(configRoot, "mcp.json")
+	doc, exists, err := readMCPDocument(mcpPath)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		doc = map[string]json.RawMessage{}
+	}
+	servers, err := mcpServersFromDocument(doc)
+	if err != nil {
+		return nil, err
+	}
+
+	outcomes := make([]UserFileOutcome, 0, len(incoming))
+	changed := false
+	for _, update := range incoming {
+		outcome := UserFileOutcome{Name: update.Name}
+		switch {
+		case update.Name == "":
+			outcome.Action = actionFailed
+			outcome.Reason = "server name is empty"
+		case !json.Valid(update.RawJSON):
+			outcome.Action = actionFailed
+			outcome.Reason = "server entry is not valid JSON"
+		default:
+			existing, ok := servers[update.Name]
+			if !ok {
+				servers[update.Name] = update.RawJSON
+				outcome.Action = actionAdded
+				changed = true
+				break
+			}
+			same, err := sameJSON(existing, update.RawJSON)
+			if err != nil {
+				outcome.Action = actionFailed
+				outcome.Reason = err.Error()
+				break
+			}
+			switch {
+			case same:
+				outcome.Action = actionUnchanged
+			case !update.Overwrite:
+				outcome.Action = actionSkipped
+				outcome.Reason = "host already defines a different entry; overwrite was not requested"
+			default:
+				servers[update.Name] = update.RawJSON
+				outcome.Action = actionUpdated
+				changed = true
+			}
+		}
+		outcomes = append(outcomes, outcome)
+	}
+	if !changed {
+		return outcomes, nil
+	}
+
+	marshaledServers, err := json.Marshal(servers)
+	if err != nil {
+		return outcomes, fmt.Errorf("marshal mcpServers: %w", err)
+	}
+	doc["mcpServers"] = marshaledServers
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return outcomes, fmt.Errorf("marshal mcp.json: %w", err)
+	}
+	data = append(data, '\n')
+
+	perm := os.FileMode(0o600)
+	if info, statErr := os.Stat(mcpPath); statErr == nil {
+		perm = info.Mode().Perm()
+	}
+	target, err := resolveWriteTarget(mcpPath)
+	if err != nil {
+		return outcomes, fmt.Errorf("resolve mcp.json: %w", err)
+	}
+	if err := fsatomic.Write(target, data, perm); err != nil {
+		return outcomes, fmt.Errorf("write mcp.json: %w", err)
+	}
+	return outcomes, nil
+}
+
+func readMCPDocument(mcpPath string) (map[string]json.RawMessage, bool, error) {
+	data, err := os.ReadFile(mcpPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read mcp.json: %w", err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, true, fmt.Errorf("parse mcp.json: %w", err)
+	}
+	return doc, true, nil
+}
+
+func mcpServersFromDocument(doc map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	raw, ok := doc["mcpServers"]
+	if !ok || string(raw) == "null" {
+		return map[string]json.RawMessage{}, nil
+	}
+	var servers map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &servers); err != nil {
+		return nil, fmt.Errorf("parse mcp.json mcpServers: %w", err)
+	}
+	if servers == nil {
+		servers = map[string]json.RawMessage{}
+	}
+	return servers, nil
+}
+
+func sameJSON(a, b json.RawMessage) (bool, error) {
+	ah, err := CanonicalJSONDigest(a)
+	if err != nil {
+		return false, err
+	}
+	bh, err := CanonicalJSONDigest(b)
+	if err != nil {
+		return false, err
+	}
+	return ah == bh, nil
+}
