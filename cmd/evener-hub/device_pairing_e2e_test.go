@@ -59,6 +59,9 @@ func TestDevicePairingBrowserRoundTrip(t *testing.T) {
 // pairing browser subprocess receives PLAYWRIGHT_BROWSERS_PATH pointing at the
 // caller's Playwright cache while HOME and XDG_CACHE_HOME stay isolated.
 func TestDevicePairingBrowserEnvPreservesPlaywrightCache(t *testing.T) {
+	if os.Getenv("EVENER_PAIRING_E2E") != "1" {
+		t.Skip("set EVENER_PAIRING_E2E=1 for installed Playwright lookup")
+	}
 	if _, err := os.Stat(filepath.Join("frontend", "node_modules", "playwright-core", "lib", "server", "registry", "index.js")); err != nil {
 		t.Skip("frontend/node_modules playwright-core not installed")
 	}
@@ -129,5 +132,16 @@ func TestDevicePairingBrowserEnvReplacesStaleOverrides(t *testing.T) {
 	}
 	if preHome := envMap(tutorialBrowserLookupEnv)["HOME"]; preHome != "" && hubtestenv.ContainedIn(testEnv.Root, preHome) {
 		t.Fatalf("tutorialBrowserLookupEnv HOME = %q was captured after hubtestenv.Redirect into %q", preHome, testEnv.Root)
+	}
+
+	// Against real TestMain-redirected os.Environ(), applying a caller browser
+	// cache path keeps HOME and XDG_CACHE_HOME inside testEnv.Root while
+	// forwarding PLAYWRIGHT_BROWSERS_PATH outside it.
+	live := envMap(applyDevicePairingBrowserEnv(os.Environ(), "http://127.0.0.1:19180", "/caller/.cache/ms-playwright"))
+	if live["PLAYWRIGHT_BROWSERS_PATH"] != "/caller/.cache/ms-playwright" || hubtestenv.ContainedIn(testEnv.Root, live["PLAYWRIGHT_BROWSERS_PATH"]) {
+		t.Fatalf("PLAYWRIGHT_BROWSERS_PATH = %q, want caller cache outside %q", live["PLAYWRIGHT_BROWSERS_PATH"], testEnv.Root)
+	}
+	if !hubtestenv.ContainedIn(testEnv.Root, live["HOME"]) || !hubtestenv.ContainedIn(testEnv.Root, live["XDG_CACHE_HOME"]) {
+		t.Fatalf("HOME/XDG_CACHE_HOME escaped testEnv.Root %q: HOME=%q XDG_CACHE_HOME=%q", testEnv.Root, live["HOME"], live["XDG_CACHE_HOME"])
 	}
 }
