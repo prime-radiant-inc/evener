@@ -237,10 +237,42 @@ test("browserguard wrapper serves a passed fixture config on its announced port"
   // The fixture starts clean: a bundled config from the default loader is what
   // the assertion after the child exits looks for (issue #4193).
   await rm(fixtureViteTemp, { recursive: true, force: true });
+  // Record every request the fixture's server receives, so the announcement
+  // can be checked against the request the wrapper had to make before writing
+  // it. A wrapper that announces straight from the listen callback leaves the
+  // record empty at this point.
+  const readinessRecord = path.join(fixture.root, "readiness-record.txt");
+  const readinessConfig = path.join(frontend, "scripts", "editorial-preview-readiness.vite.config.mjs");
+  await writeFile(
+    readinessConfig,
+    [
+      'import { appendFileSync } from "node:fs";',
+      'import isolated from "./editorial-preview.vite.config.mjs";',
+      "isolated.plugins = [",
+      "  ...(isolated.plugins ?? []),",
+      "  {",
+      '    name: "editorial-readiness-record",',
+      "    configureServer(server) {",
+      "      server.middlewares.use((request, _response, next) => {",
+      "        appendFileSync(process.env.EDITORIAL_READINESS_RECORD, `${request.url}\\n`);",
+      "        next();",
+      "      });",
+      "    },",
+      "  },",
+      "];",
+      "export default isolated;",
+      "",
+      "",
+    ].join("\n"),
+  );
   const child = spawn(
     process.execPath,
-    ["scripts/browserguard-vite.mjs", "scripts/editorial-preview.vite.config.mjs"],
-    { cwd: frontend, stdio: ["ignore", "pipe", "pipe"] },
+    ["scripts/browserguard-vite.mjs", "scripts/editorial-preview-readiness.vite.config.mjs"],
+    {
+      cwd: frontend,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, EDITORIAL_READINESS_RECORD: readinessRecord },
+    },
   );
   let stdout = "";
   let stderr = "";
@@ -272,6 +304,9 @@ test("browserguard wrapper serves a passed fixture config on its announced port"
   });
   try {
     const { port } = await announced;
+    // The wrapper's own readiness request must have reached the fixture's
+    // server before it wrote the announcement the test just read.
+    assert.deepEqual((await readFile(readinessRecord, "utf8")).split("\n").filter(Boolean), ["/"], readinessRecord);
     // A child that died between its announcement and this fetch closes the
     // announced socket, so the fetch below reports only `fetch failed`. Name
     // the exit and its stderr instead: that is the difference between a port

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 
-import { createStartupDeadline, devtoolsHttpURL, waitForHttp } from "./browserGuardCdp.mjs";
+import { createStartupDeadline, devtoolsHttpURL, startupDeadlineMs, waitForHttp } from "./browserGuardCdp.mjs";
 
 const CHROME_CANDIDATES = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -993,7 +993,13 @@ export async function startBrowserGuard({
   scheduleEscalation = setTimeout,
   cancelEscalation = clearTimeout,
   signal = null,
-  startupTimeoutMs = VITE_READY_TIMEOUT_MS,
+  // The wrapper waits for its announced origin to answer before announcing,
+  // and that wait carries the shared load-aware deadline once it has bound.
+  // This timer is only a backstop for a child that never exits, so it must
+  // outlast both the Vite bootstrap allowance and that readiness deadline;
+  // otherwise the parent kills a slow listener before the child can close its
+  // server and report why it never served.
+  startupTimeoutMs = VITE_READY_TIMEOUT_MS + startupDeadlineMs(),
   // A guard that must serve a different Vite config (the editorial preview's
   // fixture-only config) hands it to the wrapper here; the wrapper owns config
   // resolution, so the path is frontend-relative.
