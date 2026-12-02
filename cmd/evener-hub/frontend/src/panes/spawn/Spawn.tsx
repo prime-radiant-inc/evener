@@ -770,7 +770,7 @@ function SpawnForm({
       const { prompt, start } = prepareShareAppend(draft, text);
       updatePrompt(prompt);
       draft.fields.setState({
-        pendingShares: [...draft.fields.getState().pendingShares, { id, text, start, stagedIds: [], complete: true }],
+        pendingShares: [...draft.fields.getState().pendingShares, { id, text, start, stagedIds: [], filesBrought: 0 }],
         selectionRestoreRevision: current.selectionRestoreRevision + 1,
       });
       return;
@@ -793,7 +793,7 @@ function SpawnForm({
           text: hasText ? text : null,
           start: caption?.start ?? null,
           stagedIds: shareStagedIds,
-          complete: shareStagedIds.length === files.length,
+          filesBrought: files.length,
         },
       ],
       selectionRestoreRevision: current.selectionRestoreRevision + 1,
