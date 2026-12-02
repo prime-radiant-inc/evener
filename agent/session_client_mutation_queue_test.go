@@ -3871,6 +3871,32 @@ func TestClientMutationPushQueueHeadKeepsFileItems(t *testing.T) {
 	}
 }
 
+// projectedPendingFiles returns the pending projection's {type:"file"} items
+// for one mutation, keyed by name, failing when an expected name is absent.
+func projectedPendingFiles(t *testing.T, s *Session, clientMutationID string, want ...string) map[string]appwire.InputItem {
+	t.Helper()
+	_, pending := s.ClientMutationProjection()
+	for _, mutation := range pending {
+		if mutation.ClientMutationID != clientMutationID {
+			continue
+		}
+		files := make(map[string]appwire.InputItem)
+		for _, item := range mutation.Input {
+			if item.Type == "file" {
+				files[item.Name] = item
+			}
+		}
+		for _, name := range want {
+			if _, ok := files[name]; !ok {
+				t.Fatalf("pending input carries no %s item: %+v", name, files)
+			}
+		}
+		return files
+	}
+	t.Fatalf("pending projection = %+v, want %q", pending, clientMutationID)
+	return nil
+}
+
 // TestClientMutationQueuedFileProjectionCarriesStagedSize pins the pending
 // projection a second client reads: the queued file item states the size the
 // daemon staged, because the client's own wire input drops size as local
@@ -3888,21 +3914,63 @@ func TestClientMutationQueuedFileProjectionCarriesStagedSize(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationQueue: %v", err)
 	}
-	_, pending := s.ClientMutationProjection()
-	for _, mutation := range pending {
-		if mutation.ClientMutationID != "cm-file-size" {
-			continue
-		}
-		for _, item := range mutation.Input {
-			if item.Type != "file" {
-				continue
-			}
-			if got, want := item.Metadata["size"], strconv.Itoa(len(data)); got != want {
-				t.Fatalf("pending file item size = %q, want %q (%+v)", got, want, item)
-			}
-			return
-		}
-		t.Fatalf("pending input carries no file item: %+v", mutation.Input)
+	item := projectedPendingFiles(t, s, "cm-file-size", "sized.csv")["sized.csv"]
+	if got, want := item.Metadata["size"], strconv.Itoa(len(data)); got != want {
+		t.Fatalf("pending file item size = %q, want %q (%+v)", got, want, item)
 	}
-	t.Fatalf("pending projection = %+v, want the queued mutation", pending)
+}
+
+// TestClientMutationClaimedFileProjectionCarriesStagedSize covers the
+// in-flight arm: a claimed queued turn keeps the client's own sizeless input
+// echo, so its size comes from the durable descriptor rather than the queue
+// entry's input.
+func TestClientMutationClaimedFileProjectionCarriesStagedSize(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	data := []byte("claimed bytes")
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-claimed",
+		Input:            fileInputMutation("claim me", "claimed.csv", data, "5"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	if claimed := s.popQueueHead(); claimed.ClientMutationID != "cm-file-claimed" {
+		t.Fatalf("popQueueHead claimed = %#v", claimed)
+	}
+	item := projectedPendingFiles(t, s, "cm-file-claimed", "claimed.csv")["claimed.csv"]
+	if got, want := item.Metadata["size"], strconv.Itoa(len(data)); got != want {
+		t.Fatalf("claimed pending file item size = %q, want %q (%+v)", got, want, item)
+	}
+}
+
+// TestClientMutationProjectionPairsFileSizesWithTheirItems pins that a
+// projection with several files attributes each size to its own attachment.
+func TestClientMutationProjectionPairsFileSizesWithTheirItems(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	first := []byte("first,1\nsecond,2\n")
+	second := []byte("x,y\n")
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-pairing",
+		Input: []appwire.InputItem{
+			{Type: "text", Text: "compare (attached file 1: first.csv) and (attached file 2: second.csv)"},
+			{Type: "file", Name: "first.csv", MediaType: "text/csv", Data: first, Metadata: map[string]string{"marker": "1"}},
+			{Type: "file", Name: "second.csv", MediaType: "text/csv", Data: second, Metadata: map[string]string{"marker": "2"}},
+		},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	files := projectedPendingFiles(t, s, "cm-file-pairing", "first.csv", "second.csv")
+	for name, data := range map[string][]byte{"first.csv": first, "second.csv": second} {
+		item := files[name]
+		if got, want := item.Metadata["size"], strconv.Itoa(len(data)); got != want {
+			t.Errorf("%s pending file size = %q, want %q (%+v)", name, got, want, item)
+		}
+	}
 }

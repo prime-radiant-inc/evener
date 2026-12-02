@@ -1200,7 +1200,7 @@ func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputIt
 	items := make([]appwire.InputItem, 0, len(files))
 	for _, file := range files {
 		item := appwire.InputItem{Type: "file", Name: file.Name, MediaType: file.MediaType}
-		item.Metadata = map[string]string{"size": strconv.FormatInt(file.Size, 10)}
+		setInputItemSize(&item, file.Size)
 		if file.Marker > 0 {
 			item.Metadata["marker"] = strconv.Itoa(file.Marker)
 		}
@@ -1209,7 +1209,16 @@ func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputIt
 	return items
 }
 
-// pendingFileInputSizes records each durable attachment's staged byte size on
+// setInputItemSize states a staged file's byte count on the {type:"file"} item
+// that describes it.
+func setInputItemSize(item *appwire.InputItem, size int64) {
+	if item.Metadata == nil {
+		item.Metadata = make(map[string]string, 1)
+	}
+	item.Metadata["size"] = strconv.FormatInt(size, 10)
+}
+
+// pendingFileInputSizes states each durable attachment's staged byte size on
 // the pending {type:"file"} item that describes it. A client's own wire input
 // drops size as local outbox identity, so a projection echoing that input
 // would leave another client's pending chip with no size to state. Items and
@@ -1220,15 +1229,10 @@ func pendingFileInputSizes(input []appwire.InputItem, files []schema.AttachedFil
 		if input[i].Type != "file" {
 			continue
 		}
-		if next >= len(files) {
-			return
+		if next == len(files) {
+			break
 		}
-		metadata := input[i].Metadata
-		if metadata == nil {
-			metadata = make(map[string]string, 1)
-			input[i].Metadata = metadata
-		}
-		metadata["size"] = strconv.FormatInt(files[next].Size, 10)
+		setInputItemSize(&input[i], files[next].Size)
 		next++
 	}
 }

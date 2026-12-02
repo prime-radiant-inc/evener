@@ -7,7 +7,7 @@
 // pinned in Session.transcript.test.tsx and the Composer suites; this file
 // pins the component's own pure rendering rules.
 import "../../../../testing/cloneableBlob";
-import { formatBytes, formatElapsed, WireError } from "@evener/appwire-client";
+import { formatBytes, formatElapsed, type InputItem, WireError } from "@evener/appwire-client";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, expect, test } from "vitest";
@@ -1083,6 +1083,37 @@ test("a busy retry refuses through aria-disabled and never drops focus", async (
   void fake;
 });
 
+// The read a foreign client serves for one queued text+file row: the queue
+// summary counts the file, and the pending projection carries its file item.
+function foreignQueuedFileRead(queueId: string, clientMutationId: string, file: InputItem) {
+  return readResponse("ref_a", {
+    evener: {
+      ref: "ref_a",
+      mutationStateAuthoritative: true,
+      capabilities: CAPABILITIES,
+      queue: {
+        revision: 1,
+        depth: 1,
+        ids: [queueId],
+        clientMutationIds: [clientMutationId],
+        texts: ["review the draft"],
+        preview: ["review the draft"],
+        fileCounts: [1],
+      },
+      pendingMutations: [
+        {
+          clientMutationId,
+          method: "turn/queue",
+          input: [{ type: "text", text: "review the draft" }, file],
+          executionState: "accepted",
+          projectionState: "pending",
+          queueEntryIds: [queueId],
+        },
+      ],
+    },
+  });
+}
+
 // A foreign text+file queue row: the wire's FileCounts (FIFO-aligned with
 // Texts) is the only thing that says this row carries files - this client
 // holds no family record for another client's entry. The restore seam carries
@@ -1093,39 +1124,11 @@ test("a busy retry refuses through aria-disabled and never drops focus", async (
 test("a foreign text+file queued row refuses its Edit through the wire's file counts", async () => {
   const fake = connectFakeClient();
   fake.on("thread/read", () =>
-    readResponse("ref_a", {
-      evener: {
-        ref: "ref_a",
-        mutationStateAuthoritative: true,
-        capabilities: CAPABILITIES,
-        queue: {
-          revision: 1,
-          depth: 1,
-          ids: ["q_txt_file"],
-          clientMutationIds: ["cm_foreign_file"],
-          texts: ["review the draft"],
-          preview: ["review the draft"],
-          fileCounts: [1],
-        },
-        pendingMutations: [
-          {
-            clientMutationId: "cm_foreign_file",
-            method: "turn/queue",
-            input: [
-              { type: "text", text: "review the draft" },
-              {
-                type: "file",
-                name: "notes.pdf",
-                mediaType: "application/pdf",
-                metadata: { marker: "1", size: "2048" },
-              },
-            ],
-            executionState: "accepted",
-            projectionState: "pending",
-            queueEntryIds: ["q_txt_file"],
-          },
-        ],
-      },
+    foreignQueuedFileRead("q_txt_file", "cm_foreign_file", {
+      type: "file",
+      name: "notes.pdf",
+      mediaType: "application/pdf",
+      metadata: { marker: "1", size: "2048" },
     }),
   );
   await threadsStore.getState().ensureThread("ref_a");
@@ -1146,34 +1149,11 @@ test("a foreign text+file queued row refuses its Edit through the wire's file co
 test("a foreign queued file whose projection names no size claims no size", async () => {
   const fake = connectFakeClient();
   fake.on("thread/read", () =>
-    readResponse("ref_a", {
-      evener: {
-        ref: "ref_a",
-        mutationStateAuthoritative: true,
-        capabilities: CAPABILITIES,
-        queue: {
-          revision: 1,
-          depth: 1,
-          ids: ["q_sizeless_file"],
-          clientMutationIds: ["cm_sizeless_file"],
-          texts: ["review the draft"],
-          preview: ["review the draft"],
-          fileCounts: [1],
-        },
-        pendingMutations: [
-          {
-            clientMutationId: "cm_sizeless_file",
-            method: "turn/queue",
-            input: [
-              { type: "text", text: "review the draft" },
-              { type: "file", name: "notes.pdf", mediaType: "application/pdf", metadata: { marker: "1" } },
-            ],
-            executionState: "accepted",
-            projectionState: "pending",
-            queueEntryIds: ["q_sizeless_file"],
-          },
-        ],
-      },
+    foreignQueuedFileRead("q_sizeless_file", "cm_sizeless_file", {
+      type: "file",
+      name: "notes.pdf",
+      mediaType: "application/pdf",
+      metadata: { marker: "1" },
     }),
   );
   await threadsStore.getState().ensureThread("ref_a");
