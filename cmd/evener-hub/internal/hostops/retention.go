@@ -107,20 +107,21 @@ func (p RetentionPolicy) withDefaults() RetentionPolicy {
 // the durable `compactSeq` value of the compacting write that left it, and is
 // this store's own removal evidence, never replayed to the wire.
 type Tombstone struct {
-	ID                string          `json:"id"`
-	ClientOperationID string          `json:"clientOperationId"`
-	Host              string          `json:"host"`
-	Kind              Kind            `json:"kind"`
-	Generation        uint64          `json:"generation"`
-	IncarnationID     string          `json:"incarnationId"`
-	State             State           `json:"state"`
-	Progress          []ProgressEntry `json:"progress,omitempty"`
-	Result            *Result         `json:"result,omitempty"`
-	CreatedAt         time.Time       `json:"createdAt"`
-	UpdatedAt         time.Time       `json:"updatedAt"`
-	HostRemoved       bool            `json:"hostRemoved"`
-	CompactedAt       time.Time       `json:"compactedAt"`
-	CompactedSeq      uint64          `json:"compactedSeq"`
+	ID                string                   `json:"id"`
+	ClientOperationID string                   `json:"clientOperationId"`
+	Host              string                   `json:"host"`
+	Kind              Kind                     `json:"kind"`
+	Generation        uint64                   `json:"generation"`
+	IncarnationID     string                   `json:"incarnationId"`
+	State             State                    `json:"state"`
+	Progress          []ProgressEntry          `json:"progress,omitempty"`
+	Result            *Result                  `json:"result,omitempty"`
+	Provision         *appwire.ProvisionReport `json:"provision,omitempty"`
+	CreatedAt         time.Time                `json:"createdAt"`
+	UpdatedAt         time.Time                `json:"updatedAt"`
+	HostRemoved       bool                     `json:"hostRemoved"`
+	CompactedAt       time.Time                `json:"compactedAt"`
+	CompactedSeq      uint64                   `json:"compactedSeq"`
 }
 
 // tombstoneOf snapshots a compacted record into its tombstone. compactedSeq is
@@ -137,6 +138,7 @@ func tombstoneOf(record Record, compactedAt time.Time, compactedSeq uint64) Tomb
 		State:             record.State,
 		Progress:          slices.Clone(record.Progress),
 		Result:            cloneResult(record.Result),
+		Provision:         cloneProvisionReport(record.Provision),
 		CreatedAt:         record.CreatedAt,
 		UpdatedAt:         record.UpdatedAt,
 		HostRemoved:       record.HostRemoved,
@@ -160,6 +162,7 @@ func (t Tombstone) record() Record {
 		IncarnationID:     t.IncarnationID,
 		Progress:          slices.Clone(t.Progress),
 		Result:            cloneResult(t.Result),
+		Provision:         cloneProvisionReport(t.Provision),
 		CreatedAt:         t.CreatedAt,
 		UpdatedAt:         t.UpdatedAt,
 		HostRemoved:       t.HostRemoved,
@@ -273,6 +276,15 @@ func validateTombstone(tombstone Tombstone, compactSeq uint64) error {
 	}
 	if err := validateResult(tombstone.Result, fmt.Sprintf("tombstone %q", tombstone.ID)); err != nil {
 		return err
+	}
+	if tombstone.Provision != nil {
+		if tombstone.Kind != KindProvision {
+			return fmt.Errorf("%w: tombstone %q carries a provision report with kind %q",
+				ErrInvalidRecord, tombstone.ID, tombstone.Kind)
+		}
+		if err := validateProvisionReport(tombstone.ID, tombstone.Provision); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -410,6 +422,7 @@ func cloneTombstone(tombstone Tombstone) Tombstone {
 	out := tombstone
 	out.Progress = slices.Clone(tombstone.Progress)
 	out.Result = cloneResult(tombstone.Result)
+	out.Provision = cloneProvisionReport(tombstone.Provision)
 	return out
 }
 

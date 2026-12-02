@@ -469,6 +469,17 @@ func validateProvisionReport(recordID string, report *appwire.ProvisionReport) e
 	return nil
 }
 
+// provisionReportSize is the report's marshaled byte length. A struct of
+// integers and strings cannot fail to marshal, so an error would mean the
+// report is not a value this store can write; report it as over the bound.
+func provisionReportSize(report *appwire.ProvisionReport) int {
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return MaxProvisionReportBytes + 1
+	}
+	return len(raw)
+}
+
 // cloneProvisionReport copies a report and its item slice so a caller holding
 // one cannot reach into store memory.
 func cloneProvisionReport(report *appwire.ProvisionReport) *appwire.ProvisionReport {

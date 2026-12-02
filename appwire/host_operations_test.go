@@ -180,20 +180,6 @@ func TestProvisionVocabularyPinsTheWireValues(t *testing.T) {
 	if ProvisionCategory("bogus").Valid() {
 		t.Error("bogus provision category accepted")
 	}
-	planActions := map[ProvisionPlanAction]string{
-		ProvisionPlanAdd:             "add",
-		ProvisionPlanUpdate:          "update",
-		ProvisionPlanUnchanged:       "unchanged",
-		ProvisionPlanConflict:        "conflict",
-		ProvisionPlanSkip:            "skip",
-		ProvisionPlanActionNeeded:    "action-needed",
-		ProvisionPlanRequiresUpgrade: "requires-upgrade",
-	}
-	for action, wire := range planActions {
-		if string(action) != wire {
-			t.Errorf("plan action %q carries wire value %q", action, wire)
-		}
-	}
 	resultActions := map[ProvisionResultAction]string{
 		ProvisionResultAdded:        "added",
 		ProvisionResultUpdated:      "updated",

@@ -23,20 +23,6 @@ func (c ProvisionCategory) Valid() bool {
 	return false
 }
 
-// ProvisionPlanAction is what a plan proposes to do with one item. It is the
-// closed vocabulary the plan response reports.
-type ProvisionPlanAction string
-
-const (
-	ProvisionPlanAdd             ProvisionPlanAction = "add"
-	ProvisionPlanUpdate          ProvisionPlanAction = "update"
-	ProvisionPlanUnchanged       ProvisionPlanAction = "unchanged"
-	ProvisionPlanConflict        ProvisionPlanAction = "conflict"
-	ProvisionPlanSkip            ProvisionPlanAction = "skip"
-	ProvisionPlanActionNeeded    ProvisionPlanAction = "action-needed"
-	ProvisionPlanRequiresUpgrade ProvisionPlanAction = "requires-upgrade"
-)
-
 // ProvisionResultAction is what a run reports it did with one item. It is the
 // closed vocabulary the per-item report carries.
 type ProvisionResultAction string

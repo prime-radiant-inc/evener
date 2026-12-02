@@ -23,12 +23,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"primeradiant.com/evener/appwire"
 )
 
 // MaxProgressEntries bounds one record's progress list (spec §10's
@@ -703,114 +700,4 @@ func (s *Store) interruptInFlight(note string) (int, error) {
 		return 0, err
 	}
 	return moved, nil
-}
-
-// BoundProvisionReport returns a copy of report whose marshaled JSON fits under
-// MaxProvisionReportBytes. Items drop lowest priority first — `failed`, then
-// `action-needed`, `added`, `updated`, and finally `skipped`/`unchanged` — while
-// the aggregate counts stay exact and ItemsTruncated marks a report whose item
-// list is a priority-ranked subset of the work. A report already within the
-// bound is cloned unchanged.
-func BoundProvisionReport(report *appwire.ProvisionReport) *appwire.ProvisionReport {
-	if report == nil {
-		return nil
-	}
-	bounded := cloneProvisionReport(report)
-	if provisionReportSize(bounded) <= MaxProvisionReportBytes {
-		return bounded
-	}
-	bounded.ItemsTruncated = true
-	// bounded is this call's own clone, so sorting its item slice in place is
-	// safe and avoids a second copy of the list.
-	slices.SortStableFunc(bounded.Items, func(a, b appwire.ProvisionItemResult) int {
-		return provisionItemPriority(a.Action) - provisionItemPriority(b.Action)
-	})
-	// Marshaled size grows monotonically with the length of a prefix of the
-	// priority-sorted items, so the largest prefix that fits is found with
-	// O(log N) size probes instead of re-copying and re-marshaling per item.
-	fit := sort.Search(len(bounded.Items), func(k int) bool {
-		probe := *bounded
-		probe.Items = bounded.Items[:k+1]
-		return provisionReportSize(&probe) > MaxProvisionReportBytes
-	})
-	bounded.Items = bounded.Items[:fit]
-	return bounded
-}
-
-// provisionItemPriority orders report items for truncation: the lower the
-// value, the earlier the item is kept.
-func provisionItemPriority(action appwire.ProvisionResultAction) int {
-	switch action {
-	case appwire.ProvisionResultFailed:
-		return 0
-	case appwire.ProvisionResultActionNeeded:
-		return 1
-	case appwire.ProvisionResultAdded:
-		return 2
-	case appwire.ProvisionResultUpdated:
-		return 3
-	default:
-		// skipped and unchanged are informational; the closed vocabulary
-		// guarantees one of them here.
-		return 4
-	}
-}
-
-// provisionReportSize is the report's marshaled byte length. A struct of
-// integers and strings cannot fail to marshal, so an error would mean the
-// report is not a value this store can write; report it as over the bound.
-func provisionReportSize(report *appwire.ProvisionReport) int {
-	raw, err := json.Marshal(report)
-	if err != nil {
-		return MaxProvisionReportBytes + 1
-	}
-	return len(raw)
-}
-
-// UpdateProvisionReport replaces a running provision record's report with the
-// bounded copy of report and appends one optional progress line, all in one
-// atomic write. Unknown records, terminal records, orphan-unverified records
-// and records of another kind refuse like every other transition.
-func (s *Store) UpdateProvisionReport(id string, report *appwire.ProvisionReport, progressMessage string) (Record, error) {
-	if s == nil {
-		return Record{}, errors.New("hostops: store is not configured")
-	}
-	if report == nil {
-		return Record{}, fmt.Errorf("%w: an updated provision report must be present", ErrInvalidRecord)
-	}
-	s.cell.mu.Lock()
-	defer s.cell.mu.Unlock()
-
-	next := cloneSnapshot(s.cell.state)
-	index := slices.IndexFunc(next.Records, func(record Record) bool { return record.ID == id })
-	if index < 0 {
-		return Record{}, fmt.Errorf("%w: %q", ErrRecordNotFound, id)
-	}
-	record := next.Records[index]
-	if record.State.Terminal() {
-		return Record{}, fmt.Errorf("%w: record %q is already %q", ErrRecordTerminal, id, record.State)
-	}
-	if record.State == StateOrphanUnverified {
-		// The same rule Store.Transition enforces: a record whose boundary was
-		// never verified resolves only to interrupted, so no run may rewrite it.
-		return Record{}, fmt.Errorf("%w: orphan-unverified record %q carries no run to update",
-			ErrInvalidTransition, id)
-	}
-	if record.Kind != KindProvision {
-		return Record{}, fmt.Errorf("%w: record %q has kind %q, not provision", ErrInvalidRecord, id, record.Kind)
-	}
-	record.Provision = BoundProvisionReport(report)
-	if message := strings.TrimSpace(progressMessage); message != "" {
-		appendProgressEntry(&record, nowUTC(), message)
-	}
-	record.UpdatedAt = nowUTC()
-	if err := validateRecord(record); err != nil {
-		return Record{}, err
-	}
-	next.Records[index] = cloneRecord(record)
-	adopted, err := s.commitLocked(next)
-	if err != nil && !adopted {
-		return Record{}, err
-	}
-	return cloneRecord(record), err
 }

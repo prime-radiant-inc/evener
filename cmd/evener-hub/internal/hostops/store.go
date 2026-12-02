@@ -1273,6 +1273,11 @@ var (
 // the names stay here so a prior-build file still loads, while the decode-only
 // fields that read them are never mapped into the domain model and every
 // rewrite drops them.
+var (
+	provisionKeys     = keysOf("added", "updated", "unchanged", "skipped", "failed", "actionNeeded", "items", "itemsTruncated")
+	provisionItemKeys = keysOf("id", "category", "label", "action", "reason", "instanceName")
+)
+
 var ownedObjectKeys = map[string]map[string]struct{}{
 	"": keysOf("version", "sequence", "allocatorHighWaterMark", "records", "boundaries",
 		"tokens", "probeEpochs", "probeEpochSeq", "guardEpoch", "wallClockHighWaterMark",
@@ -1289,16 +1294,18 @@ var ownedObjectKeys = map[string]map[string]struct{}{
 	"records[].result.diagnostic":      keysOf(diagnosticKeys...),
 	"records[].result.diagnostic.heal": keysOf(healKeys...),
 	"records[].progress[]":             keysOf(progressKeys...),
-	"records[].provision":              keysOf("added", "updated", "unchanged", "skipped", "failed", "actionNeeded", "items", "itemsTruncated"),
-	"records[].provision.items[]":      keysOf("id", "category", "label", "action", "reason", "instanceName"),
+	"records[].provision":              provisionKeys,
+	"records[].provision.items[]":      provisionItemKeys,
 	"tombstones[]": keysOf("id", "clientOperationId", "host", "kind", "state", "generation",
 		"incarnationId", "orphanResolved", "attestation", "progress", "result", "createdAt", "updatedAt",
-		"hostRemoved", "compactedAt", "compactedSeq"),
+		"provision", "hostRemoved", "compactedAt", "compactedSeq"),
 	"tombstones[].attestation":            keysOf(attestationKeys...),
 	"tombstones[].result":                 keysOf(resultKeys...),
 	"tombstones[].result.diagnostic":      keysOf(diagnosticKeys...),
 	"tombstones[].result.diagnostic.heal": keysOf(healKeys...),
 	"tombstones[].progress[]":             keysOf(progressKeys...),
+	"tombstones[].provision":              provisionKeys,
+	"tombstones[].provision.items[]":      provisionItemKeys,
 	"compactionMarks[]":                   keysOf("seq", "hosts"),
 	// The per-name removal markers are objects this store decodes, so their
 	// keys are canonical too: a case variant (Go matches JSON field names
