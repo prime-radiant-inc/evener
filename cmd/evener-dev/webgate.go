@@ -1,6 +1,6 @@
 // webGate runs a web gate's checks side by side (make test-web's typecheck,
-// test and lint; make test-web-browser's browser guards): every check runs so
-// one failure does not hide another's verdict, verdicts print in a fixed order
+// test and lint): every check runs so one failure does not hide another's
+// verdict, verdicts print in a fixed order
 // once all have finished, each with its check's wall time, and the exit status
 // is the first nonzero one in that order. A failed check's log is replayed and
 // the scratch is kept and named; a clean run removes it.

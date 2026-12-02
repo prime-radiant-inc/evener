@@ -436,8 +436,7 @@ ref, edges, read-only source and origin locator without serializing transcript
 payloads or image bytes. At the existing phone breakpoint, a saved cascade shows its selected live
 conversation with its composer, runtime state, and single bottom activity strip
 (using the phone top bar's Back button to dismiss); ordinary Agents activation keeps transcript
-navigation. See the [ownership contract](../product/session-activity.md#automatic-agent-cascade)
-and [real Chrome guard](../../cmd/evener-hub/frontend/scripts/cascadeguard/README.md).
+navigation. See the [ownership contract](../product/session-activity.md#automatic-agent-cascade).
 
 ## Editorial source coverage
 

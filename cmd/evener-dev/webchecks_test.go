@@ -174,14 +174,10 @@ func TestWebChecksTimeoutLatchedBeforeTERM(t *testing.T) {
 }
 
 // The timeout policy belongs to web-checks: make test-web is the gate that
-// wedged in #5951. The browser gate's waitOnInterrupt guards keep their own
-// contract and no timeout.
+// wedged in #5951.
 func TestWebChecksGateOwnsTheCheckTimeout(t *testing.T) {
 	if got := newWebChecksGate().checkTimeout; got != defaultCheckTimeout {
 		t.Fatalf("web-checks checkTimeout = %s, want %s", got, defaultCheckTimeout)
-	}
-	if got := newBrowserGate(1, false).checkTimeout; got != 0 {
-		t.Fatalf("browser gate checkTimeout = %s, want none", got)
 	}
 }
 

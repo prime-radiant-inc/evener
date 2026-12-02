@@ -55,8 +55,7 @@ func webCheckSpec(check, root string) guardSpec {
 			"XDG_STATE_HOME=" + filepath.Join(root, "xdg-state"),
 			// Vite's dep-optimizer cache would otherwise land in the checkout's
 			// .vite-cache, which a read-only checkout denies (issue #4193). The
-			// root already holds a "vite-cache" dir (guardDirs); the browser
-			// guards set BROWSER_GUARD_VITE_CACHE_DIR the same way.
+			// root already holds a "vite-cache" dir (guardDirs).
 			"EVENER_FRONTEND_VITE_CACHE_DIR=" + filepath.Join(root, "vite-cache"),
 			"NODE_DISABLE_COMPILE_CACHE=1",
 		},
