@@ -27,6 +27,7 @@ import {
   type TranscriptDisplayConfigV1,
   type TurnModel,
 } from "@evener/appwire-client";
+import { layerBodyOverOutline } from "../../../stores/bodyHydrator";
 import { mermaidRenderVersion } from "../../../widgets/mermaid/renderState";
 import {
   notificationDisclosureId,
@@ -92,21 +93,6 @@ export interface FindView {
    * it has not been read. The caller supplies its resident and scanned
    * layers; Find never fetches from here. */
   readonly bodyFor?: (item: ItemModel) => ItemModel | undefined;
-}
-
-/** Layers a full body over its outline row. The row's own id, transcript key,
- * and position stay authoritative: they are what anchors and hits name. */
-export function layerFullBody(item: ItemModel, body: ItemModel): ItemModel {
-  return {
-    ...body,
-    id: item.id,
-    turnId: item.turnId,
-    transcriptKey: item.transcriptKey ?? body.transcriptKey,
-    position: item.position ?? body.position,
-    version: item.version ?? body.version,
-    outlineMeta: item.outlineMeta ?? body.outlineMeta,
-    bodyOmitted: false,
-  };
 }
 
 // A reply still arriving is an overlay item until it is recorded: a streamed
@@ -343,25 +329,6 @@ function shownTexts(
   return text === null ? [] : [text];
 }
 
-function rowShownEntries(
-  row: TranscriptBodyRow,
-): readonly { readonly entry: ProjectedEntry; readonly turn: TurnModel | undefined }[] {
-  switch (row.kind) {
-    case "quietYieldGroup":
-      return row.entries.map((entry, idx) => ({ entry, turn: row.turns[idx]?.source }));
-    case "intentGroup":
-      return row.entries.map((entry) => ({ entry, turn: undefined }));
-    case "toolRun":
-      return row.run.entries.map((entry) => ({ entry, turn: row.turn }));
-    case "systemGroup":
-      return row.entries.map((entry) => ({ entry, turn: row.turn }));
-    case "item":
-      return [{ entry: row.entry, turn: row.turn }];
-    default:
-      return [];
-  }
-}
-
 /** One searchable entry and the row it paints on. The traversal order is the
  * transcript's reading order: oldest first. */
 interface SearchEntry {
@@ -460,8 +427,7 @@ export function entrySearchOrder(rows: readonly TranscriptBodyRow[]): Map<string
 /** Whether an outline body the hub left out holds words `config` shows. A row
  * whose renderer paints none of its item - a suppressed steer or action - is
  * not a body a match could land on, so reading it would claim nothing. */
-function bodyIsSearchable(entry: ProjectedEntry, config: TranscriptDisplayConfigV1): boolean {
-  const item = entry.item;
+function bodyIsSearchable(item: ItemModel, config: TranscriptDisplayConfigV1): boolean {
   switch (item.type) {
     case "agentMessage":
     case "userMessage":
@@ -475,7 +441,7 @@ function bodyIsSearchable(entry: ProjectedEntry, config: TranscriptDisplayConfig
       return descriptor.suppress?.(item) !== true;
     }
     case "reasoning":
-      return !(entry.kind === "critical" && entry.redacted) && !hidesThinkingTraces(config.content);
+      return !hidesThinkingTraces(config.content);
     default:
       return false;
   }
@@ -503,7 +469,7 @@ export function unsearchedBodyItems(
   let order = 0;
   for (const { entry, keyOverride, rowIndex } of searchEntries(rows)) {
     const item = entry.item;
-    const unread = item.bodyOmitted === true && bodyIsSearchable(entry, config) && bodyFor?.(item) === undefined;
+    const unread = item.bodyOmitted === true && bodyIsSearchable(item, config) && bodyFor?.(item) === undefined;
     if (unread) {
       pending.push({
         itemId: entry.kind === "intent" ? entry.sourceItemId : item.id,
@@ -526,11 +492,9 @@ export function projectedSearchTexts(
 ): Map<string, readonly string[]> {
   const version = mermaidRenderVersion();
   const shown = new Map<string, readonly string[]>();
-  for (const row of transcriptRowsForProjection(projectThread(model, config))) {
-    for (const { entry, turn } of rowShownEntries(row)) {
-      const texts = shownTexts(entry, turn, config, version, model.cwd);
-      if (texts.length > 0) shown.set(entry.item.id, texts);
-    }
+  for (const { entry, turn } of searchEntries(transcriptRowsForProjection(projectThread(model, config)))) {
+    const texts = shownTexts(entry, turn, config, version, model.cwd);
+    if (texts.length > 0) shown.set(entry.item.id, texts);
   }
   return shown;
 }
@@ -547,7 +511,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     if (view.bodyFor === undefined) return entry;
     const body = view.bodyFor(entry.item);
     if (body === undefined || body === entry.item) return entry;
-    const layered = layerFullBody(entry.item, body);
+    const layered = layerBodyOverOutline(entry.item, body);
     return { ...entry, item: layered } as ProjectedEntry;
   };
   const add = (

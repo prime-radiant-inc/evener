@@ -25,7 +25,7 @@ import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { createKeybindingDispatcher } from "../../../keybindings/dispatcher";
 import { installKeybindings } from "../../../shell/installKeybindings";
 import { paletteStore } from "../../../shell/palette/paletteController";
-import { type BodyHydrator, layerHydratedItem } from "../../../stores/bodyHydrator";
+import { BODY_HYDRATOR_MAX_BATCH, type BodyHydrator } from "../../../stores/bodyHydrator";
 import { positionKey, type TranscriptCachePort } from "../../../stores/transcriptCachePort";
 import type { VirtualListHandle } from "../../../widgets";
 import {
@@ -44,7 +44,6 @@ import {
   findHits,
   indexOfMatch,
   isOverlay,
-  layerFullBody,
   type UnsearchedBodyItem,
   unsearchedBodyItems,
 } from "./findHits";
@@ -121,7 +120,6 @@ interface FindInSessionOptions {
   hubScope?: string;
   cacheKey?: string;
   incarnation?: string;
-  requestedRefs?: readonly string[];
   /** A bounded items read for bodies no layer holds. */
   itemsFetch?: (positions: readonly ThreadItemPosition[]) => Promise<ThreadHistoryItemsFetchResponse>;
 }
@@ -149,8 +147,6 @@ interface FindState {
 const SETTLE_WINDOW_MS = 1500;
 // How long a row jump gets to render its row before Find asks again.
 const JUMP_RETRY_MS = 150;
-const encoder = new TextEncoder();
-
 // By node type, not class: a popped-out session's elements belong to another
 // window and are not instances of this window's classes.
 function isElement(target: unknown): target is Element {
@@ -232,7 +228,6 @@ export function useFindInSession({
   hubScope,
   cacheKey,
   incarnation,
-  requestedRefs,
   itemsFetch,
 }: FindInSessionOptions): {
   view: FindView | null;
@@ -256,18 +251,13 @@ export function useFindInSession({
   // A body arriving in the hydrator changes what the loaded rows can match,
   // so the search re-runs on the same signal the transcript re-renders on.
   const hydratorRevision = useBodyHydratorRevision(hydrator);
-  // Bodies this search read transiently. They are searchable for the rest of
-  // the open Find, but only a landed match is adopted into the hydrator.
+  // Bodies this search read transiently. They are searchable while the words
+  // stay the same, but only a landed match is adopted into the hydrator.
   const swept = useRef(new Map<string, ItemModel>());
   const [sweptVersion, setSweptVersion] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: sweptVersion and hydratorRevision invalidate the lookup when a body arrives; the bodies themselves are read imperatively
   const bodyFor = useCallback(
-    (item: ItemModel): ItemModel | undefined => {
-      const body = swept.current.get(item.id);
-      if (body !== undefined) return layerFullBody(item, body);
-      if (hydrator === undefined || hydrator.bodyFor(item) === undefined) return undefined;
-      return layerHydratedItem(item, hydrator);
-    },
+    (item: ItemModel): ItemModel | undefined => swept.current.get(item.id) ?? hydrator?.bodyFor(item),
     [hydrator, hydratorRevision, sweptVersion],
   );
   // A diagram renders asynchronously: one can fail while Find is open, which
@@ -342,12 +332,20 @@ export function useFindInSession({
     [hydrator],
   );
 
+  // The demand is read through a ref so a cancel does not depend on the
+  // paging callback's identity, which changes as pages commit.
+  const cancelFindOlderRef = useRef(cancelFindOlder);
+  cancelFindOlderRef.current = cancelFindOlder;
+
   const cancelSweep = useCallback(() => {
     sweepEpoch.current += 1;
     sweeping.current = false;
     sweepWaiting.current = null;
     hydrator?.releaseFetchHold();
     unpinFindBody();
+    cancelFindOlderRef.current();
+    swept.current.clear();
+    setSweptVersion((version) => version + 1);
   }, [hydrator, unpinFindBody]);
 
   const rowsRef = useRef(rows);
@@ -396,12 +394,13 @@ export function useFindInSession({
   const setQuery = useCallback(
     (next: string) => {
       // New words make the old sweep's answer meaningless: its reads stop and
-      // its one resident body is released.
+      // the bodies it scanned are released.
       cancelSweep();
       // Typing lands on the newest loaded match, as the reader is usually at
       // the end. It never reads older history by itself: each keystroke of a
       // longer word would otherwise page the whole session for a prefix.
-      const newest = findHits(rowsRef.current, next, { config, sessionRef: ref, cwd, bodyFor }).at(-1);
+      const found = findHits(rowsRef.current, next, { config, sessionRef: ref, cwd, bodyFor });
+      const newest = found.at(-1);
       // A typing landing scrolls and may open a disclosure. Neither is a
       // reader demand for a body: the landed row and the viewport stay local
       // while the landing settles.
@@ -436,39 +435,6 @@ export function useFindInSession({
   queryRef.current = query;
   const stateRef = useRef<FindState | null>(find);
   stateRef.current = find;
-
-  // Fetched bodies are offered to the cache, never required by the scan: a
-  // refused or failed write changes nothing the reader sees.
-  const persistBodies = useCallback(
-    (items: readonly ItemModel[]) => {
-      if (cachePort === undefined || hubScope === undefined || cacheKey === undefined) return;
-      const persistable = items.filter((item) => item.transcriptKey !== undefined && item.ephemeralFlush !== true);
-      if (persistable.length === 0) return;
-      const refs = requestedRefs ?? [ref];
-      const bodies = persistable.flatMap((item) =>
-        item.transcriptKey === undefined
-          ? []
-          : [
-              {
-                transcriptKey: item.transcriptKey,
-                version: item.version ?? 0,
-                item,
-                encodedBytes: encoder.encode(JSON.stringify(item)).byteLength,
-                accessedAt: Date.now(),
-              },
-            ],
-      );
-      void (async () => {
-        try {
-          const fence = await cachePort.readFence(hubScope, refs);
-          await cachePort.putBodies(hubScope, cacheKey, bodies, fence, refs);
-        } catch {
-          // Storage is opportunistic; the scanned body already answered.
-        }
-      })();
-    },
-    [cachePort, hubScope, cacheKey, requestedRefs, ref],
-  );
 
   interface BodyRead {
     readonly bodies: Map<string, ItemModel>;
@@ -528,20 +494,22 @@ export function useFindInSession({
           for (const candidate of missing) unreadable.add(candidate.itemId);
           return { bodies, unreadable };
         }
-        let batch = missing;
-        const asked = new Set<string>();
-        // Each continuation position is asked at most once. The loop ends
-        // when no new position names an unresolved candidate, so a long split
-        // response is followed to its end without an arbitrary round cap.
-        while (batch.length > 0) {
+        // Ask at most one bounded batch at a time. A response that resolves
+        // some requested positions makes progress: the unresolved remainder,
+        // including a position deferred by the byte budget, is asked again in
+        // scan order.
+        while (true) {
+          const unresolved = missing.filter(
+            (candidate) => resolve(candidate) === undefined && !unreadable.has(candidate.itemId),
+          );
+          if (unresolved.length === 0) break;
+          const batch = unresolved.slice(0, BODY_HYDRATOR_MAX_BATCH);
           let response: ThreadHistoryItemsFetchResponse;
           try {
             response = await itemsFetch(batch.map((candidate) => candidate.item.position as ThreadItemPosition));
           } catch {
-            for (const candidate of missing) {
-              if (resolve(candidate) === undefined) unreadable.add(candidate.itemId);
-            }
-            return { bodies, unreadable };
+            for (const candidate of unresolved) unreadable.add(candidate.itemId);
+            break;
           }
           if (run !== sweepEpoch.current) return null;
           const fetched: ItemModel[] = [];
@@ -551,24 +519,14 @@ export function useFindInSession({
             if (item.transcriptKey !== undefined) byKey.set(item.transcriptKey, item);
             if (item.position !== undefined) byPosition.set(positionKey(item.position), item);
           }
-          if (fetched.length > 0) persistBodies(fetched);
-          const stillMissing = missing.filter((candidate) => resolve(candidate) === undefined);
-          if (stillMissing.length === 0) break;
-          const next: UnsearchedBodyItem[] = [];
-          for (const position of response.remainingPositions ?? []) {
-            const key = positionKey(position);
-            if (asked.has(key)) continue;
-            asked.add(key);
-            const candidate = stillMissing.find(
-              (each) => each.item.position !== undefined && positionKey(each.item.position) === key,
-            );
-            if (candidate !== undefined) next.push(candidate);
-          }
-          if (next.length === 0) {
-            for (const candidate of stillMissing) unreadable.add(candidate.itemId);
+          if (fetched.length > 0) hydrator?.offerToCache(fetched);
+          if (!batch.some((candidate) => resolve(candidate) !== undefined)) {
+            // The hub answered none of this batch, so asking again would not
+            // progress. Advancing would skip a readable body, so the sweep
+            // stops here.
+            for (const candidate of batch) unreadable.add(candidate.itemId);
             break;
           }
-          batch = next;
         }
         for (const candidate of missing) {
           const body = resolve(candidate);
@@ -578,7 +536,7 @@ export function useFindInSession({
       }
       return { bodies, unreadable };
     },
-    [cachePort, hubScope, cacheKey, itemsFetch, persistBodies],
+    [cachePort, hubScope, cacheKey, itemsFetch, hydrator],
   );
 
   const canSweep =
@@ -615,7 +573,7 @@ export function useFindInSession({
     const candidates = pendingBodies
       .filter((pending) => {
         if (direction === "older") {
-          if (anchorOrder === undefined || pending.order >= anchorOrder) return false;
+          if (anchorOrder !== undefined && pending.order >= anchorOrder) return false;
           return nextKnownOrder === undefined || pending.order > nextKnownOrder;
         }
         if (anchorOrder === undefined || pending.order <= anchorOrder) return false;
@@ -991,6 +949,9 @@ export function useFindInSession({
     observer.observe(port, { childList: true, subtree: true, characterData: true });
     const readerMoved = () => {
       settle.current = null;
+      // An explicit input is the reader acting on a row, including the one
+      // the typing landing holds: their disclosure may hydrate now.
+      hydrator?.releaseFetchHold();
     };
     const readerScrolled = () => {
       const previous = lastFindGeometry.current;
@@ -1030,7 +991,7 @@ export function useFindInSession({
       settle.current = null;
       markTranscript(port, [], null, "");
     };
-  }, [isOpen, listRef, transcriptMounted, ownerDocument]);
+  }, [isOpen, listRef, transcriptMounted, ownerDocument, hydrator]);
   // Marking is safe inside a commit; only the scroll waits for a frame.
   // biome-ignore lint/correctness/useExhaustiveDependencies: moving the port changes its highlight registry even when hits do not change
   useLayoutEffect(() => {

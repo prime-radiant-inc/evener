@@ -364,10 +364,10 @@ const SCAFFOLD_EVENT_KINDS = new Set([
   "memory-context",
 ]);
 
-/** Layers a resident body over an outline item without mutating either. */
-export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
-  const body = hydrator?.bodyFor(item);
-  if (body === undefined) return item;
+/** Layers a full body over its outline item without mutating either. The
+ * outline's identity and position stay authoritative; a running tool overlay
+ * keeps its live output, status, and images instead of the recorded snapshot. */
+export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemModel {
   const layered: ItemModel = {
     ...body,
     id: item.id,
@@ -388,6 +388,13 @@ export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | unde
     if (item.outputImages !== undefined) layered.outputImages = item.outputImages;
   }
   return layered;
+}
+
+/** Layers a resident body over an outline item without mutating either. */
+export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
+  const body = hydrator?.bodyFor(item);
+  if (body === undefined) return item;
+  return layerBodyOverOutline(item, body);
 }
 
 /** Layers resident bodies over a whole turn list, preserving untouched turns. */
@@ -618,6 +625,12 @@ export class BodyHydrator {
       if (options.pin === "liveWrite") this.pin("liveWrite", item.transcriptKey);
     }
     if (changed) this.#notify();
+  }
+
+  /** Writes scanned bodies to the shared cache without adopting them, so a
+   * caller does not build its own encoding, fence, and write-admission path. */
+  offerToCache(items: readonly ItemModel[]): void {
+    this.#persist(items);
   }
 
   /** Reclaims resident bodies not pinned by an active write or disclosure. */

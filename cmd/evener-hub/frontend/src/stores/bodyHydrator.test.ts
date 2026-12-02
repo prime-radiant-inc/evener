@@ -365,6 +365,20 @@ describe("BodyHydrator", () => {
     await vi.advanceTimersByTimeAsync(25);
     expect(hydrator.isPinned("liveWrite", "tk6")).toBe(false);
   });
+
+  test("offers a scanned body to the cache without making it resident", async () => {
+    const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "applied");
+    const { hydrator } = makeHydrator({ port: fakePort({ putBodies }) });
+    const scanned = bodyOf(wireItem(7, "SCANNED BODY"));
+
+    hydrator.offerToCache([scanned]);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(putBodies).toHaveBeenCalledTimes(1);
+    expect(hydrator.bodyFor(scanned)).toBeUndefined();
+    expect(hydrator.isPinned("liveWrite", "tk7")).toBe(false);
+  });
 });
 
 describe("normalizeItemToOutline", () => {
