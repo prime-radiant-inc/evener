@@ -110,6 +110,14 @@ export interface PendingShare {
   complete: boolean;
 }
 
+/** The caption text a share places in the prompt, without the trailing
+ * whitespace `mergeDraftText` cuts into when the next block is appended: that
+ * whitespace becomes the separator, and a caption range that covered it would
+ * lose its last character when the block after it is carried away. */
+export function captionPlacement(text: string): string {
+  return text.trim() === "" ? text : text.replace(/\s+$/, "");
+}
+
 function createDraft(cwd: string) {
   const defaults = resolveInitialDefaults({ serverPrefillDir: cwd });
   const savedModel = defaults.model ?? "";
@@ -306,7 +314,12 @@ interface CarriedShareBlock {
 /** Appends every block to the destination prompt and re-anchors the shares at
  * the offsets they landed on. */
 function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[]): void {
-  const addition = blocks
+  const carried = blocks.map((entry) => ({
+    ...entry,
+    text: entry.text === null ? null : captionPlacement(entry.text),
+    addition: entry.text === null ? entry.addition : captionPlacement(entry.addition),
+  }));
+  const addition = carried
     .map((entry) => entry.addition)
     .filter((block) => block !== "")
     .join("\n\n");
@@ -315,7 +328,7 @@ function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[
   if (addition !== "") updateSpawnPrompt(to, withShare);
   const appendedAt = addition === "" ? destination.prompt.length : withShare.length - addition.length;
   let offset = 0;
-  const placed = blocks.map((entry) => {
+  const placed = carried.map((entry) => {
     const start = entry.text === null || entry.addition === "" ? null : appendedAt + offset;
     if (entry.addition !== "") offset += entry.addition.length + 2;
     return { id: entry.share.id, text: entry.text, start, markers: entry.markers, complete: entry.complete };

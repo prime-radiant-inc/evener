@@ -122,6 +122,7 @@ import {
 } from "./spawnDefaults";
 import {
   applySpawnURL,
+  captionPlacement,
   carryPendingShare,
   controllerDefaultDirectory,
   dropPendingShareFile,
@@ -763,18 +764,19 @@ function SpawnForm({
     }
     const current = draft.fields.getState();
     if (files.length === 0) {
-      const prompt = mergeDraftText(current.prompt, text);
+      const caption = captionPlacement(text);
+      const prompt = mergeDraftText(current.prompt, caption);
       updatePrompt(prompt);
       draft.fields.setState({
         pendingShares: [
           ...draft.fields.getState().pendingShares,
-          { id, text, start: prompt.length - text.length, markers: [], complete: true },
+          { id, text: caption, start: prompt.length - caption.length, markers: [], complete: true },
         ],
         selectionRestoreRevision: current.selectionRestoreRevision + 1,
       });
       return;
     }
-    const hasText = text.trim() !== "";
+    const caption = text.trim() === "" ? null : captionPlacement(text);
     const beforeMarkers = new Set(draft.attachments.getState().items.map((item) => item.marker));
     attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"), {
       insertAt: "end",
@@ -784,15 +786,15 @@ function SpawnForm({
       .items.map((item) => item.marker)
       .filter((marker) => !beforeMarkers.has(marker));
     const afterFilesPrompt = draft.fields.getState().prompt;
-    const prompt = hasText ? mergeDraftText(afterFilesPrompt, text) : afterFilesPrompt;
-    if (hasText) updatePrompt(prompt);
+    const prompt = caption === null ? afterFilesPrompt : mergeDraftText(afterFilesPrompt, caption);
+    if (caption !== null) updatePrompt(prompt);
     draft.fields.setState({
       pendingShares: [
         ...draft.fields.getState().pendingShares,
         {
           id,
-          text: hasText ? text : null,
-          start: hasText ? prompt.length - text.length : null,
+          text: caption,
+          start: caption === null ? null : prompt.length - caption.length,
           markers: shareAttachmentMarkers,
           complete: shareAttachmentMarkers.length === files.length,
         },

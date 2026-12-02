@@ -1635,6 +1635,36 @@ test("two staged text shares each get acknowledged when the new session starts",
   );
 });
 
+// A caption that ends in a newline owns the whitespace the next appended share
+// turns into its separator, so excising the later caption must not take the
+// earlier one's last character with it.
+test("a newline-ended caption still travels when a later caption is carried", async () => {
+  stubIPhoneHost();
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-newline-a");
+  renderSpawn(readyClient());
+  await settled();
+  await visitSpawnURL("/new?dir=/tmp/share-newline-b");
+  await visitSpawnURL("/new?dir=/tmp/share-newline-a");
+
+  for (const share of [
+    { type: "shareText", path: "/new", id: "newline-caption", text: "first line\n" },
+    { type: "shareText", path: "/new", id: "later-caption", text: "second line" },
+  ])
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
+  const projectA = completionDraft("/tmp/share-newline-a");
+  await waitFor(() => expect(pendingShareIds(projectA)).toEqual(["newline-caption", "later-caption"]));
+
+  await setWorkingDir(user, "/tmp/share-newline-b");
+  await settled();
+
+  const projectB = completionDraft("/tmp/share-newline-b");
+  expect(projectB.fields.getState().prompt).toContain("first line");
+  expect(projectB.fields.getState().prompt).toContain("second line");
+  expect(pendingShareIds(projectB)).toEqual(["newline-caption", "later-caption"]);
+  expect(projectA.fields.getState().prompt).not.toContain("second line");
+});
+
 test("deleting one of two staged captions detaches both from redelivery", async () => {
   stubIPhoneHost();
   window.history.pushState({}, "", "/new?dir=/tmp/share-two-detached");
