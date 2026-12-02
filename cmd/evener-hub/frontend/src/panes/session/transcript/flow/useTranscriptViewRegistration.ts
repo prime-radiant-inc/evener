@@ -144,10 +144,7 @@ export function useTranscriptViewRegistration(
       // a prepend that adds an earlier notice into the group makes that key a
       // member alias of the new leader's row instead of a row id of its own. The
       // held id then names no row at all, while the group still stands for it.
-      const swallowedAsMember =
-        heldBefore?.rowKey !== undefined &&
-        heldAfter === undefined &&
-        options.anchorEntries?.some((entry) => entry.members?.some((member) => heldIds.has(member))) === true;
+      const swallowedAsMember = heldBefore?.rowKey !== undefined && heldAfter === undefined && movedIntoRun === true;
       if ((wasStandalone && movedIntoRun) || regroupedRow || swallowedAsMember) regroupCaptureRef.current = held;
     }
   }
