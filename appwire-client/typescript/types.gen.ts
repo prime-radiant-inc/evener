@@ -5543,10 +5543,16 @@ export interface ThreadListParams {
   sourceIds?: string[];
   includeSubagents?: boolean;
   /**
-   * StatusOnly asks a daemon for the diagnostics a liveness probe reads and
-   * nothing else: each row's Diagnostics carries only Jobs, Watches, and
-   * Delegates reduced to delegateId, childSessionId and lifecycle. A daemon
-   * that predates the field, and a hub, ignore it and return the full answer.
+   * StatusOnly asks a daemon or a hub for the diagnostics a liveness probe
+   * reads and nothing else: each row's Diagnostics carries only Jobs,
+   * Watches, and Delegates reduced to runGeneration, delegateId,
+   * childSessionId and lifecycle. A hub's discovery also drops each row's
+   * preview and name. A daemon that predates the field ignores it and
+   * returns the full answer.
+   *
+   * Hub discovery answers newest-created first, then by source-qualified ref,
+   * and names the row after a page's last one in NextCursor so successive
+   * pages resume there instead of restarting at the top.
    */
   statusOnly?: boolean;
 }
