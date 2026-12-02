@@ -133,7 +133,12 @@ export function HubWebView({
 	const glass = useSystemGlass();
 	const { top, left, right } = useSafeAreaInsets();
 	// A vertical system bar reserves one window edge; landscape cutouts reserve both.
-	const edgeToolbar = top === 0 && Math.min(left, right) === 0 && Math.max(left, right) >= 44;
+	// The rail the native app owns spans that reserved edge's width, on its side.
+	const edge =
+		top === 0 && Math.min(left, right) === 0 && Math.max(left, right) >= 44
+			? { side: left >= 44 ? ("left" as const) : ("right" as const), width: Math.max(left, right) }
+			: null;
+	const edgeToolbar = edge !== null;
 	const material = JSON.stringify({ type: "material", glass, edgeToolbar });
 	const headerAction = useCallback(
 		(id: string | null, action: EdgeAction) => {
@@ -666,14 +671,7 @@ export function HubWebView({
 					hideKeyboardAccessoryView
 					style={{ backgroundColor: (hubPalette ?? palette).canvas }}
 				/>
-				{edgeToolbar && focused && (sessionsToolbar || activeHeader || restoringSession) ? (
-					<EdgeSessionToolbar
-						header={activeHeader}
-						sessionsToolbar={sessionsToolbar}
-						palette={hubPalette ?? palette}
-						onAction={headerAction}
-					/>
-				) : activeHeader ? (
+				{!edge && activeHeader ? (
 					<SessionHeader header={activeHeader} glass={glass} palette={hubPalette ?? palette} onAction={headerAction} />
 				) : null}
 				{activeCreate && (
@@ -685,6 +683,16 @@ export function HubWebView({
 					/>
 				)}
 			</View>
+			{edge && focused && (sessionsToolbar || activeHeader || restoringSession) ? (
+				<EdgeSessionToolbar
+					header={activeHeader}
+					sessionsToolbar={sessionsToolbar}
+					palette={hubPalette ?? palette}
+					edge={edge}
+					glass={glass}
+					onAction={headerAction}
+				/>
+			) : null}
 		</SafeAreaView>
 	);
 }
