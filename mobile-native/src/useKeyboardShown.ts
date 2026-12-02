@@ -43,7 +43,11 @@ export function useComposerTyping(focus: ComposerFocus): boolean {
  * bury its controls, the way the Home Screen gutter lifts by its
  * `--keyboard-inset`. */
 export function useKeyboardInset(): number {
-	const [inset, setInset] = useState(0);
+	// A layout that mounts with the keyboard already up — folding a Duo to
+	// the cover keeps the keyboard open across the layout switch — starts
+	// from the keyboard's current frame, the way useKeyboardShown starts
+	// from Keyboard.isVisible().
+	const [inset, setInset] = useState(() => Keyboard.metrics()?.height ?? 0);
 	useEffect(() => {
 		const ios = Platform.OS === "ios";
 		const subscriptions = [

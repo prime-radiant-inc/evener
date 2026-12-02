@@ -123,9 +123,15 @@ export const keyboard = (() => {
 		for (const listener of listeners.get(event) ?? []) listener({ endCoordinates: { height: shown } });
 	};
 	let visible = false;
+	let height = 0;
 	return {
 		get visible() {
 			return visible;
+		},
+		/** The keyboard's current frame as React Native's Keyboard.metrics()
+		 * reports it: the height of the last show, gone once it hides. */
+		metrics() {
+			return visible ? { height } : undefined;
 		},
 		/** How many listeners are subscribed to `event`. */
 		listening(event: string) {
@@ -135,6 +141,7 @@ export const keyboard = (() => {
 		 * left behind can't carry keyboard state into the next test. */
 		reset() {
 			visible = false;
+			height = 0;
 			listeners.clear();
 		},
 		/** Sends one Keyboard event on its own, as a platform would. */
@@ -147,11 +154,13 @@ export const keyboard = (() => {
 		},
 		show(shown = 291) {
 			visible = true;
+			height = shown;
 			emit("keyboardWillShow", shown);
 			emit("keyboardDidShow", shown);
 		},
 		hide() {
 			visible = false;
+			height = 0;
 			emit("keyboardWillHide", 0);
 			emit("keyboardDidHide", 0);
 		},
@@ -325,6 +334,7 @@ export function nativeModuleMock() {
 			addListener: keyboard.addListener,
 			dismiss: vi.fn(() => keyboard.hide()),
 			isVisible: () => keyboard.visible,
+			metrics: () => keyboard.metrics(),
 		},
 		KeyboardAvoidingView,
 		Modal: "Modal",

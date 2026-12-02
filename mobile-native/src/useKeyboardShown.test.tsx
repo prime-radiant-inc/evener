@@ -5,7 +5,7 @@ import { act } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Platform } from "react-native";
 import { composerFocusedAs, keyboard, renderHook, unmountMountedTrees } from "./renderNative.testkit";
-import { useComposerTyping, useKeyboardShown } from "./useKeyboardShown";
+import { useComposerTyping, useKeyboardInset, useKeyboardShown } from "./useKeyboardShown";
 
 vi.mock("react-native", async () => (await import("./renderNative.testkit")).nativeModuleMock());
 
@@ -49,6 +49,28 @@ describe("useKeyboardShown", () => {
 		expect(events.map((event) => keyboard.listening(event))).toEqual(before.map((count) => count + 1));
 		unmount();
 		expect(events.map((event) => keyboard.listening(event))).toEqual(before);
+	});
+});
+
+describe("useKeyboardInset", () => {
+	it("follows the keyboard's Will* events on iOS", () => {
+		const rail = renderHook(useKeyboardInset);
+		expect(rail.result.current).toBe(0);
+		act(() => keyboard.emit("keyboardWillShow", 291));
+		expect(rail.result.current).toBe(291);
+		act(() => keyboard.emit("keyboardWillHide"));
+		expect(rail.result.current).toBe(0);
+	});
+
+	it("starts from the keyboard's frame when a layout mounts with the keyboard already up", () => {
+		// Folding a Duo to the cover while typing keeps the keyboard open
+		// across the layout switch: the rail that mounts after it must start
+		// lifted, not buried under a keyboard that never hid.
+		act(() => keyboard.show(291));
+		const rail = renderHook(useKeyboardInset);
+		expect(rail.result.current).toBe(291);
+		act(() => keyboard.hide());
+		expect(rail.result.current).toBe(0);
 	});
 });
 
