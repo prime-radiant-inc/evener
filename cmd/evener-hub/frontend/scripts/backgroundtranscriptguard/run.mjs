@@ -2115,7 +2115,10 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   }
   if (!reconnectedHasGap) throw new Error("the reconnect replacement window does not contain the gap turn");
   // The model can receive the gap turn by push; only a read carrying it proves
-  // the replacement connection's authoritative read caught the client up.
+  // the replacement connection's authoritative read caught the client up. The
+  // Go owner requires the same read in the raw trace (readWindowContainsText in
+  // background_transcripts_browser_test.go), so this can only reject a run the
+  // test would reject anyway.
   if (!reconnectReadCarriedGap) {
     throw new Error("no target read on the replacement connection carries the gap turn");
   }

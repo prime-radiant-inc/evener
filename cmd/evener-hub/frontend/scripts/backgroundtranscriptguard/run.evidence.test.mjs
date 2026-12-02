@@ -957,7 +957,10 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
       timestamp: "2026-12-02T08:18:13.879Z",
       connection,
       event: "close",
-      error: 'received close frame: status = 4000 and reason = "background transcript guard transport boundary"',
+      // The hub records the library's wrapped CloseError verbatim, e.g.
+      // `failed to get reader: received close frame: status = StatusCode(4000) and reason = "..."`.
+      error:
+        'failed to get reader: received close frame: status = StatusCode(4000) and reason = "background transcript guard transport boundary"',
     });
   const appliedDomain = (cursor, turns) => ({
     cursor,
@@ -1248,5 +1251,43 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
     );
     const evidence = targetPagingEvidence("local:t", p);
     expect(reconnectReadCarriesText(evidence, preGapConnectionSet(evidence), gap.text)).toBe(true);
+  });
+
+  test("a gap turn pushed over the subscription is not a read", () => {
+    // The driver's offline emulation does not close an established socket
+    // (run.mjs's Chrome setup), so a replacement dialled after the close keeps
+    // its subscription: the hub can deliver the gap turn through
+    // history/updated while the replacement has only read the history window.
+    const before = [
+      readRequest("conn-1", 1),
+      readResponse("conn-1", 1, "cur-hist", history),
+      guardClose("conn-1"),
+      readRequest("conn-2", 1),
+      readResponse("conn-2", 1, cursor, history),
+      rec({
+        connection: "conn-2",
+        direction: H2B,
+        frame: {
+          method: "history/updated",
+          params: {
+            ref: "local:t",
+            items: [{ turnId: gap.turnId, id: gap.itemId, type: "assistant", text: gap.text }],
+          },
+        },
+      }),
+    ];
+    const p = fixture("issue-8154-gap-pushed-over-subscription.jsonl", joinTraced(before));
+    const evidence = targetPagingEvidence("local:t", p);
+    const domain = appliedDomain(cursor, [history, gap]);
+    const check = reconnectValidator({ readResponses: 1, connections: ["conn-1"] }, evidence, {
+      cursor: domain.cursor,
+      domain,
+    });
+    // The pane recovered through the subscription and the reconnect validator
+    // accepts it: this is the run the read check must still reject, and the Go
+    // owner's own trace check (readWindowContainsText) rejects it too.
+    expect(check.reconnected).toBe(true);
+    expect(check.appliedMatches).toBe(true);
+    expect(reconnectReadCarriesText(evidence, preGapConnectionSet(evidence), gap.text)).toBe(false);
   });
 });
