@@ -986,10 +986,11 @@ export function useTranscriptScroll({
       // A mode change or a committed layout (a taller pane, a rotation, a
       // reflow) can bring the failure cap into view with no scroll event, so
       // the same intersection check the scroll listener runs applies here
-      // too. A reported layout that is not current yet is the virtualizer's
-      // pre-commit geometry; the superseding commit reruns this with the real
-      // one.
-      if (layout && !layout.isCurrent()) return;
+      // too. Only a committed layout counts: a measurement callback that
+      // reports none, or a layout superseded before its row offsets landed,
+      // can intersect the cap at its old position while the reflow is still
+      // moving it below the fold.
+      if (!layout?.isCurrent()) return;
       const port = listRef.current?.getScrollElement();
       if (port) reconcileErrorAnchor(port);
     },

@@ -826,19 +826,14 @@ export function transcriptEligibleDisclosureIdsForRows(
         }
         break;
       }
-      case "intentGroup": {
-        // Every member renders as a tool row, and the group's own disclosure
-        // is baseline-governed by the preset like a folded run's, so the row
-        // id joins the inventory alongside the members' ids.
-        for (const entry of row.entries) pushEntry(entry);
-        push(row.id);
-        break;
-      }
       case "quietYieldGroup": {
         // The group mounts its members inside its own disclosure, which opts
         // out of every baseline, so the baseline reaches a member only through
         // the ids the row contributes here: the members the projection marked
-        // eligible.
+        // eligible. An intent group contributes nothing: Full renders its
+        // actions as plain tool rows rather than through this row, and its
+        // own disclosure is open by default at the Intent preset, so naming it
+        // here would let the closed baseline shut a group the preset opens.
         for (const entry of row.entries) {
           if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);
         }

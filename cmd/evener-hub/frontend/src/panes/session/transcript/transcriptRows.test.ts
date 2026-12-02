@@ -494,7 +494,7 @@ describe("transcript row indexes and disclosure ids", () => {
     expect(runAnchors[0]?.members).toEqual(["key-run-a", "run_a", "run_b", "run_c"]);
   });
 
-  test("names an intent group's own disclosure and its members' body ids", () => {
+  test("an intent group contributes no inventory ids, so the closed baseline cannot shut it", () => {
     const calls = [readCall("intent_a", "turn_1"), readCall("intent_b", "turn_1")];
     const model = threadWith([turn("turn_1", calls)]);
     const projection = projectThread(model, preset("intent"));
@@ -503,10 +503,11 @@ describe("transcript row indexes and disclosure ids", () => {
 
     const group = rows.find((row) => row.kind === "intentGroup");
     if (group?.kind !== "intentGroup") throw new Error("expected a coalesced intent group");
-    expect(ids).toContain(group.id);
-    // Intent entries never reach the projector's eligible set, so the group's
-    // members are in the inventory only because the row contributes them.
-    expect(ids).toContain("intent_a");
-    expect(ids).toContain("intent_b");
+    // Leaving Full establishes a closed baseline over the inventory, and an id
+    // in it overrides the Intent preset's open default. Full renders these
+    // actions as plain tool rows, so the group owns no Full baseline reset.
+    expect(ids).not.toContain(group.id);
+    expect(ids).not.toContain("intent_a");
+    expect(ids).not.toContain("intent_b");
   });
 });

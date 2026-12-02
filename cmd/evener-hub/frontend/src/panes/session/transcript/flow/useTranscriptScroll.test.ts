@@ -6253,8 +6253,9 @@ describe("the error anchor's viewport intersection", () => {
     // The pane grows (a taller viewport, a rotation) until the cap is inside
     // it. scrollTop does not move, so no scroll event ever fires.
     mountViewport(handle.el, 700);
+    const committedLayout = { isCurrent: () => true } as unknown as CommittedVirtualListLayout;
     act(() => {
-      result.current.restoreViewAnchorAfterMeasurement();
+      result.current.restoreViewAnchorAfterMeasurement(committedLayout);
     });
 
     expect(result.current.pillError).toBe(false);
@@ -6273,12 +6274,36 @@ describe("the error anchor's viewport intersection", () => {
     expect(result.current.pillError).toBe(true);
 
     mountViewport(handle.el, 700);
+    const committedLayout = { isCurrent: () => true } as unknown as CommittedVirtualListLayout;
+    act(() => {
+      result.current.restoreViewAnchorAfterMeasurement(committedLayout);
+    });
+
+    expect(result.current.pillError).toBe(true);
+    expect(result.current.pillArrowDirection).toBe("down");
+  });
+
+  test("a measurement callback with no committed layout leaves the pill alone", () => {
+    const handle = makeListHandle();
+    mountViewport(handle.el);
+    mountErrorRow(handle.el, 600, 640);
+    const { result, set } = anchored(handle);
+
+    act(() => {
+      set({ scrollTop: 100 });
+      handle.el.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current.pillError).toBe(true);
+
+    // The virtualizer reports a measurement change before the reflow's row
+    // offsets commit; the cap's old rect can look visible while it settles
+    // below the fold, so only a committed layout may clear the anchor.
+    mountViewport(handle.el, 700);
     act(() => {
       result.current.restoreViewAnchorAfterMeasurement();
     });
 
     expect(result.current.pillError).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("down");
   });
 });
 
