@@ -653,6 +653,14 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 		if facts.ExecutableMissing || a.report.State == "stopped" {
 			return nil, fmt.Errorf("%w: host %q is restarting in place and has not published its replacement endpoint yet", ErrSSHStart, host.Name)
 		}
+	} else if pending.deployment && pending.restart && !pending.needsDeployment(facts) &&
+		!facts.ExecutableMissing && facts.LaunchCheckKnown && validateStartupContract(host.Name, facts) == nil &&
+		a.report.State == "running" {
+		// Installation is verified on disk while the compatible predecessor is
+		// still running (for example SSH dropped before evener/hub/restart was
+		// sent). Attach to the running predecessor while keeping the pending
+		// deployment active so explicit Restart can drive in-place
+		// evener/hub/restart over AppWire and settle it.
 	} else if pending.active() || facts.ExecutableMissing || a.report.State == "stopped" {
 		return nil, nil
 	}

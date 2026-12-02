@@ -910,15 +910,6 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	}
 	canUseInPlacePush := m.willPushTarget(facts.OS, facts.Arch)
 	targetPath := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
-	var canInPlaceRestart bool
-	if plan.strategy == appwire.HostDeployStrategyRemoteInstaller {
-		// install.sh replaces targetPath itself rather than following a
-		// cross-prefix alias, so in-place restart is safe only when targetPath
-		// directly matches the serving hub's LaunchPath.
-		canInPlaceRestart = targetPath != "" && targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath)
-	} else {
-		canInPlaceRestart = canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
-	}
 	spec := sshconn.DeployTargetSpec{
 		TargetPath:           targetPath,
 		ExpectedVersion:      plan.targetVersion,
@@ -952,7 +943,14 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if err := beforeMutation(); err != nil {
 		return err
 	}
-	if canInPlaceRestart {
+	if m.inPlaceInstalledTargetMatches(
+		r.ctx,
+		entry,
+		targetPath,
+		plan.beforeProbe.LaunchPath,
+		plan.beforeProbe.ResolvedLaunchPath,
+		plan.strategy != appwire.HostDeployStrategyRemoteInstaller && canUseInPlacePush,
+	) {
 		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, targetPath, beforeMutation); err != nil {
 			return err
 		} else if dispatched {
@@ -1171,18 +1169,22 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 			return err
 		}
 		if result != nil {
-			// The pending installation already authorized repair. Recovery has
-			// replaced its original predecessor under this persisted operation,
-			// not attached a predecessor that needs another restart. Keep that
-			// identity for the independent epoch-bearing post-reattach probe.
-			plan.beforeProbe.ProcessStartTime = nil
-			if !result.ReplacedStartedAt.IsZero() {
-				plan.beforeProbe.ProcessStartTime = &result.ReplacedStartedAt
-			}
 			plan.targetVersion = result.TargetVersion
-			plan.startedAt = result.StartedAt
-			plan.restartFollows = true
-			m.recordProgress(id, "the pending deployment was recovered and its replacement verified before attachment")
+			if result.NeedsInPlaceRestart {
+				m.recordProgress(id, "the pending deployment is verified on disk; restarting the running hub in place")
+			} else {
+				// The pending installation already authorized repair. Recovery has
+				// replaced its original predecessor under this persisted operation,
+				// not attached a predecessor that needs another restart. Keep that
+				// identity for the independent epoch-bearing post-reattach probe.
+				plan.beforeProbe.ProcessStartTime = nil
+				if !result.ReplacedStartedAt.IsZero() {
+					plan.beforeProbe.ProcessStartTime = &result.ReplacedStartedAt
+				}
+				plan.startedAt = result.StartedAt
+				plan.restartFollows = true
+				m.recordProgress(id, "the pending deployment was recovered and its replacement verified before attachment")
+			}
 		}
 	}
 	if plan.restartFollows {

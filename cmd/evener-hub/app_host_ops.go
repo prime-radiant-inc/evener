@@ -317,7 +317,7 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 	if !attached {
 		if diagnostic := m.retainedAttachDiagnostic(entry); diagnostic != nil && diagnostic.Code == appwire.HostDiagnosticCodeOldRemoteBinary {
 			return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
-				fmt.Sprintf("host %q's last attach failed because its binary predates managed endpoints; run install.sh once on that host to upgrade it, then connect and plan again", name),
+				fmt.Sprintf("host %q's last attach failed because its binary predates managed endpoints; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host, then connect and plan again", name),
 				diagnostic.Detail, false, "")
 		}
 		return planNoToken(appwire.HostPlanReasonUnattached,
@@ -339,7 +339,7 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 				return driftRes, driftErr
 			}
 			return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
-				fmt.Sprintf("host %q runs an older binary that predates managed endpoints; run install.sh once on that host to upgrade it, then plan again", name),
+				fmt.Sprintf("host %q runs an older binary that predates managed endpoints; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host, then plan again", name),
 				err.Error(), attached, "")
 		}
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
@@ -431,14 +431,14 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planMintInputs) (appwire.HostPlanResult, error) {
 	if m.cfg.planProbe == nil {
 		return planNoTokenWithDiagnostic(appwire.HostPlanReasonHandlerAbsent,
-			fmt.Sprintf("host %q's hub does not serve the deploy pipeline's running probe yet; run install.sh once on that host to upgrade it before planning", name),
+			fmt.Sprintf("host %q's hub does not serve the deploy pipeline's running probe yet; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host before planning", name),
 			"", in.attached, "")
 	}
 	probe, err := m.cfg.planProbe(ctx, in.entry, in.client, appwire.FencingEpoch{BootID: in.epoch.BootID, OpSeq: in.epoch.OpSeq})
 	if err != nil {
 		if errors.Is(err, errPlanHandlerAbsent) {
 			return planNoTokenWithDiagnostic(appwire.HostPlanReasonHandlerAbsent,
-				fmt.Sprintf("host %q's hub predates the deploy pipeline's running probe; run install.sh once on that host to upgrade it before planning", name),
+				fmt.Sprintf("host %q's hub predates the deploy pipeline's running probe; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host before planning", name),
 				err.Error(), in.attached, "")
 		}
 		return planNoToken(appwire.HostPlanReasonProbeFailed,
@@ -729,6 +729,39 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 		}
 	}
 	return wantCanonical == servingCanonical
+}
+
+// inPlaceInstalledTargetMatches reports whether an in-place evener/hub/restart
+// after installation will exec the verified installed binary. Direct pushes
+// reuse inPlaceTargetMatches; published-channel installer deploys resolve both
+// the installed target and the serving hub's launchPath on disk after
+// installation so distinct symlink aliases sharing a backing binary still take
+// the AppWire restart path while a diverged symlink does not.
+func (m *hubHostManager) inPlaceInstalledTargetMatches(ctx context.Context, entry hostreg.Host, targetPath, launchPath, resolvedLaunchPath string, directPush bool) bool {
+	if directPush {
+		return m.inPlaceTargetMatches(ctx, entry, targetPath, launchPath, resolvedLaunchPath)
+	}
+	want := strings.TrimSpace(targetPath)
+	launch := strings.TrimSpace(launchPath)
+	if want == "" || launch == "" {
+		return false
+	}
+	if want == launch {
+		return true
+	}
+	if m.cfg.resolveRemotePath == nil {
+		return false
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+	defer cancel()
+	wantCanonical, err := m.cfg.resolveRemotePath(resolveCtx, entry, want)
+	wantCanonical = strings.TrimSpace(wantCanonical)
+	if err != nil || wantCanonical == "" {
+		return false
+	}
+	launchCanonical, err := m.cfg.resolveRemotePath(resolveCtx, entry, launch)
+	launchCanonical = strings.TrimSpace(launchCanonical)
+	return err == nil && launchCanonical != "" && wantCanonical == launchCanonical
 }
 
 // planMintInputs is everything the fenced final block needs: the resolution,

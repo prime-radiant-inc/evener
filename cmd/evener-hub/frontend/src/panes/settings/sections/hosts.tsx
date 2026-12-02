@@ -1053,7 +1053,7 @@ function planNoTokenDiagnostic(
   }
   if (staleFacts.reason === "handler-absent") {
     const raw = staleFacts.message?.trim() ?? "";
-    const summary = `Host "${name}" runs an older evener hub that predates the deploy probe; run install.sh once on that host to upgrade it before planning.`;
+    const summary = `Host "${name}" runs an older evener hub that predates the deploy probe; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host before planning.`;
     return {
       code: "handler-absent",
       summary,

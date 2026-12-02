@@ -205,6 +205,11 @@ type RestartResult struct {
 	// StartedAt identifies the verified successor for an owned startup or a
 	// replacement whose predecessor start time is unknown. It is not a predecessor.
 	StartedAt time.Time
+	// NeedsInPlaceRestart reports that the pending deployment is verified on
+	// disk while a hub is still running, so the caller should attach/probe and
+	// complete replacement via evener/hub/restart over AppWire rather than
+	// falling into the stopped-only start helper.
+	NeedsInPlaceRestart bool
 }
 
 // RecoverDeploymentForRestart completes an already-authorized deployment or
@@ -242,7 +247,7 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 	// Preserve host/environment refusals above, but let the authorized deployment
 	// repair preflight.launchErr. The restart path re-reads and validates the
 	// selected executable and retains the original build pin and predecessor.
-	result, err := m.restartForOperation(recoveryCtx, host, preflight.facts, beforeMutation)
+	result, err := m.restartForOperation(recoveryCtx, host, preflight.facts, beforeMutation, true)
 	return &result, err
 }
 
@@ -261,7 +266,7 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 // beforeMutation revalidates the worker's bound entry before each execution
 // phase, including replacement after an installation repair within this call.
 func (m *Manager) RestartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (string, error) {
-	result, err := m.restartForOperation(ctx, host, facts, beforeMutation)
+	result, err := m.restartForOperation(ctx, host, facts, beforeMutation, false)
 	return result.TargetVersion, err
 }
 
@@ -366,7 +371,7 @@ func (m *Manager) RetainStartupRecoveryForOperation(host hostreg.Host, holder ho
 	return nil
 }
 
-func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
+func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error, allowInPlaceHandback bool) (RestartResult, error) {
 	binding, err := m.renewRestartBinding(host, beforeMutation)
 	if err != nil {
 		return RestartResult{}, err
@@ -411,6 +416,24 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 	}
 	if err := pending.validateExecutable(host.Name, facts); err != nil {
 		return result, err
+	}
+	if allowInPlaceHandback {
+		report, resolveErr := m.resolveHostEndpoint(restartCtx, host, facts)
+		if resolveErr != nil {
+			return result, resolveErr
+		}
+		if report.State == "running" {
+			if running, ok := identityFromReport(report); ok && pending.completedBy(running, facts) {
+				m.clearPendingRestart(host.Name)
+				result.StartedAt = running.startedAt
+				if ch := m.currentChannel(host.Name); ch != nil && ch.MatchesRegistration(registration) {
+					ch.markLost()
+				}
+				return result, nil
+			}
+			result.NeedsInPlaceRestart = true
+			return result, nil
+		}
 	}
 	started, err := m.startStoppedHub(restartCtx, host, facts, version, pin, binding, false)
 	if err != nil {

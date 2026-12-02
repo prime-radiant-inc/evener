@@ -61,7 +61,7 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
 		errors.Is(err, errPlanHandlerAbsent),
 		errors.Is(err, sshconn.ErrLaunchContract):
 		return appwire.HostDiagnosticCodeOldRemoteBinary,
-			fmt.Sprintf("host %q runs an older hub build that predates managed endpoints or in-place restart; run install.sh once on that host to upgrade it, then retry", hostName)
+			fmt.Sprintf("host %q runs an older hub build that predates managed endpoints or in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host, then retry", hostName)
 	case errors.Is(err, sshconn.ErrHostProtocolNewer):
 		return appwire.HostDiagnosticCodeProtocolNewer,
 			fmt.Sprintf("host %q speaks a newer AppWire protocol than this controller; update the controller before retrying", hostName)

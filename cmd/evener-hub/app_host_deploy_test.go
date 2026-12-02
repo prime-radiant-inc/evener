@@ -3389,7 +3389,7 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		}
 	})
 
-	t.Run("cross-prefix symlink alias on remote-installer preserves owner probe and SSH restart", func(t *testing.T) {
+	t.Run("cross-prefix symlink alias resolving to shared backing binary on remote-installer uses in-place restart", func(t *testing.T) {
 		origChannel := buildinfo.Channel
 		t.Cleanup(func() { buildinfo.Channel = origChannel })
 		buildinfo.Channel = "snapshot"
@@ -3445,8 +3445,8 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 			t.Fatalf("Deploy: %v", err)
 		}
 		waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
-		if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 1 {
-			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 for cross-prefix alias installer deploy", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want true and 0 when post-install aliases resolve to the same binary", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
 		}
 	})
 

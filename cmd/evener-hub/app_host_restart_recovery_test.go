@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,6 +199,180 @@ func TestHostRestartRejectsFailedLaunchCheckWithoutDeployment(t *testing.T) {
 	runner.assertState(t, 0, 0, 0, 0, endpointBuildA, endpointStartA)
 }
 
+// TestCrossPlatformPublishedChannelDeploySymlinkAliasUsesInPlaceRestart proves
+// that when configured evener_path and running launchPath are distinct symlink
+// aliases resolving to the same verified installed binary after install.sh
+// runs, published-channel Deploy restarts in place via AppWire rather than
+// falling back to the stopped-only helper. When install.sh diverges the two
+// paths instead, Deploy refuses in-place restart rather than execing the old
+// binary.
+func TestCrossPlatformPublishedChannelDeploySymlinkAliasUsesInPlaceRestart(t *testing.T) {
+	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildA, "", "snapshot"
+
+	const (
+		configuredAlias = "/usr/local/bin/evener"
+		launchAlias     = "/home/ops/.local/bin/evener"
+		sharedBacking   = "/home/ops/.local/share/evener/bin/evener"
+		divergedBacking = "/usr/local/share/evener/bin/evener"
+	)
+	remoteOS, remoteArch := "Darwin", "arm64"
+	if runtime.GOOS == "darwin" {
+		remoteOS, remoteArch = "Linux", "arm64"
+	}
+
+	for _, tc := range []struct {
+		name           string
+		divergeInstall bool
+		wantState      hostops.State
+		wantInPlace    int
+		wantVersion    string
+		wantStarted    string
+	}{
+		{
+			name:        "shared backing alias restarts in place over AppWire",
+			wantState:   hostops.StateComplete,
+			wantInPlace: 1,
+			wantVersion: endpointBuildB,
+			wantStarted: endpointStartB,
+		},
+		{
+			name:           "diverged post-install symlink refuses in-place restart",
+			divergeInstall: true,
+			wantState:      hostops.StateFailed,
+			wantInPlace:    0,
+			wantVersion:    endpointBuildA,
+			wantStarted:    endpointStartA,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &endpointRemoteRunner{
+				diskVersion:        endpointBuildA,
+				runningVersion:     endpointBuildA,
+				startedAt:          endpointStartA,
+				restartSupported:   true,
+				unameS:             remoteOS,
+				unameM:             remoteArch,
+				launchPath:         launchAlias,
+				resolvedLaunchPath: sharedBacking,
+				installVersion:     endpointBuildB,
+				resolvePaths: map[string]string{
+					configuredAlias: sharedBacking,
+					launchAlias:     sharedBacking,
+					sharedBacking:   sharedBacking,
+				},
+				postInstallTarget: func() string {
+					if tc.divergeInstall {
+						return divergedBacking
+					}
+					return sharedBacking
+				}(),
+			}
+			host := deployTestHost()
+			host.EvenerPath = configuredAlias
+			m, manager, store, host := newEndpointHubForHost(t, host, runner, nil)
+			tipCheck := func(context.Context, string) (string, error) { return endpointBuildB, nil }
+			m.cfg.checkChannelTip = tipCheck
+
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+			if err != nil || plan.HostPlanPlanned == nil {
+				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+			}
+			if plan.Plan.Strategy != appwire.HostDeployStrategyRemoteInstaller {
+				t.Fatalf("strategy = %q, want %q", plan.Plan.Strategy, appwire.HostDeployStrategyRemoteInstaller)
+			}
+			deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+				Name: host.Name, Token: plan.Token, OperationID: "op-alias-" + tc.name,
+			})
+			if err != nil {
+				t.Fatalf("Deploy admission: %v", err)
+			}
+			m.cfg.opsWG.Wait()
+			assertOpState(t, store, deploy.ID, tc.wantState)
+			runner.assertState(t, 0, 0, 0, tc.wantInPlace, tc.wantVersion, tc.wantStarted)
+			runner.mu.Lock()
+			installs := runner.installs
+			shareDir := runner.lastInstallShareDir
+			runner.mu.Unlock()
+			if installs != 1 {
+				t.Fatalf("install.sh runs = %d, want 1", installs)
+			}
+			if shareDir != "/home/ops/.local/share/evener/bin" {
+				t.Fatalf("EVENER_SHARE_BINDIR = %q, want %q", shareDir, "/home/ops/.local/share/evener/bin")
+			}
+		})
+	}
+}
+
+// TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart proves that
+// when push Deploy installs and verifies a new build on disk but SSH drops
+// before evener/hub/restart reaches the hub (leaving the original compatible
+// process running), reconnect attaches to the compatible predecessor while
+// keeping the deployment pending, and explicit Restart drives in-place
+// evener/hub/restart and settles the pending operation after verifying the
+// requested build and new process start time.
+func TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart(t *testing.T) {
+	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+
+	for _, reconnectFirst := range []bool{true, false} {
+		name := "direct-restart-while-detached"
+		if reconnectFirst {
+			name = "reconnect-then-explicit-restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			runner := &endpointRemoteRunner{
+				diskVersion:           endpointBuildA,
+				runningVersion:        endpointBuildA,
+				startedAt:             endpointStartA,
+				restartSupported:      true,
+				dropBridgeAfterVerify: true,
+			}
+			m, manager, store, host := newEndpointHub(t, runner, buildinfo.Version)
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("initial Ensure: %v", err)
+			}
+			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
+			if err != nil || plan.HostPlanPlanned == nil {
+				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+			}
+			deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+				Name: host.Name, Token: plan.Token, OperationID: "interrupted-before-restart-" + name,
+			})
+			if err != nil {
+				t.Fatalf("Deploy admission: %v", err)
+			}
+			m.cfg.opsWG.Wait()
+			assertOpState(t, store, deploy.ID, hostops.StateFailed)
+			runner.assertState(t, 1, 1, 0, 0, endpointBuildA, endpointStartA)
+
+			if reconnectFirst {
+				if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+					t.Fatalf("reconnect Ensure while pending deployment awaits in-place restart: %v", err)
+				}
+			}
+			restart, err := m.Restart(t.Context(), appwire.HostRestartParams{
+				Name: host.Name, Generation: host.Generation, IncarnationID: host.IncarnationID,
+				OperationID: "recover-inplace-" + name,
+			})
+			if err != nil {
+				t.Fatalf("Restart admission: %v", err)
+			}
+			m.cfg.opsWG.Wait()
+			assertOpState(t, store, restart.ID, hostops.StateComplete)
+			runner.assertState(t, 1, 1, 0, 1, endpointBuildB, endpointStartB)
+			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
+				t.Fatalf("post-settlement Ensure: %v", err)
+			}
+		})
+	}
+}
+
 func exitCodeErr(t *testing.T, code int) error {
 	t.Helper()
 	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
@@ -222,7 +397,11 @@ func assertOpState(t *testing.T, store *hostops.Store, id string, want hostops.S
 
 func newEndpointHub(t *testing.T, runner *endpointRemoteRunner, artifact func() string) (*hubHostManager, *sshconn.Manager, *hostops.Store, hostreg.Host) {
 	t.Helper()
-	host := deployTestHost()
+	return newEndpointHubForHost(t, deployTestHost(), runner, artifact)
+}
+
+func newEndpointHubForHost(t *testing.T, host hostreg.Host, runner *endpointRemoteRunner, artifact func() string) (*hubHostManager, *sshconn.Manager, *hostops.Store, hostreg.Host) {
+	t.Helper()
 	registry, err := hostreg.New([]hostreg.Host{host})
 	if err != nil {
 		t.Fatal(err)
@@ -232,17 +411,20 @@ func newEndpointHub(t *testing.T, runner *endpointRemoteRunner, artifact func() 
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := sshconn.New(registry, sshconn.Options{
+	opts := sshconn.Options{
 		Runner:      runner,
 		Stderr:      io.Discard,
 		BackoffBase: 10 * time.Millisecond,
-		BuildBinary: func(_ context.Context, _, _, out string) error {
+	}
+	if artifact != nil {
+		opts.BuildBinary = func(_ context.Context, _, _, out string) error {
 			runner.mu.Lock()
 			runner.builds++
 			runner.mu.Unlock()
 			return os.WriteFile(out, []byte(artifact()), 0o700)
-		},
-	})
+		}
+	}
+	manager := sshconn.New(registry, opts)
 	t.Cleanup(func() { _ = manager.Close() })
 	m := newHubHostManager(nil, manager, hubcore.WebConfig{
 		RemoteHostOpsStore: store,
@@ -257,23 +439,37 @@ func newEndpointHub(t *testing.T, runner *endpointRemoteRunner, artifact func() 
 // nohup start, and AppWire bridge (initialize, evener/host/running,
 // evener/hub/restart). Any unexpected SSH command fails immediately.
 type endpointRemoteRunner struct {
-	mu               sync.Mutex
-	diskVersion      string
-	runningVersion   string
-	startedAt        string
-	missing          bool
-	missingError     error
-	launchError      error
-	failFirstWrite   bool
-	restartSupported bool
-	builds           int
-	writes           int
-	starts           int
-	inPlaceRestarts  int
-	startTick        int
+	mu                    sync.Mutex
+	diskVersion           string
+	runningVersion        string
+	startedAt             string
+	unameS                string
+	unameM                string
+	launchPath            string
+	resolvedLaunchPath    string
+	installVersion        string
+	resolvePaths          map[string]string
+	postInstallTarget     string
+	lastInstallShareDir   string
+	missing               bool
+	missingError          error
+	launchError           error
+	failFirstWrite        bool
+	dropBridgeAfterVerify bool
+	restartSupported      bool
+	builds                int
+	writes                int
+	installs              int
+	starts                int
+	inPlaceRestarts       int
+	startTick             int
+	streams               []*probeFakeStdio
 }
 
 func (r *endpointRemoteRunner) nextStartLocked() string {
+	if r.startTick == 0 && r.startedAt == endpointStartA {
+		r.startTick = 1
+	}
 	r.startTick++
 	switch r.startTick {
 	case 1:
@@ -304,8 +500,14 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 	remote := sshRemoteCommand(argv)
 	switch {
 	case strings.HasSuffix(command, "uname -s"):
+		if r.unameS != "" {
+			return []byte(r.unameS + "\n"), nil
+		}
 		return []byte("Linux\n"), nil
 	case strings.HasSuffix(command, "uname -m"):
+		if r.unameM != "" {
+			return []byte(r.unameM + "\n"), nil
+		}
 		return []byte("x86_64\n"), nil
 	case strings.HasSuffix(command, "id -u"):
 		return []byte("1000\n"), nil
@@ -318,7 +520,14 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 		if r.missing {
 			return nil, r.missingError
 		}
-		return fmt.Appendf(nil, `{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, appwire.ProtocolVersion, r.diskVersion), nil
+		out := fmt.Appendf(nil, `{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, appwire.ProtocolVersion, r.diskVersion)
+		if r.dropBridgeAfterVerify && r.writes > 0 {
+			r.dropBridgeAfterVerify = false
+			for _, s := range r.streams {
+				_ = s.Kill()
+			}
+		}
+		return out, nil
 	case strings.Contains(command, "if test -x"), strings.Contains(command, "if test -e"):
 		if r.missing {
 			return nil, r.missingError
@@ -329,7 +538,33 @@ func (r *endpointRemoteRunner) Run(ctx context.Context, argv []string, stdin io.
 	case strings.Contains(command, `"${HOME-}/.local/bin/evener"`):
 		return nil, nil
 	case strings.Contains(command, "evener_resolve"):
+		if len(r.resolvePaths) > 0 {
+			for p, target := range r.resolvePaths {
+				if strings.Contains(remote, "'"+p+"'") || strings.Contains(remote, " "+p) {
+					return []byte(target + "\n"), nil
+				}
+			}
+		}
 		return []byte("/opt/evener/bin/evener\n"), nil
+	case strings.Contains(command, "EVENER_SHARE_BINDIR="):
+		r.installs++
+		if _, rest, ok := strings.Cut(remote, "EVENER_SHARE_BINDIR="); ok {
+			field := rest
+			if i := strings.IndexAny(field, " \t\n"); i >= 0 {
+				field = field[:i]
+			}
+			r.lastInstallShareDir = strings.Trim(field, "'\"")
+		}
+		if r.installVersion != "" {
+			r.diskVersion = r.installVersion
+		}
+		if r.postInstallTarget != "" && r.resolvePaths != nil {
+			if _, ok := r.resolvePaths["/usr/local/bin/evener"]; ok {
+				r.resolvePaths["/usr/local/bin/evener"] = r.postInstallTarget
+			}
+		}
+		r.missing = false
+		return nil, nil
 	case strings.Contains(command, " hub endpoint --json"):
 		var report hubendpoint.Report
 		if err := json.Unmarshal([]byte(hostFixtureSelectedEndpoint), &report); err != nil {
@@ -390,6 +625,9 @@ func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshc
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	stdio := &probeFakeStdio{inW: inW, outR: outR, inR: inR, outW: outW, waitDone: make(chan struct{})}
+	r.mu.Lock()
+	r.streams = append(r.streams, stdio)
+	r.mu.Unlock()
 	go func() {
 		server := appwire.NewStreamTransport(&probeStream{in: outW, out: inR})
 		defer func() { _ = server.Close() }()
@@ -411,12 +649,20 @@ func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshc
 				})
 			case appwire.MethodEvenerHostRunning:
 				r.mu.Lock()
+				lp := r.launchPath
+				if lp == "" {
+					lp = "/opt/evener/bin/evener"
+				}
+				rlp := r.resolvedLaunchPath
+				if rlp == "" {
+					rlp = lp
+				}
 				resp := appwire.HostRunningResponse{
 					BuildRevision:      r.runningVersion,
 					Healthy:            true,
 					ProcessStartTime:   r.startedAt,
-					LaunchPath:         "/opt/evener/bin/evener",
-					ResolvedLaunchPath: "/opt/evener/bin/evener",
+					LaunchPath:         lp,
+					ResolvedLaunchPath: rlp,
 					RestartSupported:   r.restartSupported,
 				}
 				r.mu.Unlock()
