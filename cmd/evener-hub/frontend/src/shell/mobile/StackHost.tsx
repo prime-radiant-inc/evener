@@ -755,7 +755,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       const heightDelta = target.scrollHeight - previousScrollHeight;
       const atExtentEnd = scrollTop >= target.scrollHeight - target.clientHeight;
       const direction = Math.sign(step);
-      const readerTravel = typeof input === "number" && input === direction && Math.abs(step) > Math.abs(heightDelta);
+      const readerTravel =
+        typeof input === "number" &&
+        input === direction &&
+        direction === Math.sign(heightDelta) &&
+        Math.abs(step) > Math.abs(heightDelta);
       if (
         heightChanged &&
         (previousScrollHeight === 0 ||
@@ -774,7 +778,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       // WebKit can move back toward the tail when folding Notes grows the
       // viewport. Only the finger can reverse a touch scroll.
       if (typeof input === "number" && input !== direction && scrollTop >= FLOAT_REVEAL_AT_TOP) return;
-      const run = Math.sign(scrollRunRef.current) === direction ? scrollRunRef.current + step : step;
+      // The re-anchored part of an admitted step is not travel: only what the
+      // step exceeds the height change by counts toward the reveal threshold,
+      // or 6px of finger would cross a documented 8px reversal.
+      const travel = readerTravel ? step - heightDelta : step;
+      const run = Math.sign(scrollRunRef.current) === direction ? scrollRunRef.current + travel : travel;
       scrollRunRef.current = run;
       let { floating, notes } = current;
       if (scrollTop < FLOAT_REVEAL_AT_TOP) {
