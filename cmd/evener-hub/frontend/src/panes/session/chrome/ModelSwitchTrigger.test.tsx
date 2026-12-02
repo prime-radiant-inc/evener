@@ -764,3 +764,57 @@ test("a failed partial-catalogue retry retains selectable healthy models", async
   await user.click(screen.getByRole("option", { name: /Sonnet/ }));
   expect(props.onPick).toHaveBeenCalledWith(catalog().models[0]);
 });
+
+// --- the owning source's availability ---------------------------------------
+// The catalog belongs to the session's own hub. When that hub is known away
+// while this controller stays connected, the rows on hand are a snapshot of a
+// hub a pick cannot reach: the panel reports the unavailability and offers its
+// retry instead of rows the user would be led into choosing.
+
+test("an unavailable owning source replaces its rows with the notice and a retry", async () => {
+  const user = userEvent.setup();
+  const loadCatalog = vi.fn(() => new Promise<ModelCatalog>(() => {}));
+  renderTrigger({ sourceUnavailable: true, loadCatalog });
+  await user.click(screen.getByTestId("trigger"));
+
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("combobox").getAttribute("aria-expanded")).toBe("false");
+  // Reported at once, not behind the read the open started.
+  expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Retry models" })).toBeTruthy();
+});
+
+test("a read that fails while the owning source is unavailable keeps the availability notice", async () => {
+  const user = userEvent.setup();
+  renderTrigger({
+    sourceUnavailable: true,
+    loadCatalog: vi.fn(async () => {
+      throw new WireError('host "studio" is not attached', -32002);
+    }),
+  });
+  await user.click(screen.getByTestId("trigger"));
+
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  expect(screen.getByRole("button", { name: "Retry models" })).toBeTruthy();
+});
+
+// The peer's return is new evidence about the same scope: the open panel
+// reloads, bypassing the caller's cache, so a list the outage left stale is
+// replaced rather than shown again. No reopen, no page reload.
+test("the owning source's return reloads the catalogue and offers its rows again", async () => {
+  const user = userEvent.setup();
+  const loadCatalog = vi.fn(async () => catalog());
+  const { props, rerender } = renderTrigger({ sourceUnavailable: true, refreshKey: "0:true", loadCatalog });
+  await user.click(screen.getByTestId("trigger"));
+  await screen.findByRole("alert");
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+
+  rerender(<ModelSwitchTrigger {...props} sourceUnavailable={false} refreshKey="0:false" />);
+
+  await waitFor(() => expect(loadCatalog).toHaveBeenLastCalledWith(true));
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
