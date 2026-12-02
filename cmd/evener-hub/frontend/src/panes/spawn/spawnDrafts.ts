@@ -103,17 +103,18 @@ export interface PendingShare {
    * when it brought none or the person has since deleted it. */
   text: string | null;
   start: number | null;
-  /** Every staged tile identity this share brought. A launch acknowledges the
-   * share only when every one of them still rides it: a tile removed since
-   * leaves its id here, so the share stays pending instead of claiming a
-   * placement it no longer has. A marker number cannot stand in for this: the
-   * counter restarts at 1 once a launch clears the draft, so a later tile takes
-   * a number an unsent share's tile once held. */
+  /** Every staged tile identity this share brought, kept for the share's whole
+   * life. `stagedId` is minted once per staging and never reused, unlike a
+   * marker number: an emptied store restarts numbering at 1, and a carry
+   * renumbers tiles against the destination. So a tile that leaves the store by
+   * any path simply stops riding the launch - no removal path has to prune this
+   * list, and a later tile can never stand in for a removed one. */
   stagedIds: readonly string[];
-  /** Whether every file this share brought is still with it. Ingest failures
-   * and a carry that could not move a file leave it false; ids alone say the
-   * rest, because removing a tile leaves its id in `stagedIds`. */
-  complete: boolean;
+  /** How many files this share brought. Ingest leaves this above
+   * `stagedIds.length` when it rejected a file, and such a share can never
+   * report placement: its App Group copy still holds a file the session did not
+   * receive. It is counted once, when the share is staged, and never revised. */
+  filesBrought: number;
 }
 
 /** The caption when the prompt still shows it, else null. */
@@ -341,8 +342,6 @@ interface CarriedShareBlock {
   share: PendingShare;
   text: string | null;
   addition: string;
-  stagedIds: readonly string[];
-  complete: boolean;
 }
 
 /** Appends a block to the destination prompt one at a time, the way a received
@@ -357,8 +356,8 @@ function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[
           id: entry.share.id,
           text: entry.text,
           start: entry.text === null ? null : blockStart,
-          stagedIds: entry.stagedIds,
-          complete: entry.complete,
+          stagedIds: entry.share.stagedIds,
+          filesBrought: entry.share.filesBrought,
         },
       ],
     });
@@ -399,10 +398,11 @@ export function withoutPlacedShares(
 }
 
 /** Whether a share's receipt rides the files it brought rather than only its
- * caption. An incomplete share counts: something it brought is missing, so no
- * caption can stand for it. */
+ * caption. A share that brought files always does, even when every one of them
+ * has left the draft: a caption cannot stand for a file the App Group copy
+ * still holds. */
 function shareRidesFiles(share: PendingShare): boolean {
-  return !share.complete || share.stagedIds.length > 0;
+  return share.filesBrought > 0;
 }
 
 /** Moves caption-only shares: each caption leaves the source prompt and is
@@ -418,7 +418,7 @@ function carryTextShares(
   for (const share of moving) {
     const text = captions.get(share.id);
     if (text == null) continue;
-    blocks.push({ share, text, addition: text, stagedIds: share.stagedIds, complete: share.complete });
+    blocks.push({ share, text, addition: text });
   }
   if (blocks.length === 0) return "not-needed";
   const carried = new Set(blocks.map((entry) => entry.share.id));
@@ -503,15 +503,10 @@ function carryFileShares(
     const addition = [text, ...moved.map((target) => markerText(target.marker, target.kind))]
       .filter((part): part is string => part !== null && part !== "")
       .join("\n\n");
-    return {
-      share,
-      text,
-      addition,
-      stagedIds: share.stagedIds.filter((stagedId) => renumbered.has(stagedId)),
-      // A share that lost a tile keeps its receipt pending: the launch cannot
-      // place a file the share brought but the draft no longer carries.
-      complete: share.complete && moved.length === share.stagedIds.length,
-    };
+    // The whole receipt travels with the share: a tile that left the store
+    // before the move still names a file this share brought, so the launch
+    // cannot place the share on the tiles that happen to survive the carry.
+    return { share, text, addition };
   });
   appendCarriedShares(to, blocks);
   to.attachments.setState({ items: [...toItems, ...movedItems] });
@@ -520,12 +515,17 @@ function carryFileShares(
 }
 
 /** Whether a launch of `prompt` carrying `submittedStagedIds` places `share`. A
- * share that brought files is placed only when every one of them still rides
- * the launch - `complete` carries the ones a carry could not move; a
- * caption-only share is placed when its caption survives. */
+ * share that brought files is placed only when every one of them has a staged
+ * identity and every one of those identities rides the launch: a tile removed
+ * by any path is absent from `submittedStagedIds`, and a file ingest rejected
+ * has no identity at all. A share that brought no files is placed when its
+ * caption survives. */
 export function shareIsPlaced(share: PendingShare, prompt: string, submittedStagedIds: ReadonlySet<string>): boolean {
   if (shareRidesFiles(share))
-    return share.complete && share.stagedIds.every((stagedId) => submittedStagedIds.has(stagedId));
+    return (
+      share.stagedIds.length === share.filesBrought &&
+      share.stagedIds.every((stagedId) => submittedStagedIds.has(stagedId))
+    );
   return captionAt(prompt, share.start, share.text) !== null;
 }
 
