@@ -3213,22 +3213,32 @@ func (c *hubInstancesController) writeAndReload(before, l *registry.Layer, name,
 
 // writeAndReloadPreservingRaw persists a merged layer and reloads the registry,
 // restoring the file exactly as it was on disk when the reload or validate
-// rejects it: the same bytes, the same mode, and the same symlink. A provision
-// merge edits a file the user hand-maintains, so re-marshaling the parsed layer
-// on rollback would silently strip their comments and reset their mode. A path
-// that held no file before the write ends with no file, rather than an empty
-// layer the registry would then read.
+// rejects it: the same bytes, the same mode, and the same symlink, including a
+// dotfiles link whose target does not exist yet. A provision merge edits a file
+// the user hand-maintains, so re-marshaling the parsed layer on rollback would
+// silently strip their comments and reset their mode. A path that held no file
+// before the write ends with no file, rather than an empty layer the registry
+// would then read.
 func (c *hubInstancesController) writeAndReloadPreservingRaw(merged *registry.Layer, validate func(*registry.Registry) error) error {
 	origBytes, err := os.ReadFile(c.providersConfigPath)
 	existed := err == nil
-	absentBefore := false
+	danglingTarget := ""
 	origPerm := os.FileMode(0o644)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		// A dangling symlink reads as absent but is still something on disk;
-		// only a path with no directory entry at all is restored by removal.
-		_, lstatErr := os.Lstat(c.providersConfigPath)
-		absentBefore = errors.Is(lstatErr, os.ErrNotExist)
+		// A dangling symlink reads as absent but is still an entry on disk:
+		// remember its target so the rollback puts the link back. Any other
+		// lstat failure is a path this call cannot reason about.
+		info, lstatErr := os.Lstat(c.providersConfigPath)
+		if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			target, readlinkErr := os.Readlink(c.providersConfigPath)
+			if readlinkErr != nil {
+				return readlinkErr
+			}
+			danglingTarget = target
+		} else if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
+			return lstatErr
+		}
 	case err != nil:
 		return err
 	default:
@@ -3251,7 +3261,7 @@ func (c *hubInstancesController) writeAndReloadPreservingRaw(merged *registry.La
 	if err == nil {
 		return nil
 	}
-	if restoreErr := c.restoreProvidersFile(origBytes, origPerm, existed, absentBefore); restoreErr != nil {
+	if restoreErr := c.restoreProvidersFile(origBytes, origPerm, existed, danglingTarget); restoreErr != nil {
 		// Like writeAndReload's failed rollback: the merged layer is still in
 		// the file, so the applied mark stands and the commit port broadcasts
 		// the change this call made.
@@ -3262,10 +3272,11 @@ func (c *hubInstancesController) writeAndReloadPreservingRaw(merged *registry.La
 	return appwire.InvalidParams(fmt.Sprintf("providers.toml could not load after provision: %v", err))
 }
 
-// restoreProvidersFile puts providers.toml back the way writeAndReloadPreservingRaw
-// found it. A file that was there keeps its bytes, mode, and symlink; a path
-// that held nothing keeps nothing.
-func (c *hubInstancesController) restoreProvidersFile(origBytes []byte, origPerm os.FileMode, existed, absentBefore bool) error {
+// restoreProvidersFile puts providers.toml back the way
+// writeAndReloadPreservingRaw found it. A file that was there keeps its bytes,
+// mode, and symlink; a dangling symlink is recreated pointing at its original
+// target; a path that held nothing keeps nothing.
+func (c *hubInstancesController) restoreProvidersFile(origBytes []byte, origPerm os.FileMode, existed bool, danglingTarget string) error {
 	switch {
 	case existed:
 		target := c.providersConfigPath
@@ -3284,15 +3295,22 @@ func (c *hubInstancesController) restoreProvidersFile(origBytes []byte, origPerm
 		}
 		c.providerFileSignature = providerConfigSignature(origBytes)
 		return nil
-	case absentBefore:
+	case danglingTarget != "":
+		// The write replaced the dangling link: recreate the managed one.
 		if err := fsatomic.Remove(c.providersConfigPath); err != nil {
 			return err
+		}
+		if err := os.Symlink(danglingTarget, c.providersConfigPath); err != nil {
+			return fmt.Errorf("providers.toml: restore symlink: %w", err)
+		}
+		if err := fsatomic.SyncDir(filepath.Dir(c.providersConfigPath)); err != nil {
+			return fmt.Errorf("providers.toml: restore symlink: %w", err)
 		}
 		c.providerFileSignature = ""
 		return nil
 	default:
-		// A dangling symlink stood where the file now is: there was no content
-		// to put back, so remove the merged file rather than leave it behind.
+		// Nothing stood where the file now is: there was no content to put
+		// back, so remove the merged file rather than leave it behind.
 		if err := fsatomic.Remove(c.providersConfigPath); err != nil {
 			return err
 		}

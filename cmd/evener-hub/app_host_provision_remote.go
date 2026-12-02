@@ -5,13 +5,18 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -147,14 +152,22 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 	if h.configRoot == "" {
 		return resp, nil
 	}
-	if layer, err := launchconfig.LoadLayer(filepath.Join(h.configRoot, "launch.toml")); err != nil {
-		resp.Warnings = append(resp.Warnings, fmt.Sprintf("launch.toml: %v", err))
-	} else {
-		portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(layer))
-		resp.LaunchGlobal = &portable
+	launchLayer, launchErr := launchconfig.LoadLayer(filepath.Join(h.configRoot, "launch.toml"))
+	if launchErr != nil {
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf("launch.toml: %v", launchErr))
+		// An unparsed launch layer hides the env overlay, so no honest root exists.
+		resp.ConfigRootAvailable = false
+		return resp, nil
+	}
+	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(launchLayer))
+	resp.LaunchGlobal = &portable
+	userRoot := h.userFilesRoot(launchLayer)
+	resp.ConfigRootAvailable = userRoot != ""
+	if userRoot == "" {
+		return resp, nil
 	}
 
-	if servers, err := hostprovision.ReadGlobalMCPServers(h.configRoot); err != nil {
+	if servers, err := hostprovision.ReadGlobalMCPServers(userRoot); err != nil {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("mcp.json: %v", err))
 	} else {
 		for _, name := range slices.Sorted(maps.Keys(servers)) {
@@ -167,7 +180,7 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		}
 	}
 
-	skills, skillWarnings, err := hostprovision.ReadUserSkills(h.configRoot)
+	skills, skillWarnings, err := hostprovision.ReadUserSkills(userRoot)
 	if err != nil {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("skills: %v", err))
 	} else {
@@ -177,7 +190,7 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		}
 	}
 
-	commands, commandWarnings, err := hostprovision.ReadUserCommands(h.configRoot)
+	commands, commandWarnings, err := hostprovision.ReadUserCommands(userRoot)
 	if err != nil {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("commands: %v", err))
 	} else {
@@ -215,10 +228,79 @@ func (h *hostProvisionRemote) ApplyConfig(ctx context.Context, params appwire.Ho
 
 	h.applyMu.Lock()
 	defer h.applyMu.Unlock()
-	results = append(results, h.applyMCPServers(params.MCPServers)...)
-	results = append(results, h.applySkills(params.Skills)...)
-	results = append(results, h.applyCommands(params.Commands)...)
+	// The user-file categories share one root: where a launched session reads.
+	userRoot, userRootFailure := "", ""
+	if len(params.MCPServers) > 0 || len(params.Skills) > 0 || len(params.Commands) > 0 {
+		userRoot, userRootFailure = h.resolveUserFilesRoot()
+	}
+	results = append(results, h.applyMCPServers(userRoot, userRootFailure, params.MCPServers)...)
+	results = append(results, h.applySkills(userRoot, userRootFailure, params.Skills)...)
+	results = append(results, h.applyCommands(userRoot, userRootFailure, params.Commands)...)
 	return appwire.HostProvisionApplyConfigResponse{Results: results}, nil
+}
+
+// userFilesRoot resolves where a launched session reads its user files: a
+// launch.toml env overlay moves them with XDG_CONFIG_HOME or the OS home
+// directory. A root that is not absolute is no root, so nothing leaves the CWD.
+func (h *hostProvisionRemote) userFilesRoot(layer launchconfig.Layer) string {
+	if h.configRoot == "" {
+		return ""
+	}
+	if !userFilesEnvMovesRoot(layer.Env) {
+		// No override means the hub root already is that root; an embedder's
+		// isolated root must not fall back to the ambient environment.
+		return h.configRoot
+	}
+	values := make(map[string]string, len(layer.Env))
+	for _, entry := range envvars.ApplyOverlay(os.Environ(), layer.Env) {
+		if key, value, ok := strings.Cut(entry, "="); ok {
+			values[key] = value
+		}
+	}
+	lookup := func(name string) (string, bool) {
+		value, ok := values[name]
+		return value, ok
+	}
+	home := userdirs.HomeFromLookup(runtime.GOOS, lookup)
+	root := userdirs.ConfigRoot(values[envvars.XDGConfigHome.Name], func() (string, error) {
+		return home, nil
+	})
+	if root == "" || !filepath.IsAbs(root) {
+		return ""
+	}
+	return root
+}
+
+// resolveUserFilesRoot names why a user-file root is unusable, if it is.
+func (h *hostProvisionRemote) resolveUserFilesRoot() (root, failure string) {
+	if h.configRoot == "" {
+		return "", "config root unavailable"
+	}
+	layer, err := launchconfig.LoadLayer(filepath.Join(h.configRoot, "launch.toml"))
+	if err != nil {
+		return "", err.Error()
+	}
+	root = h.userFilesRoot(layer)
+	if root == "" {
+		return "", "config root unavailable"
+	}
+	return root, ""
+}
+
+// userFilesEnvMovesRoot follows userdirs.HomeFromLookup's GOOS home rules.
+func userFilesEnvMovesRoot(env map[string]string) bool {
+	if _, ok := env[envvars.XDGConfigHome.Name]; ok {
+		return true
+	}
+	name := envvars.Home.Name
+	switch runtime.GOOS {
+	case "windows":
+		name = envvars.UserProfile.Name
+	case "plan9":
+		name = "home"
+	}
+	_, ok := env[name]
+	return ok
 }
 
 // applyProviders parses the selected canonical TOML, merges it under the
@@ -273,7 +355,7 @@ func (h *hostProvisionRemote) applyProviders(params appwire.HostProvisionApplyCo
 
 // applyMCPServers merges the incoming global mcp.json servers, preserving
 // unknown top-level keys and remote-only servers.
-func (h *hostProvisionRemote) applyMCPServers(incoming []appwire.ProvisionMCPServerPayload) []appwire.ProvisionItemResult {
+func (h *hostProvisionRemote) applyMCPServers(root, rootFailure string, incoming []appwire.ProvisionMCPServerPayload) []appwire.ProvisionItemResult {
 	if len(incoming) == 0 {
 		return nil
 	}
@@ -281,8 +363,8 @@ func (h *hostProvisionRemote) applyMCPServers(incoming []appwire.ProvisionMCPSer
 	for _, server := range incoming {
 		names = append(names, server.Name)
 	}
-	if h.configRoot == "" {
-		return failedUserFileResults("mcp", names, "config root unavailable")
+	if rootFailure != "" {
+		return failedUserFileResults("mcp", names, rootFailure)
 	}
 	updates := make([]hostprovision.MCPServerUpdate, 0, len(incoming))
 	for _, server := range incoming {
@@ -292,7 +374,7 @@ func (h *hostProvisionRemote) applyMCPServers(incoming []appwire.ProvisionMCPSer
 			Overwrite: server.Overwrite,
 		})
 	}
-	outcomes, err := hostprovision.MergeGlobalMCPServers(h.configRoot, updates)
+	outcomes, err := hostprovision.MergeGlobalMCPServers(root, updates)
 	if err != nil {
 		return failedUserFileResults("mcp", names, err.Error())
 	}
@@ -301,16 +383,16 @@ func (h *hostProvisionRemote) applyMCPServers(incoming []appwire.ProvisionMCPSer
 
 // applySkills decodes each incoming skill and applies the valid ones as one
 // batch. A file whose base64 content cannot be decoded fails that skill alone.
-func (h *hostProvisionRemote) applySkills(incoming []appwire.ProvisionSkillPayload) []appwire.ProvisionItemResult {
+func (h *hostProvisionRemote) applySkills(root, rootFailure string, incoming []appwire.ProvisionSkillPayload) []appwire.ProvisionItemResult {
 	if len(incoming) == 0 {
 		return nil
 	}
-	if h.configRoot == "" {
+	if rootFailure != "" {
 		names := make([]string, 0, len(incoming))
 		for _, skill := range incoming {
 			names = append(names, skill.Name)
 		}
-		return failedUserFileResults("skill", names, "config root unavailable")
+		return failedUserFileResults("skill", names, rootFailure)
 	}
 	writes := make([]hostprovision.SkillWrite, 0, len(incoming))
 	var failed []appwire.ProvisionItemResult
@@ -337,7 +419,7 @@ func (h *hostProvisionRemote) applySkills(incoming []appwire.ProvisionSkillPaylo
 	}
 	var results []appwire.ProvisionItemResult
 	if len(writes) > 0 {
-		outcomes, err := hostprovision.ApplyUserSkills(h.configRoot, writes)
+		outcomes, err := hostprovision.ApplyUserSkills(root, writes)
 		if err != nil {
 			names := make([]string, 0, len(writes))
 			for _, write := range writes {
@@ -352,7 +434,7 @@ func (h *hostProvisionRemote) applySkills(incoming []appwire.ProvisionSkillPaylo
 }
 
 // applyCommands writes the incoming user command files atomically.
-func (h *hostProvisionRemote) applyCommands(incoming []appwire.ProvisionCommandPayload) []appwire.ProvisionItemResult {
+func (h *hostProvisionRemote) applyCommands(root, rootFailure string, incoming []appwire.ProvisionCommandPayload) []appwire.ProvisionItemResult {
 	if len(incoming) == 0 {
 		return nil
 	}
@@ -360,8 +442,8 @@ func (h *hostProvisionRemote) applyCommands(incoming []appwire.ProvisionCommandP
 	for _, command := range incoming {
 		names = append(names, command.Name)
 	}
-	if h.configRoot == "" {
-		return failedUserFileResults("command", names, "config root unavailable")
+	if rootFailure != "" {
+		return failedUserFileResults("command", names, rootFailure)
 	}
 	writes := make([]hostprovision.CommandWrite, 0, len(incoming))
 	for _, command := range incoming {
@@ -371,7 +453,7 @@ func (h *hostProvisionRemote) applyCommands(incoming []appwire.ProvisionCommandP
 			Overwrite: command.Overwrite,
 		})
 	}
-	outcomes, err := hostprovision.ApplyUserCommands(h.configRoot, writes)
+	outcomes, err := hostprovision.ApplyUserCommands(root, writes)
 	if err != nil {
 		return failedUserFileResults("command", names, err.Error())
 	}

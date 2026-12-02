@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	authopenai "primeradiant.com/evener/auth/openai"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
 )
@@ -727,6 +728,248 @@ api_key_env = ["CUSTOM_KEY"]
 	if _, err := os.Lstat(cfg.ProvidersConfigPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("providers.toml survived a rejected apply on a host that had none: lstat err = %v", err)
 	}
+}
+
+// TestProvisionRemote_ApplyConfigRollbackRestoresDanglingProvidersSymlink pins
+// the rollback arm for a dotfiles link whose target does not exist yet: the
+// rejected apply must put the link back, pointing at the same target, rather
+// than leave the merged layer where the managed copy belongs.
+func TestProvisionRemote_ApplyConfigRollbackRestoresDanglingProvidersSymlink(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	dotfiles := filepath.Join(t.TempDir(), "dotfiles")
+	if err := os.MkdirAll(dotfiles, 0o700); err != nil {
+		t.Fatalf("mkdir dotfiles: %v", err)
+	}
+	target := filepath.Join(dotfiles, "providers.toml")
+	if err := os.Remove(cfg.ProvidersConfigPath); err != nil {
+		t.Fatalf("remove seeded providers.toml: %v", err)
+	}
+	if err := os.Symlink(target, cfg.ProvidersConfigPath); err != nil {
+		t.Fatalf("symlink providers.toml: %v", err)
+	}
+	if err := cfg.Registry.Reload(); err != nil {
+		t.Fatalf("reload registry over the dangling link: %v", err)
+	}
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+
+	bridge := dialProvisionBridge(t, hub)
+	var response appwire.HostProvisionApplyConfigResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		ProvidersTOML: `schema = 2
+default = "missing-provider"
+
+[providers.custom]
+base = "openai"
+api_key_env = ["CUSTOM_KEY"]
+`,
+		OverwriteDefault: true,
+	}, &response); err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	if got := provisionActionFor(response.Results, "provider:custom"); got != appwire.ProvisionResultFailed {
+		t.Errorf("provider action = %q, want failed; results = %+v", got, response.Results)
+	}
+
+	info, err := os.Lstat(cfg.ProvidersConfigPath)
+	if err != nil {
+		t.Fatalf("providers.toml link destroyed by the rejected apply: lstat err = %v", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("providers.toml is no longer a symlink after the rejected apply: mode %v", info.Mode())
+	}
+	if got, err := os.Readlink(cfg.ProvidersConfigPath); err != nil || got != target {
+		t.Errorf("providers.toml link target = %q (err %v), want %q", got, err, target)
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the rejected apply created the dotfiles target: lstat err = %v", err)
+	}
+
+	var inspect appwire.HostProvisionInspectResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspect); err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if inspect.ProvidersWritesRefused {
+		t.Errorf("providers writes refused after the rolled-back apply; diagnostics = %v", inspect.ProvidersDiagnostics)
+	}
+}
+
+// TestProvisionRemote_LaunchEnvXDGConfigHomeRoutesUserFiles pins the root
+// Inspect and ApplyConfig use for user files: a global launch.toml whose env
+// overlay moves XDG_CONFIG_HOME for launched sessions moves the inventory and
+// the writes to that same evener config root, while launch.toml itself stays
+// under the hub's own config root.
+func TestProvisionRemote_LaunchEnvXDGConfigHomeRoutesUserFiles(t *testing.T) {
+	cfg, _ := provisionTestConfig(t, nil)
+	hubRoot := cfg.LaunchConfigRoot
+	for _, rel := range []string{"mcp.json", "skills", "commands"} {
+		if err := os.RemoveAll(filepath.Join(hubRoot, rel)); err != nil {
+			t.Fatalf("remove fixture %s: %v", rel, err)
+		}
+	}
+	altXDG := filepath.Join(t.TempDir(), "xdg")
+	altRoot := filepath.Join(altXDG, "evener")
+	writeAlt := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(altRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	const commandBody = "alt command body\n"
+	writeAlt("mcp.json", `{"mcpServers":{"alt":{"command":"alt-cmd"}}}`)
+	writeAlt(filepath.Join("skills", "existing", "SKILL.md"), "alt skill body\n")
+	writeAlt(filepath.Join("commands", "existing.md"), commandBody)
+	launchTOML := "model = \"gpt-x\"\n\n[env]\nXDG_CONFIG_HOME = '" + altXDG + "'\n"
+	if err := os.WriteFile(filepath.Join(hubRoot, "launch.toml"), []byte(launchTOML), 0o600); err != nil {
+		t.Fatalf("write launch.toml: %v", err)
+	}
+	wantMCPDigest, err := hostprovision.CanonicalJSONDigest(json.RawMessage(`{"command":"alt-cmd"}`))
+	if err != nil {
+		t.Fatalf("canonical mcp digest: %v", err)
+	}
+
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+	bridge := dialProvisionBridge(t, hub)
+
+	var inspect appwire.HostProvisionInspectResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &inspect); err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if inspect.LaunchGlobal == nil || inspect.LaunchGlobal.Model != "gpt-x" {
+		t.Errorf("launch global = %+v, want the portable model default from the hub config root", inspect.LaunchGlobal)
+	}
+	if !inspect.ConfigRootAvailable {
+		t.Error("config root reported unavailable for an absolute XDG_CONFIG_HOME override")
+	}
+	if len(inspect.MCPServers) != 1 || inspect.MCPServers[0].Name != "alt" || inspect.MCPServers[0].SHA256 != wantMCPDigest {
+		t.Errorf("mcp rows = %+v, want the pre-seeded server from the launch env config root", inspect.MCPServers)
+	}
+	if len(inspect.Skills) != 1 || inspect.Skills[0].Name != "existing" || len(inspect.Skills[0].SHA256) != 64 {
+		t.Errorf("skill rows = %+v, want the pre-seeded skill from the launch env config root", inspect.Skills)
+	}
+	if len(inspect.Commands) != 1 || inspect.Commands[0].Name != "existing" || inspect.Commands[0].SHA256 != hostprovision.SHA256Hex([]byte(commandBody)) {
+		t.Errorf("command rows = %+v, want the pre-seeded command from the launch env config root", inspect.Commands)
+	}
+
+	var response appwire.HostProvisionApplyConfigResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+		MCPServers: []appwire.ProvisionMCPServerPayload{
+			{Name: "added", RawJSON: json.RawMessage(`{"command":"added-cmd"}`)},
+		},
+		Skills: []appwire.ProvisionSkillPayload{
+			{Name: "added-skill", Files: []appwire.ProvisionSkillFile{
+				{RelPath: "SKILL.md", ContentBase64: "c2tpbGwgYm9keQo="},
+			}},
+		},
+		Commands: []appwire.ProvisionCommandPayload{
+			{Name: "added-command", Content: "added command body\n"},
+		},
+	}, &response); err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	for _, id := range []string{"mcp:added", "skill:added-skill", "command:added-command"} {
+		if got := provisionActionFor(response.Results, id); got != appwire.ProvisionResultAdded {
+			t.Errorf("%s action = %q, want added; results = %+v", id, got, response.Results)
+		}
+	}
+	for _, rel := range []string{
+		"mcp.json",
+		filepath.Join("skills", "added-skill", "SKILL.md"),
+		filepath.Join("commands", "added-command.md"),
+	} {
+		if _, err := os.Stat(filepath.Join(altRoot, rel)); err != nil {
+			t.Errorf("applied file %s is missing under the launch env config root: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{"mcp.json", "skills", "commands"} {
+		if _, err := os.Lstat(filepath.Join(hubRoot, rel)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s exists under the hub config root, want user files routed through launch.toml's env", rel)
+		}
+	}
+
+	var after appwire.HostProvisionInspectResponse
+	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &after); err != nil {
+		t.Fatalf("inspect after apply: %v", err)
+	}
+	names := func(rows []appwire.ProvisionDigestEntry) []string {
+		out := make([]string, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, row.Name)
+		}
+		return out
+	}
+	if got := strings.Join(names(after.MCPServers), ","); got != "added,alt" {
+		t.Errorf("mcp names after apply = %q, want the applied and pre-seeded servers", got)
+	}
+	if got := strings.Join(names(after.Skills), ","); got != "added-skill,existing" {
+		t.Errorf("skill names after apply = %q, want the applied and pre-seeded skills", got)
+	}
+	if got := strings.Join(names(after.Commands), ","); got != "added-command,existing" {
+		t.Errorf("command names after apply = %q, want the applied and pre-seeded commands", got)
+	}
+
+	// A relative base is not a root any session can resolve: nothing may be
+	// read from it and nothing may be written through it into the CWD.
+	t.Run("relative XDG_CONFIG_HOME", func(t *testing.T) {
+		relCfg, _ := provisionTestConfig(t, nil)
+		relRoot := relCfg.LaunchConfigRoot
+		for _, rel := range []string{"mcp.json", "skills", "commands"} {
+			if err := os.RemoveAll(filepath.Join(relRoot, rel)); err != nil {
+				t.Fatalf("remove fixture %s: %v", rel, err)
+			}
+		}
+		relLaunch := "model = \"gpt-x\"\n\n[env]\nXDG_CONFIG_HOME = 'relative/xdg'\n"
+		if err := os.WriteFile(filepath.Join(relRoot, "launch.toml"), []byte(relLaunch), 0o600); err != nil {
+			t.Fatalf("write launch.toml: %v", err)
+		}
+		relHub, _ := newHubRPCTestServerWithWeb(t, relCfg)
+		defer relHub.Close()
+		relBridge := dialProvisionBridge(t, relHub)
+
+		var relInspect appwire.HostProvisionInspectResponse
+		if err := relBridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &relInspect); err != nil {
+			t.Fatalf("inspect: %v", err)
+		}
+		if relInspect.ConfigRootAvailable {
+			t.Error("config root reported available for a relative XDG_CONFIG_HOME override")
+		}
+		if len(relInspect.MCPServers) != 0 || len(relInspect.Skills) != 0 || len(relInspect.Commands) != 0 {
+			t.Errorf("user files read from a relative config root: mcp %v, skills %v, commands %v",
+				relInspect.MCPServers, relInspect.Skills, relInspect.Commands)
+		}
+
+		var relResponse appwire.HostProvisionApplyConfigResponse
+		if err := relBridge.Request(context.Background(), appwire.MethodEvenerHostProvisionApplyConfig, appwire.HostProvisionApplyConfigParams{
+			MCPServers: []appwire.ProvisionMCPServerPayload{
+				{Name: "added", RawJSON: json.RawMessage(`{"command":"added-cmd"}`)},
+			},
+			Commands: []appwire.ProvisionCommandPayload{
+				{Name: "added-command", Content: "added command body\n"},
+			},
+		}, &relResponse); err != nil {
+			t.Fatalf("applyConfig: %v", err)
+		}
+		for _, id := range []string{"mcp:added", "command:added-command"} {
+			if got := provisionActionFor(relResponse.Results, id); got != appwire.ProvisionResultFailed {
+				t.Errorf("%s action = %q, want failed under an unresolvable config root; results = %+v", id, got, relResponse.Results)
+			}
+		}
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("getwd: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(cwd, "relative")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("applyConfig created %q in the working directory", filepath.Join(cwd, "relative"))
+		}
+		if _, err := os.Lstat(filepath.Join(relRoot, "mcp.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("applyConfig wrote mcp.json under the hub config root")
+		}
+	})
 }
 
 // provisionActionFor returns one apply item's action.
