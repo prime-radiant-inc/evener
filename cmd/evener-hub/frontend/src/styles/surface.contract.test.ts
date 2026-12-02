@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 // Contract test for the shared surface recipes (styles/surface.module.css):
-// the grouped surface, its divided rows, the tool row insets and the field seat are
+// the grouped surface, its divided rows, and the tool row insets are
 // each declared once there, and every consumer composes them rather than
 // restating the box. jsdom evaluates no cascade, so these are
 // declaration-level assertions over the stylesheet sources, comments
@@ -57,7 +57,6 @@ test("grouped rows draw a hairline between rows that render something, and none 
 });
 
 test.each([
-  ["widgets/pathfield/pathfield.module.css", ".prominentTrigger", ["grouped", "summaryTile"]],
   ["panes/spawn/MobileSettingRows.module.css", ".config", ["grouped", "groupedRows"]],
   ["panes/settings/settings.module.css", ".clusterRowsGrouped", ["grouped", "groupedRows"]],
   ["shell/rail/Rail.module.css", ".rail", ["docked"]],
@@ -76,22 +75,6 @@ test.each([
   }
 });
 
-test("the summary tiles share one row, text column, headline, and caption", () => {
-  expect(ruleBody(surface, ".summaryTile")).toMatch(/display:\s*flex/);
-  expect(ruleBody(surface, ".summaryText")).toMatch(/flex-direction:\s*column/);
-  expect(ruleBody(surface, ".summaryHeadline")).toMatch(/font-weight:\s*var\(--font-weight-medium\)/);
-  expect(ruleBody(surface, ".summaryCaption")).toMatch(/font-size:\s*var\(--font-size-caption\)/);
-  for (const [file, selector, shared] of [
-    ["widgets/pathfield/pathfield.module.css", ".prominentText", "summaryText"],
-    ["widgets/pathfield/pathfield.module.css", ".prominentHeadline", "summaryHeadline"],
-    ["widgets/pathfield/pathfield.module.css", ".prominentCaption", "summaryCaption"],
-  ] as const) {
-    expect(ruleBody(read(file), selector)).toMatch(
-      new RegExp(`composes:\\s*${shared} from "[./]*styles/surface\\.module\\.css"`),
-    );
-  }
-});
-
 test("single calls and folded runs share their row insets", () => {
   const insets = ruleBody(surface, ".toolRowInsets");
   expect(insets).toMatch(/--tool-card-inset:\s*var\(--space-3\)/);
@@ -106,13 +89,6 @@ test("single calls and folded runs share their row insets", () => {
     expect(ruleBody(css, selector)).toMatch(/composes:\s*toolRowInsets from "[./]*styles\/surface\.module\.css"/);
     expect(declarations(css)).toHaveLength(0);
   }
-});
-
-test("the field seat is one ground for a tile's leading glyph", () => {
-  const seat = ruleBody(surface, ".fieldSeat");
-  expect(seat).toMatch(/border-radius:\s*var\(--radius-control\)/);
-  expect(seat).toMatch(/background:\s*var\(--field\)/);
-  expect(seat).toMatch(/width:\s*var\(--field-seat-size\)/);
 });
 
 test("the pill is geometry only, so a widget's own face override decides the font", () => {
