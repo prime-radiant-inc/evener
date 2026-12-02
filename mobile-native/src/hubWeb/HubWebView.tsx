@@ -131,7 +131,7 @@ export function HubWebView({
 		if (activeCreate) web.current?.postMessage(JSON.stringify({ type: "createButtonShown", id: activeCreate.id }));
 	}, [activeCreate]);
 	const glass = useSystemGlass();
-	const { top, left, right } = useSafeAreaInsets();
+	const { top, left, right, bottom } = useSafeAreaInsets();
 	// A vertical system bar reserves one window edge; landscape cutouts reserve both.
 	// The rail the native app owns spans that reserved edge's width, on its side.
 	const edge = useMemo(
@@ -693,6 +693,7 @@ export function HubWebView({
 					palette={hubPalette ?? palette}
 					edge={edge}
 					glass={glass}
+					bottomInset={bottom}
 					onAction={headerAction}
 				/>
 			) : null}

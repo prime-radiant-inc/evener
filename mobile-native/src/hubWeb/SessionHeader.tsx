@@ -199,8 +199,9 @@ function edgeRail(
 	return { slots, needsYou: toolbar.needsYou };
 }
 
-/** The rail's resting offset above the window's bottom edge: the Home
- * Screen gutter's own `--space-3`. */
+/** The rail's spacing above whatever it must clear — the Home Screen
+ * gutter's own `--space-3`, added on top of the window's bottom safe-area
+ * inset or the keyboard's lift. */
 const RAIL_BOTTOM_INSET = 12;
 
 export function EdgeSessionToolbar({
@@ -209,6 +210,7 @@ export function EdgeSessionToolbar({
 	palette,
 	edge,
 	glass,
+	bottomInset,
 	onAction,
 }: {
 	header: SessionHeaderState | null;
@@ -218,6 +220,11 @@ export function EdgeSessionToolbar({
 	 * the safe-area inset width it may span. */
 	edge: { side: "left" | "right"; width: number };
 	glass: boolean;
+	/** The window's bottom safe-area inset: with the keyboard dismissed the
+	 * rail clears the home-indicator band by it, the way the Home Screen
+	 * rail reads --dock-clearance; the keyboard's lift replaces it while
+	 * typing. */
+	bottomInset: number;
 	onAction(id: string | null, action: EdgeAction): void;
 }) {
 	const id = sessionsToolbar?.id ?? header?.id ?? null;
@@ -230,7 +237,7 @@ export function EdgeSessionToolbar({
 			style={[
 				styles.rail,
 				edge.side === "left" ? styles.railLeft : styles.railRight,
-				{ width: edge.width, bottom: RAIL_BOTTOM_INSET + keyboardInset },
+				{ width: edge.width, bottom: RAIL_BOTTOM_INSET + Math.max(bottomInset, keyboardInset) },
 			]}
 		>
 			<GlassControlGroup vertical glass={glass} palette={palette}>

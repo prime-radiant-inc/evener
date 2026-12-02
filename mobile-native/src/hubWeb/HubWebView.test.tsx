@@ -756,9 +756,14 @@ it("rides the needs-you count on the control's top-right corner like the web top
 
 it("anchors the Duo edge rail beside the reader with the Home Screen gutter's slot order", () => {
 	native.insets.right = 84;
+	// A bottom safe-area inset, as a folded Duo reports one: resting, the
+	// rail must clear the home-indicator band the way the Home Screen rail
+	// reads --dock-clearance, not just the gutter's own spacing.
+	native.insets.bottom = 21;
 	onTestFinished(() => {
 		native.insets.left = 0;
 		native.insets.right = 0;
+		native.insets.bottom = 34;
 	});
 	const profile = { id: "duo-edge", name: "Desk", origin: "https://desk.example" };
 	const postMessage = vi.fn();
@@ -799,11 +804,13 @@ it("anchors the Duo edge rail beside the reader with the Home Screen gutter's sl
 	// its absolute left/right: 0 lands in the reserved side gutter itself (its
 	// first parent is the EdgeSessionToolbar component that renders it).
 	expect(String(rail.parent?.parent?.type)).toBe("SafeAreaView");
+	// The rail's resting offset: the gutter's own 12 (--space-3) above the
+	// 21pt home-indicator clearance.
 	expect(rail.props.style).toMatchObject(
 		expect.arrayContaining([
 			expect.objectContaining({ position: "absolute", alignItems: "center" }),
 			expect.objectContaining({ right: 0 }),
-			expect.objectContaining({ width: 84, bottom: 12 }),
+			expect.objectContaining({ width: 84, bottom: 33 }),
 		]),
 	);
 	expect(native.navigation.setOptions).not.toHaveBeenCalled();
@@ -908,11 +915,17 @@ it("anchors the Duo edge rail beside the reader with the Home Screen gutter's sl
 		}[];
 		return style.find((entry) => entry?.width !== undefined)?.bottom;
 	};
-	expect(railBottom()).toBe(12);
+	// Resting, the rail clears the home-indicator band: 12 + the 21pt
+	// inset. While typing, the keyboard's lift replaces the band, the way
+	// --dock-clearance yields to the keyboard it covers. A keyboard shorter
+	// than the band still leaves the rail above it: both share one max().
+	expect(railBottom()).toBe(33);
 	act(() => keyboard.show(291));
 	expect(railBottom()).toBe(303);
+	act(() => keyboard.show(13));
+	expect(railBottom()).toBe(33);
 	act(() => keyboard.hide());
-	expect(railBottom()).toBe(12);
+	expect(railBottom()).toBe(33);
 	onTestFinished(() => keyboard.reset());
 	native.insets.right = 0;
 	native.insets.left = 84;
