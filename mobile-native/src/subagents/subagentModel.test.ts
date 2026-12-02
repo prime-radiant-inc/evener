@@ -492,6 +492,13 @@ describe("shell jobs in the Activity list", () => {
 		]);
 	});
 
+	it("treats a whitespace-only job description as absent and names the row by its command", () => {
+		const blank = job(false, { jobId: "j-blank", description: "   ", command: "make lint\n# second line" });
+		const [row] = flattenJobs({ revision: 1, root: session("local:coord", [shell(blank)]) }, COORDINATOR);
+		if (row === undefined) throw new Error("no job row");
+		expect(row.title).toBe("make lint");
+	});
+
 	// One list in the tree's own walk order, jobs interleaved with the
 	// subagents that ran them, so the screen needs no join (issue #3446).
 	it("returns one list in walk order, jobs among the subagents", () => {

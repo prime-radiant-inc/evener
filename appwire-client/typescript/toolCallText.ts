@@ -142,13 +142,12 @@ export function trailingBracketFooter(text: string): string | undefined {
   return trimmed.slice(openIdx + 1, trimmed.length - 1);
 }
 
-/** The one rule for reading a tool call's stated intent (its description):
- * trimmed, and blank means ABSENT. The transcript's tool row, the subagent
- * activity feed and every body's intent decision read this rule, so a
- * whitespace-only description is a line in one surface and nothing in the
- * others. */
-export function statedIntentOf(step: { description?: string }): string | undefined {
-  const trimmed = step.description?.trim();
+/** The one rule for reading a stated intent (a tool call's or a delegate/job
+ * record's description): trimmed, and blank means ABSENT. Every surface that
+ * reads a stated intent uses this rule, so a whitespace-only description is a
+ * line in one surface and nothing in the others. */
+export function statedIntentOf(step: { description?: string } | null | undefined): string | undefined {
+  const trimmed = step?.description?.trim();
   return trimmed === undefined || trimmed === "" ? undefined : trimmed;
 }
 

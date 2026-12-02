@@ -158,6 +158,8 @@ describe("a subagent's row (spec 8.2)", () => {
 
 	it("falls back to the task's first line for a title", () => {
 		expect(subagentLine(row(), [delegate({ description: undefined })], NOW).title).toBe("Audit the store");
+		expect(subagentLine(row(), [delegate({ description: "   " })], NOW).title).toBe("Audit the store");
+		expect(subagentLine(row(), [delegate({ description: "  Audit the store  " })], NOW).title).toBe("Audit the store");
 	});
 });
 
