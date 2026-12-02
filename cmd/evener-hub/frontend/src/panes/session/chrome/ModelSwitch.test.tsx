@@ -809,6 +809,67 @@ test("a return whose read fails reports the failure instead of restoring withhel
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+// The recovery read is the only current offer: until it answers, the withheld
+// pre-outage rows are not choices, and Enter must not turn the input's prefilled
+// current model back into a pick that closes the picker and sends a change.
+test("a pending or failed recovery read cannot be picked with Enter", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const studioCatalog: ModelListResponse = { data: [{ provider: "anthropic", model: "claude-sonnet-4-5" }] };
+  let wireUp = true;
+  let hold = false;
+  let releaseHeld: (() => void) | null = null;
+  fake.on("model/list", () => modelListResponse());
+  fake.on("evener/host/request", ({ host, method }) => {
+    if (host !== "studio" || method !== "model/list") throw new Error("Unexpected host request");
+    if (!wireUp) throw new WireError('host "studio" is not attached', -32002);
+    if (!hold) return studioCatalog;
+    return new Promise<ModelListResponse>((resolve) => {
+      releaseHeld = () => resolve(studioCatalog);
+    });
+  });
+  const sources = (online: boolean) => [LOCAL_SOURCE, { id: "studio", label: "Studio Mac", kind: "appwire", online }];
+  const modelChanges = () => fake.calls.filter((call) => call.method === "thread/model/set").length;
+  seedSources(sources(true));
+
+  const ref = "studio:session";
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+
+  // Outage and return while the picker is open, with the return's read held.
+  act(() => seedSources(sources(false)));
+  await user.click(trigger());
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  hold = true;
+  act(() => seedSources(sources(true)));
+  expect(screen.getByRole("combobox")).toBeTruthy();
+  await user.keyboard("{Enter}");
+  expect(modelChanges()).toBe(0);
+  expect(screen.getByRole("combobox")).toBeTruthy();
+
+  // The held read answers: the picker offers the fresh rows again.
+  act(() => releaseHeld?.());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+
+  // A return whose read fails is an error plus Retry, not a pickable list.
+  act(() => seedSources(sources(false)));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  hold = false;
+  wireUp = false;
+  act(() => seedSources(sources(true)));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  await user.keyboard("{Enter}");
+  expect(modelChanges()).toBe(0);
+  expect(screen.getByRole("combobox")).toBeTruthy();
+
+  wireUp = true;
+  await user.click(screen.getByRole("button", { name: "Retry models" }));
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+});
+
 // Requirement 2's other half: the peer can also come back while the picker is
 // shut. The outage made the snapshot in hand doubtful (the hub may have
 // restarted with a different catalog), so the next open must read the owner

@@ -273,7 +273,9 @@ export function ModelSwitchTrigger({
       <ModelCatalogPanel
         loading={loading && !sourceUnavailable}
         error={sourceUnavailable ? SOURCE_UNAVAILABLE_NOTICE : error}
-        catalog={sourceUnavailable ? null : catalog}
+        // Only the rows on screen are choices: the panel's Enter path searches
+        // the catalog it is given, so a hidden list must not arrive as one.
+        catalog={sourceUnavailable || !listShown ? null : catalog}
         value={value}
         onPick={handlePick}
         variant={isMobile ? "sheet" : "default"}
