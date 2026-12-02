@@ -1,11 +1,13 @@
 import type { CachedItemBody, CachedSessionMeta, CacheFence, OutlineCacheWrite } from "@evener/appwire-client";
-import { afterEach, expect, it, vi } from "vitest";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createTranscriptCacheBridge,
   type HubTranscriptCacheBackend,
   type TranscriptCacheBridge,
 } from "../../../../../mobile-native/src/hubWeb/transcriptCacheBridge";
 import { IOSQLiteTranscriptCachePort } from "./iosSQLiteTranscriptCache";
+import { currentTranscriptCachePort, resetOutlineTranscriptSyncForTests } from "./outlineTranscriptSync";
 import { MemoryTranscriptCachePort } from "./transcriptCachePort";
 
 const HUB = "hub-1";
@@ -452,4 +454,45 @@ it("rejects in-flight requests and ignores later messages after close", async ()
     }),
   );
   expect(harnessed.webFrames).toHaveLength(1);
+});
+
+describe("default transcript cache port selection", () => {
+  afterEach(() => {
+    resetOutlineTranscriptSyncForTests();
+    vi.unstubAllGlobals();
+  });
+
+  it("selects the iOS SQLite port when the native bridge advertises it, even without indexedDB", () => {
+    resetOutlineTranscriptSyncForTests();
+    vi.stubGlobal("ReactNativeWebView", { postMessage: vi.fn() });
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSQLiteCache/1");
+    vi.stubGlobal("indexedDB", undefined);
+    vi.stubGlobal("IDBKeyRange", undefined);
+    expect(globalThis.indexedDB).toBeUndefined();
+
+    const port = currentTranscriptCachePort();
+
+    expect(port).toBeInstanceOf(IOSQLiteTranscriptCachePort);
+    expect(port.kind).toBe("ios-sqlite");
+  });
+
+  it("keeps IndexedDB on the native host without the SQLite cache token", () => {
+    resetOutlineTranscriptSyncForTests();
+    vi.stubGlobal("ReactNativeWebView", { postMessage: vi.fn() });
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+
+    expect(currentTranscriptCachePort().kind).toBe("indexeddb");
+  });
+
+  it("keeps IndexedDB for a browser without the native host", () => {
+    resetOutlineTranscriptSyncForTests();
+    vi.stubGlobal("ReactNativeWebView", undefined);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0");
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+
+    expect(currentTranscriptCachePort().kind).toBe("indexeddb");
+  });
 });

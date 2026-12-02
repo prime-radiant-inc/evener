@@ -32,6 +32,7 @@ import {
   wireItemToModel,
   withDisplay,
 } from "@evener/appwire-client";
+import { hasIPhoneSQLiteCache } from "../shell/iPhoneHost";
 import { BODY_HYDRATOR_MAX_BATCH, BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
 import {
   type EntryRetainedBody,
@@ -41,6 +42,7 @@ import {
   resetOutlineWriteAdmissionForTests,
 } from "./entryWriteAdmission";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { IOSQLiteTranscriptCachePort } from "./iosSQLiteTranscriptCache";
 import {
   TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS,
   type TranscriptCachePort,
@@ -56,7 +58,12 @@ export const OUTLINE_OPEN_LOOKUP_MS = TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS;
 
 const encoder = new TextEncoder();
 
-let portFactory: () => TranscriptCachePort = () => new IndexedDBTranscriptCachePort();
+/** The native bridge on an iPhone host, IndexedDB on every other client. */
+function defaultTranscriptCachePort(): TranscriptCachePort {
+  return hasIPhoneSQLiteCache() ? new IOSQLiteTranscriptCachePort() : new IndexedDBTranscriptCachePort();
+}
+
+let portFactory: () => TranscriptCachePort = defaultTranscriptCachePort;
 let portInstance: TranscriptCachePort | undefined;
 
 /** The one cache port this tab writes through. */
@@ -72,13 +79,6 @@ function tryCurrentTranscriptCachePort(): TranscriptCachePort | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** Slice 4 installs the native port through this seam. */
-export function setTranscriptCachePortFactory(factory: () => TranscriptCachePort): void {
-  portInstance?.close();
-  portInstance = undefined;
-  portFactory = factory;
 }
 
 /** Test-only: install a port directly, or undefined to restore the factory. */
@@ -1416,5 +1416,5 @@ export function resetOutlineTranscriptSyncForTests(): void {
   suppressionReader = () => false;
   portInstance?.close();
   portInstance = undefined;
-  portFactory = () => new IndexedDBTranscriptCachePort();
+  portFactory = defaultTranscriptCachePort;
 }

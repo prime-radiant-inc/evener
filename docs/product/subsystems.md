@@ -121,6 +121,18 @@ owns the distinction between automatic own-pane draft restoration and deliberate
 pending-row actions on any owner's row; [lifecycles](lifecycles.md#recovery-and-preservation-ownership)
 links the preservation tests.
 
+On an iPhone hub workspace, **S02**'s outline sync selects
+[`IOSQLiteTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/iosSQLiteTranscriptCache.ts)
+when the page advertises `EvenerSQLiteCache/1`, so recorded history reads come
+from a native SQLite store rather than IndexedDB. **S03** owns the native side:
+`HubWebView` binds the bridge to that hub's profile and answers the port's
+chunked `(docNonce, id)` frames from
+[`HubTranscriptCache`](../../mobile-native/src/hubWeb/hubTranscriptCache.ts),
+one database in the backup-excluded `transcriptCacheDirectory()` with a 512 MiB
+two-tier LRU budget across every hub. The server transcript stays
+authoritative, and a storage fault or bridge deadline is a clean miss that
+falls back to the live read.
+
 For original transcript authors, **S10** owns durable author snapshots, first-live
 publication, indexed/history projection and preservation through ordinary and
 opt-in delegate context forks. **S05** owns the optional typed AppWire contract,
