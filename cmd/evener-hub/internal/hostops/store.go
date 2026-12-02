@@ -767,10 +767,29 @@ type recordFile struct {
 // resultFile is the decode shape of a record's terminal result: `ok` is a
 // pointer because an absent outcome and a failed outcome are different things,
 // while §10's wire carries both halves of a present result.
+type diagnosticFile struct {
+	Code    string `json:"code"`
+	Summary string `json:"summary"`
+	Detail  string `json:"detail,omitempty"`
+	// Retired heal field tolerated on read so historical records remain loadable.
+	Heal json.RawMessage `json:"heal,omitempty"`
+}
+
+func (d *diagnosticFile) diagnostic() *appwire.HostDiagnostic {
+	if d == nil {
+		return nil
+	}
+	return &appwire.HostDiagnostic{
+		Code:    d.Code,
+		Summary: d.Summary,
+		Detail:  d.Detail,
+	}
+}
+
 type resultFile struct {
-	OK         *bool                   `json:"ok"`
-	Message    string                  `json:"message"`
-	Diagnostic *appwire.HostDiagnostic `json:"diagnostic"`
+	OK         *bool           `json:"ok"`
+	Message    string          `json:"message"`
+	Diagnostic *diagnosticFile `json:"diagnostic"`
 }
 
 // record maps the decode shape to a record, refusing the two omitted-field
@@ -823,7 +842,7 @@ func decodeProgressAndResult(kind, id string, rawProgress, rawResult json.RawMes
 		if decoded.OK == nil {
 			return nil, nil, fmt.Errorf("%s %q carries a terminal result with no outcome", kind, id)
 		}
-		result = &Result{OK: *decoded.OK, Message: decoded.Message, Diagnostic: decoded.Diagnostic}
+		result = &Result{OK: *decoded.OK, Message: decoded.Message, Diagnostic: decoded.Diagnostic.diagnostic()}
 	}
 	return progress, result, nil
 }

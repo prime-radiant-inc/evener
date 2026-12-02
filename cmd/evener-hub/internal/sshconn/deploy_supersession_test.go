@@ -12,7 +12,7 @@ import (
 )
 
 func TestExplicitDeploymentSupersessionBoundary(t *testing.T) {
-	for _, mode := range []string{"valid", "renewed-binding", "validation-failed", "validation-at-write", "owner-at-write", "note-failed", "ordinary"} {
+	for _, mode := range []string{"valid", "renewed-binding", "validation-failed", "validation-at-write", "note-failed", "ordinary"} {
 		t.Run(mode, func(t *testing.T) {
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 			fresh, boundary := false, false
@@ -32,9 +32,6 @@ func TestExplicitDeploymentSupersessionBoundary(t *testing.T) {
 					}
 				}
 				out, err := base(ctx, argv, in)
-				if boundary && mode == "owner-at-write" && strings.Contains(remote, " hub endpoint --json") {
-					return []byte(strings.ReplaceAll(string(out), "/home/dev/.local/state/evener", "/srv/changed-state")), err
-				}
 				return out, err
 			}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha", BuildBinary: func(ctx context.Context, goos, goarch, path string) error {
@@ -62,7 +59,7 @@ func TestExplicitDeploymentSupersessionBoundary(t *testing.T) {
 				}
 			}
 			prior := m.pendingRestart(host.Name)
-			if prior.binding == nil || prior.binding.operationID != "prior-operation" || prior.selected == nil || writes != 1 {
+			if prior.binding == nil || prior.binding.operationID != "prior-operation" || !prior.deployment || writes != 1 {
 				t.Fatalf("missing correlated prior intent: writes=%d pending=%+v", writes, prior)
 			}
 			fresh = true

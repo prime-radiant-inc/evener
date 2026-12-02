@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,23 +32,16 @@ const buildinfoPkg = "primeradiant.com/evener/buildinfo"
 // zero value is the ordinary deploy. TargetPath pins the planned destination,
 // ExpectedVersion/ExpectedGitSHA carry the build identity, AllowChannelTip and
 // Channel/CheckChannelTip permit a published-channel installer deploy whose
-// mutable tip moved ahead of this controller, SkipOwnerProbe lets an online
-// deploy whose target positively matches the serving hub skip redundant
-// pre-write SSH process scraping, AllowLegacyPredecessor marks a one-time
-// legacy-ssh-upgrade install that clears its transient pending intent on exit
-// instead of retaining unattended mid-drop recovery state, and
-// PredecessorStartedAt seeds the predecessor start time for post-restart
-// verification.
+// mutable tip moved ahead of this controller, and PredecessorStartedAt seeds
+// the predecessor start time for post-restart verification.
 type DeployTargetSpec struct {
-	TargetPath             string
-	ExpectedVersion        string
-	ExpectedGitSHA         string
-	AllowChannelTip        bool
-	Channel                string
-	CheckChannelTip        func(ctx context.Context, channel string) (string, error)
-	SkipOwnerProbe         bool
-	AllowLegacyPredecessor bool
-	PredecessorStartedAt   *time.Time
+	TargetPath           string
+	ExpectedVersion      string
+	ExpectedGitSHA       string
+	AllowChannelTip      bool
+	Channel              string
+	CheckChannelTip      func(ctx context.Context, channel string) (string, error)
+	PredecessorStartedAt *time.Time
 }
 
 // deployOutcome carries the installed target path alongside any verified
@@ -451,11 +443,6 @@ func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts P
 		if err := m.refuseNewerInstalledProtocol(ctx, host, target); err != nil {
 			return err
 		}
-		if spec.AllowLegacyPredecessor && facts.OS == "linux" {
-			if err := m.checkLegacySystemdExecStart(ctx, host, target); err != nil {
-				return err
-			}
-		}
 		if beforeWrite != nil {
 			return beforeWrite(target)
 		}
@@ -466,9 +453,7 @@ func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts P
 		return deployOutcome{target: target}, err
 	}
 	if retainedTarget != nil {
-		// The installer writes a share directory and replaces the launch path
-		// with a symlink, so its run target cannot pin the retained write.
-		return deployOutcome{}, fmt.Errorf("%w: host %q: installer layout cannot preserve recorded install target %q; %s", errRetainedInstaller, host.Name, *retainedTarget, m.installerRemedy())
+		return deployOutcome{}, fmt.Errorf("%w: host %q: installer layout cannot preserve recorded install target %q; %s", ErrDeploy, host.Name, *retainedTarget, m.installerRemedy())
 	}
 	if m.ownExecutableCannotServe(facts) {
 		// The only source is the own executable, the host runs another target, and
@@ -504,73 +489,6 @@ func (m *Manager) refuseNewerInstalledProtocol(ctx context.Context, host hostreg
 	if err == nil && described.HubEndpointSchema > hubendpoint.SchemaVersion {
 		return fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema %d, newer than this controller's schema %d; update the controller instead of downgrading the host",
 			ErrHostProtocolNewer, host.Name, described.HubEndpointSchema, hubendpoint.SchemaVersion)
-	}
-	return nil
-}
-
-// checkLegacySystemdExecStart checks before replacing a legacy binary on Linux
-// that any live systemd hub unit running target has an unambiguously verifiable
-// ExecStart definition, so an unverifiable unit refuses before overwriting disk.
-func (m *Manager) checkLegacySystemdExecStart(ctx context.Context, host hostreg.Host, target string) error {
-	if target == "" {
-		return nil
-	}
-	wantCanonical, err := m.resolveRemotePath(ctx, host, target)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return nil //nolint:nilerr // target absent or unresolved before install; let the deploy path handle it
-	}
-	for _, scope := range []struct {
-		kind    supervisorKind
-		command string
-	}{
-		{supervisorSystemd, systemctlListUnits},
-		{supervisorSystemdUser, systemctlListUnitsUser},
-	} {
-		listOut, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, scope.command), nil)
-		if err != nil {
-			continue
-		}
-		live, _ := parseSystemdHubs(listOut)
-		for _, label := range live {
-			showOut, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, supervisorShowRemote(supervisor{kind: scope.kind, label: label})), nil)
-			if err != nil {
-				continue
-			}
-			fields := map[string]string{}
-			for line := range strings.SplitSeq(strings.TrimSuffix(string(showOut), "\n"), "\n") {
-				if key, value, ok := strings.Cut(line, "="); ok {
-					fields[key] = value
-				}
-			}
-			pid := fields["MainPID"]
-			if !isNumericUID(pid) || pid == "0" {
-				continue
-			}
-			if err := m.checkHubOwner(ctx, host, pid); err != nil {
-				continue
-			}
-			argv, err := m.recoverHubArgvRaw(ctx, host, pid)
-			if err != nil {
-				continue
-			}
-			exe := argv[0]
-			if !path.IsAbs(exe) {
-				exe, err = m.procExePath(ctx, host, pid)
-				if err != nil {
-					continue
-				}
-			}
-			actualCanonical, err := m.resolveRemotePath(ctx, host, exe)
-			if err != nil || actualCanonical != wantCanonical {
-				continue
-			}
-			if _, err := corroborateSystemdExecStart(showOut, fields, argv); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }
@@ -667,32 +585,22 @@ func (m *Manager) deployPush(ctx context.Context, host hostreg.Host, facts Prefl
 	if err != nil {
 		return "", fmt.Errorf("%w: host %q stat staged binary: %w", ErrDeploy, host.Name, err)
 	}
-	// Staging can take long enough for either launch intent or the recorded
-	// destination to be retargeted. Do not authorize a write with pre-build paths.
-	var launchTarget string
-	if retainedTarget != nil && facts.ExecutableMissing {
-		out, readErr := m.runner.Run(ctx, rawCommandArgv(m.opts, host, resolveRetainedDeployCommand(host.EvenerPath)), nil)
-		if readErr != nil {
-			return "", errOwnerSelectionMismatch
-		}
-		launchTarget, err = ownerPathOutput(out)
+	// Re-check target resolution after staging so a symlink or target change
+	// during a cross-compile cannot write to a different path than checked.
+	var currentTarget string
+	if retainedTarget != nil {
+		currentTarget, err = m.resolveDeployOrCreateTarget(ctx, host, *retainedTarget)
 	} else {
-		launchTarget, err = m.deployTarget(ctx, host, facts)
+		currentTarget, err = m.deployTarget(ctx, host, facts)
 	}
 	if err != nil {
 		return "", err
 	}
-	if launchTarget != target {
-		return "", errOwnerSelectionMismatch
+	if currentTarget != target {
+		return "", fmt.Errorf("%w: host %q deploy target changed during staging from %q to %q", ErrDeploy, host.Name, target, currentTarget)
 	}
-	if retainedTarget != nil {
-		currentTarget, err := m.resolveDeployOrCreateTarget(ctx, host, *retainedTarget)
-		if err != nil {
-			return "", err
-		}
-		if currentTarget != *retainedTarget || currentTarget != target {
-			return "", errOwnerSelectionMismatch
-		}
+	if retainedTarget != nil && currentTarget != *retainedTarget {
+		return "", fmt.Errorf("%w: host %q retained install target %q changed to %q", ErrDeploy, host.Name, *retainedTarget, currentTarget)
 	}
 	if beforeWrite != nil {
 		if err := beforeWrite(target); err != nil {
@@ -751,9 +659,6 @@ var ErrOwnExecutableCannotServe = errors.New("sshconn: this controller's own exe
 // all.
 var ErrDeployDisabled = errors.New("sshconn: deploying is disabled on this controller")
 
-// Retrying an installer cannot preserve the retained deployment's pinned target.
-var errRetainedInstaller = fmt.Errorf("%w: retained deployment cannot use the installer fallback", errOwnerSelectionMismatch)
-
 // checkRunTarget refuses a configured evener_path that cannot be the host hub's
 // run target. Only the shipped `evener` binary can serve a hub: `evener-dev` is
 // the development/test tooling binary — no `hub` subcommand and no
@@ -782,19 +687,10 @@ func checkRunTarget(hostName, p string) error {
 
 // deployTarget resolves the absolute remote path the binary is installed to:
 // the registry's evener_path when set (whose directory must already exist),
-// otherwise the executable the running hub was launched from (when its basename
-// is a run target a hub can serve, checkRunTarget), else whatever `evener`
-// resolves to on the remote PATH, else the installer's default
-// ~/.local/bin/evener. A not-yet-installed file is a creatable target, so a push
-// deploy can provision a fresh host.
-//
-// The running hub's own executable comes first because a push to any other file
-// leaves the upgrade inert: the restart path proves the recovered hub executable
-// is the target it is about to relaunch (hubExecutableMatches), refuses to
-// restart a hub running a different binary, and the on-disk target already
-// matches — so the deploy/restart pair loops forever. deployInstaller preserves
-// the same location (existingInstallableEvener); this is the push path's half.
-func (m *Manager) deployTarget(ctx context.Context, host hostreg.Host, facts Preflight, checks ...func(string) error) (string, error) {
+// else whatever `evener` resolves to on the remote PATH, else the installer's
+// default ~/.local/bin/evener. A not-yet-installed file is a creatable target,
+// so a push deploy can provision a fresh host.
+func (m *Manager) deployTarget(ctx context.Context, host hostreg.Host, facts Preflight) (string, error) {
 	if p := host.EvenerPath; p != "" {
 		// Before even the directory probe: a run target that cannot serve a hub
 		// is refused with no remote command at all (checkRunTarget).
@@ -852,7 +748,7 @@ func (m *Manager) evenerOnPath(ctx context.Context, host hostreg.Host) (string, 
 	if len(out) == 0 || string(out) == evenerPathMissingMarker+"\n" {
 		return "", nil
 	}
-	p, err := commandPathOutput(out)
+	p, err := parsePathOutput(out)
 	if err != nil {
 		return "", fmt.Errorf("%w: host %q resolve evener on PATH: %w", ErrDeploy, host.Name, err)
 	}
@@ -909,12 +805,6 @@ const resolvePathPrefix = pathValueScript + `evener_resolve() {
   done
 `
 
-const resolvePathSuffix = `  d=$(evener_path_value dirname "$p") || return 1
-  d=$(evener_path_value evener_directory "$d") || return 1
-  printf '%s\n' "$d/${p##*/}"
-}
-evener_resolve `
-
 // resolvePathMissingExitCode is the distinct exit code evener_resolve returns
 // when the final target does not resolve to an existing regular file. It lets
 // resolveRemotePath separate definite filesystem absence (ErrRemotePathMissing)
@@ -954,14 +844,6 @@ func resolveSymlinkAliasCommand(p string) string {
 evener_resolve_alias ` + shellquote.RemoteWord(p)
 }
 
-// Only retained recovery may resolve an absent final file. The caller must
-// compare the result with its recorded installTarget before every write.
-// Parent directories must exist, directories are refused, and the same bounded
-// symlink traversal and byte-preserving pathname framing apply as above.
-func resolveRetainedDeployCommand(p string) string {
-	return resolvePathPrefix + "  [ -f \"$p\" ] || [ ! -e \"$p\" ] || return 1\n" + resolvePathSuffix + shellquote.RemoteWord(p)
-}
-
 // resolveDeployTarget resolves p to the real file it names, so the atomic mv
 // replaces the installed executable rather than clobbering a symlink. `make
 // install` commonly installs evener as a symlink and `command -v evener` returns
@@ -974,7 +856,7 @@ func (m *Manager) resolveDeployTarget(ctx context.Context, host hostreg.Host, p 
 	if err != nil {
 		return "", fmt.Errorf("%w: host %q resolve install path %q: %w: %s", ErrDeploy, host.Name, p, err, tail(out))
 	}
-	resolved, err := ownerPathOutput(out)
+	resolved, err := parseAbsPathOutput(out)
 	if err != nil {
 		return "", fmt.Errorf("%w: host %q install path %q does not resolve to a real file", ErrDeploy, host.Name, p)
 	}
@@ -1002,7 +884,7 @@ func (m *Manager) resolveDeployOrCreateTarget(ctx context.Context, host hostreg.
 		// failed.
 		return "", fmt.Errorf("%w: host %q create install target %q: %w: %s", ErrDeploy, host.Name, p, cerr, tail(out))
 	}
-	created, decodeErr := ownerPathOutput(out)
+	created, decodeErr := parseAbsPathOutput(out)
 	if decodeErr != nil {
 		return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, err)
 	}
@@ -1289,15 +1171,12 @@ func (m *Manager) existingInstallableEvener(ctx context.Context, host hostreg.Ho
 // deployOpts carries the caller's authority and write-boundary hooks into
 // deploySelected.
 type deployOpts struct {
-	// realEndpointAuthority reads the live endpoint instead of the resolved one,
-	// which retained-deployment recovery needs.
-	realEndpointAuthority bool
 	// supersede, when set, replaces the prior operation's retained intent at the
 	// write boundary.
 	supersede func() error
 	// record runs at the write boundary with the install target.
 	record func(target string) error
-	// spec carries the confirmed plan's target, build, and owner-probe choice.
+	// spec carries the confirmed plan's target and build identity.
 	spec DeployTargetSpec
 }
 
@@ -1313,129 +1192,20 @@ func (m *Manager) deploySelectedWithOutcome(ctx context.Context, host hostreg.Ho
 		return deployOutcome{target: target}, err
 	}
 	retained := m.pendingRestart(host.Name)
-	skipOwner := opts.spec.SkipOwnerProbe
-	retainedDeployment := opts.realEndpointAuthority && !skipOwner && retained.deployment && retained.selected != nil
-	if retainedDeployment && (facts.ExecutableMissing || facts.HubEndpointSchema != 1) {
-		// A failed executable probe, not unreadable metadata, authorizes only the
-		// retained operation's original write. The post-write contract stays strict.
-		unusable, probeErr := m.recordedTargetUnusable(ctx, host)
-		if unusable {
-			target, err := m.reinstallRetainedTarget(ctx, host, facts, retained, opts.record)
-			return deployOutcome{target: target}, err
-		}
-		if probeErr != nil {
-			return deployOutcome{}, probeErr
-		}
-	}
-	readEndpoint := m.resolveHostEndpoint
-	if opts.realEndpointAuthority {
-		readEndpoint = m.readHostEndpoint
-	}
-	var owner selectedOwner
-	if !skipOwner && !facts.ExecutableMissing {
-		if host.EvenerPath == "" {
-			target, err := m.evenerOnPath(ctx, host)
-			if err != nil {
-				return deployOutcome{}, err
-			}
-			if target == "" {
-				return deployOutcome{}, fmt.Errorf("%w: installed executable no longer resolves", errOwnerEvidence)
-			}
-			host.EvenerPath = target
-			m.setResolvedTarget(host.Name, target)
-		}
-		var err error
-		owner, err = m.resolveOwnedEndpointUsing(ctx, host, facts, readEndpoint)
-		if err != nil {
-			return deployOutcome{}, err
-		}
-	}
-	checkRetained := func(now selectedOwner) error {
-		if !retainedDeployment {
-			return nil
-		}
+	var retainedTarget *string
+	if opts.supersede == nil && opts.spec.TargetPath == "" && retained.deployment && retained.installTarget != "" {
 		if err := m.checkEffectBinding(retained.binding); err != nil {
-			return err
-		}
-		prior := *retained.selected
-		if now.report.State == "stopped" {
-			if !hostreg.SameRegistrationAndPresence(now.host, prior.host) || now.report.ConfigPath != prior.report.ConfigPath || now.report.HubStateRoot != prior.report.HubStateRoot {
-				return errOwnerSelectionMismatch
-			}
-			if err := m.checkOwnerConfig(ctx, host, prior.launchArguments(), prior.cwd, prior.env, now.report); err != nil {
-				return err
-			}
-			if prior.supervisor.kind != supervisorNone {
-				return m.revalidateStoppedService(ctx, host, facts, prior)
-			}
-			if now.supervisor.kind != supervisorNone {
-				return errOwnerSelectionMismatch
-			}
-			return nil
-		}
-		if !sameOwner(now, prior) {
-			return errOwnerSelectionMismatch
-		}
-		// Health can be unavailable even though the independently inspected owner
-		// and original-image capability still match. Compare health when both exist.
-		current, before := now.report.Running, prior.report.Running
-		if current != nil && before != nil && (current.BootID != before.BootID || current.Version != before.Version || current.BackendGitSHA != before.BackendGitSHA) {
-			return errOwnerSelectionMismatch
-		}
-		return nil
-	}
-	if !skipOwner {
-		if err := checkRetained(owner); err != nil {
 			return deployOutcome{}, err
 		}
+		targetCopy := retained.installTarget
+		retainedTarget = &targetCopy
 	}
 	beforeWrite := func(target string) error {
-		if !skipOwner && retainedDeployment && (retained.installTarget == "" || target != retained.installTarget) {
-			return errOwnerSelectionMismatch
-		}
 		previous := m.pendingRestart(host.Name)
-		var fresh pendingRestartState
-		if !skipOwner {
-			if facts.ExecutableMissing {
-				probeHost := host
-				if target != "" {
-					probeHost.EvenerPath = target
-				}
-				_, err := m.probeLaunchCheck(ctx, probeHost)
-				if retained.deployment && retained.selected == nil && retained.installTarget != "" && probeHost.EvenerPath == retained.installTarget {
-					err = m.launchCheckOrRetainedMissing(ctx, probeHost, retained, err)
-				}
-				if !errors.Is(err, ErrExecutableMissing) {
-					if err != nil {
-						return err
-					}
-					return fmt.Errorf("%w: executable appeared before fresh install", errOwnerEvidence)
-				}
-			} else {
-				current, err := m.revalidateOwnedEndpointUsing(ctx, host, facts, owner, readEndpoint)
-				if err != nil {
-					return err
-				}
-				if err := checkRetained(current); err != nil {
-					return err
-				}
-				if opts.supersede != nil {
-					fresh, err = m.selectedRestartIntentUsing(ctx, host, facts, owner, m.opts.controllerVersion(), snapshotPinGitSHA(), readEndpoint)
-					if err != nil {
-						return err
-					}
-				} else if m.pendingRestart(host.Name).selected == nil {
-					if _, err := m.prepareSelectedRestartUsing(ctx, host, facts, owner, m.opts.controllerVersion(), snapshotPinGitSHA(), readEndpoint); err != nil {
-						return err
-					}
-				}
-			}
-		}
 		if opts.supersede != nil {
 			if err := opts.supersede(); err != nil {
 				return err
 			}
-			m.storePendingRestart(host.Name, fresh)
 		}
 		if opts.record != nil {
 			if err := opts.record(target); err != nil {
@@ -1443,18 +1213,7 @@ func (m *Manager) deploySelectedWithOutcome(ctx context.Context, host hostreg.Ho
 				return err
 			}
 		}
-		if opts.supersede == nil && previous.command == "" {
-			m.mu.Lock()
-			pending := m.pendingRestarts[host.Name]
-			pending.command = ""
-			m.pendingRestarts[host.Name] = pending
-			m.mu.Unlock()
-		}
 		return nil
-	}
-	var retainedTarget *string
-	if retainedDeployment || (skipOwner && opts.supersede == nil && opts.spec.TargetPath == "" && retained.deployment && retained.skipOwnerProbe && retained.installTarget != "") {
-		retainedTarget = &retained.installTarget
 	}
 	outcome, err := m.deployWithSpec(ctx, host, facts, beforeWrite, retainedTarget, opts.spec)
 	if err != nil {
@@ -1476,7 +1235,7 @@ func (m *Manager) recordedTargetUnusable(ctx context.Context, host hostreg.Host)
 }
 
 // launchCheckOrRetainedMissing turns a nonexecutable retained install target
-// into ErrExecutableMissing so an unfinished SkipOwnerProbe deployment can be
+// into ErrExecutableMissing so an unfinished deployment can be
 // repaired by Restart instead of refusing on the nonexecutable binary it wrote.
 func (m *Manager) launchCheckOrRetainedMissing(ctx context.Context, host hostreg.Host, pending pendingRestartState, err error) error {
 	if !errors.Is(err, ErrLaunchCheckFailed) || !pending.deployment || pending.installTarget == "" {
@@ -1488,248 +1247,6 @@ func (m *Manager) launchCheckOrRetainedMissing(ctx context.Context, host hostreg
 	return err
 }
 
-// reinstallRetainedTarget has no discovery or fresh-operation authority. It
-// writes only the already-recorded target after checking the retained binding
-// and owner context again at the write boundary.
-func (m *Manager) reinstallRetainedTarget(ctx context.Context, host hostreg.Host, facts Preflight, pending pendingRestartState, record func(string) error) (string, error) {
-	prior := *pending.selected
-	check := func(target string) error {
-		if pending.installTarget == "" || target != pending.installTarget || host.EvenerPath != prior.host.EvenerPath || pending.expectedVersion != m.opts.controllerVersion() || !hostreg.SameRegistrationAndPresence(host, prior.host) {
-			return errOwnerSelectionMismatch
-		}
-		if host.EvenerPath != pending.installTarget {
-			out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, resolveRetainedDeployCommand(host.EvenerPath)), nil)
-			if err != nil {
-				return errOwnerSelectionMismatch
-			}
-			resolved, err := ownerPathOutput(out)
-			if err != nil || resolved != pending.installTarget {
-				return errOwnerSelectionMismatch
-			}
-		}
-		current, ok := m.reg.Get(host.Name)
-		m.applyResolvedTarget(&current)
-		if !ok || !hostreg.SameRegistrationAndPresence(current, host) {
-			return errOwnerSelectionMismatch
-		}
-		if err := m.checkEffectBinding(pending.binding); err != nil {
-			return err
-		}
-		_, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "if test -x "+shellquote.RemoteWord(target)+"; then exit 0; else exit 1; fi"), nil)
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			return fmt.Errorf("%w: retained target is no longer independently missing or nonexecutable", errOwnerEvidence)
-		}
-		if facts.OS == "darwin" {
-			return m.revalidateRetainedDarwin(ctx, host, facts, prior)
-		}
-		if prior.pid != "0" && facts.OS == "linux" {
-			generation, generationErr := m.ownerGeneration(ctx, host, prior.pid)
-			if generationErr == nil {
-				if generation != prior.generation {
-					return errOwnerSelectionMismatch
-				}
-				if err := m.checkHubOwner(ctx, host, prior.pid); err != nil {
-					return err
-				}
-				// This retained reinstall already proved the target unusable and
-				// bound this PID to the recorded owner. Match every recorded argv
-				// word, including the exact executable spelling, without resolving
-				// the deleted pathname. Ordinary recovery keeps its existing-file
-				// executable check; the live image is validated below via /proc.
-				argv, err := m.recoverHubArgvRaw(ctx, host, prior.pid)
-				if err != nil || !slices.Equal(argv, prior.argv) {
-					return errOwnerSelectionMismatch
-				}
-				cwdOut, err := m.ownerRead(ctx, host, "readlink /proc/"+prior.pid+"/cwd")
-				if err != nil {
-					return errOwnerSelectionMismatch
-				}
-				cwd, err := ownerPathOutput(cwdOut)
-				if err != nil || cwd != prior.cwd {
-					return errOwnerSelectionMismatch
-				}
-				env, err := m.ownerEnvironment(ctx, host, prior.pid)
-				if err != nil || !slices.Equal(env, prior.env) {
-					return errOwnerSelectionMismatch
-				}
-				sup, _, err := m.supervisorForOwner(ctx, host, prior.pid, argv, prior.cwd, prior.env, prior.report)
-				if err != nil || sup != prior.supervisor {
-					return errOwnerSelectionMismatch
-				}
-				if sup.kind != supervisorNone {
-					definition, err := m.serviceDefinition(ctx, host, sup)
-					if err != nil || definition != prior.definition {
-						return errOwnerSelectionMismatch
-					}
-				}
-				// Only now is this PID bound to the recorded owner. Its executable
-				// remains runnable after the recorded pathname is removed.
-				if err := m.checkOwnerConfigUsing(ctx, host, argv, prior.cwd, env, prior.report, "/proc/"+prior.pid+"/exe", func(report hubendpoint.Report) error {
-					now, before := report.Running, prior.report.Running
-					if now != nil && strconv.Itoa(now.PID) != prior.pid {
-						return errOwnerSelectionMismatch
-					}
-					if now != nil && before != nil && (now.BootID != before.BootID || now.Version != before.Version || now.BackendGitSHA != before.BackendGitSHA) {
-						return errOwnerSelectionMismatch
-					}
-					return nil
-				}); err != nil {
-					return fmt.Errorf("%w: %w", endpointMigration(host), err)
-				}
-				after, err := m.ownerGeneration(ctx, host, prior.pid)
-				if err != nil || after != generation {
-					return errOwnerSelectionMismatch
-				}
-				return nil
-			}
-			// A failed generation read is not process absence. Reuse the
-			// explicit exit probe, and preserve inconclusive generation errors.
-			out, err := m.ownerRead(ctx, host, processAliveRemote(prior.pid))
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(string(out)) != pidGoneMarker {
-				return generationErr
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if prior.supervisor.kind != supervisorNone {
-			return m.revalidateStoppedService(ctx, host, facts, prior)
-		}
-		sup, _, err := m.supervisorForOwner(ctx, host, "0", prior.launchArguments(), prior.cwd, prior.env, prior.report)
-		if err != nil || sup.kind != supervisorNone {
-			return errOwnerSelectionMismatch
-		}
-		return nil
-	}
-	if err := check(pending.installTarget); err != nil {
-		return "", err
-	}
-	_, err := m.deploy(ctx, host, facts, func(target string) error {
-		if err := check(target); err != nil {
-			return err
-		}
-		if record != nil {
-			return record(target)
-		}
-		return nil
-	}, &pending.installTarget)
-	if err != nil {
-		return "", err
-	}
-	after, err := m.reReadLaunchContract(ctx, host, facts)
-	if err != nil {
-		return "", err
-	}
-	if err := m.deployedBuildNotStamped(host.Name, after, pending.expectedVersion); err != nil {
-		return "", err
-	}
-	if err := m.checkOwnerConfig(ctx, host, prior.launchArguments(), prior.cwd, prior.env, prior.report); err != nil {
-		return "", fmt.Errorf("%w: %w", endpointMigration(host), err)
-	}
-	return prior.host.EvenerPath, nil
-}
-
-// DiscoverLegacyRunningTarget finds the executable of a running evener hub when
-// the registration names no evener_path: it inspects live launchd jobs,
-// systemd units, and bare processes owned by the host's SSH user, then
-// deduplicates candidates by their canonical path while returning the
-// installable launch path (passing checkRunTarget, basename "evener") so a
-// symlinked install such as ~/.local/bin/evener -> .../evener-v1.2.3 stays
-// installable. Two different provable canonical executables are ambiguous and
-// report "" (not discovered): this is a read-only fallback for a legacy upgrade
-// plan, never restart authority.
-func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.Host, facts Preflight) string {
-	if p := strings.TrimSpace(host.EvenerPath); p != "" {
-		return p
-	}
-	candidates := m.supervisedHubPIDs(ctx, host, facts)
-	candidates = append(candidates, m.processHubPIDs(ctx, host, facts.OS)...)
-	seenPID := make(map[string]struct{}, len(candidates))
-	foundCanonical := ""
-	foundInstall := ""
-	for _, pid := range candidates {
-		if _, err := numericPID(pid); err != nil {
-			continue
-		}
-		if _, seen := seenPID[pid]; seen {
-			continue
-		}
-		seenPID[pid] = struct{}{}
-		if err := m.checkHubOwner(ctx, host, pid); err != nil {
-			continue
-		}
-		argv, err := m.recoverHubArgvRaw(ctx, host, pid)
-		if err != nil {
-			continue
-		}
-		named, canonical, err := m.discoverCandidateExecutable(ctx, host, facts, pid, argv[0])
-		if err != nil {
-			continue
-		}
-		installPath := ""
-		if path.IsAbs(named) && checkRunTarget(host.Name, named) == nil {
-			installPath = named
-		} else if path.IsAbs(canonical) && checkRunTarget(host.Name, canonical) == nil {
-			installPath = canonical
-		} else {
-			continue
-		}
-		if foundCanonical != "" && foundCanonical != canonical {
-			return ""
-		}
-		foundCanonical = canonical
-		if foundInstall == "" {
-			foundInstall = installPath
-		}
-	}
-	return foundInstall
-}
-
-func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (named, canonical string, err error) {
-	if !path.IsAbs(argv0) {
-		if exe, procErr := m.discoverProcessExecutable(ctx, host, facts, pid, argv0); procErr == nil {
-			canonical, err = m.resolveRemotePath(ctx, host, exe)
-			if err != nil {
-				return "", "", err
-			}
-			return m.discoverLaunchSymlinkForCanonical(ctx, host, argv0, canonical), canonical, nil
-		}
-	}
-	named, err = m.resolveExecutableName(ctx, host, argv0)
-	if err != nil {
-		return "", "", err
-	}
-	canonical, err = m.resolveRemotePath(ctx, host, named)
-	if err != nil {
-		return "", "", err
-	}
-	return named, canonical, nil
-}
-
-func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (string, error) {
-	if facts.OS == "darwin" {
-		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
-		if err != nil {
-			return "", err
-		}
-		wantBase := path.Base(argv0)
-		for _, cand := range mapped {
-			if path.Base(cand) == wantBase {
-				return cand, nil
-			}
-		}
-		if mapped[0] != "/usr/lib/dyld" {
-			return mapped[0], nil
-		}
-		return "", errors.New("no matching darwin mapped executable")
-	}
-	return m.procExePath(ctx, host, pid)
-}
-
 // ManagedBackingLauncher derives the managed installer launcher symlink
 // (<prefix>/bin/evener) when p names a managed backing binary
 // (<prefix>/share/evener/bin/evener).
@@ -1739,154 +1256,4 @@ func ManagedBackingLauncher(p string) (string, bool) {
 		return "", false
 	}
 	return prefix + "/bin/evener", true
-}
-
-func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host hostreg.Host, argv0, canonical string) string {
-	if !strings.Contains(argv0, "/") {
-		if pathNamed, err := m.resolveExecutableName(ctx, host, argv0); err == nil && path.IsAbs(pathNamed) && checkRunTarget(host.Name, pathNamed) == nil {
-			if resolved, resolveErr := m.resolveRemotePath(ctx, host, pathNamed); resolveErr == nil && resolved == canonical {
-				return pathNamed
-			}
-		}
-	}
-	if candidate, ok := ManagedBackingLauncher(canonical); ok {
-		if resolved, resolveErr := m.resolveRemotePath(ctx, host, candidate); resolveErr == nil && resolved == canonical && checkRunTarget(host.Name, candidate) == nil {
-			return candidate
-		}
-	}
-	return canonical
-}
-
-// DiscoverInstalledPathTarget resolves the executable that `evener` on the
-// host's SSH PATH names, returning its absolute path when present and usable
-// as a hub run target. Legacy upgrade planning uses this after running-process
-// discovery finds nothing, so a stopped host with an existing PATH installation
-// updates that binary in place instead of failing on an absent ~/.local/bin.
-func (m *Manager) DiscoverInstalledPathTarget(ctx context.Context, host hostreg.Host) string {
-	if p := strings.TrimSpace(host.EvenerPath); p != "" {
-		return p
-	}
-	named, err := m.resolveExecutableName(ctx, host, "evener")
-	if err != nil || !path.IsAbs(named) {
-		return ""
-	}
-	if err := checkRunTarget(host.Name, named); err != nil {
-		return ""
-	}
-	return named
-}
-
-// supervisedHubPIDs lists PIDs of live evener hub jobs and units, asking only
-// the supervisor the host's OS can carry: launchd on darwin, systemd
-// elsewhere, and both when the OS is unknown. A failed listing is not
-// discovery evidence, so that scope is skipped; the bare-process pass still
-// runs.
-func (m *Manager) supervisedHubPIDs(ctx context.Context, host hostreg.Host, facts Preflight) []string {
-	var pids []string
-	if facts.OS != "linux" {
-		if out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "launchctl list"), nil); err == nil {
-			pids = append(pids, launchdHubPIDs(out)...)
-		}
-	}
-	if facts.OS == "darwin" {
-		return pids
-	}
-	for _, scope := range []struct {
-		command string
-		kind    supervisorKind
-	}{
-		{systemctlListUnits, supervisorSystemd},
-		{systemctlListUnitsUser, supervisorSystemdUser},
-	} {
-		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, scope.command), nil)
-		if err != nil {
-			continue
-		}
-		live, _ := parseSystemdHubs(out)
-		for _, unit := range live {
-			show, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, supervisorShowRemote(supervisor{kind: scope.kind, label: unit})), nil)
-			if err != nil {
-				continue
-			}
-			if pid, ok := systemdMainPID(show); ok {
-				pids = append(pids, pid)
-			}
-		}
-	}
-	return pids
-}
-
-// launchdHubPIDs returns the PIDs of running jobs whose labels name an evener
-// hub. `launchctl list` prints "PID Status Label"; "-" is loaded but not
-// running, which discovery must not treat as a live hub.
-func launchdHubPIDs(out []byte) []string {
-	var pids []string
-	for _, entry := range parseLaunchdHubEntries(out) {
-		if !entry.live {
-			continue
-		}
-		if _, err := numericPID(entry.pid); err != nil {
-			continue
-		}
-		pids = append(pids, entry.pid)
-	}
-	return pids
-}
-
-// systemdMainPID reads the live PID from `systemctl show` output. PID 0 is a
-// unit with no process, not a hub.
-func systemdMainPID(out []byte) (string, bool) {
-	for line := range strings.SplitSeq(string(out), "\n") {
-		pid, ok := strings.CutPrefix(strings.TrimSpace(line), "MainPID=")
-		if !ok || pid == "0" {
-			continue
-		}
-		if _, err := numericPID(pid); err != nil {
-			return "", false
-		}
-		return pid, true
-	}
-	return "", false
-}
-
-// processHubPIDs lists PIDs of plausible `evener hub` processes owned by the
-// host's effective SSH user. On Linux, ps flattens argv with spaces so a path
-// containing spaces splits across tokens; pre-filter by user and a "hub" token
-// and let the caller's NUL-delimited /proc/<pid>/cmdline read validate the
-// exact executable and arguments. On Darwin, keep command-line validation here.
-func (m *Manager) processHubPIDs(ctx context.Context, host hostreg.Host, osName string) []string {
-	user, ok := effectiveUserName(host)
-	if !ok {
-		out, err := m.runRemote(ctx, host, "id -un")
-		if err != nil {
-			return nil
-		}
-		user = firstLine(string(out))
-		if user == "" {
-			return nil
-		}
-	}
-	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "ps -A -o pid=,user=,command="), nil)
-	if err != nil {
-		return nil
-	}
-	return psHubPIDs(out, user, osName == "linux")
-}
-
-func psHubPIDs(out []byte, user string, allowSpacedPaths bool) []string {
-	var pids []string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 3 || fields[1] != user {
-			continue
-		}
-		if _, err := hubArgvFromCommandLine(strings.Join(fields[2:], " ")); err != nil && (!allowSpacedPaths || !slices.Contains(fields[2:], "hub")) {
-			continue
-		}
-		if _, err := numericPID(fields[0]); err != nil {
-			continue
-		}
-		pids = append(pids, fields[0])
-	}
-	return pids
 }

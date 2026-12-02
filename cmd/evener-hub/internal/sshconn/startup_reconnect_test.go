@@ -285,8 +285,16 @@ func (f *startupHostFixture) manager(t *testing.T, opts Options) *Manager {
 		}
 		return goodStartFn(t)(ctx, argv, stderr)
 	}
-	model := modelSelectedProcess(t, fr, "/opt/evener/bin/evener", f.version, f.version)
-	model.observe = func(model *selectedProcessFixture) { model.stopped = !f.running.Load() }
+	model := modelEndpoint(t, fr, f.version, "")
+	model.observe = func(model *endpointFixture) { model.stopped = !f.running.Load() }
+	innerRun := fr.runFn
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		if classifyRemote(argv) == opRelaunch {
+			f.starts.Add(1)
+			f.running.Store(true)
+		}
+		return innerRun(ctx, argv, stdin)
+	}
 	opts.controllerVersionOverride = f.version
 	if opts.BuildBinary == nil {
 		opts.BuildBinary = writeStageBinary

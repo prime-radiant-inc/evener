@@ -122,8 +122,8 @@ func TestEnsureFreshHostPushDeployRecordsTarget(t *testing.T) {
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
 	}, startFn: goodStartFn(t)}
-	selected := modelSelectedProcess(t, fr, "/home/dev/.local/bin/evener", "newsha", "newsha")
-	selected.stopped, selected.adhoc = true, true
+	ep := modelEndpoint(t, fr, "newsha", "")
+	ep.stopped = true
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },

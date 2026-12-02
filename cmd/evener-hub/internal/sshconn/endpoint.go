@@ -112,35 +112,49 @@ func (m *Manager) readHostEndpoint(ctx context.Context, host hostreg.Host, facts
 	return report, nil
 }
 
+// endpointRead runs one read-only remote command for endpoint path resolution.
+func (m *Manager) endpointRead(ctx context.Context, host hostreg.Host, remote string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, remote), nil)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return out, fmt.Errorf("%w: host %q endpoint probe: %w", ErrPreflightDecode, host.Name, err)
+	}
+	return out, nil
+}
+
 // canonical is a resolver report, not an invocation spelling. Resolve aliases
 // on the remote filesystem without lexical cleaning of symlink/.. segments.
-// prefix selects the owner's cwd and narrow environment when that is known.
 func (m *Manager) configPathMatches(ctx context.Context, host hostreg.Host, selector, canonical, prefix string) (bool, error) {
 	if selector == canonical {
 		return true, nil
 	}
-	out, err := m.ownerRead(ctx, host, prefix+resolveDeployCommand(selector))
+	out, err := m.endpointRead(ctx, host, prefix+resolveDeployCommand(selector))
 	if err != nil {
 		return false, err
 	}
-	resolved, err := ownerPathOutput(out)
+	resolved, err := parseAbsPathOutput(out)
 	if err != nil || resolved == canonical {
 		return err == nil, err
 	}
-	if _, err := ownerPathOutput([]byte(canonical + "\n")); err != nil {
+	if _, err := parseAbsPathOutput([]byte(canonical + "\n")); err != nil {
 		return false, err
 	}
 	// Realpath preserves hard-link names. Only owning-host device/inode
 	// evidence can distinguish those aliases from distinct equal-content files.
 	identity := func(filename string) (string, error) {
 		quoted := shellquote.RemoteWord(filename)
-		out, err := m.ownerRead(ctx, host, prefix+"stat -Lc '%d %i' "+quoted+" 2>/dev/null || stat -L -f '%d %i' "+quoted)
+		out, err := m.endpointRead(ctx, host, prefix+"stat -Lc '%d %i' "+quoted+" 2>/dev/null || stat -L -f '%d %i' "+quoted)
 		if err != nil {
 			return "", err
 		}
 		fields := strings.Fields(string(out))
 		if len(fields) != 2 || !isNumericUID(fields[0]) || !isNumericUID(fields[1]) {
-			return "", fmt.Errorf("%w: config file identity unavailable", errOwnerEvidence)
+			return "", fmt.Errorf("%w: config file identity unavailable", ErrPreflightDecode)
 		}
 		return strings.Join(fields, " "), nil
 	}

@@ -194,17 +194,9 @@ type hostManagerConfig struct {
 	// worker with the refusal the missing seam means.
 	deployHost  func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal) (string, sshconn.Preflight, error)
 	restartHost func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (string, error)
-	// deployHostWithSpec and restartLegacyHostWithResult are the strategy-aware
-	// execution seams: the deploy step narrowed to the plan's confirmed target,
-	// and the legacy-predecessor-aware restart step.
-	deployHostWithSpec          func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error)
-	restartLegacyHostWithResult func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error)
-	// discoverLegacyTarget resolves a pre-endpoint host's running or PATH
-	// executable when its registration names no evener_path; "" means not discovered.
-	discoverLegacyTarget func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) string
-	// legacyPreflight is the channel-free SSH preflight the legacy upgrade
-	// path runs under the held gate. Nil makes the legacy arm unavailable.
-	legacyPreflight func(ctx context.Context, host hostreg.Host) (sshconn.Preflight, error)
+	// deployHostWithSpec is the strategy-aware execution seam: the deploy step
+	// narrowed to the plan's confirmed target.
+	deployHostWithSpec func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error)
 	// checkInstalledProtocol verifies the on-disk remote executable's launch
 	// contract before a standalone in-place Restart replaces a compatible
 	// running process, returning its staged build version. Nil skips the
@@ -215,10 +207,6 @@ type hostManagerConfig struct {
 	// restart, so malformed remote hub.toml refuses without taking a healthy
 	// hub offline. Nil skips the pre-check for embedders/tests without SSH.
 	validateEndpointConfig func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) error
-	// isServiceManaged reports whether a host's running hub is supervised by a
-	// service manager (systemd/launchd) so standalone restarts route through
-	// the supervisor-aware SSH path and apply updated unit/plist environments.
-	isServiceManaged func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) (bool, error)
 	// willPush reports whether deploy will push a binary directly onto the
 	// resolved target rather than falling back to the cross-platform installer
 	// script. Nil assumes direct push for managerless embedders/tests.
@@ -439,22 +427,8 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.deployHost = manager.DeployForOperation
 		m.cfg.restartHost = manager.RestartForOperation
 		m.cfg.deployHostWithSpec = manager.DeployForOperationWithSpec
-		m.cfg.restartLegacyHostWithResult = manager.RestartLegacyWithResultForOperation
-		m.cfg.discoverLegacyTarget = func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) string {
-			discoverCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-			defer cancel()
-			if running := manager.DiscoverLegacyRunningTarget(discoverCtx, host, facts); running != "" {
-				return running
-			}
-			if discoverCtx.Err() != nil {
-				return ""
-			}
-			return manager.DiscoverInstalledPathTarget(discoverCtx, host)
-		}
-		m.cfg.legacyPreflight = manager.Preflight
 		m.cfg.checkInstalledProtocol = manager.CheckInstalledProtocol
 		m.cfg.validateEndpointConfig = manager.ValidateEndpointConfig
-		m.cfg.isServiceManaged = manager.HostServiceManaged
 		m.cfg.willPush = manager.CanPushTarget
 		m.cfg.resolveRemotePath = manager.ResolveRemotePath
 		m.cfg.markInPlaceDispatched = manager.MarkInPlaceRestartDispatched

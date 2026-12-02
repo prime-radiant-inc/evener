@@ -307,11 +307,9 @@ func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (pref
 			pf.EvenerPath = probeHost.EvenerPath
 		}
 	}
-	if pending := m.pendingRestart(host.Name); pending.deployment && (pending.selected != nil || pending.installTarget != "") {
+	if pending := m.pendingRestart(host.Name); pending.deployment && pending.installTarget != "" {
 		// Only the retained installation can use nonexecutability as recorded
 		// repair evidence. An ordinary present-but-unusable binary is not missing.
-		// A SkipOwnerProbe push deploy records its target without an owner probe,
-		// so the install target is the recorded path such a deployment owes.
 		err = m.launchCheckOrRetainedMissing(ctx, probeHost, pending, err)
 	}
 	if errors.Is(err, ErrProtocolIncompatible) {
@@ -640,5 +638,5 @@ func (m *Manager) installerDefaultForPreflight(ctx context.Context, host hostreg
 	if len(out) == 0 {
 		return "", nil
 	}
-	return ownerPathOutput(out)
+	return parseAbsPathOutput(out)
 }

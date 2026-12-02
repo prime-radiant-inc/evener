@@ -318,7 +318,7 @@ func classifyRemote(argv []string) remoteOp {
 		return opResolveExec
 	case strings.HasSuffix(joined, "id -un"), strings.Contains(joined, "ps -o user="):
 		return opUserName
-	case strings.HasSuffix(joined, "hub endpoint --json"):
+	case strings.Contains(joined, "hub endpoint --json"):
 		return opHubEndpoint
 	case strings.HasSuffix(joined, "uname -s"):
 		return opUnameKernel
@@ -451,7 +451,7 @@ func deployRunnerFor(t *testing.T, goos, goarch string, launch func(call int) ([
 	return fr
 }
 
-func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call int) ([]byte, error), health func(call int) ([]byte, error)) (*fakeRunner, *selectedProcessFixture) {
+func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call int) ([]byte, error), health func(call int) ([]byte, error)) (*fakeRunner, *endpointFixture) {
 	t.Helper()
 	osName, ok := map[string]string{"linux": "Linux", "darwin": "Darwin"}[goos]
 	if !ok {
@@ -483,10 +483,6 @@ func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call 
 				return nil, nil // This fixture's installed executable is runnable.
 			case opResolveExec:
 				return []byte("/opt/evener/bin/evener\n"), nil
-			case opSystemdUnits:
-				return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
-			case opSystemdRestart, opSystemdStart:
-				return nil, nil
 			case opHealth:
 				out, err := health(healthCalls)
 				healthCalls++
@@ -502,16 +498,17 @@ func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call 
 		},
 		startFn: goodStartFn(t),
 	}
-	fixture := modelSelectedProcess(t, fr, "/opt/evener/bin/evener", "", "")
-	fixture.darwin = goos == "darwin"
+	fixture := modelEndpoint(t, fr, "", "")
 	initialStart := ""
-	fixture.observe = func(f *selectedProcessFixture) {
+	fixture.observe = func(f *endpointFixture) {
 		if health == nil {
-			f.stopped = true
+			if !f.started {
+				f.stopped = true
+			}
 			return
 		}
 		out, err := health(healthCalls)
-		if f.mutated {
+		if f.started {
 			healthCalls++
 		}
 		if err != nil {
@@ -527,12 +524,12 @@ func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call 
 			t.Fatalf("fixture health state: %v", err)
 		}
 		f.stopped = false
-		f.before, f.after, f.sha = state.Version, state.Version, state.SHA
+		f.version, f.sha = state.Version, state.SHA
 		if state.Started != "" {
 			if initialStart == "" {
 				initialStart = state.Started
 			}
-			f.mutated = state.Started != initialStart && state.Started != "0001-01-01T00:00:00Z"
+			f.started = state.Started != initialStart && state.Started != "0001-01-01T00:00:00Z"
 			started, err := time.Parse(time.RFC3339Nano, state.Started)
 			if err != nil {
 				t.Fatal(err)
@@ -558,44 +555,91 @@ func registeredTestHost(t *testing.T, m *Manager, host hostreg.Host) hostreg.Hos
 	return current
 }
 
-// modelHealthProbe is the /api/health read that health-only fixtures answer;
-// modelLegacySelectedProcess issues it to learn the build such a fixture serves.
-const modelHealthProbe = "curl -q --noproxy '*' -fsS http://127.0.0.1:9180/api/health"
+var errReplacementFixture = errors.New("fixture injected failure")
 
-// modelLegacySelectedProcess adds the selected lock/process/service evidence
-// omitted by fixtures written for the old health-only manager. The existing
-// fake still supplies the served build and all mutation effects.
-func modelLegacySelectedProcess(t *testing.T, fr *fakeRunner, host hostreg.Host) *selectedProcessFixture {
+func endpointTestFacts() Preflight {
+	return Preflight{
+		Host:              "alpha",
+		OS:                "linux",
+		Arch:              "amd64",
+		Home:              "/home/dev",
+		UID:               "1000",
+		LaunchCheckKnown:  true,
+		HubEndpointSchema: 1,
+		Protocol:          appwire.ProtocolVersion,
+		Version:           "dev",
+		LaunchFlags:       []string{"api-log"},
+	}
+}
+
+func mustEndpointJSON(t *testing.T, report any) string {
 	t.Helper()
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("marshal endpoint report: %v", err)
+	}
+	return string(raw)
+}
+
+// endpointFixture models the remote `evener hub endpoint --json` and detached
+// `nohup ... hub ...` boundary for unit tests without process-table scraping.
+type endpointFixture struct {
+	version       string
+	sha           string
+	stopped       bool
+	started       bool
+	starts        int
+	reportedStart *time.Time
+	observe       func(*endpointFixture)
+}
+
+func modelEndpoint(t *testing.T, fr *fakeRunner, version, sha string) *endpointFixture {
+	t.Helper()
+	f := &endpointFixture{version: version, sha: sha}
 	base := fr.runFn
-	exe := host.EvenerPath
-	if exe == "" {
-		exe = "/opt/evener/bin/evener"
-	}
-	f := modelSelectedProcess(t, fr, exe, "", "")
-	if host.EvenerPath == "" {
-		f.endpointAlias = "evener hub endpoint --json"
-	}
-	f.observe = func(f *selectedProcessFixture) {
-		out, err := base(t.Context(), rawCommandArgv(Options{}, host, modelHealthProbe), nil)
-		if err != nil {
-			f.stopped = true
-			return
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		op := classifyRemote(argv)
+		switch op {
+		case opHubEndpoint:
+			if f.observe != nil {
+				f.observe(f)
+			}
+			cfg := "/home/dev/.config/evener/hub.toml"
+			for i := 0; i < len(argv)-1; i++ {
+				if argv[i] == "--config" {
+					cfg = strings.Trim(argv[i+1], "'\"")
+					break
+				}
+			}
+			report := remoteEndpointFixture(cfg, "127.0.0.1:9180", "boot-1")
+			if f.stopped {
+				report.State = "stopped"
+				report.Running = nil
+				return []byte(mustEndpointJSON(t, report)), nil
+			}
+			if f.version != "" {
+				report.Running.Version = f.version
+			}
+			report.Running.BackendGitSHA = f.sha
+			if f.started {
+				report.Running.BootID = "boot-2"
+				report.Running.PID = 4343
+				report.Running.StartedAt = time.Date(2026, 10, 15, 0, 1, 0, 0, time.UTC)
+			}
+			if f.reportedStart != nil {
+				report.Running.StartedAt = *f.reportedStart
+			}
+			return []byte(mustEndpointJSON(t, report)), nil
+		case opRelaunch:
+			f.starts++
+			f.stopped = false
+			f.started = true
+			return nil, nil
 		}
-		var health struct {
-			Version string    `json:"version"`
-			SHA     string    `json:"backend_git_sha"`
-			Started time.Time `json:"started_at"`
+		if base != nil {
+			return base(ctx, argv, stdin)
 		}
-		if json.Unmarshal(out, &health) != nil || health.Version == "" {
-			f.stopped = true
-			return
-		}
-		f.stopped = false
-		f.before, f.after, f.sha = health.Version, health.Version, health.SHA
-		if !health.Started.IsZero() {
-			f.reportedStart = &health.Started
-		}
+		return nil, fmt.Errorf("unexpected remote command: %v", argv)
 	}
 	return f
 }

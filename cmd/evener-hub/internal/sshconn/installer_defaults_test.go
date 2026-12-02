@@ -2,7 +2,6 @@ package sshconn
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -174,133 +173,8 @@ func TestBuildLabelsDoNotRequireDeployment(t *testing.T) {
 	}
 }
 
-// TestPendingRestartSurvivesAnUnknownIdentity pins the round-twelve
-// Medium that a pending restart was cleared when sameProcessAs returned false —
-// which it also does when EITHER process lacks started_at. A failed restart
-// followed by an old hub answering with the expected version and no start
-// timestamp therefore cleared the pending marker and the next Ensure attached to
-// the process the restart was supposed to replace. Unknown identities are
-// unresolved: the marker stays and the restart is retried.
-func TestPendingRestartSurvivesAnUnknownIdentity(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	restarts := 0
-	healthCalls := 0
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opUnameKernel:
-			return []byte("Linux\n"), nil
-		case opUnameArch:
-			return []byte("x86_64\n"), nil
-		case opUserID:
-			return []byte("1000\n"), nil
-		case opEnvironment:
-			return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
-		case opLaunchCheck:
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"dev","launch_flags":["api-log"]}`), nil
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			return []byte("/opt/evener/bin/evener\n"), nil
-		case opSystemdUnits:
-			return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
-		case opSystemdRestart:
-			restarts++
-			return []byte("Failed to restart evener-hub.service: Interactive authentication required.\n"), errors.New("exit status 1")
-		case opHealth:
-			healthCalls++
-			if healthCalls == 1 {
-				// The hub the restart is meant to replace: a known identity.
-				return []byte(`{"version":"dev","started_at":"2026-01-01T00:00:00Z","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-			}
-			// Later probes answer with the expected version but no start time: an
-			// identity that proves nothing about which process is serving.
-			return []byte(`{"version":"dev","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		case opBinaryInstall:
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}, startFn: goodStartFn(t)}
-	requireProtocolUpgrade(t, fr)
-	modelLegacySelectedProcess(t, fr, host)
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		controllerVersionOverride: "dev",
-		BuildBinary:               writeStageBinary,
-	})
-	testDeployRecorder(t, m)
-	testRestartRecorder(t, m)
-
-	if _, err := m.Ensure(context.Background(), "alpha"); !errors.Is(err, ErrRestart) {
-		t.Fatalf("Ensure 1 err = %v, want ErrRestart (the restart command failed)", err)
-	}
-	if restarts != 1 {
-		t.Fatalf("systemctl restarts after Ensure 1 = %d, want 1", restarts)
-	}
-
-	// The old process still answers with the expected version, but its identity is
-	// unknown: the pending restart must NOT be read as settled.
-	if _, err := m.Ensure(context.Background(), "alpha"); !errors.Is(err, ErrRestart) {
-		t.Fatalf("Ensure 2 err = %v, want ErrRestart (an unknown identity must leave the pending restart unresolved)", err)
-	}
-	if restarts != 2 {
-		t.Fatalf("systemctl restarts after Ensure 2 = %d, want 2 (the pending restart must be retried)", restarts)
-	}
-	requireNoAttach(t, fr)
-}
-
-// TestPIDCommandsAreStructurallySafe pins the structural half of the same
-// finding: every builder that interpolates a host-derived pid into a remote
-// command goes through numericPID, the kill is issued as `kill -- <pid>`, and the
-// /proc path is built only from a validated pid. A future caller that bypasses
-// the probe's parse boundary therefore still cannot smuggle an option or a path
-// fragment into a command.
-func TestPIDCommandsAreStructurallySafe(t *testing.T) {
-	for _, bad := range []string{"", " ", "-9", "--", "4242; rm -rf /", "/etc/passwd", "42 42", "$(id -u)", "0x10", "42\n"} {
-		if _, err := numericPID(bad); err == nil || !errors.Is(err, ErrRestart) {
-			t.Errorf("numericPID(%q) = %v, want ErrRestart", bad, err)
-		}
-	}
-	for _, good := range []string{"0", "4242", "999999"} {
-		if got, err := numericPID(good); err != nil || got != good {
-			t.Errorf("numericPID(%q) = (%q,%v), want (%q,nil)", good, got, err, good)
-		}
-	}
-
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		return nil, fmt.Errorf("unexpected remote command: %v", argv)
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{})
-
-	// Each seam that builds a command around a pid refuses a non-numeric one
-	// without running anything.
-	if _, err := m.recoverHubArgvRaw(context.Background(), host, "-9"); !errors.Is(err, ErrRestart) {
-		t.Fatalf("recoverHubArgvRaw err = %v, want ErrRestart", err)
-	}
-	if got := len(fr.recordedRuns()); got != 0 {
-		t.Fatalf("Run calls = %d, want 0 (a refused pid must not reach any command): %v", got, fr.recordedRuns())
-	}
-
-	// The builders read a pid as a bare word in the positions where an option or a
-	// path would otherwise be read from it.
-	if got := hubArgvRemote("4242"); !strings.Contains(got, "cat /proc/4242/cmdline") {
-		t.Fatalf("hubArgvRemote = %q, want the /proc/<pid>/cmdline path", got)
-	}
-	if got := processAliveRemote("4242"); !strings.HasPrefix(got, "if kill -s 0 -- 4242 ") {
-		t.Fatalf("processAliveRemote = %q, want `kill -s 0 -- <pid>`", got)
-	}
-}
-
-// TestUnrelatedHealthBodyIsNotTheHostsHub pins the round-twelve Medium
-// that any JSON object with a non-empty version was accepted as hub health. An
-// unrelated service answering on the hub's loopback port with the expected
-// version would make version auto-match skip recovery, satisfy restart
-// verification, and receive the hub auth token during attach. A body must carry
-// the hub REST contract version and report the address this controller
-// configured.
+// TestUnrelatedHealthBodyIsNotTheHostsHub verifies that probeRunningHub only
+// accepts a validated hub endpoint report, rejecting arbitrary JSON objects.
 func TestUnrelatedHealthBodyIsNotTheHostsHub(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	for _, body := range []string{
@@ -313,7 +187,7 @@ func TestUnrelatedHealthBodyIsNotTheHostsHub(t *testing.T) {
 			return []byte(body), nil
 		}}
 		m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha"})
-		if got, ok := m.probeRunningHub(context.Background(), host, selectedRestartFacts()); ok {
+		if got, ok := m.probeRunningHub(context.Background(), host, endpointTestFacts()); ok {
 			t.Fatalf("an unrelated body was read as the host's hub: %s -> %+v", body, got)
 		}
 	}
@@ -323,10 +197,10 @@ func TestUnrelatedHealthBodyIsNotTheHostsHub(t *testing.T) {
 	report := remoteEndpointFixture("/home/dev/.config/evener/hub.toml", "127.0.0.1:9180", "boot-one")
 	report.Running.Version = "newsha"
 	fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
-		return []byte(mustOwnerJSON(t, report)), nil
+		return []byte(mustEndpointJSON(t, report)), nil
 	}}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha"})
-	got, ok := m.probeRunningHub(context.Background(), host, selectedRestartFacts())
+	got, ok := m.probeRunningHub(context.Background(), host, endpointTestFacts())
 	if !ok || got.version != "newsha" {
 		t.Fatalf("the host's hub was not recognized: (%+v,%v)", got, ok)
 	}

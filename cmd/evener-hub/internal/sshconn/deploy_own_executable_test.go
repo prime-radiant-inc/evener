@@ -439,8 +439,7 @@ func TestDirtyControllerOwnExecutableDeployConvergesThroughTheOperation(t *testi
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
 	}}
-	fixture := modelSelectedProcess(t, fr, host.EvenerPath, "oldsha", dirtyControllerVersion)
-	fixture.darwin = runtime.GOOS == "darwin"
+	modelEndpoint(t, fr, "oldsha", "")
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: dirtyControllerVersion,
 		OwnExecutable:             true,

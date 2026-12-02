@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -141,10 +140,6 @@ func (m *Manager) DeployForOperationWithSpec(ctx context.Context, host hostreg.H
 	if spec.PredecessorStartedAt != nil {
 		intent.replaced.startedAt = *spec.PredecessorStartedAt
 	}
-	if spec.SkipOwnerProbe {
-		intent.selected = nil
-		intent.command = ""
-	}
 	intent.binding = newEffectBinding(registered, beforeMutation)
 	if journal != nil && intent.binding != nil {
 		intent.binding.operationID = journal.OperationID
@@ -177,40 +172,22 @@ func (m *Manager) deployForOperation(ctx context.Context, host hostreg.Host, fac
 func (m *Manager) deployForOperationWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, intent pendingRestartState, supersede func() error, spec DeployTargetSpec) (string, Preflight, error) {
 	deployCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
 	defer cancel()
-	wrote := false
-	if spec.AllowLegacyPredecessor {
-		// One-time legacy SSH upgrades do not retain mid-drop recovery state in
-		// pendingRestarts; clearing after a started write prevents a dropped
-		// legacy install from wedging ordinary Connect or Restart recovery.
-		defer func() {
-			if wrote {
-				m.clearPendingRestart(host.Name)
-			}
-		}()
-	}
 	beforeWrite := func(target string) error {
-		if !spec.SkipOwnerProbe && intent.restart && intent.replaced.startedAt.IsZero() && intent.command == "" {
-			intent.replaced, _ = m.probeRunningHub(deployCtx, host, facts)
-		}
 		if supersede != nil {
 			// The supersession callback already validated the binding and appended
 			// the journal note. Publication below cannot fail after that note.
-			m.recordDeploymentWithSpec(host.Name, intent, target, spec.SkipOwnerProbe)
-			wrote = true
+			m.recordDeployment(host.Name, intent, target)
 			return nil
 		}
-		if err := m.deploymentRecorderWithSpec(host.Name, intent, spec.SkipOwnerProbe)(target); err != nil {
+		if err := m.deploymentRecorder(host.Name, intent)(target); err != nil {
 			return err
 		}
-		wrote = true
 		return nil
 	}
-	retained := m.pendingRestart(host.Name)
 	outcome, err := m.deploySelectedWithOutcome(deployCtx, host, facts, deployOpts{
-		realEndpointAuthority: supersede == nil && !spec.SkipOwnerProbe && retained.deployment && retained.selected != nil,
-		supersede:             supersede,
-		record:                beforeWrite,
-		spec:                  spec,
+		supersede: supersede,
+		record:    beforeWrite,
+		spec:      spec,
 	})
 	if err != nil {
 		return "", facts, err
@@ -288,17 +265,8 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 // beforeMutation revalidates the worker's bound entry before each execution
 // phase, including replacement after an installation repair within this call.
 func (m *Manager) RestartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (string, error) {
-	result, err := m.restartForOperationWithMode(ctx, host, facts, beforeMutation, false)
+	result, err := m.restartForOperation(ctx, host, facts, beforeMutation)
 	return result.TargetVersion, err
-}
-
-// RestartLegacyWithResultForOperation restarts a host after an explicitly
-// confirmed legacy-ssh-upgrade installation: the proven running predecessor is
-// established and revalidated through lock/service, user, executable, and
-// config checks while permitted to predate hub_endpoint_schema, and the
-// successor must still serve the current endpoint schema.
-func (m *Manager) RestartLegacyWithResultForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
-	return m.restartForOperationWithMode(ctx, host, facts, beforeMutation, true)
 }
 
 // CheckInstalledProtocol re-reads the launch contract of the selected remote
@@ -327,65 +295,6 @@ func (m *Manager) ValidateEndpointConfig(ctx context.Context, host hostreg.Host,
 	defer cancel()
 	_, err := m.resolveHostEndpoint(checkCtx, host, facts)
 	return err
-}
-
-// HostServiceManaged reports whether the selected running hub on host is
-// supervised by a systemd unit or launchd job that sshconn's supervisor-aware
-// restart path manages. Standalone restarts route service-managed hubs through
-// SSH so service unit/plist environment updates (such as EnvironmentFile edits)
-// take effect, while ad-hoc hubs keep fast in-place exec.
-func (m *Manager) HostServiceManaged(ctx context.Context, host hostreg.Host, facts Preflight) (bool, error) {
-	checkCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
-	defer cancel()
-	report, err := m.resolveHostEndpoint(checkCtx, host, facts)
-	if err != nil {
-		return false, err
-	}
-	if report.Running == nil || report.Running.PID <= 0 {
-		return true, nil
-	}
-	pid := strconv.Itoa(report.Running.PID)
-	switch facts.OS {
-	case "linux":
-		out, err := m.ownerRead(checkCtx, host, "cat /proc/"+pid+"/cgroup")
-		if err != nil {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
-			return true, nil
-		}
-		return cgroupHasEvenerHubService(out), nil
-	case "darwin":
-		out, err := m.ownerRead(checkCtx, host, "launchctl list")
-		if err != nil {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
-			return true, nil
-		}
-		return launchctlListsEvenerHubPID(out, pid), nil
-	default:
-		return true, nil
-	}
-}
-
-func cgroupHasEvenerHubService(out []byte) bool {
-	for _, component := range strings.FieldsFunc(string(out), func(r rune) bool { return r == '/' || r == '\n' }) {
-		if strings.HasSuffix(component, ".service") && isEvenerHubName(component) {
-			return true
-		}
-	}
-	return false
-}
-
-func launchctlListsEvenerHubPID(out []byte, pid string) bool {
-	for line := range strings.SplitSeq(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 && fields[0] == pid && isEvenerHubName(fields[2]) {
-			return true
-		}
-	}
-	return false
 }
 
 // ResolveRemotePath canonicalizes target on host through the same remote link
@@ -462,10 +371,6 @@ func (m *Manager) RetainStartupRecoveryForOperation(host hostreg.Host, holder ho
 }
 
 func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
-	return m.restartForOperationWithMode(ctx, host, facts, beforeMutation, false)
-}
-
-func (m *Manager) restartForOperationWithMode(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error, allowLegacyPredecessor bool) (RestartResult, error) {
 	binding, err := m.renewRestartBinding(host, beforeMutation)
 	if err != nil {
 		return RestartResult{}, err
@@ -474,29 +379,9 @@ func (m *Manager) restartForOperationWithMode(ctx context.Context, host hostreg.
 	defer cancel()
 	registration := host
 	m.applyResolvedTarget(&host)
-	if pending := m.pendingRestart(host.Name); pending.selected != nil {
-		if err := checkSelectedRestartRegistration(host, pending.selected.host); err != nil {
-			return RestartResult{}, err
-		}
-	}
 	// Refresh is read-only. A refusal may not suppress independent proof of an
 	// already-completed effect, but still guards every execution path below.
 	facts, err = m.reReadLaunchContract(restartCtx, host, facts)
-	if pending := m.pendingRestart(host.Name); err != nil && pending.selected != nil && !pending.deployment {
-		if successor, complete, err := m.proveSelectedRestartComplete(restartCtx, host, facts, pending); err != nil {
-			return RestartResult{}, err
-		} else if complete {
-			result := RestartResult{TargetVersion: pending.expectedVersion, ReplacedStartedAt: pending.replaced.startedAt}
-			if pending.start || result.ReplacedStartedAt.IsZero() {
-				result.StartedAt = successor.report.Running.StartedAt
-			}
-			m.clearPendingRestart(host.Name)
-			if ch := m.currentChannel(host.Name); ch != nil && ch.MatchesRegistration(registration) {
-				ch.markLost()
-			}
-			return result, nil
-		}
-	}
 	// Attachment proves the running hub's protocol, not the executable that
 	// will replace it. Cached facts cannot settle a pending installation either.
 	if facts.LaunchCheckKnown && appwire.NewerProtocolVersion(facts.Protocol) {
@@ -510,14 +395,7 @@ func (m *Manager) restartForOperationWithMode(ctx context.Context, host hostreg.
 		// An unusable contract must not block this already-authorized repair;
 		// deployForOperation validates both the installed contract and exact build.
 		cancel()
-		repair := DeployTargetSpec{}
-		if pending.skipOwnerProbe {
-			// A SkipOwnerProbe deployment never resolved a live owner; its
-			// recorded target is the whole binding. Re-resolving the endpoint
-			// would require a launch contract the repair exists to replace.
-			repair.SkipOwnerProbe = true
-		}
-		_, facts, err = m.deployForOperationWithSpec(ctx, host, facts, pending, nil, repair)
+		_, facts, err = m.deployForOperationWithSpec(ctx, host, facts, pending, nil, DeployTargetSpec{})
 		m.applyResolvedTarget(&host)
 		// Deployment and the ensuing restart retain their separate phase budgets.
 		restartCtx, cancel = context.WithTimeout(ctx, m.opts.deployLimit())
@@ -535,61 +413,15 @@ func (m *Manager) restartForOperationWithMode(ctx context.Context, host hostreg.
 	if err != nil {
 		return result, err
 	}
-	if pending.selected == nil {
-		if err := pending.validateExecutable(host.Name, facts); err != nil {
-			return result, err
-		}
+	if err := pending.validateExecutable(host.Name, facts); err != nil {
+		return result, err
 	}
-	var started bool
-	if pending.selected != nil {
-		started, err = m.recoverSelectedRestartWithStart(restartCtx, host, facts, &pending, true)
-	} else {
-		if err := m.checkEffectBinding(binding); err != nil {
-			return result, err
-		}
-		var owner selectedOwner
-		var resolveErr error
-		if allowLegacyPredecessor {
-			owner, resolveErr = m.resolveOwnedEndpointLegacy(restartCtx, host, facts)
-		} else {
-			owner, resolveErr = m.resolveOwnedEndpoint(restartCtx, host, facts)
-		}
-		if resolveErr != nil {
-			return result, fmt.Errorf("%w: %w", ErrRestart, resolveErr)
-		}
-		running, _ := identityFromReport(owner.report)
-		if !pending.active() {
-			result.ReplacedStartedAt = running.startedAt
-		}
-		previous := pending
-		pending, err = m.prepareAndStoreRestart(restartCtx, host, facts, owner, version, pin, previous.restartPredecessor(running), binding)
-		if err != nil {
-			return result, err
-		}
-		if allowLegacyPredecessor {
-			// Clear the transient legacy restart intent on exit so a mid-restart
-			// SSH drop does not leave a legacy selected owner in pendingRestarts.
-			defer m.clearPendingRestart(host.Name)
-		}
-		started = pending.start
-		if err = m.checkEffectBinding(binding); err != nil {
-			m.storePendingRestart(host.Name, previous)
-			return result, err
-		}
-		err = m.restartPreparedSelectedPending(restartCtx, host, facts, &pending, owner.pid != "0", previous)
-	}
+	started, err := m.startStoppedHub(restartCtx, host, facts, version, pin, binding, false)
 	if err != nil {
 		return result, err
 	}
-	if started || result.ReplacedStartedAt.IsZero() {
-		final, finalErr := m.resolveOwnedEndpoint(restartCtx, host, facts)
-		actual, known := identityFromReport(final.report)
-		if finalErr != nil || !known || actual.startedAt.IsZero() || !selectedSuccessor(final, *pending.selected, pending.nextEnv, version, pin) {
-			pending.start, pending.deployment = true, false
-			m.storePendingRestart(host.Name, pending)
-			return result, fmt.Errorf("%w: host %q startup identity could not be verified", ErrRestart, host.Name)
-		}
-		result.StartedAt = actual.startedAt
+	if !started.startedAt.IsZero() {
+		result.StartedAt = started.startedAt
 	}
 	// Health has proved the replacement. The predecessor's SSH reader may not
 	// have observed EOF yet, so make reattach replace its channel immediately.

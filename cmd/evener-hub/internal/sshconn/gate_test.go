@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
@@ -333,7 +334,8 @@ func ensureDeployTestHarnessInstalling(t *testing.T, restartErr error, installed
 	store := ensureDeployTestStore(t)
 	var recordID string
 	var seen []ensureCommandSighting
-	modelSelectedProcess(t, fr, "/opt/evener/bin/evener", "oldsha", "newsha")
+	ep := modelEndpoint(t, fr, "newsha", "")
+	ep.stopped = true
 	innerRun := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		command := strings.Join(argv, " ")
@@ -344,16 +346,17 @@ func ensureDeployTestHarnessInstalling(t *testing.T, restartErr error, installed
 			}
 		}
 		seen = append(seen, ensureCommandSighting{command: command, recordOpen: open})
-		if strings.Contains(command, "systemctl restart") && restartErr != nil {
+		if classifyRemote(argv) == opRelaunch && restartErr != nil {
 			return nil, restartErr
 		}
 		return innerRun(ctx, argv, stdin)
 	}
-	requireProtocolUpgrade(t, fr)
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		BuildBinary:               writeStageBinary,
+		sleep:                     func(context.Context, time.Duration) error { return nil },
 	})
+	m.storePendingRestart(host.Name, pendingRestartState{deployment: true, restart: true, expectedVersion: "newsha"})
 	m.SetEnsureDeployHook(func(host hostreg.Host) (func(error), error) {
 		outcome, err := store.Create(hostops.OperationCreateRequest{
 			ClientOperationID: "ensure-1",
@@ -396,7 +399,7 @@ func ensureDeployTestStore(t *testing.T) *hostops.Store {
 func restartSightings(seen []ensureCommandSighting) []ensureCommandSighting {
 	var out []ensureCommandSighting
 	for _, run := range seen {
-		if strings.Contains(run.command, "systemctl restart") {
+		if strings.Contains(run.command, "nohup ") {
 			out = append(out, run)
 		}
 	}
@@ -504,7 +507,8 @@ func ensureRestartTestHarness(t *testing.T, restartErr error) (*Manager, *hostop
 	store := ensureDeployTestStore(t)
 	var recordID string
 	var seen []ensureCommandSighting
-	modelSelectedProcess(t, fr, "/opt/evener/bin/evener", "oldsha", "newsha")
+	ep := modelEndpoint(t, fr, "newsha", "")
+	ep.stopped = true
 	innerRun := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		command := strings.Join(argv, " ")
@@ -515,13 +519,13 @@ func ensureRestartTestHarness(t *testing.T, restartErr error) (*Manager, *hostop
 			}
 		}
 		seen = append(seen, ensureCommandSighting{command: command, recordOpen: open})
-		if strings.Contains(command, "systemctl restart") && restartErr != nil {
+		if classifyRemote(argv) == opRelaunch && restartErr != nil {
 			return nil, restartErr
 		}
 		return innerRun(ctx, argv, stdin)
 	}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha"})
-	m.setPendingRestart(host.Name, "systemctl restart evener-hub.service", "newsha", "", hubIdentity{version: "oldsha"}, nil)
+	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha", sleep: func(context.Context, time.Duration) error { return nil }})
+	m.setPendingStart(host.Name, detachedStartCommand([]string{"/opt/evener/bin/evener", "hub"}), "newsha", "", nil)
 	m.SetEnsureRestartHook(func(host hostreg.Host) (func(error), error) {
 		outcome, err := store.Create(hostops.OperationCreateRequest{
 			ClientOperationID: "ensure-restart-1",
@@ -626,7 +630,8 @@ func TestEnsureRestartOnlyRefusesWithoutARecorder(t *testing.T) {
 		},
 	)
 	var commands []string
-	modelSelectedProcess(t, fr, "/opt/evener/bin/evener", "oldsha", "newsha")
+	ep := modelEndpoint(t, fr, "newsha", "")
+	ep.stopped = true
 	innerRun := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		commands = append(commands, strings.Join(argv, " "))
@@ -634,7 +639,7 @@ func TestEnsureRestartOnlyRefusesWithoutARecorder(t *testing.T) {
 	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha"})
 
-	m.setPendingRestart(host.Name, "systemctl restart evener-hub.service", "newsha", "", hubIdentity{version: "oldsha"}, nil)
+	m.setPendingStart(host.Name, detachedStartCommand([]string{"/opt/evener/bin/evener", "hub"}), "newsha", "", nil)
 	_, err := m.Ensure(context.Background(), "alpha")
 	if err == nil || !strings.Contains(err.Error(), "no restart recorder wired") {
 		t.Fatalf("Ensure error = %v, want the no-recorder refusal", err)
@@ -665,7 +670,7 @@ func TestEnsureDeployRefusesWithoutARecorder(t *testing.T) {
 		},
 	)
 	var commands []string
-	modelSelectedProcess(t, fr, "/opt/evener/bin/evener", "oldsha", "newsha")
+	modelEndpoint(t, fr, "oldsha", "")
 	innerRun := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		commands = append(commands, strings.Join(argv, " "))

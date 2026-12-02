@@ -372,7 +372,6 @@ export type { HistoryServingFacts } from "./historyServing";
 export { historyFallback, historyReplacesWindow, historyServingFacts } from "./historyServing";
 export type { NormalizedHostDiagnostic } from "./hostDiagnostic";
 export {
-  hostEntryWithEvenerPath,
   latestOperationFromPage,
   normalizeHostDiagnostic,
   operationShownInIncarnation,

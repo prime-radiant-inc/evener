@@ -120,7 +120,7 @@ func TestEndpointResolverConfigSpellingCompatibility(t *testing.T) {
 			host := hostreg.Host{Name: "selected", SSH: "remote", ConfigPath: tc.selector}
 			fr := &fakeRunner{runFn: func(context.Context, []string, io.Reader) ([]byte, error) { return json.Marshal(report) }}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{})
-			got, err := m.resolveHostEndpoint(t.Context(), host, selectedRestartFacts())
+			got, err := m.resolveHostEndpoint(t.Context(), host, endpointTestFacts())
 			if err != nil || got.ConfigPath != tc.report || len(fr.recordedRuns()) != 1 {
 				t.Fatalf("compatible report rejected or context-free lookup attempted: report=%+v err=%v", got, err)
 			}
@@ -141,7 +141,7 @@ func TestEndpointResolverConfigLookupCancellation(t *testing.T) {
 		return json.Marshal(report)
 	}}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{})
-	_, err := m.resolveHostEndpoint(ctx, host, selectedRestartFacts())
+	_, err := m.resolveHostEndpoint(ctx, host, endpointTestFacts())
 	if !errors.Is(err, context.Canceled) || len(fr.recordedRuns()) != 2 {
 		t.Fatalf("cancellation lost during config lookup: commands=%d err=%v", len(fr.recordedRuns()), err)
 	}
@@ -176,7 +176,7 @@ func TestEndpointResolverConfigAliasResolutionCount(t *testing.T) {
 			m := newTestManager(t, testRegistry(t, host), fr, Options{})
 			for call := range 2 {
 				resolved = nil
-				if _, err := m.resolveHostEndpoint(t.Context(), host, selectedRestartFacts()); err != nil {
+				if _, err := m.resolveHostEndpoint(t.Context(), host, endpointTestFacts()); err != nil {
 					t.Fatal(err)
 				}
 				if !slices.Equal(resolved, tc.want) {
@@ -223,7 +223,7 @@ func TestEndpointInstalledUnsupportedStopsEnsureBeforeMutation(t *testing.T) {
 	if ch, err := m.Ensure(t.Context(), host.Name); err != nil || ch == nil {
 		t.Fatalf("read-only attach: channel=%v err=%v", ch, err)
 	}
-	_, err := m.resolveOwnedEndpoint(t.Context(), host, Preflight{LaunchCheckKnown: true})
+	_, err := m.resolveHostEndpoint(t.Context(), host, Preflight{LaunchCheckKnown: true})
 	if !errors.Is(err, ErrEndpointMigration) || !isTerminal(err) {
 		t.Fatalf("err=%v, terminal=%v", err, isTerminal(err))
 	}

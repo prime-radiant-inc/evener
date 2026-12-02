@@ -16,10 +16,10 @@ import (
 )
 
 func TestRecoveryRetainsEntryBindingAcrossCommandRecording(t *testing.T) {
-	for _, mode := range []string{"restart-alive", "restart-stopped", "start-stopped", "completed"} {
+	for _, mode := range []string{"start-stopped", "completed"} {
 		t.Run(mode, func(t *testing.T) {
 			const target = "requested-build"
-			running, started := mode != "start-stopped", "2026-01-01T00:00:00Z"
+			running, started := false, "2026-01-01T00:00:00Z"
 			effects, writes := 0, 0
 			entryValid := true
 			refused := errors.New("entry validation refused")
@@ -38,17 +38,10 @@ func TestRecoveryRetainsEntryBindingAcrossCommandRecording(t *testing.T) {
 			run := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 				switch command := strings.Join(argv, " "); {
-				case strings.Contains(command, "list-units") && mode == "start-stopped":
-					if strings.Contains(command, "--user") {
-						return nil, nil
-					}
-					return []byte("evener-hub.service loaded inactive dead\n"), nil
-				case strings.Contains(command, "lsof -ti :9180"):
-					return []byte(noListenerMarker), nil
-				case strings.Contains(command, "systemctl restart"), strings.Contains(command, "systemctl start"):
+				case classifyRemote(argv) == opRelaunch:
 					effects++
 					if effects == 1 {
-						running = mode == "restart-alive" || mode == "completed"
+						running = mode == "completed"
 						return nil, errors.New("command acknowledgement lost")
 					}
 					running, started = true, "2026-01-02T00:00:00Z"
@@ -104,100 +97,91 @@ func TestRecoveryEntryBindingDeploymentWriteAndReplay(t *testing.T) {
 	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.Channel = sha, channel })
 	buildinfo.GitSHA, buildinfo.Channel = "original-pin", "snapshot"
 	for _, acknowledged := range []bool{false, true} {
-		for _, stopped := range []bool{false, true} {
-			t.Run(fmt.Sprintf("acknowledged=%t/stopped=%t", acknowledged, stopped), func(t *testing.T) {
-				writes, launches := 0, 0
-				valid, badContract := true, true
-				running, started := "predecessor", "2026-01-01T00:00:00Z"
-				refused := errors.New("selected entry changed")
-				guard := func() error {
-					if !valid {
-						return refused
-					}
-					return nil
+		t.Run(fmt.Sprintf("acknowledged=%t", acknowledged), func(t *testing.T) {
+			writes, launches := 0, 0
+			valid, badContract := true, true
+			running, started := "", "2026-01-01T00:00:00Z"
+			refused := errors.New("selected entry changed")
+			guard := func() error {
+				if !valid {
+					return refused
 				}
-				fr := deployRunner(t, func(int) ([]byte, error) {
-					if writes > 0 && badContract {
-						return []byte(`{`), nil
-					}
-					return launchContract("snapshot"), nil
-				}, func(int) ([]byte, error) {
-					if running == "" {
-						return nil, errors.New("no listener")
-					}
-					return fmt.Appendf(nil, `{"version":%q,"backend_git_sha":"original-pin","mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":%q}`, running, started), nil
-				})
-				run := fr.runFn
-				fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-					switch command := strings.Join(argv, " "); {
-					case strings.Contains(command, "cat >"):
-						writes++
-						if writes == 1 && !acknowledged {
-							return nil, errors.New("lost write acknowledgement")
-						}
-					case strings.Contains(command, "list-units") && stopped:
-						return nil, nil
-					case strings.Contains(command, "lsof -ti :9180"):
-						return []byte(noListenerMarker), nil
-					case strings.Contains(command, "systemctl restart"), strings.Contains(command, "systemctl start"), strings.Contains(command, "nohup"):
-						launches++
-						if launches == 1 {
-							return nil, errors.New("lost launch acknowledgement")
-						}
-						running, started = "snapshot", "2026-01-02T00:00:00Z"
-						return nil, nil
-					}
-					return run(ctx, argv, stdin)
+				return nil
+			}
+			fr := deployRunner(t, func(int) ([]byte, error) {
+				if writes > 0 && badContract {
+					return []byte(`{`), nil
 				}
-				host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-				m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "snapshot", BuildBinary: writeStageBinary, sleep: func(context.Context, time.Duration) error { return nil }})
-				host, _ = m.reg.Get(host.Name)
-				recordConnectionOperations(t, m)
-				facts, err := m.preflight(t.Context(), host)
-				if err != nil {
-					t.Fatal(err)
+				return launchContract("snapshot"), nil
+			}, func(int) ([]byte, error) {
+				if running == "" {
+					return nil, errors.New("no listener")
 				}
-				if _, _, err := m.DeployForOperation(t.Context(), registeredTestHost(t, m, host), facts, true, guard, nil); err == nil {
-					t.Fatal("initial deployment unexpectedly verified")
-				}
-				pending := m.pendingRestart(host.Name)
-				if writes != 1 || !pending.deployment || pending.writeAcknowledged != acknowledged || pending.binding == nil || pending.expectedGitSHA != "original-pin" || pending.replaced.version != "predecessor" {
-					t.Fatalf("initial owned write: writes=%d pending=%+v", writes, pending)
-				}
-				valid, badContract = false, false
-				if stopped {
-					running = ""
-				}
-				if _, err := m.ensureOnce(t.Context(), host, false); !errors.Is(err, refused) || writes != 1 || launches != 0 || !reflect.DeepEqual(m.pendingRestart(host.Name), pending) {
-					t.Fatalf("unauthorized recovery: err=%v writes=%d launches=%d pending=%+v", err, writes, launches, m.pendingRestart(host.Name))
-				}
-				valid = true
-				if _, err := m.ensureOnce(t.Context(), host, false); !errors.Is(err, ErrRestart) || launches != 1 {
-					t.Fatalf("command interruption: err=%v launches=%d", err, launches)
-				}
-				command := m.pendingRestart(host.Name)
-				if command.command == "" || command.binding != pending.binding || command.expectedVersion != pending.expectedVersion || command.expectedGitSHA != pending.expectedGitSHA || command.replaced != pending.replaced || command.start != stopped {
-					t.Fatalf("deployment to command lost ownership: before=%+v after=%+v", pending, command)
-				}
-				valid = false
-				if _, err := m.ensureOnce(t.Context(), host, false); !errors.Is(err, refused) || launches != 1 || !reflect.DeepEqual(m.pendingRestart(host.Name), command) {
-					t.Fatalf("command replay lost binding: err=%v launches=%d pending=%+v", err, launches, m.pendingRestart(host.Name))
-				}
-				valid = true
-				m.opts.controllerVersionOverride = "later-controller"
-				ch, err := m.ensureOnce(t.Context(), host, false)
-				if ch != nil {
-					defer func() { _ = ch.Close() }()
-				}
-				wantWrites := 2
-				if acknowledged {
-					wantWrites = 1
-				}
-				if err != nil || ch == nil || writes != wantWrites || launches != 2 || running != "snapshot" || !reflect.DeepEqual(m.pendingRestart(host.Name), pendingRestartState{}) || m.resolvedTarget(host.Name) != host.EvenerPath {
-					t.Fatalf("recovery: err=%v writes=%d launches=%d running=%s pending=%+v target=%s", err, writes, launches, running, m.pendingRestart(host.Name), m.resolvedTarget(host.Name))
-				}
+				return fmt.Appendf(nil, `{"version":%q,"backend_git_sha":"original-pin","mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":%q}`, running, started), nil
 			})
-		}
+			run := fr.runFn
+			fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+				switch command := strings.Join(argv, " "); {
+				case strings.Contains(command, "cat >"):
+					writes++
+					if writes == 1 && !acknowledged {
+						return nil, errors.New("lost write acknowledgement")
+					}
+				case classifyRemote(argv) == opRelaunch:
+					launches++
+					if launches == 1 {
+						return nil, errors.New("lost launch acknowledgement")
+					}
+					running, started = "snapshot", "2026-01-02T00:00:00Z"
+					return nil, nil
+				}
+				return run(ctx, argv, stdin)
+			}
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "snapshot", BuildBinary: writeStageBinary, sleep: func(context.Context, time.Duration) error { return nil }})
+			host, _ = m.reg.Get(host.Name)
+			recordConnectionOperations(t, m)
+			facts, err := m.preflight(t.Context(), host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := m.DeployForOperation(t.Context(), registeredTestHost(t, m, host), facts, true, guard, nil); err == nil {
+				t.Fatal("initial deployment unexpectedly verified")
+			}
+			pending := m.pendingRestart(host.Name)
+			if writes != 1 || !pending.deployment || pending.writeAcknowledged != acknowledged || pending.binding == nil || pending.expectedGitSHA != "original-pin" {
+				t.Fatalf("initial owned write: writes=%d pending=%+v", writes, pending)
+			}
+			valid, badContract = false, false
+			if _, err := m.ensureOnce(t.Context(), host, false); !errors.Is(err, refused) || writes != 1 || launches != 0 || !reflect.DeepEqual(m.pendingRestart(host.Name), pending) {
+				t.Fatalf("unauthorized recovery: err=%v writes=%d launches=%d pending=%+v", err, writes, launches, m.pendingRestart(host.Name))
+			}
+			valid = true
+			if _, err := m.ensureOnce(t.Context(), host, false); !errors.Is(err, ErrRestart) || launches != 1 {
+				t.Fatalf("command interruption: err=%v launches=%d", err, launches)
+			}
+			command := m.pendingRestart(host.Name)
+			if command.command == "" || command.binding != pending.binding || command.expectedVersion != pending.expectedVersion || command.expectedGitSHA != pending.expectedGitSHA || !command.start {
+				t.Fatalf("deployment to command lost ownership: before=%+v after=%+v", pending, command)
+			}
+			valid = false
+			if _, err := m.ensureOnce(t.Context(), host, false); !errors.Is(err, refused) || launches != 1 || !reflect.DeepEqual(m.pendingRestart(host.Name), command) {
+				t.Fatalf("command replay lost binding: err=%v launches=%d pending=%+v", err, launches, m.pendingRestart(host.Name))
+			}
+			valid = true
+			m.opts.controllerVersionOverride = "later-controller"
+			ch, err := m.ensureOnce(t.Context(), host, false)
+			if ch != nil {
+				defer func() { _ = ch.Close() }()
+			}
+			wantWrites := 2
+			if acknowledged {
+				wantWrites = 1
+			}
+			if err != nil || ch == nil || writes != wantWrites || launches != 2 || running != "snapshot" || !reflect.DeepEqual(m.pendingRestart(host.Name), pendingRestartState{}) || m.resolvedTarget(host.Name) != host.EvenerPath {
+				t.Fatalf("recovery: err=%v writes=%d launches=%d running=%s pending=%+v target=%s", err, writes, launches, running, m.pendingRestart(host.Name), m.resolvedTarget(host.Name))
+			}
+		})
 	}
 }
 
@@ -284,111 +268,47 @@ func TestRecoveryEntryBindingDeploySupersession(t *testing.T) {
 	}
 }
 
-func TestRecoveryEntryBindingGuardsBothBareRestartMutations(t *testing.T) {
-	for _, recovery := range []string{"kill", "launch", "launch-fresh"} {
-		t.Run(recovery, func(t *testing.T) {
-			boundary := strings.TrimSuffix(recovery, "-fresh")
-			valid, inject := true, true
-			kills, launches := 0, 0
-			started := "2026-01-01T00:00:00Z"
-			refused := errors.New("entry changed during bare restart")
-			guard := func() error {
-				if !valid {
-					return refused
-				}
-				return nil
-			}
-			fr := deployRunner(t, func(int) ([]byte, error) { return launchContract("original"), nil }, func(int) ([]byte, error) {
-				if kills > launches {
-					return nil, errors.New("no listener")
-				}
-				return fmt.Appendf(nil, `{"version":"original","mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":%q}`, started), nil
-			})
-			run := fr.runFn
-			fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-				switch command := strings.Join(argv, " "); {
-				case strings.Contains(command, "list-units"):
-					return nil, nil
-				case strings.Contains(command, "lsof -ti :9180"):
-					if kills > launches {
-						return []byte(noListenerMarker), nil
-					}
-					return []byte("4242\n"), nil
-				case strings.Contains(command, "id -un"), strings.Contains(command, pidOwnerRemote("4242")):
-					return []byte("dev\n"), nil
-				case strings.Contains(command, "ps -p 4242 -ww -o command"):
-					return []byte("/opt/evener/bin/evener hub -addr 127.0.0.1:9180\n"), nil
-				case strings.Contains(command, "lsof -p 4242 -a -d 1,2"):
-					if inject && boundary == "kill" {
-						valid = false
-					}
-					return nil, nil
-				case strings.Contains(command, "kill -s 0 -- 4242"):
-					return []byte(pidGoneMarker), nil
-				case strings.Contains(command, "kill -- 4242"):
-					kills++
-					if inject && boundary == "launch" {
-						valid = false
-					}
-					return nil, nil
-				case strings.Contains(command, "nohup"):
-					launches++
-					started = "2026-01-02T00:00:00Z"
-					return nil, nil
-				}
-				return run(ctx, argv, stdin)
-			}
-			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-			m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "later-controller", sleep: func(context.Context, time.Duration) error { return nil }})
-			host, _ = m.reg.Get(host.Name)
-			recordConnectionOperations(t, m)
-			facts, err := m.preflight(t.Context(), host)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = m.RestartForOperation(t.Context(), registeredTestHost(t, m, host), facts, guard)
-			wantKills := 0
-			if boundary == "launch" {
-				wantKills = 1
-			}
-			if !errors.Is(err, refused) || kills != wantKills || launches != 0 {
-				t.Fatalf("bare boundary: err=%v kills=%d launches=%d", err, kills, launches)
-			}
-			if boundary == "launch" {
-				pending := m.pendingRestart(host.Name)
-				if pending.command == "" || pending.binding == nil || pending.expectedVersion != "original" || pending.replaced.startedAt.Format(time.RFC3339) != "2026-01-01T00:00:00Z" {
-					t.Fatalf("stopped predecessor lost recovery: %+v", pending)
-				}
-				if _, err := m.ensureOnce(t.Context(), host, false); !errors.Is(err, refused) || kills != 1 || launches != 0 || !reflect.DeepEqual(m.pendingRestart(host.Name), pending) {
-					t.Fatalf("unauthorized relaunch replay: err=%v kills=%d launches=%d", err, kills, launches)
-				}
-			} else if !reflect.DeepEqual(m.pendingRestart(host.Name), pendingRestartState{}) {
-				t.Fatal("refused kill recorded a nonexistent effect")
-			}
-			inject = false
-			if recovery == "launch-fresh" {
-				// The old entry stays invalid. Only the new request's validator
-				// authorizes replay, without turning replacement into startup.
-				result, err := m.restartForOperation(t.Context(), host, facts, func() error { return nil })
-				if err != nil || result.TargetVersion != "original" || result.ReplacedStartedAt.Format(time.RFC3339) != "2026-01-01T00:00:00Z" || !result.StartedAt.IsZero() {
-					t.Fatalf("renewed replacement proof: result=%+v err=%v", result, err)
-				}
-			} else {
-				valid = true
-			}
-			if boundary == "kill" {
-				if _, err := m.RestartForOperation(t.Context(), registeredTestHost(t, m, host), facts, guard); err != nil {
-					t.Fatal(err)
-				}
-			}
-			ch, err := m.ensureOnce(t.Context(), host, false)
-			if ch != nil {
-				defer func() { _ = ch.Close() }()
-			}
-			if err != nil || ch == nil || kills != 1 || launches != 1 || started != "2026-01-02T00:00:00Z" || !reflect.DeepEqual(m.pendingRestart(host.Name), pendingRestartState{}) {
-				t.Fatalf("bare recovery: err=%v kills=%d launches=%d pending=%+v", err, kills, launches, m.pendingRestart(host.Name))
-			}
-		})
+func TestRecoveryEntryBindingGuardsStoppedHubStart(t *testing.T) {
+	valid := false
+	launches := 0
+	refused := errors.New("entry changed before stopped start")
+	guard := func() error {
+		if !valid {
+			return refused
+		}
+		return nil
+	}
+	fr, ep := deployRunnerForFixture(t, "linux", "amd64", func(int) ([]byte, error) { return launchContract("original"), nil }, nil)
+	ep.stopped = true
+	ep.version = "original"
+	run := fr.runFn
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		if classifyRemote(argv) == opRelaunch {
+			launches++
+		}
+		return run(ctx, argv, stdin)
+	}
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "later-controller", sleep: func(context.Context, time.Duration) error { return nil }})
+	host, _ = m.reg.Get(host.Name)
+	recordConnectionOperations(t, m)
+	facts, err := m.preflight(t.Context(), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.RestartForOperation(t.Context(), registeredTestHost(t, m, host), facts, guard); !errors.Is(err, refused) || launches != 0 {
+		t.Fatalf("refused stopped start: err=%v launches=%d", err, launches)
+	}
+	valid = true
+	if _, err := m.RestartForOperation(t.Context(), registeredTestHost(t, m, host), facts, guard); err != nil || launches != 1 {
+		t.Fatalf("authorized stopped start: err=%v launches=%d", err, launches)
+	}
+	ch, err := m.ensureOnce(t.Context(), host, false)
+	if ch != nil {
+		defer func() { _ = ch.Close() }()
+	}
+	if err != nil || ch == nil || m.pendingRestart(host.Name).active() {
+		t.Fatalf("post-start attach: err=%v ch=%v pending=%+v", err, ch, m.pendingRestart(host.Name))
 	}
 }
 
@@ -396,14 +316,22 @@ func TestRecoveryEntryBindingReleasedAtTeardown(t *testing.T) {
 	for _, boundary := range []string{"remove-readd", "update", "close"} {
 		t.Run(boundary, func(t *testing.T) {
 			effects, validations := 0, 0
+			running := false
 			fr := deployRunner(t, func(int) ([]byte, error) { return launchContract("original"), nil }, func(int) ([]byte, error) {
+				if !running {
+					return nil, errors.New("stopped")
+				}
 				return []byte(`{"version":"original","mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":"2026-01-01T00:00:00Z"}`), nil
 			})
 			run := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-				if strings.Contains(strings.Join(argv, " "), "systemctl restart") {
+				if classifyRemote(argv) == opRelaunch {
 					effects++
-					return nil, errors.New("interrupted restart")
+					if effects == 1 {
+						return nil, errors.New("interrupted start")
+					}
+					running = true
+					return nil, nil
 				}
 				return run(ctx, argv, stdin)
 			}
@@ -434,6 +362,7 @@ func TestRecoveryEntryBindingReleasedAtTeardown(t *testing.T) {
 				t.Fatalf("teardown retained callback: err=%v pending=%+v", err, m.pendingRestart(host.Name))
 			}
 			before := validations
+			running = true
 			ch, err := m.Ensure(t.Context(), host.Name)
 			if ch != nil {
 				defer func() { _ = ch.Close() }()

@@ -491,10 +491,8 @@ func (m *Manager) ensureOnce(ctx context.Context, host hostreg.Host, explicit bo
 	if err := validateStartupContract(a.host.Name, a.facts); err != nil {
 		return nil, err
 	}
-	if pending := m.pendingRestart(a.host.Name); pending.selected == nil {
-		if err := pending.validateExecutable(a.host.Name, a.facts); err != nil {
-			return nil, err
-		}
+	if err := m.pendingRestart(a.host.Name).validateExecutable(a.host.Name, a.facts); err != nil {
+		return nil, err
 	}
 	if a.restart {
 		if err := a.runRestartLeg(); err != nil {
@@ -522,14 +520,13 @@ type ensureAttempt struct {
 	host     hostreg.Host
 	explicit bool
 
-	preflight            preflightResult
-	facts                Preflight
-	report               hubendpoint.Report
-	running              hubIdentity
-	runningKnown         bool
-	repairUnusableTarget bool
-	liveIncompatible     bool
-	deploy, restart      bool
+	preflight        preflightResult
+	facts            Preflight
+	report           hubendpoint.Report
+	running          hubIdentity
+	runningKnown     bool
+	liveIncompatible bool
+	deploy, restart  bool
 
 	// finish settles the durable operation record this attempt opened (nil when
 	// none is open). A deploy-only attempt settles it at the end of its deploy
@@ -582,14 +579,10 @@ func (a *ensureAttempt) collectFacts() error {
 		a.report, err = m.resolveHostEndpoint(probeCtx, a.host, a.facts)
 		cancelProbe()
 		if err != nil {
-			if m.pendingRestart(a.host.Name).selected != nil {
-				return fmt.Errorf("%w: %w", ErrRestart, err)
-			}
 			return err
 		}
 	}
 	a.running, a.runningKnown = identityFromReport(a.report)
-	a.repairUnusableTarget = a.facts.ExecutableMissing
 	return nil
 }
 
@@ -602,17 +595,9 @@ func (a *ensureAttempt) settlePending() error {
 		// retaining its deployment intent after AppWire verification.
 		return nil
 	}
-	var err error
 	if pending := m.pendingRestart(host.Name); pending.deployment {
 		if a.preflight.launchErr != nil && !facts.ExecutableMissing {
-			if pending.selected != nil {
-				probeCtx, cancelProbe := context.WithTimeout(a.ctx, m.opts.attemptLimit())
-				a.repairUnusableTarget, err = m.recordedTargetUnusable(probeCtx, host)
-				cancelProbe()
-			}
-			if err != nil || !a.repairUnusableTarget {
-				return a.preflight.launchErr
-			}
+			return a.preflight.launchErr
 		}
 		if !pending.needsDeployment(facts) && !pending.restart {
 			// An acknowledged write and matching label do not prove a usable
@@ -625,25 +610,9 @@ func (a *ensureAttempt) settlePending() error {
 			return ErrDeployDisabled
 		}
 	}
-	// A replacement can finish before its SSH reply is lost. Reconcile only
-	// independently proven successors before an unusable disk contract blocks
-	// attachment. Usable contracts retain the existing recorded recovery path.
-	// An unproven effect keeps every startup and recovery guard.
-	unusableStartup := a.preflight.launchErr != nil || validateStartupContract(host.Name, facts) != nil
-	if pending := m.pendingRestart(host.Name); pending.selected != nil && !pending.deployment && unusableStartup {
-		if err := checkSelectedRestartRegistration(host, pending.selected.host); err != nil {
-			return err
-		}
-		probeCtx, cancelProbe := context.WithTimeout(a.ctx, m.opts.attemptLimit())
-		_, complete, _ := m.proveSelectedRestartComplete(probeCtx, host, facts, pending)
-		cancelProbe()
-		if complete {
-			m.clearPendingRestart(host.Name)
-		}
-	}
 	// Settle against the intent recorded before the effect, never later disk
 	// facts. A changed file must not turn a failed deployment into a success.
-	if pending := m.pendingRestart(host.Name); a.runningKnown && pending.selected == nil && pending.completedBy(a.running, facts) {
+	if pending := m.pendingRestart(host.Name); a.runningKnown && pending.completedBy(a.running, facts) {
 		// A hub already serving exactly the expected build resolves whatever an
 		// earlier restart or start left outstanding; do not launch a second hub
 		// over it. A recorded START has no predecessor to exclude — bootstrapHub
@@ -723,11 +692,9 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 // and restart legs.
 func (a *ensureAttempt) decide() error {
 	m, host, facts := a.m, a.host, a.facts
-	// Only a positively incompatible live handshake authorizes updating an
-	// unclassified installation. All other management keeps the capability gate.
-	retainedRepair := m.pendingRestart(host.Name)
-	retainedReinstall := a.repairUnusableTarget && retainedRepair.deployment && retainedRepair.selected != nil && retainedRepair.needsDeployment(facts)
-	if !facts.ExecutableMissing && !a.liveIncompatible && !retainedReinstall {
+	// Every non-fresh management action requires a hub_endpoint_schema==1
+	// binary; older binaries return ErrEndpointMigration cleanly.
+	if !facts.ExecutableMissing && !a.liveIncompatible {
 		if err := endpointCapability(host, facts); err != nil {
 			if a.preflight.launchErr != nil {
 				return fmt.Errorf("%w: %w", err, a.preflight.launchErr)
@@ -780,9 +747,8 @@ func (a *ensureAttempt) runDeployLeg() error {
 	}
 	if !verified {
 		outcome, err = m.deploySelectedWithOutcome(deployCtx, host, a.facts, deployOpts{
-			realEndpointAuthority: a.liveIncompatible || (intent.deployment && intent.selected != nil),
-			record:                m.deploymentRecorder(host.Name, intent),
-			spec:                  spec,
+			record: m.deploymentRecorder(host.Name, intent),
+			spec:   spec,
 		})
 	}
 	cancelDeploy()
@@ -812,11 +778,6 @@ func (a *ensureAttempt) verifyRetainedChannelInstall(ctx context.Context, intent
 	}
 	if err := a.m.checkEffectBinding(intent.binding); err != nil {
 		return deployOutcome{}, false, err
-	}
-	if intent.selected != nil {
-		if err := checkSelectedRestartRegistration(a.host, intent.selected.host); err != nil {
-			return deployOutcome{}, false, err
-		}
 	}
 	probeHost := a.host
 	probeHost.EvenerPath = intent.installTarget
@@ -884,22 +845,12 @@ func (a *ensureAttempt) runRestartLeg() error {
 	}
 	m.stateEvent(host.Name, StateRestarting)
 	restartCtx, cancelRestart := context.WithTimeout(a.ctx, m.opts.deployLimit())
-	var restartErr error
-	if pending := m.pendingRestart(host.Name); pending.selected != nil && !a.runningKnown {
-		// A previous restart killed the old hub and left no listener. There is
-		// no hub to kill now, so complete the recorded restart instead.
-		restartErr = m.recoverSelectedRestart(restartCtx, host, facts, pending)
-	} else {
-		version, pin := expectedServedBuild(facts, m.opts.controllerVersion())
-		replaced := a.running
-		if pending.active() {
-			version, pin = pending.expectedVersion, pending.expectedGitSHA
-			if !pending.start {
-				replaced = pending.restartPredecessor(a.running)
-			}
-		}
-		restartErr = m.restartHub(restartCtx, host, facts, version, pin, replaced)
+	pending := m.pendingRestart(host.Name)
+	version, pin := expectedServedBuild(facts, m.opts.controllerVersion())
+	if pending.active() {
+		version, pin = pending.expectedVersion, pending.expectedGitSHA
 	}
+	restartErr := m.restartHub(restartCtx, host, facts, version, pin)
 	cancelRestart()
 	if restartErr != nil {
 		// The record stayed open through the leg, so the leg's failure is
@@ -939,7 +890,7 @@ func (a *ensureAttempt) bootstrapAndAttach() (*Channel, error) {
 	// attached-only) and only when this attempt would otherwise attach to an
 	// acceptable build: the terminal refusals above have already fired for a host
 	// that cannot be upgraded, so there is nothing worth starting.
-	if a.explicit && !a.runningKnown && !a.restart && m.pendingRestart(host.Name).selected == nil {
+	if a.explicit && !a.runningKnown && !a.restart {
 		m.stateEvent(host.Name, StateRestarting)
 		startCtx, cancelStart := context.WithTimeout(a.ctx, m.opts.deployLimit())
 		startVersion, startPin := facts.Version, ""
@@ -964,17 +915,8 @@ func (a *ensureAttempt) bootstrapAndAttach() (*Channel, error) {
 
 // bootstrapHub starts only an explicitly requested, resolver-verified stopped root.
 func (m *Manager) bootstrapHub(ctx context.Context, host hostreg.Host, facts Preflight, expectedVersion, expectedGitSHA string) error {
-	owner, err := m.resolveOwnedEndpoint(ctx, host, facts)
-	if err != nil {
-		return err
-	}
-	if owner.report.State != "stopped" {
-		return fmt.Errorf("%w: selected root is not stopped", errOwnerEvidence)
-	}
-	pending := m.setSelectedRestart(host, owner, "selected-start", expectedVersion, expectedGitSHA)
-	pending.start = true
-	m.storePendingRestart(host.Name, pending)
-	return m.recoverSelectedRestart(ctx, host, facts, pending)
+	_, err := m.startStoppedHub(ctx, host, facts, expectedVersion, expectedGitSHA, nil, true)
+	return err
 }
 
 // deployRequired reports whether a stopped installation needs this controller's
