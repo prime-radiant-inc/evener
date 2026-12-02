@@ -40,6 +40,30 @@ func writeItem(t testing.TB, candidates []appitempaging.TranscriptItemCandidate)
 	return appwire.ThreadItem{}
 }
 
+// watchDeliveryNotification is an oversized steering frame whose watch
+// delivery failed. The outline row carries a warning header, and a build under
+// the pre-fix projection stored the same frame's header as neutral.
+func watchDeliveryNotification() string {
+	frame := `<job-notification job_id="job_w" event="watch" job_type="watch" status="watch" reason="watch send failed: delivery_id=wd_w: child unreachable" output_bytes="0" watch_id="watch_w">
+Job job_w watch.
+</job-notification>
+`
+	return frame + strings.Repeat("w", 17<<10)
+}
+
+// notificationOutlineItem returns the outline row that carries notification
+// headers, which only an oversized steering body with notification markup has.
+func notificationOutlineItem(t testing.TB, candidates []appitempaging.TranscriptItemCandidate) appwire.ThreadItem {
+	t.Helper()
+	for _, candidate := range candidates {
+		if meta := candidate.Item.OutlineMeta; meta != nil && len(meta.NotificationHeaders) > 0 {
+			return candidate.Item
+		}
+	}
+	t.Fatal("no notification outline item")
+	return appwire.ThreadItem{}
+}
+
 // writtenSourceOf is the parse writtenSource (bodies.tsx) performs on
 // argumentsJson: a content string is a source, anything else a receipt.
 func writtenSourceOf(t testing.TB, item appwire.ThreadItem) (path, content string, ok bool) {
@@ -170,13 +194,16 @@ func TestWriteFileSourceAppearsForAcceptedAliases(t *testing.T) {
 
 // TestOldWriteSummaryTargetOutlineIsNeverServed pins the projectionID bump: a
 // sidecar built while a settled write_file's accepted aliases were not folded
-// into its summary target still holds that old target in its stored outline.
-// The schema and record layout are unchanged, so only the projection name tells
-// the two apart; a handle must rebuild rather than serve the stale target.
+// into its summary target still holds that old target in its stored outline,
+// and a sidecar built before a failed watch delivery toned warning still holds
+// a neutral header for it. The schema and record layout are unchanged, so only
+// the projection name tells the builds apart; a handle must rebuild rather
+// than serve the stale outline.
 func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 	contents := strings.Repeat("s", 3<<10)
 	aliases := `{"filename":"notes.txt","contents":"` + contents + `"}`
 	fx := writeFileFixture(aliases, new(result("write_1", "write_file", "wrote 3072 bytes to notes.txt")))
+	fx.lines = append(fx.lines, entryLine(steering(watchDeliveryNotification())))
 	path := writeFixture(t, fx)
 	original, err := os.ReadFile(path)
 	if err != nil {
@@ -193,7 +220,13 @@ func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 	if outlined.OutlineMeta == nil || outlined.OutlineMeta.SummaryTarget != "notes.txt" {
 		t.Fatalf("fresh outline target = %+v, want notes.txt", outlined.OutlineMeta)
 	}
+	freshNotification := notificationOutlineItem(t, fresh.Candidates)
+	assertWatchDeliveryWarning(t, "fresh", freshNotification.OutlineMeta)
 	full, err := x.CandidateAt(*outlined.Position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullNotification, err := x.CandidateAt(*freshNotification.Position)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,28 +245,39 @@ func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replaced := false
-	for slot := uint64(0); slot < x.items.n; slot++ {
-		buf, err := x.items.read(slot, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		record := decodeItem(buf)
-		if record.Entry != outlined.Position.Entry || record.Part != outlined.Position.Item {
-			continue
-		}
-		if record.Outline, err = x.outlines.put(planted); err != nil {
-			t.Fatal(err)
-		}
-		record.BodyBytes = uint32(old.BodyBytes)
-		if err := x.items.write(slot, encodeItemInto(make([]byte, itemRecordSize), record)); err != nil {
-			t.Fatal(err)
-		}
-		replaced = true
+	// The old build kept the pre-fix neutral header for the failed delivery.
+	oldNotification := apptranscript.StripToOutline(fullNotification.Item)
+	if oldNotification.OutlineMeta == nil || len(oldNotification.OutlineMeta.NotificationHeaders) != 1 {
+		t.Fatalf("planted notification outline = %+v", oldNotification.OutlineMeta)
 	}
-	if !replaced {
-		t.Fatal("no item record matched the write item")
+	oldNotification.OutlineMeta.NotificationHeaders[0].Tone = "neutral"
+	plantedNotification, err := json.Marshal(oldNotification)
+	if err != nil {
+		t.Fatal(err)
 	}
+	plant := func(position appwire.ThreadItemPosition, body []byte, bodyBytes int) {
+		for slot := uint64(0); slot < x.items.n; slot++ {
+			buf, err := x.items.read(slot, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := decodeItem(buf)
+			if record.Entry != position.Entry || record.Part != position.Item {
+				continue
+			}
+			if record.Outline, err = x.outlines.put(body); err != nil {
+				t.Fatal(err)
+			}
+			record.BodyBytes = uint32(bodyBytes)
+			if err := x.items.write(slot, encodeItemInto(make([]byte, itemRecordSize), record)); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		t.Fatalf("no item record at %+v", position)
+	}
+	plant(*outlined.Position, planted, old.BodyBytes)
+	plant(*freshNotification.Position, plantedNotification, oldNotification.BodyBytes)
 	x.meta.OutlineBytes = x.outlines.n
 	if err := x.writeMeta(); err != nil {
 		t.Fatal(err)
@@ -242,19 +286,21 @@ func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	rewriteMetaField(t, dir, "projection",
-		strconv.Quote("transcript-read-model-v18:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+		strconv.Quote("transcript-read-model-v19:"+schemaID+":format"+strconv.Itoa(formatVersion)))
 
 	reopened := openIndex(t, path, dir)
-	if reopened.rebuilds != 1 {
-		t.Fatalf("builds = %d, want the old-target sidecar rebuilt, not served", reopened.rebuilds)
-	}
 	window, err := reopened.Outline(10, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
+	rebuiltNotification := notificationOutlineItem(t, window.Candidates)
+	assertWatchDeliveryWarning(t, "rebuilt", rebuiltNotification.OutlineMeta)
 	outlined = writeItem(t, window.Candidates)
 	if outlined.OutlineMeta == nil || outlined.OutlineMeta.SummaryTarget != "notes.txt" {
 		t.Fatalf("rebuilt outline target = %+v, want notes.txt", outlined.OutlineMeta)
+	}
+	if reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the old-projection sidecar rebuilt, not served", reopened.rebuilds)
 	}
 	expanded, err := reopened.CandidateAt(*outlined.Position)
 	if err != nil {
@@ -269,5 +315,19 @@ func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 	}
 	if !bytes.Equal(after, original) {
 		t.Fatal("rebuild rewrote the authoritative transcript")
+	}
+}
+
+func assertWatchDeliveryWarning(t *testing.T, label string, meta *appwire.ThreadItemOutlineMeta) {
+	t.Helper()
+	if meta == nil || len(meta.NotificationHeaders) != 1 {
+		t.Fatalf("%s notification outline = %+v", label, meta)
+	}
+	header := meta.NotificationHeaders[0]
+	if header.Type != "watch" || header.Tone != "warning" {
+		t.Fatalf("%s watch delivery header = %+v, want type watch tone warning", label, header)
+	}
+	if meta.RoutineNotification == nil || !*meta.RoutineNotification {
+		t.Fatalf("%s routine flag = %v, want true", label, meta.RoutineNotification)
 	}
 }

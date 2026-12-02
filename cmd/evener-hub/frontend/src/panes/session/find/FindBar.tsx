@@ -14,7 +14,7 @@ function statusText(view: FindView): string {
     case "idle":
       return "";
     case "searching":
-      return "Searching older…";
+      return "Searching…";
     case "incomplete":
       return "Search incomplete";
     case "none":
@@ -82,6 +82,7 @@ export function FindBar({ view }: { view: FindView }) {
         data-find-position={view.position}
         data-find-count={view.count}
         data-find-more={view.moreHistory ? "true" : "false"}
+        aria-busy={view.status === "searching"}
         onKeyDown={onKeyDown}
       >
         <div className={styles.field}>

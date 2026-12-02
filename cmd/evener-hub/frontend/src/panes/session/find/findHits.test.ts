@@ -18,7 +18,7 @@ import {
   noteMermaidRender,
   resetMermaidRenderStateForTests,
 } from "../../../widgets/mermaid/renderState";
-import { findableItemIds, findHits, indexOfMatch, isOverlay } from "./findHits";
+import { findableItemIds, findHits, indexOfMatch, isOverlay, unsearchedBodyItems } from "./findHits";
 import { messageAsShown } from "./messageText";
 
 type ItemEntry = Extract<ProjectedEntry, { kind: "item" }>;
@@ -422,6 +422,40 @@ test("a redacted thought is searched by its rendered label and summaries", () =>
   expect(keys("**failed**")).toEqual([]);
   expect(keys("needle body")).toEqual(["r1"]);
   expect(keys("raw needle")).toEqual([]);
+});
+
+test("a critical command entry is searched by its summary and its body", () => {
+  const item = {
+    id: "c1",
+    turnId: "t1",
+    type: "commandExecution",
+    text: "",
+    toolName: "shell",
+    argumentsJSON: '{"command":"echo hi"}',
+    output: "the needle output",
+    status: "interrupted",
+  } as ItemModel;
+  const model = {
+    ref: "r",
+    turns: [{ id: "t1", status: "interrupted", items: [item] }],
+  } as unknown as ThreadModel;
+  // A custom vector that hides both tool detail levels keeps a terminal call
+  // visible as a critical row, with its own expandable body.
+  const noTools = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: false,
+    toolCalls: false,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: false,
+  });
+  const rows = transcriptRowsForProjection(projectThread(model, noTools));
+  expect(findHits(rows, "echo hi", { config: noTools })).toEqual([
+    { key: "c1", itemId: "c1", itemType: "commandExecution", rowIndex: 0, opens: ["summary:c1"] },
+  ]);
+  expect(findHits(rows, "needle output", { config: noTools })).toEqual([
+    { key: "c1", itemId: "c1", itemType: "commandExecution", rowIndex: 0, opens: ["c1"] },
+  ]);
 });
 
 test("an action is searched by its rationale and the hit opens its collapsed group", () => {
@@ -1153,4 +1187,123 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
       opensIgnoreBaseline: true,
     },
   ]);
+});
+
+/** A row for an outline item whose heavy body the hub left out. */
+function outlineEntry(id: string, itemNumber: number, fields: Partial<ItemModel> = {}): ProjectedEntry {
+  return {
+    kind: "item",
+    id,
+    turnId: "t1",
+    sourceIndex: itemNumber,
+    isMessage: true,
+    item: {
+      id,
+      turnId: "t1",
+      type: "agentMessage",
+      text: "a short preview",
+      transcriptKey: `key-${id}`,
+      position: { entry: 0, item: itemNumber },
+      bodyOmitted: true,
+      status: "completed",
+      ...fields,
+    } as ItemModel,
+  };
+}
+
+test("bodyFor reads the full text where the outline left only a preview", () => {
+  const rows = turnRows("t1", [outlineEntry("a1", 0)]);
+  const full = {
+    ...(rows[0] as Extract<TranscriptBodyRow, { kind: "item" }>).entry.item,
+    text: "the archive words",
+    bodyOmitted: false,
+  } as ItemModel;
+  // The preview does not hold the words, so nothing loaded matches yet.
+  expect(findHits(rows, "archive", { config: CHAT })).toEqual([]);
+  const hits = findHits(rows, "archive", {
+    config: CHAT,
+    bodyFor: (item) => (item.id === "a1" ? full : undefined),
+  });
+  expect(hits.map((hit) => hit.itemId)).toEqual(["a1"]);
+});
+
+test("a body read at an older version does not hide the newer rendered text", () => {
+  const rows = turnRows("t1", [outlineEntry("a1", 0, { bodyOmitted: false, text: "new output needle", version: 2 })]);
+  const stale = {
+    ...(rows[0] as Extract<TranscriptBodyRow, { kind: "item" }>).entry.item,
+    text: "old needle output",
+    bodyOmitted: false,
+    version: 1,
+  } as ItemModel;
+  // The row is already whole at version 2, so the stale supplied body is not
+  // laid over it and the current text still matches.
+  expect(
+    findHits(rows, "needle", {
+      config: CHAT,
+      bodyFor: () => stale,
+    }).map((hit) => hit.itemId),
+  ).toEqual(["a1"]);
+  // An omitted row at the newer version also refuses the older body.
+  const omitted = turnRows("t1", [outlineEntry("a1", 0, { version: 2 })]);
+  expect(findHits(omitted, "needle", { config: CHAT, bodyFor: () => stale })).toEqual([]);
+});
+
+test("unsearchedBodyItems counts outline bodies the view shows and no layer has read", () => {
+  const rows = turnRows("t1", [
+    outlineEntry("a1", 0),
+    {
+      kind: "thinking",
+      id: "r1",
+      turnId: "t1",
+      sourceIndex: 1,
+      live: false,
+      item: {
+        id: "r1",
+        turnId: "t1",
+        type: "reasoning",
+        text: "",
+        reasoningSummaries: [["a short thought preview"]],
+        transcriptKey: "key-r1",
+        position: { entry: 0, item: 1 },
+        bodyOmitted: true,
+        status: "completed",
+      } as ItemModel,
+    },
+    outlineEntry("x1", 2, { type: "commandExecution", toolName: "task_list" }),
+    outlineEntry("s1", 3, { type: "steering", steeringKind: "task-list" }),
+    outlineEntry("a2", 4),
+  ]);
+  // The task list and its steering kind render no row text, so their bodies
+  // are not words a match could land on. A body a layer already holds is read.
+  const hydrated = (item: ItemModel) =>
+    item.id === "a2" ? ({ ...item, text: "already here", bodyOmitted: false } as ItemModel) : undefined;
+  expect(
+    unsearchedBodyItems(rows, TOOLS, hydrated).map((pending) => [pending.itemId, pending.key, pending.rowIndex]),
+  ).toEqual([
+    ["a1", "key-a1", 0],
+    ["r1", "key-r1", 1],
+  ]);
+  // With thinking traces hidden the thought has no words on screen.
+  expect(unsearchedBodyItems(rows, CHAT, hydrated).map((pending) => pending.itemId)).toEqual(["a1"]);
+});
+
+test("an ordinary intent row is searchable from its outline, while a delegate brief still reads its body", () => {
+  const shell = intentEntry("c1", "list the sources");
+  const delegate = delegateAction("c2", "investigate the flaky test");
+  const entries = [
+    { ...shell, item: { ...shell.item, bodyOmitted: true } },
+    { ...delegate, item: { ...delegate.item, bodyOmitted: true } },
+  ] as IntentEntry[];
+  const group: TranscriptBodyRow = {
+    kind: "intentGroup",
+    id: "intent-group:intent:c1",
+    turn: { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel,
+    entries,
+    sourceTurnIndex: 0,
+    sourceTurnIndexes: [0],
+    sourceTurnIds: ["t"],
+  };
+  // The shell row's description is in the outline; its stripped output holds
+  // nothing Find searches. The delegate's brief can live in omitted arguments.
+  expect(unsearchedBodyItems([group], COLLAPSED_INTENT).map((pending) => pending.itemId)).toEqual(["c2"]);
 });

@@ -19,36 +19,22 @@
 test-web: web-preflight build-dev
 	@scripts/web/test-web.sh
 
-# test-web-browser runs the real browser-only frontend guards. They stay out
-# of test-web because jsdom cannot evaluate the CSS cascade or browser geometry.
-# The gate (`evener-dev dev web-browser-guards`, run from the prebuilt evener-dev
-# binary so an interrupt reaches it) runs every guard so one missing browser or
-# failing case does not hide the remaining guard's verdict; exit status is the
-# first nonzero one. BROWSER_GUARD_SHARD=<shard> runs one shard of the guards
-# instead, as each CI web-browser runner does.
-## The real browser-only frontend guards (layoutguard, overflowguard,
-## shellguard, spawnguard, transcriptscrollguard,
-## retirementguard, mermaidguard) plus the
-##   full-stack `web-skillguard` (TestSkillComposerBrowser behind the
-##   `browserguard` tag) that jsdom cannot evaluate.
-## proves: Headless Chrome evaluates real CSS geometry, the real Session
-##   reducer/tree, the real Spawn staging/breakpoint path, the real transcript
-##   scroll/jump-to-latest path, and the real selected-thread recovery contract
-##   when its daemon retires and is replaced; the skill guard additionally
-##   drives the production composer through a REAL hub and two REAL
-##   `evener serve` daemons with only the LLM provider scripted.
-## trigger: Required CI web job; local pre-merge on a Chrome-capable host.
-## requires: Chrome/Chromium and the Go toolchain (the gate is the prebuilt
-##   evener-dev); each guard gets a private process home,
-##   temporary/XDG roots, and a private browser profile. No WebKit/Safari
-##   runner. retirementguard also needs the Go toolchain: its npm script runs
-##   the isolated TestRetirementBrowser fixture, which starts the Hub and
-##   drives the guard against it. The skill guard also needs the Go toolchain
-##   and the built frontend, which this target builds first (`build-web`); the
-##   gate still builds one when the dist is missing.
-## fails-when: Any guard error, Vite failure, cleanup failure, or missing
-##   Chrome/Chromium is nonzero.
-test-web-browser: build-web build-dev
+# test-web-browser runs the Playwright E2E smoke suite against a real built
+# `evener hub` (serving embedded frontend/dist) and a scripted fakellm provider
+# started by `evener-dev dev web-e2e-server`.
+## The Playwright E2E smoke suite against a real built `evener hub` and
+## scripted `fakellm` provider.
+## proves: The built frontend, AppWire WebSocket protocol, real Chromium
+##   rendering, and `evener` daemon runtime integrate cleanly across core user
+##   journeys (session lifecycle, reload persistence, navigation, attachments,
+##   and desktop/mobile responsive layouts).
+## trigger: Required CI web job; local pre-merge on a Chromium-capable host.
+## requires: Go, Node 22+, frontend dependencies, and Playwright Chromium
+##   (`make web-preflight` then
+##   `(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)`).
+## fails-when: Any Playwright journey fails, reports runtime console/page
+##   errors, or cannot launch Chromium or the local hub server.
+test-web-browser: build-runtime
 	@scripts/web/test-web-browser.sh
 
 # The hub's runner-bound integration tests, outside the timing ratchet. The
@@ -254,8 +240,8 @@ test:
 ## trigger: Local pre-merge/post-merge; CI keeps equivalent checks in
 ##   separate named jobs.
 ## requires: Does not run fuzz search, race testing, provider calls, or
-##   browser guards; those have separate owners. The timing check reads the
-##   gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is
+##   browser E2E smoke tests; those have separate owners. The timing check reads
+##   the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is
 ##   strict where the ratchet's own policy is (CI) and warn-only on a local run;
 ##   a named per-test ceiling breach is nonzero there, while an
 ##   unnamed test over the flat ceiling only warns (#4601).

@@ -140,7 +140,7 @@ func TestPackageImportPathsCheckRejectsEveryPathSpelling(t *testing.T) {
 func TestPackageImportPathsCheckKeepsNativeOutOfTheWebTree(t *testing.T) {
 	files := cleanPackageImportTree()
 	files["mobile-native/src/newSession/reachesWeb.ts"] = "import { usePreview } from \"../../../cmd/evener-hub/frontend/src/panes/spawn/usePreview\";\n"
-	files["mobile-native/src/harness.test.ts"] = "import { fault } from \"../../cmd/evener-hub/frontend/scripts/retryguard/wireFault.mjs\";\n"
+	files["mobile-native/src/harness.test.ts"] = "import { loadPairingModules } from \"../../cmd/evener-hub/frontend/scripts/pairingModules.mjs\";\n"
 	files["cmd/evener-hub/frontend/src/local.ts"] = "import { x } from \"../../src/panes/x\";\n"
 	passed, output := runPackageImportCheck(t, packageImportFixture(t, files))
 	if passed {

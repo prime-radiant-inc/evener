@@ -267,6 +267,18 @@ func TestExtractOutlineMetaRecordedWatchDeliveries(t *testing.T) {
 	}{
 		{name: "job-watch-send", wantType: "watch", wantTone: "neutral", wantRoutine: true},
 		{name: "job-watch-exit-nonzero", wantType: "watch", wantTone: "neutral", wantRoutine: true},
+		// A failed delivery is a warning on the notification card, and the
+		// outline header must classify it the same way without clearing the
+		// routine flag: only an error tone marks a notification as failed.
+		{name: "job-watch-send-failed", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		{name: "job-watch-output-dropped", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		{name: "job-watch-attach-scan-skipped", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		{name: "job-watch-child-unreachable", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		{name: "job-watch-runaway-dropped", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		// The drain's fallback for an unreachable failed child is a job frame:
+		// its own failed status keeps the error tone and the routine flag
+		// clear, matching the clients' failed outcome.
+		{name: "job-record-child-unreachable-failed", wantType: "job", wantTone: "error", wantRoutine: false},
 		{name: "job-shell-completed", wantType: "job", wantTone: "success", wantRoutine: true},
 		{name: "job-shell-failed", wantType: "job", wantTone: "error", wantRoutine: false},
 		{name: "delegate-failed-unnamed", wantType: "delegate", wantTone: "error", wantRoutine: false},

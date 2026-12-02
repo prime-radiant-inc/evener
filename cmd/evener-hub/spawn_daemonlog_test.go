@@ -85,11 +85,46 @@ func TestSpawnBannerNamesTheDaemonLogFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawnDaemon: %v", err)
 	}
-	want := fmt.Sprintf("[hub] daemon session=033z7k96Nj0LLiLImAqa9s pid=%d log=%s\n",
-		entry.PID, filepath.Join(runDir, "logs", "daemon-033z7k96Nj0LLiLImAqa9s.log"))
+	want := fmt.Sprintf("[hub] daemon launch pid=%d\n[hub] daemon session=033z7k96Nj0LLiLImAqa9s pid=%d log=%s\n",
+		entry.PID, entry.PID, filepath.Join(runDir, "logs", "daemon-033z7k96Nj0LLiLImAqa9s.log"))
 	if hubLog.String() != want {
 		t.Fatalf("hub log:\n got %q\nwant %q", hubLog.String(), want)
 	}
+}
+
+// A daemon's PID must reach the hub log as soon as process start succeeds,
+// before rendezvous completes, so an interrupted harness or operator can still
+// observe and reap an in-flight launch even if rendezvous never arrives.
+func TestDaemonLaunchBannerWrittenBeforeRendezvous(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "run")
+	bin := filepath.Join(dir, "fake-evener-stall")
+	writeFakeEvener(t, bin, "#!/bin/sh\nexec sleep 30\n")
+
+	t.Run("spawn", func(t *testing.T) {
+		t.Parallel()
+		var hubLog bytes.Buffer
+		_, err := spawnDaemonWithProviderConfig(context.Background(), bin, runDir, hubcore.SpawnRequest{}, 150*time.Millisecond, &hubLog, nil)
+		if err == nil {
+			t.Fatal("expected stalled spawn to time out waiting for rendezvous")
+		}
+		if !strings.Contains(hubLog.String(), "[hub] daemon launch pid=") {
+			t.Fatalf("hub log missing pre-rendezvous launch banner:\n%q", hubLog.String())
+		}
+	})
+
+	t.Run("resume", func(t *testing.T) {
+		t.Parallel()
+		var hubLog bytes.Buffer
+		_, err := resumeDaemon(context.Background(), bin, runDir, hubcore.ResumeRequest{SessionID: "01JSTALL"}, 150*time.Millisecond, &hubLog)
+		if err == nil {
+			t.Fatal("expected stalled resume to time out waiting for rendezvous")
+		}
+		if !strings.Contains(hubLog.String(), "[hub] daemon launch pid=") {
+			t.Fatalf("hub log missing pre-rendezvous launch banner on resume:\n%q", hubLog.String())
+		}
+	})
 }
 
 // A resumed session keeps its id, so it keeps its log: the second run appends
@@ -109,7 +144,7 @@ func TestResumedDaemonAppendsToTheSessionsOwnLog(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resumeDaemon(%s): %v", said, err)
 		}
-		want := fmt.Sprintf("[hub] daemon session=01JRESUME pid=%d log=%s\n", entry.PID, logPath)
+		want := fmt.Sprintf("[hub] daemon launch pid=%d\n[hub] daemon session=01JRESUME pid=%d log=%s\n", entry.PID, entry.PID, logPath)
 		if hubLog.String() != want {
 			t.Fatalf("hub log after %s:\n got %q\nwant %q", said, hubLog.String(), want)
 		}

@@ -247,7 +247,7 @@ export default defineConfig({
     // runs with `node --test`. Vitest finds no suite in them, but loading one
     // still starts its node:test run, and the worker teardown that follows skips
     // its after hooks, so a bare `vitest run` leaked the processes they start.
-    exclude: [...configDefaults.exclude, "scripts/*.test.mjs"],
+    exclude: [...configDefaults.exclude, "scripts/*.test.mjs", "e2e/**"],
     // Node 26's experimental Web Storage global shadows jsdom's working
     // localStorage unless it is disabled in each Vitest worker.
     execArgv: ["--no-experimental-webstorage"],

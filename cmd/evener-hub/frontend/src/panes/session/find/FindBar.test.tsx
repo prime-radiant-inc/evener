@@ -64,3 +64,17 @@ test("each focus request focuses the field and selects its query", () => {
   expect(field.selectionStart).toBe(0);
   expect(field.selectionEnd).toBe(shown.query.length);
 });
+
+test("the bar says a search is unfinished and marks the one still reading bodies busy", () => {
+  const { rerender } = render(
+    <FindBar view={view({ status: "unsearched", position: 0, count: 0, moreHistory: true })} />,
+  );
+  const bar = screen.getByTestId("find-bar");
+  expect(bar.getAttribute("data-find-status")).toBe("unsearched");
+  expect(bar.getAttribute("data-find-more")).toBe("true");
+  expect(bar.getAttribute("aria-busy")).toBe("false");
+
+  rerender(<FindBar view={view({ status: "searching", position: 0, count: 0, moreHistory: true })} />);
+  expect(bar.getAttribute("data-find-status")).toBe("searching");
+  expect(bar.getAttribute("aria-busy")).toBe("true");
+});

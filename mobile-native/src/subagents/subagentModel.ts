@@ -19,6 +19,7 @@ import {
 	plainQuoteLine,
 	shellJobState,
 	spokenDuration,
+	statedIntentOf,
 	type ActivityDelegate,
 	type ActivityJob,
 	type ActivitySessionNode,
@@ -126,7 +127,7 @@ export function subtreeStopped(delegate: ActivityDelegate): boolean {
 export function subagentTitle(delegate: ActivityDelegate): string {
 	return (
 		delegate.name?.trim() ||
-		delegate.description?.trim() ||
+		statedIntentOf(delegate) ||
 		firstLine(delegate.task ?? "", 80) ||
 		delegate.child?.label.trim() ||
 		delegate.childRef
@@ -189,7 +190,7 @@ export function flattenActivity(tree: ActivityTree, coordinatorTitle: string): A
 				rows.push({
 					kind: "job",
 					id: job.jobId,
-					title: job.description.trim() || firstLine(job.command ?? "", 80) || job.jobId,
+					title: statedIntentOf(job) || firstLine(job.command ?? "", 80) || job.jobId,
 					...(owner === undefined ? {} : { owner }),
 					state: shellJobState(job),
 					job,

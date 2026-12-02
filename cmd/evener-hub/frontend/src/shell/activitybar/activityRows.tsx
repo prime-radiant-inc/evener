@@ -15,6 +15,7 @@ import {
   isFailedDelegateOutcome,
   jobIsFailed,
   jobStatusDisplay,
+  statedIntentOf,
   watchMeta,
   watchName,
 } from "@evener/appwire-client";
@@ -67,7 +68,7 @@ function RowStatus({ wireStatus }: { wireStatus: string }) {
 }
 
 export function delegateRowName(sub: SessionDelegate): string {
-  return sub.name?.trim() || sub.description || sub.task || sub.delegateId;
+  return sub.name?.trim() || statedIntentOf(sub) || sub.task || sub.delegateId;
 }
 
 export function AgentRow({
@@ -126,7 +127,7 @@ export function AgentRow({
 }
 
 export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () => void; now: number }) {
-  const description = job.description?.trim();
+  const description = statedIntentOf(job);
   const status = jobStatusDisplay(job.status, job.reason);
   const successful = job.terminal && job.status === "completed" && !jobIsFailed(job);
   const failed = jobIsFailed(job);

@@ -1,6 +1,6 @@
 # Frontend gates, toolchain pins, and AppWire imports
 
-This guide covers Biome, TypeScript typechecking, dependency preflights, JavaScript toolchain pinning, and `@evener/appwire-client` imports across `cmd/evener-hub/frontend`, `appwire-client/typescript`, and `mobile-native`. For UI component and token rules, see [design-system.md](design-system.md); for the broader test reliability policy, see [testing.md](testing.md).
+This guide covers Biome, TypeScript typechecking, dependency preflights, JavaScript toolchain pinning, and `@evener/appwire-client` imports across `cmd/evener-hub/frontend`, `appwire-client/typescript`, and `mobile-native`. For UI component and token rules, see [design-system.md](design-system.md); for the web unit and Playwright E2E playbook, see [web-testing.md](web-testing.md); for the broader test reliability policy, see [testing.md](testing.md).
 
 ## Git pre-commit hook
 
@@ -31,14 +31,12 @@ cd mobile-native && npm run format
 
 Before running `make test-web`, run `npx biome check --write` from `cmd/evener-hub/frontend` on every touched file under `src/` and `appwire-client/typescript`. CI enforces Biome formatting; avoid `noNonNullAssertion` and array-index-key violations.
 
-Files outside `src/` and `appwire-client/typescript`, such as the [`cmd/evener-hub/frontend/scripts/layoutguard`](../../cmd/evener-hub/frontend/scripts/layoutguard) harness HTML, deliberately reproduce component markup that trips accessibility lint rules. Leave those files untouched when an explicit-path Biome run reports out-of-scope violations.
-
 ## Running frontend gates and typecheck
 
 Always run `make` targets from the repository root. Running `make test-web` from `cmd/evener-hub/frontend` fails with `No rule to make target`. Run Biome from `cmd/evener-hub/frontend` in a subshell or return to the repository root before running `make`.
 
 - **`make test-web`** is the canonical frontend unit, typecheck, and Biome gate.
-- **`make test-web-browser`** runs real geometry and browser guards on Chrome-capable hosts.
+- **`make test-web-browser`** builds the runtime binaries and runs the Playwright E2E smoke suite against a real `evener hub` and scripted `fakellm` provider (see [web-testing.md](web-testing.md)).
 - **`npm run typecheck`** in `cmd/evener-hub/frontend` runs `tsc --noEmit --incremental false`. Vitest and `npm test` strip types with esbuild and skip typechecking, so a green Vitest run proves nothing about TypeScript types. Run `npm run typecheck` before claiming a frontend change typechecks.
 
 `npm run typecheck` reads `cmd/evener-hub/frontend/tsconfig.json`, whose `include` covers both `src` and `../../../appwire-client/typescript` in one program. It resolves the same file set as `tsc --noEmit -p tsconfig.json` from that directory; run `tsc --listFilesOnly` whenever you want to verify the exact resolved file list.

@@ -364,10 +364,10 @@ const SCAFFOLD_EVENT_KINDS = new Set([
   "memory-context",
 ]);
 
-/** Layers a resident body over an outline item without mutating either. */
-export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
-  const body = hydrator?.bodyFor(item);
-  if (body === undefined) return item;
+/** Layers a full body over its outline item without mutating either. The
+ * outline's identity and position stay authoritative; a running tool overlay
+ * keeps its live output, status, and images instead of the recorded snapshot. */
+export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemModel {
   const layered: ItemModel = {
     ...body,
     id: item.id,
@@ -388,6 +388,13 @@ export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | unde
     if (item.outputImages !== undefined) layered.outputImages = item.outputImages;
   }
   return layered;
+}
+
+/** Layers a resident body over an outline item without mutating either. */
+export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
+  const body = hydrator?.bodyFor(item);
+  if (body === undefined) return item;
+  return layerBodyOverOutline(item, body);
 }
 
 /** Layers resident bodies over a whole turn list, preserving untouched turns. */
@@ -434,6 +441,10 @@ export class BodyHydrator {
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
   readonly #listeners = new Set<() => void>();
+  // While a Find typing landing owns the view, every automatic body read stays
+  // local. Only an explicit step, gesture, or Find close releases them. See
+  // holdFetches.
+  #held = false;
   #bytes = 0;
   #inFlight = 0;
   #sequence = 0;
@@ -509,15 +520,34 @@ export class BodyHydrator {
     return this.#pins.get(category)?.has(transcriptKey) === true;
   }
 
+  /** While a Find keystroke lands, every automatic body read stays local: the
+   * outline preview shows and no items read fires. Explicit reader input
+   * releases the hold before its disclosure asks. */
+  holdFetches(): void {
+    this.#held = true;
+  }
+
+  releaseFetchHold(): void {
+    this.#held = false;
+    if (this.#pending.size > 0) this.#schedule();
+  }
+
   request(
     requests: readonly BodyHydrationRequest[],
     priority: BodyHydrationPriority = "visible",
     immediate = false,
   ): void {
     if (this.#closed || requests.length === 0) return;
+    // A mounted row whose disclosure opens by default asks at mount time, not
+    // from reader input. While a typing landing settles, those asks wait for
+    // the hold to expire instead of being dropped: the row would otherwise
+    // stay on its loading placeholder until it is remounted. A real disclosure
+    // action releases the hold first.
+    const held = this.#held;
+    const admitted = requests;
     if (priority !== "disclosure") this.#dropQueuedOverscan();
     let added = false;
-    for (const request of requests) {
+    for (const request of admitted) {
       const key = positionKey(request.position);
       const existing = this.#pending.get(key);
       if (existing !== undefined) {
@@ -538,6 +568,7 @@ export class BodyHydrator {
       added = true;
     }
     if (!added) return;
+    if (held) return;
     if (immediate) this.#flush();
     else this.#schedule();
   }
@@ -592,6 +623,12 @@ export class BodyHydrator {
     if (changed) this.#notify();
   }
 
+  /** Writes scanned bodies to the shared cache without adopting them, so a
+   * caller does not build its own encoding, fence, and write-admission path. */
+  offerToCache(items: readonly ItemModel[]): void {
+    this.#persist(items);
+  }
+
   /** Reclaims resident bodies not pinned by an active write or disclosure. */
   evictUnpinned(): void {
     let changed = false;
@@ -643,6 +680,7 @@ export class BodyHydrator {
 
   #flush(): void {
     if (this.#closed) return;
+    if (this.#held) return;
     while (this.#inFlight < this.#maxConcurrent) {
       const batch = this.#takeBatch();
       if (batch.length === 0) return;

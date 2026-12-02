@@ -37,3 +37,28 @@ export function useComposerTyping(focus: ComposerFocus): boolean {
 	const focused = useSyncExternalStore(focus.subscribe, focus.getSnapshot);
 	return useKeyboardShown() && focused;
 }
+
+/** How far the software keyboard covers the bottom of the window: the Duo
+ * edge rail adds this to its bottom offset so the composer's keyboard cannot
+ * bury its controls, the way the Home Screen gutter lifts by its
+ * `--keyboard-inset`. */
+export function useKeyboardInset(): number {
+	// A layout that mounts with the keyboard already up — folding a Duo to
+	// the cover keeps the keyboard open across the layout switch — starts
+	// from the keyboard's current frame, the way useKeyboardShown starts
+	// from Keyboard.isVisible().
+	const [inset, setInset] = useState(() => Keyboard.metrics()?.height ?? 0);
+	useEffect(() => {
+		const ios = Platform.OS === "ios";
+		const subscriptions = [
+			Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", (event) =>
+				setInset(event.endCoordinates.height),
+			),
+			Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", () => setInset(0)),
+		];
+		return () => {
+			for (const subscription of subscriptions) subscription.remove();
+		};
+	}, []);
+	return inset;
+}

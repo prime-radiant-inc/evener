@@ -1,11 +1,10 @@
-import { useNavigation } from "@react-navigation/native";
-import type { NativeStackHeaderItemButton, NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { type SFSymbol, SymbolView } from "expo-symbols";
-import { useLayoutEffect } from "react";
+import { memo, useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { GlassControlGroup } from "../design/GlassControlGroup";
 import { type Palette, radius } from "../design/tokens";
-import type { Routes } from "../screens";
+import { allowFontScaling } from "../ui";
+import { useKeyboardInset } from "../useKeyboardShown";
 
 export interface SessionHeaderState {
 	id: string;
@@ -58,23 +57,16 @@ const controls = {
 	overview: { action: "overview", ...readerControls.overview },
 	open: { action: "open", ...readerControls.sessions },
 	board: { action: "board", ...readerControls.sessions, label: "Board" },
-	hideSessions: { action: "close", ...readerControls.sessions, label: "Hide Sessions" },
-	hideOverview: { action: "close", ...readerControls.overview, label: "Hide Overview" },
 	newSession: { action: "newSession", symbol: "plus", label: "New session" },
 	hubs: { action: "hubs", symbol: "server.rack", label: "Hubs on this iPhone" },
 	settings: { action: "settings", symbol: "gearshape", label: "Settings" },
 } as const satisfies Record<string, { action: string; symbol: SFSymbol; label: string }>;
 type EdgeControl = keyof typeof controls;
-export type EdgeAction = (typeof controls)[EdgeControl]["action"];
+/** The bridge actions a control can dispatch. `close` belongs to the drawer
+ * and Overview toggles while their surface is open; no control carries it as
+ * its own action. */
+export type EdgeAction = (typeof controls)[EdgeControl]["action"] | "close";
 
-const listTrailing = ["newSession", "hubs", "settings"] as const;
-const inspectionActions = ["find", "overview"] as const;
-const inspectionBackActions = ["back", "find", "overview"] as const;
-const overviewTrailing = ["hideOverview"] as const;
-const backTrailing = ["back"] as const;
-const backSearchTrailing = ["back", "search"] as const;
-const searchTrailing = ["search"] as const;
-const emptyTrailing = [] as const;
 export type SessionsToolbar =
 	| { id: string; mode: "list" }
 	| { id: string; mode: "launcher"; search?: boolean }
@@ -88,109 +80,207 @@ export type SessionsToolbar =
 			search?: boolean;
 	  };
 
-interface HeaderProps {
-	header: SessionHeaderState;
-	palette: Palette;
-	onAction(id: string, action: HeaderAction): void;
-}
+/** Where the badge's display caps, the same place the web Badge widget caps
+ * (its COUNT_CAP), so the pill keeps a fixed footprint while the spoken
+ * label carries the true count. */
+const COUNT_CAP = 99;
 
-function navigationTrailing(back: boolean, search: boolean): readonly EdgeControl[] {
-	if (back && search) return backSearchTrailing;
-	if (back) return backTrailing;
-	if (search) return searchTrailing;
-	return emptyTrailing;
-}
-
-function edgeControls(
-	header: SessionHeaderState | null,
-	toolbar: SessionsToolbar | null,
-): { leading: EdgeControl | null | undefined; trailing: readonly EdgeControl[]; needsYou: number } {
-	if (!toolbar)
-		return {
-			leading: header?.leading,
-			trailing: header?.back ? inspectionBackActions : inspectionActions,
-			needsYou: header?.needsYou ?? 0,
-		};
-	if (toolbar.mode === "overview")
-		return { leading: "sessions", trailing: overviewTrailing, needsYou: toolbar.needsYou };
-	if (toolbar.mode === "list") return { leading: "hideSessions", trailing: listTrailing, needsYou: 0 };
-	if (toolbar.mode === "launcher")
-		return { leading: "open", trailing: toolbar.search ? searchTrailing : emptyTrailing, needsYou: 0 };
-	return {
-		leading: toolbar.destination,
-		trailing: navigationTrailing(toolbar.back, toolbar.search === true),
-		needsYou: toolbar.needsYou,
-	};
+function badgeCount(count: number): string {
+	return count > COUNT_CAP ? `${COUNT_CAP}+` : String(count);
 }
 
 function headerControl(control: EdgeControl, needsYou: number) {
 	const { action, symbol, label } = controls[control];
 	const count = action === "sessions" || action === "open" || action === "board" ? needsYou : 0;
 	const spoken = count ? `${label}, ${count} ${count === 1 ? "needs" : "need"} you` : label;
-	return { action, symbol, label, count, spoken };
+	return { symbol, count, spoken };
 }
+
+/** One control of the header's shared glyph buttons: the SF Symbol, its
+ * spoken label, the needs-you count riding the control's corner, and, for a
+ * surface toggle, the pressed state the Home Screen gutter shows on the
+ * same slot. Memoized on stable props (the bridge's id and action travel as
+ * primitives beside the stable dispatch callback), so the rail and header
+ * re-render only when something they show changes. */
+const GlyphControl = memo(function GlyphControl({
+	symbol,
+	spoken,
+	count,
+	pressed,
+	palette,
+	id,
+	action,
+	onAction,
+}: {
+	symbol: SFSymbol;
+	spoken: string;
+	count: number;
+	/** A toggle slot carries this even while closed, so its state reads like
+	 * the web's aria-pressed toggle; momentary actions leave it unset. */
+	pressed?: boolean;
+	palette: Palette;
+	id: string | null;
+	action: EdgeAction;
+	onAction(id: string | null, action: EdgeAction): void;
+}) {
+	return (
+		<Pressable
+			accessibilityRole="button"
+			accessibilityLabel={spoken}
+			accessibilityState={pressed === undefined ? undefined : { selected: pressed }}
+			accessibilityShowsLargeContentViewer
+			accessibilityLargeContentTitle={spoken}
+			onPress={() => onAction(id, action)}
+			style={({ pressed: down }) => [
+				styles.button,
+				pressed ? [styles.toggle, { backgroundColor: palette.pressed }] : null,
+				{ opacity: down ? 0.55 : 1 },
+			]}
+		>
+			<SymbolView name={symbol} size={19} weight="semibold" tintColor={palette.inkHi} />
+			{count > 0 && (
+				<Text
+					allowFontScaling={allowFontScaling}
+					style={[styles.badge, { color: palette.attentionInk, backgroundColor: palette.attentionBg }]}
+				>
+					{badgeCount(count)}
+				</Text>
+			)}
+		</Pressable>
+	);
+});
+
+/** One slot of the Duo edge rail: the control it renders and — for a surface
+ * toggle — whether that surface is open. A toggle carries its closed state
+ * too, the way the Home Screen gutter's aria-pressed toggle does; momentary
+ * actions leave it unset. An open toggle dispatches the bridge's close
+ * action while keeping its own icon and label. */
+interface RailSlot {
+	control: EdgeControl;
+	pressed: boolean | undefined;
+}
+
+function slot(control: EdgeControl, pressed?: boolean): RailSlot {
+	return { control, pressed };
+}
+
+function slotAction({ control, pressed }: RailSlot): EdgeAction {
+	return pressed ? "close" : controls[control].action;
+}
+
+/** The Duo edge rail's slots, top to bottom — the same order the Home Screen
+ * `EdgeGutterRail` renders: the Sessions/Board toggle stays bottom-most
+ * across every mode, Overview stacks directly above it in conversation and
+ * Overview modes, Search above that, and Back on top. */
+function edgeRail(
+	header: SessionHeaderState | null,
+	toolbar: SessionsToolbar | null,
+): { slots: RailSlot[]; needsYou: number } {
+	if (!toolbar) {
+		const slots: RailSlot[] = [];
+		if (header?.back || header?.leading === "back") slots.push(slot("back"));
+		slots.push(slot("find"), slot("overview", false));
+		if (header?.leading === "sessions") slots.push(slot("sessions", false));
+		return { slots, needsYou: header?.needsYou ?? 0 };
+	}
+	if (toolbar.mode === "overview")
+		return { slots: [slot("overview", true), slot("sessions", false)], needsYou: toolbar.needsYou };
+	if (toolbar.mode === "list")
+		return {
+			slots: [slot("newSession"), slot("hubs"), slot("settings"), slot("sessions", true)],
+			needsYou: 0,
+		};
+	if (toolbar.mode === "launcher")
+		return { slots: [...(toolbar.search ? [slot("search")] : []), slot("open", false)], needsYou: 0 };
+	const slots: RailSlot[] = [];
+	if (toolbar.back) slots.push(slot("back"));
+	if (toolbar.search) slots.push(slot("search"));
+	if (toolbar.destination) slots.push(slot(toolbar.destination, false));
+	return { slots, needsYou: toolbar.needsYou };
+}
+
+/** The rail's spacing above whatever it must clear — the Home Screen
+ * gutter's own `--space-3`, added on top of the window's bottom safe-area
+ * inset or the keyboard's lift. */
+const RAIL_BOTTOM_INSET = 12;
 
 export function EdgeSessionToolbar({
 	header,
 	sessionsToolbar,
 	palette,
+	edge,
+	glass,
+	bottomInset,
 	onAction,
 }: {
 	header: SessionHeaderState | null;
 	sessionsToolbar: SessionsToolbar | null;
 	palette: Palette;
+	/** The reserved side edge the rail owns: which side of the screen, and
+	 * the safe-area inset width it may span. */
+	edge: { side: "left" | "right"; width: number };
+	glass: boolean;
+	/** The window's bottom safe-area inset: with the keyboard dismissed the
+	 * rail clears the home-indicator band by it, the way the Home Screen
+	 * rail reads --dock-clearance; the keyboard's lift replaces it while
+	 * typing. */
+	bottomInset: number;
 	onAction(id: string | null, action: EdgeAction): void;
 }) {
 	const id = sessionsToolbar?.id ?? header?.id ?? null;
-	const { leading, trailing, needsYou } = edgeControls(header, sessionsToolbar);
-	const navigation = useNavigation<NativeStackNavigationProp<Routes, "Workspace">>();
-	useLayoutEffect(() => {
-		function button(control: EdgeControl): NativeStackHeaderItemButton {
-			const { action, symbol, label, spoken, count } = headerControl(control, needsYou);
-			return {
-				type: "button",
-				label,
-				accessibilityLabel: spoken,
-				icon: { type: "sfSymbol", name: symbol },
-				badge: count ? { value: count } : undefined,
-				onPress: () => onAction(id, action),
-			};
-		}
-		navigation.setOptions({
-			headerShown: true,
-			headerTransparent: true,
-			headerBackVisible: false,
-			// The session title belongs to its reader column when the buttons move to the edge.
-			headerTitle: "",
-			headerStyle: { backgroundColor: "transparent" },
-			headerTintColor: palette.inkHi,
-			unstable_headerLeftItems: () => (leading ? [button(leading)] : []),
-			unstable_headerRightItems: () => trailing.map(button),
-		});
-	}, [id, leading, trailing, needsYou, palette.inkHi, onAction, navigation]);
-	useLayoutEffect(() => () => navigation.setOptions({ headerShown: false }), [navigation]);
-	return null;
+	const { slots, needsYou } = useMemo(() => edgeRail(header, sessionsToolbar), [header, sessionsToolbar]);
+	const keyboardInset = useKeyboardInset();
+	return (
+		<View
+			testID="native-edge-rail"
+			pointerEvents="box-none"
+			style={[
+				styles.rail,
+				edge.side === "left" ? styles.railLeft : styles.railRight,
+				{ width: edge.width, bottom: RAIL_BOTTOM_INSET + Math.max(bottomInset, keyboardInset) },
+			]}
+		>
+			<GlassControlGroup vertical glass={glass} palette={palette}>
+				{slots.map((rail) => {
+					const { symbol, count, spoken } = headerControl(rail.control, needsYou);
+					return (
+						<GlyphControl
+							key={rail.control}
+							symbol={symbol}
+							spoken={spoken}
+							count={count}
+							pressed={rail.pressed}
+							palette={palette}
+							id={id}
+							action={slotAction(rail)}
+							onAction={onAction}
+						/>
+					);
+				})}
+			</GlassControlGroup>
+		</View>
+	);
+}
+
+interface HeaderProps {
+	header: SessionHeaderState;
+	palette: Palette;
+	onAction(id: string, action: HeaderAction): void;
 }
 
 export function SessionHeader({ header, glass, palette, onAction }: HeaderProps & { glass: boolean }) {
 	function control(action: HeaderAction) {
 		const { symbol, count, spoken } = headerControl(action, header.needsYou);
 		return (
-			<Pressable
-				accessibilityRole="button"
-				accessibilityLabel={spoken}
-				accessibilityShowsLargeContentViewer
-				accessibilityLargeContentTitle={spoken}
-				onPress={() => onAction(header.id, action)}
-				style={({ pressed }) => [styles.button, { opacity: pressed ? 0.55 : 1 }]}
-			>
-				<SymbolView name={symbol} size={19} weight="semibold" tintColor={palette.inkHi} />
-				{count > 0 && (
-					<Text style={[styles.badge, { color: palette.attentionInk, backgroundColor: palette.attentionBg }]}>
-						{count}
-					</Text>
-				)}
-			</Pressable>
+			<GlyphControl
+				symbol={symbol}
+				spoken={spoken}
+				count={count}
+				palette={palette}
+				id={header.id}
+				action={action}
+				onAction={onAction}
+			/>
 		);
 	}
 	let leadingMark: React.ReactNode = null;
@@ -270,9 +360,39 @@ const styles = StyleSheet.create({
 		justifyContent: "center",
 		minWidth: 44,
 		minHeight: 44,
-		flexDirection: "row",
-		gap: 3,
 		paddingHorizontal: 9,
 	},
-	badge: { fontSize: 12, fontWeight: "700", borderRadius: radius.capsule, overflow: "hidden", paddingHorizontal: 4 },
+	// A pressed surface toggle: the pressed wash the web shows on the same
+	// slot — distinct from the opaque group's inset fill, so the selection
+	// stays visible under Reduce Transparency. No overflow clipping, so the
+	// corner badge still overhangs.
+	toggle: { borderRadius: radius.capsule },
+	// The Duo edge rail: pinned to the bottom of the reserved side edge, the
+	// native twin of the Home Screen EdgeGutterRail (edgeGutterRail.module.css):
+	// one vertical cluster centered within the side gutter's width.
+	rail: {
+		position: "absolute",
+		alignItems: "center",
+	},
+	railLeft: { left: 0 },
+	railRight: { right: 0 },
+	// The needs-you count rides the control's top-right corner the way the
+	// web IconButton's badge does (iconbutton.module.css .badgedButton): a
+	// 20px capsule overhanging the button frame, not the glyph box and not
+	// an inline pill that widens the control.
+	badge: {
+		position: "absolute",
+		top: -4,
+		right: -4,
+		minWidth: 20,
+		height: 20,
+		alignItems: "center",
+		justifyContent: "center",
+		paddingHorizontal: 4,
+		borderRadius: radius.capsule,
+		overflow: "hidden",
+		fontSize: 12,
+		fontWeight: "500",
+		fontVariant: ["tabular-nums"],
+	},
 });

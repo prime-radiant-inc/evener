@@ -46,12 +46,26 @@ Triage every finding from evidence rather than reflex:
 Keep review fixes proportional to the change and avoid designing for speculative future cases nobody reported:
 
 - **Blocking findings (medium or above):** every valid finding at medium severity or higher blocks merge until fixed. Refute wrong findings with evidence.
-- **Non-blocking findings:** fix a non-blocking finding in the PR only when it invalidates the change's own behavior, even when the fix looks small and local. File every other real finding as an issue.
-- **Size budget:** the filing default applies only while the PR stays inside the size budget Jesse set (default: a couple hundred production lines). Escalate to Jesse if a PR outgrows its budget or review rounds instead of absorbing more findings.
+- **Non-blocking findings (drop by default):** fix a non-blocking finding in the PR only when it invalidates the change's own behavior, even when the fix looks small and local. Drop cosmetic, speculative, and un-reproduced findings by default instead of turning them into backlog noise; file an unfixed non-blocking finding only when it meets all three criteria below.
+- **Size budget:** keep each PR inside the size budget Jesse set (default: a couple hundred production lines). Escalate to Jesse if a PR outgrows its budget or review rounds instead of absorbing more findings.
 - **New machinery:** a finding whose fix requires new machinery is a scope decision for Jesse at any severity, never an automatic review-round addition.
 - **Round-five stop check:** if findings are still arriving at round five, re-verify the root diagnosis against current `main` and bring the scope to Jesse. A growing round count on a large diff signals a design issue rather than polish.
 
-Before enqueuing a PR, search existing GitHub issues and file every real unfixed finding in this repository with five details: location, trigger, impact, why it was left unfixed, and a link to the PR. Refuted findings receive the refutation comment and no issue. Because this repository is public, never file details of an exploitable security issue publicly; raise security problems directly with the developer.
+### When an unfixed finding earns a GitHub issue
+
+File an issue for an unfixed non-blocking finding **only** when all three hold:
+
+1. **Concrete consequence:** the finding names a user-visible defect, data or work loss, crash/hang, broken contract, or real operational cost verified against current code.
+2. **Reachable trigger:** you can point to a realistic path that hits it (not an un-reproduced theoretical race or a multi-step sequence with no user harm). If a reviewer claims a crash window or subtle bug without a reproducer, verify with a minimal probe or drop it.
+3. **Outside over-engineering excess families:** do **not** file issues for:
+   - cosmetic, style, naming, comment, or style-only cleanup nits with no measured operational cost;
+   - speculative abstractions for future callers or hypothetical next variants (unifying two or three small switches, policy bags over a tiny closed union, meta-frameworks for "the next kind");
+   - widening production wire, trace, or config schemas solely to shield a test script or pamper a rare edge case;
+   - tests of test harnesses, unobserved theoretical guard windows, or extra machinery around one-time legacy migration paths;
+   - unprofiled micro-optimizations (extra syscalls or a few bytes on a cold path with no measured bottleneck) or wording polish on rare error templates;
+   - refuted findings (post the refutation comment on the PR and file nothing).
+
+Before opening any issue, search open GitHub issues by symbol, file, and mechanism; if one already tracks the same mechanism, comment there instead of opening a duplicate. When an issue is warranted, include five details: location, reachable trigger, concrete impact, why it was left out of the PR (naming the simplest alternative if a fix would add machinery), and a link to the PR. Because this repository is public, never file details of an exploitable security issue publicly; raise security problems directly with the developer.
 
 ## Merging through the merge queue
 

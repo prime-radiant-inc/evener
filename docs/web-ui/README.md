@@ -491,8 +491,6 @@ cached grid dimensions cannot enlarge the document during a native window resize
 Dockview still owns layout and resize observation. Populated floating windows
 keep their placement, permitted overhang and native pointer input, including
 input outside the workspace bounds. The integration does not clip those windows.
-The [shell guard](../../cmd/evener-hub/frontend/scripts/shellguard/run.mjs)
-checks native resize and real floating-window preservation in Chrome.
 
 ## Exited-session controls
 

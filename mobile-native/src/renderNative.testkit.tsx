@@ -114,16 +114,24 @@ export const systemGlass = (() => {
 
 /** The software keyboard as React Native's Keyboard module reports it: a
  * screen subscribes through Keyboard.addListener, and a test raises or lowers
- * it with show() and hide(). */
+ * it with show() and hide(). The show events carry the keyboard's height
+ * the way RN's do (endCoordinates), so layouts that lift clear of it can be
+ * driven like the real thing. */
 export const keyboard = (() => {
-	const listeners = new Map<string, Set<() => void>>();
-	const emit = (event: string) => {
-		for (const listener of listeners.get(event) ?? []) listener();
+	const listeners = new Map<string, Set<(event: { endCoordinates: { height: number } }) => void>>();
+	const emit = (event: string, shown = 291) => {
+		for (const listener of listeners.get(event) ?? []) listener({ endCoordinates: { height: shown } });
 	};
 	let visible = false;
+	let height = 0;
 	return {
 		get visible() {
 			return visible;
+		},
+		/** The keyboard's current frame as React Native's Keyboard.metrics()
+		 * reports it: the height of the last show, gone once it hides. */
+		metrics() {
+			return visible ? { height } : undefined;
 		},
 		/** How many listeners are subscribed to `event`. */
 		listening(event: string) {
@@ -133,25 +141,28 @@ export const keyboard = (() => {
 		 * left behind can't carry keyboard state into the next test. */
 		reset() {
 			visible = false;
+			height = 0;
 			listeners.clear();
 		},
 		/** Sends one Keyboard event on its own, as a platform would. */
 		emit,
-		addListener(event: string, listener: () => void) {
+		addListener(event: string, listener: (event: { endCoordinates: { height: number } }) => void) {
 			const set = listeners.get(event) ?? new Set();
 			set.add(listener);
 			listeners.set(event, set);
 			return { remove: () => set.delete(listener) };
 		},
-		show() {
+		show(shown = 291) {
 			visible = true;
-			emit("keyboardWillShow");
-			emit("keyboardDidShow");
+			height = shown;
+			emit("keyboardWillShow", shown);
+			emit("keyboardDidShow", shown);
 		},
 		hide() {
 			visible = false;
-			emit("keyboardWillHide");
-			emit("keyboardDidHide");
+			height = 0;
+			emit("keyboardWillHide", 0);
+			emit("keyboardDidHide", 0);
 		},
 	};
 })();
@@ -323,6 +334,7 @@ export function nativeModuleMock() {
 			addListener: keyboard.addListener,
 			dismiss: vi.fn(() => keyboard.hide()),
 			isVisible: () => keyboard.visible,
+			metrics: () => keyboard.metrics(),
 		},
 		KeyboardAvoidingView,
 		Modal: "Modal",

@@ -3537,4 +3537,77 @@ describe("outline midpoint prefetch", () => {
       external.restore();
     }
   });
+
+  test("a held place keeps the midpoint prefetch local until the reader moves", async () => {
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 24 }, () => 5000),
+    }));
+    try {
+      const reads: Array<{ cursor?: string }> = [];
+      connectReadyFakeClient((fake) => {
+        fake.scriptHandshake({
+          serverInfo: { name: "outline-fake", version: "0.0.0" },
+          protocolVersion: 1,
+          sourceId: "outline-test",
+          features: {
+            threadList: false,
+            threadTurnsList: true,
+            turnStart: false,
+            turnSteer: false,
+            threadClear: false,
+            threadShutdown: false,
+            forkFromTurn: false,
+            tasks: false,
+            transcriptList: false,
+            modelList: false,
+            directoryComplete: false,
+            auth: false,
+            historyOutlineV1: true,
+          },
+        } as never);
+        fake.on("thread/read", () => initialRead());
+        fake.on("thread/turns/list", (params) => {
+          reads.push(params as { cursor?: string });
+          return olderRead();
+        });
+      });
+      await threadsStore.getState().ensureThread(REF);
+      const model = threadsStore.getState().threads.get(REF);
+      if (model === undefined) throw new Error("the outline thread did not hydrate");
+      const listRef = createRef<VirtualListHandle>();
+      const props = {
+        model,
+        config: preset("chat"),
+        surface: "live",
+        disclosureScope: "live:midpoint-held",
+        hydrator: outlineHydratorFor(REF),
+        listRef,
+      } as const;
+      const view = render(<TranscriptBody {...props} holdsPlace />);
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+
+      // A held place near the oldest chunk's midpoint is where Find or a jump
+      // put the reader, not a place they scrolled to.
+      await act(async () => {
+        port.scrollTop = 1;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      expect(reads.some((read) => read.cursor === "cursor-1")).toBe(false);
+
+      // The reader moves, which lifts the hold in the real flow.
+      await act(async () => {
+        view.rerender(<TranscriptBody {...props} holdsPlace={false} />);
+      });
+      await act(async () => external.notify());
+      await waitFor(() => expect(reads.some((read) => read.cursor === "cursor-1")).toBe(true));
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
 });

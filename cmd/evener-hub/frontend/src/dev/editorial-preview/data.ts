@@ -169,7 +169,7 @@ const parentItems: ThreadItem[] = [
     // payloads keep the whole sample under read_file's 8,000-char retention
     // budget (the shared @evener/appwire-client TOOL_BODY_MAX_CHARS) so no head is elided: the
     // click-to-reveal scenario exposes the long line whole
-    // (docs/web-ui/editorial-preview.md, scripts/editorial-preview-browser.mjs).
+    // (docs/web-ui/editorial-preview.md).
     Array.from(
       { length: 160 },
       (_, i) => `${i + 1}\tconst fixtureLine${i + 1} = "${i === 30 ? "long-path/".repeat(90) : `evidence ${i + 1}`}";`,

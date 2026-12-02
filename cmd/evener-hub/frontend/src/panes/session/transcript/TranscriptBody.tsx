@@ -496,7 +496,16 @@ export function TranscriptBody({
     // live surface anchors to the end after mount, so only a reader who has
     // moved the port can be said to be reading at the midpoint.
     const port = listRef?.current?.getScrollElement();
-    if (listRef?.current?.isLayoutCurrent() === true && port !== null && port !== undefined && port.scrollTop > 0) {
+    // A place Find or another jump placed the reader at is not history they
+    // scrolled into: a programmatic landing near the oldest chunk's midpoint
+    // must not page older turns. The hold lifts when the reader moves.
+    if (
+      !holdsPlace &&
+      listRef?.current?.isLayoutCurrent() === true &&
+      port !== null &&
+      port !== undefined &&
+      port.scrollTop > 0
+    ) {
       prefetchOlderOutlineAtMidpoint(sessionRef ?? model.ref, model, firstVisiblePosition(rows, range.startIndex));
     }
     if (hydrator === undefined) return;

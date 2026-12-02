@@ -18,8 +18,7 @@ npm ci
 Check that 5197 is free before launch; `--strictPort` fails rather than changing the
 URL. Parent owns the final detached process, launch log, listener/PID verification
 and teardown of its obsolete preview. Expected landing URL: **http://m5:5197/**.
-A phone may use the same host/port. This lane's browser runner starts and stops its
-own private Vite and Chrome; it never uses shared Chrome or a live service.
+A phone may use the same host/port.
 
 The dedicated Vite config explicitly removes the **resolved** inherited proxy,
 limits filesystem serving to this frontend (including its own `npm ci` install),
@@ -57,32 +56,13 @@ pane comparison. Automation is not the still-separate hands-on panel endorsement
 ```sh
 npx vitest run src/dev/editorial-preview
 node --test scripts/editorial-preview*.test.mjs
-node scripts/editorial-preview-browser.mjs
 ```
 
 The HTTP route-isolation test admits no dependency optimizer: it checks fixture
-HTML routing and backend/filesystem denial without executing modules. Browser
-qualification keeps the preview’s normal dependency optimization.
-
-
-The private browser runner writes screenshots, computed geometry, RPC errors,
-network requests, task outcomes and process identities to ignored
-`.superpowers/sdd/2026-09-09-tufte-webui/task-4-evidence/` at the repository root.
-Override its destination with `EDITORIAL_EVIDENCE=/absolute/path`.
-It exits nonzero on any collected geometry failure; collecting the other cases
-never turns a failed assertion green. Run repository `make test-web`,
-`EVENER_HUB_URL=http://127.0.0.1:1 make test-web-browser` (all five unchanged guards),
-and frontend `npm run build` after integration.
-
-The original matrix is 16 configurations (360×800, 390×844, 1280×1000 narrow
-split, 1440×1000 wide; light/dark × M/XL), with evidence and collaborator samples
-for 32 measurements. Wide checks require an actual ≥880px transcript and nonempty
-timestamps; narrow timestamps stay static. Desktop collaborator geometry is
-captured atomically with positive visible/hit-tested lifecycle/Open readiness.
-Phone Send, generic Open and Open transcript keep both 44px dimension floors;
-the independent mutation regression rejects a 1×1 Open transcript target.
-Earlier-lines native disclosure uses trusted pointer events, and native scroll
-evidence retains the complete 90×`long-path/` token and visible hit-tested text.
+HTML routing and backend/filesystem denial without executing modules. Run
+repository `make test-web`, `make test-web-browser` (the Playwright E2E smoke
+suite; see [web-testing.md](../developing-evener/web-testing.md)), and frontend
+`npm run build` after integration.
 
 ## Coverage limits
 
@@ -92,7 +72,6 @@ panel's endorsement. Only the named fixture session refs/RPCs are supported;
 unexpected RPCs reject and are recorded. Spawn catalogs and directory validation
 are fixture-backed, but starting a provider session, file/document/image fetching,
 credential writes/tests, job-output execution and unrelated settings RPCs are not
-simulated. Existing real-component widget/type/surface galleries and five browser
-guards supplement this full-shell fixture; they do not substitute for its tasks.
-Parent owns independent review, broad Go gates, hands-on panel/fixes/retests and
-the eventual unmerged PR.
+simulated. Existing real-component widget/type/surface galleries and the
+Playwright E2E smoke suite supplement this full-shell fixture; they do not
+substitute for manual review of its tasks.
