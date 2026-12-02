@@ -70,7 +70,7 @@ func runMatrixCommand(args []string) error {
 	versionCache := fs.String("version-cache", "", "directory to cache binaries built from --version-manifest, keyed by commit (required with --version-manifest)")
 	repo := fs.String("repo", ".", "git repository --version-manifest resolves refs and builds against")
 	buildPackage := fs.String("build-package", "./cmd/evener", "package --version-manifest builds for each resolved commit")
-	models := fs.String("models", "", "comma-separated models, such as lunarouter/deepseek-4.1-flash")
+	models := fs.String("models", "", "comma-separated models, such as lunaroute/deepseek-4.1-flash")
 	maxConcurrent := fs.Int("max-concurrent", 2, "most runs at once; the gateway caps concurrent requests")
 	if err := fs.Parse(args); err != nil {
 		return err

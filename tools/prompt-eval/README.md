@@ -78,7 +78,7 @@ person:
   brief: |
     You are Alex, head of ops. Northwind is being renamed to Acme Robotics Ltd.
     Only new records carry the new name; issued invoices keep the old one.
-  model: lunarouter/glm-5.3   # optional; defaults to --fast-cheap-model, then --model
+  model: lunaroute/glm-5.3   # optional; defaults to --fast-cheap-model, then --model
 ```
 
 A bare `model` or `--fast-cheap-model` runs on the main model's provider. The questions and answers land in each probe's result as `asks`, with the call count as `ask_user_calls`. The live harness refuses a task with a `person:` block.
@@ -130,14 +130,14 @@ Run every task on several models, three times each, at low concurrency:
 ```bash
 /tmp/lab/evener-fluency matrix \
   --version v0=/tmp/lab/evener-v0 --version v1-A=/tmp/lab/evener-v1-A \
-  --models lunarouter/deepseek-4.1-flash-background,lunarouter/glm-5.3-vision-background \
+  --models lunaroute/deepseek-4.1-flash-background,lunaroute/glm-5.3-vision-background \
   --probes-dir tools/prompt-eval/tasks \
   --repetitions 3 --timeout 25m --max-concurrent 4 \
-  --fast-cheap-model lunarouter/deepseek-4.1-flash-background \
+  --fast-cheap-model lunaroute/deepseek-4.1-flash-background \
   --out $PWD/tools/prompt-eval/results/example
 ```
 
-lunarouter rate-limits concurrent requests: 10 on the regular pool, shared with interactive sessions, or 30 on a model's `-background` pool. Keep `--max-concurrent` low regardless of which pool you use; a model on the `-background` pool that stalls usually means the pool itself is stuck, and the fix is to run the same model without the `-background` suffix.
+lunaroute rate-limits concurrent requests: 10 on the regular pool, shared with interactive sessions, or 30 on a model's `-background` pool. Keep `--max-concurrent` low regardless of which pool you use; a model on the `-background` pool that stalls usually means the pool itself is stuck, and the fix is to run the same model without the `-background` suffix.
 
 A run refuses an `--out` that already holds results, so give each run its own directory, or add new version labels into an existing one. Results land under `tools/prompt-eval/results/`, which git ignores. Each fixture runs as its own project: the runner turns Go workspaces off and stops git from looking above the fixture, for the task's own checks and for the agent's commands. Use absolute paths for `--out`, since each result records where its sessions live.
 
@@ -251,7 +251,7 @@ Two reviewer prompts ship here. `rank-reviewer-prompt-v1.md` (the default) judge
 A set in `/tmp/lab/rank-sets.txt` looks like this:
 
 ```
-## Set 3 (model=lunarouter/glm-5.3-vision, task=prose.bugfix-tally)
+## Set 3 (model=lunaroute/glm-5.3-vision, task=prose.bugfix-tally)
 
 ### Packet A
 
@@ -278,10 +278,10 @@ A set in `/tmp/lab/rank-sets.txt` looks like this:
 
 ```
 LABEL  MODEL                          MEAN  FIRST  LAST  N
-v0     lunarouter/glm-5.3-vision      2.80  1      6     8
-v1-A   lunarouter/glm-5.3-vision      4.10  6      1     8
+v0     lunaroute/glm-5.3-vision      2.80  1      6     8
+v1-A   lunaroute/glm-5.3-vision      4.10  6      1     8
 
-Set 3 (model=lunarouter/glm-5.3-vision, task=prose.bugfix-tally): v1-A > v0
+Set 3 (model=lunaroute/glm-5.3-vision, task=prose.bugfix-tally): v1-A > v0
   why: A buries the fix in a wall of activity; B says what changed in one line.
 ```
 

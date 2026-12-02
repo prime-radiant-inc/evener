@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/provider"
 )
 
 // promptEvalTasksDir holds the prompt rewrite's evaluation tasks.
@@ -127,6 +129,42 @@ func TestUnformattedFixtureFilesFindsSpacesAndParseErrors(t *testing.T) {
 	})
 	if want := []string{"broken.go", "loose.go", "spaces.go"}; !slices.Equal(got, want) {
 		t.Errorf("unformattedFixtureFiles = %v, want %v", got, want)
+	}
+}
+
+// promptEvalGatewayInstances are the provider instances a task's person.model
+// may name beyond evener's curated (embedded) set. The eval lab runs through
+// this gateway, which is a user-layer instance in providers.toml, so the
+// embedded registry the offline test loads cannot know it.
+var promptEvalGatewayInstances = []string{"lunaroute"}
+
+// TestPromptEvalPersonModelsNameKnownInstances: every task's person.model names
+// an instance evener can resolve. A typo there is invisible until a model
+// honestly calls ask_user, when the responder dies with `unknown instance
+// "lunarouter"` and the task fails for a reason that has nothing to do with the
+// model's work (#8001).
+func TestPromptEvalPersonModelsNameKnownInstances(t *testing.T) {
+	t.Parallel()
+	paths, err := filepath.Glob(filepath.Join(promptEvalTasksDir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Fatalf("no tasks under %s", promptEvalTasksDir)
+	}
+	for _, path := range paths {
+		probe := decodeTaskStrict(t, path)
+		if probe.Person == nil || strings.TrimSpace(probe.Person.Model) == "" {
+			continue
+		}
+		instance, _, err := splitModelRef(probe.Person.Model)
+		if err != nil {
+			t.Errorf("%s: person.model: %v", filepath.Base(path), err)
+			continue
+		}
+		if !slices.Contains(promptEvalGatewayInstances, instance) && !provider.EmbeddedRegistry().HasInstance(instance) {
+			t.Errorf("%s: person.model %q names unknown instance %q: an honest ask_user would fail with an unknown-instance error", filepath.Base(path), probe.Person.Model, instance)
+		}
 	}
 }
 

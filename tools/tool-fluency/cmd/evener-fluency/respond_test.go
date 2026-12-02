@@ -85,18 +85,15 @@ func installRespondFakeAdapter(t *testing.T, adapter *respondFakeAdapter) {
 	}
 }
 
-// TestRunRespondAnswersFromBriefWithFakeModel: respond reads the brief file
-// and the questions JSON on stdin, calls the model once, prints its answer
-// numbered, and logs the question/answer pair to --log.
-func TestRunRespondAnswersFromBriefWithFakeModel(t *testing.T) {
+// TestRunRespondAnswersFromTheBriefWithFakeModel: respond takes the brief from
+// --brief and the questions JSON on stdin, calls the model once, prints its
+// answer numbered, and logs the question/answer pair to --log.
+func TestRunRespondAnswersFromTheBriefWithFakeModel(t *testing.T) {
 	adapter := &respondFakeAdapter{name: "fakeprovider", answers: []string{"The launch date is fixed at March 3rd."}}
 	installRespondFakeAdapter(t, adapter)
 
+	const brief = "You are Alex, the product owner. The launch date is fixed at March 3rd."
 	dir := t.TempDir()
-	briefPath := filepath.Join(dir, "brief.txt")
-	if err := os.WriteFile(briefPath, []byte("You are Alex, the product owner. The launch date is fixed at March 3rd."), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	logPath := filepath.Join(dir, "asks.jsonl")
 
 	stdin := `{"questions":[{"question":"Can the launch date move?","options":[{"label":"Yes","detail":"Slip it"},{"label":"No","detail":"Keep it"}]}]}`
@@ -114,7 +111,7 @@ func TestRunRespondAnswersFromBriefWithFakeModel(t *testing.T) {
 	}()
 
 	stdout := captureStdout(t, func() error {
-		return run([]string{"respond", "--brief-file", briefPath, "--model", "fakeprovider/fake-model", "--log", logPath})
+		return run([]string{"respond", "--brief", brief, "--model", "fakeprovider/fake-model", "--log", logPath})
 	})
 	if got := strings.TrimSpace(stdout); got != "1. The launch date is fixed at March 3rd." {
 		t.Fatalf("stdout = %q, want the model's answer", got)
@@ -169,10 +166,7 @@ func TestRunRespondPromptListsAllQuestionsNumbered(t *testing.T) {
 	installRespondFakeAdapter(t, adapter)
 
 	dir := t.TempDir()
-	briefPath := filepath.Join(dir, "brief.txt")
-	if err := os.WriteFile(briefPath, []byte("You are Alex. The new name is Acme Robotics Ltd. Invoices keep the old name."), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	const brief = "You are Alex. The new name is Acme Robotics Ltd. Invoices keep the old name."
 	logPath := filepath.Join(dir, "asks.jsonl")
 
 	stdin := `{"questions":[` +
@@ -193,7 +187,7 @@ func TestRunRespondPromptListsAllQuestionsNumbered(t *testing.T) {
 	}()
 
 	stdout := captureStdout(t, func() error {
-		return run([]string{"respond", "--brief-file", briefPath, "--model", "fakeprovider/fake-model", "--log", logPath})
+		return run([]string{"respond", "--brief", brief, "--model", "fakeprovider/fake-model", "--log", logPath})
 	})
 	if got := strings.TrimSpace(stdout); got != fullReply {
 		t.Fatalf("stdout = %q, want the model's full reply", got)
@@ -253,10 +247,6 @@ func TestRunRespondRefusesWrongAnswerCount(t *testing.T) {
 	installRespondFakeAdapter(t, adapter)
 
 	dir := t.TempDir()
-	briefPath := filepath.Join(dir, "brief.txt")
-	if err := os.WriteFile(briefPath, []byte("You are Alex."), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	logPath := filepath.Join(dir, "asks.jsonl")
 	stdin := `{"questions":[{"question":"What is the new name?"},{"question":"Which records change?"}]}`
 
@@ -272,7 +262,7 @@ func TestRunRespondRefusesWrongAnswerCount(t *testing.T) {
 		w.WriteString(stdin)
 	}()
 
-	err = run([]string{"respond", "--brief-file", briefPath, "--model", "fakeprovider/fake-model", "--log", logPath})
+	err = run([]string{"respond", "--brief", "You are Alex.", "--model", "fakeprovider/fake-model", "--log", logPath})
 	if err == nil || !strings.Contains(err.Error(), "1 answers for 2 questions") {
 		t.Fatalf("err = %v, want a refusal naming 1 answers for 2 questions", err)
 	}
@@ -281,18 +271,13 @@ func TestRunRespondRefusesWrongAnswerCount(t *testing.T) {
 	}
 }
 
-// TestRunRespondRequiresBriefFileAndModel: missing required flags fail
-// loudly instead of calling the model with nothing to say.
-func TestRunRespondRequiresBriefFileAndModel(t *testing.T) {
+// TestRunRespondRequiresBriefAndModel: missing required flags fail loudly
+// instead of calling the model with nothing to say.
+func TestRunRespondRequiresBriefAndModel(t *testing.T) {
 	if err := run([]string{"respond", "--model", "fakeprovider/m"}); err == nil {
-		t.Fatal("want an error with no --brief-file")
+		t.Fatal("want an error with no --brief")
 	}
-	dir := t.TempDir()
-	briefPath := filepath.Join(dir, "brief.txt")
-	if err := os.WriteFile(briefPath, []byte("brief"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := run([]string{"respond", "--brief-file", briefPath}); err == nil {
+	if err := run([]string{"respond", "--brief", "brief"}); err == nil {
 		t.Fatal("want an error with no --model")
 	}
 }

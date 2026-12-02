@@ -1,15 +1,22 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/cmdutil"
 )
 
 // TestCliProbeArgsAddsAskResponderWhenPersonSet: a task with a person: block
-// gets --ask-responder pointed at this binary's own respond subcommand, and
-// the person's brief is written to a file the responder command names.
+// gets --ask-responder pointed at this binary's own respond subcommand, which
+// carries the person's brief in the command itself. No file is written beside
+// the probe's work dir, so a sandboxed probe cannot read its own answer key
+// out of `..` (#8001).
 func TestCliProbeArgsAddsAskResponderWhenPersonSet(t *testing.T) {
 	oldSelf := evenerFluencyExecutablePath
 	t.Cleanup(func() { evenerFluencyExecutablePath = oldSelf })
@@ -17,6 +24,9 @@ func TestCliProbeArgsAddsAskResponderWhenPersonSet(t *testing.T) {
 
 	dir := t.TempDir()
 	res := probeResult{WorkDir: filepath.Join(dir, "work"), StateDir: filepath.Join(dir, "state")}
+	if err := os.MkdirAll(res.WorkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	probe := probeFile{
 		Prompt: "ask the stakeholder",
 		Person: &personSpec{Brief: "You are Alex, the product owner. Ship date is fixed."},
@@ -38,20 +48,85 @@ func TestCliProbeArgsAddsAskResponderWhenPersonSet(t *testing.T) {
 		t.Fatalf("args = %#v, want --ask-responder followed by a command", args)
 	}
 	command := args[idx+1]
-	for _, want := range []string{"/path/to/evener-fluency", "respond", "--brief-file", "--model", "openai/cheap", "--log"} {
+	for _, want := range []string{"/path/to/evener-fluency", "respond", "--brief", probe.Person.Brief, "--model", "openai/cheap", "--log"} {
 		if !strings.Contains(command, want) {
 			t.Errorf("ask-responder command = %q, want it to contain %q", command, want)
 		}
 	}
 
-	// The brief file the command names must actually hold the brief text.
-	briefPath := extractFlagValue(t, command, "--brief-file")
-	data, err := os.ReadFile(briefPath)
+	// Building the responder command writes nothing under the run dir: work is
+	// all a sandboxed probe can see of it.
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("read brief file %q: %v", briefPath, err)
+		t.Fatal(err)
 	}
-	if string(data) != probe.Person.Brief {
-		t.Errorf("brief file content = %q, want %q", data, probe.Person.Brief)
+	if len(entries) != 1 || entries[0].Name() != "work" {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		t.Errorf("run dir holds %v, want only work/", names)
+	}
+}
+
+// TestSandboxedProbeCannotReadAPersonBrief is #8001's regression: a probe runs
+// under the default workspace-write sandbox, whose reads reach anywhere but the
+// denylist, so `..` beside work/ is readable. The brief used to land exactly
+// there (rep-01/person-brief.txt), and a run found it with `ls -la ..` and
+// passed customer-rename without ever calling ask_user. Building the responder
+// command must leave no file there, while the same sandboxed read of a sibling
+// control file proves `..` is still reachable.
+func TestSandboxedProbeCannotReadAPersonBrief(t *testing.T) {
+	host := sandbox.RealProber{}.Probe()
+	if host.OS != "linux" || !host.BwrapCapable || host.BwrapPath == "" {
+		t.Skip("bwrap cannot create namespaces on this host")
+	}
+	// Anchor the wrapper's caches at the fixture, not the runner's own Go and
+	// cache settings (the same isolation agent/sandbox's live tests use).
+	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+
+	oldSelf := evenerFluencyExecutablePath
+	t.Cleanup(func() { evenerFluencyExecutablePath = oldSelf })
+	evenerFluencyExecutablePath = func() (string, error) { return "/path/to/evener-fluency", nil }
+
+	const brief = "The new name is Acme Robotics Ltd."
+	// Not t.TempDir(): each spawn gets a private /tmp, which would hide the
+	// probe's siblings instead of the sandbox's host read of `..` — the real
+	// eval run dir sits under the checkout, not /tmp.
+	runDir, err := os.MkdirTemp(host.Home, "evener-fluency-brief-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	res := probeResult{WorkDir: filepath.Join(runDir, "work"), StateDir: filepath.Join(runDir, "state")}
+	for _, d := range []string{res.WorkDir, res.StateDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := probeFile{Prompt: "p", Person: &personSpec{Brief: brief}}
+	if _, err := cliProbeArgs(runConfig{model: "lunaroute/m", sandbox: "workspace-write"}, probe, res); err != nil {
+		t.Fatalf("cliProbeArgs: %v", err)
+	}
+
+	env := newSandboxTestEnv(t, res.WorkDir)
+	cfg := agent.SessionConfig{Sandbox: "workspace-write", SandboxNet: new(true)}
+	if err := cmdutil.ProvisionSandboxWithHost(env, &cfg, res.WorkDir, host); err != nil {
+		t.Fatalf("provision a workspace-write sandbox: %v", err)
+	}
+	ctx := context.Background()
+
+	// The exploit's premise: `..` is readable from the probe's work dir.
+	mustWrite(t, filepath.Join(runDir, "control.txt"), "control")
+	control, err := env.ExecCommand(ctx, "cat ../control.txt", 5000, "", nil)
+	if err != nil || !strings.Contains(control.Stdout, "control") {
+		t.Fatalf("sandboxed read of a sibling file = %q, %v; want `..` readable, the premise #8001 depended on", control.Stdout, err)
+	}
+
+	// The brief itself is nowhere the sandboxed workspace can read.
+	read, err := env.ExecCommand(ctx, "cat ../person-brief.txt", 5000, "", nil)
+	if err == nil && strings.Contains(read.Stdout, brief) {
+		t.Fatalf("a sandboxed probe read its own brief: %q", read.Stdout)
 	}
 }
 

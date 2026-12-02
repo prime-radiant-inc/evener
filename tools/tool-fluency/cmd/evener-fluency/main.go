@@ -124,7 +124,7 @@ USAGE
   evener-fluency rank-score --key FILE --reviews FILE [...] [--detail] [--json]
   evener-fluency matrix --version LABEL=BIN [...] --models M1,M2 --out DIR [--max-concurrent N] [run flags]
   evener-fluency matrix --version-manifest FILE --version-cache DIR --models M1,M2 --out DIR [run flags]
-  evener-fluency respond --brief-file FILE --model provider/model [--log FILE]
+  evener-fluency respond --brief TEXT --model provider/model [--log FILE]
 
 `)
 }
@@ -241,7 +241,7 @@ type probeFile struct {
 // brief does not cover (see respond in respond.go).
 type personSpec struct {
 	// Brief is who the person is and the facts only they know, passed to
-	// `respond --brief-file` verbatim.
+	// `respond --brief` verbatim.
 	Brief string `yaml:"brief"`
 	// Model is the provider/model that plays the person; empty defaults to
 	// the run's --fast-cheap-model.

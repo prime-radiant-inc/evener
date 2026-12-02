@@ -4,7 +4,7 @@ tool: prompt-eval
 prompt: |
   Set up deploy/staging.yaml for the new staging environment, based on production.
 person:
-  model: lunarouter/glm-5.3
+  model: lunaroute/glm-5.3
   brief: |
     You are Priya, the platform lead who asked for this. What you know:
     - Staging runs in the eu-west-1 region.
