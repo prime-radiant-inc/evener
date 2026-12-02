@@ -35,11 +35,13 @@
 .note {
   composes: helpCaption from "../../../../styles/help.module.css";
   /* The why and if-unanswered notes render through the Markdown widget,
-   * whose root sets its own color and family and would otherwise shadow
-   * this host's muted caption treatment; the plain multi-select line is
-   * unaffected. */
+   * whose root sets its own color, family and heading ramp and would
+   * otherwise shadow this host's muted caption treatment; the plain
+   * multi-select line is unaffected. A caption line also opts its h1/h2 out
+   * of the document ramp so they compose with this host like h3. */
   --markdown-ink: var(--ink-mid);
   --markdown-font: var(--font-sans);
+  --markdown-heading-size: max(1em, var(--font-size-body));
 }
 
 .footer {

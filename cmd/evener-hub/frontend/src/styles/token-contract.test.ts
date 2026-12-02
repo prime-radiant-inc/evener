@@ -1404,25 +1404,30 @@ const UNDECLARED_BY_DESIGN = new Set([
 ]);
 
 const DECLARED_CUSTOM_PROPERTIES = new Set<string>();
-// --prose-font-size declarers, path -> declared values, collected by the
-// same comment-stripped walk that builds DECLARED_CUSTOM_PROPERTIES: the
-// reading-surface guardrail test below asserts on this map instead of
-// re-scanning the tree.
+// --prose-font-size and --markdown-heading-size declarers, path -> declared
+// values, collected by the same comment-stripped walk that builds
+// DECLARED_CUSTOM_PROPERTIES: the host-contract guardrail tests below assert
+// on these maps instead of re-scanning the tree.
 const PROSE_PIN_DECLARERS = new Map<string, string[]>();
+const HEADING_RAMP_DECLARERS = new Map<string, string[]>();
+const HOST_CONTRACT_DECLARERS: Record<string, Map<string, string[]>> = {
+  "--prose-font-size": PROSE_PIN_DECLARERS,
+  "--markdown-heading-size": HEADING_RAMP_DECLARERS,
+};
 for (const [path, text] of Object.entries(STYLESHEETS)) {
   const withoutComments = text.replace(COMMENT_RE, " ");
   for (const match of withoutComments.matchAll(CUSTOM_PROPERTY_DECLARATION_RE)) {
     DECLARED_CUSTOM_PROPERTIES.add(match[1]!);
-    if (match[1] === "--prose-font-size") {
-      const values = PROSE_PIN_DECLARERS.get(path) ?? [];
-      values.push(
-        withoutComments
-          .slice(match.index + match[0].length)
-          .split(/[;}]/)[0]!
-          .trim(),
-      );
-      PROSE_PIN_DECLARERS.set(path, values);
-    }
+    const declarers = HOST_CONTRACT_DECLARERS[match[1]!];
+    if (declarers === undefined) continue;
+    const values = declarers.get(path) ?? [];
+    values.push(
+      withoutComments
+        .slice(match.index + match[0].length)
+        .split(/[;}]/)[0]!
+        .trim(),
+    );
+    declarers.set(path, values);
   }
 }
 
@@ -1465,6 +1470,30 @@ test("--prose-font-size is declared only by reading-surface hosts, at the prose 
   ]);
   for (const values of PROSE_PIN_DECLARERS.values()) {
     expect(values).toEqual(["var(--font-size-prose)"]);
+  }
+});
+
+// --markdown-heading-size is the Markdown widget's caption-sized-host opt-out
+// from the document heading ramp (see widgets/markdown/markdown.module.css):
+// a host declares it ONLY when it renders the widget at caption size, and its
+// value is h3's own composed step - read from the widget's h3 rule here, so a
+// host cannot drift from it in a jsdom-only run. A new declaration means a
+// new caption-sized host, and that decision belongs in this list, not in a
+// module quietly. Reading surfaces declare nothing, so their ramp is
+// untouched - the unset property is the document ramp.
+test("--markdown-heading-size is declared only by caption-sized Markdown hosts, at the h3 step", () => {
+  expect([...HEADING_RAMP_DECLARERS.keys()].sort()).toEqual([
+    "panes/session/chrome/taskspanel.module.css",
+    "panes/session/composer/askDock/askquestioncard.module.css",
+    "panes/session/transcript/tools/askuser.module.css",
+  ]);
+  const markdownCss = (STYLESHEETS["widgets/markdown/markdown.module.css"] ?? "").replace(COMMENT_RE, " ");
+  const h3Step = markdownCss.match(/\.root h3\s*\{[^}]*?font-size:\s*([^;]+);/)?.[1]?.trim() ?? "";
+  expect(h3Step).not.toBe("");
+  for (const [path, values] of HEADING_RAMP_DECLARERS) {
+    for (const value of values) {
+      expect(value, path).toEqual(h3Step);
+    }
   }
 });
 
