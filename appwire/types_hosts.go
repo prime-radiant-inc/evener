@@ -723,6 +723,7 @@ type OperationRecord struct {
 	UpdatedAt         string                   `json:"updatedAt"`
 	HostRemoved       bool                     `json:"hostRemoved"`
 	Compacted         bool                     `json:"compacted,omitempty"`
+	Provision         *ProvisionReport         `json:"provision,omitempty"`
 }
 
 // HostRunningParams is the evener/host/running payload (deploy pipeline 08b

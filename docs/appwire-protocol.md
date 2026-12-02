@@ -3187,6 +3187,7 @@ Underlying Go kind: `string` (no struct fields).
 | `updatedAt` | string |  |  |
 | `hostRemoved` | bool |  |  |
 | `compacted` | bool | yes |  |
+| `provision` | \*[appwire.ProvisionReport](#provisionreport) | yes |  |
 
 
 ### `OperationResult`
@@ -3684,6 +3685,42 @@ Underlying Go kind: `string` (no struct fields).
 | `implicit` | bool |  |  |
 | `authModes` | []string | yes |  |
 | `setup` | \*[appwire.InstanceEntry](#instanceentry) | yes |  |
+
+
+### `ProvisionCategory`
+
+Underlying Go kind: `string` (no struct fields).
+
+
+### `ProvisionItemResult`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `category` | [appwire.ProvisionCategory](#provisioncategory) |  |  |
+| `label` | string |  |  |
+| `action` | [appwire.ProvisionResultAction](#provisionresultaction) |  |  |
+| `reason` | string | yes |  |
+| `instanceName` | string | yes |  |
+
+
+### `ProvisionReport`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `added` | int |  |  |
+| `updated` | int |  |  |
+| `unchanged` | int |  |  |
+| `skipped` | int |  |  |
+| `failed` | int |  |  |
+| `actionNeeded` | int |  |  |
+| `items` | [][appwire.ProvisionItemResult](#provisionitemresult) | yes |  |
+| `itemsTruncated` | bool | yes |  |
+
+
+### `ProvisionResultAction`
+
+Underlying Go kind: `string` (no struct fields).
 
 
 ### `QueueState`

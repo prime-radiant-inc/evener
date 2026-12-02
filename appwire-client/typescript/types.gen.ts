@@ -3291,6 +3291,7 @@ export interface OperationRecord {
   updatedAt: string;
   hostRemoved: boolean;
   compacted?: boolean;
+  provision?: ProvisionReport;
 }
 
 export interface OperationResult {
@@ -3688,6 +3689,26 @@ export interface ProviderDescriptor {
    * configured; nil means the ID is not yet addressable as an instance.
    */
   setup?: InstanceEntry;
+}
+
+export interface ProvisionItemResult {
+  id: string;
+  category: string;
+  label: string;
+  action: string;
+  reason?: string;
+  instanceName?: string;
+}
+
+export interface ProvisionReport {
+  added: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  failed: number;
+  actionNeeded: number;
+  items?: ProvisionItemResult[];
+  itemsTruncated?: boolean;
 }
 
 export interface QueueState {
