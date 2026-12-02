@@ -288,6 +288,7 @@ func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 		{"negative_limit", `{"hub":{"mode":"discovery","limit":-5}}`, []string{"hub.limit", "zero or greater"}},
 		{"missing_mode", `{"hub":{}}`, []string{"hub", "mode"}},
 		{"activity_extra", `{"hub":{"mode":"activity","ref":"local:worker","resource":"summary","bogus":true}}`, []string{"bogus"}},
+		{"tasks_extra", `{"hub":{"mode":"tasks","ref":"local:worker","bogus":true}}`, []string{"bogus"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := llm.ToolCallData{ID: tc.name, Name: "job_list", Arguments: json.RawMessage(tc.args)}
@@ -301,14 +302,42 @@ func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 				}
 			}
 			example := hubRefusalExample(t, res.PrevalErr)
-			if _, ok := example["hub"].(map[string]any); !ok {
+			exampleHub, ok := example["hub"].(map[string]any)
+			if !ok {
 				t.Fatalf("refusal example is not a hub call: %v", example)
 			}
 			if err := registered.Schema.Validate(example); err != nil {
 				t.Fatalf("refusal example is not a valid call: %v (%v)", err, example)
 			}
+			// An example a Manager could resend keeps the qualified ref it
+			// already supplied; rewriting it to a placeholder passes the
+			// schema and then fails ref parsing before dispatch.
+			sentRef := suppliedHubRef(t, tc.args)
+			if sentRef == "" {
+				return
+			}
+			if got, _ := exampleHub["ref"].(string); got != sentRef {
+				t.Errorf("refusal example ref = %q, want the supplied %q", got, sentRef)
+			}
+			if _, err := appwire.ParseRef(exampleHub["ref"].(string)); err != nil {
+				t.Errorf("refusal example ref does not parse: %v", err)
+			}
 		})
 	}
+}
+
+func suppliedHubRef(t *testing.T, args string) string {
+	t.Helper()
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(args), &parsed); err != nil {
+		t.Fatalf("parse %s: %v", args, err)
+	}
+	hub, _ := parsed["hub"].(map[string]any)
+	refText, _ := hub["ref"].(string)
+	if _, err := appwire.ParseRef(refText); err != nil {
+		return ""
+	}
+	return refText
 }
 
 func hubRefusalExample(t *testing.T, message string) map[string]any {

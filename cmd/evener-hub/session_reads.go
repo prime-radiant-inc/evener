@@ -33,6 +33,10 @@ const managerTaskPageMaxJSONBytes = managerReadMaxJSONBytes - 4096
 // limit is applied after the cursor.
 const discoveryRosterLimit = 1 << 20
 
+// discoveryDefaultPageSize bounds a discovery read that names no page size,
+// so one big roster still answers a page and a cursor.
+const discoveryDefaultPageSize = 100
+
 func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadListParams) (appwire.SessionDiscovery, error) {
 	builtAtTime := time.Now()
 	builtAt := builtAtTime.UnixMilli()
@@ -64,8 +68,12 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 		}
 		threads.Data = discoveryRowsAfter(threads.Data, key)
 	}
-	if params.Limit > 0 && len(threads.Data) > params.Limit {
-		threads.Data = threads.Data[:params.Limit]
+	pageLimit := params.Limit
+	if pageLimit <= 0 {
+		pageLimit = discoveryDefaultPageSize
+	}
+	if len(threads.Data) > pageLimit {
+		threads.Data = threads.Data[:pageLimit]
 		threads.NextCursor = encodeDiscoveryCursor(threads.Data[len(threads.Data)-1])
 	}
 	discovery := appwire.SessionDiscovery{Threads: threads, Sources: []appwire.SessionSource{{ID: "local", State: sourceStates["local"]}}, BuiltAt: builtAt}

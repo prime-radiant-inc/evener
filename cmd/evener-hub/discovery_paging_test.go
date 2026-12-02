@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -110,6 +111,33 @@ func TestManagerDiscoveryAsksForTheWholeRoster(t *testing.T) {
 	// page-sized request would hide every session past the first hundred.
 	if limit := source.limits[0]; limit <= 100 {
 		t.Fatalf("source asked for limit %d, want the whole roster above the index default", limit)
+	}
+}
+
+// A discovery read with no page size still answers one bounded page and a
+// cursor, rather than the whole roster that may overrun the Manager bound.
+func TestManagerDiscoveryDefaultsToOnePage(t *testing.T) {
+	t.Parallel()
+	rows := make([]appwire.Thread, 0, discoveryDefaultPageSize+1)
+	for i := discoveryDefaultPageSize + 1; i >= 1; i-- {
+		rows = append(rows, discoveryRow(fmt.Sprintf("row-%03d", i), int64(i), int64(i), nil))
+	}
+	owner, _, caller := discoveryPageFixture(t, rows...)
+
+	first := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{}})
+	if got, want := len(first.Discover.Threads.Data), discoveryDefaultPageSize; got != want {
+		t.Fatalf("default discovery page = %d rows, want %d", got, want)
+	}
+	cursor := first.Discover.Threads.NextCursor
+	if cursor == "" {
+		t.Fatal("default discovery page returned no continuation cursor")
+	}
+	second := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Cursor: cursor}})
+	if got, want := len(second.Discover.Threads.Data), 1; got != want {
+		t.Fatalf("second discovery page = %d rows, want the remaining %d", got, want)
+	}
+	if got, want := discoveryRowRefs(second.Discover.Threads.Data), []string{"local:row-001"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("second discovery page = %v, want %v", got, want)
 	}
 }
 

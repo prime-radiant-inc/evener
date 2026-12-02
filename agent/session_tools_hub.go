@@ -472,9 +472,9 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 		arm, found := hubListArmForMode(arms, mode)
 		if !found {
 			if mode == "" {
-				return fmt.Errorf("job_list: hub is missing required argument hub.mode; set hub.mode to one of %s.\nExample: %s", allowed, hubListExample(arms[0]))
+				return fmt.Errorf("job_list: hub is missing required argument hub.mode; set hub.mode to one of %s.\nExample: %s", allowed, hubListExample(arms[0], hub))
 			}
-			return fmt.Errorf("job_list: hub.mode %q is not one of %s.\nExample: %s", mode, allowed, hubListExample(arms[0]))
+			return fmt.Errorf("job_list: hub.mode %q is not one of %s.\nExample: %s", mode, allowed, hubListExample(arms[0], hub))
 		}
 		var extras []string
 		for field, value := range hub {
@@ -487,16 +487,16 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 				continue
 			}
 			if !hubListValueMatchesType(value, declared.typ) {
-				return fmt.Errorf("job_list: hub.%s must be a %s.\nExample: %s", field, declared.typ, hubListExample(arm))
+				return fmt.Errorf("job_list: hub.%s must be a %s.\nExample: %s", field, declared.typ, hubListExample(arm, hub))
 			}
 			// Every integer hub argument is a count or an offset; a negative
 			// one would read as "unset" to the page cut and silently return
 			// the whole roster.
 			if number, isNumber := value.(float64); isNumber && declared.typ == "integer" && number < 0 {
-				return fmt.Errorf("job_list: hub.%s must be zero or greater.\nExample: %s", field, hubListExample(arm))
+				return fmt.Errorf("job_list: hub.%s must be zero or greater.\nExample: %s", field, hubListExample(arm, hub))
 			}
 			if text, isText := value.(string); isText && len(declared.enum) > 0 && !slices.Contains(declared.enum, text) {
-				return fmt.Errorf("job_list: hub.%s %q is not one of %s.\nExample: %s", field, text, strings.Join(declared.enum, ", "), hubListExample(arm))
+				return fmt.Errorf("job_list: hub.%s %q is not one of %s.\nExample: %s", field, text, strings.Join(declared.enum, ", "), hubListExample(arm, hub))
 			}
 		}
 		if len(extras) > 0 {
@@ -507,7 +507,7 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 			}
 			slices.Sort(accepted)
 			return fmt.Errorf("job_list: hub does not accept %s for mode %s; hub.%s accepts %s.\nExample: %s",
-				strings.Join(extras, ", "), mode, mode, strings.Join(accepted, ", "), hubListExample(arm))
+				strings.Join(extras, ", "), mode, mode, strings.Join(accepted, ", "), hubListExample(arm, hub))
 		}
 		for _, field := range arm.required {
 			if field == "mode" {
@@ -516,7 +516,7 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 			if value, ok := hub[field]; ok && value != nil {
 				continue
 			}
-			return fmt.Errorf("job_list: hub is missing required argument hub.%s for mode %s.\nExample: %s", field, mode, hubListExample(arm))
+			return fmt.Errorf("job_list: hub is missing required argument hub.%s for mode %s.\nExample: %s", field, mode, hubListExample(arm, hub))
 		}
 		return nil
 	}
@@ -600,9 +600,33 @@ func hubListValueMatchesType(value any, want string) bool {
 
 // hubListExample renders the smallest call the arm's own schema accepts, with
 // the repair package's renderer so the example matches the one every other
-// refusal shows.
-func hubListExample(arm hubListArm) string {
-	return `{"hub":` + repair.MinimalExample(arm.schema) + `}`
+// refusal shows. An arm that needs a ref keeps the caller's qualified one:
+// a placeholder satisfies the schema but fails ref parsing before dispatch.
+func hubListExample(arm hubListArm, hub map[string]any) string {
+	rendered := repair.MinimalExample(arm.schema)
+	if _, needsRef := arm.props["ref"]; !needsRef {
+		return `{"hub":` + rendered + `}`
+	}
+	var example map[string]any
+	if err := json.Unmarshal([]byte(rendered), &example); err != nil {
+		return `{"hub":` + rendered + `}`
+	}
+	example["ref"] = usableHubRef(hub["ref"])
+	data, err := json.Marshal(map[string]any{"hub": example})
+	if err != nil {
+		return `{"hub":` + rendered + `}`
+	}
+	return string(data)
+}
+
+// usableHubRef returns value when it is a qualified source:thread ref, else a
+// placeholder every source can resolve.
+func usableHubRef(value any) string {
+	text, _ := value.(string)
+	if _, err := appwire.ParseRef(text); err != nil {
+		return "local:session"
+	}
+	return text
 }
 
 type managerCreateStage struct {
