@@ -1,0 +1,12 @@
+{
+  "name": "markdown-heading-ramp",
+  "description": "Markdown h1/h2 compose with the host's own heading step in every caption-sized host that opts in (the ask card's why, the ask_user note line, the task prompt body, the compact bubble) and stay no larger than that step, while the agent message reading surface keeps the fixed document ramp: page-title h1 and pane-title h2",
+  "cssFiles": ["styles/global.css"],
+  "viewport": { "width": 1200, "height": 900, "mobile": false, "deviceScaleFactor": 1 },
+  "mutation": {
+    "declaration": "widgets/markdown/markdown.module.css: .root h1/h2 use the fixed --font-size-page-title/--font-size-pane-title instead of var(--markdown-heading-size, <ramp>)",
+    "verified": "2026-12-02",
+    "expect": "fail",
+    "note": "With the document ramp restored, the ask card's why line renders h1 at 26px and h2 at 20px inside a 12px caption host; the case reports those sizes against the host's composed 15px heading step."
+  }
+}

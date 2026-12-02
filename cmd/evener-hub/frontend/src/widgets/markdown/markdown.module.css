@@ -10,8 +10,15 @@
  * font-size applies and dense chrome never needs a pin. A true reading
  * surface (agent messages, the doc pane) pins
  * --prose-font-size: var(--font-size-prose) on an ancestor to keep the compact
- * reading step. Body text composes with the host; h1/h2 and GFM tables use
- * the fixed document ramp below, while h3 follows the composed prose size.
+ * reading step. Body text composes with the host; GFM tables use the fixed
+ * document ramp below, while h3 follows the composed prose size.
+ *
+ * --markdown-heading-size is the caption-sized host's opt-out from the
+ * document ramp: a host that renders this widget at caption size sets it to
+ * its own heading step, max(1em, var(--font-size-body)), and h1/h2 then
+ * compose with that host exactly as h3 already does. UNSET means the fixed
+ * page-title/pane-title ramp below, so every reading surface (agent
+ * messages, the doc pane) keeps the document ramp unchanged.
  *
  * --markdown-font is the family the --markdown-ink pattern already set:
  * serif is the conversation's reading voice, and report bubbles take the sans
@@ -47,12 +54,12 @@
 }
 
 .root h1 {
-  font-size: var(--font-size-page-title);
+  font-size: var(--markdown-heading-size, var(--font-size-page-title));
   letter-spacing: var(--tracking-display);
 }
 
 .root h2 {
-  font-size: var(--font-size-pane-title);
+  font-size: var(--markdown-heading-size, var(--font-size-pane-title));
   letter-spacing: var(--tracking-display);
 }
 
@@ -365,5 +372,7 @@
   margin-top: var(--space-1);
   padding: var(--space-1) var(--space-2);
   --markdown-ink: var(--ink-mid);
+  /* A caption-sized host opts its headings out of the document ramp. */
+  --markdown-heading-size: max(1em, var(--font-size-body));
   font-size: var(--font-size-caption);
 }

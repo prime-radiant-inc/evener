@@ -159,9 +159,11 @@
  * caption font-size on the summary content and the body sizes the "Prompt"
  * label, the one-line preview, and the expanded body's text together,
  * matching the meta strip and timestamps around them. No --prose-font-size
- * pin is needed - the widget's 1em fallback inherits this size. Headings and
- * GFM tables inside the markdown keep the widget's fixed ramp steps (its
- * known boundary). */
+ * pin is needed - the widget's 1em fallback inherits this size. Headings
+ * inside the markdown compose with this caption host too: the
+ * --markdown-heading-size seam takes h1/h2 off the document ramp, where they
+ * would otherwise outsize the whole strip; GFM tables keep their own
+ * UI-sized treatment. */
 .promptSummary {
   display: flex;
   flex: 1;
@@ -170,6 +172,7 @@
   gap: var(--space-1);
   font-family: var(--font-sans);
   font-size: var(--font-size-caption);
+  --markdown-heading-size: max(1em, var(--font-size-body));
 }
 
 .promptLabel {
@@ -207,6 +210,7 @@
   font-size: var(--font-size-caption);
   color: var(--ink-hi);
   overflow-wrap: anywhere;
+  --markdown-heading-size: max(1em, var(--font-size-body));
 }
 
 .notesHead {
