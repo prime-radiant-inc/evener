@@ -21,6 +21,18 @@
   background: var(--surface-1);
 }
 
+/* Above 700px the failed slab spans the icon rail its kind glyph seats in:
+ * the paint bleeds one --speaker-gutter left and the same amount comes back
+ * as start padding, so the border box starts at the rail while the gutter
+ * pull, the text and the expanded .body keep their base x. Physical-left,
+ * like .gutterPull; gated on the breakpoint where that gutter collapses. */
+@media (min-width: 700px) {
+  .call[data-failed="true"] {
+    margin-left: calc(-1 * var(--speaker-gutter));
+    padding-left: var(--speaker-gutter);
+  }
+}
+
 /* The shared row (ToolRow.tsx) - see that file for the row grammar it
  * implements. An intent-bearing row wraps onto two lines (italic intent
  * above, quiet verb/target below) via the demoted line's flex-basis rule

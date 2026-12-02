@@ -12,7 +12,142 @@
 //    probe.left and its text starts one full gutter (34px) later.
 // 3. No seat ever escapes the turn's box in either regime.
 //
+// 4. The painted band: the failed call's --surface-1 slab and the open run's
+//    wash reach the rail (turn.left) above 700px while the failed call's own
+//    icon, text and expanded body and the run's chevron, label and expanded
+//    body keep their seats; below 700px both surfaces stay on the row's own
+//    edges. The rail-side corners are square at rest, on hover and while the
+//    summary is keyboard-focused, since a focused band is still a band.
+//
 // 1px tolerances absorb sub-pixel rounding noise.
+const TRANSPARENT = "rgba(0, 0, 0, 0)";
+
+function checkBand(mode, band, failures) {
+  const { turn, probe, failed, run } = band;
+  if (failed.background === TRANSPARENT) {
+    failures.push(`${mode}: the failed call's slab is not painted (background ${failed.background})`);
+  }
+  if (run.background === TRANSPARENT) {
+    failures.push(`${mode}: the open run summary is not painted (background ${run.background})`);
+  }
+
+  if (mode === "desktop") {
+    if (Math.abs(failed.slab.left - turn.left) > 1) {
+      failures.push(
+        `${mode}: failed slab painted left is ${failed.slab.left.toFixed(1)}, not the rail ${turn.left.toFixed(1)} - the --surface-1 tint starts on the text edge`,
+      );
+    }
+    if (Math.abs(failed.slab.right - turn.right) > 1) {
+      failures.push(`${mode}: failed slab painted right is ${failed.slab.right.toFixed(1)}, not the turn edge ${turn.right.toFixed(1)}`);
+    }
+    if (Math.abs(failed.slot.left - turn.left) > 1) {
+      failures.push(`${mode}: failed call's icon sits at ${failed.slot.left.toFixed(1)}, not in the rail ${turn.left.toFixed(1)}`);
+    }
+    if (Math.abs(failed.text.left - probe.left) > 1) {
+      failures.push(
+        `${mode}: failed call's text starts at ${failed.text.left.toFixed(1)}, not the content edge ${probe.left.toFixed(1)} - bleeding the slab moved the text`,
+      );
+    }
+    if (Math.abs(failed.body.left - probe.left) > 1 || Math.abs(failed.body.right - turn.right) > 1) {
+      failures.push(
+        `${mode}: failed call's expanded body spans ${failed.body.left.toFixed(1)}..${failed.body.right.toFixed(1)}, expected ${probe.left.toFixed(1)}..${turn.right.toFixed(1)}`,
+      );
+    }
+
+    if (Math.abs(run.summary.left - turn.left) > 1) {
+      failures.push(
+        `${mode}: open run wash painted left is ${run.summary.left.toFixed(1)}, not the rail ${turn.left.toFixed(1)} - the wash starts on the text edge`,
+      );
+    }
+    if (Math.abs(run.summary.right - turn.right) > 1) {
+      failures.push(`${mode}: open run wash painted right is ${run.summary.right.toFixed(1)}, not the turn edge ${turn.right.toFixed(1)}`);
+    }
+    if (run.startRadius !== "0px") {
+      failures.push(
+        `${mode}: open run summary's rail-side corner keeps a ${run.startRadius} radius, so the wash's ink stops short of the rail at its corners`,
+      );
+    }
+    if (Math.abs(run.chevron.left - turn.left) > 1) {
+      failures.push(`${mode}: open run's chevron sits at ${run.chevron.left.toFixed(1)}, not in the rail ${turn.left.toFixed(1)}`);
+    }
+    if (Math.abs(run.label.left - probe.left) > 1) {
+      failures.push(
+        `${mode}: open run's label starts at ${run.label.left.toFixed(1)}, not the content edge ${probe.left.toFixed(1)} - bleeding the wash moved the text`,
+      );
+    }
+    if (Math.abs(run.body.left - probe.left) > 1 || Math.abs(run.body.right - turn.right) > 1) {
+      failures.push(
+        `${mode}: open run's expanded body spans ${run.body.left.toFixed(1)}..${run.body.right.toFixed(1)}, expected ${probe.left.toFixed(1)}..${turn.right.toFixed(1)}`,
+      );
+    }
+  } else {
+    for (const [label, surface] of [
+      ["failed slab", failed.slab],
+      ["open run wash", run.summary],
+    ]) {
+      if (Math.abs(surface.left - turn.left) > 1 || Math.abs(surface.right - turn.right) > 1) {
+        failures.push(
+          `${mode}: ${label} spans ${surface.left.toFixed(1)}..${surface.right.toFixed(1)}, expected the row ${turn.left.toFixed(1)}..${turn.right.toFixed(1)} - the gutter collapsed, so nothing bleeds`,
+        );
+      }
+    }
+    if (Math.abs(failed.slot.left - probe.left) > 1) {
+      failures.push(`${mode}: failed call's icon sits at ${failed.slot.left.toFixed(1)}, expected inline at ${probe.left.toFixed(1)}`);
+    }
+    if (Math.abs(failed.text.left - (probe.left + 34)) > 1) {
+      failures.push(`${mode}: failed call's text starts at ${failed.text.left.toFixed(1)}, expected ${(probe.left + 34).toFixed(1)}`);
+    }
+    if (Math.abs(failed.body.left - probe.left) > 1) {
+      failures.push(`${mode}: failed call's expanded body starts at ${failed.body.left.toFixed(1)}, expected ${probe.left.toFixed(1)}`);
+    }
+    if (Math.abs(run.chevron.left - probe.left) > 1) {
+      failures.push(`${mode}: open run's chevron sits at ${run.chevron.left.toFixed(1)}, expected inline at ${probe.left.toFixed(1)}`);
+    }
+    if (Math.abs(run.label.left - (probe.left + 34)) > 1) {
+      failures.push(`${mode}: open run's label starts at ${run.label.left.toFixed(1)}, expected ${(probe.left + 34).toFixed(1)}`);
+    }
+    if (Math.abs(run.body.left - probe.left) > 1) {
+      failures.push(`${mode}: open run's expanded body starts at ${run.body.left.toFixed(1)}, expected ${probe.left.toFixed(1)}`);
+    }
+    if (run.startRadius !== run.endRadius) {
+      failures.push(
+        `${mode}: open run summary's corners are asymmetric (${run.startRadius} start / ${run.endRadius} end) - the collapsed gutter must leave the summary's own radius alone`,
+      );
+    }
+  }
+}
+
+function checkStates(states, failures) {
+  const { turn, probe, hover, focus } = states;
+  if (hover.background === TRANSPARENT || hover.background === hover.restingBackground) {
+    failures.push(
+      `the forced :hover did not paint the run summary (hovered ${hover.background}, resting ${hover.restingBackground})`,
+    );
+  }
+  if (Math.abs(hover.summary.left - turn.left) > 1) {
+    failures.push(
+      `hovered run wash painted left is ${hover.summary.left.toFixed(1)}, not the rail ${turn.left.toFixed(1)} - the hover wash starts on the text edge`,
+    );
+  }
+  if (hover.startRadius !== "0px") {
+    failures.push(`hovered run summary's rail-side corner keeps a ${hover.startRadius} radius, so the hover wash stops short of the rail`);
+  }
+  if (Math.abs(hover.label.left - probe.left) > 1) {
+    failures.push(`hovered run summary's label starts at ${hover.label.left.toFixed(1)}, not the content edge ${probe.left.toFixed(1)}`);
+  }
+  if (Math.abs(focus.summary.left - turn.left) > 1) {
+    failures.push(`keyboard-focused run wash painted left is ${focus.summary.left.toFixed(1)}, not the rail ${turn.left.toFixed(1)}`);
+  }
+  if (focus.startRadius !== "0px") {
+    failures.push(
+      `keyboard-focused run summary's rail-side corner keeps a ${focus.startRadius} radius, so the wash pulls away from the rail at exactly the state a keyboard user sees`,
+    );
+  }
+  if (focus.endRadius === "0px") {
+    failures.push("keyboard-focused run summary lost its focus radius on the non-rail side");
+  }
+}
+
 export default function assert(measurement) {
   const regimes = measurement.map((m) => `${m.mode}:${m.viewportWidth}`).sort();
   if (regimes.length !== 2 || regimes[0] !== "desktop:920" || regimes[1] !== "phone:390") {
@@ -23,10 +158,16 @@ export default function assert(measurement) {
   }
   const failures = [];
   for (const m of measurement) {
-    const { mode, turn, probe, rows, toolDemoted, notifExpanded } = m;
+    const { mode, turn, probe, rows, toolDemoted, notifExpanded, band } = m;
     if (!rows || rows.length !== 10) {
       failures.push(`${mode}: expected 10 railed rows, measured ${rows?.length ?? 0}`);
       continue;
+    }
+
+    checkBand(mode, band, failures);
+    if (mode === "desktop") {
+      if (m.states) checkStates(m.states, failures);
+      else failures.push("desktop: the top-document forced-state fixture was not measured");
     }
 
     // No seat escapes the turn's box in either regime.
@@ -124,6 +265,6 @@ export default function assert(measurement) {
   return {
     pass: true,
     reason:
-      "all 10 transcript rail seats share the 0-24px avatar column on desktop with every row's text, tool summary, and expanded notification body aligned on the 34px content edge (10px speaker gap), lead inline below 700px, and never escape the turn's box",
+      "all 10 transcript rail seats share the 0-24px avatar column on desktop with every row's text, tool summary, and expanded notification body aligned on the 34px content edge (10px speaker gap), lead inline below 700px, and never escape the turn's box; the failed call's slab and the open, hovered and keyboard-focused run washes each start at the rail above 700px with square rail-side corners while their text, chevrons and expanded bodies keep their seats, and stay on the row's own edges below 700px",
   };
 }

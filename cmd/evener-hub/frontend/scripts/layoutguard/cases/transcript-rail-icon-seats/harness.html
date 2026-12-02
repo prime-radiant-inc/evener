@@ -10,6 +10,7 @@
   html, body { margin:0; background:var(--surface-0); color:var(--ink-hi); }
   body { padding:20px; font-family:var(--font-sans); font-size:var(--font-size-body); line-height:var(--line-height-body); }
   .fixtures { display:flex; flex-direction:column; gap:16px; }
+  .fixtures > .turn { width:560px; }
   iframe { border:0; height:520px; }
 </style>
 </head>
@@ -134,6 +135,58 @@ function rows() {
     </div>`;
 }
 
+// The painted band: a failed call's --surface-1 slab and an open run's wash.
+// Both surfaces must start at the rail (turn.left) above 700px while their
+// content stays on the 34px edge, so this fixture measures the paint edges,
+// the corner radii and the expanded bodies alongside the seats themselves.
+function bandRows() {
+  return `
+    <div class="turn" data-band-turn>
+      <div class="runContent">
+        <div data-band-probe style="height:0"></div>
+
+        <div class="toolcall-call" data-failed="true" data-testid="tool-call-item" data-band-failed>
+          <div class="toolcall-row">
+            <span class="toolcall-rowIconSlot" data-band-slot><span class="toolcall-rowIcon" aria-hidden="true">${TERM_SVG}</span></span>
+            <div class="toolcall-summaryLine">
+              <span class="toolcall-summary" data-band-text>Ran npm run build</span>
+            </div>
+          </div>
+          <div class="toolcall-body" data-band-failed-body>exit 1: build failed</div>
+        </div>
+
+        <details class="disclosure-details" data-variant="default" open>
+          <summary class="disclosure-summary foldRow toolrun-summary" data-band-summary>
+            <span class="toolrun-railChevron" data-band-chevron aria-hidden="true">${CHEVRON_SVG}</span>
+            <span class="toolrun-label" data-band-label>3 actions — Read, Edit, Shell</span>
+          </summary>
+          <div class="disclosure-body"><div class="toolrun-body" data-band-body>
+            <div class="toolcall-call">
+              <div class="toolcall-row">
+                <span class="toolcall-rowIconSlot"><span class="toolcall-rowIcon" aria-hidden="true">${TERM_SVG}</span></span>
+                <div class="toolcall-summaryLine"><span class="toolcall-summary">Wrote src/fizzbuzz.py</span></div>
+              </div>
+            </div>
+          </div></div>
+        </details>
+      </div>
+    </div>`;
+}
+
+// The states only a forced pseudo-class can reach live in the top document,
+// where the runner applies case.json's forcePseudoStates: a hovered closed run
+// and an open, keyboard-focused run, beside an untouched resting run whose
+// background is what "not painted" looks like.
+function stateSummary({ summary, chevron, label, open }) {
+  return `
+    <details class="disclosure-details" data-variant="default"${open ? " open" : ""}>
+      <summary class="disclosure-summary foldRow toolrun-summary"${summary}>
+        <span class="toolrun-railChevron"${chevron} aria-hidden="true">${CHEVRON_SVG}</span>
+        <span class="toolrun-label"${label}>3 actions — Read, Edit, Shell</span>
+      </summary>
+    </details>`;
+}
+
 const ROW_KEYS = [
   "think-live",
   "think-compact",
@@ -159,11 +212,23 @@ function frameDocument(mode) {
       body { padding:16px; font-family:var(--font-sans); font-size:var(--font-size-body); line-height:var(--line-height-body); }
       .turn { width:${turnWidth}px; }
     </style></head><body data-font-size="m">
-    ${rows()}
+    ${rows()}${bandRows()}
     </body></html>`;
 }
 
 const specs = [{ mode:"desktop", width:920 }, { mode:"phone", width:390 }];
+
+// The forced-state row and the band paint in the top document, at the case's
+// own viewport: CDP forcePseudoState reaches only the top document.
+document.querySelector(".fixtures").innerHTML = `
+  <div class="turn" data-state-turn>
+    <div class="runContent">
+      <div data-state-probe style="height:0"></div>
+      ${stateSummary({ summary: " data-resting-summary", chevron: "", label: "", open: false })}
+      ${stateSummary({ summary: " data-hover-summary", chevron: " data-hover-chevron", label: " data-hover-label", open: false })}
+      ${stateSummary({ summary: " data-focus-summary", chevron: " data-focus-chevron", label: " data-focus-label", open: true })}
+    </div>
+  </div>`;
 const frames = specs.map((spec) => {
   const frame = document.createElement("iframe");
   frame.style.width = `${spec.width}px`;
@@ -182,8 +247,55 @@ function ready({ frame }) {
 
 function box(el) { const r = el.getBoundingClientRect(); return { left:r.left, right:r.right, top:r.top, bottom:r.bottom, width:r.width, height:r.height }; }
 
+function bandMeasure(doc) {
+  const failedSlab = doc.querySelector("[data-band-failed]");
+  const runSummary = doc.querySelector("[data-band-summary]");
+  const runStyle = getComputedStyle(runSummary);
+  return {
+    turn: box(doc.querySelector("[data-band-turn]")),
+    probe: box(doc.querySelector("[data-band-probe]")),
+    failed: {
+      slab: box(failedSlab),
+      slot: box(doc.querySelector("[data-band-slot]")),
+      text: box(doc.querySelector("[data-band-text]")),
+      body: box(doc.querySelector("[data-band-failed-body]")),
+      background: getComputedStyle(failedSlab).backgroundColor,
+    },
+    run: {
+      summary: box(runSummary),
+      chevron: box(doc.querySelector("[data-band-chevron]")),
+      label: box(doc.querySelector("[data-band-label]")),
+      body: box(doc.querySelector("[data-band-body]")),
+      background: runStyle.backgroundColor,
+      startRadius: runStyle.borderTopLeftRadius,
+      endRadius: runStyle.borderTopRightRadius,
+    },
+  };
+}
+
 window.measure = async () => {
   await Promise.all(frames.map(ready));
+  const hovered = document.querySelector("[data-hover-summary]");
+  const focused = document.querySelector("[data-focus-summary]");
+  const hoverStyle = getComputedStyle(hovered);
+  const focusStyle = getComputedStyle(focused);
+  const states = {
+    turn: box(document.querySelector("[data-state-turn]")),
+    probe: box(document.querySelector("[data-state-probe]")),
+    hover: {
+      summary: box(hovered),
+      label: box(document.querySelector("[data-hover-label]")),
+      background: hoverStyle.backgroundColor,
+      restingBackground: getComputedStyle(document.querySelector("[data-resting-summary]")).backgroundColor,
+      startRadius: hoverStyle.borderTopLeftRadius,
+    },
+    focus: {
+      summary: box(focused),
+      background: focusStyle.backgroundColor,
+      startRadius: focusStyle.borderTopLeftRadius,
+      endRadius: focusStyle.borderTopRightRadius,
+    },
+  };
   return frames.map(({ mode, frame }) => {
     const doc = frame.contentDocument;
     const turn = box(doc.querySelector("[data-turn]"));
@@ -203,6 +315,8 @@ window.measure = async () => {
       rows: rowsMeasured,
       toolDemoted,
       notifExpanded,
+      band: bandMeasure(doc),
+      states: mode === "desktop" ? states : undefined,
     };
   });
 };
