@@ -28,13 +28,24 @@ function edgeRailControls(tree: ReactTestRenderer) {
 	const rail = tree.root.findByProps({ testID: "native-edge-rail" });
 	return rail
 		.findAll((node) => String(node.type) === "Pressable")
-		.map((node) => ({
-			label: node.props.accessibilityLabel,
-			icon: node.findByType("SymbolView" as never).props.name,
-			selected: node.props.accessibilityState?.selected ?? false,
-			badge: node.findAllByType("Text" as never)[0]?.props.children ?? null,
-			onPress: node.props.onPress,
-		}));
+		.map((node) => {
+			// Compose the control's resting style, then keep the fill it shows
+			// when selected: the pressed wash, which must stay distinct from the
+			// opaque rail group's inset fill.
+			const style = typeof node.props.style === "function" ? node.props.style({ pressed: false }) : node.props.style;
+			const entries = (Array.isArray(style) ? style : [style]).flat(Infinity);
+			const fill = entries.find(
+				(entry) => typeof entry === "object" && entry !== null && "backgroundColor" in entry,
+			)?.backgroundColor;
+			return {
+				label: node.props.accessibilityLabel,
+				icon: node.findByType("SymbolView" as never).props.name,
+				selected: node.props.accessibilityState?.selected ?? false,
+				badge: node.findAllByType("Text" as never)[0]?.props.children ?? null,
+				fill,
+				onPress: node.props.onPress,
+			};
+		});
 }
 
 function evaluateHubLoadProbe(
@@ -630,6 +641,9 @@ it("routes the active native session controls back to their pane and gives the h
 		`Sessions, ${header.needsYou} need you`,
 	]);
 	expect(rail()[2].badge).toBe(String(header.needsYou));
+	// A closed toggle carries its pressed state but no fill, so it reads as
+	// part of the group until it is the open surface.
+	expect(rail()[2].fill).toBeUndefined();
 	publish(null);
 	message({ type: "sessionsToolbar", id: "list", mode: "list" });
 	message({ type: "sessionsToolbar", id: "previous-list", mode: null });
@@ -639,6 +653,11 @@ it("routes the active native session controls back to their pane and gives the h
 		"Settings",
 		"Sessions",
 	]);
+	// The selected Sessions toggle carries the pressed wash, which stays
+	// visible against the opaque group's own inset fill; a momentary action
+	// like New session carries no fill at all.
+	expect(rail()[3].fill).toBe(paletteFor("light").pressed);
+	expect(rail()[0].fill).toBeUndefined();
 	postMessage.mockClear();
 	for (const control of rail()) act(() => control.onPress());
 	expect(postMessage.mock.calls.map(([value]) => JSON.parse(value))).toEqual([
@@ -717,12 +736,12 @@ it("rides the needs-you count on the control's top-right corner like the web top
 	const control = pressable(tree, "Sessions, 3 need you");
 	expect(control).toBeDefined();
 	const badge = control?.findAllByType("Text" as never)[0];
-	// The web IconButton badge rides the icon's top-right corner
-	// (iconbutton.module.css .cornerBadge) as a 20px capsule whose display caps
-	// at 99+ (Badge's COUNT_CAP) while the spoken label keeps the real count.
-	// It anchors to the icon's own box, so it hugs the glyph the way the web
-	// badge does, not the outer 44px touch target.
-	expect(String(badge?.parent?.type)).toBe("View");
+	// The web IconButton anchors its badge to the button's own frame
+	// (iconbutton.module.css .badgedButton): a 20px capsule overhanging the
+	// corner of the 44px tap floor by 4px, its display capped at 99+ while
+	// the spoken label keeps the real count. Anchoring to the glyph's own
+	// box instead would bury the 19pt symbol under the 20pt badge.
+	expect(String(badge?.parent?.type)).toBe("Pressable");
 	expect(badge?.props.style).toMatchObject(
 		expect.arrayContaining([
 			expect.objectContaining({ position: "absolute", top: -4, right: -4, minWidth: 20, height: 20 }),

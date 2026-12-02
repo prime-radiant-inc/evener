@@ -97,7 +97,7 @@ function headerControl(control: EdgeControl, needsYou: number) {
 }
 
 /** One control of the header's shared glyph buttons: the SF Symbol, its
- * spoken label, the needs-you count riding the glyph's corner, and, for a
+ * spoken label, the needs-you count riding the control's corner, and, for a
  * surface toggle, the pressed state the Home Screen gutter shows on the
  * same slot. Memoized on stable props (the bridge's id and action travel as
  * primitives beside the stable dispatch callback), so the rail and header
@@ -133,21 +133,19 @@ const GlyphControl = memo(function GlyphControl({
 			onPress={() => onAction(id, action)}
 			style={({ pressed: down }) => [
 				styles.button,
-				pressed ? [styles.toggle, { backgroundColor: palette.inset }] : null,
+				pressed ? [styles.toggle, { backgroundColor: palette.pressed }] : null,
 				{ opacity: down ? 0.55 : 1 },
 			]}
 		>
-			<View>
-				<SymbolView name={symbol} size={19} weight="semibold" tintColor={palette.inkHi} />
-				{count > 0 && (
-					<Text
-						allowFontScaling={allowFontScaling}
-						style={[styles.badge, { color: palette.attentionInk, backgroundColor: palette.attentionBg }]}
-					>
-						{badgeCount(count)}
-					</Text>
-				)}
-			</View>
+			<SymbolView name={symbol} size={19} weight="semibold" tintColor={palette.inkHi} />
+			{count > 0 && (
+				<Text
+					allowFontScaling={allowFontScaling}
+					style={[styles.badge, { color: palette.attentionInk, backgroundColor: palette.attentionBg }]}
+				>
+					{badgeCount(count)}
+				</Text>
+			)}
 		</Pressable>
 	);
 });
@@ -357,9 +355,10 @@ const styles = StyleSheet.create({
 		minHeight: 44,
 		paddingHorizontal: 9,
 	},
-	// A pressed surface toggle: the inset fill the web's secondary button
-	// variant shows on the same slot. No overflow clipping, so the corner
-	// badge still overhangs.
+	// A pressed surface toggle: the pressed wash the web shows on the same
+	// slot — distinct from the opaque group's inset fill, so the selection
+	// stays visible under Reduce Transparency. No overflow clipping, so the
+	// corner badge still overhangs.
 	toggle: { borderRadius: radius.capsule },
 	// The Duo edge rail: pinned to the bottom of the reserved side edge, the
 	// native twin of the Home Screen EdgeGutterRail (edgeGutterRail.module.css):
@@ -370,9 +369,10 @@ const styles = StyleSheet.create({
 	},
 	railLeft: { left: 0 },
 	railRight: { right: 0 },
-	// The needs-you count rides the icon's top-right corner the way the web
-	// IconButton's cornerBadge does (iconbutton.module.css): a 20px capsule
-	// overhanging the glyph box, not an inline pill that widens the control.
+	// The needs-you count rides the control's top-right corner the way the
+	// web IconButton's badge does (iconbutton.module.css .badgedButton): a
+	// 20px capsule overhanging the button frame, not the glyph box and not
+	// an inline pill that widens the control.
 	badge: {
 		position: "absolute",
 		top: -4,
