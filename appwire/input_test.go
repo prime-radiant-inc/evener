@@ -11,7 +11,7 @@ import (
 
 func TestNormalizeMutationInputFileItem(t *testing.T) {
 	data := []byte("a,b\n")
-	metadata := map[string]string{"marker": "2"}
+	metadata := map[string]string{"marker": "2", "size": "4"}
 	normalized, err := NormalizeMutationInput([]InputItem{
 		{Type: "file", Name: "  report.csv  ", MediaType: "text/csv", Data: data, Metadata: metadata},
 		{Type: "file", Name: "empty.txt", Data: []byte{}},
@@ -24,7 +24,7 @@ func TestNormalizeMutationInputFileItem(t *testing.T) {
 	}
 	file := normalized.Items[0]
 	if file.Type != "file" || file.Name != "report.csv" || file.MediaType != "text/csv" ||
-		!slices.Equal(file.Data, []byte("a,b\n")) || file.Metadata["marker"] != "2" {
+		!slices.Equal(file.Data, []byte("a,b\n")) || file.Metadata["marker"] != "2" || file.Metadata["size"] != "4" {
 		t.Fatalf("normalized file item = %#v", file)
 	}
 	if empty := normalized.Items[1]; empty.Name != "empty.txt" || len(empty.Data) != 0 {
@@ -50,6 +50,8 @@ func TestNormalizeMutationInputFileItemRejections(t *testing.T) {
 		"negative marker":       {Type: "file", Name: "a.txt", Metadata: map[string]string{"marker": "-1"}},
 		"non-numeric marker":    {Type: "file", Name: "a.txt", Metadata: map[string]string{"marker": "two"}},
 		"fractional marker":     {Type: "file", Name: "a.txt", Metadata: map[string]string{"marker": "1.5"}},
+		"negative size":         {Type: "file", Name: "a.txt", Metadata: map[string]string{"size": "-1"}},
+		"non-numeric size":      {Type: "file", Name: "a.txt", Metadata: map[string]string{"size": "two"}},
 		"oversize file payload": {Type: "file", Name: "big.bin", Data: make([]byte, MaxFileInputBytes+1)},
 	} {
 		t.Run(name, func(t *testing.T) {

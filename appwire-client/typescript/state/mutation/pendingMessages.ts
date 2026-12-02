@@ -386,8 +386,9 @@ function familyInput<A extends MutationAttachmentRef>(family: LocalFamily<A> | u
 }
 
 // The durable attachments a dehydrated input item is enriched from. A wire
-// projection that strips bytes (and, for files, size) still names enough to
-// pair the item back to the record the client stored.
+// projection that strips bytes still names enough to pair the item back to
+// the record the client stored; a daemon that predates the pending file size
+// names no size here, and the item keeps its own.
 function familyAttachments<A extends MutationAttachmentRef>(
   family: LocalFamily<A> | undefined,
 ): readonly A[] | undefined {
