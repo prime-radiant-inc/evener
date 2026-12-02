@@ -136,7 +136,7 @@ export function TimelineItem({
 	/** An entry's measured position in this row's cell, as its layout
 	 * reports it, so Find can scroll to the entry rather than the group.
 	 * Null forgets it: the group closed, so the old layout no longer holds. */
-	onEntryOffset?: (entryKey: string, offset: number | null) => void;
+	onEntryOffset?: (entryKey: string, offset: number | null, forgetLanding?: boolean) => void;
 }) {
 	const disclosureIds = rowDisclosureIds(hubId, sessionRef, item);
 	// Thinking rows follow their own "Open thinking by default" switch; every
@@ -182,11 +182,15 @@ export function TimelineItem({
 	useEffect(() => {
 		const offsets = detailsEntryY.current;
 		if (!expanded) {
-			for (const key of offsets.keys()) onEntryOffset?.(key, null);
+			// The reader closed the group: the match inside it must land again
+			// if they reopen it.
+			for (const key of offsets.keys()) onEntryOffset?.(key, null, true);
 			offsets.clear();
 			return;
 		}
 		return () => {
+			// The cell went away (scrolled out, or replaced because an older
+			// page gave the group a new key). The match itself did not move.
 			for (const key of offsets.keys()) onEntryOffset?.(key, null);
 			offsets.clear();
 		};

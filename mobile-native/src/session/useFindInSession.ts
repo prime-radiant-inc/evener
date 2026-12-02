@@ -223,10 +223,10 @@ export function useFindInSession({
 	});
 	// A group entry reports where it laid out. When it is the current match,
 	// the jump that started before it measured lands on the entry now.
-	const noteEntryOffset = useCallback((entryKey: string, offset: number | null) => {
+	const noteEntryOffset = useCallback((entryKey: string, offset: number | null, forgetLanding = false) => {
 		if (offset === null) {
 			entryOffsets.current.delete(entryKey);
-			if (findEntryLanded.current === entryKey) findEntryLanded.current = null;
+			if (forgetLanding && findEntryLanded.current === entryKey) findEntryLanded.current = null;
 			return;
 		}
 		const previous = entryOffsets.current.get(entryKey);

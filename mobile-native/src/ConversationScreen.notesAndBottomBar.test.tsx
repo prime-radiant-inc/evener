@@ -2338,6 +2338,60 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 			expect(findOffsets()).toEqual(landed);
 		});
 
+		it("keeps a landed match still when an older page replaces its group's cell", async () => {
+			const wakes = tallWakes();
+			const { tree } = await mount(quietWakeThread("ref-find-prepend", wakes), {
+				olderCursor: "cursor-1",
+				olderTurns: [
+					{
+						id: "turn_prepended",
+						status: "completed",
+						itemsView: "full",
+						items: [
+							{
+								id: "qy-prepended",
+								turnId: "turn_prepended",
+								type: "systemMessage",
+								eventKind: "quiet_yield",
+								text: "an older quiet wake",
+							},
+						],
+					},
+				],
+			});
+			layOutList(tree);
+			chooseMenu("Find in session");
+			flatListCalls.length = 0;
+			await search(tree, "repeating-needle");
+			layOutCell(tree, groupIndex(tree), 480);
+			layOutBody(tree, 44);
+			for (let index = 0; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90);
+			const landed = findOffsets();
+			expect(landed.at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
+
+			// Scrolling toward the top loads an older page whose quiet wake joins
+			// the group; its key changes with its first entry, so the cell is
+			// replaced. The match is the same one, so its landing stands.
+			act(() =>
+				transcriptList(tree).props.onScrollBeginDrag({
+					nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 4_000 }, layoutMeasurement: { height: 600 } },
+				}),
+			);
+			scrollTo(tree, 0);
+			act(() =>
+				transcriptList(tree).props.onScrollEndDrag({
+					nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 4_000 }, layoutMeasurement: { height: 600 } },
+				}),
+			);
+			await settle();
+			// The replacement group measures its cell, body and every wake.
+			layOutCell(tree, groupIndex(tree), 480);
+			layOutBody(tree, 44);
+			for (let index = 0; index < entries(tree).length; index += 1) layOutEntry(tree, index, 200 + index * 90);
+			await settle();
+			expect(findOffsets()).toEqual(landed);
+		});
+
 		it("forgets a closed group's offsets, so reopening it lands on the match again", async () => {
 			const wakes = tallWakes();
 			const { tree } = await mount(quietWakeThread("ref-find-reopen", wakes));
