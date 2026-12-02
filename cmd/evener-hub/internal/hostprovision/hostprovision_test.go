@@ -441,6 +441,12 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 			"EVENER_PROVIDERS_CONFIG": "/host/providers.toml",
 			"EDITOR":                  "vim",
 			"LOG_LEVEL":               "debug",
+			"NO_COLOR":                "1",
+			"HTTPS_PROXY":             "http://proxyuser:proxy-secret-pass@proxy.corp:8080",
+			"HTTP_PROXY":              "http://proxy.corp:8080",
+			"NO_PROXY":                "localhost,127.0.0.1",
+			"CUSTOM_ENDPOINT":         "https://u:inline-url-secret@db.internal/app",
+			"CUSTOM_HEADER":           "Bearer inline-bearer-secret",
 		},
 		SkillsDirs:     []string{"/local/skills"},
 		PluginDirs:     []string{"/local/plugins"},
@@ -475,11 +481,19 @@ func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 			t.Fatalf("host directory env key %q was copied", key)
 		}
 	}
+	for _, key := range []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "CUSTOM_ENDPOINT", "CUSTOM_HEADER"} {
+		if _, ok := portable.Env[key]; ok {
+			t.Fatalf("host-specific or credential-bearing env key %q was copied", key)
+		}
+	}
 	if got := portable.Env["EDITOR"]; got != "vim" {
 		t.Fatalf("non-path env EDITOR = %q, want it copied", got)
 	}
 	if got := portable.Env["LOG_LEVEL"]; got != "debug" {
 		t.Fatalf("non-path env LOG_LEVEL = %q, want it copied", got)
+	}
+	if got := portable.Env["NO_COLOR"]; got != "1" {
+		t.Fatalf("non-path env NO_COLOR = %q, want it copied", got)
 	}
 
 	if portable.SkillsDirs != nil || portable.PluginDirs != nil || portable.MCPConfigs != nil {
@@ -660,6 +674,92 @@ func TestMergeGlobalMCPServers_Mode0600AndSymlinkPreserve(t *testing.T) {
 	}
 	if rawServers == nil || len(rawServers) != 0 {
 		t.Fatalf("null document servers = %+v, want an empty non-nil map", rawServers)
+	}
+}
+
+func TestGlobalMCPServers_CaseVariantKeyDetectedAndCanonicalized(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "mcp.json")
+	seed := `{"MCPServers":{"existing":{"command":"old"},"untouched":{"command":"keep"}},"otherKey":true}`
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatalf("write mcp.json: %v", err)
+	}
+
+	servers, err := ReadGlobalMCPServers(root)
+	if err != nil {
+		t.Fatalf("ReadGlobalMCPServers: %v", err)
+	}
+	for _, name := range []string{"existing", "untouched"} {
+		if _, ok := servers[name]; !ok {
+			t.Errorf("case-variant server %q was not inventoried; servers = %v", name, servers)
+		}
+	}
+
+	outcomes, err := MergeGlobalMCPServers(root, []MCPServerUpdate{
+		{Name: "existing", RawJSON: json.RawMessage(`{"command":"different"}`)},
+	})
+	if err != nil {
+		t.Fatalf("MergeGlobalMCPServers over a different case-variant entry: %v", err)
+	}
+	if byName := outcomesByName(t, outcomes); byName["existing"].Action != "skipped" {
+		t.Errorf("existing action = %q, want skipped", byName["existing"].Action)
+	}
+	untouched, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read mcp.json: %v", err)
+	}
+	if string(untouched) != seed {
+		t.Errorf("a skipped merge rewrote mcp.json:\n got %s\nwant %s", untouched, seed)
+	}
+
+	outcomes, err = MergeGlobalMCPServers(root, []MCPServerUpdate{
+		{Name: "added", RawJSON: json.RawMessage(`{"command":"added-cmd"}`)},
+	})
+	if err != nil {
+		t.Fatalf("MergeGlobalMCPServers adding a server: %v", err)
+	}
+	if byName := outcomesByName(t, outcomes); byName["added"].Action != "added" {
+		t.Errorf("added action = %q, want added", byName["added"].Action)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read merged mcp.json: %v", err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatalf("merged mcp.json is not valid JSON: %v", err)
+	}
+	mcpKeys := 0
+	for key := range document {
+		if strings.EqualFold(key, "mcpServers") {
+			mcpKeys++
+		}
+	}
+	if mcpKeys != 1 {
+		t.Fatalf("merged mcp.json has %d mcpServers keys, want exactly one: %s", mcpKeys, data)
+	}
+	rawServers, ok := document["mcpServers"]
+	if !ok {
+		t.Fatalf("merged mcp.json has no canonical mcpServers key: %s", data)
+	}
+	merged := map[string]struct {
+		Command string `json:"command"`
+	}{}
+	if err := json.Unmarshal(rawServers, &merged); err != nil {
+		t.Fatalf("merged mcpServers is not valid JSON: %v", err)
+	}
+	for name, want := range map[string]string{"existing": "old", "untouched": "keep", "added": "added-cmd"} {
+		if merged[name].Command != want {
+			t.Errorf("merged server %q = %q, want %q", name, merged[name].Command, want)
+		}
+	}
+	var other bool
+	if err := json.Unmarshal(document["otherKey"], &other); err != nil {
+		t.Fatalf("otherKey is not a boolean: %v", err)
+	}
+	if !other {
+		t.Error("unrelated top-level key otherKey was not preserved")
 	}
 }
 

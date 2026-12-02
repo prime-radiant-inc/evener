@@ -55,7 +55,7 @@ func PortableLayerSubset(l launchconfig.Layer) launchconfig.Layer {
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			if launchconfig.IsCredentialEnvKey(key) || isHostDirectoryEnvKey(key) {
+			if launchconfig.IsCredentialEnvKey(key) || isHostSpecificEnvKey(key) || isUnsafePortableEnvValue(l.Env[key]) {
 				continue
 			}
 			if portable.Env == nil {
@@ -68,11 +68,16 @@ func PortableLayerSubset(l launchconfig.Layer) launchconfig.Layer {
 	return portable
 }
 
-// isHostDirectoryEnvKey reports whether key names a host-specific directory,
-// path, or process-location selector. Its value describes the hub's own
-// filesystem, so it is not a portable default a remote host can accept.
-func isHostDirectoryEnvKey(key string) bool {
-	switch strings.ToUpper(strings.TrimSpace(key)) {
+// isHostSpecificEnvKey reports whether key names a host-specific directory,
+// path, process-location selector, or proxy route. Its value describes the
+// hub's own filesystem or network path, so it is not a portable default a
+// remote host can accept.
+func isHostSpecificEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if strings.HasSuffix(upper, "_PROXY") {
+		return true
+	}
+	switch upper {
 	case "HOME", "USERPROFILE", "HOMEPATH", "HOMEDRIVE",
 		"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
 		"TMPDIR", "TEMP", "TMP",
@@ -82,4 +87,19 @@ func isHostDirectoryEnvKey(key string) bool {
 		return true
 	}
 	return false
+}
+
+// isUnsafePortableEnvValue reports whether value carries embedded secret
+// material regardless of its key name: a URL with userinfo, query, or fragment,
+// an authorization scheme prefix, or PEM key/certificate material.
+func isUnsafePortableEnvValue(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if strings.Contains(trimmed, "://") && ScrubURL(trimmed) != trimmed {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "basic ") {
+		return true
+	}
+	return strings.Contains(trimmed, "-----BEGIN ")
 }

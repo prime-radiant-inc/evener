@@ -61,7 +61,7 @@ func writeProvisionUserFiles(t *testing.T, configRoot string) {
 	writeFile(agent.UserDocFile, "agents-doc-secret\n")
 	writeFile("launch.toml", `model = "gpt-x"
 mcp_configs = ["/host/local/path"]
-env = { MY_TOKEN = "launch-secret" }
+env = { MY_TOKEN = "launch-secret", EDITOR = "vim", HTTPS_PROXY = "http://proxyuser:proxy-secret-pass@proxy.corp:8080" }
 
 [[mcps]]
 name = "inline"
@@ -259,6 +259,14 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 	if inspect.LaunchGlobal == nil || inspect.LaunchGlobal.Model != "gpt-x" {
 		t.Errorf("launch global = %+v, want the portable model default", inspect.LaunchGlobal)
 	}
+	if inspect.LaunchGlobal != nil {
+		if _, ok := inspect.LaunchGlobal.Env["HTTPS_PROXY"]; ok {
+			t.Errorf("launch global env carries the host proxy selector; env = %v", inspect.LaunchGlobal.Env)
+		}
+		if got := inspect.LaunchGlobal.Env["EDITOR"]; got != "vim" {
+			t.Errorf("launch global env EDITOR = %q, want the portable default", got)
+		}
+	}
 	for _, row := range []struct {
 		name string
 		rows []appwire.ProvisionDigestEntry
@@ -327,6 +335,7 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 		"glob-secret",
 		"mkt-secret-token",
 		"launch-secret",
+		"proxy-secret-pass",
 		"inline-mcp-arg-secret",
 		"/host/local/path",
 		"skill-body-secret",

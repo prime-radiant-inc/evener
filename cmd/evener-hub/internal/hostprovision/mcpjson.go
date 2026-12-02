@@ -32,16 +32,12 @@ type MCPServerUpdate struct {
 // ReadGlobalMCPServers returns the top-level mcpServers entries of
 // <configRoot>/mcp.json. An absent file is an empty map.
 func ReadGlobalMCPServers(configRoot string) (map[string]json.RawMessage, error) {
-	doc, exists, err := readMCPDocument(filepath.Join(configRoot, "mcp.json"))
+	_, servers, exists, err := readMCPDocument(filepath.Join(configRoot, "mcp.json"))
 	if err != nil {
 		return nil, err
 	}
 	if !exists {
 		return map[string]json.RawMessage{}, nil
-	}
-	servers, err := mcpServersFromDocument(doc)
-	if err != nil {
-		return nil, err
 	}
 	return servers, nil
 }
@@ -138,19 +134,12 @@ func MergeGlobalMCPServers(configRoot string, incoming []MCPServerUpdate) ([]Use
 		return nil, nil
 	}
 	mcpPath := filepath.Join(configRoot, "mcp.json")
-	doc, exists, err := readMCPDocument(mcpPath)
+	doc, servers, exists, err := readMCPDocument(mcpPath)
 	if err != nil {
 		return nil, err
 	}
-	// A top-level JSON null parses into a nil map. The reader treats that as an
-	// empty config, and a merge must initialize the document before assigning
-	// the merged servers into it.
-	if !exists || doc == nil {
+	if !exists {
 		doc = map[string]json.RawMessage{}
-	}
-	servers, err := mcpServersFromDocument(doc)
-	if err != nil {
-		return nil, err
 	}
 
 	outcomes := make([]UserFileOutcome, 0, len(incoming))
@@ -200,6 +189,13 @@ func MergeGlobalMCPServers(configRoot string, incoming []MCPServerUpdate) ([]Use
 	if err != nil {
 		return outcomes, fmt.Errorf("marshal mcpServers: %w", err)
 	}
+	// The launch-time decoder matches "mcpServers" case-insensitively, so drop
+	// every case variant before writing one canonical key.
+	for key := range doc {
+		if strings.EqualFold(key, "mcpServers") {
+			delete(doc, key)
+		}
+	}
 	doc["mcpServers"] = marshaledServers
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -221,34 +217,36 @@ func MergeGlobalMCPServers(configRoot string, incoming []MCPServerUpdate) ([]Use
 	return outcomes, nil
 }
 
-func readMCPDocument(mcpPath string) (map[string]json.RawMessage, bool, error) {
+// mcpServersFile mirrors agent/mcpconfig's mcp.json decoding, so a case variant
+// of "mcpServers" resolves exactly as it does at launch time.
+type mcpServersFile struct {
+	MCPServers map[string]json.RawMessage `json:"mcpServers"` //nolint:tagliatelle // upstream .mcp.json key spelling
+}
+
+func readMCPDocument(mcpPath string) (map[string]json.RawMessage, map[string]json.RawMessage, bool, error) {
 	data, err := os.ReadFile(mcpPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+		return nil, map[string]json.RawMessage{}, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("read mcp.json: %w", err)
+		return nil, nil, false, fmt.Errorf("read mcp.json: %w", err)
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, true, fmt.Errorf("parse mcp.json: %w", err)
+		return nil, nil, true, fmt.Errorf("parse mcp.json: %w", err)
 	}
-	return doc, true, nil
-}
-
-func mcpServersFromDocument(doc map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-	raw, ok := doc["mcpServers"]
-	if !ok || string(raw) == "null" {
-		return map[string]json.RawMessage{}, nil
+	if doc == nil {
+		doc = map[string]json.RawMessage{}
 	}
-	var servers map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &servers); err != nil {
-		return nil, fmt.Errorf("parse mcp.json mcpServers: %w", err)
+	var typed mcpServersFile
+	if err := json.Unmarshal(data, &typed); err != nil {
+		return nil, nil, true, fmt.Errorf("parse mcp.json mcpServers: %w", err)
 	}
+	servers := typed.MCPServers
 	if servers == nil {
 		servers = map[string]json.RawMessage{}
 	}
-	return servers, nil
+	return doc, servers, true, nil
 }
 
 func sameJSON(a, b json.RawMessage) (bool, error) {
