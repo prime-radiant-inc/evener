@@ -62,6 +62,33 @@ export function parseViteReadyAnnouncement(line) {
   return { host: hostname, port };
 }
 
+/**
+ * Announce the wrapper's origin only once the listener answers a request.
+ *
+ * A bound socket is not proof that the server behind it serves: Vite owns the
+ * request handler attached to `server.httpServer`, and the wrapper binds that
+ * socket itself, so the first client request can reach a port whose handler or
+ * background work has already died. Printing the address straight from the
+ * listen callback therefore advertises an endpoint nothing guarantees, and the
+ * caller sees `fetch failed` with no cause (#8206). The wait makes the
+ * announcement mean "this port answers", and a bound port that cannot answer
+ * fails the announce instead of the caller's first fetch.
+ */
+export async function announceWhenServing(httpServer, write = (text) => process.stdout.write(text), { signal } = {}) {
+  const address = httpServer.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Vite did not expose a bound TCP address");
+  }
+  const origin = `http://${address.address}:${address.port}/`;
+  await waitForHttp(origin, "the guard's served origin", undefined, { signal });
+  const announcement = `Local: ${origin}`;
+  if (!parseViteReadyAnnouncement(announcement)) {
+    throw new Error(`the guard bound an origin its own announcement grammar rejects: ${origin}`);
+  }
+  write(`${announcement}\n`);
+  return address;
+}
+
 /** Parse one complete Chrome stderr announcement, or ignore an unrelated line. */
 export function parseChromeDevToolsAnnouncement(line) {
   if (!line.startsWith(DEVTOOLS_ANNOUNCEMENT_PREFIX)) return null;
@@ -348,9 +375,7 @@ export function createChromeProfileDir(
     // prefix there; this matches the win32 exemptions on the existence check
     // below and on the fit check after mkdtemp.
     const prefix =
-      platform === "win32"
-        ? profilePrefix
-        : trimToByteBudget(profilePrefix, maxProfilePrefixBytes(root, socketLimit));
+      platform === "win32" ? profilePrefix : trimToByteBudget(profilePrefix, maxProfilePrefixBytes(root, socketLimit));
     let dir;
     try {
       // Keep a trailing separator when the prefix was trimmed away so mkdtemp
@@ -1048,11 +1073,15 @@ export async function startBrowserGuard({
   });
 
   try {
-    vite = spawnProcess(process.execPath, ["scripts/browserguard-vite.mjs", ...(viteConfigFile ? [viteConfigFile] : [])], {
-      cwd: frontend,
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: useProcessGroups,
-    });
+    vite = spawnProcess(
+      process.execPath,
+      ["scripts/browserguard-vite.mjs", ...(viteConfigFile ? [viteConfigFile] : [])],
+      {
+        cwd: frontend,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: useProcessGroups,
+      },
+    );
     lifecycle.addChild(vite, {
       processGroupId: useProcessGroups && Number.isInteger(vite.pid) ? vite.pid : null,
     });

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { announceWhenServing } from "./browserGuardProcess.mjs";
 
 const frontend = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.dirname(frontend);
@@ -48,12 +49,12 @@ await new Promise((resolve, reject) => {
     resolve();
   });
 });
-const address = httpServer.address();
-if (!address || typeof address === "string") {
+try {
+  await announceWhenServing(httpServer);
+} catch (error) {
   await server.close();
-  throw new Error("Vite did not expose a bound TCP address");
+  throw error;
 }
-process.stdout.write(`Local: http://127.0.0.1:${address.port}/\n`);
 
 let closing;
 const close = () => {

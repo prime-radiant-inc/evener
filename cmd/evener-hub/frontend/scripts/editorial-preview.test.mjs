@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
 import { lstat, mkdir, mkdtemp, opendir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
+import { createRequire } from "node:module";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { findAvailablePort, parseViteReadyAnnouncement } from "./browserGuardProcess.mjs";
+import { announceWhenServing, findAvailablePort, parseViteReadyAnnouncement } from "./browserGuardProcess.mjs";
 import { createPrivateEditorialPreviewFixture } from "./editorial-preview-private-fixture.mjs";
 
 const sourceFrontend = fileURLToPath(new URL("../", import.meta.url));
@@ -61,12 +62,12 @@ test("private editorial fixture canonicalizes a symlinked temporary parent", asy
 test("private editorial fixture owns lock-matching source, packages, and fonts", async () => {
   const privateNodeModules = path.join(frontend, "node_modules");
   assert.equal((await lstat(privateNodeModules)).isSymbolicLink(), false);
-  assert.deepEqual(await readFile(path.join(frontend, "package-lock.json")), await readFile(path.join(sourceFrontend, "package-lock.json")));
+  assert.deepEqual(
+    await readFile(path.join(frontend, "package-lock.json")),
+    await readFile(path.join(sourceFrontend, "package-lock.json")),
+  );
 
-  for (const relative of [
-    "vite/package.json",
-    "@ibm/plex-sans/fonts/complete/woff2/IBMPlexSans-Text.woff2",
-  ]) {
+  for (const relative of ["vite/package.json", "@ibm/plex-sans/fonts/complete/woff2/IBMPlexSans-Text.woff2"]) {
     const source = path.join(fixture.sourceNodeModules, relative);
     const copy = path.join(privateNodeModules, relative);
     assert.deepEqual(await readFile(copy), await readFile(source), relative);
@@ -82,7 +83,11 @@ test("private editorial fixture owns lock-matching source, packages, and fonts",
     assert(path.relative(privateNodeModules, link).split(path.sep).includes(".bin"), link);
     const target = await realpath(link);
     const relativeTarget = path.relative(privateNodeModules, target);
-    assert(relativeTarget === "" || (!relativeTarget.startsWith(`..${path.sep}`) && relativeTarget !== ".." && !path.isAbsolute(relativeTarget)), `${link} -> ${target}`);
+    assert(
+      relativeTarget === "" ||
+        (!relativeTarget.startsWith(`..${path.sep}`) && relativeTarget !== ".." && !path.isAbsolute(relativeTarget)),
+      `${link} -> ${target}`,
+    );
   }
 
   const privateFont = path.join(privateNodeModules, "@ibm/plex-sans/fonts/complete/woff2/IBMPlexSans-Text.woff2");
@@ -95,7 +100,15 @@ test("private editorial fixture owns lock-matching source, packages, and fonts",
 
 test("production editorial config still refuses a shared writable install", async () => {
   await assert.rejects(
-    resolveConfig({ root: fixture.sharedFrontend, configFile: fixture.sharedConfigFile, configLoader: "runner", logLevel: "silent" }, "serve"),
+    resolveConfig(
+      {
+        root: fixture.sharedFrontend,
+        configFile: fixture.sharedConfigFile,
+        configLoader: "runner",
+        logLevel: "silent",
+      },
+      "serve",
+    ),
     { message: "Editorial preview requires its own npm ci, not a shared writable install" },
   );
 });
@@ -135,14 +148,16 @@ test("normal app-route reloads remain fixture-backed; backend and outside files 
     configFile,
     configLoader: "runner",
     cacheDir: path.join(scratch, "vite-cache"),
-    plugins: [{
-      name: "editorial-http-routing-only",
-      configResolved(config) {
-        // React adds optimizer includes during resolution; clear them here.
-        config.optimizeDeps.noDiscovery = true;
-        config.optimizeDeps.include = [];
+    plugins: [
+      {
+        name: "editorial-http-routing-only",
+        configResolved(config) {
+          // React adds optimizer includes during resolution; clear them here.
+          config.optimizeDeps.noDiscovery = true;
+          config.optimizeDeps.include = [];
+        },
       },
-    }],
+    ],
     server: { port: requestedPort },
     logLevel: "silent",
   });
@@ -229,6 +244,7 @@ test("browserguard wrapper serves a passed fixture config on its announced port"
   );
   let stdout = "";
   let stderr = "";
+  const wrapperStderr = () => (stderr.trim() ? `\nwrapper stderr:\n${stderr.slice(-2000)}` : "");
   child.stderr.on("data", (chunk) => {
     stderr += chunk.toString();
   });
@@ -236,7 +252,9 @@ test("browserguard wrapper serves a passed fixture config on its announced port"
   const announced = new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", (code, signal) =>
-      reject(new Error(`wrapper exited before readiness (code ${code ?? "unknown"}, signal ${signal ?? "none"}): ${stderr}`)),
+      reject(
+        new Error(`wrapper exited before readiness (code ${code ?? "unknown"}, signal ${signal ?? "none"}): ${stderr}`),
+      ),
     );
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
@@ -254,11 +272,33 @@ test("browserguard wrapper serves a passed fixture config on its announced port"
   });
   try {
     const { port } = await announced;
+    // A child that died between its announcement and this fetch closes the
+    // announced socket, so the fetch below reports only `fetch failed`. Name
+    // the exit and its stderr instead: that is the difference between a port
+    // race and a wrapper that never served.
+    assert(
+      child.exitCode === null && child.signalCode === null,
+      `browserguard wrapper exited after announcing its port: ${JSON.stringify({
+        code: child.exitCode,
+        signal: child.signalCode,
+      })}${wrapperStderr()}`,
+    );
     const origin = `http://127.0.0.1:${port}`;
-    const html = await (await fetch(`${origin}/`, { headers: { accept: "text/html" } })).text();
+    const get = async (route, init) => {
+      try {
+        return await fetch(`${origin}${route}`, init);
+      } catch (error) {
+        throw new Error(
+          `fetch failed for ${route} from ${origin} after the wrapper announced it ` +
+            `(child exit ${JSON.stringify({ code: child.exitCode, signal: child.signalCode })}): ${error.message}${wrapperStderr()}`,
+          { cause: error },
+        );
+      }
+    };
+    const html = await (await get("/", { headers: { accept: "text/html" } })).text();
     assert(html.includes("/src/dev/editorial-preview-entry.tsx"));
     assert(!html.includes("/src/main.tsx"));
-    assert.equal((await fetch(`${origin}/rpc`)).status, 403);
+    assert.equal((await get("/rpc")).status, 403);
   } finally {
     child.stdout.removeAllListeners("data");
     child.kill("SIGTERM");
@@ -281,12 +321,45 @@ test("browserguard wrapper serves a passed fixture config on its announced port"
   );
   const cacheDir = await realpath(path.join(frontend, ".vite-cache"));
   const relativeCache = path.relative(fixture.root, cacheDir);
-  assert(!relativeCache.startsWith(`..${path.sep}`) && relativeCache !== ".." && !path.isAbsolute(relativeCache), cacheDir);
+  assert(
+    !relativeCache.startsWith(`..${path.sep}`) && relativeCache !== ".." && !path.isAbsolute(relativeCache),
+    cacheDir,
+  );
   completedIsolationCases += 1;
 });
 
 test("all editorial isolation cases complete without shared-install skips", () => {
   assert.equal(completedIsolationCases, 3);
+});
+
+test("the guard announces an origin only after the bound port serves a request", async () => {
+  const serving = createHttpServer((_request, response) => response.end("ready"));
+  await new Promise((resolve) => serving.listen({ host: "127.0.0.1", port: 0 }, resolve));
+  try {
+    const announced = [];
+    const { port } = await announceWhenServing(serving, (text) => announced.push(text));
+    assert.deepEqual(announced, [`Local: http://127.0.0.1:${port}/\n`]);
+  } finally {
+    serving.closeAllConnections();
+    await new Promise((resolve) => serving.close(resolve));
+  }
+});
+
+test("the guard withholds its announcement when the bound port never answers", async () => {
+  const silent = createHttpServer(() => {});
+  await new Promise((resolve) => silent.listen({ host: "127.0.0.1", port: 0 }, resolve));
+  const announced = [];
+  try {
+    // The shared readiness wait names its own failure; what matters here is
+    // that a bound port which never answers rejects instead of announcing.
+    await assert.rejects(
+      announceWhenServing(silent, (text) => announced.push(text), { signal: AbortSignal.timeout(250) }),
+    );
+    assert.deepEqual(announced, []);
+  } finally {
+    silent.closeAllConnections();
+    await new Promise((resolve) => silent.close(resolve));
+  }
 });
 
 test("browserguard wrapper rejects a config path that escapes the frontend directory", async () => {
