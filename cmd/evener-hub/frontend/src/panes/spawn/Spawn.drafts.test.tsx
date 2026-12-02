@@ -1635,34 +1635,56 @@ test("two staged text shares each get acknowledged when the new session starts",
   );
 });
 
-// A caption that ends in a newline owns the whitespace the next appended share
-// turns into its separator, so excising the later caption must not take the
-// earlier one's last character with it.
-test("a newline-ended caption still travels when a later caption is carried", async () => {
-  stubIPhoneHost();
+// A newline-ended caption must reach the launch byte for byte, and the
+// separator a later block inserts may replace only the whitespace it trimmed.
+test("a newline-ended caption reaches the launch verbatim and still travels with a later caption", async () => {
+  const postMessage = stubIPhoneHost();
   const user = setupUser();
-  window.history.pushState({}, "", "/new?dir=/tmp/share-newline-a");
-  renderSpawn(readyClient());
+  window.history.pushState({}, "", "/new?dir=/tmp/share-verbatim-a");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
   await settled();
-  await visitSpawnURL("/new?dir=/tmp/share-newline-b");
-  await visitSpawnURL("/new?dir=/tmp/share-newline-a");
 
+  act(() =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({ type: "shareText", path: "/new", id: "verbatim-caption", text: "single line\n" }),
+      }),
+    ),
+  );
+  const launched = completionDraft("/tmp/share-verbatim-a");
+  await waitFor(() => expect(pendingShareIds(launched)).toEqual(["verbatim-caption"]));
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    input: [{ type: "text", text: "single line\n" }],
+  });
+  await act(async () => started.resolve(startResponse("local:verbatim")));
+  await waitFor(() =>
+    expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "verbatim-caption" }]),
+  );
+
+  await visitSpawnURL("/new?dir=/tmp/share-verbatim-b");
+  await visitSpawnURL("/new?dir=/tmp/share-verbatim-a");
   for (const share of [
     { type: "shareText", path: "/new", id: "newline-caption", text: "first line\n" },
     { type: "shareText", path: "/new", id: "later-caption", text: "second line" },
-  ])
+  ]) {
     act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
-  const projectA = completionDraft("/tmp/share-newline-a");
+  }
+  const projectA = completionDraft("/tmp/share-verbatim-a");
   await waitFor(() => expect(pendingShareIds(projectA)).toEqual(["newline-caption", "later-caption"]));
+  expect(projectA.fields.getState().prompt).toBe("first line\n\nsecond line");
 
-  await setWorkingDir(user, "/tmp/share-newline-b");
+  await setWorkingDir(user, "/tmp/share-verbatim-b");
   await settled();
 
-  const projectB = completionDraft("/tmp/share-newline-b");
-  expect(projectB.fields.getState().prompt).toContain("first line");
-  expect(projectB.fields.getState().prompt).toContain("second line");
+  const projectB = completionDraft("/tmp/share-verbatim-b");
+  expect(projectB.fields.getState().prompt).toBe("first line\n\nsecond line");
   expect(pendingShareIds(projectB)).toEqual(["newline-caption", "later-caption"]);
-  expect(projectA.fields.getState().prompt).not.toContain("second line");
+  expect(projectA.fields.getState().prompt.endsWith("first line\n\nsecond line")).toBe(false);
 });
 
 test("deleting one of two staged captions detaches both from redelivery", async () => {

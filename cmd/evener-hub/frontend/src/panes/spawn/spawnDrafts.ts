@@ -110,12 +110,15 @@ export interface PendingShare {
   complete: boolean;
 }
 
-/** The caption text a share places in the prompt, without the trailing
- * whitespace `mergeDraftText` cuts into when the next block is appended: that
- * whitespace becomes the separator, and a caption range that covered it would
- * lose its last character when the block after it is carried away. */
-export function captionPlacement(text: string): string {
-  return text.trim() === "" ? text : text.replace(/\s+$/, "");
+/** The caption as the prompt still shows it, or null when it is gone. A block
+ * appended after it replaces its trailing whitespace with the separator, so a
+ * caption that still shows everything but that whitespace is still placed. */
+function captionAt(prompt: string, start: number | null, text: string | null): string | null {
+  if (start === null || text === null) return null;
+  if (prompt.slice(start, start + text.length) === text) return text;
+  const shown = text.replace(/\s+$/, "");
+  if (shown === "" || shown === text) return null;
+  return prompt.slice(start, start + shown.length) === shown ? shown : null;
 }
 
 function createDraft(cwd: string) {
@@ -269,11 +272,11 @@ export type ShareCarryOutcome = "moved" | "not-needed" | "pending" | "destinatio
  * it names no longer survives in that prompt. The blank line that separated
  * the caption from the person's own text goes with it. */
 function exciseShareCaption(prompt: string, shareStart: number | null, shareText: string | null): string | null {
-  if (shareText === null || shareStart === null) return null;
-  if (prompt.slice(shareStart, shareStart + shareText.length) !== shareText) return null;
+  const shown = captionAt(prompt, shareStart, shareText);
+  if (shown === null || shareStart === null) return null;
   const removeStart =
     shareStart >= 2 && prompt.slice(shareStart - 2, shareStart) === "\n\n" ? shareStart - 2 : shareStart;
-  return prompt.slice(0, removeStart) + prompt.slice(shareStart + shareText.length);
+  return prompt.slice(0, removeStart) + prompt.slice(shareStart + shown.length);
 }
 
 type CaptionedShare = PendingShare & { text: string; start: number };
@@ -314,13 +317,11 @@ interface CarriedShareBlock {
 /** Appends every block to the destination prompt and re-anchors the shares at
  * the offsets they landed on. */
 function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[]): void {
-  const carried = blocks.map((entry) => ({
-    ...entry,
-    text: entry.text === null ? null : captionPlacement(entry.text),
-    addition: entry.text === null ? entry.addition : captionPlacement(entry.addition),
-  }));
-  const addition = carried
-    .map((entry) => entry.addition)
+  // A caption keeps its own trailing whitespace, but the join replaces it with
+  // the separator, exactly as appending the blocks one at a time would.
+  const joined = blocks.map((entry) => ({ entry, block: entry.addition.replace(/\s+$/, "") }));
+  const addition = joined
+    .map((entry) => entry.block)
     .filter((block) => block !== "")
     .join("\n\n");
   const destination = to.fields.getState();
@@ -328,10 +329,16 @@ function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[
   if (addition !== "") updateSpawnPrompt(to, withShare);
   const appendedAt = addition === "" ? destination.prompt.length : withShare.length - addition.length;
   let offset = 0;
-  const placed = carried.map((entry) => {
-    const start = entry.text === null || entry.addition === "" ? null : appendedAt + offset;
-    if (entry.addition !== "") offset += entry.addition.length + 2;
-    return { id: entry.share.id, text: entry.text, start, markers: entry.markers, complete: entry.complete };
+  const placed = joined.map((entry) => {
+    const start = entry.entry.text === null || entry.block === "" ? null : appendedAt + offset;
+    if (entry.block !== "") offset += entry.block.length + 2;
+    return {
+      id: entry.entry.share.id,
+      text: entry.entry.text,
+      start,
+      markers: entry.entry.markers,
+      complete: entry.entry.complete,
+    };
   });
   to.fields.setState({
     pendingShares: [...to.fields.getState().pendingShares, ...placed],
@@ -494,11 +501,7 @@ function carryFileShares(
  * caption-only share is placed when its caption survives. */
 export function shareIsPlaced(share: PendingShare, prompt: string, submittedMarkers: ReadonlySet<number>): boolean {
   if (shareRidesFiles(share)) return share.complete && share.markers.every((marker) => submittedMarkers.has(marker));
-  return (
-    share.text !== null &&
-    share.start !== null &&
-    prompt.slice(share.start, share.start + share.text.length) === share.text
-  );
+  return captionAt(prompt, share.start, share.text) !== null;
 }
 
 /** The controller's own default working directory: the ?dir= prefill when this
