@@ -28,16 +28,17 @@ func TestDiscoveryThreadOrderIsTotal(t *testing.T) {
 }
 
 // A cursor naming a row that has since left the roster resumes after that
-// row's position instead of restarting at the top.
+// row's position instead of restarting at the top. The boundary row is absent
+// from the rows the cursor is applied to, so an implementation that searched
+// for it by exact match would skip or repeat rows.
 func TestDiscoveryCursorSurvivesAStaleRow(t *testing.T) {
 	t.Parallel()
-	rows := sortDiscoveryThreads([]appwire.Thread{
+	boundary := discoveryRow("gone", 2000, 2000, nil)
+	cursor := encodeDiscoveryCursor(boundary)
+	remaining := discoveryRowsAfter([]appwire.Thread{
 		discoveryRow("newest", 3000, 3000, nil),
-		discoveryRow("gone", 2000, 2000, nil),
 		discoveryRow("oldest", 1000, 1000, nil),
-	})
-	cursor := encodeDiscoveryCursor(rows[1])
-	remaining := discoveryRowsAfter(rows, mustDecodeDiscoveryCursor(t, cursor))
+	}, mustDecodeDiscoveryCursor(t, cursor))
 	if got, want := discoveryRowRefs(remaining), []string{"local:oldest"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("rows after a stale cursor = %v, want %v", got, want)
 	}

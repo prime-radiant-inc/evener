@@ -99,6 +99,14 @@ func TestManagerDiscoveryPagesInStableCreatedOrder(t *testing.T) {
 	if second.Discover.Threads.NextCursor != "" {
 		t.Fatalf("last discovery page advertised another cursor: %q", second.Discover.Threads.NextCursor)
 	}
+
+	// The boundary row leaving the roster must not move the page: the cursor
+	// names a position, not a row to look up.
+	source.rows = []appwire.Thread{source.rows[0], source.rows[1]}
+	stale := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Limit: 2, Cursor: cursor}})
+	if got, want := discoveryRowRefs(stale.Discover.Threads.Data), []string{"local:alpha"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("page after a stale cursor = %v, want the rows after the boundary's position %v", got, want)
+	}
 }
 
 func TestManagerDiscoveryAsksForTheWholeRoster(t *testing.T) {
