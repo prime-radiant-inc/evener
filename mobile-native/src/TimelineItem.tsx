@@ -7,8 +7,8 @@ import {
 	MEMORY_CONTEXT_EVENT_KIND,
 	type TurnModel,
 } from "@evener/appwire-client";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type LayoutChangeEvent, Pressable, ScrollView, Text, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { HoldingModal } from "./alerts/HoldingModal";
@@ -17,6 +17,7 @@ import { type MenuItem, menuAccessibility, menuPreview, showMenu } from "./longP
 import { MarkdownResponse } from "./MarkdownResponse";
 import { setDisclosureOpenAll, useDisclosureOpenAmong } from "./nativeDisclosure";
 import type { MobileTimelineItem } from "./projectedRows";
+import { readerKey } from "./readerPosition";
 import type { NativeFileOpenContext } from "./reader/markdownFileReferences";
 import { useMinuteClock } from "./session/minuteClock";
 import { useNowPastQuiet } from "./session/quietClock";
@@ -32,6 +33,7 @@ import { RunRow } from "./session/RunRow";
 import { StepEvidence } from "./session/StepEvidence";
 import { SubagentRow } from "./session/SubagentRow";
 import { SystemEvent } from "./session/SystemEvent";
+import { findMatchHighlight } from "./session/findMatchHighlight";
 import { subagentLine } from "./session/subagentLine";
 import { ThoughtRow } from "./session/ThoughtRow";
 import { askRowQuestions, isThoughtRow, stepWords, timeMarkerText } from "./session/transcriptRows";
@@ -90,6 +92,8 @@ export function TimelineItem({
 	onErrorAction,
 	documentChips,
 	fileContext,
+	findEntryKey,
+	onEntryOffset,
 }: {
 	item: TimelineRow;
 	hubId: string;
@@ -126,6 +130,13 @@ export function TimelineItem({
 	 * decides which documents a message names and where a chip opens. */
 	documentChips?: (message: { id: string; markdown: string; streaming: boolean }) => ReactNode;
 	fileContext?: NativeFileOpenContext;
+	/** Find's current match when it names an entry inside this `details`
+	 * group. The entry carries the wash; the group does not. */
+	findEntryKey?: string | null;
+	/** An entry's measured position in this row's cell, as its layout
+	 * reports it, so Find can scroll to the entry rather than the group.
+	 * Null forgets it: the group closed, so the old layout no longer holds. */
+	onEntryOffset?: (entryKey: string, offset: number | null, forgetLanding?: boolean) => void;
 }) {
 	const disclosureIds = rowDisclosureIds(hubId, sessionRef, item);
 	// Thinking rows follow their own "Open thinking by default" switch; every
@@ -156,6 +167,32 @@ export function TimelineItem({
 	const step = item.kind === "activity" && item.family !== "reasoning" ? item : NO_STEP;
 	const evidence = useStepEvidence(step);
 	const textScale = useTextScale();
+	// Find's jump to an entry inside a `details` group needs the entry's
+	// distance from the top of the row's cell: its own layout is relative to
+	// the group body, so the body's measured start is added to it. Every
+	// number here is a real layout.
+	const detailsBody = useRef(0);
+	const detailsEntryY = useRef(new Map<string, number>());
+	function reportDetailsEntryOffsets() {
+		if (onEntryOffset === undefined) return;
+		for (const [key, y] of detailsEntryY.current) onEntryOffset(key, detailsBody.current + y);
+	}
+	// A closed group has no entry layout to jump by: forget the offsets its
+	// open layout reported. The reader closed it, so the match inside it must
+	// land again when they reopen it.
+	function forgetDetailsEntries() {
+		for (const key of detailsEntryY.current.keys()) onEntryOffset?.(key, null, true);
+		detailsEntryY.current.clear();
+	}
+	useEffect(() => {
+		const offsets = detailsEntryY.current;
+		// The cell went away (scrolled out, or replaced because an older page
+		// gave the group a new key). The match itself did not move.
+		return () => {
+			for (const key of offsets.keys()) onEntryOffset?.(key, null);
+			offsets.clear();
+		};
+	}, [onEntryOffset]);
 	const label = item.kind === "notice" ? noticeLabel(item) : undefined;
 	const noticeText = useMemo(() => {
 		if (item.kind !== "notice") return undefined;
@@ -179,23 +216,45 @@ export function TimelineItem({
 				<SystemEvent
 					label={item.summary ?? `Session details · ${item.entries.length}`}
 					expanded={expanded}
-					onToggle={toggle}
+					onToggle={() => {
+						if (expanded) forgetDetailsEntries();
+						toggle();
+					}}
+					onBodyLayout={(y) => {
+						detailsBody.current = y;
+						reportDetailsEntryOffsets();
+					}}
 				>
-					{item.entries.map((entry) => (
-						<TimelineItem
-							key={entry.id}
-							item={entry}
-							hubId={hubId}
-							sessionRef={sessionRef}
-							sourceTurns={sourceTurns}
-							thinkingOpenByDefault={thinkingOpenByDefault}
-							delegates={delegates}
-							openSubagent={openSubagent}
-							errorActionFor={errorActionFor}
-							onErrorAction={onErrorAction}
-							fileContext={fileContext}
-						/>
-					))}
+					{item.entries.map((entry) => {
+						const entryKey = readerKey(entry);
+						return (
+							<View
+								key={entry.id}
+								style={
+									findEntryKey != null && entryKey === findEntryKey
+										? findMatchHighlight(colors.palette.accentBg)
+										: undefined
+								}
+								onLayout={(event: LayoutChangeEvent) => {
+									detailsEntryY.current.set(entryKey, event.nativeEvent.layout.y);
+									reportDetailsEntryOffsets();
+								}}
+							>
+								<TimelineItem
+									item={entry}
+									hubId={hubId}
+									sessionRef={sessionRef}
+									sourceTurns={sourceTurns}
+									thinkingOpenByDefault={thinkingOpenByDefault}
+									delegates={delegates}
+									openSubagent={openSubagent}
+									errorActionFor={errorActionFor}
+									onErrorAction={onErrorAction}
+									fileContext={fileContext}
+								/>
+							</View>
+						);
+					})}
 				</SystemEvent>
 			);
 			break;
