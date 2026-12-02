@@ -122,13 +122,11 @@ func serveWebE2E(ctx context.Context, opts webE2EOptions, stdout, stderr io.Writ
 		}
 	}
 
-	notesFile := filepath.Join(workDir, "NOTES.md")
-	if err := os.WriteFile(notesFile, []byte(e2eNotesSentinel+"\n"), 0o600); err != nil {
-		return fmt.Errorf("write fixture notes: %w", err)
+	childEnv := isolatedE2EEnv(os.Environ(), home, configDir, stateDir, cacheDir, tmpDir)
+	notesFile, err := initE2EWorkspace(ctx, workDir, childEnv)
+	if err != nil {
+		return err
 	}
-	gitInit := exec.CommandContext(ctx, "git", "init", "-q")
-	gitInit.Dir = workDir
-	_ = gitInit.Run()
 
 	provider, err := fakellm.New()
 	if err != nil {
@@ -192,7 +190,7 @@ func serveWebE2E(ctx context.Context, opts webE2EOptions, stdout, stderr io.Writ
 
 	hubCmd := exec.CommandContext(context.Background(), evenerAbs, "hub", "--addr", addr, "--evener", evenerAbs, "--no-deploy")
 	hubCmd.Dir = workDir
-	hubCmd.Env = isolatedE2EEnv(os.Environ(), home, configDir, stateDir, cacheDir, tmpDir)
+	hubCmd.Env = childEnv
 	hubCmd.Stdout, hubCmd.Stderr = hubLog, hubLog
 	if err := hubCmd.Start(); err != nil {
 		return fmt.Errorf("start evener hub: %w", err)
@@ -225,6 +223,32 @@ func serveWebE2E(ctx context.Context, opts webE2EOptions, stdout, stderr io.Writ
 		return fmt.Errorf("evener hub exited unexpectedly: %w\n%s", hubWaitErr, string(logBytes))
 	}
 	return nil
+}
+
+func initE2EWorkspace(ctx context.Context, workDir string, baseEnv []string) (string, error) {
+	notesFile := filepath.Join(workDir, "NOTES.md")
+	if err := os.WriteFile(notesFile, []byte(e2eNotesSentinel+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("write fixture notes: %w", err)
+	}
+	gitInit := exec.CommandContext(ctx, "git", "init", "-q")
+	gitInit.Dir = workDir
+	gitEnv := make([]string, 0, len(baseEnv)+3)
+	for _, entry := range baseEnv {
+		if key, _, _ := strings.Cut(entry, "="); strings.HasPrefix(key, "GIT_") {
+			continue
+		}
+		gitEnv = append(gitEnv, entry)
+	}
+	gitEnv = append(gitEnv,
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+	)
+	gitInit.Env = gitEnv
+	if out, err := gitInit.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("git init workspace: %w\n%s", err, strings.TrimSpace(string(out)))
+	}
+	return notesFile, nil
 }
 
 func renderE2EProvidersConfig(baseURL string) ([]byte, error) {

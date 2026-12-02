@@ -255,3 +255,25 @@ func TestWriteServerInfoRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
+
+func TestInitE2EWorkspaceIgnoresAmbientGitDir(t *testing.T) {
+	decoyGitDir := filepath.Join(t.TempDir(), "decoy.git")
+	workDir := filepath.Join(t.TempDir(), "workspace")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", decoyGitDir)
+	notesFile, err := initE2EWorkspace(t.Context(), workDir, os.Environ())
+	if err != nil {
+		t.Fatalf("initE2EWorkspace: %v", err)
+	}
+	if notesFile != filepath.Join(workDir, "NOTES.md") {
+		t.Fatalf("notesFile = %q, want %q", notesFile, filepath.Join(workDir, "NOTES.md"))
+	}
+	if _, err := os.Stat(filepath.Join(workDir, ".git")); err != nil {
+		t.Fatalf("workspace .git not created when ambient GIT_DIR was set: %v", err)
+	}
+	if _, err := os.Stat(decoyGitDir); !os.IsNotExist(err) {
+		t.Fatalf("ambient GIT_DIR %q was touched by git init (err=%v)", decoyGitDir, err)
+	}
+}

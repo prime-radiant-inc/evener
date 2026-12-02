@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { E2E_BASE_URL, E2E_INFO_FILE, E2E_PORT } from "./e2e/config";
+import { E2E_BASE_URL, E2E_INFO_FILE_REL, E2E_PORT } from "./e2e/config";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -25,7 +25,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `exec ../../../evener-dev dev web-e2e-server --port ${E2E_PORT} --evener ../../../evener --info-file ${JSON.stringify(E2E_INFO_FILE)}`,
+    command: `exec ../../../evener-dev dev web-e2e-server --port ${E2E_PORT} --evener ../../../evener --info-file ${E2E_INFO_FILE_REL}`,
     url: `${E2E_BASE_URL}/api/health`,
     reuseExistingServer: false,
     timeout: 30_000,

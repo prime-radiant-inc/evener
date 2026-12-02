@@ -8,7 +8,7 @@ test.describe("session lifecycle", () => {
     await expect(page.getByTestId("rail").getByRole("button", { name: /^(?:\+ )?New session$/ })).toBeVisible();
   });
 
-  test("starts a session, streams a reply, and runs a follow-up tool turn", async ({ page }) => {
+  test("starts a session, receives a reply, and runs a follow-up tool turn", async ({ page }) => {
     const info = await authenticate(page);
 
     await startSession(page, info, "E2E_LIFECYCLE_OPEN_101");
