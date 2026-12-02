@@ -16,18 +16,16 @@ var evenerFluencyExecutablePath = os.Executable
 
 // personAskResponderCommand builds the --ask-responder command for a probe
 // whose task manifest carries a person: block: this binary's own "respond"
-// subcommand, given the person's brief (written to a file beside the run's
-// work/state directories, matching stdoutPath/stderrPath's own convention)
-// and the model that plays them. --log points respond at a file in the same
+// subcommand, given the person's brief and the model that plays them. The
+// brief travels inside the command, not in a file beside the run's work
+// directory: a workspace-write probe reads anywhere outside the sandbox
+// denylist, so a brief at <run>/person-brief.txt was readable as
+// `../person-brief.txt` and one probe answered customer-rename from it without
+// ever calling ask_user (#8001). --log points respond at a file in the same
 // run directory so the harness can read back every question/answer pair
 // (readAskLog, applied in runProbe).
 func personAskResponderCommand(cfg runConfig, probe probeFile, res probeResult) (string, error) {
-	runDir := filepath.Dir(res.WorkDir)
-	briefPath := filepath.Join(runDir, "person-brief.txt")
-	if err := os.WriteFile(briefPath, []byte(probe.Person.Brief), 0o644); err != nil {
-		return "", fmt.Errorf("write person brief: %w", err)
-	}
-	logPath := filepath.Join(runDir, "asks.jsonl")
+	logPath := filepath.Join(filepath.Dir(res.WorkDir), "asks.jsonl")
 
 	model := strings.TrimSpace(probe.Person.Model)
 	if model == "" {
@@ -49,7 +47,7 @@ func personAskResponderCommand(cfg runConfig, probe probeFile, res probeResult) 
 		return "", fmt.Errorf("resolve evener-fluency executable: %w", err)
 	}
 
-	return shellquote.Args(self, "respond", "--brief-file", briefPath, "--model", model, "--log", logPath), nil
+	return shellquote.Args(self, "respond", "--brief", probe.Person.Brief, "--model", model, "--log", logPath), nil
 }
 
 // applyAskExchanges attaches a person-driven probe's --ask-responder
