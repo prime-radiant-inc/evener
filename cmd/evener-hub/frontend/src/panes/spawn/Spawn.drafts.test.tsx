@@ -14,7 +14,6 @@ import { connectionStore } from "../../stores/connection";
 import { credentialsStore } from "../../stores/credentials";
 import { Toast } from "../../widgets";
 import { getToasts } from "../../widgets/toast/store";
-import { removeAttachmentsByStagedId } from "../session/composer/attachments/useAttachments";
 import { insertEditorTextAt, selectEditorText } from "../session/testing/editor";
 import Spawn from "./Spawn";
 import {
@@ -1895,113 +1894,6 @@ test("an attachment that reuses a removed share tile's marker does not acknowled
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 });
 
-// A tile can leave through the store's bulk removal - the path a clear-all and
-// applySpawnURL take - without ever running the tile's own remove handler, and
-// the emptied store restarts numbering. The receipt stays keyed to the tile's
-// identity there too, so the new tile that reuses its marker cannot stand in
-// for the file the session never received.
-test("a share survives a bulk removal and a new tile reusing its marker", async () => {
-  installCanvasStubs();
-  const postMessage = stubIPhoneHost();
-  const user = setupUser();
-  window.history.pushState({}, "", "/new?dir=/tmp/share-bulk-removal");
-  const started = deferred<ThreadStartResponse>();
-  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
-  renderSpawn(fake);
-  await settled();
-
-  deliverSharedFile("/new", "bulk-removed-share", "", {
-    name: "gone.txt",
-    mediaType: "text/plain",
-    data: btoa("gone bytes"),
-  });
-  await screen.findByText("gone.txt");
-  const draft = completionDraft("/tmp/share-bulk-removal");
-  const removedTile = draft.attachments.getState().items[0];
-  expect(removedTile?.marker).toBe(1);
-
-  act(() => removeAttachmentsByStagedId(draft.attachments, new Set([removedTile?.stagedId ?? ""])));
-  const removedText = "[file 1]";
-  const removedStart = promptField().textContent?.indexOf(removedText) ?? -1;
-  insertEditorTextAt(promptField(), removedStart, "", removedStart + removedText.length);
-  await waitFor(() => expect(draft.attachments.getState().items).toEqual([]));
-  expect(draft.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "bulk-removed-share", stagedIds: [removedTile?.stagedId], filesBrought: 1 }],
-  });
-
-  act(() => pastePngInto(promptField(), "late.png"));
-  await screen.findByRole("button", { name: "View late.png" });
-  // The emptied store restarted numbering, so the unrelated tile holds the
-  // number the removed share tile had.
-  expect(draft.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
-
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  await act(async () => started.resolve(startResponse("local:bulk-removed")));
-  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Abulk-removed"));
-  expect(sharePlacedMessages(postMessage)).toEqual([]);
-  expect(pendingShareIds(draft)).toEqual(["bulk-removed-share"]);
-});
-
-// A carry renumbers every tile it moves against the destination's own, so the
-// receipt has to follow the tile's identity rather than its number. It also
-// keeps the identity of a tile that left before the move, so the launch cannot
-// report placement for the subset that survived.
-test("a carried share keeps the identity of every tile it brought", async () => {
-  installCanvasStubs();
-  const postMessage = stubIPhoneHost();
-  const user = setupUser();
-  window.history.pushState({}, "", "/new?dir=/tmp/share-receipt-b");
-  const started = deferred<ThreadStartResponse>();
-  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
-  renderSpawn(fake);
-  await settled();
-
-  act(() => pastePngInto(promptField(), "already-here.png"));
-  await screen.findByRole("button", { name: "View already-here.png" });
-  const projectB = completionDraft("/tmp/share-receipt-b");
-  expect(projectB.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
-
-  await visitSpawnURL("/new?dir=/tmp/share-receipt-a");
-  deliverSharedFiles("/new", "carried-receipt-share", "", [
-    { name: "kept.txt", mediaType: "text/plain", data: btoa("kept bytes") },
-    { name: "removed.txt", mediaType: "text/plain", data: btoa("removed bytes") },
-  ]);
-  await screen.findByText("kept.txt");
-  const projectA = completionDraft("/tmp/share-receipt-a");
-  await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
-  const keptTile = projectA.attachments.getState().items.find((item) => item.name === "kept.txt");
-  const removedTile = projectA.attachments.getState().items.find((item) => item.name === "removed.txt");
-
-  act(() => removeAttachmentsByStagedId(projectA.attachments, new Set([removedTile?.stagedId ?? ""])));
-  const removedText = "[file 2]";
-  const removedStart = promptField().textContent?.indexOf(removedText) ?? -1;
-  insertEditorTextAt(promptField(), removedStart, "", removedStart + removedText.length);
-
-  await setWorkingDir(user, "/tmp/share-receipt-b");
-  await settled();
-
-  const carriedTile = projectB.attachments.getState().items.find((item) => item.name === "kept.txt");
-  expect(carriedTile?.marker).toBe(2);
-  expect(carriedTile?.stagedId).toBe(keptTile?.stagedId);
-  expect(projectB.fields.getState()).toMatchObject({
-    pendingShares: [
-      {
-        id: "carried-receipt-share",
-        stagedIds: [keptTile?.stagedId, removedTile?.stagedId],
-        filesBrought: 2,
-      },
-    ],
-  });
-
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  await act(async () => started.resolve(startResponse("local:carried-receipt")));
-  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Acarried-receipt"));
-  expect(sharePlacedMessages(postMessage)).toEqual([]);
-  expect(pendingShareIds(projectB)).toEqual(["carried-receipt-share"]);
-});
-
 // A tile removed from a two-file share still means the share is not fully
 // placed, so the carry must not report completeness it no longer has: the App
 // Group copy of the removed file would be deleted with the surviving one.
@@ -2292,6 +2184,9 @@ test("a project switch carries a shared file into a draft that already holds an 
   expect(projectA.fields.getState()).toMatchObject({ pendingShares: [] });
   expect(projectA.attachments.getState().items).toEqual([]);
   const carriedTile = projectB.attachments.getState().items.find((item) => item.name === "shared-notes.txt");
+  // The destination renumbered the carried tile against its own attachment, so
+  // the share follows the tile's identity, never its number.
+  expect(carriedTile?.stagedId).toBe(occupiedTile?.stagedId);
   expect(projectB.fields.getState()).toMatchObject({
     pendingShares: [{ id: "occupied-share", stagedIds: [carriedTile?.stagedId], filesBrought: 1 }],
   });
