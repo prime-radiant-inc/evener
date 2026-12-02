@@ -243,13 +243,6 @@ func (p *hubHostProvisioner) supplementBundleInventory(
 // signed-in Codex instance the bundle inventory never matched: an older
 // inspector could have omitted the implicit provider that resolves it.
 func supplementaryAuthNeeded(local planLocalState, inventory *planInventory) bool {
-	if local.creds != nil {
-		for _, name := range local.creds.Names() {
-			if value, ok := local.creds.Get(name); ok && classifyStoredCredential(value) != credKindUnrecognized {
-				return true
-			}
-		}
-	}
 	known := make(map[string]bool, len(inventory.Auth))
 	for _, entry := range inventory.Auth {
 		known[strings.ToLower(strings.TrimSpace(entry.Instance))] = true
@@ -257,6 +250,16 @@ func supplementaryAuthNeeded(local planLocalState, inventory *planInventory) boo
 	if local.layer != nil {
 		for name := range local.layer.Providers {
 			known[strings.ToLower(name)] = true
+		}
+	}
+	if local.creds != nil {
+		for _, name := range local.creds.Names() {
+			if known[strings.ToLower(strings.TrimSpace(name))] {
+				continue
+			}
+			if value, ok := local.creds.Get(name); ok && classifyStoredCredential(value) != credKindUnrecognized {
+				return true
+			}
 		}
 	}
 	for _, instance := range local.listing.Instances {
