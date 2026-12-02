@@ -262,6 +262,19 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 		swapRoot = filepath.Dir(resolved)
 	}
 
+	// A Git checkout is the user's own work: refuse before .git and its commits go.
+	if exists && skill.Overwrite {
+		if hasGit, err := containsGitMetadata(swapDest); err != nil {
+			outcome.Action = actionFailed
+			outcome.Reason = err.Error()
+			return outcome
+		} else if hasGit {
+			outcome.Action = actionFailed
+			outcome.Reason = "skill directory contains git metadata; refusing to overwrite"
+			return outcome
+		}
+	}
+
 	stage, err := os.MkdirTemp(swapRoot, ".provision-*.tmp")
 	if err != nil {
 		outcome.Action = actionFailed
@@ -305,6 +318,23 @@ func applySkill(root string, skill SkillWrite) UserFileOutcome {
 		outcome.Action = actionAdded
 	}
 	return outcome
+}
+
+// containsGitMetadata reports whether dir holds a .git entry anywhere: a
+// directory in a checkout or a file in a worktree or submodule.
+func containsGitMetadata(dir string) (bool, error) {
+	found := false
+	err := filepath.WalkDir(dir, func(current string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if current != dir && entry.Name() == ".git" {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found, err
 }
 
 // stageSkillFiles writes one skill's payload into stage, which the caller

@@ -7,7 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
+	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
@@ -55,6 +58,74 @@ func CanonicalJSONDigest(raw json.RawMessage) (string, error) {
 		return "", fmt.Errorf("canonicalize JSON: %w", err)
 	}
 	return SHA256Hex(canonical), nil
+}
+
+// MCPServerWireDigest is the digest of one mcp.json server entry for the wire
+// inventory, with credential values and secret URL parts replaced so it cannot
+// serve as an offline dictionary oracle; the local merge keeps CanonicalJSONDigest.
+func MCPServerWireDigest(raw json.RawMessage) (string, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", fmt.Errorf("canonicalize JSON: %w", err)
+	}
+	scrubMCPServerForDigest(v)
+	scrubbed, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize JSON: %w", err)
+	}
+	return CanonicalJSONDigest(scrubbed)
+}
+
+// scrubMCPServerForDigest redacts URL secret parts, header and env values
+// (keeping each key and its empty-vs-present identity), and argument credentials.
+func scrubMCPServerForDigest(v any) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return
+	}
+	if rawURL, ok := m["url"].(string); ok && rawURL != "" {
+		m["url"] = ScrubURL(rawURL)
+	}
+	for _, field := range []string{"headers", "env"} {
+		values, _ := m[field].(map[string]any)
+		for key, value := range values {
+			if text, ok := value.(string); ok && text != "" {
+				values[key] = "[redacted]"
+			}
+		}
+	}
+	args, _ := m["args"].([]any)
+	scrubMCPArgs(args)
+}
+
+var credentialArgFlags = []string{"authorization", "header", "bearer", "token", "secret", "password", "key", "api-key"}
+
+// scrubMCPArgs redacts URL parts, --flag=value credentials, and a bare flag's value.
+func scrubMCPArgs(args []any) {
+	for i := 0; i < len(args); i++ {
+		text, ok := args[i].(string)
+		if !ok {
+			continue
+		}
+		if strings.Contains(text, "://") {
+			args[i] = ScrubURL(text)
+			continue
+		}
+		flag, _, isPair := strings.Cut(text, "=")
+		name := strings.ToLower(strings.TrimLeft(flag, "-"))
+		if !slices.Contains(credentialArgFlags, name) && !launchconfig.IsCredentialEnvKey(name) {
+			continue
+		}
+		if isPair {
+			args[i] = flag + "=[redacted]"
+			continue
+		}
+		args[i] = "[redacted]"
+		if i+1 < len(args) {
+			args[i+1] = "[redacted]"
+			i++
+		}
+	}
 }
 
 // MergeGlobalMCPServers merges selected server entries into

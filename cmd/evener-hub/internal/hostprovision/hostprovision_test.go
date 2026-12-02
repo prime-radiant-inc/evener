@@ -225,6 +225,180 @@ func TestProviderDigest_ExcludesSecretValuesWhileMergeDetectsChanges(t *testing.
 	}
 }
 
+// TestTopGlobsDigest_ExcludesSecretValuesWhileMergeDetectsChanges pins the same
+// digest contract for the top-level model globs: a credential-only header or
+// transport change never moves the wire digest, while the local merge still
+// notices it and honors overwrite.
+func TestTopGlobsDigest_ExcludesSecretValuesWhileMergeDetectsChanges(t *testing.T) {
+	globs := func(mutate func(*registry.Model)) map[string]registry.Model {
+		model := registry.Model{WireID: "wire"}
+		mutate(&model)
+		return map[string]registry.Model{"*": model}
+	}
+	digest := func(t *testing.T, g map[string]registry.Model) string {
+		t.Helper()
+		d, err := TopGlobsDigest(g)
+		if err != nil {
+			t.Fatalf("TopGlobsDigest: %v", err)
+		}
+		return d
+	}
+
+	secretPairs := []struct {
+		name string
+		a, b map[string]registry.Model
+	}{
+		{
+			name: "headers_authorization",
+			a:    globs(func(m *registry.Model) { m.Headers = map[string]string{"Authorization": "Bearer a"} }),
+			b:    globs(func(m *registry.Model) { m.Headers = map[string]string{"Authorization": "Bearer b"} }),
+		},
+		{
+			name: "transport_base_url_secret_parts",
+			a: globs(func(m *registry.Model) {
+				m.Transport = &registry.Transport{BaseURL: "https://u:p1@gw.example/v1?key=k1"}
+			}),
+			b: globs(func(m *registry.Model) {
+				m.Transport = &registry.Transport{BaseURL: "https://u:p2@gw.example/v1?key=k2"}
+			}),
+		},
+	}
+	for _, tc := range secretPairs {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := digest(t, tc.a), digest(t, tc.b); got != want {
+				t.Fatalf("TopGlobsDigest differs on a secret-only change: %q vs %q", got, want)
+			}
+			dst := &registry.Layer{TopGlobs: tc.a}
+			incoming := &registry.Layer{TopGlobs: tc.b}
+			_, outcomes, err := MergeProvidersLayer(dst, incoming, nil, false, false, nil)
+			if err != nil {
+				t.Fatalf("MergeProvidersLayer: %v", err)
+			}
+			if got := providerActions(t, outcomes)["globs"].Action; got != "skipped" {
+				t.Fatalf("secret-only glob difference without overwrite action = %q, want skipped", got)
+			}
+			_, outcomes, err = MergeProvidersLayer(dst, incoming, nil, false, true, nil)
+			if err != nil {
+				t.Fatalf("MergeProvidersLayer overwrite: %v", err)
+			}
+			if got := providerActions(t, outcomes)["globs"].Action; got != "updated" {
+				t.Fatalf("secret-only glob difference with overwrite action = %q, want updated", got)
+			}
+		})
+	}
+
+	distinct := []struct {
+		name string
+		a, b map[string]registry.Model
+	}{
+		{
+			name: "wire_id",
+			a:    globs(func(m *registry.Model) { m.WireID = "one" }),
+			b:    globs(func(m *registry.Model) { m.WireID = "two" }),
+		},
+		{
+			name: "transport_host",
+			a:    globs(func(m *registry.Model) { m.Transport = &registry.Transport{BaseURL: "https://a.example/v1"} }),
+			b:    globs(func(m *registry.Model) { m.Transport = &registry.Transport{BaseURL: "https://b.example/v1"} }),
+		},
+	}
+	for _, tc := range distinct {
+		if got, want := digest(t, tc.a), digest(t, tc.b); got == want {
+			t.Fatalf("TopGlobsDigest collapsed a non-secret difference in %s", tc.name)
+		}
+	}
+}
+
+// TestMCPServerWireDigest_ExcludesSecretValuesWhileMergeDetectsChanges pins the
+// same contract for global mcp.json entries: literal header, env, URL, and
+// argument credentials never enter the wire digest, while the local merge still
+// notices a credential-only difference and honors overwrite.
+func TestMCPServerWireDigest_ExcludesSecretValuesWhileMergeDetectsChanges(t *testing.T) {
+	entry := func(body string) json.RawMessage { return json.RawMessage(body) }
+	secretPairs := []struct {
+		name string
+		a, b json.RawMessage
+	}{
+		{
+			name: "headers_authorization",
+			a:    entry(`{"command":"serve","headers":{"Authorization":"Bearer a","Accept":"json"}}`),
+			b:    entry(`{"command":"serve","headers":{"Authorization":"Bearer b","Accept":"json"}}`),
+		},
+		{
+			name: "env_api_token",
+			a:    entry(`{"command":"serve","env":{"API_TOKEN":"token-a","MODE":"strict"}}`),
+			b:    entry(`{"command":"serve","env":{"API_TOKEN":"token-b","MODE":"strict"}}`),
+		},
+		{
+			name: "url_secret_parts",
+			a:    entry(`{"url":"https://u:p1@gw.example/mcp?signature=k1"}`),
+			b:    entry(`{"url":"https://u:p2@gw.example/mcp?signature=k2"}`),
+		},
+		{
+			name: "args_flag_value",
+			a:    entry(`{"command":"serve","args":["--token=mcp-secret-a","--port","9000"]}`),
+			b:    entry(`{"command":"serve","args":["--token=mcp-secret-b","--port","9000"]}`),
+		},
+		{
+			name: "args_value_after_flag",
+			a:    entry(`{"command":"serve","args":["--header","Authorization: Bearer a"]}`),
+			b:    entry(`{"command":"serve","args":["--header","Authorization: Bearer b"]}`),
+		},
+	}
+	for _, tc := range secretPairs {
+		t.Run(tc.name, func(t *testing.T) {
+			ah, err := MCPServerWireDigest(tc.a)
+			if err != nil {
+				t.Fatalf("MCPServerWireDigest: %v", err)
+			}
+			bh, err := MCPServerWireDigest(tc.b)
+			if err != nil {
+				t.Fatalf("MCPServerWireDigest: %v", err)
+			}
+			if ah != bh {
+				t.Fatalf("MCPServerWireDigest differs on a secret-only change: %q vs %q", ah, bh)
+			}
+
+			root := t.TempDir()
+			if _, err := MergeGlobalMCPServers(root, []MCPServerUpdate{{Name: "srv", RawJSON: tc.a}}); err != nil {
+				t.Fatalf("MergeGlobalMCPServers: %v", err)
+			}
+			outcomes, err := MergeGlobalMCPServers(root, []MCPServerUpdate{{Name: "srv", RawJSON: tc.b}})
+			if err != nil {
+				t.Fatalf("MergeGlobalMCPServers: %v", err)
+			}
+			if got := outcomes[0].Action; got != "skipped" {
+				t.Fatalf("secret-only difference without overwrite action = %q, want skipped", got)
+			}
+			outcomes, err = MergeGlobalMCPServers(root, []MCPServerUpdate{{Name: "srv", RawJSON: tc.b, Overwrite: true}})
+			if err != nil {
+				t.Fatalf("MergeGlobalMCPServers overwrite: %v", err)
+			}
+			if got := outcomes[0].Action; got != "updated" {
+				t.Fatalf("secret-only difference with overwrite action = %q, want updated", got)
+			}
+		})
+	}
+
+	// An empty value is still present: scrubbing replaces only non-empty
+	// values, so the key's presence keeps its own identity.
+	empty, err := MCPServerWireDigest(entry(`{"command":"serve","env":{"API_TOKEN":""}}`))
+	if err != nil {
+		t.Fatalf("MCPServerWireDigest: %v", err)
+	}
+	absent, err := MCPServerWireDigest(entry(`{"command":"serve"}`))
+	if err != nil {
+		t.Fatalf("MCPServerWireDigest: %v", err)
+	}
+	redacted, err := MCPServerWireDigest(entry(`{"command":"serve","env":{"API_TOKEN":"secret"}}`))
+	if err != nil {
+		t.Fatalf("MCPServerWireDigest: %v", err)
+	}
+	if empty == absent || empty == redacted {
+		t.Fatalf("MCPServerWireDigest collapsed an empty env entry into absent or redacted")
+	}
+}
+
 func TestPortableLayerSubset_FiltersHostPathsAndCredentialEnv(t *testing.T) {
 	layer := launchconfig.Layer{
 		Model:                       "model",

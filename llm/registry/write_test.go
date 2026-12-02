@@ -195,6 +195,54 @@ func TestWriteConfigFileRegularFileUnchanged(t *testing.T) {
 	}
 }
 
+// An existing providers.toml keeps the mode its author gave it. A file that
+// holds a literal api_key is 0o600, and a successful merge must not widen it to
+// the 0o644 a newly created file gets.
+func TestWriteConfigFilePreservesExistingMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		viaLink bool
+	}{
+		{name: "direct"},
+		{name: "symlink", viaLink: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			target := filepath.Join(dir, "managed", "providers.toml")
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte("schema = 2\ndefault = \"old\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(target, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path := target
+			if tc.viaLink {
+				path = filepath.Join(dir, "providers.toml")
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := WriteConfigFile(path, symlinkWriterLayer()); err != nil {
+				t.Fatalf("WriteConfigFile: %v", err)
+			}
+
+			info, err := os.Stat(target)
+			if err != nil {
+				t.Fatalf("stat target: %v", err)
+			}
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Fatalf("mode after a successful write = %v, want 0600 preserved", perm)
+			}
+		})
+	}
+}
+
 // A link whose target is gone is not a managed file to write through: there is
 // nothing at the end of it, so the save falls back to the link path and the
 // dangling link is replaced by the file itself. A first save with no file yet

@@ -110,11 +110,11 @@ func scrubHeaderValues(headers map[string]string) {
 
 // scrubTransportForDigest redacts secret URL parts and credential-valued vars.
 func scrubTransportForDigest(t registry.Transport) registry.Transport {
-	t.BaseURL = scrubURL(t.BaseURL)
-	t.Endpoint = scrubURL(t.Endpoint)
-	t.StreamEndpoint = scrubURL(t.StreamEndpoint)
-	t.ModelsEndpoint = scrubURL(t.ModelsEndpoint)
-	t.CountTokensEndpoint = scrubURL(t.CountTokensEndpoint)
+	t.BaseURL = ScrubURL(t.BaseURL)
+	t.Endpoint = ScrubURL(t.Endpoint)
+	t.StreamEndpoint = ScrubURL(t.StreamEndpoint)
+	t.ModelsEndpoint = ScrubURL(t.ModelsEndpoint)
+	t.CountTokensEndpoint = ScrubURL(t.CountTokensEndpoint)
 	for key, value := range t.Vars {
 		if value != "" && launchconfig.IsCredentialEnvKey(key) {
 			t.Vars[key] = "[redacted]"
@@ -123,9 +123,10 @@ func scrubTransportForDigest(t registry.Transport) registry.Transport {
 	return t
 }
 
-// scrubURL strips URL userinfo, query, and fragment. A URL the standard parser
-// rejects (a {VAR} template in the host, say) is scrubbed textually instead.
-func scrubURL(raw string) string {
+// ScrubURL strips URL userinfo, query, and fragment, so an embedded credential
+// never reaches a wire digest or an inventory. A URL the standard parser rejects
+// (a {VAR} template in the host, say) is scrubbed textually instead.
+func ScrubURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return scrubURLFallback(raw)
@@ -150,13 +151,38 @@ func scrubURLFallback(raw string) string {
 }
 
 // TopGlobsDigest is the SHA-256 hex of the canonical providers.toml bytes for
-// the top-level [models."<glob>"] rows.
+// the top-level [models."<glob>"] rows with credential values and secret URL
+// parts replaced, so it cannot serve as an offline dictionary oracle.
 func TopGlobsDigest(globs map[string]registry.Model) (string, error) {
+	return topGlobsDigest(scrubTopGlobsForDigest(globs))
+}
+
+// fullTopGlobsDigest is the unscrubbed digest the local merge compares.
+func fullTopGlobsDigest(globs map[string]registry.Model) (string, error) {
+	return topGlobsDigest(globs)
+}
+
+func topGlobsDigest(globs map[string]registry.Model) (string, error) {
 	data, err := registry.MarshalConfig(&registry.Layer{TopGlobs: globs})
 	if err != nil {
 		return "", fmt.Errorf("digest top globs: %w", err)
 	}
 	return SHA256Hex(data), nil
+}
+
+// scrubTopGlobsForDigest replaces credential values and secret URL parts in every
+// glob's model row, cloning through CloneLayer so the caller's maps stay untouched.
+func scrubTopGlobsForDigest(globs map[string]registry.Model) map[string]registry.Model {
+	out := registry.CloneLayer(&registry.Layer{TopGlobs: globs}).TopGlobs
+	for id, model := range out {
+		scrubHeaderValues(model.Headers)
+		if model.Transport != nil {
+			transport := scrubTransportForDigest(*model.Transport)
+			model.Transport = &transport
+		}
+		out[id] = model
+	}
+	return out
 }
 
 // HasAuthoredCredential reports whether a provider entry names its own
@@ -292,11 +318,11 @@ func sameProvider(name string, a, b registry.Provider) (bool, error) {
 }
 
 func sameTopGlobs(a, b map[string]registry.Model) (bool, error) {
-	ah, err := TopGlobsDigest(a)
+	ah, err := fullTopGlobsDigest(a)
 	if err != nil {
 		return false, err
 	}
-	bh, err := TopGlobsDigest(b)
+	bh, err := fullTopGlobsDigest(b)
 	if err != nil {
 		return false, err
 	}

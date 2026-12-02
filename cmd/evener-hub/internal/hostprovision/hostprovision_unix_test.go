@@ -157,3 +157,83 @@ func TestUserSkills_OverwritePreservesSkillSymlink(t *testing.T) {
 		t.Fatalf("broken skill symlink target = %q err=%v, want %q", resolved, err, brokenTarget)
 	}
 }
+
+// A user skill that is a Git checkout is the user's own work: overwriting it
+// would swap it out and delete .git with its local commits. The refusal leaves
+// the checkout and its symlink intact while a sibling skill in the same batch
+// still applies.
+func TestUserSkills_OverwriteRefusesSymlinkedGitCheckout(t *testing.T) {
+	root := t.TempDir()
+	skillsRoot := filepath.Join(root, "skills")
+	if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(t.TempDir(), "checkout")
+	writeSkill(t, filepath.Dir(repo), "checkout", map[string]string{"SKILL.md": "# old"})
+	writeSkill(t, repo, ".git", map[string]string{"HEAD": "ref: refs/heads/main\n"})
+	dest := filepath.Join(skillsRoot, "linked-git")
+	if err := os.Symlink(repo, dest); err != nil {
+		t.Fatal(err)
+	}
+
+	outcomes, err := ApplyUserSkills(root, []SkillWrite{
+		{Name: "linked-git", Files: []SkillFile{{RelPath: "SKILL.md", Content: []byte("# new")}}, Overwrite: true},
+		{Name: "other-skill", Files: []SkillFile{{RelPath: "SKILL.md", Content: []byte("# other")}}},
+	})
+	if err != nil {
+		t.Fatalf("ApplyUserSkills: %v", err)
+	}
+	byName := outcomesByName(t, outcomes)
+	if got := byName["linked-git"].Action; got != "failed" {
+		t.Fatalf("git checkout skill action = %q, want failed", got)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".git", "HEAD")); err != nil {
+		t.Fatalf("git metadata was removed by the overwrite: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(repo, "SKILL.md")); err != nil || string(got) != "# old" {
+		t.Fatalf("the checkout was modified: %q err=%v", got, err)
+	}
+	linkInfo, err := os.Lstat(dest)
+	if err != nil {
+		t.Fatalf("lstat skill link: %v", err)
+	}
+	if linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("skill symlink was replaced by mode %v", linkInfo.Mode())
+	}
+	if resolved, err := os.Readlink(dest); err != nil || resolved != repo {
+		t.Fatalf("skill symlink target = %q err=%v, want %q", resolved, err, repo)
+	}
+	if got := byName["other-skill"].Action; got != "added" {
+		t.Fatalf("sibling skill action = %q, want added", got)
+	}
+}
+
+// A worktree or submodule records .git as a file rather than a directory. That
+// checkout is refused the same way, and its files stay untouched.
+func TestUserSkills_OverwriteRefusesDirectGitWorktree(t *testing.T) {
+	root := t.TempDir()
+	skillsRoot := filepath.Join(root, "skills")
+	writeSkill(t, skillsRoot, "direct-git", map[string]string{"SKILL.md": "# old"})
+	gitFile := filepath.Join(skillsRoot, "direct-git", ".git")
+	if err := os.WriteFile(gitFile, []byte("gitdir: /elsewhere/.git/worktrees/direct-git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outcomes, err := ApplyUserSkills(root, []SkillWrite{{
+		Name:      "direct-git",
+		Files:     []SkillFile{{RelPath: "SKILL.md", Content: []byte("# new")}},
+		Overwrite: true,
+	}})
+	if err != nil {
+		t.Fatalf("ApplyUserSkills: %v", err)
+	}
+	if got := outcomes[0].Action; got != "failed" {
+		t.Fatalf("git worktree skill action = %q, want failed", got)
+	}
+	if _, err := os.Stat(gitFile); err != nil {
+		t.Fatalf("git metadata was removed by the overwrite: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(skillsRoot, "direct-git", "SKILL.md")); err != nil || string(got) != "# old" {
+		t.Fatalf("the worktree was modified: %q err=%v", got, err)
+	}
+}

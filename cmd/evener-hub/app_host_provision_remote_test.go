@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/plugins"
 )
 
 // dialProvisionBridge opens a hub connection carrying the attach bridge's
@@ -80,6 +81,50 @@ api_key = "sk-authored-secret"
 `
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write providers.toml: %v", err)
+	}
+}
+
+// writeAuthoredProvidersTomlWithGlobs authors one provider plus a top-level
+// model glob carrying a literal Authorization header, the glob-level credential
+// the wire digest must not hash.
+func writeAuthoredProvidersTomlWithGlobs(t *testing.T, path, globAuth, apiKey string) {
+	t.Helper()
+	body := `schema = 2
+default = "personal"
+
+[models."*"]
+headers = { Authorization = "` + globAuth + `" }
+
+[providers.personal]
+base = "openai"
+api_key = "` + apiKey + `"
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write providers.toml: %v", err)
+	}
+}
+
+// seedGitURLMarketplace records a git-URL marketplace the way the plugin store
+// persists it, so Inspect reads a clone URL with an embedded credential without
+// fetching anything.
+func seedGitURLMarketplace(t *testing.T, pluginRoot, name, cloneURL string) {
+	t.Helper()
+	if err := os.MkdirAll(pluginRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := map[string]any{
+		name: map[string]any{
+			"source":          map[string]any{"source": "url", "url": cloneURL},
+			"installLocation": filepath.Join(pluginRoot, "marketplaces", name),
+			"lastUpdated":     "2026-01-01T00:00:00Z",
+		},
+	}
+	body, err := json.Marshal(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginRoot, "known_marketplaces.json"), append(body, '\n'), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -161,6 +206,23 @@ func TestProvisionRemote_RefusesBrowserAndAllowsBridge(t *testing.T) {
 // or user-file content.
 func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 	cfg, _ := provisionTestConfig(t, nil)
+	marketplaceURL := "https://gituser:mkt-secret-token@github.com/org/private-plugins.git"
+	pluginRoot := filepath.Join(cfg.HubStateRoot, "plugins")
+	seedGitURLMarketplace(t, pluginRoot, "private-plugins", marketplaceURL)
+	cfg.PluginRoot = pluginRoot
+	writeAuthoredProvidersTomlWithGlobs(t, cfg.ProvidersConfigPath, "Bearer glob-secret", "sk-authored-secret")
+	// The global MCP server is an HTTP endpoint whose only credential-bearing
+	// fields are a URL userinfo/query, an Authorization header, and an env
+	// value, so the wire digest has something to redact.
+	mcpPath := filepath.Join(cfg.LaunchConfigRoot, "mcp.json")
+	writeMCPFixture := func(authHeader string) {
+		t.Helper()
+		body := `{"mcpServers":{"local":{"url":"https://mcpuser:mcp-url-secret@gw.example/mcp?signature=mcp-query-secret","headers":{"Authorization":"` + authHeader + `"},"env":{"TOKEN":"mcp-env-secret"}}},"otherKey":true}`
+		if err := os.WriteFile(mcpPath, []byte(body), 0o600); err != nil {
+			t.Fatalf("write mcp.json: %v", err)
+		}
+	}
+	writeMCPFixture("Bearer mcp-header-secret")
 	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
 	defer hub.Close()
 
@@ -184,9 +246,8 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 	if !inspect.Providers[0].HasAuthoredCredential {
 		t.Error("authored provider reported without an authored credential")
 	}
-	// No authored model globs means no globs identity at all.
-	if inspect.ProviderGlobsSHA256 != "" {
-		t.Errorf("provider globs digest = %q, want none for an absent glob set", inspect.ProviderGlobsSHA256)
+	if len(inspect.ProviderGlobsSHA256) != 64 {
+		t.Errorf("provider globs digest = %q, want a digest for the authored glob set", inspect.ProviderGlobsSHA256)
 	}
 	if !inspect.AgentsDocExists {
 		t.Error("AGENTS.md reported absent")
@@ -260,6 +321,11 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 		"oauth-access-secret",
 		"PRIVATE_KEY_SENTINEL",
 		"mcp-env-secret",
+		"mcp-header-secret",
+		"mcp-url-secret",
+		"mcp-query-secret",
+		"glob-secret",
+		"mkt-secret-token",
 		"launch-secret",
 		"inline-mcp-arg-secret",
 		"/host/local/path",
@@ -272,25 +338,39 @@ func TestProvisionRemote_InspectExcludesAllSecrets(t *testing.T) {
 		}
 	}
 
-	// A changed literal api_key is the same authored credential, so it must not
-	// move the wire digest: the digest cannot be an offline oracle for secret
-	// bytes.
-	changed := `schema = 2
-default = "personal"
-
-[providers.personal]
-base = "openai"
-api_key = "sk-different-secret"
-`
-	if err := os.WriteFile(cfg.ProvidersConfigPath, []byte(changed), 0o600); err != nil {
-		t.Fatalf("rewrite providers.toml: %v", err)
+	// The marketplace clone URL's embedded credential is scrubbed on the wire,
+	// while the host's own store keeps the original for its git operations.
+	if len(inspect.Marketplaces) != 1 {
+		t.Fatalf("marketplaces = %+v, want one entry", inspect.Marketplaces)
 	}
+	if got := inspect.Marketplaces[0].Source.URL; got != "https://github.com/org/private-plugins.git" {
+		t.Errorf("advertised marketplace URL = %q, want the credential-free URL", got)
+	}
+	onHost, err := plugins.NewManager(pluginRoot).ListMarketplaces(context.Background())
+	if err != nil {
+		t.Fatalf("read host marketplace store: %v", err)
+	}
+	if got := onHost["private-plugins"].Source.URL; got != marketplaceURL {
+		t.Errorf("host marketplace URL = %q, want the saved URL %q", got, marketplaceURL)
+	}
+
+	// Rotating every literal credential is the same authored configuration, so
+	// it must not move any wire digest: the digests cannot be an offline oracle
+	// for secret bytes.
+	writeAuthoredProvidersTomlWithGlobs(t, cfg.ProvidersConfigPath, "Bearer glob-rotated", "sk-different-secret")
+	writeMCPFixture("Bearer mcp-header-rotated")
 	var rekeyed appwire.HostProvisionInspectResponse
 	if err := bridge.Request(context.Background(), appwire.MethodEvenerHostProvisionInspect, appwire.EmptyParams{}, &rekeyed); err != nil {
 		t.Fatalf("inspect after api_key change: %v", err)
 	}
 	if len(rekeyed.Providers) != 1 || rekeyed.Providers[0].SHA256 != inspect.Providers[0].SHA256 {
 		t.Errorf("provider digest moved on a literal api_key change: before %+v, after %+v", inspect.Providers, rekeyed.Providers)
+	}
+	if rekeyed.ProviderGlobsSHA256 != inspect.ProviderGlobsSHA256 {
+		t.Errorf("globs digest moved on a literal glob header change: before %q, after %q", inspect.ProviderGlobsSHA256, rekeyed.ProviderGlobsSHA256)
+	}
+	if len(rekeyed.MCPServers) != 1 || rekeyed.MCPServers[0].SHA256 != inspect.MCPServers[0].SHA256 {
+		t.Errorf("mcp digest moved on a literal header/URL/env credential change: before %+v, after %+v", inspect.MCPServers, rekeyed.MCPServers)
 	}
 }
 

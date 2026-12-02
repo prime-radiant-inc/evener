@@ -132,7 +132,15 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 	if marketplaces, err := h.plugins.ListMarketplaces(ctx); err != nil {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("marketplaces: %v", err))
 	} else if marketplaces.Marketplaces != nil {
-		resp.Marketplaces = marketplaces.Marketplaces
+		// Advertised rows are copies with clone-URL credentials stripped.
+		resp.Marketplaces = make([]appwire.MarketplaceEntry, 0, len(marketplaces.Marketplaces))
+		for _, entry := range marketplaces.Marketplaces {
+			entry.Source.URL = hostprovision.ScrubURL(entry.Source.URL)
+			if strings.Contains(entry.Source.Repo, "://") {
+				entry.Source.Repo = hostprovision.ScrubURL(entry.Source.Repo)
+			}
+			resp.Marketplaces = append(resp.Marketplaces, entry)
+		}
 	}
 	if plugins, err := h.plugins.ListPlugins(ctx); err != nil {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("plugins: %v", err))
@@ -171,7 +179,7 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("mcp.json: %v", err))
 	} else {
 		for _, name := range slices.Sorted(maps.Keys(servers)) {
-			digest, err := hostprovision.CanonicalJSONDigest(servers[name])
+			digest, err := hostprovision.MCPServerWireDigest(servers[name])
 			if err != nil {
 				resp.Warnings = append(resp.Warnings, fmt.Sprintf("mcp server %q: %v", name, err))
 				continue

@@ -191,8 +191,8 @@ func ReadConfigFile(path string) (*Layer, bool, error) {
 	return l, true, nil
 }
 
-// WriteConfigFile marshals l and writes it atomically and durably (mode
-// 0644, parent directories created). It writes exactly what l holds: the
+// WriteConfigFile marshals l and writes it atomically and durably (an existing
+// file keeps its mode; a new one is 0644). It writes exactly what l holds: the
 // caller decides what a user authored (spec §10 "WriteFile keeps today's
 // scrub-and-restore" is satisfied by never putting a resolved credential
 // into the Layer in the first place).
@@ -239,9 +239,14 @@ func WriteConfigFile(path string, l *Layer) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return fmt.Errorf("providers.toml: mkdir: %w", err)
 	}
+	// A 0600 providers.toml (a literal api_key) must not widen to a new file's 0644.
+	perm := os.FileMode(0o644)
+	if info, statErr := os.Stat(target); statErr == nil && info.Mode().Perm() != 0 {
+		perm = info.Mode().Perm()
+	}
 	// A directory sync that fails after the rename leaves the new file in
 	// place, which is what callers reload from, so it is not a failed write.
-	if err := fsatomic.Write(target, data, 0o644); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+	if err := fsatomic.Write(target, data, perm); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
 		return fmt.Errorf("providers.toml: write: %w", err)
 	}
 	return nil
