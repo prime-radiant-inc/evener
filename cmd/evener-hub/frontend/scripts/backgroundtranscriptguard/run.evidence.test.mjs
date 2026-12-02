@@ -1003,8 +1003,9 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
     // What the guard currently samples at ws-broken: every connection that has
     // read the target, including the replacement.
     expect(new Set(atBroken.readConnections)).toEqual(new Set(["conn-1", "conn-2"]));
-    // What the trace's own close record names: only the socket the guard closed.
-    expect([...preGapConnectionSet(atBroken)]).toEqual(["conn-1"]);
+    // What the driver sampled before the close, plus the trace's own close
+    // record: only the socket the guard closed.
+    expect([...preGapConnectionSet(atBroken, ["conn-1"])]).toEqual(["conn-1"]);
 
     // The gap turn completes while offline, then the same replacement
     // connection issues the reconnect's authoritative read.
@@ -1028,8 +1029,9 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
     expect(lateSample.reconnected).toBe(false);
     expect(lateSample.newReads).toBe(1);
 
-    const preGap = preGapConnectionSet(evidence);
+    const preGap = preGapConnectionSet(evidence, ["conn-1"]);
     const preGapReads = evidence.readConnections.filter((connection) => preGap.has(connection)).length;
+    expect([...preGap]).toEqual(["conn-1"]);
     expect(preGapReads).toBe(1);
     const fixed = reconnectValidator({ readResponses: preGapReads, connections: [...preGap] }, evidence, {
       cursor: domain.cursor,
@@ -1069,7 +1071,7 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
       "issue-8154-no-close-yet.jsonl",
       joinTraced([readRequest("conn-1", 1), readResponse("conn-1", 1, "cur-hist", history)]),
     );
-    expect(preGapConnectionSet(targetPagingEvidence("local:t", p))).toBeNull();
+    expect(preGapConnectionSet(targetPagingEvidence("local:t", p), ["conn-1"])).toBeNull();
   });
 
   test("the boundary does not depend on the close record's write position", () => {
@@ -1087,7 +1089,7 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
         guardClose("conn-1"),
       ]),
     );
-    expect([...preGapConnectionSet(targetPagingEvidence("local:t", p))]).toEqual(["conn-1"]);
+    expect([...preGapConnectionSet(targetPagingEvidence("local:t", p), ["conn-1"])]).toEqual(["conn-1"]);
   });
 
   test("the applied-model wait polls past an in-flight pre-gap read to the replacement's", async () => {
@@ -1151,6 +1153,7 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
         if (calls === 2) writeFileSync(p, joinTraced([...before, guardClose("conn-1")]));
         return targetPagingEvidence("local:t", p);
       },
+      connectionsAtClose: ["conn-1"],
       ...clockSeam(50),
       timeoutMs: 1000,
     });
@@ -1169,6 +1172,7 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
       waitForPreGapBoundary({
         driver: driverSeam(),
         readEvidence: () => targetPagingEvidence("local:t", p),
+        connectionsAtClose: ["conn-1"],
         ...seam,
         timeoutMs: 1000,
       }),
@@ -1182,6 +1186,7 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
       waitForPreGapBoundary({
         driver: driverSeam(),
         readEvidence: () => targetPagingEvidence("local:t", p),
+        connectionsAtClose: [],
         ...clockSeam(50),
         timeoutMs: 1000,
       }),
@@ -1210,6 +1215,45 @@ describe("issue #8154 — the reconnect's replacement connection is identified f
     );
     const evidence = targetPagingEvidence("local:t", p);
     expect([...preGapConnectionSet(evidence)].sort()).toEqual(["conn-1", "conn-2", "conn-3"]);
+  });
+
+  test("an earlier sibling tab's target read stays pre-gap", () => {
+    // The journey's two-tab phase leaves a sibling socket the hub accepted
+    // after the primary one, so its conn-2 sorts after the socket the guard
+    // closes. Its target read happened before the close, so it is not a new
+    // read of the reconnect.
+    const atClose = [
+      readRequest("conn-1", 1),
+      readResponse("conn-1", 1, "cur-hist", history),
+      readRequest("conn-2", 1),
+      readResponse("conn-2", 1, "cur-hist", history),
+    ];
+    const p = fixture("issue-8154-sibling-tab-pre-gap.jsonl", joinTraced([...atClose, guardClose("conn-1")]));
+    const evidence = targetPagingEvidence("local:t", p);
+    const preGap = preGapConnectionSet(evidence, ["conn-1", "conn-2"]);
+    const beforeSample = {
+      readResponses: evidence.readConnections.filter((connection) => preGap.has(connection)).length,
+      connections: [...preGap],
+    };
+    const atCloseDomain = appliedDomain("cur-hist", [history]);
+    const stale = reconnectValidator(beforeSample, evidence, { cursor: atCloseDomain.cursor, domain: atCloseDomain });
+    // The sibling's read is already in the trace: it is not the reconnect.
+    expect(stale.reconnected).toBe(false);
+    expect(stale.newReads).toBe(0);
+    // Accept order alone leaves the sibling out; the driver's sample at the
+    // close does not.
+    expect([...preGapConnectionSet(evidence)]).toEqual(["conn-1"]);
+    expect([...preGap].sort()).toEqual(["conn-1", "conn-2"]);
+
+    writeFileSync(
+      p,
+      joinTraced([...atClose, guardClose("conn-1"), readRequest("conn-3", 1), readResponse("conn-3", 1, cursor, gap)]),
+    );
+    const after = targetPagingEvidence("local:t", p);
+    const domain = appliedDomain(cursor, [gap]);
+    const check = reconnectValidator(beforeSample, after, { cursor: domain.cursor, domain });
+    expect(check.reconnected).toBe(true);
+    expect(check.newReads).toBe(1);
   });
 
   test("the driver accepts a gap turn pushed over the subscription", () => {

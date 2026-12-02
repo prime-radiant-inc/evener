@@ -83,16 +83,18 @@ than trusting the driver's `contentPreserved`/`sentinelAfter` booleans. The only
 part of the legacy journey this guard does not cover is its sustained
 two-session batching apparatus.
 
-The reconnect's pre-gap boundary comes from the AppWire trace itself: the
-connections the guard closed, plus connections the hub accepted no later than
-those (its `conn-N` accept order). A replacement connection the app opens while
-the socket is still online therefore still counts as the reconnect, while a
-read actually served from a pre-gap connection still fails. The driver polls
-for the hub's close record, because that record is written after the browser
-has already observed the loss. That a read on the replacement connection
-carried the missed turn, rather than a push over the subscription, is checked
-on the raw trace by the Go owner (`readWindowContainsText` in
-`background_transcripts_browser_test.go`).
+The reconnect's pre-gap boundary comes from the AppWire trace: the connections
+the guard closed, every connection the hub accepted no later than those (its
+`conn-N` accept order), and the target read connections sampled immediately
+before the guard calls `socket.close()`. The sample is what keeps an earlier
+second tab's reads pre-gap even though the hub accepted its socket after the
+primary one. A replacement connection the app opens while the socket is still
+online therefore still counts as the reconnect, while a read actually served
+from a pre-gap connection still fails. The driver polls for the hub's close
+record, because that record is written after the browser has already observed
+the loss. That a read on the replacement connection carried the missed turn,
+rather than a push over the subscription, is checked on the raw trace by the Go
+owner (`readWindowContainsText` in `background_transcripts_browser_test.go`).
 
 ### Reading placement acceptance
 

@@ -2017,6 +2017,10 @@ async function runEntryProductionJourney(driver, harnessUrl) {
 
   // ---- a real WebSocket gap, a turn completing during it, reconnect ----
   const reconnectTraceBefore = traceBytes();
+  // Sample the target's read connections at the instant before the close: the
+  // close has not happened and offline emulation is not applied yet, so no
+  // replacement can be in this set, while a second tab's earlier reads are.
+  const connectionsAtClose = targetPagingEvidence(SESSION_B).readConnections;
   // Let Chrome consume the peer's close frame before offline emulation blocks
   // incoming traffic. Otherwise a native socket can stay CLOSING and the app
   // never observes its loss. Offline then holds the gap until the turn completes.
@@ -2039,15 +2043,17 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   });
   const offlineSample = await observedConnection(driver);
   if (!disconnected) throw new Error("the browser never observed the network disruption");
-  // The pre-gap boundary is the trace's own record of the guard's socket close,
-  // never a sample of read connections: the app can already have reconnected
-  // and read the target while the socket was still online, and that read (and
-  // the connection it came from) belongs to the reconnect the guard is proving.
-  // The hub's close record can land after the loss the driver observed (see
+  // The pre-gap boundary is the trace's own record of the guard's socket close
+  // plus the read connections sampled just before that close, never a sample
+  // taken after it: the app can already have reconnected and read the target
+  // while the socket was still online, and that read (and the connection it
+  // came from) belongs to the reconnect the guard is proving. The hub's close
+  // record can land after the loss the driver observed (see
   // waitForPreGapBoundary), so poll instead of reading the trace once.
   const { preGapConnections, preGapReads } = await waitForPreGapBoundary({
     driver,
     readEvidence: () => targetPagingEvidence(SESSION_B),
+    connectionsAtClose,
   });
   driver.milestone("ws-broken", {
     disconnected,
@@ -3105,18 +3111,22 @@ const connectionGeneration = (connection) => {
 // Sampling readConnections after a possible reconnect instead would already
 // hold the replacement and lose a working reconnect.
 //
-// The journey's app holds one shared /rpc socket, so a connection accepted
-// after the closed socket is its replacement. A foreign client (another tab, or
-// the CLI) accepted before the guard's close but after the closed socket would
-// be classified post-gap; this journey drives no such client.
+// Accept order cannot place every pre-gap client: the journey's earlier
+// two-tab phase leaves a sibling tab whose /rpc socket the hub accepted after
+// the primary one, so that socket's id sorts after the one the guard closes.
+// `connectionsAtClose` therefore carries the target read connections the driver
+// sampled immediately before calling socket.close() in the gap phase: taking
+// the close out of play means a replacement cannot be in it, while a second
+// tab's earlier reads are.
 //
 // Returns null until the guard's close record is in the trace, so a missing
 // boundary fails the journey instead of silently treating every connection as
 // pre-gap.
-function preGapConnectionSet(evidence) {
+function preGapConnectionSet(evidence, connectionsAtClose = []) {
   const closed = evidence.guardClosedConnections ?? [];
   if (closed.length === 0) return null;
   const connections = new Set(closed);
+  for (const connection of connectionsAtClose) connections.add(connection);
   const closedGenerations = closed.map(connectionGeneration).filter((generation) => generation !== null);
   const lastClosedGeneration = closedGenerations.length > 0 ? Math.max(...closedGenerations) : null;
   for (const connection of evidence.readConnections ?? []) {
@@ -3137,15 +3147,22 @@ function preGapConnectionSet(evidence) {
 // the record never arrives or when it names a boundary with no preceding read:
 // both mean the journey cannot prove that the post-gap reads belong to a
 // replacement connection.
-async function waitForPreGapBoundary({ driver, readEvidence, timeoutMs = 5000, now = Date.now, sleep = delay }) {
+async function waitForPreGapBoundary({
+  driver,
+  readEvidence,
+  connectionsAtClose = [],
+  timeoutMs = 5000,
+  now = Date.now,
+  sleep = delay,
+}) {
   const startedAt = now();
   const deadline = startedAt + driver.reactions.deadline(timeoutMs);
   let evidence = readEvidence();
-  while (preGapConnectionSet(evidence) === null && now() < deadline) {
+  while (preGapConnectionSet(evidence, connectionsAtClose) === null && now() < deadline) {
     await sleep(50);
     evidence = readEvidence();
   }
-  const preGapConnections = preGapConnectionSet(evidence);
+  const preGapConnections = preGapConnectionSet(evidence, connectionsAtClose);
   if (preGapConnections === null) {
     throw new Error("the guard-closed socket produced no trace close record; the pre-gap boundary is unknown");
   }
