@@ -180,7 +180,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		Intent:   "Run the settle tests",
 		ExitCode: new(1),
 	})
-	unreachableFailedChild.Reason = strings.TrimSpace("child unreachable: " + unreachableFailedChild.Reason)
+	unreachableFailedChild.Reason = "child unreachable: " + unreachableFailedChild.Reason
 	completedExcerpt := notificationExcerpt{text: "ok  \tprimeradiant.com/evener/agent\t12.3s", complete: true}
 	failedExcerpt := notificationExcerpt{
 		text:     "--- FAIL: TestTreeSettle (0.02s)\n    tree_test.go:88: drain ran before settle\nFAIL",
