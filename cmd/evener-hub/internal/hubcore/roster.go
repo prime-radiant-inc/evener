@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -567,6 +568,11 @@ func (r *Roster) refresh() error {
 
 	bySess := make(map[string]LiveEntry, len(entries))
 	byPID := make(map[int]LiveEntry, len(entries))
+	type crashedEntry struct {
+		sessionID string
+		entry     rendezvous.Entry
+	}
+	var crashed []crashedEntry
 	var unconfirmed []rendezvous.Entry
 	unconfirmedDisk := make(map[int]rendezvous.Entry)
 	retainUnconfirmed := func(entry rendezvous.Entry) {
@@ -609,6 +615,7 @@ func (r *Roster) refresh() error {
 				_ = rendezvous.RemoveIfOwned(r.runDir, e)
 			case missCrashed:
 				byPID[e.PID] = miss.entry
+				crashed = append(crashed, crashedEntry{sessionID: miss.sessionID, entry: e})
 				if current, ok := bySess[miss.sessionID]; !ok || preferLiveEntry(miss.entry, current) {
 					bySess[miss.sessionID] = miss.entry
 				}
@@ -622,6 +629,24 @@ func (r *Roster) refresh() error {
 			}
 		}
 		byPID[e.PID] = live
+	}
+
+	// A live daemon supersedes its session's crashed predecessor. Reclaim the
+	// predecessor's file now so retiring the replacement cleanly cannot
+	// resurface the old crash as an error. The exact-ownership guard leaves a
+	// replacement that reused the PID intact, and only a row this scan's probe
+	// confirmed counts as the replacement: a retained keep-alive row is no
+	// evidence that the session's crash record was superseded.
+	for _, c := range crashed {
+		live, ok := bySess[c.sessionID]
+		if !ok || live.Crashed || live.ProbeState != appwire.ThreadProbeStateFresh {
+			continue
+		}
+		if !daemonprocess.Supersedes(c.sessionID, live.PID, live.StateDir, c.entry) {
+			continue
+		}
+		delete(byPID, c.entry.PID)
+		_ = rendezvous.RemoveIfOwned(r.runDir, c.entry)
 	}
 
 	r.mu.Lock()
@@ -1543,6 +1568,17 @@ func (r *Roster) publishConfirmedEntry(entry rendezvous.Entry, result ProbeResul
 		// publishListingLocked announces it exactly as a refresh would.
 		delete(bySess, old.SessionID)
 	}
+	// The confirmed daemon supersedes any crashed predecessor for its
+	// session: drop the dead PID from the listing and unlink its file once the
+	// lock is released, so a clean retirement cannot resurface the crash.
+	var superseded []rendezvous.Entry
+	for pid, old := range byPID {
+		if !old.Crashed || !daemonprocess.Supersedes(live.SessionID, live.PID, live.StateDir, old.Entry) {
+			continue
+		}
+		delete(byPID, pid)
+		superseded = append(superseded, old.Entry)
+	}
 	bySess[live.SessionID], byPID[entry.PID] = live, live
 	unconfirmed := make([]rendezvous.Entry, 0, len(r.unconfirmed))
 	for _, claim := range r.unconfirmed {
@@ -1555,5 +1591,10 @@ func (r *Roster) publishConfirmedEntry(entry rendezvous.Entry, result ProbeResul
 	r.entryPublishedGen[entry.PID] = generation
 	r.mu.Unlock()
 	publication.fire()
+	for _, old := range superseded {
+		if r.runDir != "" {
+			_ = rendezvous.RemoveIfOwned(r.runDir, old)
+		}
+	}
 	return nil
 }

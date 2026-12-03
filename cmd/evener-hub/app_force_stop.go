@@ -10,8 +10,8 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
-	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -162,7 +162,7 @@ func (r *forceStopRun) openProcess(ctx context.Context) error {
 	if r.controller == nil {
 		r.controller = daemonprocess.NewController()
 	}
-	r.target = hubcore.DaemonTarget(entry)
+	r.target = daemonprocess.DaemonTarget(entry)
 	r.process, err = r.controller.Open(r.target)
 	r.exited = errors.Is(err, daemonprocess.ErrExited)
 	if err != nil && !r.exited {
@@ -1034,7 +1034,7 @@ func forceStopEntry(runDir, sessionID string, controller daemonprocess.Controlle
 			if !overlaps(entry) {
 				return false
 			}
-			process, err := controller.Open(hubcore.DaemonTarget(entry))
+			process, err := controller.Open(daemonprocess.DaemonTarget(entry))
 			if err == nil {
 				_ = process.Close()
 			}

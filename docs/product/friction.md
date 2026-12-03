@@ -1177,7 +1177,7 @@ and the session menu offers Force shutdown
 ([SessionMenu.tsx](../../cmd/evener-hub/frontend/src/shell/sessionMenu/SessionMenu.tsx#L197)).
 Force stop signals SIGKILL and waits at most 10 seconds for the exit
 ([app_force_stop.go](../../cmd/evener-hub/app_force_stop.go);
-[process_linux.go](../../cmd/evener-hub/internal/daemonprocess/process_linux.go#L41)).
+[process_linux.go](../../internal/daemonprocess/process_linux.go#L41)).
 The pane presents the fence as a degraded state and recovery stays in the
 session menu; this case concerns only the stop path's destructiveness.
 

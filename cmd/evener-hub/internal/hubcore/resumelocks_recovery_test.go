@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
+	"primeradiant.com/evener/internal/daemonprocess"
 )
 
 func TestExplicitResumePreservesNewerAliasRecovery(t *testing.T) {
