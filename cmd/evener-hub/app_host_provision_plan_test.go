@@ -1403,14 +1403,14 @@ func TestProvisionPlan_CodexActionNeededNeedsTargetInstance(t *testing.T) {
 	t.Run("same name with another scheme", func(t *testing.T) {
 		inspect := freshPlanInspect()
 		inspect.Auth = []appwire.ProvisionAuthSummary{{Instance: "oai-custom", AuthScheme: "api-key", ActiveSource: "none"}}
-		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: inspect, supportsBundle: true}, nil)), "cred:oai-custom")
+		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: inspect, supportsBundle: true}, nil, nil)), "cred:oai-custom")
 		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
 			t.Fatalf("cred:oai-custom = %+v, want an unselectable skip", item)
 		}
 	})
 
 	t.Run("no instance and no provider add", func(t *testing.T) {
-		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: freshPlanInspect(), supportsBundle: true}, nil)), "cred:oai-custom")
+		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: freshPlanInspect(), supportsBundle: true}, nil, nil)), "cred:oai-custom")
 		if item.Action != appwire.ProvisionPlanSkip || item.CanSelect {
 			t.Fatalf("cred:oai-custom = %+v, want an unselectable skip", item)
 		}
@@ -1419,7 +1419,7 @@ func TestProvisionPlan_CodexActionNeededNeedsTargetInstance(t *testing.T) {
 	t.Run("host resolves the Codex instance", func(t *testing.T) {
 		inspect := freshPlanInspect()
 		inspect.Auth = []appwire.ProvisionAuthSummary{{Instance: "oai-custom", AuthScheme: "oauth-openai-codex", ActiveSource: "none"}}
-		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: inspect, supportsBundle: true}, nil)), "cred:oai-custom")
+		item := wantPlanItem(t, planItemsByID(planCredentials(local, planInventory{HostProvisionInspectResponse: inspect, supportsBundle: true}, nil, nil)), "cred:oai-custom")
 		if item.Action != appwire.ProvisionPlanActionNeeded || item.CanSelect {
 			t.Fatalf("cred:oai-custom = %+v, want an unselectable action-needed", item)
 		}
@@ -2097,6 +2097,105 @@ system_prompt_append_text = "controller append"
 		credential := wantPlanItem(t, items, "cred:openai")
 		if credential.Action != appwire.ProvisionPlanAdd || !credential.DefaultSelected || !credential.CanSelect {
 			t.Fatalf("cred:openai = %+v, want a selected add discovered through the supplementary instance list", credential)
+		}
+	})
+}
+
+// authorPlanProvidersTOML replaces the fixture's authored providers.toml and
+// reloads the registry, so one test's plan reads the authored layer and the
+// instance listing of the same file.
+func authorPlanProvidersTOML(t *testing.T, fixture *provisionPlanFixture, body string) {
+	t.Helper()
+	path := fixture.provisioner.instances.providersConfigPath
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("author providers.toml: %v", err)
+	}
+	if err := fixture.provisioner.instances.reg.Reload(); err != nil {
+		t.Fatalf("reload providers.toml: %v", err)
+	}
+}
+
+// TestProvisionPlan_BrokenLocalProviderIsUnselectable pins that an authored
+// providers.toml entry the registry isolated (LoadError set) is never planned
+// as a selectable add: the host would receive a stanza this controller itself
+// could not load.
+func TestProvisionPlan_BrokenLocalProviderIsUnselectable(t *testing.T) {
+	fixture := newProvisionPlanFixture(t, true, freshPlanInspect())
+	authorPlanProvidersTOML(t, fixture, planProvidersTOML+`
+[providers.broken-gw]
+base = "no-such-base"
+`)
+	resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	items := planItemsByID(resp.Items)
+	healthy := wantPlanItem(t, items, "provider:lunaroute")
+	if healthy.Action != appwire.ProvisionPlanAdd || !healthy.DefaultSelected || !healthy.CanSelect {
+		t.Fatalf("provider:lunaroute = %+v, want a selected add", healthy)
+	}
+	broken := wantPlanItem(t, items, "provider:broken-gw")
+	if broken.Action != appwire.ProvisionPlanSkip || broken.CanSelect || broken.DefaultSelected {
+		t.Fatalf("provider:broken-gw = %+v, want an unselectable skip", broken)
+	}
+}
+
+// TestProvisionPlan_CredentialFollowsConflictingProvider pins the destination
+// fence's planner half: a credential whose same-named provider the host already
+// defines differently is not selected by default, so a run cannot push the
+// controller's key to a destination the host resolved itself.
+func TestProvisionPlan_CredentialFollowsConflictingProvider(t *testing.T) {
+	t.Run("conflicting provider clears the credential default and adds the dependency", func(t *testing.T) {
+		inspect := freshPlanInspect()
+		inspect.Providers = []appwire.ProvisionProviderDigest{{Name: "lunaroute", SHA256: strings.Repeat("a", 64)}}
+		inspect.Auth = []appwire.ProvisionAuthSummary{{Instance: "lunaroute", AuthScheme: "api-key", ActiveSource: "none"}}
+		fixture := newProvisionPlanFixture(t, true, inspect)
+		resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		items := planItemsByID(resp.Items)
+		provider := wantPlanItem(t, items, "provider:lunaroute")
+		if provider.Action != appwire.ProvisionPlanConflict {
+			t.Fatalf("provider:lunaroute action = %q, want conflict", provider.Action)
+		}
+		cred := wantPlanItem(t, items, "cred:lunaroute")
+		if cred.Action != appwire.ProvisionPlanAdd || cred.DefaultSelected || !cred.CanSelect {
+			t.Fatalf("cred:lunaroute = %+v, want a selectable add that is not selected by default", cred)
+		}
+		if !slices.Contains(cred.DependsOn, "provider:lunaroute") {
+			t.Fatalf("cred:lunaroute dependsOn = %v, want provider:lunaroute", cred.DependsOn)
+		}
+	})
+
+	t.Run("unchanged provider keeps the credential selected without a dependency", func(t *testing.T) {
+		probe := newProvisionPlanFixture(t, true, freshPlanInspect())
+		layer, _, err := registry.ReadConfigFile(probe.provisioner.instances.providersConfigPath)
+		if err != nil {
+			t.Fatalf("read authored providers.toml: %v", err)
+		}
+		digest, err := hostprovision.ProviderDigest("lunaroute", layer.Providers["lunaroute"])
+		if err != nil {
+			t.Fatalf("digest authored provider: %v", err)
+		}
+		inspect := freshPlanInspect()
+		inspect.Providers = []appwire.ProvisionProviderDigest{{Name: "lunaroute", SHA256: digest}}
+		inspect.Auth = []appwire.ProvisionAuthSummary{{Instance: "lunaroute", AuthScheme: "api-key", ActiveSource: "none"}}
+		fixture := newProvisionPlanFixture(t, true, inspect)
+		resp, err := fixture.provisioner.Plan(context.Background(), appwire.HostProvisionPlanParams{Name: "m4"})
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		items := planItemsByID(resp.Items)
+		if provider := wantPlanItem(t, items, "provider:lunaroute"); provider.Action != appwire.ProvisionPlanUnchanged {
+			t.Fatalf("provider:lunaroute action = %q, want unchanged", provider.Action)
+		}
+		cred := wantPlanItem(t, items, "cred:lunaroute")
+		if cred.Action != appwire.ProvisionPlanAdd || !cred.DefaultSelected || !cred.CanSelect {
+			t.Fatalf("cred:lunaroute = %+v, want a selected add", cred)
+		}
+		if len(cred.DependsOn) != 0 {
+			t.Fatalf("cred:lunaroute dependsOn = %v, want none for an unchanged provider", cred.DependsOn)
 		}
 	})
 }

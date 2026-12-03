@@ -849,9 +849,9 @@ func TestClientBindsLargeResponseToItsOwnRequest(t *testing.T) {
 	})
 }
 
-// slowWriteConn delays every 64 KiB of a frame it writes, so a large request
-// frame takes far longer to upload than the caller's reply timeout while still
-// making progress. It stands in for a host bridge whose link is slow, not dead.
+// slowWriteConn pauses after completing each 64 KiB write, so a request frame
+// takes longer to upload than the caller's reply timeout while still making
+// progress. It stands in for a host bridge whose link is slow, not dead.
 type slowWriteConn struct {
 	net.Conn
 	perChunk time.Duration
@@ -879,12 +879,11 @@ func (c *slowWriteConn) Write(p []byte) (int, error) {
 // the frame and stays silent trips the post-send deadline and sets expired.
 func TestClient_WithResponseTimeoutStartsAfterSend(t *testing.T) {
 	const (
-		perChunkDelay = 15 * time.Millisecond
-		replyTimeout  = 250 * time.Millisecond
-		// About 2 MiB spread over 64 KiB delayed chunks uploads in roughly
-		// half a second: well past replyTimeout, so a clock started before
-		// the upload would expire before the frame reached the peer.
-		payload = 2 << 20
+		// One tiny frame uploads in a single write that pauses well past the
+		// reply timeout, so a clock started before the upload would expire
+		// before the frame reached the peer.
+		perChunkDelay = 350 * time.Millisecond
+		replyTimeout  = 150 * time.Millisecond
 	)
 
 	serve := func(t *testing.T, answer func(context.Context, *StreamTransport, Request)) (*Client, context.Context) {
@@ -919,7 +918,7 @@ func TestClient_WithResponseTimeoutStartsAfterSend(t *testing.T) {
 		reqCtx, expired := WithResponseTimeout(guardCtx, replyTimeout)
 		var out ThreadListResponse
 		err := client.Request(reqCtx, MethodThreadList,
-			ThreadListParams{SearchTerm: strings.Repeat("x", payload)}, &out)
+			ThreadListParams{SearchTerm: "probe"}, &out)
 		return err, expired()
 	}
 
@@ -952,7 +951,7 @@ func TestClient_WithResponseTimeoutStartsAfterSend(t *testing.T) {
 		}
 		select {
 		case <-received:
-		default:
+		case <-time.After(2 * time.Second):
 			t.Fatal("the request frame never reached the peer")
 		}
 	})

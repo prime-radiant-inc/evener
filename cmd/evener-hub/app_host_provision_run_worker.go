@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -86,6 +87,8 @@ var (
 	// provisionPluginFetchTimeout bounds a marketplace or plugin fetch: the
 	// host may clone a repository before it answers.
 	provisionPluginFetchTimeout = 3 * time.Minute
+	// provisionConfigBatchTargetBytes keeps one applyConfig batch under the frame limit.
+	provisionConfigBatchTargetBytes = hostprovision.SkillBatchTargetBytes
 )
 
 // provisionCallTimeout is the bound for one remote method.
@@ -133,8 +136,9 @@ type provisionRunState struct {
 	sortedSecrets []string
 	disconnected  bool
 
-	remoteInstances     map[string]string
+	remoteInstances     map[string]appwire.InstanceEntry
 	remoteInstancesRead bool
+	remoteInstancesErr  error
 }
 
 // finish settles the record. Interruption wins over failure, which wins over
@@ -586,6 +590,9 @@ func (s *provisionRunState) runProviders() {
 	}
 	var names []string
 	var defaultSelection, globsSelection *appwire.ProvisionSelection
+	loadErrors := localProviderLoadErrors(s.local.listing)
+	expected := make([]appwire.ProvisionItemResult, 0, len(s.work.selections))
+	overwrite := make(map[string]bool, len(s.work.selections))
 	for i := range s.work.selections {
 		selection := s.work.selections[i]
 		switch {
@@ -594,21 +601,27 @@ func (s *provisionRunState) runProviders() {
 		case selection.ID == "provider-globs":
 			globsSelection = &s.work.selections[i]
 		case strings.HasPrefix(selection.ID, "provider:"):
-			names = append(names, strings.TrimPrefix(selection.ID, "provider:"))
-		}
-	}
-	if len(names) == 0 && defaultSelection == nil && globsSelection == nil {
-		return
-	}
-	expected := make([]appwire.ProvisionItemResult, 0, len(names)+2)
-	overwrite := make(map[string]bool, len(names))
-	for _, selection := range s.work.selections {
-		if name, ok := strings.CutPrefix(selection.ID, "provider:"); ok {
+			name := strings.TrimPrefix(selection.ID, "provider:")
+			if reason := loadErrors[strings.ToLower(strings.TrimSpace(name))]; reason != "" {
+				s.recordFailed(appwire.ProvisionCategoryProviders, selection.ID, name, reason)
+				continue
+			}
+			names = append(names, name)
 			expected = append(expected, appwire.ProvisionItemResult{
 				ID: selection.ID, Category: appwire.ProvisionCategoryProviders, Label: name,
 			})
 			overwrite[name] = selection.Overwrite
 		}
+	}
+	if defaultSelection != nil && s.local.layer != nil {
+		if reason := loadErrors[strings.ToLower(strings.TrimSpace(s.local.layer.Default))]; reason != "" {
+			s.recordFailed(appwire.ProvisionCategoryProviders, "provider-default", "default", reason)
+			defaultSelection = nil
+		}
+	}
+	if len(names) == 0 && defaultSelection == nil && globsSelection == nil {
+		s.flush()
+		return
 	}
 	if defaultSelection != nil {
 		expected = append(expected, appwire.ProvisionItemResult{
@@ -757,6 +770,9 @@ func (s *provisionRunState) pushCredential(selection appwire.ProvisionSelection,
 		return s.failed(err)
 	}
 	if kind == credKindGoogleJSON {
+		if proceed, stop := s.allowCredentialDestination(name, base); !proceed {
+			return stop
+		}
 		return s.pushGoogleCredential(selection, name, value, status, base)
 	}
 	// A host store value can only be replaced through the conditional write.
@@ -765,6 +781,9 @@ func (s *provisionRunState) pushCredential(selection appwire.ProvisionSelection,
 		base.Reason = "the host already stores a credential for this instance; overwrite was not requested"
 		s.record(base)
 		return false
+	}
+	if proceed, stop := s.allowCredentialDestination(name, base); !proceed {
+		return stop
 	}
 	var resp appwire.ApiKeyConditionalSetResponse
 	params := appwire.ApiKeyConditionalSetParams{
@@ -783,6 +802,28 @@ func (s *provisionRunState) pushCredential(selection appwire.ProvisionSelection,
 	base.Reason = resp.Reason
 	s.record(base)
 	return false
+}
+
+// allowCredentialDestination refuses a push when the host's live instance
+// resolves a different destination than the controller's, so a key never
+// travels to a gateway the host defined itself.
+func (s *provisionRunState) allowCredentialDestination(name string, base appwire.ProvisionItemResult) (proceed, stop bool) {
+	localInst, hasLocal := s.localInstance(name)
+	if !hasLocal {
+		return true, false
+	}
+	remoteInst, hasRemote := s.remoteInstance(name)
+	if err := s.remoteInstancesErr; err != nil {
+		s.recordFailed(base.Category, base.ID, base.Label, err.Error())
+		return false, s.failed(err)
+	}
+	if hasRemote && !sameInstanceDestination(localInst, remoteInst) {
+		base.Action, base.Reason = appwire.ProvisionResultSkipped,
+			"the host's instance points to a different destination than the controller; overwrite the provider definition first"
+		s.record(base)
+		return false, false
+	}
+	return true, false
 }
 
 // pushGoogleCredential sends a Google credential JSON only when the instance is
@@ -839,26 +880,62 @@ func (s *provisionRunState) codexInstance(name string) bool {
 	return false
 }
 
+// remoteInstance returns the host's own listing entry for this instance,
+// fetched once per run. The entry answers both the destination comparison and
+// the endpoint fingerprint credentialJson/set expects.
+func (s *provisionRunState) remoteInstance(name string) (appwire.InstanceEntry, bool) {
+	if !s.remoteInstancesRead {
+		s.remoteInstancesRead = true
+		s.remoteInstances = map[string]appwire.InstanceEntry{}
+		var listing appwire.InstanceListResponse
+		if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerInstanceList, &listing); err != nil {
+			s.remoteInstancesErr = err
+		} else {
+			for _, descriptor := range listing.AvailableProviders {
+				if descriptor.Setup != nil {
+					s.remoteInstances[strings.ToLower(strings.TrimSpace(descriptor.Setup.Name))] = *descriptor.Setup
+				}
+			}
+			for _, entry := range listing.Instances {
+				s.remoteInstances[strings.ToLower(strings.TrimSpace(entry.Name))] = entry
+			}
+		}
+	}
+	entry, ok := s.remoteInstances[strings.ToLower(strings.TrimSpace(name))]
+	return entry, ok
+}
+
 // remoteEndpointFingerprint returns the remote host's own fingerprint for this
 // instance. It is keyed by the receiving hub's state key, so only the remote
 // listing can produce the fence credentialJson/set expects.
 func (s *provisionRunState) remoteEndpointFingerprint(name string) string {
-	if !s.remoteInstancesRead {
-		s.remoteInstancesRead = true
-		s.remoteInstances = map[string]string{}
-		var listing appwire.InstanceListResponse
-		if err := s.call(appwire.EmptyParams{}, appwire.MethodEvenerInstanceList, &listing); err == nil {
-			for _, descriptor := range listing.AvailableProviders {
-				if descriptor.Setup != nil {
-					s.remoteInstances[strings.ToLower(strings.TrimSpace(descriptor.Setup.Name))] = descriptor.Setup.EndpointFingerprint
-				}
-			}
-			for _, entry := range listing.Instances {
-				s.remoteInstances[strings.ToLower(strings.TrimSpace(entry.Name))] = entry.EndpointFingerprint
-			}
+	entry, _ := s.remoteInstance(name)
+	return entry.EndpointFingerprint
+}
+
+// localInstance returns the controller's own listing entry for this instance.
+func (s *provisionRunState) localInstance(name string) (appwire.InstanceEntry, bool) {
+	for _, descriptor := range s.local.listing.AvailableProviders {
+		if descriptor.Setup != nil && strings.EqualFold(strings.TrimSpace(descriptor.Setup.Name), strings.TrimSpace(name)) {
+			return *descriptor.Setup, true
 		}
 	}
-	return s.remoteInstances[strings.ToLower(strings.TrimSpace(name))]
+	for _, entry := range s.local.listing.Instances {
+		if strings.EqualFold(strings.TrimSpace(entry.Name), strings.TrimSpace(name)) {
+			return entry, true
+		}
+	}
+	return appwire.InstanceEntry{}, false
+}
+
+// sameInstanceDestination reports whether two listings resolve the same
+// endpoint; Vars and BaseURL are compared because a template can point at
+// another gateway without changing ProviderID.
+func sameInstanceDestination(local, remote appwire.InstanceEntry) bool {
+	return strings.EqualFold(strings.TrimSpace(local.ProviderID), strings.TrimSpace(remote.ProviderID)) &&
+		local.Protocol == remote.Protocol && local.Surface == remote.Surface && local.Auth == remote.Auth &&
+		strings.TrimRight(strings.TrimSpace(local.BaseURL), "/") == strings.TrimRight(strings.TrimSpace(remote.BaseURL), "/") &&
+		maps.Equal(local.Vars, remote.Vars)
 }
 
 func conditionalSetAction(action string) appwire.ProvisionResultAction {
@@ -1431,71 +1508,107 @@ func (s *provisionRunState) failUserFileSelections(reason string) {
 	}
 }
 
+// runMCPAndCommands streams the selected mcp.json servers and commands in
+// batches: an entry too large for a batch fails alone, so the rest still apply.
 func (s *provisionRunState) runMCPAndCommands(userRoot string) {
-	var params appwire.HostProvisionApplyConfigParams
-	var expected []appwire.ProvisionItemResult
+	var batch provisionConfigBatch
 	for _, selection := range s.work.selections {
+		if s.stop() {
+			return
+		}
+		want := appwire.ProvisionItemResult{ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles}
 		if name, ok := strings.CutPrefix(selection.ID, "mcp:"); ok {
-			want := appwire.ProvisionItemResult{
-				ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
-			}
-			expected = append(expected, want)
+			want.Label = name
 			raw, ok := s.local.mcpServers[name]
 			if !ok {
-				s.record(appwire.ProvisionItemResult{
-					ID: selection.ID, Category: want.Category, Label: name,
-					Action: appwire.ProvisionResultFailed, Reason: "the controller's mcp.json no longer has this server",
-				})
+				s.recordFailed(want.Category, want.ID, name, "the controller's mcp.json no longer has this server")
 				continue
 			}
-			params.MCPServers = append(params.MCPServers, appwire.ProvisionMCPServerPayload{
+			payload := appwire.ProvisionMCPServerPayload{
 				Name: name, RawJSON: raw, Overwrite: selection.Overwrite,
-			})
+			}
+			if batch.queue(s, want, payload, func() { batch.params.MCPServers = append(batch.params.MCPServers, payload) }) {
+				return
+			}
 		}
 		if name, ok := strings.CutPrefix(selection.ID, "command:"); ok {
-			want := appwire.ProvisionItemResult{
-				ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
-			}
-			expected = append(expected, want)
+			want.Label = name
 			content, err := hostprovision.ReadUserCommandFile(userRoot, name)
 			if err != nil {
-				s.record(appwire.ProvisionItemResult{
-					ID: selection.ID, Category: want.Category, Label: name,
-					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
-				})
+				s.recordFailed(want.Category, want.ID, name, err.Error())
 				continue
 			}
-			params.Commands = append(params.Commands, appwire.ProvisionCommandPayload{
+			payload := appwire.ProvisionCommandPayload{
 				Name: name, Content: content, Overwrite: selection.Overwrite,
-			})
-		}
-	}
-	if len(params.MCPServers) == 0 && len(params.Commands) == 0 {
-		return
-	}
-	results, err := s.applyConfig(params)
-	if err != nil {
-		for _, want := range expected {
-			if s.done[want.ID] {
-				continue
 			}
-			s.record(appwire.ProvisionItemResult{
-				ID: want.ID, Category: want.Category, Label: want.Label,
-				Action: appwire.ProvisionResultFailed, Reason: err.Error(),
-			})
-		}
-		s.failed(err)
-		return
-	}
-	var pending []appwire.ProvisionItemResult
-	for _, want := range expected {
-		if !s.done[want.ID] {
-			pending = append(pending, want)
+			if batch.queue(s, want, payload, func() { batch.params.Commands = append(batch.params.Commands, payload) }) {
+				return
+			}
 		}
 	}
-	s.applyResults(pending, results)
-	s.progress = append(s.progress, fmt.Sprintf("mcp.json and commands: %d selected", len(pending)))
+	if batch.size > 0 && !s.stop() {
+		s.sendConfigBatch(&batch, "mcp.json and commands")
+	}
+}
+
+// provisionConfigBatch is one applyConfig request released as it is written.
+type provisionConfigBatch struct {
+	params   appwire.HostProvisionApplyConfigParams
+	expected []appwire.ProvisionItemResult
+	size     int
+}
+
+// queue marshals one entry into the pending batch, sending that batch first
+// when the entry would push it over the target. It reports whether to stop.
+func (b *provisionConfigBatch) queue(s *provisionRunState, want appwire.ProvisionItemResult, payload any, appendPayload func()) bool {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		s.recordFailed(want.Category, want.ID, want.Label, err.Error())
+		return false
+	}
+	size := len(encoded) + 32
+	if size > provisionConfigBatchTargetBytes {
+		s.recordFailed(want.Category, want.ID, want.Label, "this entry exceeds the per-request transfer limit")
+		return false
+	}
+	if b.size > 0 && b.size+size > provisionConfigBatchTargetBytes {
+		if s.sendConfigBatch(b, "mcp.json and commands") {
+			return true
+		}
+	}
+	appendPayload()
+	b.expected = append(b.expected, want)
+	b.size += size
+	return false
+}
+
+// sendConfigBatch writes the accumulated batch, records its per-item outcomes,
+// and releases it before the caller reads another entry. It reports whether to stop.
+func (s *provisionRunState) sendConfigBatch(batch *provisionConfigBatch, progress string) bool {
+	sent, wants := batch.params, batch.expected
+	*batch = provisionConfigBatch{}
+	results, err := s.applyConfig(sent)
+	if err != nil {
+		for _, want := range wants {
+			s.recordFailed(want.Category, want.ID, want.Label, err.Error())
+		}
+		if s.failed(err) || s.stop() {
+			return true
+		}
+		s.flush()
+		return false
+	}
+	s.applyResults(wants, results)
+	s.progress = append(s.progress, fmt.Sprintf("%s: batch of %d applied", progress, len(wants)))
 	s.flush()
+	return false
+}
+
+func (s *provisionRunState) recordFailed(category appwire.ProvisionCategory, id, label, reason string) {
+	s.record(appwire.ProvisionItemResult{
+		ID: id, Category: category, Label: label,
+		Action: appwire.ProvisionResultFailed, Reason: reason,
+	})
 }
 
 // runSkillBatches reads each selected skill and sends it in the smallest number
@@ -1509,35 +1622,7 @@ func (s *provisionRunState) runSkillBatches(userRoot string) {
 	if len(selections) == 0 {
 		return
 	}
-	var batch []appwire.ProvisionSkillPayload
-	var expected []appwire.ProvisionItemResult
-	batchSize := 0
-	// sendBatch writes the pending batch and releases it before the caller
-	// reads another skill. It returns true when the run must stop.
-	sendBatch := func() bool {
-		params := appwire.HostProvisionApplyConfigParams{Skills: batch}
-		wants := expected
-		count := len(batch)
-		batch, expected, batchSize = nil, nil, 0
-		results, err := s.applyConfig(params)
-		if err != nil {
-			for _, want := range wants {
-				s.record(appwire.ProvisionItemResult{
-					ID: want.ID, Category: want.Category, Label: want.Label,
-					Action: appwire.ProvisionResultFailed, Reason: err.Error(),
-				})
-			}
-			if s.failed(err) || s.stop() {
-				return true
-			}
-			s.flush()
-			return false
-		}
-		s.applyResults(wants, results)
-		s.progress = append(s.progress, fmt.Sprintf("skills: batch of %d applied", count))
-		s.flush()
-		return false
-	}
+	var batch provisionConfigBatch
 	for _, selection := range selections {
 		if s.stop() {
 			return
@@ -1545,10 +1630,7 @@ func (s *provisionRunState) runSkillBatches(userRoot string) {
 		name := strings.TrimPrefix(selection.ID, "skill:")
 		files, err := hostprovision.ReadUserSkillFiles(userRoot, name)
 		if err != nil {
-			s.record(appwire.ProvisionItemResult{
-				ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
-				Action: appwire.ProvisionResultFailed, Reason: err.Error(),
-			})
+			s.recordFailed(appwire.ProvisionCategoryUserFiles, selection.ID, name, err.Error())
 			continue
 		}
 		// The encoded size is known before any base64 string is allocated, so
@@ -1557,8 +1639,8 @@ func (s *provisionRunState) runSkillBatches(userRoot string) {
 		for _, file := range files {
 			size += base64.StdEncoding.EncodedLen(len(file.Content)) + len(file.RelPath) + 64
 		}
-		if len(batch) > 0 && batchSize+size > hostprovision.SkillBatchTargetBytes {
-			if sendBatch() {
+		if len(batch.params.Skills) > 0 && batch.size+size > hostprovision.SkillBatchTargetBytes {
+			if s.sendConfigBatch(&batch, "skills") {
 				return
 			}
 		}
@@ -1570,14 +1652,14 @@ func (s *provisionRunState) runSkillBatches(userRoot string) {
 				Executable:    file.Executable,
 			})
 		}
-		batch = append(batch, payload)
-		expected = append(expected, appwire.ProvisionItemResult{
+		batch.params.Skills = append(batch.params.Skills, payload)
+		batch.expected = append(batch.expected, appwire.ProvisionItemResult{
 			ID: selection.ID, Category: appwire.ProvisionCategoryUserFiles, Label: name,
 		})
-		batchSize += size
+		batch.size += size
 	}
-	if len(batch) > 0 && !s.stop() {
-		sendBatch()
+	if len(batch.params.Skills) > 0 && !s.stop() {
+		s.sendConfigBatch(&batch, "skills")
 	}
 }
 

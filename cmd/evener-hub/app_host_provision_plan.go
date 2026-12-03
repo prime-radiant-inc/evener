@@ -504,18 +504,19 @@ func (p *hubHostProvisioner) collectLocal(ctx context.Context) (planLocalState, 
 // there requires an upgrade, and no provider is planned as an add for a
 // credential to depend on.
 func planItems(local planLocalState, inspect planInventory, supportsBundle bool) []appwire.ProvisionPlanItem {
-	providerItems, providerAdds := planProviders(local, inspect)
+	providerItems, providerAdds, providerConflicts := planProviders(local, inspect)
 	userFileItems := planUserFiles(local, inspect)
 	if !supportsBundle {
 		providerItems = markAllRequiresUpgrade(providerItems)
 		userFileItems = markAllRequiresUpgrade(userFileItems)
 		providerAdds = nil
+		providerConflicts = nil
 	}
 	// An attached plan always carries an items array, even when it holds
 	// nothing: the wire shape is not allowed to encode "no items" as null.
 	items := make([]appwire.ProvisionPlanItem, 0, len(providerItems)+len(userFileItems))
 	items = append(items, providerItems...)
-	items = append(items, planCredentials(local, inspect, providerAdds)...)
+	items = append(items, planCredentials(local, inspect, providerAdds, providerConflicts)...)
 	items = append(items, planPlugins(local, inspect)...)
 	items = append(items, planAgentsDoc(local, inspect)...)
 	items = append(items, planLaunchDefaults(local, inspect)...)

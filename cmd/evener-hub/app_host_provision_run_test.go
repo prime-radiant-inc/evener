@@ -514,8 +514,11 @@ func recordItem(t *testing.T, report *appwire.ProvisionReport, id string) appwir
 // the host refuses leaves its credential skipped without a status read or a
 // conditional write, while independent items still run.
 func TestProvisionWorker_ExecutesInDependencyOrderAndSkipsFailedPrerequisites(t *testing.T) {
+	var localInstances []appwire.InstanceEntry
 	handle := func(method string, params json.RawMessage) hostAdminReply {
 		switch method {
+		case appwire.MethodEvenerInstanceList:
+			return hostAdminReply{result: appwire.InstanceListResponse{Instances: localInstances}}
 		case appwire.MethodEvenerHostProvisionApplyConfig:
 			var applied appwire.HostProvisionApplyConfigParams
 			if err := json.Unmarshal(params, &applied); err != nil {
@@ -561,6 +564,7 @@ func TestProvisionWorker_ExecutesInDependencyOrderAndSkipsFailedPrerequisites(t 
 		return hostAdminReply{wireErr: &refusal}
 	}
 	fixture, _ := newProvisionWorkerFixture(t, handle)
+	localInstances = []appwire.InstanceEntry{localInstanceEntry(t, fixture, "lunaroute")}
 	if err := fixture.creds.Set("shadowed-key", "sk-shadowed-dependency"); err != nil {
 		t.Fatalf("seed dependent credential: %v", err)
 	}
@@ -751,6 +755,7 @@ func TestProvisionWorker_MultiSkillBatchingUnder12MiB(t *testing.T) {
 // a Google credential JSON is sent only for a selected instance.
 func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testing.T) {
 	t.Run("store is skipped without overwrite and JSON is sent when selected", func(t *testing.T) {
+		var localInstances []appwire.InstanceEntry
 		handle := func(method string, params json.RawMessage) hostAdminReply {
 			switch method {
 			case appwire.MethodEvenerAuthStatus:
@@ -767,9 +772,14 @@ func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testin
 					return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "env:SHADOWED_KEY"}}
 				}
 			case appwire.MethodEvenerInstanceList:
-				return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{
-					Name: "vertex-arc", Auth: "gcp-adc", EndpointFingerprint: "vertex-endpoint-fp",
-				}}}}
+				entries := make([]appwire.InstanceEntry, 0, len(localInstances))
+				for _, entry := range localInstances {
+					if strings.EqualFold(entry.Name, "vertex-arc") {
+						entry.EndpointFingerprint = "vertex-endpoint-fp"
+					}
+					entries = append(entries, entry)
+				}
+				return hostAdminReply{result: appwire.InstanceListResponse{Instances: entries}}
 			case appwire.MethodEvenerAuthApiKeyConditionalSet:
 				return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{
 					Action: "skipped", Reason: "the host's environment supplies this credential",
@@ -781,6 +791,11 @@ func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testin
 			return hostAdminReply{wireErr: &refusal}
 		}
 		fixture, _ := newProvisionWorkerFixture(t, handle)
+		localInstances = []appwire.InstanceEntry{
+			localInstanceEntry(t, fixture, "lunaroute"),
+			localInstanceEntry(t, fixture, "vertex-arc"),
+			localInstanceEntry(t, fixture, "shadowed-key"),
+		}
 		if err := fixture.creds.Set("shadowed-key", "sk-shadowed-secret"); err != nil {
 			t.Fatalf("seed env-shadowed credential: %v", err)
 		}
@@ -847,10 +862,13 @@ func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testin
 	})
 
 	t.Run("overwrite replaces a host store value", func(t *testing.T) {
+		var localInstances []appwire.InstanceEntry
 		handle := func(method string, params json.RawMessage) hostAdminReply {
 			switch method {
 			case appwire.MethodEvenerAuthStatus:
 				return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "store", HasStoredFile: true, ConfigRevision: "rev-1"}}
+			case appwire.MethodEvenerInstanceList:
+				return hostAdminReply{result: appwire.InstanceListResponse{Instances: localInstances}}
 			case appwire.MethodEvenerAuthApiKeyConditionalSet:
 				var conditional appwire.ApiKeyConditionalSetParams
 				if err := json.Unmarshal(params, &conditional); err != nil {
@@ -865,6 +883,7 @@ func TestProvisionWorker_CredentialsRespectOverwriteAndGoogleJSONOptIn(t *testin
 			return hostAdminReply{wireErr: &refusal}
 		}
 		fixture, _ := newProvisionWorkerFixture(t, handle)
+		localInstances = []appwire.InstanceEntry{localInstanceEntry(t, fixture, "lunaroute")}
 		record := runProvisionSelections(t, fixture, "worker-credential-overwrite", []appwire.ProvisionSelection{
 			{ID: "cred:lunaroute", Overwrite: true},
 		})
@@ -1262,6 +1281,7 @@ func TestProvisionWorker_OperationsJSONContainsZeroSecrets(t *testing.T) {
 	const privateKeySentinel = "PRIVATE-KEY-SENTINEL"
 	serviceAccount := `{"type":"service_account","client_email":"svc@example.com","private_key":"-----BEGIN PRIVATE KEY-----\n` +
 		privateKeySentinel + `\n-----END PRIVATE KEY-----\n","refresh_token":"` + planCredentialSecret + `"}`
+	var localInstances []appwire.InstanceEntry
 	handle := func(method string, params json.RawMessage) hostAdminReply {
 		switch method {
 		case appwire.MethodEvenerHostProvisionApplyConfig:
@@ -1274,6 +1294,8 @@ func TestProvisionWorker_OperationsJSONContainsZeroSecrets(t *testing.T) {
 			return hostAdminReply{wireErr: &refusal}
 		case appwire.MethodEvenerAuthStatus:
 			return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "none"}}
+		case appwire.MethodEvenerInstanceList:
+			return hostAdminReply{result: appwire.InstanceListResponse{Instances: localInstances}}
 		case appwire.MethodEvenerAuthApiKeyConditionalSet:
 			var conditional appwire.ApiKeyConditionalSetParams
 			if err := json.Unmarshal(params, &conditional); err != nil {
@@ -1293,6 +1315,7 @@ func TestProvisionWorker_OperationsJSONContainsZeroSecrets(t *testing.T) {
 		return hostAdminReply{wireErr: &refusal}
 	}
 	fixture, storePath := newProvisionWorkerFixture(t, handle)
+	localInstances = []appwire.InstanceEntry{localInstanceEntry(t, fixture, "lunaroute")}
 	if err := fixture.creds.Set("vertex-arc", serviceAccount); err != nil {
 		t.Fatalf("seed service-account credential: %v", err)
 	}
@@ -2232,4 +2255,306 @@ func TestProvisionWorker_SkillBatchesStreamBeforeReadingLaterSkills(t *testing.T
 			t.Fatalf("skill:%s action = %q, want added (reason %q)", name, item.Action, item.Reason)
 		}
 	}
+}
+
+// localInstanceEntry reads one entry from the fixture's own instance listing,
+// so a destination test compares the host's answer against the controller's
+// real resolution instead of a hand-built copy of it.
+func localInstanceEntry(t *testing.T, fixture *provisionPlanFixture, name string) appwire.InstanceEntry {
+	t.Helper()
+	listing, _, _, err := fixture.provisioner.instances.inspectProvisionSnapshot()
+	if err != nil {
+		t.Fatalf("read the controller's instance listing: %v", err)
+	}
+	for _, entry := range listing.Instances {
+		if strings.EqualFold(strings.TrimSpace(entry.Name), name) {
+			return entry
+		}
+	}
+	for _, descriptor := range listing.AvailableProviders {
+		if descriptor.Setup != nil && strings.EqualFold(strings.TrimSpace(descriptor.Setup.Name), name) {
+			return *descriptor.Setup
+		}
+	}
+	t.Fatalf("the controller's listing has no instance %q", name)
+	return appwire.InstanceEntry{}
+}
+
+// TestProvisionWorker_IsolatesBrokenLocalProviderSoHealthyOnesApply pins that a
+// selected provider the controller itself isolated (LoadError set) is reported
+// failed individually and left out of the outgoing providers.toml, so its
+// healthy siblings still apply and its credential is skipped.
+func TestProvisionWorker_IsolatesBrokenLocalProviderSoHealthyOnesApply(t *testing.T) {
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		if method != appwire.MethodEvenerHostProvisionApplyConfig {
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		var applied appwire.HostProvisionApplyConfigParams
+		if err := json.Unmarshal(params, &applied); err != nil {
+			t.Errorf("decode applyConfig: %v", err)
+		}
+		var results []appwire.ProvisionItemResult
+		for _, name := range []string{"lunaroute", "broken-gw"} {
+			if strings.Contains(applied.ProvidersTOML, name) {
+				results = append(results, workerResult("provider:"+name, appwire.ProvisionCategoryProviders, name, appwire.ProvisionResultAdded))
+			}
+		}
+		return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: results}}
+	}
+	fixture, _ := newProvisionWorkerFixture(t, handle)
+	authorPlanProvidersTOML(t, fixture, planProvidersTOML+`
+[providers.broken-gw]
+base = "no-such-base"
+`)
+	if err := fixture.creds.Set("broken-gw", planAPIKeySecret); err != nil {
+		t.Fatalf("seed broken provider credential: %v", err)
+	}
+	record := runProvisionSelections(t, fixture, "worker-broken-local-provider", []appwire.ProvisionSelection{
+		{ID: "provider:lunaroute"},
+		{ID: "provider:broken-gw"},
+		{ID: "cred:broken-gw"},
+	})
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if item := recordItem(t, report, "provider:lunaroute"); item.Action != appwire.ProvisionResultAdded {
+		t.Fatalf("provider:lunaroute action = %q, want added", item.Action)
+	}
+	if item := recordItem(t, report, "provider:broken-gw"); item.Action != appwire.ProvisionResultFailed {
+		t.Fatalf("provider:broken-gw action = %q, want failed", item.Action)
+	}
+	if item := recordItem(t, report, "cred:broken-gw"); item.Action != appwire.ProvisionResultSkipped {
+		t.Fatalf("cred:broken-gw action = %q, want skipped after its provider failed", item.Action)
+	}
+	var providerBatches int
+	for _, call := range fixture.calls() {
+		if call.method != appwire.MethodEvenerHostProvisionApplyConfig {
+			continue
+		}
+		var applied appwire.HostProvisionApplyConfigParams
+		if err := json.Unmarshal(call.params, &applied); err != nil {
+			t.Errorf("decode applyConfig: %v", err)
+		}
+		if applied.ProvidersTOML == "" {
+			continue
+		}
+		providerBatches++
+		if strings.Contains(applied.ProvidersTOML, "broken-gw") {
+			t.Fatalf("the outgoing providers.toml carries the broken entry: %s", applied.ProvidersTOML)
+		}
+		if !strings.Contains(applied.ProvidersTOML, "lunaroute") {
+			t.Fatalf("the outgoing providers.toml dropped the healthy entry: %s", applied.ProvidersTOML)
+		}
+	}
+	if providerBatches != 1 {
+		t.Fatalf("providers.toml applyConfig calls = %d, want one batch of the healthy providers", providerBatches)
+	}
+}
+
+// TestProvisionWorker_SkipsCredentialWhenHostDestinationDiffers pins the
+// destination fence's worker half: the key travels only to a host instance that
+// resolves the controller's own destination.
+func TestProvisionWorker_SkipsCredentialWhenHostDestinationDiffers(t *testing.T) {
+	run := func(t *testing.T, mutate func(appwire.InstanceEntry) appwire.InstanceEntry) (hostops.Record, *provisionPlanFixture) {
+		t.Helper()
+		var local appwire.InstanceEntry
+		handle := func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerInstanceList:
+				return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{mutate(local)}}}
+			case appwire.MethodEvenerAuthStatus:
+				return hostAdminReply{result: appwire.AuthStatusResponse{ActiveSource: "none"}}
+			case appwire.MethodEvenerAuthApiKeyConditionalSet:
+				return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: "added"}}
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		fixture, _ := newProvisionWorkerFixture(t, handle)
+		local = localInstanceEntry(t, fixture, "lunaroute")
+		record := runProvisionSelections(t, fixture, "worker-credential-destination", []appwire.ProvisionSelection{
+			{ID: "cred:lunaroute"},
+		})
+		return record, fixture
+	}
+
+	t.Run("different gateway skips the api key without sending it", func(t *testing.T) {
+		record, fixture := run(t, func(entry appwire.InstanceEntry) appwire.InstanceEntry {
+			entry.BaseURL = strings.TrimRight(entry.BaseURL, "/") + "/other-gateway"
+			return entry
+		})
+		if item := recordItem(t, record.Provision, "cred:lunaroute"); item.Action != appwire.ProvisionResultSkipped {
+			t.Fatalf("cred:lunaroute action = %q, want skipped for a different destination", item.Action)
+		}
+		if calls := methodCount(fixture.calls(), appwire.MethodEvenerAuthApiKeyConditionalSet); calls != 0 {
+			t.Fatalf("evener/auth/apiKey/conditionalSet calls = %d, want 0", calls)
+		}
+	})
+
+	t.Run("matching gateway pushes the api key", func(t *testing.T) {
+		record, fixture := run(t, func(entry appwire.InstanceEntry) appwire.InstanceEntry { return entry })
+		if item := recordItem(t, record.Provision, "cred:lunaroute"); item.Action != appwire.ProvisionResultAdded {
+			t.Fatalf("cred:lunaroute action = %q, want added for a matching destination", item.Action)
+		}
+		if calls := methodCount(fixture.calls(), appwire.MethodEvenerAuthApiKeyConditionalSet); calls != 1 {
+			t.Fatalf("evener/auth/apiKey/conditionalSet calls = %d, want 1", calls)
+		}
+	})
+}
+
+// methodCount counts the calls the scripted remote recorded for method.
+func methodCount(calls []hostAdminCall, method string) int {
+	count := 0
+	for _, call := range calls {
+		if call.method == method {
+			count++
+		}
+	}
+	return count
+}
+
+// writeFixtureMCPServers replaces the fixture's global mcp.json with the given
+// server entries.
+func writeFixtureMCPServers(t *testing.T, fixture *provisionPlanFixture, servers map[string]json.RawMessage) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		t.Fatalf("encode mcp.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture.configRoot, "mcp.json"), body, 0o600); err != nil {
+		t.Fatalf("write mcp.json: %v", err)
+	}
+}
+
+// writeFixtureCommand writes one user command file under the fixture's config
+// root.
+func writeFixtureCommand(t *testing.T, fixture *provisionPlanFixture, name string, content []byte) {
+	t.Helper()
+	dir := filepath.Join(fixture.configRoot, "commands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir commands: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".md"), content, 0o600); err != nil {
+		t.Fatalf("write command %s: %v", name, err)
+	}
+}
+
+// TestProvisionWorker_BatchesMCPAndCommandsAndIsolatesOversizedEntries pins the
+// transfer limit: entries travel in applyConfig batches under the frame bound,
+// and one entry too large for any batch fails alone after the rest apply.
+func TestProvisionWorker_BatchesMCPAndCommandsAndIsolatesOversizedEntries(t *testing.T) {
+	replyAdded := func(method string, params json.RawMessage) hostAdminReply {
+		if method != appwire.MethodEvenerHostProvisionApplyConfig {
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		if len(params) > hostprovision.MaxApplyConfigBytes {
+			refusal := appwire.InternalError("the request frame exceeds the transfer limit")
+			return hostAdminReply{wireErr: &refusal}
+		}
+		var applied appwire.HostProvisionApplyConfigParams
+		if err := json.Unmarshal(params, &applied); err != nil {
+			t.Errorf("decode applyConfig: %v", err)
+		}
+		var results []appwire.ProvisionItemResult
+		for _, server := range applied.MCPServers {
+			results = append(results, workerResult("mcp:"+server.Name, appwire.ProvisionCategoryUserFiles, server.Name, appwire.ProvisionResultAdded))
+		}
+		for _, command := range applied.Commands {
+			results = append(results, workerResult("command:"+command.Name, appwire.ProvisionCategoryUserFiles, command.Name, appwire.ProvisionResultAdded))
+		}
+		return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: results}}
+	}
+	applyBatches := func(t *testing.T, fixture *provisionPlanFixture) []appwire.HostProvisionApplyConfigParams {
+		t.Helper()
+		var batches []appwire.HostProvisionApplyConfigParams
+		for _, call := range fixture.calls() {
+			if call.method != appwire.MethodEvenerHostProvisionApplyConfig {
+				continue
+			}
+			if len(call.params) > hostprovision.MaxApplyConfigBytes {
+				t.Fatalf("an applyConfig request carried %d bytes, want at most %d", len(call.params), hostprovision.MaxApplyConfigBytes)
+			}
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(call.params, &applied); err != nil {
+				t.Errorf("decode applyConfig: %v", err)
+			}
+			batches = append(batches, applied)
+		}
+		return batches
+	}
+
+	t.Run("splits entries totalling over the frame limit", func(t *testing.T) {
+		fixture, _ := newProvisionWorkerFixture(t, replyAdded)
+		const chunk = 4300 << 10
+		servers := map[string]json.RawMessage{
+			"big-a": json.RawMessage(`{"command":"run","args":["` + strings.Repeat("a", chunk) + `"]}`),
+			"big-b": json.RawMessage(`{"command":"run","args":["` + strings.Repeat("b", chunk) + `"]}`),
+			"big-c": json.RawMessage(`{"command":"run","args":["` + strings.Repeat("c", chunk) + `"]}`),
+			"big-d": json.RawMessage(`{"command":"run","args":["` + strings.Repeat("d", chunk) + `"]}`),
+		}
+		writeFixtureMCPServers(t, fixture, servers)
+		writeFixtureCommand(t, fixture, "one", []byte(strings.Repeat("x", 400<<10)))
+		writeFixtureCommand(t, fixture, "two", []byte("second command\n"))
+		record := runProvisionSelections(t, fixture, "worker-config-batches", []appwire.ProvisionSelection{
+			{ID: "mcp:big-a"}, {ID: "mcp:big-b"}, {ID: "mcp:big-c"}, {ID: "mcp:big-d"},
+			{ID: "command:one"}, {ID: "command:two"},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		batches := applyBatches(t, fixture)
+		if len(batches) < 2 {
+			t.Fatalf("applyConfig batches = %d, want the entries split across more than one", len(batches))
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		for _, id := range []string{"mcp:big-a", "mcp:big-b", "mcp:big-c", "mcp:big-d", "command:one", "command:two"} {
+			if item := recordItem(t, report, id); item.Action != appwire.ProvisionResultAdded {
+				t.Fatalf("%s action = %q, want added (reason %q)", id, item.Action, item.Reason)
+			}
+		}
+	})
+
+	t.Run("isolates an individually oversized entry", func(t *testing.T) {
+		fixture, _ := newProvisionWorkerFixture(t, replyAdded)
+		servers := map[string]json.RawMessage{
+			"oversized": json.RawMessage(`{"command":"run","args":["` + strings.Repeat("o", 13<<20) + `"]}`),
+			"small":     json.RawMessage(`{"command":"run"}`),
+		}
+		writeFixtureMCPServers(t, fixture, servers)
+		writeFixtureCommand(t, fixture, "tiny", []byte("tiny command\n"))
+		record := runProvisionSelections(t, fixture, "worker-config-oversized", []appwire.ProvisionSelection{
+			{ID: "mcp:oversized"},
+			{ID: "mcp:small"},
+			{ID: "command:tiny"},
+		})
+		if record.State != hostops.StateFailed {
+			t.Fatalf("state = %q, want failed for the oversized entry: %+v", record.State, record.Result)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		if item := recordItem(t, report, "mcp:oversized"); item.Action != appwire.ProvisionResultFailed {
+			t.Fatalf("mcp:oversized action = %q, want failed", item.Action)
+		}
+		for _, call := range fixture.calls() {
+			if call.method != appwire.MethodEvenerHostProvisionApplyConfig {
+				continue
+			}
+			var applied appwire.HostProvisionApplyConfigParams
+			if err := json.Unmarshal(call.params, &applied); err != nil {
+				t.Errorf("decode applyConfig: %v", err)
+			}
+			for _, server := range applied.MCPServers {
+				if server.Name == "oversized" {
+					t.Fatal("the worker sent an entry that individually exceeds the transfer limit")
+				}
+			}
+		}
+		for _, id := range []string{"mcp:small", "command:tiny"} {
+			if item := recordItem(t, report, id); item.Action != appwire.ProvisionResultAdded {
+				t.Fatalf("%s action = %q, want added alongside the isolated oversized entry", id, item.Action)
+			}
+		}
+	})
 }
