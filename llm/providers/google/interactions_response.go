@@ -608,7 +608,11 @@ func classifyStepRPCStatus(status map[string]any) error {
 	default:
 		httpStatus = http.StatusInternalServerError
 	}
-	return llm.ErrorFromHTTPStatus("google", httpStatus, msg, status, nil)
+	errRaw := any(status)
+	if _, hasErr := status["error"].(map[string]any); status != nil && !hasErr {
+		errRaw = map[string]any{"error": status}
+	}
+	return llm.ErrorFromHTTPStatus("google", httpStatus, msg, errRaw, nil)
 }
 
 func classifyInteractionError(code, msg string, raw any) error {
