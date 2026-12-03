@@ -848,3 +848,112 @@ func TestClientBindsLargeResponseToItsOwnRequest(t *testing.T) {
 		exchange(t, readCall("first-thread"), readCall("second-thread"), answerRead)
 	})
 }
+
+// slowWriteConn delays every 64 KiB of a frame it writes, so a large request
+// frame takes far longer to upload than the caller's reply timeout while still
+// making progress. It stands in for a host bridge whose link is slow, not dead.
+type slowWriteConn struct {
+	net.Conn
+	perChunk time.Duration
+}
+
+func (c *slowWriteConn) Write(p []byte) (int, error) {
+	const chunk = 64 << 10
+	written := 0
+	for written < len(p) {
+		end := min(written+chunk, len(p))
+		n, err := c.Conn.Write(p[written:end])
+		written += n
+		if err != nil {
+			return written, err
+		}
+		time.Sleep(c.perChunk)
+	}
+	return written, nil
+}
+
+// TestClient_WithResponseTimeoutStartsAfterSend pins when the reply clock
+// starts: after transport.Send has finished writing the request frame, not
+// while it is still uploading. A peer that answers promptly after a slow but
+// progressing upload succeeds and leaves expired false; a peer that receives
+// the frame and stays silent trips the post-send deadline and sets expired.
+func TestClient_WithResponseTimeoutStartsAfterSend(t *testing.T) {
+	const (
+		perChunkDelay = 15 * time.Millisecond
+		replyTimeout  = 250 * time.Millisecond
+		// About 2 MiB spread over 64 KiB delayed chunks uploads in roughly
+		// half a second: well past replyTimeout, so a clock started before
+		// the upload would expire before the frame reached the peer.
+		payload = 2 << 20
+	)
+
+	serve := func(t *testing.T, answer func(context.Context, *StreamTransport, Request)) (*Client, context.Context) {
+		t.Helper()
+		clientConn, serverConn := net.Pipe()
+		channelCtx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(func() {
+			cancel()
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		})
+		client := NewClient(NewSharedStreamTransport(channelCtx,
+			&slowWriteConn{Conn: clientConn, perChunk: perChunkDelay}, 10*time.Second))
+		client.Start(channelCtx)
+		server := NewStreamTransport(serverConn)
+		go func() {
+			msg, err := server.Recv(channelCtx)
+			if err != nil || msg.Request == nil {
+				return
+			}
+			answer(channelCtx, server, *msg.Request)
+		}()
+		return client, channelCtx
+	}
+
+	call := func(t *testing.T, client *Client, ctx context.Context) (error, bool) {
+		t.Helper()
+		// The guard keeps a client that ignores the reply timeout from hanging
+		// the package: the assertion below still reports the wrong error.
+		guardCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		reqCtx, expired := WithResponseTimeout(guardCtx, replyTimeout)
+		var out ThreadListResponse
+		err := client.Request(reqCtx, MethodThreadList,
+			ThreadListParams{SearchTerm: strings.Repeat("x", payload)}, &out)
+		return err, expired()
+	}
+
+	t.Run("slow upload completes when the peer replies promptly", func(t *testing.T) {
+		client, ctx := serve(t, func(ctx context.Context, server *StreamTransport, req Request) {
+			_ = server.Send(ctx, ResponseMessage(req.ID, ThreadListResponse{}))
+		})
+		err, expired := call(t, client, ctx)
+		if err != nil {
+			t.Fatalf("Request after a slow but progressing upload = %v, want the peer's prompt reply", err)
+		}
+		if expired {
+			t.Fatal("the post-send reply timeout fired for a request the peer answered")
+		}
+	})
+
+	t.Run("stalled reply after send expires and marks expired", func(t *testing.T) {
+		received := make(chan struct{})
+		client, ctx := serve(t, func(ctx context.Context, _ *StreamTransport, _ Request) {
+			close(received)
+			// A peer that read the whole request and never answers it.
+			<-ctx.Done()
+		})
+		err, expired := call(t, client, ctx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Request with a peer that never replies = %v, want context.DeadlineExceeded", err)
+		}
+		if !expired {
+			t.Fatal("a reply timeout on a live channel did not report expired")
+		}
+		select {
+		case <-received:
+		default:
+			t.Fatal("the request frame never reached the peer")
+		}
+	})
+}

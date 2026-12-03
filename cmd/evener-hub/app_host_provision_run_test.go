@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1674,6 +1675,26 @@ func seedOversizedSkills(t *testing.T, configRoot string, names ...string) []app
 	return selections
 }
 
+// seedSizedSkill writes one skill with the named number of fixed-size files,
+// so a test can size a batch frame without exceeding the per-file cap.
+func seedSizedSkill(t *testing.T, configRoot, name string, files, fileSize int) []appwire.ProvisionSelection {
+	t.Helper()
+	dir := filepath.Join(configRoot, "skills", name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("bulk skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	block := bytes.Repeat([]byte{'x'}, fileSize)
+	for file := range files {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("part-%d.bin", file)), block, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return []appwire.ProvisionSelection{{ID: "skill:" + name}}
+}
+
 // TestProvisionWorker_SkillBatchTimeoutContinuesLaterBatches pins the batch
 // loop: one batch's own timeout fails only that batch's skills while the
 // channel is still attached, so later independent batches still travel; a
@@ -1800,6 +1821,154 @@ func TestProvisionWorker_SkillBatchTimeoutContinuesLaterBatches(t *testing.T) {
 	})
 }
 
+// slowUploadConn delays every 64 KiB it writes, so a large skill batch takes
+// far longer to upload than the worker's reply bound while the upload still
+// progresses. It stands in for a host bridge on a slow, healthy link.
+type slowUploadConn struct {
+	net.Conn
+	perChunk time.Duration
+}
+
+func (c *slowUploadConn) Write(p []byte) (int, error) {
+	const chunk = 64 << 10
+	written := 0
+	for written < len(p) {
+		end := min(written+chunk, len(p))
+		n, err := c.Conn.Write(p[written:end])
+		written += n
+		if err != nil {
+			return written, err
+		}
+		time.Sleep(c.perChunk)
+	}
+	return written, nil
+}
+
+// scriptedSharedAdminRemote is scriptedAdminRemote over a shared stream whose
+// client writes are slow, so a test can hold one frame's upload longer than the
+// worker's reply bound while the host still answers promptly once it receives
+// the frame.
+func scriptedSharedAdminRemote(
+	t *testing.T,
+	perChunk time.Duration,
+	handle func(method string, params json.RawMessage) hostAdminReply,
+) (*appwire.Client, func() []hostAdminCall) {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	channelCtx, cancel := context.WithCancel(context.Background())
+	server := appwire.NewStreamTransport(serverConn)
+
+	var mu sync.Mutex
+	var calls []hostAdminCall
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			msg, err := server.Recv(channelCtx)
+			if err != nil {
+				return
+			}
+			if msg.Request == nil {
+				continue
+			}
+			mu.Lock()
+			calls = append(calls, hostAdminCall{method: msg.Request.Method, params: msg.Request.Params})
+			mu.Unlock()
+			result := any(appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"})
+			if msg.Request.Method != appwire.MethodInitialize {
+				reply := handle(msg.Request.Method, msg.Request.Params)
+				if reply.wireErr != nil {
+					if err := server.Send(channelCtx, appwire.ErrorMessage(msg.Request.ID, *reply.wireErr)); err != nil {
+						return
+					}
+					continue
+				}
+				result = reply.result
+			}
+			data, err := json.Marshal(result)
+			if err != nil {
+				t.Errorf("encode scripted reply to %s: %v", msg.Request.Method, err)
+				return
+			}
+			if err := server.Send(channelCtx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
+				return
+			}
+		}
+	}()
+
+	client := appwire.NewClient(appwire.NewSharedStreamTransport(channelCtx,
+		&slowUploadConn{Conn: clientConn, perChunk: perChunk}, 10*time.Second))
+	client.Start(channelCtx)
+	if _, err := client.Initialize(channelCtx, appwire.InitializeParams{}); err != nil {
+		cancel()
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+		t.Fatalf("initialize scripted shared remote: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = client.Close()
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+		<-done
+	})
+	return client, func() []hostAdminCall {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]hostAdminCall, len(calls))
+		copy(out, calls)
+		return out
+	}
+}
+
+// TestProvisionWorker_SlowSkillUploadDoesNotTripReplyTimeout pins when the
+// worker's reply bound starts: a batch whose frame takes longer than the bound
+// to upload but whose host answers promptly still applies. The shared
+// transport's own per-chunk write timeout covers the upload, and the reply
+// clock starts only once the frame is on the wire.
+func TestProvisionWorker_SlowSkillUploadDoesNotTripReplyTimeout(t *testing.T) {
+	handle := func(method string, params json.RawMessage) hostAdminReply {
+		if method != appwire.MethodEvenerHostProvisionApplyConfig {
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		var applied appwire.HostProvisionApplyConfigParams
+		if err := json.Unmarshal(params, &applied); err != nil {
+			t.Errorf("decode applyConfig: %v", err)
+		}
+		var results []appwire.ProvisionItemResult
+		for _, skill := range applied.Skills {
+			results = append(results, workerResult("skill:"+skill.Name, appwire.ProvisionCategoryUserFiles,
+				skill.Name, appwire.ProvisionResultAdded))
+		}
+		return hostAdminReply{result: appwire.HostProvisionApplyConfigResponse{Results: results}}
+	}
+	// Seven 64 KiB chunks of frame upload in about 700ms: far longer than the
+	// reply bound, while the host's answer to a payload this size still lands
+	// well inside it even on a race-instrumented build.
+	client, calls := scriptedSharedAdminRemote(t, 100*time.Millisecond, handle)
+	fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
+	previousTimeout := provisionRPCTimeout
+	// Long enough for the host's prompt reply, far shorter than the upload of
+	// the skill batch over the slow but healthy link.
+	provisionRPCTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { provisionRPCTimeout = previousTimeout })
+
+	selections := seedSizedSkill(t, fixture.configRoot, "slow-0", 5, 64<<10)
+	record := runProvisionSelections(t, fixture, "worker-slow-skill-upload", selections)
+	if record.State != hostops.StateComplete {
+		t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+	}
+	report := record.Provision
+	assertCountsMatchItems(t, report)
+	if item := recordItem(t, report, "skill:slow-0"); item.Action != appwire.ProvisionResultAdded {
+		t.Fatalf("skill:slow-0 action = %q, want added (reason %q)", item.Action, item.Reason)
+	}
+	if methodIndex(fixture.calls(), appwire.MethodEvenerHostProvisionApplyConfig) < 0 {
+		t.Fatal("the worker never sent the skill batch")
+	}
+}
+
 // seedRunPluginRegistry replaces the fixture's installed-plugin registry with
 // the named plugins from marketplace m, so a worker test controls exactly
 // which plugins the host already has.
@@ -1840,6 +2009,17 @@ func TestProvisionWorker_RefreshesExistingMarketplaceOnceBeforeInstallingMissing
 				return hostAdminReply{result: appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
 					{Plugin: "existing", Marketplace: "m", Enabled: true},
 				}}}
+			case appwire.MethodEvenerMarketplaceBrowse:
+				var name appwire.MarketplaceBrowseParams
+				if err := json.Unmarshal(params, &name); err != nil {
+					t.Errorf("decode marketplace/browse: %v", err)
+				}
+				if name.Name != "m" {
+					t.Errorf("marketplace/browse named %q, want m", name.Name)
+				}
+				// The host's checkout predates the two new plugins.
+				return hostAdminReply{result: appwire.MarketplaceBrowseResponse{Name: "m",
+					Plugins: []appwire.MarketplaceCatalogPlugin{{Name: "existing"}}}}
 			case appwire.MethodEvenerMarketplaceRefresh:
 				var name appwire.MarketplaceNameParams
 				if err := json.Unmarshal(params, &name); err != nil {
@@ -1913,6 +2093,15 @@ func TestProvisionWorker_RefreshesExistingMarketplaceOnceBeforeInstallingMissing
 		if refreshCalls[0] > installCalls[0] {
 			t.Fatalf("the refresh (call %d) came after the first install (call %d)", refreshCalls[0], installCalls[0])
 		}
+		browseCalls := 0
+		for _, call := range fixture.calls() {
+			if call.method == appwire.MethodEvenerMarketplaceBrowse {
+				browseCalls++
+			}
+		}
+		if browseCalls != 1 {
+			t.Fatalf("evener/marketplace/browse calls = %d, want one for this marketplace", browseCalls)
+		}
 	})
 
 	t.Run("an already-installed plugin alone never refreshes", func(t *testing.T) {
@@ -1930,6 +2119,60 @@ func TestProvisionWorker_RefreshesExistingMarketplaceOnceBeforeInstallingMissing
 		}
 		if methodIndex(fixture.calls(), appwire.MethodEvenerMarketplaceRefresh) >= 0 {
 			t.Fatal("the worker refreshed a marketplace for a plugin that was already installed")
+		}
+	})
+
+	t.Run("catalog with plugin installs without refresh when origin fails", func(t *testing.T) {
+		var browseCalls, refreshCalls atomic.Int32
+		unavailableOrigin := func(method string, params json.RawMessage) hostAdminReply {
+			switch method {
+			case appwire.MethodEvenerMarketplaceList:
+				return hostAdminReply{result: appwire.MarketplaceListResponse{Marketplaces: []appwire.MarketplaceEntry{
+					{Name: "m", Source: source},
+				}}}
+			case appwire.MethodEvenerPluginList:
+				return hostAdminReply{result: appwire.PluginListResponse{}}
+			case appwire.MethodEvenerMarketplaceBrowse:
+				browseCalls.Add(1)
+				return hostAdminReply{result: appwire.MarketplaceBrowseResponse{Name: "m",
+					Plugins: []appwire.MarketplaceCatalogPlugin{{Name: "new-a"}, {Name: "new-b"}}}}
+			case appwire.MethodEvenerMarketplaceRefresh:
+				refreshCalls.Add(1)
+				refusal := appwire.InternalError("the marketplace origin is unavailable")
+				return hostAdminReply{wireErr: &refusal}
+			case appwire.MethodEvenerPluginInstall:
+				var ref appwire.PluginRefParams
+				if err := json.Unmarshal(params, &ref); err != nil {
+					t.Errorf("decode plugin/install: %v", err)
+				}
+				return hostAdminReply{result: appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
+					{Plugin: ref.Plugin, Marketplace: ref.Marketplace, Enabled: true},
+				}}}
+			}
+			refusal := appwire.InvalidParams("unexpected remote method " + method)
+			return hostAdminReply{wireErr: &refusal}
+		}
+		fixture, _ := newProvisionWorkerFixture(t, unavailableOrigin)
+		seedRunPluginRegistry(t, fixture, "existing", "new-a", "new-b")
+		record := runProvisionSelections(t, fixture, "worker-marketplace-catalog-hit", []appwire.ProvisionSelection{
+			{ID: "plugin:new-a@m"},
+			{ID: "plugin:new-b@m"},
+		})
+		if record.State != hostops.StateComplete {
+			t.Fatalf("state = %q, want complete: %+v", record.State, record.Result)
+		}
+		report := record.Provision
+		assertCountsMatchItems(t, report)
+		for _, id := range []string{"plugin:new-a@m", "plugin:new-b@m"} {
+			if item := recordItem(t, report, id); item.Action != appwire.ProvisionResultAdded {
+				t.Fatalf("%s action = %q, want added from the catalog the host already has (reason %q)", id, item.Action, item.Reason)
+			}
+		}
+		if got := browseCalls.Load(); got != 1 {
+			t.Fatalf("evener/marketplace/browse calls = %d, want one for this marketplace", got)
+		}
+		if got := refreshCalls.Load(); got != 0 {
+			t.Fatalf("evener/marketplace/refresh calls = %d, want none when the catalog already lists the plugin", got)
 		}
 	})
 }

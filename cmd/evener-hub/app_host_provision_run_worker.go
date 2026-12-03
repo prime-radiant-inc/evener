@@ -92,7 +92,8 @@ var (
 func provisionCallTimeout(method string) time.Duration {
 	switch method {
 	case appwire.MethodEvenerMarketplaceAdd, appwire.MethodEvenerMarketplaceEdit,
-		appwire.MethodEvenerMarketplaceRefresh, appwire.MethodEvenerPluginInstall:
+		appwire.MethodEvenerMarketplaceRefresh, appwire.MethodEvenerMarketplaceBrowse,
+		appwire.MethodEvenerPluginInstall:
 		return provisionPluginFetchTimeout
 	}
 	return provisionRPCTimeout
@@ -104,6 +105,7 @@ func provisionCallTimeout(method string) time.Duration {
 func provisionMutatesHost(method string) bool {
 	switch method {
 	case appwire.MethodEvenerMarketplaceList, appwire.MethodEvenerPluginList,
+		appwire.MethodEvenerMarketplaceBrowse,
 		appwire.MethodEvenerAuthStatus, appwire.MethodEvenerInstanceList,
 		appwire.MethodEvenerSettingsAgentsDocGet, appwire.MethodEvenerLaunchGetLayer,
 		appwire.MethodEvenerHostProvisionInspect, appwire.MethodEvenerMarketplaceRefresh:
@@ -318,8 +320,7 @@ func (s *provisionRunState) interrupted() bool { return s.ctx.Err() != nil }
 func (s *provisionRunState) stop() bool { return s.interrupted() || s.disconnected }
 
 func (s *provisionRunState) call(params any, method string, out any) error {
-	callCtx, cancel := context.WithTimeout(s.ctx, provisionCallTimeout(method))
-	defer cancel()
+	callCtx, replyTimedOut := appwire.WithResponseTimeout(s.ctx, provisionCallTimeout(method))
 	var err error
 	if provisionMutatesHost(method) {
 		err = s.provisioner.remoteMutation(callCtx, s.remote, method, params, out)
@@ -329,11 +330,11 @@ func (s *provisionRunState) call(params any, method string, out any) error {
 	if err == nil {
 		return nil
 	}
-	// AdminMutationCall converts a mid-call channel drop into
-	// ErrorMutationOutcomeUnknown instead of CodeUnavailable. When our own
-	// context did not end, that means the transport dropped mid-mutation, so
-	// mark the channel disconnected to stop starting further remote work.
-	if callCtx.Err() == nil && isMutationOutcomeUnknownError(err) {
+	// AdminMutationCall converts both a dropped channel and an expired post-send
+	// reply timer into ErrorMutationOutcomeUnknown. Only the dropped channel
+	// disconnects the run; a reply timeout on a live bridge lets later
+	// independent items and batches continue.
+	if s.ctx.Err() == nil && !replyTimedOut() && isMutationOutcomeUnknownError(err) {
 		s.disconnected = true
 	}
 	return err
@@ -899,6 +900,11 @@ func (s *provisionRunState) runPlugins() {
 	// refreshing again for every missing plugin.
 	freshMarketplaces := map[string]bool{}
 	refreshFailed := map[string]error{}
+	// catalogPlugins caches the plugin names each marketplace's checkout
+	// already lists, so an install the host can already serve needs no refresh:
+	// an offline origin cannot then block it. A browse that failed caches an
+	// empty catalog, which lets the install fall back to one refresh.
+	catalogPlugins := map[string]map[string]bool{}
 	// The host's marketplace registration decides where a plugin install
 	// would come from, so a plugin-only selection reads the list too.
 	var listedMarketplaces appwire.MarketplaceListResponse
@@ -1071,29 +1077,52 @@ func (s *provisionRunState) runPlugins() {
 				continue
 			}
 			// An install reads the host's existing checkout, which may predate
-			// the plugin. Refreshing the matching marketplace once pulls the
-			// current catalog; a second missing plugin from the same
-			// marketplace reuses it, and a failed refresh fails fast instead of
-			// stalling on another fetch.
+			// the plugin. Browsing the matching marketplace reads the catalog
+			// the host already has: a plugin it lists installs directly, so an
+			// offline origin cannot block an install from the checkout. Only a
+			// plugin missing from that catalog refreshes the marketplace once;
+			// a second missing plugin from the same marketplace reuses it, and
+			// a failed refresh fails fast instead of stalling on another fetch.
 			if !freshMarketplaces[marketplace] {
-				if prevErr, alreadyFailed := refreshFailed[marketplace]; alreadyFailed {
-					base.Action = appwire.ProvisionResultFailed
-					base.Reason = prevErr.Error()
-					s.record(base)
-					continue
-				}
-				var refreshed appwire.MarketplaceListResponse
-				if err := s.call(appwire.MarketplaceNameParams{Name: marketplace}, appwire.MethodEvenerMarketplaceRefresh, &refreshed); err != nil {
-					base.Action = appwire.ProvisionResultFailed
-					base.Reason = err.Error()
-					s.record(base)
-					refreshFailed[marketplace] = err
-					if s.failed(err) {
-						return
+				if _, browsed := catalogPlugins[marketplace]; !browsed {
+					var browse appwire.MarketplaceBrowseResponse
+					err := s.call(appwire.MarketplaceBrowseParams{Name: marketplace}, appwire.MethodEvenerMarketplaceBrowse, &browse)
+					if err != nil {
+						if s.failed(err) {
+							base.Action = appwire.ProvisionResultFailed
+							base.Reason = err.Error()
+							s.record(base)
+							return
+						}
+						catalogPlugins[marketplace] = map[string]bool{}
+					} else {
+						catalog := make(map[string]bool, len(browse.Plugins))
+						for _, entry := range browse.Plugins {
+							catalog[entry.Name] = true
+						}
+						catalogPlugins[marketplace] = catalog
 					}
-					continue
 				}
-				freshMarketplaces[marketplace] = true
+				if !catalogPlugins[marketplace][plugin] {
+					if prevErr, alreadyFailed := refreshFailed[marketplace]; alreadyFailed {
+						base.Action = appwire.ProvisionResultFailed
+						base.Reason = prevErr.Error()
+						s.record(base)
+						continue
+					}
+					var refreshed appwire.MarketplaceListResponse
+					if err := s.call(appwire.MarketplaceNameParams{Name: marketplace}, appwire.MethodEvenerMarketplaceRefresh, &refreshed); err != nil {
+						base.Action = appwire.ProvisionResultFailed
+						base.Reason = err.Error()
+						s.record(base)
+						refreshFailed[marketplace] = err
+						if s.failed(err) {
+							return
+						}
+						continue
+					}
+					freshMarketplaces[marketplace] = true
+				}
 			}
 			var resp appwire.PluginListResponse
 			params := appwire.PluginRefParams{Plugin: plugin, Marketplace: marketplace}
