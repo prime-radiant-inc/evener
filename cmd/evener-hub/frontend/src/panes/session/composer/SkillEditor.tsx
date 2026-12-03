@@ -7,6 +7,7 @@ import { type Command, EditorState, Plugin, TextSelection } from "prosemirror-st
 import { EditorView } from "prosemirror-view";
 import { forwardRef, type HTMLAttributes, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
+import { hasClipboardFiles } from "./attachments/clipboard";
 import { sameImageRanges, sameMarkers, sameMentions, sameStrings } from "./selection";
 import {
   completeSkillReferenceAt,
@@ -194,6 +195,15 @@ function updateDetails(dom: HTMLElement, name: string, props: SkillEditorProps) 
   const details = (dom.dataset.commandName ? props.commandDetails?.(name) : props.skillDetails?.(name)) ?? name;
   dom.title = details;
   dom.setAttribute("aria-label", `/${name}: ${details}`);
+}
+
+/** RFC 2483 text/uri-list: one URI per line, `#` comment lines ignored. */
+function uriListText(uriList: string): string {
+  return uriList
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#"))
+    .join(" ");
 }
 
 function createAtomView(node: ProseMirrorNode, kind: "skill" | "command", props: SkillEditorProps) {
@@ -417,8 +427,22 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
           command: (node) => createAtomView(node, "command", latest.current),
         },
         // Never parse clipboard HTML, even if it contains our data attributes.
-        handlePaste: (_view, event) => {
-          const text = event.clipboardData?.getData("text/plain").replace(/\r\n?/g, "\n");
+        // iOS "Copy Link" clipboards carry an empty text/plain with the URL in
+        // text/uri-list, and HTML-only clipboards carry it in their text; only
+        // a slice's TEXT may reach the document, never its nodes or marks, so
+        // a forged skill/command chip or staged anchor cannot be pasted in.
+        // Universal Clipboard transfers still in flight can present empty
+        // flavors and an empty slice; that paste deliberately inserts nothing.
+        handlePaste: (_view, event, slice) => {
+          const data = event.clipboardData;
+          let text = data?.getData("text/plain") ?? "";
+          // A file paste is staged as an attachment; its URL flavor names that
+          // file, so inserting it as prose would show the same content twice.
+          if (!text && !hasClipboardFiles(data)) {
+            text = uriListText(data?.getData("text/uri-list") ?? "");
+            if (!text) text = slice.content.textBetween(0, slice.content.size, "\n");
+          }
+          text = text.replace(/\r\n?/g, "\n");
           if (text)
             view.dispatch(
               closeHistory(view.state.tr.replaceSelectionWith(skillSchema.text(text), false))
