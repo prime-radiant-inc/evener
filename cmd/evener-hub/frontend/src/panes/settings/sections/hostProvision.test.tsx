@@ -6,7 +6,7 @@ import type {
   ProvisionPlanItem,
   ProvisionReport,
 } from "@evener/appwire-client";
-import { WireError } from "@evener/appwire-client";
+import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { type FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -787,4 +787,174 @@ test("a refused retry keeps the retry plan and its refusal visible", async () =>
   expect(screen.queryByTestId("provision-report-item-plugin:foo@bar")).toBeNull();
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("another provision is running");
+});
+
+test("a lost admission reply switches the open dialog to the recovered provision operation", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/provision/plan", () =>
+    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
+  );
+  const runs = gateSettlements(fake, "evener/host/provision/run");
+
+  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
+
+  await user.click(await screen.findByTestId("provision-submit"));
+  await waitFor(() => expect(runs).toHaveLength(1));
+  await act(async () => {
+    runs[0]!.reject(new RequestTimeoutError("admission reply lost"));
+  });
+
+  const planned = hostOpsStore.getState().provisionPlans.beta;
+  expect(planned?.phase).toBe("planned");
+  const pendingId = planned?.phase === "planned" ? planned.pendingOperationId : undefined;
+  expect(pendingId).toBeTruthy();
+
+  act(() =>
+    seedOperation({
+      clientOperationId: pendingId!,
+      state: "running",
+      progress: [{ ts: "2026-12-03T03:00:05Z", message: "Recovered progress" }],
+    }),
+  );
+
+  expect(await screen.findByText("Recovered progress")).toBeTruthy();
+  expect(screen.queryByTestId("provision-submit")).toBeNull();
+});
+
+test("a recovered operation under another client operation ID leaves the plan and its refusal visible", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/provision/plan", () =>
+    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
+  );
+  const runs = gateSettlements(fake, "evener/host/provision/run");
+
+  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
+
+  await user.click(await screen.findByTestId("provision-submit"));
+  await waitFor(() => expect(runs).toHaveLength(1));
+  await act(async () => {
+    runs[0]!.reject(new RequestTimeoutError("admission reply lost"));
+  });
+
+  act(() =>
+    seedOperation({
+      clientOperationId: "client-op-other",
+      state: "running",
+      progress: [{ ts: "2026-12-03T03:00:05Z", message: "Someone else's run" }],
+    }),
+  );
+
+  expect(await screen.findByTestId("provision-submit")).toBeTruthy();
+  expect(screen.getByRole("switch", { name: "lunaroute provider" })).toBeTruthy();
+  expect(screen.queryByText("Someone else's run")).toBeNull();
+  expect(await screen.findByRole("alert")).toBeTruthy();
+});
+
+test("retrying failed items on an offline host keeps the retry IDs through the attached plan", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: false })] }));
+  fake.on("evener/host/attach", () => ({ host: "beta", attached: true }));
+  const responses = [
+    plan({ attached: false, items: [] }),
+    plan({
+      items: [
+        item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider", defaultSelected: true }),
+        item({ id: "plugin:foo@bar", category: "plugins", label: "foo plugin", defaultSelected: true }),
+        item({
+          id: "agents-doc",
+          category: "agentsDoc",
+          label: "AGENTS.md",
+          action: "conflict",
+          canOverwrite: true,
+          defaultSelected: false,
+        }),
+      ],
+    }),
+  ];
+  fake.on("evener/host/provision/plan", () => responses.shift()!);
+  fake.on("evener/host/provision/run", () => ({
+    id: "op-1",
+    clientOperationId: "client-op-1",
+    state: "pending",
+  }));
+  seedOperation({
+    state: "failed",
+    provision: report({
+      failed: 1,
+      items: [
+        { id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "failed" },
+        { id: "provider:lunaroute", category: "providers", label: "lunaroute provider", action: "added" },
+      ],
+    }),
+  });
+
+  render(
+    <ProvisionDialog
+      row={hostRow({ name: "beta", attached: true })}
+      initialView="operation"
+      onDeployHost={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  await user.click(await screen.findByTestId("provision-retry-failed"));
+  await user.click(await screen.findByTestId("provision-connect"));
+
+  const plugin = await screen.findByRole("switch", { name: "foo plugin" });
+  expect(plugin.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("switch", { name: "lunaroute provider" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "AGENTS.md" }).getAttribute("aria-checked")).toBe("false");
+
+  await user.click(screen.getByTestId("provision-submit"));
+  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
+  expect(runCalls(fake)[0]!.selections).toEqual([{ id: "plugin:foo@bar" }]);
+});
+
+test("plan rows carry their action chip while unchanged stays disabled and conflicts stay opt-in", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/provision/plan", () =>
+    plan({
+      items: [
+        item({
+          id: "provider:lunaroute",
+          category: "providers",
+          label: "lunaroute provider",
+          action: "unchanged",
+          defaultSelected: false,
+          canSelect: false,
+        }),
+        item({ id: "plugin:new", category: "plugins", label: "new plugin", action: "add" }),
+        item({
+          id: "agents-doc",
+          category: "agentsDoc",
+          label: "AGENTS.md",
+          action: "conflict",
+          canOverwrite: true,
+          defaultSelected: false,
+        }),
+      ],
+    }),
+  );
+
+  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
+
+  const unchangedRow = await screen.findByTestId("provision-plan-item-provider:lunaroute");
+  expect(within(unchangedRow).getByText("unchanged").getAttribute("data-kind")).toBe("provision-action");
+  const unchangedSwitch = within(unchangedRow).getByRole("switch");
+  expect(unchangedSwitch.getAttribute("aria-checked")).toBe("false");
+  expect((unchangedSwitch as HTMLButtonElement).disabled).toBe(true);
+
+  const addRow = screen.getByTestId("provision-plan-item-plugin:new");
+  expect(within(addRow).getByText("add").getAttribute("data-kind")).toBe("provision-action");
+
+  const conflictRow = screen.getByTestId("provision-plan-item-agents-doc");
+  expect(within(conflictRow).getByText("conflict").getAttribute("data-kind")).toBe("provision-action");
+  const conflictSwitch = within(conflictRow).getByRole("switch");
+  expect(conflictSwitch.getAttribute("aria-checked")).toBe("false");
+  await user.click(conflictSwitch);
+  expect(conflictSwitch.getAttribute("aria-checked")).toBe("true");
 });

@@ -12,7 +12,7 @@ import type {
 import { errorText } from "@evener/appwire-client";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { deviceStartOnHost } from "../../../stores/credentials";
-import { hostOpsStore, operationStateSettled, useHostOpsStore } from "../../../stores/hostOps";
+import { hostOpsStore, operationShownOnHost, operationStateSettled, useHostOpsStore } from "../../../stores/hostOps";
 import { Button, Chip, type ChipTone, Dialog, Disclosure, InlineNotice, Loader, Switch } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { DeviceCodeDialog } from "./credentials/oauthDialogs";
@@ -204,12 +204,19 @@ export function ProvisionDialog({
   const phase = planState?.phase;
   useEffect(() => {
     if (phase === "error") retryIds.current = null;
-    if (plan === null) return;
+    if (plan === null || !plan.attached) return;
     const only = retryIds.current;
     retryIds.current = null;
     setSelected(seedSelection(plan.items, only));
   }, [plan, phase]);
-  const reporting = phase === "running" || (initialView === "operation" && view !== "plan");
+  const recoveredRun =
+    planState?.phase === "planned" &&
+    planState.pendingOperationId !== undefined &&
+    operation !== undefined &&
+    operation.kind === "provision" &&
+    operation.clientOperationId === planState.pendingOperationId &&
+    operationShownOnHost(operation, row);
+  const reporting = phase === "running" || recoveredRun || (initialView === "operation" && view !== "plan");
   const reinspectDisabled = phase === "planning" || (phase === "planned" && planState?.submitting === true);
   useEffect(() => {
     if (!reporting || operation !== undefined) return;
@@ -229,8 +236,8 @@ export function ProvisionDialog({
   function close() {
     const current = hostOpsStore.getState().provisionPlans[name];
     const settled = operation !== undefined && operationStateSettled(operation.state);
-    if (current !== undefined && (current.phase !== "running" || settled))
-      hostOpsStore.getState().discardProvisionPlan(name);
+    const activeRun = current?.phase === "running" || recoveredRun;
+    if (current !== undefined && (!activeRun || settled)) hostOpsStore.getState().discardProvisionPlan(name);
     onClose();
   }
   function reinspect() {
@@ -399,7 +406,7 @@ export function ProvisionDialog({
                 const description = [item.reason, item.advisory].filter(Boolean).join(" ");
                 const instanceName = item.instanceName;
                 return (
-                  <div className={CLASS.item} key={item.id}>
+                  <div className={CLASS.item} key={item.id} data-testid={`provision-plan-item-${item.id}`}>
                     <Switch
                       label={item.label}
                       description={description === "" ? undefined : description}
@@ -409,13 +416,16 @@ export function ProvisionDialog({
                         setSelected((currentSelected) => toggled(current.items, byId, currentSelected, item, next))
                       }
                     />
-                    {instanceName !== undefined && actionNeededReadyOnHost(item, byId) && (
-                      <div className={CLASS.trailing}>
+                    <div className={CLASS.trailing}>
+                      {instanceName !== undefined && actionNeededReadyOnHost(item, byId) && (
                         <Button size="sm" variant="secondary" onClick={() => void startSignIn(instanceName)}>
                           Sign in on {instanceName}
                         </Button>
-                      </div>
-                    )}
+                      )}
+                      <Chip tone={actionTone(item.action)} kind="provision-action">
+                        {item.action}
+                      </Chip>
+                    </div>
                   </div>
                 );
               })}
