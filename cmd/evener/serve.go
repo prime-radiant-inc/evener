@@ -515,6 +515,15 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if err != nil {
 			return fmt.Errorf("cannot determine working directory: %w", err)
 		}
+	} else if !filepath.IsAbs(wd) {
+		// The environment's directory is snapshotted as the session's home, so a
+		// relative --dir would be saved verbatim and no later resume could adopt
+		// it. Anchor it to the directory the command was launched from.
+		launchDir, err := deps.getwd()
+		if err != nil {
+			return fmt.Errorf("cannot determine working directory: %w", err)
+		}
+		wd = filepath.Join(launchDir, wd)
 	}
 	// The caller's directory is only the fallback: a resume that selects a
 	// different workspace must sweep that one alone, once.

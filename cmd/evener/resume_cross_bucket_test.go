@@ -695,3 +695,38 @@ func TestResumeKeepsZeroProjectForRelativeRecordedHomeWithDir(t *testing.T) {
 		t.Errorf("restored project = %q, want zero: a relative recorded home cannot name a project", capture.project.ID)
 	}
 }
+
+// A relative --dir is resolved against the launch directory before the
+// execution environment is built, so the saved session records an absolute
+// home a later bare cross-bucket resume can adopt.
+func TestServeRelativeDirResolvesAgainstLaunchDirectory(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+
+	capture := &resumeCapture{}
+	err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID, "--dir", "."}, home.projectB, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("serve --resume with a relative --dir = %v, want the restore fixture", err)
+	}
+	if capture.workingDir != home.projectB {
+		t.Errorf("restored working dir = %q, want the launch directory %q", capture.workingDir, home.projectB)
+	}
+}
+
+func TestRunRelativeDirResolvesAgainstLaunchDirectory(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+
+	capture := &resumeCapture{}
+	err := runCrossBucket(t, runConfig{resume: crossBucketSessionID, workDir: "."}, home.projectB, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("run --resume with a relative --dir = %v, want the restore fixture", err)
+	}
+	if capture.workingDir != home.projectB {
+		t.Errorf("restored working dir = %q, want the launch directory %q", capture.workingDir, home.projectB)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -163,6 +164,15 @@ func run(ctx context.Context, cfg runConfig) error {
 			return fmt.Errorf("cannot determine working directory: %w", err)
 		}
 		cfg.workDir = wd
+	} else if !filepath.IsAbs(cfg.workDir) {
+		// The environment's directory is snapshotted as the session's home, so a
+		// relative --dir would be saved verbatim and no later resume could adopt
+		// it. Anchor it to the directory the command was launched from.
+		launchDir, err := runGetwd()
+		if err != nil {
+			return fmt.Errorf("cannot determine working directory: %w", err)
+		}
+		cfg.workDir = filepath.Join(launchDir, cfg.workDir)
 	}
 	// The caller's directory is only the fallback: a resume that selects a
 	// different workspace must sweep that one alone, once.
