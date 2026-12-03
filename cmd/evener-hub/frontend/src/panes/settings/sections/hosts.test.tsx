@@ -2,6 +2,7 @@ import {
   friendlyErrorMessage,
   HOST_POLL_MS,
   type HostPlan,
+  type HostProvisionPlanResponse,
   type HostRow,
   type OperationRecord,
   RequestTimeoutError,
@@ -203,7 +204,7 @@ test("the add dialog submits every entry field", async () => {
   await enterText(user, screen.getByLabelText("Hub address"), "127.0.0.1:9180");
   await enterText(user, screen.getByLabelText("Roots"), "/srv/one\n/srv/two");
   const dialog = screen.getByRole("dialog");
-  await user.click(within(dialog).getByRole("button", { name: "Add host" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add only" }));
   await waitFor(() => {
     expect(fake.calls.filter((c) => c.method === "evener/host/add")).toHaveLength(1);
   });
@@ -219,6 +220,10 @@ test("the add dialog submits every entry field", async () => {
       roots: ["/srv/one", "/srv/two"],
     },
   });
+  // Add only stops at the registry write: nothing provisions the new host.
+  expect(fake.calls.some((c) => c.method === "evener/host/attach" || c.method === "evener/host/provision/plan")).toBe(
+    false,
+  );
 });
 
 test("a host row offers Edit, prefills the whole entry, and sends no name input", async () => {
@@ -369,8 +374,10 @@ test("add validation error renders inline", async () => {
   await user.type(screen.getByLabelText("Name"), "gamma");
   await enterText(user, screen.getByLabelText("SSH address"), "g.example");
   const dialog = screen.getByRole("dialog");
-  await user.click(within(dialog).getByRole("button", { name: "Add host" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add only" }));
   expect(await within(dialog).findByRole("alert")).toBeTruthy();
+  // A refused add never opens the provision dialog for a host that was not added.
+  expect(screen.queryByRole("dialog", { name: /^Provision/ })).toBeNull();
 });
 
 test("Connect drives evener/host/attach and fails with retry intact", async () => {
@@ -3143,4 +3150,155 @@ test("removed host sheet keeps its historical failure summary visible", async ()
   render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("m5max");
   await waitFor(() => expect(within(sheet).getByText("path mismatch before removal")).toBeTruthy());
+});
+
+// --- host provisioning: the entry dialog, the sheet's Provision action, and
+// the operation's progress/report view (Task 13) -----------------------------
+
+function provisionPlan(overrides: Partial<HostProvisionPlanResponse> = {}): HostProvisionPlanResponse {
+  return {
+    host: "beta",
+    generation: 1,
+    incarnationId: "inc-1",
+    attached: true,
+    remoteSupportsBundle: true,
+    remoteHubVersion: "1.5.0",
+    items: [],
+    ...overrides,
+  };
+}
+
+function provisionOperation(overrides: Partial<OperationRecord> = {}): OperationRecord {
+  return operationRecord({
+    id: "op-provision",
+    clientOperationId: "client-op-provision",
+    kind: "provision",
+    state: "complete",
+    ...overrides,
+  });
+}
+
+test("the host sheet offers Provision for a live host, disabled on a tombstone, and it plans the host", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "beta", address: "b.example", attached: true }), row({ name: "gamma", removed: true })],
+  }));
+  fake.on("evener/host/provision/plan", () => provisionPlan());
+  render(<HostsSection sectionId="hosts" />);
+
+  const betaSheet = await openHost("beta");
+  await user.click(within(betaSheet).getByRole("button", { name: "Provision" }));
+  expect(await screen.findByRole("dialog", { name: "Provision beta" })).toBeTruthy();
+  await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/host/provision/plan")).toBe(true));
+  expect(fake.calls.find((c) => c.method === "evener/host/provision/plan")?.params).toEqual({ name: "beta" });
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Provision beta" })).getByRole("button", { name: "Cancel" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Provision beta" })).toBeNull());
+
+  const gammaSheet = await openHost("gamma");
+  // Registry spec 08 §13's tombstone posture: the action renders but never fires.
+  const provision = within(gammaSheet).getByRole("button", { name: "Provision" }) as HTMLButtonElement;
+  expect(provision.disabled).toBe(true);
+  fireEvent.click(provision);
+  expect(screen.queryByRole("dialog", { name: "Provision gamma" })).toBeNull();
+});
+
+test("Add & provision adds the host, selects its sheet, and auto-connects before planning", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let hosts: HostRow[] = [];
+  fake.on("evener/host/list", () => ({ hosts }));
+  fake.on("evener/host/add", () => {
+    const added = row({ name: "gamma", address: "g.example" });
+    hosts = [added];
+    return { outcome: "committed", host: added };
+  });
+  fake.on("evener/host/attach", () => ({ host: "gamma", attached: true }));
+  fake.on("evener/host/provision/plan", () => provisionPlan({ host: "gamma" }));
+  render(<HostsSection sectionId="hosts" />);
+
+  await user.click(await screen.findByRole("button", { name: "Add host" }));
+  await user.type(screen.getByLabelText("Name"), "gamma");
+  await enterText(user, screen.getByLabelText("SSH address"), "g.example");
+  const dialog = screen.getByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "Add & provision" }));
+
+  await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/add")).toHaveLength(1));
+  expect(await screen.findByRole("dialog", { name: "Provision gamma" })).toBeTruthy();
+  // The added host's own sheet is the selected one underneath the dialog.
+  expect(screen.getByRole("dialog", { name: "gamma" })).toBeTruthy();
+  await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/host/provision/plan")).toBe(true));
+  const methods = fake.calls.map((call) => call.method);
+  const attachIndex = methods.indexOf("evener/host/attach");
+  expect(attachIndex).toBeGreaterThanOrEqual(0);
+  expect(methods.indexOf("evener/host/provision/plan")).toBeGreaterThan(attachIndex);
+});
+
+test("a provision operation offers View progress while unsettled and View report once settled", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let record = provisionOperation({ state: "running" });
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example", attached: true })] }));
+  fake.on("evener/host/operations", () => ({ operations: [record] }));
+  hostOpsStore.setState({
+    operations: {
+      beta: {
+        id: record.id,
+        clientOperationId: record.clientOperationId,
+        kind: "provision",
+        state: record.state,
+        host: "beta",
+        generation: 1,
+        incarnationId: "inc-1",
+        progress: [],
+        fetched: true,
+      },
+    },
+  });
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("beta");
+  expect(within(sheet).getByRole("button", { name: "View progress" })).toBeTruthy();
+  expect(within(sheet).queryByRole("button", { name: "View report" })).toBeNull();
+
+  record = provisionOperation({
+    state: "complete",
+    result: { ok: true, message: "provision complete" },
+    provision: {
+      added: 1,
+      updated: 0,
+      unchanged: 0,
+      skipped: 0,
+      failed: 0,
+      actionNeeded: 0,
+      items: [{ id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "added" }],
+    },
+  });
+  act(() => {
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: record.id,
+          clientOperationId: record.clientOperationId,
+          kind: "provision",
+          state: record.state,
+          host: "beta",
+          generation: 1,
+          incarnationId: "inc-1",
+          progress: [],
+          fetched: true,
+          result: record.result,
+          provision: record.provision,
+        },
+      },
+    });
+  });
+  await waitFor(() => expect(within(sheet).getByRole("button", { name: "View report" })).toBeTruthy());
+
+  await user.click(within(sheet).getByRole("button", { name: "View report" }));
+  const dialog = await screen.findByRole("dialog", { name: "Provision beta" });
+  expect(await within(dialog).findByText("foo plugin")).toBeTruthy();
+  // The report view reads the durable record; it never re-plans.
+  expect(fake.calls.some((c) => c.method === "evener/host/provision/plan")).toBe(false);
 });

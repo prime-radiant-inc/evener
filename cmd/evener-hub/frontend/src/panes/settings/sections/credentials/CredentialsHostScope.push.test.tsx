@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetCredentialsStoreForTests, resetHostInstancesForTests } from "../../../../stores/credentials";
+import { hostOpsStore } from "../../../../stores/hostOps";
 import { HOST_GATE_TIMEOUT_MS, hostsStore } from "../../../../stores/hosts";
 import { hostRow } from "../../../../stores/hostsTestUtils";
 import { setMutationClientIdentityForTests } from "../../../../stores/mutationClientIdentity";
@@ -861,4 +862,29 @@ test("a report on screen is withheld once the connection it described is replace
   // push from here goes to the connection that is current.
   expect(await screen.findByText("on-beta")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Push credentials to beta" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+// Task 13: provisioning a host's full configuration is the Hosts pane's work,
+// so the credentials surface hands the selected host over and navigates there.
+// The credential push itself is untouched: both actions are offered.
+test("a remote host offers provisioning its full config in Settings > Hosts beside the push action", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/instance/list", () => CONTROLLER_LIST);
+  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
+  fake.on("evener/host/request", () => HOST_LIST);
+
+  render(<CredentialsHostScope sectionId="credentials" />);
+  const user = userEvent.setup();
+  const select = await screen.findByLabelText("Host");
+  await screen.findByRole("option", { name: "beta" });
+  await user.selectOptions(select, "beta");
+  await screen.findByRole("heading", { name: "Providers on beta" });
+
+  // The existing push action is still offered exactly as before.
+  expect(screen.getByRole("button", { name: "Push credentials to beta" })).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: /provision full config/i }));
+
+  expect(hostOpsStore.getState().pendingProvisionHost).toBe("beta");
+  expect(window.location.pathname).toBe("/settings/hosts");
 });

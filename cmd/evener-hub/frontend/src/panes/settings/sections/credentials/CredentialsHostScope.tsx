@@ -19,6 +19,7 @@
 import type { HostPushCredentialsResponse } from "@evener/appwire-client";
 import { errorText, isLocalHost, RequestTimeoutError } from "@evener/appwire-client";
 import { type ReactNode, useCallback, useRef, useState } from "react";
+import { navigate } from "../../../../shell/routing";
 import {
   connectionGeneration,
   deviceStartOnHost,
@@ -27,6 +28,7 @@ import {
   useConnectionGeneration,
   useHostInstances,
 } from "../../../../stores/credentials";
+import { hostOpsStore } from "../../../../stores/hostOps";
 import { hostInstanceIdentity, isConfiguredHost, useHostsStore } from "../../../../stores/hosts";
 import { Button, EmptyState, InlineNotice, type InlineNoticeProps, Skeleton } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
@@ -342,6 +344,26 @@ function RemoteHostInstances({
         registryNamesHost={registryNamesHost}
         unverifiable={unverifiable}
       />
+      {/* Full-config provisioning is the Hosts pane's job: hand it the host and
+          navigate there. Held under the same registry conditions as the push -
+          it is a write the operator is about to make against this name. */}
+      <div className={CLASS.push}>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!registryNamesHost || unverifiable}
+          onClick={() => {
+            hostOpsStore.getState().requestProvisionHost(host);
+            navigate("/settings/hosts");
+          }}
+        >
+          Provision full config…
+        </Button>
+        <p className={CLASS.note}>
+          Opens the Hosts pane to compare and install {host}'s providers, credentials, plugins and user files. Nothing
+          changes there until you confirm a plan.
+        </p>
+      </div>
     </>
   );
 }
