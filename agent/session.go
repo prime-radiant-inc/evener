@@ -2294,7 +2294,7 @@ func (s *Session) resolveModelSwitchProfile(base *provider.Profile, target model
 				if instance == "" {
 					instance = s.client.DefaultProvider()
 				}
-				err = s.client.CodexRosterRefusal(instance, ref.Model, nil, err)
+				err = s.client.CodexRosterRefusal(instance, ref.Model, err)
 				return nil, false, err
 			}
 		}

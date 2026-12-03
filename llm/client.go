@@ -213,33 +213,35 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 		if !ok || inst.Hidden {
 			continue
 		}
-		// The named model's own route decides whether the instance can send
-		// the request; the instance's default route can carry credentials the
-		// model override does not.
-		res, err := reg.ResolveGateCredential(ref.Instance, model)
-		if err != nil || !resolvedHoldsCredential(res) {
-			continue
-		}
+		row, err := reg.ResolveListing(ref.String())
 		// The candidate's own row decides whether the instance offers it: a
 		// catalog row the provider hides, or one the live layer says has no
 		// tools, is not a route the caller could launch.
-		row, err := reg.ResolveListing(ref.Instance + "/" + model)
 		if err != nil || row.Model.Hidden || LiveSaysNoTools(row) {
 			continue
 		}
 		if reg.LiveListingAuthoritative(ref.Instance) && !c.liveRosterLists(ref.Instance, model) {
 			continue
 		}
+		// A single-region Vertex endpoint addresses one region and answers
+		// Gemini Interactions requests with 404, so naming it would repeat the
+		// failure the caller just hit.
+		if row.Protocol == registry.ProtocolGoogle {
+			if loc, derived := registry.VertexLocationDerived(row.Transport, row.HostDerivedByRule); derived && loc != "global" && loc != "us" && loc != "eu" {
+				continue
+			}
+		}
+		// The named model's own route decides whether the instance can send
+		// the request; the instance's default route can carry credentials the
+		// model override does not.
+		res, err := reg.ResolveGateCredential(ref.Instance, ref.String())
+		if err != nil || !resolvedHoldsCredential(res) {
+			continue
+		}
 		out = append(out, ref.Instance)
 	}
 	sort.Strings(out)
 	return out
-}
-
-// resolvedHoldsCredential reports whether presence-depth resolution found
-// sign-in material for the resolved route, or the route needs none.
-func resolvedHoldsCredential(res registry.Resolved) bool {
-	return res.Credential.Source != "none" || res.Transport.Auth == registry.AuthNone || res.Transport.Auth == registry.AuthOptionalBearer
 }
 
 // liveRosterLists reports whether the instance's cached account roster shows
@@ -273,18 +275,23 @@ func rosterHasModel(rows []registry.Model, model string) bool {
 	return false
 }
 
+// resolvedHoldsCredential reports whether presence-depth resolution found
+// sign-in material for the resolved route, or the route needs none.
+func resolvedHoldsCredential(res registry.Resolved) bool {
+	return res.Credential.Source != "none" || res.Transport.Auth == registry.AuthNone || res.Transport.Auth == registry.AuthOptionalBearer
+}
+
 // CodexRosterRefusal annotates a refusal the Codex transport's roster caused
 // with the other configured instances that serve model, so a resumed or
 // switched-to id names a route the way a listing refusal does. Errors that are
 // not a Codex roster miss are returned unchanged.
-func (c *Client) CodexRosterRefusal(instance, model string, available []string, cause error) error {
+func (c *Client) CodexRosterRefusal(instance, model string, cause error) error {
 	if !errors.Is(cause, registry.ErrCodexModelNotListed) {
 		return cause
 	}
 	return &ModelNotAvailableError{
 		Instance:     instance,
 		Model:        model,
-		Available:    available,
 		Alternatives: c.AlternativeInstancesForModel(model, instance),
 		Cause:        cause,
 	}

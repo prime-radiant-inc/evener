@@ -138,6 +138,50 @@ func TestAlternativeInstancesForModelModelRouteCredential(t *testing.T) {
 	}
 }
 
+// TestAlternativeInstancesForModelSkipsSingleRegionVertex pins that a route
+// whose location-derived endpoint cannot serve Gemini Interactions requests is
+// not offered: following that suggestion would fail the same way.
+func TestAlternativeInstancesForModelSkipsSingleRegionVertex(t *testing.T) {
+	t.Parallel()
+	vertex := func(location string) registry.Provider {
+		return registry.Provider{
+			Base: "google", APIKey: "k",
+			Models: map[string]registry.Model{"gemini-3.8-flash": {}},
+			Transport: registry.Transport{
+				BaseURL:  "https://{GOOGLE_VERTEX_HOST}/v1",
+				HostRule: registry.HostRuleVertexLocation,
+				Vars: map[string]string{
+					"GOOGLE_VERTEX_PROJECT":  "p",
+					"GOOGLE_VERTEX_LOCATION": location,
+				},
+			},
+		}
+	}
+	r, err := registry.Load(
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+		registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"vertex-regional": vertex("us-central1"),
+			"vertex-global":   vertex("global"),
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := NewClient(WithRegistry(r))
+
+	got := client.AlternativeInstancesForModel("gemini-3.8-flash", "primary")
+	if slices.Contains(got, "vertex-regional") {
+		t.Fatalf("alternatives = %v, must not offer a single-region Vertex endpoint", got)
+	}
+	if !slices.Contains(got, "vertex-global") {
+		t.Fatalf("alternatives = %v, want the globally routed Vertex endpoint", got)
+	}
+}
+
 // TestAlternativeInstancesForModelAuthoritativeRoster pins that an
 // account-owned roster decides membership: an instance whose cached roster
 // leaves the id out is not an alternative, even though its bundled catalog
@@ -271,7 +315,7 @@ func TestCodexRosterRefusalNamesAlternatives(t *testing.T) {
 	if !errors.Is(cause, registry.ErrCodexModelNotListed) {
 		t.Fatalf("resolve = %v, want the Codex roster sentinel", cause)
 	}
-	err = client.CodexRosterRefusal("plan", "wanted-model", []string{"allowed-model"}, cause)
+	err = client.CodexRosterRefusal("plan", "wanted-model", cause)
 	if !errors.Is(err, registry.ErrCodexModelNotListed) {
 		t.Fatalf("error = %v, want it to keep the Codex sentinel", err)
 	}
@@ -286,7 +330,7 @@ func TestCodexRosterRefusalNamesAlternatives(t *testing.T) {
 		t.Fatalf("error %q does not name %q", err.Error(), want)
 	}
 	other := errors.New("not a roster miss")
-	if got := client.CodexRosterRefusal("plan", "wanted-model", nil, other); got == nil || got.Error() != other.Error() {
+	if got := client.CodexRosterRefusal("plan", "wanted-model", other); got == nil || got.Error() != other.Error() {
 		t.Fatalf("unrelated error = %v, want it returned unchanged", got)
 	}
 	if hits != 0 {

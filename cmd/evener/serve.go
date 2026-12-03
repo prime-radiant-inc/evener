@@ -1463,12 +1463,12 @@ func resolveInitialProfile(ctx context.Context, client *llm.Client, modelRef cmd
 	defer cancel()
 	listing, listErr := client.Models(listCtx, modelRef.Provider)
 	if listErr != nil {
-		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model, nil,
+		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model,
 			fmt.Errorf("%w; the provider's live model list could not be read: %w", err, listErr))
 	}
 	profile, err := cmdutil.ResolveProfile(client, modelRef.Qualified())
 	if err != nil {
-		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model, listedModelIDs(listing.Models), err)
+		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model, err)
 	}
 	if !listing.Usable {
 		return profile, nil, nil
