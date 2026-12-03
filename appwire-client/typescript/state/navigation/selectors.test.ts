@@ -70,7 +70,7 @@ test("project selectors address the order they were asked for", () => {
     sortKey: "lastActivity",
   } as const;
   const state = {
-    resources: new Map([
+    resources: new Map<string, { key: ResourceKey }>([
       [keyID(projectKey), { key: projectKey }],
       [keyID(pageKey), { key: pageKey }],
     ]),
