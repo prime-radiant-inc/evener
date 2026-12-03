@@ -428,6 +428,41 @@ rediscover rather than cache the old address. `evener hub attach --stdio` uses
 this discovery for authenticated AppWire; `--hub-url` selects a client origin,
 not a listener or permission to start a hub. See [hub endpoints](evener-hub-endpoints.md).
 
+### Restarting the hub
+
+Prefer `evener hub restart` to stopping and starting the hub. The hub verifies
+the binary at its launch path and execs it in place: the PID and process
+lifetime stay put, `--wait-lock` is dropped, and session daemons keep running.
+The exec releases `hub.lock` and the listener; the replacement re-acquires the
+lock. Rediscover the bound address before reconnecting.
+
+Under systemd, set `KillMode=process` in the unit's `[Service]` section:
+
+```ini
+[Service]
+ExecStart=/usr/local/bin/evener hub --config /etc/evener/hub.toml
+KillMode=process
+```
+
+Run the restart as the service user with the unit's config path and
+state-root environment, including `XDG_STATE_HOME` when `hub_state_root` is
+implicit: `evener hub restart --config /etc/evener/hub.toml`. Use the same
+config path and environment to rediscover. A private-network-only bind has no
+published loopback origin; use Restart hub in Settings → Hub → Updates.
+
+systemd's default `KillMode=control-group` signals every process in the unit's
+cgroup. Hub-spawned session daemons start in their own session
+(`daemonSysProcAttr` in `cmd/evener-hub/spawn_detach_unix.go` sets `Setsid`),
+which detaches them from the hub's terminal but not its cgroup, so
+`systemctl restart` would kill active daemons mid-turn. `KillMode=process`
+signals only the hub, so the daemons keep running.
+
+A supervisor that cannot scope its stop signal to one process should send
+`kill -TERM <hub-pid>` to the hub PID, wait for the process to exit, then start
+the replacement. If the replacement can start before the old hub releases
+`hub.lock`, pass `--wait-lock <duration>` (for example, `--wait-lock 30s`) so
+startup waits for the lock instead of failing immediately.
+
 ### Updating the hub from Settings
 
 Settings → Hub → Updates displays the running build, the selected channel's
@@ -755,6 +790,15 @@ curl -fsS http://127.0.0.1:9180/api/health
 ```
 
 Check the version and startup time against the process you intended to run. Health does not validate provider credentials. For client integration, use the [AppWire protocol](appwire-protocol.md) and [integration guide](integrations.md), not an unauthenticated model-list URL.
+
+A source build must embed the built web app. `make build` runs `build-web`
+before compiling, so the hub binary carries `frontend/dist`. A plain `go build`
+embeds only `frontend/dist/PLACEHOLDER`: `/api/health` still answers `200`, but
+`/` and every other page route return `503`. For a source build, confirm
+`"web_app_built": true` in the health check above, then load `/` in the
+authorized browser and confirm the app shell renders. When the web app is
+missing, the 503 body names `make build-web`, and startup logs a warning naming
+`make build`.
 
 A live functional check can incur provider charges: authorize the browser, choose a known directory and model, start a small task, confirm transcript updates, then refresh and confirm the same session remains readable. Review the task's actual output separately from hub health.
 
