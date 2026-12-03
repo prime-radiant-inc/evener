@@ -445,6 +445,11 @@ ExecStart=/usr/local/bin/evener hub --config /etc/evener/hub.toml
 KillMode=process
 ```
 
+Run the restart as the service user with the unit's config path,
+`evener hub restart --config /etc/evener/hub.toml`, so it selects the same
+configuration and state root. A hub launched with the default configuration
+accepts the bare command.
+
 systemd's default `KillMode=control-group` signals every process in the unit's
 cgroup. Hub-spawned session daemons start in their own session
 (`daemonSysProcAttr` in `cmd/evener-hub/spawn_detach_unix.go` sets `Setsid`),
