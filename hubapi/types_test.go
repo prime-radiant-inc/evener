@@ -17,6 +17,16 @@ func TestMobileAPIHealthContract(t *testing.T) {
 	if !strings.Contains(string(data), `"mobile_api_version":1`) {
 		t.Fatalf("health JSON missing mobile API version: %s", data)
 	}
+	if !strings.Contains(string(data), `"web_app_built":false`) {
+		t.Fatalf("health JSON missing web_app_built:false: %s", data)
+	}
+	built, err := json.Marshal(HealthResponse{MobileAPIVersion: MobileAPIVersion, WebAppBuilt: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(built), `"web_app_built":true`) {
+		t.Fatalf("health JSON missing web_app_built:true: %s", built)
+	}
 }
 
 func TestSourceThreadStartIdempotencyJSON(t *testing.T) {
