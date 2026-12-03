@@ -28,6 +28,7 @@ import {
   type HostDiagnostic,
   type HostPlan,
   type HostPlanStaleFacts,
+  type HostProvisionPlanResponse,
   type HostRow,
   type HostTeardownAttestation,
   type HostTeardownRecoverResult,
@@ -41,6 +42,8 @@ import {
   type OperationRecord,
   type OperationResult,
   operationShownInIncarnation,
+  type ProvisionReport,
+  type ProvisionSelection,
   RequestTimeoutError,
   WireError,
 } from "@evener/appwire-client";
@@ -449,6 +452,21 @@ export type HostPlanPhase =
     }
   | { phase: "started" };
 
+/** HostProvisionPlanState is the Provision dialog's per-host state. */
+export type HostProvisionPlanState =
+  | { phase: "connecting" }
+  | { phase: "planning" }
+  | {
+      phase: "planned";
+      plan: HostProvisionPlanResponse;
+      submitting: boolean;
+      pendingOperationId?: string;
+      selections?: ProvisionSelection[];
+      runRefusal: HostOpRefusal | null;
+    }
+  | { phase: "running"; operationId: string }
+  | { phase: "error"; refusal: HostOpRefusal };
+
 export interface HostRestartAttempt {
   phase: "confirm" | "failed" | "started";
   /** The intended (generation, incarnation id) pair: the row the operator saw.
@@ -489,6 +507,7 @@ export interface HostOperationRef {
    * `message` stays verbatim for the record, and its `diagnostic` is the
    * structured classification the surfaces render. */
   result?: OperationResult;
+  provision?: ProvisionReport;
   /** S6's tombstone-replay marker. The generated base types do not name it yet
    * (app_host_ops.go's operationRecordWire leaves `compacted` absent until S6
    * registers it), so the poll reads it structurally: a replayed record renders
@@ -571,6 +590,8 @@ function operationKindLabel(kind: string): string {
       return "Deploy";
     case "restart":
       return "Restart";
+    case "provision":
+      return "Provision";
     default:
       return kind === "" ? "Operation" : kind;
   }
@@ -582,6 +603,8 @@ function operationInFlightLabel(kind: string): string {
       return "Deploying…";
     case "restart":
       return "Restarting…";
+    case "provision":
+      return "Provisioning…";
     default:
       return `${operationKindLabel(kind)} in progress`;
   }
@@ -667,6 +690,8 @@ interface HostOpsStoreState {
   /** The remnant repair state per host name (S16): the teardown-retry or
    * teardown-recover submission and the arm/refusal it answered. */
   repairs: Record<string, HostRemnantRepair>;
+  provisionPlans: Record<string, HostProvisionPlanState>;
+  pendingProvisionHost: string | null;
   /** Opens the confirmation: calls `evener/host/plan` and publishes the arm it
    * answers (§13). A `notice` is only ever set by an automatic re-plan;
    */
@@ -688,6 +713,12 @@ interface HostOpsStoreState {
    * ID — the refused attempt's pair is never resubmitted. */
   reSeedRestart: (name: string) => Promise<void>;
   discardRestart: (name: string) => void;
+  planProvision: (name: string) => Promise<void>;
+  connectAndPlanProvision: (name: string) => Promise<void>;
+  runProvision: (name: string, selections: ProvisionSelection[]) => Promise<void>;
+  discardProvisionPlan: (name: string) => void;
+  requestProvisionHost: (name: string) => void;
+  consumeProvisionHost: () => string | null;
   /** Reads the tracked operation's record once (08b §10's detail read) and
    * publishes what it answers: progress, the terminal outcome, or the visible
    * refusal. The caller owns the cadence; the section's mounted interval drives
@@ -729,6 +760,7 @@ const planSequences = new Map<string, number>();
 const restartSequences = new Map<string, number>();
 const operationSequences = new Map<string, number>();
 const repairSequences = new Map<string, number>();
+const provisionPlanSequences = new Map<string, number>();
 // The deploy/restart REQUEST tokens issued per host name, bumped when a
 // request is sent (never by a publish, a dialog close, or unmount), plus the
 // newest token that actually PUBLISHED. A response may publish unless a
@@ -758,6 +790,9 @@ function operationSequence(name: string): number {
 }
 function repairSequence(name: string): number {
   return repairSequences.get(name) ?? 0;
+}
+function provisionPlanSequence(name: string): number {
+  return provisionPlanSequences.get(name) ?? 0;
 }
 
 function nextOperationRequestSeq(name: string): number {
@@ -837,6 +872,19 @@ const PLAN_CONNECTION_CHANGED_MESSAGE = "The hub connection changed while this p
 
 function planConnectionChangedArm(): HostPlanPhase {
   return { phase: "error", refusal: { kind: "unknown", message: PLAN_CONNECTION_CHANGED_MESSAGE }, recovery: "replan" };
+}
+
+const PROVISION_CONNECTION_CHANGED: HostOpRefusal = {
+  kind: "unknown",
+  message: "The hub connection changed while the provision request was in flight; re-plan and retry.",
+};
+
+const PROVISION_NOT_ATTACHED = "The host is not attached; connect it and re-plan before provisioning.";
+
+function sameSelections(left: ProvisionSelection[] | undefined, right: ProvisionSelection[]): boolean {
+  if (left === undefined || left.length !== right.length) return false;
+  const key = (selection: ProvisionSelection) => `${selection.id}\u0000${selection.overwrite === true}`;
+  return left.map(key).sort().join() === right.map(key).sort().join();
 }
 
 /** The refusal a restart records when the registry answers no current pair for
@@ -923,6 +971,7 @@ function recordToOperationRef(record: OperationRecord): HostOperationRef {
     fetched: true,
   };
   if (record.result !== undefined) ref.result = record.result;
+  if (record.provision !== undefined) ref.provision = record.provision;
   if ((record as { compacted?: unknown }).compacted === true) ref.compacted = true;
   return ref;
 }
@@ -931,6 +980,14 @@ function recordToOperationRef(record: OperationRecord): HostOperationRef {
 // operation publish helpers take; the store passes its own set/get in.
 type OperationSet = (updater: (previous: HostOpsStoreState) => Partial<HostOpsStoreState>) => void;
 type OperationGet = () => HostOpsStoreState;
+
+function publishProvision(set: OperationSet, name: string, plan: HostProvisionPlanState): void {
+  set((previous) => ({ provisionPlans: { ...previous.provisionPlans, [name]: plan } }));
+}
+
+function provisionFailure(client: AppwireClientLike | null, error: unknown, context: HostOpRequestContext) {
+  return connectionStore.getState().client === client ? hostOpRefusal(error, context) : PROVISION_CONNECTION_CHANGED;
+}
 
 /** publishStartedOperation seeds one started operation — but only while no
  * STRICTLY NEWER deploy/restart request has already PUBLISHED for the name.
@@ -1089,6 +1146,8 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
   restarts: {},
   operations: {},
   repairs: {},
+  provisionPlans: {},
+  pendingProvisionHost: null,
 
   plan: async (name, opts) => {
     let client: AppwireClientLike;
@@ -1523,6 +1582,125 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
     });
   },
 
+  planProvision: async (name) => {
+    let client: AppwireClientLike;
+    try {
+      client = requireClient();
+    } catch (error) {
+      publishProvision(set, name, { phase: "error", refusal: hostOpRefusal(error, "plan") });
+      return;
+    }
+    const sequence = provisionPlanSequence(name) + 1;
+    provisionPlanSequences.set(name, sequence);
+    publishProvision(set, name, { phase: "planning" });
+    try {
+      const plan = await client.request("evener/host/provision/plan", { name }, { timeoutMs: HOST_GATE_TIMEOUT_MS });
+      if (provisionPlanSequence(name) !== sequence) return;
+      const state: HostProvisionPlanState =
+        connectionStore.getState().client === client
+          ? { phase: "planned", plan, submitting: false, runRefusal: null }
+          : { phase: "error", refusal: PROVISION_CONNECTION_CHANGED };
+      publishProvision(set, name, state);
+    } catch (error) {
+      if (provisionPlanSequence(name) !== sequence) return;
+      const refusal = provisionFailure(client, error, "plan");
+      publishProvision(set, name, { phase: "error", refusal });
+    }
+  },
+
+  connectAndPlanProvision: async (name) => {
+    const sequence = provisionPlanSequence(name);
+    const client = connectionStore.getState().client;
+    publishProvision(set, name, { phase: "connecting" });
+    try {
+      await hostsStore.getState().connect(name);
+    } catch (error) {
+      if (provisionPlanSequence(name) !== sequence) return;
+      const refusal = provisionFailure(client, error, "connect");
+      publishProvision(set, name, { phase: "error", refusal });
+      return;
+    }
+    if (provisionPlanSequence(name) !== sequence) return;
+    if (connectionStore.getState().client !== client) {
+      publishProvision(set, name, { phase: "error", refusal: PROVISION_CONNECTION_CHANGED });
+      return;
+    }
+    await get().planProvision(name);
+  },
+
+  runProvision: async (name, selections) => {
+    const state = get().provisionPlans[name];
+    if (state?.phase !== "planned" || state.submitting) return;
+    if (!state.plan.attached) {
+      publishProvision(set, name, {
+        ...state,
+        runRefusal: { kind: "host-detached", message: PROVISION_NOT_ATTACHED },
+      });
+      return;
+    }
+    let client: AppwireClientLike;
+    try {
+      client = requireClient();
+    } catch (error) {
+      publishProvision(set, name, { ...state, runRefusal: hostOpRefusal(error) });
+      return;
+    }
+    const sequence = provisionPlanSequence(name);
+    // The same selection list's lost-response retry reuses this ID; a new one rotates it.
+    const operationId =
+      sameSelections(state.selections, selections) && state.runRefusal?.kind !== "conflicting-operation-id"
+        ? (state.pendingOperationId ?? createSecureUUID())
+        : createSecureUUID();
+    const pending: HostProvisionPlanState = {
+      ...state,
+      submitting: true,
+      pendingOperationId: operationId,
+      selections,
+      runRefusal: null,
+    };
+    publishProvision(set, name, pending);
+    const failed = (refusal: HostOpRefusal) => ({ ...pending, submitting: false, runRefusal: refusal });
+    const { generation, incarnationId } = state.plan;
+    const requestSeq = nextOperationRequestSeq(name);
+    try {
+      const result = await client.request(
+        "evener/host/provision/run",
+        { name, operationId, generation, incarnationId, selections },
+        { timeoutMs: HOST_GATE_TIMEOUT_MS },
+      );
+      if (connectionStore.getState().client === client) {
+        const seed = operationRef(result, "provision", { host: name, generation, incarnationId });
+        publishStartedOperation(set, name, seed, requestSeq);
+      }
+      if (provisionPlanSequence(name) !== sequence) return;
+      publishProvision(
+        set,
+        name,
+        connectionStore.getState().client === client
+          ? { phase: "running", operationId }
+          : failed(PROVISION_CONNECTION_CHANGED),
+      );
+    } catch (error) {
+      if (provisionPlanSequence(name) !== sequence) return;
+      publishProvision(set, name, failed(provisionFailure(client, error, "operation")));
+    }
+  },
+
+  discardProvisionPlan: (name) => {
+    provisionPlanSequences.set(name, provisionPlanSequence(name) + 1);
+    set((previous) => ({
+      provisionPlans: Object.fromEntries(Object.entries(previous.provisionPlans).filter(([key]) => key !== name)),
+    }));
+  },
+
+  requestProvisionHost: (name) => set({ pendingProvisionHost: name }),
+
+  consumeProvisionHost: () => {
+    const host = get().pendingProvisionHost;
+    if (host !== null) set({ pendingProvisionHost: null });
+    return host;
+  },
+
   reSeedRestart: async (name) => {
     // The continuation a resolved remnant earns on the restart surface: the
     // pair the refusal was made against may have moved while the repair ran
@@ -1657,9 +1835,9 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
       set((previous) => {
         const current = previous.operations[row.name];
         if (trackedInFlight(current)) return previous;
-        if (current !== undefined && current.id === record.id && current.state === record.state && current.fetched) {
+        const provisionGain = record.provision !== undefined && current?.provision === undefined;
+        if (current?.id === record.id && current?.state === record.state && current?.fetched && !provisionGain)
           return previous;
-        }
         return { operations: { ...previous.operations, [row.name]: recordToOperationRef(record) } };
       });
     } catch {
@@ -1839,8 +2017,9 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
     operationRequestSequences.clear();
     operationPublishedRequestSeqs.clear();
     repairSequences.clear();
+    provisionPlanSequences.clear();
     operationReadsPending.clear();
-    set({ plans: {}, restarts: {}, operations: {}, repairs: {} });
+    set({ plans: {}, restarts: {}, operations: {}, repairs: {}, provisionPlans: {}, pendingProvisionHost: null });
   },
 }));
 
