@@ -232,6 +232,7 @@ func fuzzScenarioBuildTree_EveryRowCarriesEveryLiveFact(t *testing.T) {
 			LastTurnEndedAt:    now.Add(-time.Hour),
 			LastMessage:        "the agent's last words",
 			CurrentModel:       "gpt-oss",
+			Manager:            true,
 		},
 		// A live-only session the past index has not caught up with: the
 		// meta-less Live leaf and its NeedsYou node must agree on the same
@@ -297,7 +298,7 @@ func fuzzScenarioBuildTree_EveryRowCarriesEveryLiveFact(t *testing.T) {
 		fullNeeds.ApprovalTool != "write_file" || fullNeeds.ApprovalTarget != "/home/me/sites/docs/index.md" ||
 		len(fullNeeds.RunningJobs) == 0 || len(fullNeeds.CompletedJobs) == 0 || len(fullNeeds.Watches) == 0 ||
 		fullNeeds.Tasks == nil || fullNeeds.Subagents == (appwire.SubagentTally{}) ||
-		fullNeeds.TurnEndedAt.IsZero() || fullNeeds.LastMessage == "" || fullNeeds.Model == "" ||
+		fullNeeds.TurnEndedAt.IsZero() || fullNeeds.LastMessage == "" || fullNeeds.Model == "" || !fullNeeds.Manager ||
 		fullNeeds.State != "errored" || !fullNeeds.AskPending || !fullNeeds.ApprovalPending {
 		t.Errorf("NeedsYou row dropped a live fact: %+v", fullNeeds)
 	}

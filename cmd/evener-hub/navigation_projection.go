@@ -1636,6 +1636,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		Project:           truncateNavigationBytes(node.Project, maxNavigationIdentityBytes),
 		State:             node.State,
 		Kind:              node.Kind,
+		Manager:           node.Manager,
 		Branch:            truncateNavigationRunes(node.Branch, maxNavigationLabelRunes),
 		Favorite:          !pinned && p.projection.sessionFavorite(node.ID, ref.String()),
 		Rename:            p.projection.renameable(node.ID, ref.String()),

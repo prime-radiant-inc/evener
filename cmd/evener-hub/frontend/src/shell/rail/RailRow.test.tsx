@@ -1220,6 +1220,88 @@ function metadataReadParams(client: FakeClient): unknown[] {
   return client.calls.filter((call) => call.method === "evener/thread/metadata/read").map((call) => call.params);
 }
 
+// A Manager row marks its role beside the title without turning the row into a
+// different anatomy. The mark is the shared Chip's quiet state variant, and the
+// space text node before it keeps the treeitem's accessible name from running
+// the title and the role together.
+describe("manager role rows", () => {
+  function renderTreeRow(session: RailSession) {
+    render(
+      <Tree
+        nodes={[sessionRailNode(session)]}
+        onToggle={() => {}}
+        onActivate={() => {}}
+        renderRow={(candidate, rowInfo) => <RailRow node={candidate} info={rowInfo} actions={actions()} />}
+      />,
+    );
+  }
+
+  test("a Compact Manager row marks its role beside the title", () => {
+    renderTreeRow(apiNode({ manager: true }));
+    const badge = screen.getByTestId("rail-row-manager-badge");
+    expect(badge.getAttribute("data-kind")).toBe("manager");
+    expect(badge.textContent).toBe("Manager");
+    expect(badge.closest(`.${railStyles.titleLine}`)).not.toBeNull();
+    expect(accessibleName(screen.getByRole("treeitem"))).toContain("Fix flaky test Manager");
+  });
+
+  test("an ordinary session row shows no Manager badge", () => {
+    renderTreeRow(apiNode());
+    expect(screen.queryByTestId("rail-row-manager-badge")).toBeNull();
+  });
+
+  test("a flat Manager row marks its role beside the title", () => {
+    render(
+      <RailFlatContext.Provider value={true}>
+        <RailRow node={sessionRailNode(apiNode({ manager: true }))} info={info()} actions={actions()} />
+      </RailFlatContext.Provider>,
+    );
+    const badge = screen.getByTestId("rail-row-manager-badge");
+    expect(badge.textContent).toBe("Manager");
+    expect(badge.closest(`.${railStyles.titleLine}`)).not.toBeNull();
+  });
+
+  test("a Manager row in a Live band marks its role beside the title", () => {
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ manager: true }), {
+          live: "working",
+          liveHost: { label: "Local", online: true },
+        })}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+    expect(screen.getByTestId("rail-row-manager-badge").textContent).toBe("Manager");
+  });
+
+  test("a rail Manager role reaches the card without waiting for a metadata read", () => {
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ manager: true });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+    expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
+    // No metadata read has resolved, so the row above came from the rail
+    // summary rather than the hydrated thread.
+    expect(outlineSessionForTests("local:a")).toBeUndefined();
+    expect(threadsStore.getState().threads.has("local:a")).toBe(false);
+  });
+
+  test("a short viewport still states the Manager role", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY]);
+    try {
+      renderRow({ manager: true });
+      const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+      const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+      expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
+    } finally {
+      restoreViewport();
+    }
+  });
+});
+
 describe("session context card hydration", () => {
   const switchedCheckout = { head: "release/current", originUrl: "https://github.com/source-owner/session-repo.git" };
 
@@ -1512,7 +1594,9 @@ describe("session context card hydration", () => {
       expect(within(panel).queryByTestId("session-details-tokens")).toBeNull();
       expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
       expect(within(panel).queryByTestId("session-details-id")).toBeNull();
-      expect(within(panel).queryByTestId("session-details-manager")).toBeNull();
+      // The role is a primary fact: a short desktop card keeps it even though
+      // the deep session identity beside it drops.
+      expect(within(panel).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
       expect(within(panel).queryByTestId("session-details-created")).toBeNull();
       expect(within(panel).queryByTestId("session-details-work-time")).toBeNull();
     } finally {
@@ -1562,6 +1646,7 @@ describe("session context card hydration", () => {
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
       expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
       expect(within(panel).queryByTestId("session-details-id")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-manager")).toBeNull();
     } finally {
       restoreViewport();
     }

@@ -7,6 +7,7 @@
     "project": "evener-0123456789",
     "state": "active",
     "kind": "session",
+    "manager": true,
     "branch": "main",
     "favorite": true,
     "rename": true,

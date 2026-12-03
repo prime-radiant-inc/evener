@@ -113,3 +113,13 @@ func TestRosterFingerprintTreatsNoTaskStateAsEmptyList(t *testing.T) {
 		t.Fatal("a daemon that cannot read its tasks fingerprints differently from an empty list")
 	}
 }
+
+// The Manager role is a row fact, so a live Manager transition must invalidate
+// navigation even while every other probe answer holds still.
+func TestRosterFingerprintHashesManager(t *testing.T) {
+	plain := LiveEntry{SessionID: "s1"}
+	manager := LiveEntry{SessionID: "s1", Manager: true}
+	if rosterFingerprint(map[string]LiveEntry{"s1": plain}) == rosterFingerprint(map[string]LiveEntry{"s1": manager}) {
+		t.Fatal("a Manager transition left the roster fingerprint unchanged")
+	}
+}

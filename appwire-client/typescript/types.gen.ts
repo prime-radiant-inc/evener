@@ -3137,6 +3137,12 @@ export interface NavigationSessionSummary {
   project: string;
   state: string;
   kind: string;
+  /**
+   * Manager marks a session started as a Manager: an immutable start-time
+   * property, so a client can mark the role on the row without a metadata
+   * read. Absent on an ordinary session and from an older hub.
+   */
+  manager?: boolean;
   branch?: string;
   favorite?: boolean;
   rename?: boolean;
