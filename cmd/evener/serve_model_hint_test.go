@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ import (
 
 // altProviderConfig adds a second, credentialed instance that resolves the
 // Copilot account's missing model through static metadata alone.
-const altProviderConfig = "[providers.alt]\nbase = \"openai-compatible\"\napi_key = \"alt-key\"\nbase_url = \"http://alt.test.invalid/v1\"\n"
+const altProviderConfig = "[providers.alt]\nbase = \"openai-compatible\"\napi_key = \"alt-key\"\nbase_url = \"http://alt.test.invalid/v1\"\n[providers.alt.models.\"gpt-5.6-sol\"]\n"
 
 const haikuOnlyRoster = `{"data":[
  {"id":"claude-haiku-5.5","supported_endpoints":["/v1/messages"],"capabilities":{"family":"claude"}}
@@ -40,6 +41,36 @@ func TestBuildInitialProfileAbsentModelNamesAlternatives(t *testing.T) {
 	}
 	if *hits != 1 {
 		t.Fatalf("listing fetches = %d, want 1", *hits)
+	}
+}
+
+// TestWithSavedModelHintWrapsRestoreRefusal pins the hint on a refusal raised
+// after profile construction: it carries the saved model structurally, keeps
+// the typed refusal reachable, and never appends a second clause.
+func TestWithSavedModelHintWrapsRestoreRefusal(t *testing.T) {
+	t.Parallel()
+	saved := cmdutil.ModelRef{Provider: "ollama", Model: "qwen3:8b"}
+	refused := fmt.Errorf("restore session: %w", &llm.ModelNotAvailableError{
+		Instance: "ollama", Model: "unpulled-model",
+	})
+
+	err := withSavedModelHint(refused, true, saved)
+	var hinted *resumeModelHintError
+	if !errors.As(err, &hinted) {
+		t.Fatalf("error = %v, want the saved-model hint", err)
+	}
+	if hinted.saved != saved {
+		t.Fatalf("hinted saved model = %+v, want %+v", hinted.saved, saved)
+	}
+	if _, ok := errors.AsType[*llm.ModelNotAvailableError](err); !ok {
+		t.Fatalf("error = %v, want the typed refusal to stay reachable", err)
+	}
+	var again *resumeModelHintError
+	if !errors.As(withSavedModelHint(err, true, saved), &again) || again != hinted {
+		t.Fatalf("second application = %v, want the already-hinted error", again)
+	}
+	if plainHint, ok := errors.AsType[*resumeModelHintError](withSavedModelHint(refused, false, saved)); ok {
+		t.Fatalf("hint without an explicit selection = %v, want the refusal unchanged", plainHint)
 	}
 }
 
@@ -72,7 +103,7 @@ func TestBuildInitialProfileResumeModelHint(t *testing.T) {
 		}
 	})
 
-	t.Run("same saved provider adds no hint", func(t *testing.T) {
+	t.Run("same saved provider names the saved model", func(t *testing.T) {
 		t.Parallel()
 		client, ctx, _ := serveCopilotClientConfig(t, haikuOnlyRoster, http.StatusOK, altProviderConfig)
 		ref := cmdutil.ModelRef{Provider: "work", Model: "gpt-5.6-sol"}
@@ -82,9 +113,8 @@ func TestBuildInitialProfileResumeModelHint(t *testing.T) {
 		if err == nil {
 			t.Fatal("explicit selection of an absent model = nil error")
 		}
-		savedRef := cmdutil.ModelRef{Provider: "work", Model: "old-model"}.Qualified()
-		if strings.Contains(err.Error(), savedRef) {
-			t.Fatalf("error = %q, must not name the saved same-provider model", err.Error())
+		if savedRef := (cmdutil.ModelRef{Provider: "work", Model: "old-model"}).Qualified(); !strings.Contains(err.Error(), savedRef) {
+			t.Fatalf("error = %q, want the saved same-instance model %s", err.Error(), savedRef)
 		}
 	})
 

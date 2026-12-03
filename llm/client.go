@@ -190,32 +190,39 @@ func (c *Client) CanServe(provider, model string) bool {
 }
 
 // AlternativeInstancesForModel names other configured, credentialed instances
-// whose static registry metadata serves model, sorted by name. It reads the
-// registry's catalog and cached live rows only: no listing is fetched and no
-// credential command runs.
+// whose catalog or cached live rows list model, sorted by name. A row the
+// registry would only synthesize from the request is not evidence that the
+// instance serves the id, so it never appears here. It reads the registry's
+// cached metadata only: no listing is fetched and no credential command runs.
 func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []string {
 	model = strings.TrimSpace(model)
 	if c == nil || model == "" {
 		return nil
 	}
 	reg := c.Registry()
+	if reg == nil {
+		return nil
+	}
 	exclude := normalizeProviderName(excludeInstance)
 	var out []string
-	for _, inst := range reg.Instances() {
-		if inst.Hidden || strings.EqualFold(inst.Name, exclude) {
+	for _, ref := range reg.FindModel(model) {
+		if strings.EqualFold(ref.Instance, exclude) {
 			continue
 		}
-		if inst.CredentialSource == "none" && inst.Auth != registry.AuthNone && inst.Auth != registry.AuthOptionalBearer {
+		inst, ok := reg.Instance(ref.Instance)
+		if !ok || inst.Hidden || !instanceHoldsCredential(inst) {
 			continue
 		}
-		res, err := reg.ResolveInstanceModelFacts(inst.Name, model)
-		if err != nil || registry.BoolValue(res.Model.Disabled) {
-			continue
-		}
-		out = append(out, inst.Name)
+		out = append(out, ref.Instance)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// instanceHoldsCredential reports whether presence-depth resolution found
+// sign-in material for the instance, or the instance needs none.
+func instanceHoldsCredential(inst registry.Instance) bool {
+	return inst.CredentialSource != "none" || inst.Auth == registry.AuthNone || inst.Auth == registry.AuthOptionalBearer
 }
 
 // ContinuationHasher returns the hasher for the client's state directory,

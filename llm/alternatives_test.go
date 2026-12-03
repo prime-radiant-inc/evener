@@ -11,8 +11,9 @@ import (
 )
 
 // alternativesRegistry is the static-only registry the helper test reads: one
-// credentialed instance that serves the model, one excluded by name, one with
-// no credential, and one whose row disables the model.
+// credentialed instance whose catalog serves the model, one excluded by name,
+// one with no credential, one whose row disables the model, and an implicit
+// local instance that synthesizes any id it is asked about.
 func alternativesRegistry(t *testing.T, baseURL string) *registry.Registry {
 	t.Helper()
 	disabled := true
@@ -23,10 +24,11 @@ func alternativesRegistry(t *testing.T, baseURL string) *registry.Registry {
 		registry.WithStateRoot(t.TempDir()),
 		registry.WithEnv(func(string) (string, bool) { return "", false }),
 		registry.WithInstances(map[string]registry.Provider{
-			"altsrc":      {Base: "openai", APIKey: "k", Transport: registry.Transport{BaseURL: baseURL}},
-			"excluded":    {Base: "openai", APIKey: "k", Transport: registry.Transport{BaseURL: baseURL}},
-			"nocred":      {Base: "openai", Transport: registry.Transport{BaseURL: baseURL}},
+			"altsrc":      {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"model": {}}, Transport: registry.Transport{BaseURL: baseURL}},
+			"excluded":    {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"model": {}}, Transport: registry.Transport{BaseURL: baseURL}},
+			"nocred":      {Base: "openai", Models: map[string]registry.Model{"model": {}}, Transport: registry.Transport{BaseURL: baseURL}},
 			"disabledsrc": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"model": {Disabled: &disabled}}, Transport: registry.Transport{BaseURL: baseURL}},
+			"ollama":      {Base: "ollama"},
 		}),
 	)
 	if err != nil {
@@ -36,9 +38,10 @@ func alternativesRegistry(t *testing.T, baseURL string) *registry.Registry {
 }
 
 // TestAlternativeInstancesForModelStaticOnly pins the offline lookup: it names
-// other configured, credentialed instances that resolve the model, never
-// touches the network, and skips the excluded, credential-less, and disabled
-// instances.
+// other configured, credentialed instances whose catalog serves the model,
+// never touches the network, skips the excluded, credential-less, and disabled
+// instances, and never treats a synthesized row as evidence that an instance
+// serves the id.
 func TestAlternativeInstancesForModelStaticOnly(t *testing.T) {
 	t.Parallel()
 	var hits int
@@ -64,6 +67,9 @@ func TestAlternativeInstancesForModelStaticOnly(t *testing.T) {
 	}
 	if hits != 0 {
 		t.Fatalf("network requests = %d, want 0", hits)
+	}
+	if got := client.AlternativeInstancesForModel("unknown-model", "excluded"); len(got) != 0 {
+		t.Fatalf("alternatives for an id no catalog lists = %v, want none", got)
 	}
 }
 

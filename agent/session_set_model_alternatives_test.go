@@ -24,7 +24,7 @@ func TestModelSwitchRefusalNamesConfiguredAlternatives(t *testing.T) {
 
 	r := mustTestRegistry(map[string]registry.Provider{
 		"anthropic": {APIKey: "k", Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
-		"altsrc":    {Base: "openai", APIKey: "k", Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
+		"altsrc":    {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"rejected-model": {}}, Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
 	})
 	client := llm.NewClient(llm.WithRegistry(r))
 	profile := resolveClientProfile(t, client, "anthropic/rejected-model")

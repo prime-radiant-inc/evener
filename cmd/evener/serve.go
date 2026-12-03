@@ -768,7 +768,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			// after that with no session built to own it. The scratch still
 			// belongs to the session, so only its lease is released.
 			_ = env.EndSessionScratch()
-			return fmt.Errorf("restore session: %w", err)
+			return withSavedModelHint(fmt.Errorf("restore session: %w", err),
+				strings.TrimSpace(*lf.model) != "",
+				cmdutil.ModelRef{Provider: resumedMeta.ProfileID, Model: resumedMeta.Model})
 		}
 		if effort.Set {
 			if err := sess.SetReasoningEffort(effort.Value); err != nil {
@@ -1337,9 +1339,33 @@ func (l profileLaunch) strictRoster() bool {
 
 // withResumeModelHint appends the saved provider/model an omitted --model
 // reuses when an explicit selection is refused as unavailable.
-func (l profileLaunch) withResumeModelHint(err error, ref cmdutil.ModelRef) error {
-	if !l.resuming || !l.selectedModel || l.resumeProvider == "" ||
-		strings.EqualFold(l.resumeProvider, ref.Provider) {
+func (l profileLaunch) withResumeModelHint(err error) error {
+	if !l.resuming {
+		return err
+	}
+	return withSavedModelHint(err, l.selectedModel, cmdutil.ModelRef{Provider: l.resumeProvider, Model: l.resumeModel})
+}
+
+// resumeModelHintError is a model refusal that names the saved model an
+// omitted --model reuses. It carries the reference structurally so callers can
+// recognise an error that already has the hint.
+type resumeModelHintError struct {
+	saved cmdutil.ModelRef
+	err   error
+}
+
+func (e *resumeModelHintError) Error() string {
+	return e.err.Error() + "; omit --model to reuse the session's saved " + e.saved.Qualified()
+}
+
+func (e *resumeModelHintError) Unwrap() error { return e.err }
+
+// withSavedModelHint appends the saved model a resumed session already owns
+// when an explicit selection was refused as unavailable, including a refusal
+// raised while the session restores.
+func withSavedModelHint(err error, selectedModel bool, saved cmdutil.ModelRef) error {
+	var hinted *resumeModelHintError
+	if err == nil || !selectedModel || saved.Provider == "" || errors.As(err, &hinted) {
 		return err
 	}
 	var notAvailable *llm.ModelNotAvailableError
@@ -1347,8 +1373,7 @@ func (l profileLaunch) withResumeModelHint(err error, ref cmdutil.ModelRef) erro
 		!errors.Is(err, registry.ErrCodexModelNotListed) && !errors.Is(err, registry.ErrModelDisabled) {
 		return err
 	}
-	return fmt.Errorf("%w; omit --model to reuse the session's saved %s",
-		err, cmdutil.ModelRef{Provider: l.resumeProvider, Model: l.resumeModel}.Qualified())
+	return &resumeModelHintError{saved: saved, err: err}
 }
 
 // buildInitialProfile constructs the session's initial *Profile by resolving
@@ -1360,7 +1385,7 @@ func (l profileLaunch) withResumeModelHint(err error, ref cmdutil.ModelRef) erro
 func buildInitialProfile(ctx context.Context, client *llm.Client, modelRef cmdutil.ModelRef, outputSchemaJSON string, launch profileLaunch) (*provider.Profile, *agent.StartupModelListing, error) {
 	raw, startupListing, err := resolveInitialProfile(ctx, client, modelRef, launch)
 	if err != nil {
-		return nil, nil, launch.withResumeModelHint(err, modelRef)
+		return nil, nil, launch.withResumeModelHint(err)
 	}
 	var outputSchema map[string]any
 	if trimmed := strings.TrimSpace(outputSchemaJSON); trimmed != "" {

@@ -154,7 +154,7 @@ func validateModelSwitchMembership(client *llm.Client, profile *provider.Profile
 		return err
 	}
 	if client.ListingProvesUnavailable(profile.ID(), listing) {
-		return modelSwitchNotAvailableError(client, profile, formatModelAlternatives(listing.Models))
+		return modelSwitchNotAvailableError(client, profile, listing)
 	}
 	if !listing.Usable {
 		return nil // static fallback: every servable id is accepted (spec §7.3, §8.1)
@@ -162,15 +162,18 @@ func validateModelSwitchMembership(client *llm.Client, profile *provider.Profile
 	if _, ok := liveModelFor(listing.Models, profile.Model()); ok {
 		return nil
 	}
-	return modelSwitchNotAvailableError(client, profile, formatModelAlternatives(listing.Models))
+	return modelSwitchNotAvailableError(client, profile, listing)
 }
 
 // modelSwitchNotAvailableError reports a target the instance's listing does
-// not serve, naming any other configured instance that can serve it.
-func modelSwitchNotAvailableError(client *llm.Client, profile *provider.Profile, available string) error {
-	return fmt.Errorf("model %s is not available from instance %s (available: %s)%s",
-		profile.Model(), profile.ID(), available,
-		llm.ModelAlternativesHint(client.AlternativeInstancesForModel(profile.Model(), profile.ID()), profile.Model()))
+// not serve, naming any other configured instance whose catalog serves it.
+func modelSwitchNotAvailableError(client *llm.Client, profile *provider.Profile, listing llm.ModelListing) error {
+	return &llm.ModelNotAvailableError{
+		Instance:     profile.ID(),
+		Model:        profile.Model(),
+		Available:    cappedModelIDs(listing.Models),
+		Alternatives: client.AlternativeInstancesForModel(profile.Model(), profile.ID()),
+	}
 }
 
 func validateVertexInteractionsResolved(res registry.Resolved, model, instance string) error {
@@ -261,15 +264,13 @@ func (s *Session) googleMigrationFallbackError(fbModel string) error {
 	return nil
 }
 
-// maxModelAlternatives caps how many live-list alternatives
-// formatModelAlternatives names in a not-a-member error, so a large instance
-// catalog doesn't blow up an error message.
+// maxModelAlternatives caps how many live-list alternatives a not-a-member
+// error names, so a large instance catalog doesn't blow up the message.
 const maxModelAlternatives = 20
 
-// formatModelAlternatives renders the sorted, deduplicated model IDs from a
-// listing as a comma-separated list for a not-a-member error, capped at
-// maxModelAlternatives with a "+N more" suffix when there are more.
-func formatModelAlternatives(models []registry.Resolved) string {
+// cappedModelIDs renders the sorted, deduplicated model IDs from a listing,
+// capped at maxModelAlternatives with a "+N more" entry when there are more.
+func cappedModelIDs(models []registry.Resolved) []string {
 	seen := make(map[string]bool, len(models))
 	var ids []string
 	for _, row := range models {
@@ -281,11 +282,11 @@ func formatModelAlternatives(models []registry.Resolved) string {
 	}
 	sort.Strings(ids)
 	if len(ids) == 0 {
-		return "none"
+		return nil
 	}
 	if len(ids) > maxModelAlternatives {
 		extra := len(ids) - maxModelAlternatives
-		return fmt.Sprintf("%s, +%d more", strings.Join(ids[:maxModelAlternatives], ", "), extra)
+		return append(ids[:maxModelAlternatives:maxModelAlternatives], fmt.Sprintf("+%d more", extra))
 	}
-	return strings.Join(ids, ", ")
+	return ids
 }
