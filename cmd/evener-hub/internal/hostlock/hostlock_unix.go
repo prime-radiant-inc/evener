@@ -3,6 +3,7 @@
 package hostlock
 
 import (
+	"errors"
 	"os"
 	"syscall"
 
@@ -25,6 +26,12 @@ func flockIsHeld(f *os.File) (bool, error) {
 
 func flockExclusiveNonBlocking(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+// isLockContention reports whether err is flock's nonblocking "already held"
+// refusal, the only failure AcquireLockWait retries.
+func isLockContention(err error) bool {
+	return errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
 }
 
 func openStorageDirectory(path string) (*os.File, error) {

@@ -21,6 +21,10 @@ func flockExclusiveNonBlocking(f *os.File) error {
 	return errors.New("host lock is unsupported on this platform")
 }
 
+// This platform never reports contention: flockExclusiveNonBlocking always
+// refuses as unsupported, so a waiting acquire fails at once.
+func isLockContention(error) bool { return false }
+
 func lockMarker(*os.File) error {
 	return nil
 }
