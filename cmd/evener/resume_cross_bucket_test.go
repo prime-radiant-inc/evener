@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -38,11 +39,11 @@ type crossBucketHome struct {
 
 func newCrossBucketHome(t *testing.T) crossBucketHome {
 	t.Helper()
-	stateHome := t.TempDir()
+	stateHome := testfs.CanonicalTempDir(t)
 	t.Setenv("XDG_STATE_HOME", stateHome)
 	t.Setenv("EVENER_STATE_DIR", "")
 	home := crossBucketHome{}
-	home.projectA, home.projectB, home.projectC = t.TempDir(), t.TempDir(), t.TempDir()
+	home.projectA, home.projectB, home.projectC = testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t)
 	a, bucketA, err := agent.RuntimeDirWithStateHome(home.projectA, "", stateHome)
 	if err != nil {
 		t.Fatalf("resolve project A bucket: %v", err)
@@ -582,10 +583,10 @@ func TestRunResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 // literal path handling: a state home named like a glob pattern must be
 // listed as the directory it is, not matched as a pattern.
 func TestResumeFindsSessionUnderStateHomeWithGlobMetachars(t *testing.T) {
-	stateHome := filepath.Join(t.TempDir(), "Evener [local]")
+	stateHome := filepath.Join(testfs.CanonicalTempDir(t), "Evener [local]")
 	t.Setenv("XDG_STATE_HOME", stateHome)
 	t.Setenv("EVENER_STATE_DIR", "")
-	projectA, projectB := t.TempDir(), t.TempDir()
+	projectA, projectB := testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t)
 	_, bucketA, err := agent.RuntimeDirWithStateHome(projectA, "", stateHome)
 	if err != nil {
 		t.Fatalf("resolve project A bucket: %v", err)
@@ -757,14 +758,18 @@ func initResumeRepo(t *testing.T, dir string) {
 }
 
 // seedWorktreeSessionForGoneHome seeds a session that started in a subdirectory
-// and later entered a worktree, then deletes the subdirectory. The worktree
-// itself still exists, so restore would re-enter it; the pre-worktree root is
-// only the directory adoption used to insist on.
+// and later entered a managed worktree lane, then deletes the subdirectory. The
+// worktree itself still exists under the project's managed lane root, so the
+// real restore re-enters it even though the pre-worktree subdirectory is gone.
 func seedWorktreeSessionForGoneHome(t *testing.T, home crossBucketHome) string {
 	t.Helper()
 	initResumeRepo(t, home.projectA)
 	goneHome := filepath.Join(home.projectA, "deleted-subdir")
-	worktree := filepath.Join(t.TempDir(), "wt-lane")
+	laneDir := filepath.Join(home.bucketA, "worktrees", home.projectAID)
+	if err := os.MkdirAll(laneDir, 0o755); err != nil {
+		t.Fatalf("create managed lane dir %s: %v", laneDir, err)
+	}
+	worktree := filepath.Join(laneDir, "wt-lane")
 	cmd := exec.Command("git", "worktree", "add", "-q", "-b", "lane", worktree)
 	cmd.Dir = home.projectA
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -807,23 +812,45 @@ func TestRunResumeAdoptsWorktreeCheckoutWhenPreWorktreeHomeIsGone(t *testing.T) 
 	home := newCrossBucketHome(t)
 	worktree := seedWorktreeSessionForGoneHome(t, home)
 
-	wantProject, err := identifier.ResolveProject(worktree)
+	oldRestore := runRestoreSession
+	t.Cleanup(func() { runRestoreSession = oldRestore })
+	oldGetwd := runGetwd
+	t.Cleanup(func() { runGetwd = oldGetwd })
+	runGetwd = func() (string, error) { return home.projectB, nil }
+	var restored *agent.Session
+	runRestoreSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
+		sess, err := oldRestore(client, profile, env, meta, cfg)
+		restored = sess
+		return sess, err
+	}
+	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		return scriptedCommunicate("done")
+	}}}
+	installRunScriptedProvider(t, adapter)
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), runConfig{
+		resume:                crossBucketSessionID,
+		prompt:                "followup",
+		model:                 "openai/gpt-test",
+		noDefaultMarketplaces: true,
+		stdout:                &stdout,
+		stderr:                &stderr,
+	})
 	if err != nil {
-		t.Fatalf("resolve worktree project: %v", err)
+		t.Fatalf("run --resume of a gone pre-worktree home through real restore = %v (stderr %s)", err, stderr.String())
 	}
-	capture := &resumeCapture{}
-	err = runCrossBucket(t, runConfig{resume: crossBucketSessionID}, home.projectB, capture)
-	if !errors.Is(err, errCrossBucketStop) {
-		t.Fatalf("run --resume of a gone pre-worktree home = %v, want the restore fixture", err)
+	if restored == nil {
+		t.Fatal("gone pre-worktree home resume never reached the real restore constructor")
 	}
-	if capture.workingDir != wantProject.CanonicalPath {
-		t.Errorf("resumed working dir = %q, want the worktree's main checkout %q", capture.workingDir, wantProject.CanonicalPath)
+	if got := restored.StateDir(); got != home.bucketA {
+		t.Errorf("restored state dir = %q, want project A's bucket %q", got, home.bucketA)
 	}
-	if capture.project.ID != wantProject.ID {
-		t.Errorf("restored project = %q, want the worktree checkout project %q", capture.project.ID, wantProject.ID)
+	if got := restored.Meta().EnvInfo.WorkingDir; got != worktree {
+		t.Errorf("restored working dir = %q, want the live managed worktree %q", got, worktree)
 	}
-	if capture.stateDir != home.bucketA {
-		t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+	if got := restored.Meta().WorktreePath; got != worktree {
+		t.Errorf("restored worktree path = %q, want %q", got, worktree)
 	}
 }
 
