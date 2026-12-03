@@ -77,3 +77,16 @@ test("hasClipboardFiles is false for text-only clipboards and tolerates missing 
   expect(hasClipboardFiles(textOnly)).toBe(false);
   expect(hasClipboardFiles({} as unknown as DataTransfer)).toBe(false);
 });
+
+test("filesFromClipboard falls back to the files list when items carries none", () => {
+  const file = new File(["x"], "shot.png", { type: "image/png" });
+  const clipboardData = { files: [file], items: [] } as unknown as DataTransfer;
+  expect(filesFromClipboard(clipboardData)).toEqual([file]);
+  expect(hasClipboardFiles(clipboardData)).toBe(true);
+});
+
+test("filesFromClipboard prefers items and never duplicates a file present in both lists", () => {
+  const file = new File(["x"], "shot.png", { type: "image/png" });
+  const clipboardData = { files: [file], items: [makeItem("file", "image/png", file)] } as unknown as DataTransfer;
+  expect(filesFromClipboard(clipboardData)).toEqual([file]);
+});

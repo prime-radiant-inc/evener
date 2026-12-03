@@ -7,21 +7,21 @@
 export function filesFromClipboard(clipboardData: DataTransfer | null): File[] {
   const files: File[] = [];
   if (!clipboardData) return files;
-  for (const item of clipboardData.items) {
+  for (const item of clipboardData.items ?? []) {
     if (item.kind !== "file") continue;
     const file = item.getAsFile();
     if (file) files.push(file);
   }
-  return files;
+  // `files` and `items` are two views of one pasteboard, so the fallback only
+  // runs when the item view yielded nothing; reading both would duplicate a
+  // file the host lists twice.
+  return files.length > 0 ? files : Array.from(clipboardData.files ?? []);
 }
 
 // A paste carrying files is an attachment paste: its text flavors describe
-// those files, not content to insert beside them. Both lists are consulted
-// because hosts disagree about which one carries a pasted file.
+// those files, not content to insert beside them. The extractor is the one
+// classifier, so the editor's text fallback and the capture handlers' staging
+// always agree on which pastes carry a file.
 export function hasClipboardFiles(clipboardData: DataTransfer | null): boolean {
-  if ((clipboardData?.files?.length ?? 0) > 0) return true;
-  for (const item of clipboardData?.items ?? []) {
-    if (item.kind === "file") return true;
-  }
-  return false;
+  return filesFromClipboard(clipboardData).length > 0;
 }
