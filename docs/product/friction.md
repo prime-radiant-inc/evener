@@ -298,7 +298,7 @@ that route and return to the draft.
 **Evidence.** [Spawn provider gate](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx#L2582)
 differs from the available
 [remote sign-in](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L188)
-and [credential transfer](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L404)
+and [credential transfer](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L432)
 actions. `useProviderSetup` already preserves exact-host scope. The
 [transfer implementation](../../cmd/evener-hub/app_host_credentials.go#L38)
 copies eligible API keys to matching remote instances; it does not create
@@ -362,9 +362,18 @@ the replacement connection never saw its outcome. A timed-out or interrupted
 transfer also has no automatic reconciliation owner; the user is told to inspect
 the host and decide whether to send the credentials again.
 
-**Evidence.** [PushCredentials](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L404)
+The separate host-provisioning flow already owns its reports durably:
+`evener/host/provision/run` records a `hostops.KindProvision` operation carrying
+a secret-free per-item `ProvisionReport`, and the browser's `hostOpsStore` reads
+it back through `evener/host/operations`, so a provision report survives a
+browser reconnect. The standalone `evener/host/pushCredentials` action in
+[CredentialsHostScope.tsx](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx)
+still ties its report to the transport generation, so this case remains open for
+that action.
+
+**Evidence.** [PushCredentials](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L432)
 ties reports to the transport generation;
-[staleOutcome](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L437)
+[staleOutcome](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L465)
 hides a settled report after replacement, and the unknown-outcome branch asks
 for manual investigation. `CredentialsHostScope.push.test.tsx` pins timeout,
 in-flight connection replacement and settled-then-replaced presentation. The
