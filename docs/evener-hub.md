@@ -434,8 +434,8 @@ Prefer `evener hub restart` to stopping and starting the hub. The hub verifies
 the binary at its launch path and execs it in place: the PID and process
 lifetime stay put, the replacement drops any `--wait-lock` argument, and
 detached session daemons keep running. The exec releases `hub.lock` and the
-listener; the replacement re-acquires the lock and rebinds the same address
-for `evener hub restart`.
+listener; the replacement re-acquires the lock. Rediscover the bound address
+with `evener hub endpoint --json` before reconnecting.
 
 Under systemd, set `KillMode=process` in the unit's `[Service]` section:
 
