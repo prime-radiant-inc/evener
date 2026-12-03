@@ -574,14 +574,19 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	dlog.attach(cmd)
 
 	startedAt := time.Now()
-	if err := cmd.Start(); err != nil {
+	_, err = startDaemonWithNice(req.Resolved.DaemonNice, hubLog, func() (struct{}, int, error) {
+		if err := cmd.Start(); err != nil {
+			return struct{}{}, 0, err
+		}
+		return struct{}{}, cmd.Process.Pid, nil
+	})
+	if err != nil {
 		dlog.close()
 		// Nothing was ever written to it and no session will ever claim it.
 		dlog.removeIfPending()
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
 	preExec = false
-	applyDaemonNice(cmd.Process.Pid, req.Resolved.DaemonNice, hubLog)
 	_, _ = io.WriteString(hubLog, daemonLaunchBanner(cmd.Process.Pid))
 	cleanupProvider := providerConfig.transferToChild()
 	// The child holds its own descriptor from here on.
@@ -746,7 +751,13 @@ func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir st
 			return rendezvous.Entry{}, fmt.Errorf("prepare resume ownership: %w", err)
 		}
 	}
-	child, err := startResumeChild(cmd)
+	child, err := startDaemonWithNice(req.Resolved.DaemonNice, hubLog, func() (resumeChild, int, error) {
+		child, err := startResumeChild(cmd)
+		if err != nil {
+			return resumeChild{}, 0, err
+		}
+		return child, child.pid, nil
+	})
 	if err != nil {
 		dlog.close()
 		dlog.removeIfUncommitted()
@@ -758,7 +769,6 @@ func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir st
 		}
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
-	applyDaemonNice(child.pid, req.Resolved.DaemonNice, hubLog)
 	_, _ = io.WriteString(hubLog, daemonLaunchBanner(child.pid))
 	cleanupProvider := providerConfig.transferToChild()
 	// The child holds its own descriptor from here on.
