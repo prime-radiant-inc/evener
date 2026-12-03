@@ -155,6 +155,7 @@ func run(ctx context.Context, cfg runConfig) error {
 	// cfg.stderr after this point — including the closures captured
 	// below — sees the synchronized writer.
 	cfg.stderr = syncio.NewWriter(cfg.stderr)
+	explicitWorkDir := cfg.workDir
 	if cfg.workDir == "" {
 		wd, err := runGetwd()
 		if err != nil {
@@ -207,6 +208,7 @@ func run(ctx context.Context, cfg runConfig) error {
 	if stateDir == "" {
 		stateDir = envvars.EVENERStateDir.Getenv()
 	}
+	stateDirExplicit := stateDir != ""
 	if stateDir == "" {
 		var err error
 		project, stateDir, err = cmdutil.DefaultProjectStateDir(cfg.workDir)
@@ -222,11 +224,27 @@ func run(ctx context.Context, cfg runConfig) error {
 	// Resolve resume target.
 	var meta *schema.SessionMeta
 	if cfg.resume != "" || cfg.resumeWith != "" || cfg.resumeLast {
-		m, err := resolveSessionMeta(cfg, stateDir)
-		if err != nil {
-			return err
+		// --resume-with forks a new aside session in the caller's bucket, so it
+		// never expands to a sibling project bucket.
+		if cfg.resumeWith != "" {
+			m, err := resolveSessionMeta(cfg, stateDir)
+			if err != nil {
+				return err
+			}
+			meta = &m
+		} else {
+			resolution, err := resolveResumeBucketAndMeta(cmdutil.ResolveSessionMeta, stateDir, cfg.resume, cfg.resumeLast,
+				cfg.resume != "" && !cfg.resumeLast && !stateDirExplicit)
+			if err != nil {
+				return err
+			}
+			meta = &resolution.meta
+			stateDir = resolution.stateDir
+			cfg.workDir, project, err = adoptResumedWorkingDir(resolution, explicitWorkDir, cfg.workDir, project)
+			if err != nil {
+				return err
+			}
 		}
-		meta = &m
 	}
 	// An implicit --resume-last that lands on a delegate resolves to the newest
 	// resumable root, so a recently-touched delegate does not make it useless; an

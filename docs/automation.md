@@ -75,7 +75,7 @@ The CLI can continue after the first assistant answer while it drains background
 
 Use `--timeout` and a CI supervisor deadline together. The first SIGINT or SIGTERM requests graceful cancellation; a repeated signal forces exit and can prevent cleanup or export. Do not confuse a provider idle deadline with a total run deadline. See [CLI output and exits](cli.md#output-and-exits).
 
-After an ambiguous interruption, inspect the saved session and filesystem before starting again. Re-running the same prompt creates another attempt and can repeat shell commands or external writes. `--resume SESSION_ID` continues known work; `--resume-with SESSION_ID` creates a separate session with previous context. Neither is an exactly-once transaction.
+After an ambiguous interruption, inspect the saved session and filesystem before starting again. Re-running the same prompt creates another attempt and can repeat shell commands or external writes. `--resume SESSION_ID` continues known work; `--resume-with SESSION_ID` creates a separate session with previous context. Neither is an exactly-once transaction. Without `--state-dir` or `EVENER_STATE_DIR`, `--resume SESSION_ID` also resolves a session saved in a sibling project bucket and continues in that session's recorded home directory; a duplicate id across buckets is refused, so pass `--state-dir` to choose one in scheduled jobs. `--resume-with` stays in the current project bucket.
 
 The hub's AppWire `thread/start` can spawn a session and fail before answering.
 When the spawned identity is known, its error data includes `createdRef` and

@@ -49,6 +49,34 @@ func Locate(stateBase, selector string) (Paths, error) {
 	return locateAcrossBuckets(buckets, stateRoot, sel)
 }
 
+// LocateAll returns every bucket that holds the bare selector, in bucket order.
+// It shares Locate's enumeration and symlink policy. A caller that must render
+// its own ambiguity message uses it instead of parsing Locate's error, whose
+// proj:<project-id>:<sid> hint does not fit every selector grammar.
+func LocateAll(stateBase, selector string) ([]Paths, error) {
+	sel, err := parseSelector(selector)
+	if err != nil {
+		return nil, err
+	}
+	buckets, stateRoot, err := resolveBuckets(stateBase)
+	if err != nil {
+		return nil, err
+	}
+	if sel.projectID != "" {
+		paths, err := locateInBucket(buckets, stateRoot, sel)
+		if err != nil {
+			return nil, err
+		}
+		return []Paths{paths}, nil
+	}
+	found := bucketsHolding(buckets, sel.sid)
+	matches := make([]Paths, 0, len(found))
+	for _, b := range found {
+		matches = append(matches, pathsFor(b, sel.sid))
+	}
+	return matches, nil
+}
+
 // locateInBucket resolves a proj:<project-id>:<sid> selector to its named
 // bucket. A project id that names no enumerated bucket is an explicit
 // not-found error carrying the state root and the scan breadth — never a
@@ -77,12 +105,7 @@ func bucketByProjectID(buckets []bucket, projectID string) (bucket, bool) {
 // locateAcrossBuckets resolves a bare <sid> (or local:<sid>) by searching every
 // bucket; a sid present in more than one bucket is reported as ambiguous.
 func locateAcrossBuckets(buckets []bucket, stateRoot string, sel selector) (Paths, error) {
-	var found []bucket
-	for _, b := range buckets {
-		if sessionInBucket(b, sel.sid) {
-			found = append(found, b)
-		}
-	}
+	found := bucketsHolding(buckets, sel.sid)
 	switch len(found) {
 	case 0:
 		return Paths{}, fmt.Errorf("session %s not found %s", sel.sid, scannedUnder(stateRoot, len(buckets)))
@@ -97,6 +120,18 @@ func locateAcrossBuckets(buckets []bucket, stateRoot string, sel selector) (Path
 		return Paths{}, fmt.Errorf("session %s is ambiguous across %d buckets: %s (disambiguate with proj:<project-id>:%s)",
 			sel.sid, len(found), strings.Join(projectIDs, ", "), sel.sid)
 	}
+}
+
+// bucketsHolding returns the buckets whose transcript file holds sid, in bucket
+// order.
+func bucketsHolding(buckets []bucket, sid string) []bucket {
+	var found []bucket
+	for _, b := range buckets {
+		if sessionInBucket(b, sid) {
+			found = append(found, b)
+		}
+	}
+	return found
 }
 
 // resolveBuckets returns the project buckets a selector can resolve into, plus

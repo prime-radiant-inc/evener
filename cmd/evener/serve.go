@@ -516,6 +516,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			return fmt.Errorf("cannot determine working directory: %w", err)
 		}
 	}
+	// Reclaim stale scratch for the caller's directory before any resume work,
+	// so a resume that fails still cleans the directory serve was started in.
+	reclaimedWd := wd
 	if deps.reclaimScratch != nil {
 		deps.reclaimScratch(wd)
 	}
@@ -540,6 +543,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if sd == "" {
 		sd = envvars.EVENERStateDir.Getenv()
 	}
+	stateDirExplicit := sd != ""
 	if sd == "" {
 		var err error
 		project, sd, err = cmdutil.DefaultProjectStateDir(wd)
@@ -557,10 +561,15 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	resuming := *lf.resume != "" || *lf.resumeLast
 	var resumedMeta schema.SessionMeta
 	if resuming {
-		var metaErr error
-		resumedMeta, metaErr = deps.resolveMeta(sd, *lf.resume, *lf.resumeLast)
+		resolution, metaErr := resolveResumeBucketAndMeta(deps.resolveMeta, sd, *lf.resume, *lf.resumeLast,
+			*lf.resume != "" && !*lf.resumeLast && !stateDirExplicit)
 		if metaErr != nil {
 			return metaErr
+		}
+		resumedMeta, sd = resolution.meta, resolution.stateDir
+		wd, project, err = adoptResumedWorkingDir(resolution, *lf.workDir, wd, project)
+		if err != nil {
+			return err
 		}
 		// An implicit --resume-last that lands on a delegate resolves to the
 		// newest resumable root, so a recently-touched delegate does not make it
@@ -575,6 +584,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
 			return err
 		}
+	}
+	if deps.reclaimScratch != nil && wd != reclaimedWd {
+		deps.reclaimScratch(wd)
 	}
 	resumeProvider := ""
 	resumeModel := ""
