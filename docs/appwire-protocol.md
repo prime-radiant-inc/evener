@@ -1479,6 +1479,7 @@ Underlying Go kind: `string` (no struct fields).
 | `mutationStatusV1` | bool | yes |  |
 | `historyOutlineV1` | bool | yes |  |
 | `hostProvisionV1` | bool | yes |  |
+| `navigationProjectSort` | bool | yes |  |
 
 
 ### `FencingEpoch`
@@ -3172,6 +3173,7 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string | yes |  |
 | `offset` | \*uint32 | yes |  |
 | `limit` | \*uint32 | yes |  |
+| `sortKey` | string | yes |  |
 | `base` | \*[appwire.NavigationReadBase](#navigationreadbase) | yes |  |
 
 

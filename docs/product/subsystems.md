@@ -236,7 +236,12 @@ controls inside the page.
 
 S02's Rail owns the sidebar boundary and session-row geometry for navigation
 context cards, and it lists projects by name and each project's sessions
-newest-created first so activity does not move rows. Its Live section is the
+newest-created first by default so activity does not move rows. Settings ->
+Appearance offers a project session order: Newest created keeps that default,
+and Recent activity orders each project's sessions by most recent activity,
+asking the hub for the same order through the navigation read's `sortKey` when
+it advertises `navigationProjectSort` and ordering the rows it already has
+otherwise. Its Live section is the
 exception by design: it reads as attention bands (Needs you, Working, Idle)
 from the shared
 [live attention model](../../appwire-client/typescript/state/navigation/liveAttention.ts),

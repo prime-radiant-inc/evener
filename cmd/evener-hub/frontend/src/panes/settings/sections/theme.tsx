@@ -1,5 +1,11 @@
 import { useWebLayout } from "../../../shell/useIsMobile";
-import { defaultSessionListStyle, prefsStore, type SessionListStylePref, usePrefsStore } from "../../../stores/prefs";
+import {
+  defaultSessionListStyle,
+  type ProjectSessionOrderPref,
+  prefsStore,
+  type SessionListStylePref,
+  usePrefsStore,
+} from "../../../stores/prefs";
 import { RadioGroup, type RadioGroupOption, useToasts } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./theme.module.css";
@@ -38,6 +44,11 @@ const SESSION_LIST_OPTIONS: RadioGroupOption[] = [
   { value: "compact", label: "Compact rows" },
 ];
 
+const PROJECT_SESSION_ORDER_OPTIONS: RadioGroupOption[] = [
+  { value: "createdAt", label: "Newest created" },
+  { value: "lastActivity", label: "Recent activity" },
+];
+
 /**
  * Settings -> Appearance: browser-local
  * preferences, no wire access - every control here reads/writes prefs.ts
@@ -65,6 +76,7 @@ export function ThemeSection() {
   const transcriptMeasure = usePrefsStore((s) => s.transcriptMeasure);
   const layout = useWebLayout();
   const sessionListStyle = usePrefsStore((s) => s.sessionListStyle[layout]);
+  const projectSessionOrder = usePrefsStore((s) => s.projectSessionOrder);
   const automaticStyle = defaultSessionListStyle(layout) === "flat" ? "three lines" : "compact rows";
   const { push } = useToasts();
 
@@ -116,6 +128,14 @@ export function ThemeSection() {
           description={`Applies only to the ${layout} layout in this browser. Automatic uses ${automaticStyle}.`}
         />
       </div>
+
+      <RadioGroup
+        label="Project session order"
+        value={projectSessionOrder}
+        options={PROJECT_SESSION_ORDER_OPTIONS}
+        onChange={(value) => prefsStore.getState().setProjectSessionOrder(value as ProjectSessionOrderPref)}
+        description="How a project's sessions are ordered. Recent activity puts the sessions worked on most recently first."
+      />
     </div>
   );
 }

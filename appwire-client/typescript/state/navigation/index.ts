@@ -142,6 +142,7 @@ export {
 export type {
   NavigationRequest,
   NavigationResponse,
+  ProjectSortKey,
   ResourceKey,
   ResourceListener,
   ResourceState,

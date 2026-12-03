@@ -55,6 +55,7 @@ import {
   NavigationBaseInvalidError,
   type NavigationRequest,
   nextNavigationOffset,
+  type ProjectSortKey,
   type ResourceKey,
   type ResourceState,
 } from "./types";
@@ -124,12 +125,13 @@ export interface NavigationStoreState {
   loadPinCatalogPages(force?: boolean): Promise<void>;
   loadPinSection(sectionId: string, offset?: number, limit?: number): Promise<ResourceState<NavigationSectionResource>>;
   trackPinSection(sectionId: string): void;
-  loadProject(projectKey: string): Promise<ResourceState<NavigationProjectResource>>;
+  loadProject(projectKey: string, sortKey?: ProjectSortKey): Promise<ResourceState<NavigationProjectResource>>;
   loadProjectPage(
     projectKey: string,
     tier: "current" | "recent" | "archived",
     offset?: number,
     limit?: number,
+    sortKey?: ProjectSortKey,
   ): Promise<ResourceState<NavigationProjectPage>>;
   lookupLocation(ref: string): Promise<ResourceState<NavigationSessionLocation>>;
   /** Records one rail row's expand state under any rail node id (a project's
@@ -266,6 +268,7 @@ function paramsFor(k: ResourceKey, base: NavigationReadBase | undefined): Naviga
         resource: "project",
         projectKey: k.projectKey,
         ...(k.catalog ? { catalog: k.catalog } : {}),
+        ...(k.sortKey ? { sortKey: k.sortKey } : {}),
         ...conditional,
       };
     case "project_page":
@@ -276,6 +279,7 @@ function paramsFor(k: ResourceKey, base: NavigationReadBase | undefined): Naviga
         tier: k.tier,
         offset: k.offset,
         limit: k.limit,
+        ...(k.sortKey ? { sortKey: k.sortKey } : {}),
         ...conditional,
       };
     case "location":
@@ -551,8 +555,11 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
     else registerForeground(resourceKey);
     return requestRevalidator.load<T>(resourceKey, requestFor<T>(resourceKey, requestClient));
   }
-  async function withProjectRecovery(projectKey: string): Promise<ResourceState<NavigationProjectResource>> {
-    const projectResourceKey = { kind: "project", projectKey } as const;
+  async function withProjectRecovery(
+    projectKey: string,
+    sortKey?: ProjectSortKey,
+  ): Promise<ResourceState<NavigationProjectResource>> {
+    const projectResourceKey = { kind: "project", projectKey, ...(sortKey ? { sortKey } : {}) } as const;
     const first = await load<NavigationProjectResource>(projectResourceKey);
     // Only a settled tombstone triggers catalog recovery: a stale one retained
     // across a generation reset may precede the fresh response, and recovery
@@ -658,9 +665,22 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
         registerForeground(resourceKey);
         revalidator.track(resourceKey, requestFor(resourceKey, activeClient));
       },
-      loadProject: (projectKey: string) => withProjectRecovery(projectKey),
-      loadProjectPage: (projectKey: string, tier: "current" | "recent" | "archived", offset = 0, limit = PAGE_LIMIT) =>
-        load<NavigationProjectPage>({ kind: "project_page", projectKey, tier, offset, limit }),
+      loadProject: (projectKey: string, sortKey?: ProjectSortKey) => withProjectRecovery(projectKey, sortKey),
+      loadProjectPage: (
+        projectKey: string,
+        tier: "current" | "recent" | "archived",
+        offset = 0,
+        limit = PAGE_LIMIT,
+        sortKey?: ProjectSortKey,
+      ) =>
+        load<NavigationProjectPage>({
+          kind: "project_page",
+          projectKey,
+          tier,
+          offset,
+          limit,
+          ...(sortKey ? { sortKey } : {}),
+        }),
       lookupLocation: (ref: string) => load<NavigationSessionLocation>({ kind: "location", ref }),
       awaitNavigationTargets: (targets: NavigationInvalidationTarget[], generationID?: string) => {
         if (!revalidator) return Promise.reject(new Error("navigation is not initialized"));

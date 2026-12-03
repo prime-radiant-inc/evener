@@ -600,15 +600,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		}
 	}
 	reclaimScratch(wd)
-	resumeProvider := ""
-	resumeModel := ""
-	if resuming {
-		resumeProvider = resumedMeta.ProfileID
-		resumeModel = resumedMeta.Model
-	}
 	var modelRef cmdutil.ModelRef
 	if resuming {
-		modelRef, err = cmdutil.ResolveResumeModelRef(*lf.model, envvars.EVENERModel.Getenv(), resumeProvider, resumeModel)
+		modelRef, err = cmdutil.ResolveResumeModelRef(*lf.model, envvars.EVENERModel.Getenv(), resumedMeta.ProfileID, resumedMeta.Model)
 	} else {
 		modelRef, err = cmdutil.ResolveModelRef(*lf.model, envvars.EVENERModel.Getenv(), "", "")
 	}
@@ -653,8 +647,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		profileCtx = llm.WithAPILogContext(ctx, resumedMeta.ID)
 	}
 	profile, startupListing, err := deps.buildProfile(profileCtx, client, modelRef, *lf.outputSchema, profileLaunch{
-		resuming:      resuming,
-		selectedModel: strings.TrimSpace(*lf.model) != "",
+		resuming:       resuming,
+		selectedModel:  strings.TrimSpace(*lf.model) != "",
+		resumeProvider: resumedMeta.ProfileID,
+		resumeModel:    resumedMeta.Model,
 	})
 	if err != nil {
 		return err
@@ -796,7 +792,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			// after that with no session built to own it. The scratch still
 			// belongs to the session, so only its lease is released.
 			_ = env.EndSessionScratch()
-			return fmt.Errorf("restore session: %w", err)
+			return withSavedModelHint(client, fmt.Errorf("restore session: %w", err),
+				strings.TrimSpace(*lf.model) != "",
+				cmdutil.ModelRef{Provider: resumedMeta.ProfileID, Model: resumedMeta.Model})
 		}
 		if effort.Set {
 			if err := sess.SetReasoningEffort(effort.Value); err != nil {
@@ -804,7 +802,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				return fmt.Errorf("set reasoning effort: %w", err)
 			}
 		}
-		reportServeResume(diagOut, resumedMeta, modelRef, resumeProvider, resumeModel, strings.TrimSpace(*lf.model) != "")
+		reportServeResume(diagOut, resumedMeta, modelRef, resumedMeta.ProfileID, resumedMeta.Model, strings.TrimSpace(*lf.model) != "")
 	} else {
 		sess, err = deps.newSession(client, profile, env, sessionCfg)
 		if err != nil {
@@ -1350,6 +1348,10 @@ type profileLaunch struct {
 	// selectedModel marks a model the caller chose rather than one the saved
 	// session already owned, so the fetched roster still gates it.
 	selectedModel bool
+	// resumeProvider and resumeModel are the saved session's model, reused when
+	// an explicit selection is refused.
+	resumeProvider string
+	resumeModel    string
 }
 
 // strictRoster reports whether the fetched roster gates this launch. A fresh
@@ -1357,6 +1359,47 @@ type profileLaunch struct {
 // because the restore path reopens the session so the user can switch models.
 func (l profileLaunch) strictRoster() bool {
 	return !l.resuming || l.selectedModel
+}
+
+// withResumeModelHint appends the saved provider/model an omitted --model
+// reuses when an explicit selection is refused as unavailable.
+func (l profileLaunch) withResumeModelHint(client *llm.Client, err error) error {
+	if !l.resuming {
+		return err
+	}
+	return withSavedModelHint(client, err, l.selectedModel, cmdutil.ModelRef{Provider: l.resumeProvider, Model: l.resumeModel})
+}
+
+// withSavedModelHint appends the saved model a resumed session already owns
+// when an explicit selection was refused as unavailable, including a refusal
+// raised while the session restores.
+func withSavedModelHint(client *llm.Client, err error, selectedModel bool, saved cmdutil.ModelRef) error {
+	if err == nil || !selectedModel || saved.Provider == "" {
+		return err
+	}
+	var notAvailable *llm.ModelNotAvailableError
+	if !errors.As(err, &notAvailable) &&
+		!errors.Is(err, registry.ErrCodexModelNotListed) && !errors.Is(err, registry.ErrModelDisabled) {
+		return err
+	}
+	if savedModelUnusable(client, saved) {
+		return err
+	}
+	return fmt.Errorf("%w; omit --model to reuse the session's saved %s", err, saved.Qualified())
+}
+
+// savedModelUnusable reports whether the saved reference already fails to
+// resolve, so omitting --model could not recover the session. A Codex roster
+// miss stays usable: an ordinary resume reads the provider's live listing.
+func savedModelUnusable(client *llm.Client, saved cmdutil.ModelRef) bool {
+	if client == nil || client.Registry() == nil {
+		return false
+	}
+	res, err := client.Registry().ResolveInstanceModelFacts(saved.Provider, saved.Model)
+	if err != nil {
+		return !errors.Is(err, registry.ErrCodexModelNotListed)
+	}
+	return registry.BoolValue(res.Model.Disabled)
 }
 
 // buildInitialProfile constructs the session's initial *Profile by resolving
@@ -1368,7 +1411,7 @@ func (l profileLaunch) strictRoster() bool {
 func buildInitialProfile(ctx context.Context, client *llm.Client, modelRef cmdutil.ModelRef, outputSchemaJSON string, launch profileLaunch) (*provider.Profile, *agent.StartupModelListing, error) {
 	raw, startupListing, err := resolveInitialProfile(ctx, client, modelRef, launch)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, launch.withResumeModelHint(client, err)
 	}
 	var outputSchema map[string]any
 	if trimmed := strings.TrimSpace(outputSchemaJSON); trimmed != "" {
@@ -1431,6 +1474,7 @@ func resolveInitialProfile(ctx context.Context, client *llm.Client, modelRef cmd
 		if launch.strictRoster() && (!listing.Usable || !listingHasModel(listing.Models, profile.Model())) {
 			return nil, nil, &llm.ModelNotAvailableError{
 				Instance: instance, Model: profile.Model(), Available: listedModelIDs(listing.Models),
+				Alternatives: client.AlternativeInstancesForModel(profile.Model(), instance),
 			}
 		}
 		return profile, &agent.StartupModelListing{Instance: instance, Listing: listing}, nil
@@ -1443,11 +1487,12 @@ func resolveInitialProfile(ctx context.Context, client *llm.Client, modelRef cmd
 	defer cancel()
 	listing, listErr := client.Models(listCtx, modelRef.Provider)
 	if listErr != nil {
-		return nil, nil, fmt.Errorf("%w; the provider's live model list could not be read: %w", err, listErr)
+		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model,
+			fmt.Errorf("%w; the provider's live model list could not be read: %w", err, listErr))
 	}
 	profile, err := cmdutil.ResolveProfile(client, modelRef.Qualified())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model, err)
 	}
 	if !listing.Usable {
 		return profile, nil, nil

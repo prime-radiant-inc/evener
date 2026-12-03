@@ -651,6 +651,74 @@ test("resource keys map to exact AppWire params and preserve decoded identifiers
   s.setExpanded("p", false);
 });
 
+// A project read under the recent-activity order names it on the wire and is
+// cached under its own key; the default order sends no sortKey at all, whether
+// the caller says nothing or names "createdAt".
+test("project reads carry lastActivity on the wire and keep the default order's params unchanged", async () => {
+  const client = await init((params) => {
+    if (params.resource === "manifest") return wireSnapshot(params, emptyManifest());
+    if (params.resource === "project")
+      return wireSnapshot(params, {
+        key: "p",
+        current: { sessions: [], remaining: 0 },
+        recent: { sessions: [], remaining: 0 },
+        archived: { sessions: [], remaining: 0 },
+        truncated: false,
+      });
+    if (params.resource === "project_page")
+      return wireSnapshot(params, {
+        key: "p",
+        tier: "current",
+        offset: 0,
+        sessions: [],
+        remaining: 0,
+        truncated: false,
+      });
+    throw new Error(`unexpected resource ${params.resource}`);
+  });
+  const s = store.getState();
+  const before = client.calls.length;
+  await s.loadProject("p", "lastActivity");
+  await s.loadProjectPage("p", "current", 0, 50, "lastActivity");
+  expect(client.calls.slice(before).map((call) => call.params)).toEqual([
+    { resource: "project", projectKey: "p", sortKey: "lastActivity", representationVersion: 3 },
+    {
+      resource: "project_page",
+      projectKey: "p",
+      tier: "current",
+      offset: 0,
+      limit: 50,
+      sortKey: "lastActivity",
+      representationVersion: 3,
+    },
+  ]);
+  expect(selectProjectResource("p", "lastActivity")(store.getState())?.key).toEqual({
+    kind: "project",
+    projectKey: "p",
+    sortKey: "lastActivity",
+  });
+  expect(selectProjectPage("p", "current", 0, 50, "lastActivity")(store.getState())?.key).toEqual({
+    kind: "project_page",
+    projectKey: "p",
+    tier: "current",
+    offset: 0,
+    limit: 50,
+    sortKey: "lastActivity",
+  });
+
+  const defaultCalls = client.calls.length;
+  await s.loadProject("p");
+  expect(client.calls.slice(defaultCalls).map((call) => call.params)).toEqual([
+    { resource: "project", projectKey: "p", representationVersion: 3 },
+  ]);
+  const createdAtCalls = client.calls.length;
+  await s.loadProject("p", "createdAt");
+  // "createdAt" is the default read, so it resolves to the root already
+  // settled above instead of asking again.
+  expect(client.calls).toHaveLength(createdAtCalls);
+  expect(selectProjectResource("p")(store.getState())?.key).toEqual({ kind: "project", projectKey: "p" });
+});
+
 test("qualified remote and local location refs remain unchanged", async () => {
   const locationRefs: string[] = [];
   await init((params) => {

@@ -1,5 +1,5 @@
 import type { NavigationSessionSummary } from "@evener/appwire-client";
-import { isSettledGone, projectNodeExpansionKey } from "@evener/appwire-client/state/navigation";
+import { isSettledGone, type ProjectSortKey, projectNodeExpansionKey } from "@evener/appwire-client/state/navigation";
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 import { useReducedMotion } from "../../motion";
 import {
@@ -13,7 +13,7 @@ import { liveBandFoldOf, type RailLiveBands } from "./liveBands";
 import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY, TEST_RUNS_SECTION_KEY } from "./railExpansion";
 import { pinSectionDisclosureID, type RailGroupingMode, revealExpansionIds } from "./railNodes";
 import type { RailResources } from "./railPending";
-import { allRailProjects, resourceData, resourceState } from "./railResources";
+import { allRailProjects, projectRootKey, resourceData, resourceState } from "./railResources";
 
 interface RevealRequestGuard {
   target: string;
@@ -35,6 +35,8 @@ interface RailRevealInputs {
   setRowExpanded: (id: string, value: boolean) => void;
   groupingMode: RailGroupingMode;
   bodyRef: RefObject<HTMLElement | null>;
+  /** The order a project root read names on the wire; omitted for the default. */
+  projectSortKey?: ProjectSortKey | "";
 }
 
 /** Scrolls the rail to the row for revealTarget, opening each fold on the way
@@ -51,6 +53,7 @@ export function useRailReveal({
   setRowExpanded,
   groupingMode,
   bodyRef,
+  projectSortKey = "",
 }: RailRevealInputs): void {
   // The reveal is a scroll the reader asked for across a short distance, so it
   // may glide; under reduced motion it lands at once (docs/web-ui/motion.md).
@@ -132,6 +135,10 @@ export function useRailReveal({
     const findRowBySessionRef = (ref: string) =>
       Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-session-ref]") ?? []).find(
         (element) => element.dataset.sessionRef === ref,
+      );
+    const findRowByProjectKey = (key: string) =>
+      Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-project-key]") ?? []).find(
+        (element) => element.dataset.projectKey === key,
       );
     // The chain must name folds that actually render: only the Projects
     // section honors the grouping, so grouped ids apply to it alone while
@@ -220,7 +227,7 @@ export function useRailReveal({
       }
     }
     if (location.project_key) {
-      const projectState = resourceState(currentState, { kind: "project", projectKey: location.project_key });
+      const projectState = resourceState(currentState, projectRootKey(location.project_key, projectSortKey));
       if (isSettledGone(projectState)) {
         consumeReveal();
         return;
@@ -239,7 +246,9 @@ export function useRailReveal({
         navigationStore.getState().loadCatalog(placement.catalog),
       );
       requestRevealResource(revealTarget, `project:${location.project_key}`, () =>
-        navigationStore.getState().loadProject(location.project_key as string),
+        projectSortKey
+          ? navigationStore.getState().loadProject(location.project_key as string, projectSortKey)
+          : navigationStore.getState().loadProject(location.project_key as string),
       );
       // An archived row lives in its project's archived list, not in a
       // navigation resource: page the list until the row loads, then the fold
@@ -272,6 +281,18 @@ export function useRailReveal({
               refreshArchivedList(catalog, location.project_key as string),
             );
         }
+        return;
+      }
+      // The loaded root holds the rows its order ranks highest, so a quiet
+      // session can be missing from it even though its location resolved.
+      // Once the root has settled without the row, land on the project node:
+      // the command still reveals the project, and the row is one scroll away.
+      if (projectState?.data != null) {
+        const projectRow = findRowByProjectKey(location.project_key);
+        if (projectRow) {
+          projectRow.scrollIntoView({ block: "center", behavior: scrollBehavior });
+          consumeReveal();
+        }
       }
       return;
     }
@@ -302,5 +323,6 @@ export function useRailReveal({
     archivedLists,
     bodyRef,
     scrollBehavior,
+    projectSortKey,
   ]);
 }

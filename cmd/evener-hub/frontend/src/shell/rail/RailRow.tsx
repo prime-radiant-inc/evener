@@ -1083,7 +1083,9 @@ function ProjectRow({
     // trailing chevron on a branch row.
     <RailRowShell
       info={info}
-      rowProps={{ "data-row-focused": info.focused ? "true" : undefined }}
+      // data-project-key lets the rail's reveal land on the project node when
+      // the order it is reading ranks the revealed session past the root.
+      rowProps={{ "data-project-key": project.key, "data-row-focused": info.focused ? "true" : undefined }}
       activateOnTextCol
       leading={
         <Signal
