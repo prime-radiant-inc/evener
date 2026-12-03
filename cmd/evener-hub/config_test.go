@@ -899,3 +899,68 @@ func TestLoadConfigReportsNoStateHome(t *testing.T) {
 		t.Fatalf("LoadConfig after the home returned = %q, %v, want %q", cfg.HubStateRoot, err, want)
 	}
 }
+
+// TestDaemonNiceConfig pins the daemon_nice knob: an absent key leaves the
+// daemon at the hub's own priority, every value an unprivileged hub can apply
+// (0..19) loads, and a value outside that range is refused at load rather than
+// reaching Setpriority on every spawn.
+func TestDaemonNiceConfig(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		body    string // empty writes no config file: the absent-key case
+		want    int
+		refused bool
+	}{
+		{name: "absent file leaves the default", want: 0},
+		{name: "zero", body: "daemon_nice = 0\n", want: 0},
+		{name: "ten", body: "daemon_nice = 10\n", want: 10},
+		{name: "nineteen", body: "daemon_nice = 19\n", want: 19},
+		{name: "negative", body: "daemon_nice = -1\n", refused: true},
+		{name: "above the range", body: "daemon_nice = 20\n", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "hub.toml")
+			if tc.body != "" {
+				if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := LoadConfig(path)
+			if tc.refused {
+				if err == nil {
+					t.Fatalf("LoadConfig accepted %q", tc.body)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadConfig(%q): %v", tc.body, err)
+			}
+			if cfg.DaemonNice != tc.want {
+				t.Fatalf("DaemonNice = %d, want %d", cfg.DaemonNice, tc.want)
+			}
+		})
+	}
+}
+
+// TestDaemonNiceSurvivesHubTOMLRewrite proves a host mutation keeps the
+// operator's daemon_nice value: the writer rewrites only its machine-managed
+// tables, so the knob must decode back after a rewrite.
+func TestDaemonNiceSurvivesHubTOMLRewrite(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "hub.toml")
+	if err := os.WriteFile(path, []byte("daemon_nice = 12\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHubTOMLHosts(path, []hostreg.Host{{Name: "alpha", SSH: "alpha.example"}}); err != nil {
+		t.Fatalf("rewrite hub.toml: %v", err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig after rewrite: %v", err)
+	}
+	if cfg.DaemonNice != 12 {
+		t.Fatalf("DaemonNice after rewrite = %d, want 12", cfg.DaemonNice)
+	}
+}

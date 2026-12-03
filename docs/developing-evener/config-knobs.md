@@ -179,6 +179,7 @@ machine-managed host records are described in [the hub guide](../evener-hub.md).
 | `plugin_auto_upgrade` | `true` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/main_background.go` |
 | `plugin_auto_upgrade_interval` | `12 * time.Hour` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/main_background.go` |
 | `daemon_idle_timeout` | `time.Hour` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
+| `daemon_nice` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/spawn.go` |
 | `api_log` | unset | [configuration.md](../configuration.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
 | `host_probe_timeout` | `10 * time.Second` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
 | `host_min_free_space_bytes` | `512 << 20` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
