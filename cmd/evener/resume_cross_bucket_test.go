@@ -576,6 +576,42 @@ func TestRunResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	}
 }
 
+// TestResumeFindsSessionUnderStateHomeWithGlobMetachars pins the sweep's
+// literal path handling: a state home named like a glob pattern must be
+// listed as the directory it is, not matched as a pattern.
+func TestResumeFindsSessionUnderStateHomeWithGlobMetachars(t *testing.T) {
+	stateHome := filepath.Join(t.TempDir(), "Evener [local]")
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	t.Setenv("EVENER_STATE_DIR", "")
+	projectA, projectB := t.TempDir(), t.TempDir()
+	_, bucketA, err := agent.RuntimeDirWithStateHome(projectA, "", stateHome)
+	if err != nil {
+		t.Fatalf("resolve project A bucket: %v", err)
+	}
+	_, bucketB, err := agent.RuntimeDirWithStateHome(projectB, "", stateHome)
+	if err != nil {
+		t.Fatalf("resolve project B bucket: %v", err)
+	}
+	for _, bucket := range []string{bucketA, bucketB} {
+		if err := os.MkdirAll(bucket, 0o755); err != nil {
+			t.Fatalf("create bucket %s: %v", bucket, err)
+		}
+	}
+	globbedID := identifier.MustNewSessionID()
+	seedCrossBucketSession(t, bucketA, globbedID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: projectA}
+	})
+
+	capture := &resumeCapture{}
+	err = runServeCrossBucket(t, []string{"--resume", globbedID}, projectB, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("serve --resume under a glob-metachar state home = %v, want the restore fixture", err)
+	}
+	if capture.workingDir != projectA {
+		t.Errorf("resumed working dir = %q, want the session's home %q", capture.workingDir, projectA)
+	}
+}
+
 // TestResumeResolvesSessionWithOnlyMetadata pins the sweep's session marker:
 // restore recreates a missing transcript, so surviving metadata alone must
 // make a cross-bucket session resumable.
