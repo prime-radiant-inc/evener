@@ -95,15 +95,32 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 		if info, err := os.Stat(homeDir); err != nil || !info.IsDir() {
 			// The pre-worktree root is gone, but a worktree that still exists names
 			// the checkout the session belongs to; restore re-enters it and runs
-			// its own registration and lock checks from there.
-			if checkout, ok := worktreeCheckoutProject(resolution.meta); ok {
+			// its own registration and lock checks from there. The worktree must
+			// prove it belongs to this bucket, so a repointed path cannot walk the
+			// session out of its own project.
+			checkout, err := verifiedWorktreeCheckout(resolution)
+			if err != nil {
+				return "", identifier.Project{}, err
+			}
+			if checkout.ID != "" {
 				return checkout.CanonicalPath, checkout, nil
+			}
+			// A worktree that moved with the checkout leaves no saved directory
+			// that exists. Restore keeps the caller's launch directory as its
+			// only usable one, and the foreign bucket keeps its own project
+			// identity rather than the launch directory's.
+			if recordedWorktreeGone(resolution) {
+				return wd, identifier.Project{}, nil
 			}
 			return "", identifier.Project{}, fmt.Errorf(
 				"resumed session %s was saved in %s, which is no longer an existing directory; pass --dir <path> to choose one",
 				resolution.meta.ID, homeDir)
 		}
-		wd = homeDir
+		canonical, resolved, err := adoptedHomeProject(resolution, homeDir)
+		if err != nil {
+			return "", identifier.Project{}, err
+		}
+		return canonical, resolved, nil
 	}
 	// A relative home names no directory on its own, and ResolveProject would
 	// resolve it against the caller's current directory — the unrelated project
@@ -119,6 +136,57 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 		project = identifier.Project{}
 	}
 	return wd, project, nil
+}
+
+// adoptedHomeProject canonicalizes the directory a resumed record saved and
+// proves it still resolves into the bucket holding the session. A saved path
+// replaced by a symlink to another project would otherwise hand the session's
+// sandbox a workspace it never had; --dir is the only way to authorize that.
+func adoptedHomeProject(resolution resumeResolution, homeDir string) (string, identifier.Project, error) {
+	canonical, err := filepath.EvalSymlinks(homeDir)
+	if err == nil {
+		if resolved, resolveErr := identifier.ResolveProject(canonical); resolveErr == nil &&
+			resolved.ID == bucketProjectID(resolution.stateDir) {
+			return canonical, resolved, nil
+		}
+	}
+	return "", identifier.Project{}, fmt.Errorf(
+		"resumed session %s was saved in %s, which no longer resolves to the project bucket holding it; pass --dir <path> to authorize a different workspace",
+		resolution.meta.ID, homeDir)
+}
+
+// verifiedWorktreeCheckout resolves the worktree a resumed record names and
+// proves it still belongs to the bucket holding the session. An empty project
+// and nil error mean the record names no worktree that exists on disk.
+func verifiedWorktreeCheckout(resolution resumeResolution) (identifier.Project, error) {
+	path := strings.TrimSpace(resolution.meta.WorktreePath)
+	if path == "" || !filepath.IsAbs(path) || !existingDirectory(path) {
+		return identifier.Project{}, nil
+	}
+	checkout, ok := worktreeCheckoutProject(resolution.meta)
+	if !ok || checkout.ID != bucketProjectID(resolution.stateDir) {
+		return identifier.Project{}, fmt.Errorf(
+			"resumed session %s names worktree %s, which no longer belongs to the project bucket holding it; pass --dir <path> to authorize a different workspace",
+			resolution.meta.ID, path)
+	}
+	return checkout, nil
+}
+
+// recordedWorktreeGone reports whether the record names a worktree that moved
+// with its checkout, so both of the session's saved paths are gone.
+func recordedWorktreeGone(resolution resumeResolution) bool {
+	path := strings.TrimSpace(resolution.meta.WorktreePath)
+	return filepath.IsAbs(path) && !existingDirectory(path)
+}
+
+// bucketProjectID names the project a bucket directory holds.
+func bucketProjectID(stateDir string) string {
+	return filepath.Base(filepath.Clean(stateDir))
+}
+
+func existingDirectory(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // worktreeCheckoutProject resolves the checkout a resumed session's persisted

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -732,16 +733,42 @@ func TestRunRelativeDirResolvesAgainstLaunchDirectory(t *testing.T) {
 	}
 }
 
+// initResumeRepo makes dir a Git checkout. Adoption verifies a worktree by the
+// main checkout it resolves to, and only a real worktree resolves to the
+// checkout that owns the session's bucket.
+func initResumeRepo(t *testing.T, dir string) {
+	t.Helper()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	run("config", "user.email", "resume@example.com")
+	run("config", "user.name", "Resume Test")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("resume\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	run("add", "README.md")
+	run("commit", "-q", "-m", "init")
+}
+
 // seedWorktreeSessionForGoneHome seeds a session that started in a subdirectory
 // and later entered a worktree, then deletes the subdirectory. The worktree
 // itself still exists, so restore would re-enter it; the pre-worktree root is
 // only the directory adoption used to insist on.
 func seedWorktreeSessionForGoneHome(t *testing.T, home crossBucketHome) string {
 	t.Helper()
+	initResumeRepo(t, home.projectA)
 	goneHome := filepath.Join(home.projectA, "deleted-subdir")
-	worktree := filepath.Join(home.projectA, "wt-lane")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatalf("create worktree directory: %v", err)
+	worktree := filepath.Join(t.TempDir(), "wt-lane")
+	cmd := exec.Command("git", "worktree", "add", "-q", "-b", "lane", worktree)
+	cmd.Dir = home.projectA
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add %s: %v\n%s", worktree, err, out)
 	}
 	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
 		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: goneHome}
@@ -765,8 +792,8 @@ func TestServeResumeAdoptsWorktreeCheckoutWhenPreWorktreeHomeIsGone(t *testing.T
 	if !errors.Is(err, errCrossBucketStop) {
 		t.Fatalf("serve --resume of a gone pre-worktree home = %v, want the restore fixture", err)
 	}
-	if capture.workingDir != worktree {
-		t.Errorf("resumed working dir = %q, want the intact worktree checkout %q", capture.workingDir, worktree)
+	if capture.workingDir != wantProject.CanonicalPath {
+		t.Errorf("resumed working dir = %q, want the worktree's main checkout %q", capture.workingDir, wantProject.CanonicalPath)
 	}
 	if capture.project.ID != wantProject.ID {
 		t.Errorf("restored project = %q, want the worktree checkout project %q", capture.project.ID, wantProject.ID)
@@ -789,8 +816,8 @@ func TestRunResumeAdoptsWorktreeCheckoutWhenPreWorktreeHomeIsGone(t *testing.T) 
 	if !errors.Is(err, errCrossBucketStop) {
 		t.Fatalf("run --resume of a gone pre-worktree home = %v, want the restore fixture", err)
 	}
-	if capture.workingDir != worktree {
-		t.Errorf("resumed working dir = %q, want the intact worktree checkout %q", capture.workingDir, worktree)
+	if capture.workingDir != wantProject.CanonicalPath {
+		t.Errorf("resumed working dir = %q, want the worktree's main checkout %q", capture.workingDir, wantProject.CanonicalPath)
 	}
 	if capture.project.ID != wantProject.ID {
 		t.Errorf("restored project = %q, want the worktree checkout project %q", capture.project.ID, wantProject.ID)
@@ -858,5 +885,144 @@ func TestRunResumeInSiblingBucketUsesTheRealRestore(t *testing.T) {
 	}
 	if !strings.Contains(history, "second turn") {
 		t.Errorf("provider request did not carry the saved transcript: %s", history)
+	}
+}
+
+// A checkout update can replace a saved home directory with a symlink pointing
+// out of the project. Auto-adoption must not follow it: that destination was
+// never the session's workspace, and only --dir may authorize it.
+func TestServeResumeRefusesHomeSymlinkedOutsideTheBucket(t *testing.T) {
+	home := newCrossBucketHome(t)
+	outside := filepath.Join(home.projectC, "moved-workspace")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("create outside directory: %v", err)
+	}
+	homeDir := filepath.Join(home.projectA, "session-subdir")
+	if err := os.Symlink(outside, homeDir); err != nil {
+		t.Fatalf("symlink saved home outside the project: %v", err)
+	}
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: homeDir}
+	})
+
+	err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectB, nil)
+	if err == nil {
+		t.Fatal("serve adopted a saved home that resolves outside its own project bucket")
+	}
+	requireNames(t, err, "--dir")
+
+	capture := &resumeCapture{}
+	err = runServeCrossBucket(t, []string{"--resume", crossBucketSessionID, "--dir", outside}, home.projectB, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("serve --resume --dir of an outside workspace = %v, want the restore fixture", err)
+	}
+	if capture.workingDir != outside {
+		t.Errorf("resumed working dir = %q, want the explicit --dir %q", capture.workingDir, outside)
+	}
+}
+
+// A symlink that stays inside the session's own project is fine, but the
+// session runs in the canonical directory it resolves to.
+func TestServeResumeCanonicalizesInProjectHomeSymlink(t *testing.T) {
+	home := newCrossBucketHome(t)
+	alias := filepath.Join(home.projectA, "workspace-alias")
+	if err := os.Symlink(home.projectA, alias); err != nil {
+		t.Fatalf("symlink saved home inside the project: %v", err)
+	}
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: alias}
+	})
+
+	capture := &resumeCapture{}
+	err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectB, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("serve --resume of an in-project symlinked home = %v, want the restore fixture", err)
+	}
+	if capture.workingDir != home.projectA {
+		t.Errorf("resumed working dir = %q, want the canonical %q", capture.workingDir, home.projectA)
+	}
+	if capture.project.ID != home.projectAID {
+		t.Errorf("restored project = %q, want project A %q", capture.project.ID, home.projectAID)
+	}
+}
+
+// A relocated checkout plus a vanished worktree leaves no saved directory that
+// exists. The session keeps the caller's launch directory, and the foreign
+// bucket is never stamped with the launch directory's project identity.
+func TestServeResumeKeepsLaunchDirWhenWorktreeAndHomeAreGone(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		gone := filepath.Join(t.TempDir(), "relocated")
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: filepath.Join(gone, "src")}
+		m.WorktreePath = filepath.Join(gone, "wt-lane")
+		m.WorktreeManaged = true
+		m.WorktreeRestoreRoot = filepath.Join(gone, "src")
+	})
+
+	capture := &resumeCapture{}
+	err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectB, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("serve --resume of a relocated worktree session = %v, want the restore fixture", err)
+	}
+	if capture.workingDir != home.projectB {
+		t.Errorf("resumed working dir = %q, want the launch directory %q", capture.workingDir, home.projectB)
+	}
+	if capture.project.ID != "" {
+		t.Errorf("restored project = %q, want no project identity for the launch directory", capture.project.ID)
+	}
+	if capture.stateDir != home.bucketA {
+		t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+	}
+}
+
+// The relocated-worktree resume must also work through the real restore
+// constructor: the session runs its resumed turn in the launch directory and
+// keeps autosaving into its original bucket.
+func TestRunResumeWithRelocatedWorktreeUsesTheRealRestore(t *testing.T) {
+	home := newCrossBucketHome(t)
+	gone := filepath.Join(t.TempDir(), "relocated")
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: filepath.Join(gone, "src")}
+		m.WorktreePath = filepath.Join(gone, "wt-lane")
+		m.WorktreeManaged = true
+		m.WorktreeRestoreRoot = filepath.Join(gone, "src")
+	})
+
+	oldRestore := runRestoreSession
+	t.Cleanup(func() { runRestoreSession = oldRestore })
+	oldGetwd := runGetwd
+	t.Cleanup(func() { runGetwd = oldGetwd })
+	runGetwd = func() (string, error) { return home.projectB, nil }
+	var restored *agent.Session
+	runRestoreSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
+		sess, err := oldRestore(client, profile, env, meta, cfg)
+		restored = sess
+		return sess, err
+	}
+	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		return scriptedCommunicate("done")
+	}}}
+	installRunScriptedProvider(t, adapter)
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), runConfig{
+		resume:                crossBucketSessionID,
+		prompt:                "followup",
+		model:                 "openai/gpt-test",
+		noDefaultMarketplaces: true,
+		stdout:                &stdout,
+		stderr:                &stderr,
+	})
+	if err != nil {
+		t.Fatalf("relocated worktree resume through the real restore = %v (stderr %s)", err, stderr.String())
+	}
+	if restored == nil {
+		t.Fatal("relocated worktree resume never reached the real restore constructor")
+	}
+	if got := restored.StateDir(); got != home.bucketA {
+		t.Errorf("restored state dir = %q, want project A's bucket %q", got, home.bucketA)
+	}
+	if got := restored.Meta().EnvInfo.WorkingDir; got != home.projectB {
+		t.Errorf("restored working dir = %q, want the launch directory %q", got, home.projectB)
 	}
 }
