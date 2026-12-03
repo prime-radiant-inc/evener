@@ -608,6 +608,40 @@ describe("project session order", () => {
     expect(loadProjectPage).toHaveBeenCalledWith("p", "current", 1, 2, "lastActivity");
   });
 
+  test("switching to newest created keeps the loaded rows until its root arrives", async () => {
+    resetPrefsStoreForTests();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 1 }]),
+      projectRows("p", [older], 0, "lastActivity"),
+    ]);
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    expect(renderedRefs()).toEqual(["local:old"]);
+    act(() => prefsStore.setState({ projectSessionOrder: "createdAt" }));
+    await act(async () => undefined);
+    expect(renderedRefs()).toEqual(["local:old"]);
+  });
+
+  test("a rail mounted after the order changed re-reads the pages loaded under the other order", async () => {
+    resetPrefsStoreForTests();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    const loadProjectPage = vi.fn().mockResolvedValue(undefined);
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 3 }]),
+      projectRows("p", [older, newer], 1, "lastActivity"),
+      pageRows("p", 2, [middle]),
+    ]);
+    navigationStore.setState({ loadProjectPage });
+    render(<Rail />);
+    await act(async () => undefined);
+    expect(loadProjectPage).toHaveBeenCalledTimes(1);
+    expect(loadProjectPage).toHaveBeenCalledWith("p", "current", 2, 50, "lastActivity");
+  });
+
   test("switching the order reorders a loaded project without refetching it", async () => {
     resetPrefsStoreForTests();
     const loadProject = vi.fn().mockResolvedValue(undefined);

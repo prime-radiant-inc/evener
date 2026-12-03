@@ -120,6 +120,13 @@ describe("project wire sort key", () => {
       "lastActivity",
     );
   });
+
+  test("renders the other order's root until the reader's own order answers", () => {
+    const stateWith = (...ids: string[]) =>
+      ({ resources: new Map(ids.map((id) => [id, { normalized: {} }])) }) as never;
+    expect(projectRootOrder(stateWith(projectRootKeyID("p", "lastActivity")), "p", "")).toBe("lastActivity");
+    expect(projectRootOrder(stateWith(), "p", "")).toBe("");
+  });
 });
 
 describe("holding a project's rows while its dialog is open", () => {

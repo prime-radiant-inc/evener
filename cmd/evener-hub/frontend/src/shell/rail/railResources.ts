@@ -454,7 +454,13 @@ export function projectRootOrder(
   wireSortKey: ProjectSortKey | "",
 ): ProjectSortKey | "" {
   const preferred = selectProjectResource(projectKey, wireSortKey || undefined)(state);
-  return preferred && isGraphResource(preferred) ? wireSortKey : "";
+  if (preferred && isGraphResource(preferred)) return wireSortKey;
+  // The preferred root has not answered yet. The other order's root, when it
+  // has, keeps the project's rows on screen in the reader's chosen order until
+  // the preferred read arrives.
+  const other = wireSortKey === "" ? "lastActivity" : "";
+  const fallback = selectProjectResource(projectKey, other || undefined)(state);
+  return fallback && isGraphResource(fallback) ? other : "";
 }
 /** The offset a project tier continues from under `wireSortKey`, or `fallback`
  * while that order's root holds no rows to continue. */
