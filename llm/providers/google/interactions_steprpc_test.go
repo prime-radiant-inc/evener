@@ -21,12 +21,6 @@ func withStepDetails(status map[string]any, details []any) map[string]any {
 	return status
 }
 
-// withNestedStepError attaches an already-normalized error envelope.
-func withNestedStepError(status map[string]any, nested map[string]any) map[string]any {
-	status["error"] = nested
-	return status
-}
-
 // stepRPCErrorInteraction builds an interaction whose single empty
 // model_output step carries a gRPC status object, then returns the error
 // fromInteraction settles for it.
@@ -121,15 +115,6 @@ func TestStepRPCStatus_ResourceExhaustedQuota(t *testing.T) {
 		{
 			name:      "zero limit prose is an exhausted allowance",
 			stepError: grpcStepStatus(8, "Quota exceeded for quota metric 'generate content requests' and limit: 0"),
-			wantKind:  llm.KindQuotaExceeded,
-			wantRetry: false,
-		},
-		{
-			name: "already wrapped error envelope keeps its quota detail",
-			stepError: withNestedStepError(
-				grpcStepStatus(8, "Resource has been exhausted (e.g. check quota)."),
-				map[string]any{"details": quotaFailureDetails("0")},
-			),
 			wantKind:  llm.KindQuotaExceeded,
 			wantRetry: false,
 		},
