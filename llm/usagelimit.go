@@ -48,8 +48,9 @@ type usageLimit struct {
 // time is worse than none, because the user plans around it.
 //
 // A hard zero-quota rejection (Google's QuotaFailure detail with quotaValue 0,
-// or the spent-plan message shapes) matches with no reset instant: there is no
-// allowance to wait for.
+// or a "limit: 0" message) matches with no reset instant: there is no
+// allowance to wait for. An explicit usage_limit_reached code keeps its
+// rolling reset even when the prose also names a spent quota.
 func parseUsageLimit(raw any, now time.Time) (usageLimit, bool) {
 	m, ok := raw.(map[string]any)
 	if !ok {
@@ -70,7 +71,11 @@ func parseUsageLimit(raw any, now time.Time) (usageLimit, bool) {
 		}
 	}
 	message, _ := errObj["message"].(string)
-	zeroQuota := zeroQuotaFailure(errObj) || zeroQuotaMessagePattern(strings.ToLower(message))
+	lowerMessage := strings.ToLower(message)
+	structuredZero := zeroQuotaFailure(errObj)
+	zeroLimit := zeroLimitMessagePattern(lowerMessage)
+	hardZero := structuredZero || zeroLimit
+	zeroQuota := hardZero || zeroQuotaMessagePattern(lowerMessage)
 	if !zeroQuota && code == "" && !usageLimitMessagePattern(message) {
 		return usageLimit{}, false
 	}
@@ -79,10 +84,12 @@ func parseUsageLimit(raw any, now time.Time) (usageLimit, bool) {
 	limit.message = message
 	limit.planType, _ = errObj["plan_type"].(string)
 
-	if zeroQuota {
-		// A zero-quota account has no allowance to wait for. Leave resetsAt
-		// zero so the caller fails the turn immediately instead of sleeping
-		// for a reset that never comes.
+	// A hard zero-quota account has no allowance to wait for, so leave resetsAt
+	// zero and let the caller fail the turn immediately instead of sleeping for
+	// a reset that never comes. usage_limit_reached is a rolling plan window:
+	// spent-plan prose alone must not discard the reset it supplies, while a
+	// structured zero quota or an explicit limit: 0 still overrides it.
+	if zeroQuota && (code != "usage_limit_reached" || hardZero) {
 		return limit, true
 	}
 	if secs, ok := jsonInt64(errObj["resets_at"]); ok && secs > 0 {
@@ -179,6 +186,12 @@ func zeroQuotaMessagePattern(lower string) bool {
 	if strings.Contains(lower, "exceeded your current quota") {
 		return true
 	}
+	return zeroLimitMessagePattern(lower)
+}
+
+// zeroLimitMessagePattern reports Google's free-tier zero-quota message shape,
+// which names no dedicated code: "Quota exceeded for metric: ..., limit: 0".
+func zeroLimitMessagePattern(lower string) bool {
 	return strings.Contains(lower, "quota") && zeroQuotaLimitPattern.MatchString(lower)
 }
 

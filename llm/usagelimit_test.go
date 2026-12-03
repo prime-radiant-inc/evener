@@ -425,6 +425,21 @@ func TestGoogleZeroQuotaMessageFallbacks(t *testing.T) {
 	}
 }
 
+// A rolling-window plan rejection names usage_limit_reached and carries an
+// explicit reset. Spent-plan prose alone must not strip that reset window.
+func TestUsageLimitReachedKeepsResetDespiteQuotaWording(t *testing.T) {
+	t.Parallel()
+	const body = `{"error":{"type":"usage_limit_reached","message":"You exceeded your current quota, please check your plan and billing details.","resets_in_seconds":3600}}`
+	err := ErrorFromHTTPStatus("openai", 429, "responses.create(stream) failed", rawBody(t, body), nil)
+	if got := Kind(err); got != KindQuotaExceeded {
+		t.Fatalf("Kind = %v, want KindQuotaExceeded (%v)", got, err)
+	}
+	reset, ok := UsageLimitResetAt(err)
+	if !ok || reset.IsZero() {
+		t.Fatalf("UsageLimitResetAt = (%v, %v), want the provider's rolling reset", reset, ok)
+	}
+}
+
 // A QuotaFailure that names a nonzero allowance is a transient throttle, not a
 // spent account, and must keep the rate-limit wall budget.
 func TestGoogleQuotaFailureWithNonzeroValueStaysRateLimit(t *testing.T) {
