@@ -432,10 +432,9 @@ not a listener or permission to start a hub. See [hub endpoints](evener-hub-endp
 
 Prefer `evener hub restart` to stopping and starting the hub. The hub verifies
 the binary at its launch path and execs it in place: the PID and process
-lifetime stay put, the replacement drops any `--wait-lock` argument, and
-detached session daemons keep running. The exec releases `hub.lock` and the
-listener; the replacement re-acquires the lock. Rediscover the bound address
-with `evener hub endpoint --json` before reconnecting.
+lifetime stay put, `--wait-lock` is dropped, and session daemons keep running.
+The exec releases `hub.lock` and the listener; the replacement re-acquires the
+lock. Rediscover the bound address before reconnecting.
 
 Under systemd, set `KillMode=process` in the unit's `[Service]` section:
 
@@ -447,9 +446,9 @@ KillMode=process
 
 Run the restart as the service user with the unit's config path and
 state-root environment, including `XDG_STATE_HOME` when `hub_state_root` is
-implicit: `evener hub restart --config /etc/evener/hub.toml`. The bare command
-requires matching paths. A private-network-only bind publishes no loopback
-origin for the CLI; use Restart hub under Settings → Hub → Updates.
+implicit: `evener hub restart --config /etc/evener/hub.toml`. Use the same
+config path and environment to rediscover. A private-network-only bind has no
+published loopback origin; use Restart hub in Settings → Hub → Updates.
 
 systemd's default `KillMode=control-group` signals every process in the unit's
 cgroup. Hub-spawned session daemons start in their own session
