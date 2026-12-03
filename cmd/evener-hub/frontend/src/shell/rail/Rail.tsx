@@ -710,35 +710,6 @@ function NavigationRail({
     bodyRef,
     projectSortKey: projectWireOrder,
   });
-  // The order reaches the hub as a different project resource, so the rows
-  // already loaded stay in the old sort. Reload every loaded project root and
-  // page under the new key; a hub without the feature answers the default read
-  // while the rail's own ordering does the work.
-  const previousProjectWireOrder = useRef<ProjectSortKey | "" | null>(null);
-  useEffect(() => {
-    const previous = previousProjectWireOrder.current;
-    previousProjectWireOrder.current = projectWireOrder;
-    if (previous === projectWireOrder || navigationMode !== "v3") return;
-    const load = navigationStore.getState();
-    // A fresh mount already reads the selected order's roots through the load
-    // effect, but the reader may have changed the order while the rail was
-    // unmounted: a page read under the other order joins nothing, so it is
-    // re-read here to keep the depth the project had loaded.
-    const mounted = previous === null;
-    // The copy is what the loop needs: a load adds resources to the live map.
-    for (const { key } of [...load.resources.values()]) {
-      if (key.kind === "project" && !mounted)
-        void Promise.resolve(
-          projectWireOrder ? load.loadProject(key.projectKey, projectWireOrder) : load.loadProject(key.projectKey),
-        ).catch(() => undefined);
-      else if (key.kind === "project_page" && (!mounted || (key.sortKey ?? "") !== projectWireOrder))
-        void Promise.resolve(
-          projectWireOrder
-            ? load.loadProjectPage(key.projectKey, key.tier, key.offset, key.limit, projectWireOrder)
-            : load.loadProjectPage(key.projectKey, key.tier, key.offset, key.limit),
-        ).catch(() => undefined);
-    }
-  }, [projectWireOrder, navigationMode]);
 
   const filterCtx = useMemo(
     () => (isMobile ? createRailFilterContext(filterQuery, displaySources, filterExpanded) : null),
