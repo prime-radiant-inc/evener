@@ -189,6 +189,35 @@ func (c *Client) CanServe(provider, model string) bool {
 	return err == nil
 }
 
+// AlternativeInstancesForModel names other configured, credentialed instances
+// whose static registry metadata serves model, sorted by name. It reads the
+// registry's catalog and cached live rows only: no listing is fetched and no
+// credential command runs.
+func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []string {
+	model = strings.TrimSpace(model)
+	if c == nil || model == "" {
+		return nil
+	}
+	reg := c.Registry()
+	exclude := normalizeProviderName(excludeInstance)
+	var out []string
+	for _, inst := range reg.Instances() {
+		if inst.Hidden || strings.EqualFold(inst.Name, exclude) {
+			continue
+		}
+		if inst.CredentialSource == "none" && inst.Auth != registry.AuthNone && inst.Auth != registry.AuthOptionalBearer {
+			continue
+		}
+		res, err := reg.ResolveInstanceModelFacts(inst.Name, model)
+		if err != nil || registry.BoolValue(res.Model.Disabled) {
+			continue
+		}
+		out = append(out, inst.Name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ContinuationHasher returns the hasher for the client's state directory,
 // creating the secret on first use; ErrContinuationSecretUnavailable when
 // the client has no state directory.
@@ -513,13 +542,31 @@ type ModelNotAvailableError struct {
 	Instance  string
 	Model     string
 	Available []string
+	// Alternatives names other configured, credentialed instances that serve
+	// Model, so the error can suggest a requalified ref.
+	Alternatives []string
 }
 
 func (e *ModelNotAvailableError) Error() string {
-	if len(e.Available) == 0 {
-		return fmt.Sprintf("%s does not list %q and offers no models", e.Instance, e.Model)
+	msg := fmt.Sprintf("%s does not list %q and offers no models", e.Instance, e.Model)
+	if len(e.Available) > 0 {
+		msg = fmt.Sprintf("%s does not list %q; available models: %s", e.Instance, e.Model, strings.Join(e.Available, ", "))
 	}
-	return fmt.Sprintf("%s does not list %q; available models: %s", e.Instance, e.Model, strings.Join(e.Available, ", "))
+	return msg + ModelAlternativesHint(e.Alternatives, e.Model)
+}
+
+// ModelAlternativesHint renders the alternatives clause appended to a
+// not-available error: "; try another configured instance such as a/model".
+// It returns "" when there are no alternatives.
+func ModelAlternativesHint(alternatives []string, model string) string {
+	if len(alternatives) == 0 {
+		return ""
+	}
+	refs := make([]string, len(alternatives))
+	for i, alt := range alternatives {
+		refs[i] = registry.Ref{Instance: alt, Model: model}.String()
+	}
+	return "; try another configured instance such as " + strings.Join(refs, ", ")
 }
 
 // LiveModelLister is the optional override interface for adapters that serve

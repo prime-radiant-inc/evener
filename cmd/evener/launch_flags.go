@@ -62,7 +62,7 @@ func registerLaunchFlags(fs *flag.FlagSet) *launchFlags {
 	flags.systemPrompt = fs.String("system-prompt", "", "path to a custom system prompt `file`")
 	flags.stateDir = fs.String("state-dir", "", "override runtime state `directory` (default: XDG-computed)")
 	flags.disableMemory = fs.Bool("disable-memory", false, "disable native memory for this session, including on resume")
-	flags.resume = fs.String("resume", "", "resume a previous session by `id`")
+	flags.resume = fs.String("resume", "", "resume a previous session by `id` (reuses its saved `provider/model` unless --model is given)")
 	flags.resumeLast = fs.Bool("resume-last", false, "resume the most recent session")
 	flags.maxRounds = fs.Int("max-rounds", -1, "max tool rounds per input (-1=default: unlimited, 0=unlimited)")
 	flags.maxSubagentDepth = fs.Int("max-subagent-depth", -1, "max subagent nesting depth (default: 2, 0 disables)")

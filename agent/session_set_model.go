@@ -154,7 +154,7 @@ func validateModelSwitchMembership(client *llm.Client, profile *provider.Profile
 		return err
 	}
 	if client.ListingProvesUnavailable(profile.ID(), listing) {
-		return fmt.Errorf("model %s is not available from instance %s (available: %s)", profile.Model(), profile.ID(), formatModelAlternatives(listing.Models))
+		return modelSwitchNotAvailableError(client, profile, formatModelAlternatives(listing.Models))
 	}
 	if !listing.Usable {
 		return nil // static fallback: every servable id is accepted (spec §7.3, §8.1)
@@ -162,7 +162,15 @@ func validateModelSwitchMembership(client *llm.Client, profile *provider.Profile
 	if _, ok := liveModelFor(listing.Models, profile.Model()); ok {
 		return nil
 	}
-	return fmt.Errorf("model %s is not available from instance %s (available: %s)", profile.Model(), profile.ID(), formatModelAlternatives(listing.Models))
+	return modelSwitchNotAvailableError(client, profile, formatModelAlternatives(listing.Models))
+}
+
+// modelSwitchNotAvailableError reports a target the instance's listing does
+// not serve, naming any other configured instance that can serve it.
+func modelSwitchNotAvailableError(client *llm.Client, profile *provider.Profile, available string) error {
+	return fmt.Errorf("model %s is not available from instance %s (available: %s)%s",
+		profile.Model(), profile.ID(), available,
+		llm.ModelAlternativesHint(client.AlternativeInstancesForModel(profile.Model(), profile.ID()), profile.Model()))
 }
 
 func validateVertexInteractionsResolved(res registry.Resolved, model, instance string) error {

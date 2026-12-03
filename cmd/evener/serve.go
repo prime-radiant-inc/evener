@@ -576,15 +576,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			return err
 		}
 	}
-	resumeProvider := ""
-	resumeModel := ""
-	if resuming {
-		resumeProvider = resumedMeta.ProfileID
-		resumeModel = resumedMeta.Model
-	}
 	var modelRef cmdutil.ModelRef
 	if resuming {
-		modelRef, err = cmdutil.ResolveResumeModelRef(*lf.model, envvars.EVENERModel.Getenv(), resumeProvider, resumeModel)
+		modelRef, err = cmdutil.ResolveResumeModelRef(*lf.model, envvars.EVENERModel.Getenv(), resumedMeta.ProfileID, resumedMeta.Model)
 	} else {
 		modelRef, err = cmdutil.ResolveModelRef(*lf.model, envvars.EVENERModel.Getenv(), "", "")
 	}
@@ -629,8 +623,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		profileCtx = llm.WithAPILogContext(ctx, resumedMeta.ID)
 	}
 	profile, startupListing, err := deps.buildProfile(profileCtx, client, modelRef, *lf.outputSchema, profileLaunch{
-		resuming:      resuming,
-		selectedModel: strings.TrimSpace(*lf.model) != "",
+		resuming:       resuming,
+		selectedModel:  strings.TrimSpace(*lf.model) != "",
+		resumeProvider: resumedMeta.ProfileID,
+		resumeModel:    resumedMeta.Model,
 	})
 	if err != nil {
 		return err
@@ -780,7 +776,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				return fmt.Errorf("set reasoning effort: %w", err)
 			}
 		}
-		reportServeResume(diagOut, resumedMeta, modelRef, resumeProvider, resumeModel, strings.TrimSpace(*lf.model) != "")
+		reportServeResume(diagOut, resumedMeta, modelRef, resumedMeta.ProfileID, resumedMeta.Model, strings.TrimSpace(*lf.model) != "")
 	} else {
 		sess, err = deps.newSession(client, profile, env, sessionCfg)
 		if err != nil {
@@ -1326,6 +1322,10 @@ type profileLaunch struct {
 	// selectedModel marks a model the caller chose rather than one the saved
 	// session already owned, so the fetched roster still gates it.
 	selectedModel bool
+	// resumeProvider and resumeModel are the saved session's model, reused when
+	// an explicit selection is refused.
+	resumeProvider string
+	resumeModel    string
 }
 
 // strictRoster reports whether the fetched roster gates this launch. A fresh
@@ -1333,6 +1333,22 @@ type profileLaunch struct {
 // because the restore path reopens the session so the user can switch models.
 func (l profileLaunch) strictRoster() bool {
 	return !l.resuming || l.selectedModel
+}
+
+// withResumeModelHint appends the saved provider/model an omitted --model
+// reuses when an explicit selection is refused as unavailable.
+func (l profileLaunch) withResumeModelHint(err error, ref cmdutil.ModelRef) error {
+	if !l.resuming || !l.selectedModel || l.resumeProvider == "" ||
+		strings.EqualFold(l.resumeProvider, ref.Provider) {
+		return err
+	}
+	var notAvailable *llm.ModelNotAvailableError
+	if !errors.As(err, &notAvailable) &&
+		!errors.Is(err, registry.ErrCodexModelNotListed) && !errors.Is(err, registry.ErrModelDisabled) {
+		return err
+	}
+	return fmt.Errorf("%w; omit --model to reuse the session's saved %s",
+		err, cmdutil.ModelRef{Provider: l.resumeProvider, Model: l.resumeModel}.Qualified())
 }
 
 // buildInitialProfile constructs the session's initial *Profile by resolving
@@ -1344,7 +1360,7 @@ func (l profileLaunch) strictRoster() bool {
 func buildInitialProfile(ctx context.Context, client *llm.Client, modelRef cmdutil.ModelRef, outputSchemaJSON string, launch profileLaunch) (*provider.Profile, *agent.StartupModelListing, error) {
 	raw, startupListing, err := resolveInitialProfile(ctx, client, modelRef, launch)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, launch.withResumeModelHint(err, modelRef)
 	}
 	var outputSchema map[string]any
 	if trimmed := strings.TrimSpace(outputSchemaJSON); trimmed != "" {
@@ -1407,6 +1423,7 @@ func resolveInitialProfile(ctx context.Context, client *llm.Client, modelRef cmd
 		if launch.strictRoster() && (!listing.Usable || !listingHasModel(listing.Models, profile.Model())) {
 			return nil, nil, &llm.ModelNotAvailableError{
 				Instance: instance, Model: profile.Model(), Available: listedModelIDs(listing.Models),
+				Alternatives: client.AlternativeInstancesForModel(profile.Model(), instance),
 			}
 		}
 		return profile, &agent.StartupModelListing{Instance: instance, Listing: listing}, nil

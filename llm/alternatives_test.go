@@ -1,0 +1,93 @@
+package llm
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/llm/registry"
+)
+
+// alternativesRegistry is the static-only registry the helper test reads: one
+// credentialed instance that serves the model, one excluded by name, one with
+// no credential, and one whose row disables the model.
+func alternativesRegistry(t *testing.T, baseURL string) *registry.Registry {
+	t.Helper()
+	disabled := true
+	r, err := registry.Load(
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+		registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"altsrc":      {Base: "openai", APIKey: "k", Transport: registry.Transport{BaseURL: baseURL}},
+			"excluded":    {Base: "openai", APIKey: "k", Transport: registry.Transport{BaseURL: baseURL}},
+			"nocred":      {Base: "openai", Transport: registry.Transport{BaseURL: baseURL}},
+			"disabledsrc": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"model": {Disabled: &disabled}}, Transport: registry.Transport{BaseURL: baseURL}},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	return r
+}
+
+// TestAlternativeInstancesForModelStaticOnly pins the offline lookup: it names
+// other configured, credentialed instances that resolve the model, never
+// touches the network, and skips the excluded, credential-less, and disabled
+// instances.
+func TestAlternativeInstancesForModelStaticOnly(t *testing.T) {
+	t.Parallel()
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := NewClient(WithRegistry(alternativesRegistry(t, srv.URL+"/v1")))
+	got := client.AlternativeInstancesForModel("model", "excluded")
+
+	if !slices.Contains(got, "altsrc") {
+		t.Fatalf("alternatives = %v, want the configured credentialed altsrc", got)
+	}
+	for _, unwanted := range []string{"excluded", "nocred", "disabledsrc"} {
+		if slices.Contains(got, unwanted) {
+			t.Fatalf("alternatives = %v, must not name %s", got, unwanted)
+		}
+	}
+	if !slices.IsSorted(got) {
+		t.Fatalf("alternatives = %v, want sorted", got)
+	}
+	if hits != 0 {
+		t.Fatalf("network requests = %d, want 0", hits)
+	}
+}
+
+// TestModelNotAvailableErrorNamesAlternatives pins that the typed error
+// carries the alternatives structurally and renders each as <instance>/<model>.
+func TestModelNotAvailableErrorNamesAlternatives(t *testing.T) {
+	t.Parallel()
+	err := &ModelNotAvailableError{
+		Instance: "primary", Model: "model", Available: []string{"other"},
+		Alternatives: []string{"altsrc", "second"},
+	}
+	msg := err.Error()
+	// The instance/model token is the retry the user copies; assert it through
+	// the same renderer the registry uses for every qualified reference.
+	for _, alt := range []string{"altsrc", "second"} {
+		want := registry.Ref{Instance: alt, Model: "model"}.String()
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q does not name %q", msg, want)
+		}
+	}
+	plain := (&ModelNotAvailableError{Instance: "primary", Model: "model", Available: []string{"other"}}).Error()
+	for _, unwanted := range []string{"altsrc", "second"} {
+		if strings.Contains(plain, unwanted) {
+			t.Fatalf("error without alternatives %q names %q", plain, unwanted)
+		}
+	}
+}
