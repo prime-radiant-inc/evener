@@ -129,6 +129,51 @@ func TestSetModelQualifiedRefCodexRosterMissNamesAlternatives(t *testing.T) {
 	}
 }
 
+// TestModelSwitchVertexUnsupportedModelCarriesTypedRefusal pins the Vertex
+// Interactions refusal: it is the typed model refusal whose cause is the
+// validator's own explanation, so a resumed session can add the saved-model
+// hint on top of it.
+func TestModelSwitchVertexUnsupportedModelCarriesTypedRefusal(t *testing.T) {
+	t.Parallel()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(k string) (string, bool) {
+			switch k {
+			case "GOOGLE_VERTEX_PROJECT":
+				return "p", true
+			case "GOOGLE_VERTEX_LOCATION":
+				return "global", true
+			}
+			return "", false
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	res, err := r.Resolve("google-vertex/gemini-3-flash-preview")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	profile := provider.FromResolved(res, r)
+
+	err = validateModelSwitchMembership(client, profile, llm.ModelListing{Usable: false})
+	var notAvailable *llm.ModelNotAvailableError
+	if !errors.As(err, &notAvailable) {
+		t.Fatalf("error = %T, want the typed model refusal", err)
+	}
+	if notAvailable.Instance != profile.ID() || notAvailable.Model != profile.Model() {
+		t.Fatalf("refusal = %s/%s, want %s/%s", notAvailable.Instance, notAvailable.Model, profile.ID(), profile.Model())
+	}
+	if notAvailable.Cause == nil {
+		t.Fatal("refusal has no cause, want the Vertex explanation preserved")
+	}
+	if want := notAvailable.Cause.Error(); !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want the cause %q kept in the message", err.Error(), want)
+	}
+}
+
 // TestModelSwitchCodexRosterMissNamesAlternatives pins the other refusal shape:
 // an id off the Codex allowlist keeps the registry's sentinel and names the
 // other configured, credentialed instance that serves it, without an HTTP

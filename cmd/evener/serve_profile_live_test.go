@@ -20,6 +20,7 @@ import (
 type codexLiveListProtocol struct {
 	id   string
 	rows []registry.Model
+	err  error
 }
 
 func (p codexLiveListProtocol) ID() string { return p.id }
@@ -36,7 +37,7 @@ func (codexLiveListProtocol) Stream(context.Context, llm.Request, registry.Resol
 	return nil, llm.ErrStreamUnsupported
 }
 func (p codexLiveListProtocol) ListModels(context.Context, registry.Resolved) ([]registry.Model, error) {
-	return p.rows, nil
+	return p.rows, p.err
 }
 func (codexLiveListProtocol) CountTokens(context.Context, llm.Request, registry.Resolved) (int, error) {
 	return 0, llm.ErrInputTokenCountUnsupported
@@ -104,6 +105,37 @@ func TestBuildInitialProfileKeepsCodexRosterRejection(t *testing.T) {
 	_, _, err := buildInitialProfile(context.Background(), client, cmdutil.ModelRef{Provider: "codex-plan", Model: "gpt-reserve"}, "", profileLaunch{})
 	if !errors.Is(err, registry.ErrCodexModelNotListed) {
 		t.Fatalf("error = %v, want the Codex roster sentinel", err)
+	}
+}
+
+// TestBuildInitialProfileCodexUnreadableRosterNamesAlternatives pins the
+// refusal where the Codex roster cannot be read at all (an account needing
+// sign-in): the allowlist rejection still names the configured instance that
+// serves the model, and both causes stay in the message.
+func TestBuildInitialProfileCodexUnreadableRosterNamesAlternatives(t *testing.T) {
+	const protocolID = "test-proto-codex-live-unreadable"
+	registerCodexLiveProtocol(codexLiveListProtocol{id: protocolID, err: errors.New("sign-in required")})
+	client := codexLiveClient(t, protocolID, map[string]registry.Provider{
+		"altsrc": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"gpt-reserve": {}}},
+	})
+
+	_, _, err := buildInitialProfile(context.Background(), client, cmdutil.ModelRef{Provider: "codex-plan", Model: "gpt-reserve"}, "", profileLaunch{})
+	if !errors.Is(err, registry.ErrCodexModelNotListed) {
+		t.Fatalf("error = %v, want the Codex roster sentinel", err)
+	}
+	var notAvailable *llm.ModelNotAvailableError
+	if !errors.As(err, &notAvailable) {
+		t.Fatalf("error = %T, want the typed model refusal", err)
+	}
+	if want := []string{"altsrc"}; !slices.Equal(notAvailable.Alternatives, want) {
+		t.Fatalf("alternatives = %v, want %v", notAvailable.Alternatives, want)
+	}
+	alt := (registry.Ref{Instance: "altsrc", Model: "gpt-reserve"}).String()
+	if !strings.Contains(err.Error(), alt) {
+		t.Fatalf("error = %q, want it to name %s", err.Error(), alt)
+	}
+	if !strings.Contains(err.Error(), "sign-in required") {
+		t.Fatalf("error = %q, want the listing failure to stay in the message", err.Error())
 	}
 }
 

@@ -187,7 +187,16 @@ func validateVertexInteractionsModel(client *llm.Client, profile *provider.Profi
 	if profile == nil || client.ServesOverride(profile.ID()) {
 		return nil
 	}
-	return validateVertexInteractionsResolved(profile.Resolved(), profile.Model(), profile.ID())
+	cause := validateVertexInteractionsResolved(profile.Resolved(), profile.Model(), profile.ID())
+	if cause == nil {
+		return nil
+	}
+	return &llm.ModelNotAvailableError{
+		Instance:     profile.ID(),
+		Model:        profile.Model(),
+		Alternatives: client.AlternativeInstancesForModel(profile.Model(), profile.ID()),
+		Cause:        cause,
+	}
 }
 
 // googleMigrationTargetError returns an error only when a persisted target
