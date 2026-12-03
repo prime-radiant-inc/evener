@@ -937,6 +937,9 @@ function operationRef(
  * instead of hanging the poll. */
 export const OPERATION_READ_TIMEOUT_MS = 15_000;
 
+/** OPERATION_POLL_MS reads a tracked operation's record once a second (S15). */
+export const OPERATION_POLL_MS = 1000;
+
 /** readOperationRecord reads one operation record by its controller-assigned
  * id, host-pinned: `{name, id}` is the narrowest exact read 08b §10 offers
  * (the `id` detail filter resolves the record directly, and `name` pins the

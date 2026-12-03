@@ -350,7 +350,7 @@ function RemoteHostInstances({
       <div className={CLASS.push}>
         <Button
           size="sm"
-          variant="secondary"
+          variant="quiet"
           disabled={!registryNamesHost || unverifiable}
           onClick={() => {
             hostOpsStore.getState().requestProvisionHost(host);

@@ -3302,3 +3302,64 @@ test("a provision operation offers View progress while unsettled and View report
   // The report view reads the durable record; it never re-plans.
   expect(fake.calls.some((c) => c.method === "evener/host/provision/plan")).toBe(false);
 });
+
+test("a settled provision run does not hijack the next Provision click with its old report", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const settled = provisionOperation({
+    result: { ok: true, message: "provision complete" },
+    provision: {
+      added: 1,
+      updated: 0,
+      unchanged: 0,
+      skipped: 0,
+      failed: 0,
+      actionNeeded: 0,
+      items: [],
+    },
+  });
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example", attached: true })] }));
+  fake.on("evener/host/provision/plan", () =>
+    provisionPlan({
+      items: [
+        {
+          id: "provider:lunaroute",
+          category: "providers",
+          label: "lunaroute provider",
+          action: "add",
+          defaultSelected: true,
+          canSelect: true,
+        },
+      ],
+    }),
+  );
+  fake.on("evener/host/provision/run", () => ({
+    id: settled.id,
+    clientOperationId: settled.clientOperationId,
+    state: "pending",
+  }));
+  fake.on("evener/host/operations", () => ({ operations: [settled] }));
+  render(<HostsSection sectionId="hosts" />);
+
+  const sheet = await openHost("beta");
+  await user.click(within(sheet).getByRole("button", { name: "Provision" }));
+  const dialog = await screen.findByRole("dialog", { name: "Provision beta" });
+  await screen.findByRole("switch", { name: "lunaroute provider" });
+  await user.click(within(dialog).getByTestId("provision-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/host/provision/run")).toBe(true));
+
+  // The durable run settles; the open dialog switches to its report.
+  await act(() => hostOpsStore.getState().pollOperation("beta"));
+  await user.click(within(dialog).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Provision beta" })).toBeNull());
+  expect(hostOpsStore.getState().provisionPlans.beta).toBeUndefined();
+
+  // A fresh Provision click must plan again instead of reopening the report.
+  const plansBefore = fake.calls.filter((call) => call.method === "evener/host/provision/plan").length;
+  await user.click(within(sheet).getByRole("button", { name: "Provision" }));
+  const reopened = await screen.findByRole("dialog", { name: "Provision beta" });
+  await waitFor(() =>
+    expect(fake.calls.filter((call) => call.method === "evener/host/provision/plan")).toHaveLength(plansBefore + 1),
+  );
+  expect(await within(reopened).findByRole("switch", { name: "lunaroute provider" })).toBeTruthy();
+});

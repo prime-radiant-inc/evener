@@ -24,6 +24,7 @@ import {
   type HostOpRecovery,
   hostOperationView,
   hostOpsStore,
+  OPERATION_POLL_MS,
   operationNeedsRead,
   operationReadPending,
   operationShownOnHost,
@@ -68,13 +69,7 @@ import { Code } from "./settingsField";
 import { useConnectedEffect } from "./useConnectedEffect";
 import { useSettingsPoll } from "./useSettingsPoll";
 
-// How often the section reads a tracked operation's record while it is
-// mounted (S15). The read is a cheap controller-local store read that never
-// dials (08b §6, §10), and an operation runs for minutes, so one second keeps
-// the row's progress line fresh without hammering the hub; unlike the row poll
-// there is no separate slow cadence to settle for, because the read is exact
-// and bounded (one record by id).
-export const OPERATION_POLL_MS = 1000;
+export { OPERATION_POLL_MS };
 
 const CLASS = {
   root: requireClass(styles.root, "hosts.module.css", "root"),
@@ -314,6 +309,7 @@ export function HostsSection(_props: HostsSectionProps) {
     const target = load.hosts.find((candidate) => candidate.name === pending);
     if (target === undefined) return;
     setSelectedName(target.name);
+    hostOpsStore.getState().discardProvisionPlan(target.name);
     setProvisionTarget({ row: target, initialView: "plan", autoConnect: false });
   }, [load]);
 
@@ -552,7 +548,12 @@ export function HostsSection(_props: HostsSectionProps) {
           onConnect={() => void handleConnect(selectedRow)}
           onDeploy={() => setDeployTarget(selectedRow)}
           onRestart={() => setRestartTarget(selectedRow)}
-          onProvision={() => setProvisionTarget({ row: selectedRow, initialView: "plan", autoConnect: false })}
+          onProvision={() => {
+            // A previous run's plan must never hijack a fresh Provision click;
+            // the durable operation stays in `operations`, so reports survive.
+            hostOpsStore.getState().discardProvisionPlan(selectedRow.name);
+            setProvisionTarget({ row: selectedRow, initialView: "plan", autoConnect: false });
+          }}
           onViewProvision={() => setProvisionTarget({ row: selectedRow, initialView: "operation", autoConnect: false })}
           onEdit={() => setDialog({ mode: "edit", row: selectedRow })}
           onRemove={() => setPendingRemove(selectedRow)}
@@ -981,6 +982,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
   }
 
   const prefix = `hosts-${mode}`;
+  const submitLabel = mode === "add" ? "Add & provision" : "Save";
   return (
     <Dialog
       open
@@ -993,20 +995,14 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
           <Button variant="quiet" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          {mode === "add" ? (
-            <>
-              <Button variant="secondary" disabled={busy} onClick={() => void handleSubmit(false)}>
-                Add only
-              </Button>
-              <Button variant="primary" disabled={busy} onClick={() => void handleSubmit(true)}>
-                {busy ? "Saving…" : "Add & provision"}
-              </Button>
-            </>
-          ) : (
-            <Button variant="primary" disabled={busy} onClick={() => void handleSubmit(false)}>
-              {busy ? "Saving…" : "Save"}
+          {mode === "add" && (
+            <Button variant="secondary" disabled={busy} onClick={() => void handleSubmit(false)}>
+              Add only
             </Button>
           )}
+          <Button variant="primary" disabled={busy} onClick={() => void handleSubmit(mode === "add")}>
+            {busy ? "Saving…" : submitLabel}
+          </Button>
         </>
       }
     >

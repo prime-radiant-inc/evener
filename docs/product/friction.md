@@ -298,7 +298,7 @@ that route and return to the draft.
 **Evidence.** [Spawn provider gate](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx#L2582)
 differs from the available
 [remote sign-in](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L188)
-and [credential transfer](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L404)
+and [credential transfer](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L432)
 actions. `useProviderSetup` already preserves exact-host scope. The
 [transfer implementation](../../cmd/evener-hub/app_host_credentials.go#L38)
 copies eligible API keys to matching remote instances; it does not create
@@ -371,7 +371,7 @@ browser reconnect. The standalone `evener/host/pushCredentials` action in
 still ties its report to the transport generation, so this case remains open for
 that action.
 
-**Evidence.** [PushCredentials](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L404)
+**Evidence.** [PushCredentials](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L432)
 ties reports to the transport generation;
 [staleOutcome](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L465)
 hides a settled report after replacement, and the unknown-outcome branch asks

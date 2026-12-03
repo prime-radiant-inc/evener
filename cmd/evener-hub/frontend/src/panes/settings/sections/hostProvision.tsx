@@ -10,9 +10,17 @@ import type {
   ProvisionSelection,
 } from "@evener/appwire-client";
 import { errorText } from "@evener/appwire-client";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { usePaneDocument } from "../../../shell/paneDocument";
+import { useVisibleInterval } from "../../../shell/useVisibleInterval";
 import { deviceStartOnHost } from "../../../stores/credentials";
-import { hostOpsStore, operationStateSettled, useHostOpsStore } from "../../../stores/hostOps";
+import {
+  hostOpsStore,
+  OPERATION_POLL_MS,
+  operationReadPending,
+  operationStateSettled,
+  useHostOpsStore,
+} from "../../../stores/hostOps";
 import { Button, Chip, type ChipTone, Dialog, Disclosure, InlineNotice, Loader, Switch } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { DeviceCodeDialog } from "./credentials/oauthDialogs";
@@ -31,8 +39,6 @@ const CLASS = {
   reportReason: requireClass(styles.reportReason, "hostProvision.module.css", "reportReason"),
   footerActions: requireClass(styles.footerActions, "hostProvision.module.css", "footerActions"),
 };
-// Repeated rather than imported from hosts.ts, which mounts this dialog.
-const POLL_MS = 1000;
 const CATEGORIES = [
   ["providers", "Providers"],
   ["credentials", "Credentials"],
@@ -53,6 +59,16 @@ const OPERATION_TONES: Record<string, ChipTone> = {
   complete: "alive",
   failed: "danger",
   interrupted: "danger",
+};
+const ACTION_TONES: Record<string, ChipTone> = {
+  add: "accent",
+  update: "attention",
+  conflict: "attention",
+  "action-needed": "attention",
+  failed: "danger",
+  added: "alive",
+  updated: "alive",
+  "signed-in": "alive",
 };
 
 type SelectionMap = Record<string, boolean>;
@@ -113,9 +129,7 @@ function selectionsFrom(
     .map((item) => (item.action === "conflict" ? { id: item.id, overwrite: true } : { id: item.id }));
 }
 function actionTone(action: string): ChipTone {
-  if (action === "add") return "accent";
-  if (["update", "conflict", "action-needed"].includes(action)) return "attention";
-  return action === "failed" ? "danger" : ["added", "updated", "signed-in"].includes(action) ? "alive" : "neutral";
+  return ACTION_TONES[action] ?? "neutral";
 }
 export interface ProvisionDialogProps {
   row: HostRow;
@@ -135,43 +149,67 @@ export function ProvisionDialog({
   const planState = useHostOpsStore((state) => state.provisionPlans[name]);
   const operation = useHostOpsStore((state) => state.operations[name]);
   const plan = planState?.phase === "planned" ? planState.plan : null;
-  const hasPlan = planState !== undefined;
-  const hasOperation = operation !== undefined;
   const [view, setView] = useState<"plan" | null>(null);
   const [selected, setSelected] = useState<SelectionMap>({});
   const retryIds = useRef<Set<string> | null>(null);
   const [signIn, setSignIn] = useState<SignInFlow | null>(null);
   const [signInError, setSignInError] = useState<string | null>(null);
-  const byId = new Map((plan?.items ?? []).map((item) => [item.id, item]));
-  const selections = plan === null ? [] : selectionsFrom(plan.items, selected, byId);
+  const [operationChecked, setOperationChecked] = useState(false);
+  const byId = useMemo(() => new Map((plan?.items ?? []).map((item) => [item.id, item])), [plan]);
+  const selections = useMemo(
+    () => (plan === null ? [] : selectionsFrom(plan.items, selected, byId)),
+    [plan, selected, byId],
+  );
+  const itemsByCategory = useMemo(() => {
+    const grouped = new Map<string, ProvisionPlanItem[]>();
+    for (const item of plan?.items ?? []) grouped.set(item.category, [...(grouped.get(item.category) ?? []), item]);
+    return grouped;
+  }, [plan]);
   const canSubmit = planState?.phase === "planned" && !planState.submitting && plan?.attached && selections.length > 0;
   useEffect(() => {
-    if (initialView === "operation" || hasPlan) return;
+    if (initialView === "operation" || planState !== undefined) return;
     if (autoConnect) void hostOpsStore.getState().connectAndPlanProvision(name);
     else void hostOpsStore.getState().planProvision(name);
-  }, [name, autoConnect, initialView, hasPlan]);
+  }, [name, autoConnect, initialView, planState]);
+  const phase = planState?.phase;
   useEffect(() => {
+    if (phase === "error") retryIds.current = null;
     if (plan === null) return;
     const only = retryIds.current;
     retryIds.current = null;
     setSelected(seedSelection(plan.items, only));
-  }, [plan]);
-  const reporting = planState?.phase === "running" || (initialView === "operation" && view !== "plan");
+  }, [plan, phase]);
+  const reporting = phase === "running" || (initialView === "operation" && view !== "plan");
+  const reinspectDisabled = phase === "planning" || (phase === "planned" && planState?.submitting === true);
   useEffect(() => {
-    if (!reporting || hasOperation) return;
+    if (!reporting || operation !== undefined) return;
+    let cancelled = false;
+    setOperationChecked(false);
     void hostOpsStore
       .getState()
-      .loadLatestOperation({ name, generation: row.generation, incarnationId: row.incarnationId });
-  }, [reporting, hasOperation, name, row.generation, row.incarnationId]);
+      .loadLatestOperation({ name, generation: row.generation, incarnationId: row.incarnationId })
+      .finally(() => {
+        if (!cancelled) setOperationChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reporting, operation, name, row.generation, row.incarnationId]);
   const activeOperation = operation !== undefined && operation.gone !== true && !operationStateSettled(operation.state);
-  useEffect(() => {
-    if (!reporting || !activeOperation) return;
-    const timer = setInterval(() => void hostOpsStore.getState().pollOperation(name), POLL_MS);
-    return () => clearInterval(timer);
-  }, [reporting, activeOperation, name]);
+  useVisibleInterval(
+    () => {
+      const current = hostOpsStore.getState().operations[name];
+      if (current === undefined || current.gone === true || operationReadPending(name, current.id)) return;
+      void hostOpsStore.getState().pollOperation(name);
+    },
+    OPERATION_POLL_MS,
+    reporting && activeOperation,
+    usePaneDocument(),
+  );
   function close() {
-    const phase = hostOpsStore.getState().provisionPlans[name]?.phase;
-    if (phase === "connecting" || phase === "planning" || phase === "planned" || phase === "error")
+    const current = hostOpsStore.getState().provisionPlans[name];
+    const settled = operation !== undefined && operationStateSettled(operation.state);
+    if (current !== undefined && (current.phase !== "running" || settled))
       hostOpsStore.getState().discardProvisionPlan(name);
     onClose();
   }
@@ -206,14 +244,36 @@ export function ProvisionDialog({
     void hostOpsStore.getState().planProvision(name);
   }
   function operationBody(): ReactNode {
-    if (operation === undefined) return <Loader label={`Loading ${name}'s provision operation…`} />;
+    if (operation === undefined) {
+      if (!operationChecked) return <Loader label={`Loading ${name}'s provision operation…`} />;
+      return (
+        <InlineNotice
+          tone="neutral"
+          data-testid="provision-operation-missing"
+          action={
+            <Button
+              size="sm"
+              data-testid="provision-replan"
+              onClick={() => {
+                setView("plan");
+                void hostOpsStore.getState().planProvision(name);
+              }}
+            >
+              Plan a new provision
+            </Button>
+          }
+        >
+          No provision operation is recorded for {name}. Plan a new provision to inspect its configuration.
+        </InlineNotice>
+      );
+    }
     const provision = operation.provision;
     const inFlight = operation.gone !== true && !operationStateSettled(operation.state);
-    const tone = OPERATION_TONES[operation.state] ?? "attention";
+    const progressCounts = new Map<string, number>();
     return (
       <div className={CLASS.body}>
         <div className={CLASS.summary}>
-          <Chip tone={tone}>{operation.state}</Chip>
+          <Chip tone={OPERATION_TONES[operation.state] ?? "attention"}>{operation.state}</Chip>
           {provision !== undefined &&
             COUNT_ROWS.map(([key, chipTone, label]) =>
               provision[key] > 0 ? <Chip key={key} tone={chipTone}>{`${provision[key]} ${label}`}</Chip> : null,
@@ -222,9 +282,12 @@ export function ProvisionDialog({
         {inFlight && <Loader label={`Provisioning ${name}…`} />}
         {operation.progress.length > 0 && (
           <ul className={CLASS.progress}>
-            {operation.progress.map((entry) => (
-              <li key={`${entry.ts}-${entry.message}`}>{entry.message}</li>
-            ))}
+            {operation.progress.map((entry) => {
+              const base = `${entry.ts}:${entry.message}`;
+              const count = (progressCounts.get(base) ?? 0) + 1;
+              progressCounts.set(base, count);
+              return <li key={count === 1 ? base : `${base}#${count}`}>{entry.message}</li>;
+            })}
           </ul>
         )}
         {provision !== undefined && (
@@ -300,26 +363,24 @@ export function ProvisionDialog({
             summary={title}
           >
             <div className={CLASS.sectionBody}>
-              {current.items
-                .filter((item) => item.category === id)
-                .map((item) => {
-                  const isBlocked = blocked(item, byId, selected);
-                  const checked = item.canSelect && !isBlocked && selected[item.id] === true;
-                  const description = [item.reason, item.advisory].filter(Boolean).join(" ");
-                  return (
-                    <div className={CLASS.item} key={item.id}>
-                      <Switch
-                        label={item.label}
-                        description={description === "" ? undefined : description}
-                        checked={checked}
-                        disabled={!item.canSelect || isBlocked}
-                        onChange={(next) =>
-                          setSelected((currentSelected) => toggled(current.items, byId, currentSelected, item, next))
-                        }
-                      />
-                    </div>
-                  );
-                })}
+              {(itemsByCategory.get(id) ?? []).map((item) => {
+                const isBlocked = blocked(item, byId, selected);
+                const checked = item.canSelect && !isBlocked && selected[item.id] === true;
+                const description = [item.reason, item.advisory].filter(Boolean).join(" ");
+                return (
+                  <div className={CLASS.item} key={item.id}>
+                    <Switch
+                      label={item.label}
+                      description={description === "" ? undefined : description}
+                      checked={checked}
+                      disabled={!item.canSelect || isBlocked}
+                      onChange={(next) =>
+                        setSelected((currentSelected) => toggled(current.items, byId, currentSelected, item, next))
+                      }
+                    />
+                  </div>
+                );
+              })}
             </div>
           </Disclosure>
         ))}
@@ -377,7 +438,7 @@ export function ProvisionDialog({
       <Button variant="quiet" onClick={close}>
         Cancel
       </Button>
-      <Button variant="quiet" onClick={reinspect} disabled={planState?.phase === "planning"}>
+      <Button variant="quiet" data-testid="provision-reinspect" onClick={reinspect} disabled={reinspectDisabled}>
         Re-inspect
       </Button>
       <Button data-testid="provision-submit" onClick={submit} disabled={!canSubmit}>
