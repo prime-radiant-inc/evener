@@ -66,12 +66,14 @@ func TestDaemonNiceThreadHelperProcess(t *testing.T) {
 	}
 }
 
-// startDaemonNiceChild starts a real child that stays alive until the test
-// ends, so the assertions read the scheduling priority the kernel actually
-// gave it rather than a value the test modelled.
+// startDaemonNiceChild starts a real child the way the hub starts a daemon
+// (its own session, so its pid is its process group) and keeps it alive until
+// the test ends, so the assertions read the scheduling priority the kernel
+// actually gave it rather than a value the test modelled.
 func startDaemonNiceChild(t *testing.T) int {
 	t.Helper()
 	cmd := exec.Command("sleep", "300")
+	cmd.SysProcAttr = daemonSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start child: %v", err)
 	}
@@ -220,6 +222,7 @@ func TestApplyDaemonNiceRaisesDaemonLaunchedCommands(t *testing.T) {
 	output := filepath.Join(dir, "launched-nice")
 	ready := filepath.Join(dir, "ready")
 	helper := exec.Command(os.Args[0], "-test.run=^TestDaemonNiceThreadHelperProcess$")
+	helper.SysProcAttr = daemonSysProcAttr()
 	helper.Env = append(os.Environ(),
 		"EVENER_DAEMON_NICE_HELPER=1",
 		"EVENER_DAEMON_NICE_TRIGGER="+trigger,
