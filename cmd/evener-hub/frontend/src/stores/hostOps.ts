@@ -464,7 +464,6 @@ export type HostProvisionPlanState =
       selections?: ProvisionSelection[];
       runRefusal: HostOpRefusal | null;
     }
-  | { phase: "running"; operationId: string }
   | { phase: "error"; refusal: HostOpRefusal };
 
 export interface HostRestartAttempt {
@@ -1680,7 +1679,7 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
         set,
         name,
         connectionStore.getState().client === client
-          ? { phase: "running", operationId }
+          ? { ...pending, submitting: false }
           : failed(PROVISION_CONNECTION_CHANGED),
       );
     } catch (error) {

@@ -2652,7 +2652,11 @@ describe("runProvision", () => {
   test("submits the plan's pinned pair and tracks the durable operation", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/host/provision/plan", () => provisionPlan());
-    fake.on("evener/host/provision/run", () => ({ id: "op-p1", clientOperationId: "client-op-p1", state: "pending" }));
+    fake.on("evener/host/provision/run", (params: HostProvisionRunParams) => ({
+      id: "op-p1",
+      clientOperationId: params.operationId,
+      state: "pending",
+    }));
     await hostOpsStore.getState().planProvision("beta");
 
     await hostOpsStore.getState().runProvision("beta", [{ id: "provider:lunaroute" }]);
@@ -2666,12 +2670,17 @@ describe("runProvision", () => {
       selections: [{ id: "provider:lunaroute" }],
     });
     expect(params.operationId).not.toBe("");
-    const running = hostOpsStore.getState().provisionPlans.beta;
-    if (running?.phase !== "running") throw new Error("unreachable");
-    expect(params.operationId).toBe(running.operationId);
+    // An admitted run stays on the displayed plan, carrying the exact client
+    // operation ID the tracked operation was seeded under.
+    const planState = hostOpsStore.getState().provisionPlans.beta;
+    if (planState?.phase !== "planned") throw new Error("unreachable");
+    expect(planState.submitting).toBe(false);
+    expect(planState.pendingOperationId).toBe(params.operationId);
+    expect(planState.runRefusal).toBeNull();
+    expect(hostOpsStore.getState().operations.beta?.clientOperationId).toBe(params.operationId);
     expect(hostOpsStore.getState().operations.beta).toEqual({
       id: "op-p1",
-      clientOperationId: "client-op-p1",
+      clientOperationId: params.operationId,
       kind: "provision",
       state: "pending",
       host: "beta",

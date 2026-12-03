@@ -3333,12 +3333,16 @@ test("a settled provision run does not hijack the next Provision click with its 
       ],
     }),
   );
-  fake.on("evener/host/provision/run", () => ({
-    id: settled.id,
-    clientOperationId: settled.clientOperationId,
-    state: "pending",
+  // The hub answers an admission under the caller's client operation ID and
+  // the durable record keeps that same identity.
+  let submittedOperationId = settled.clientOperationId;
+  fake.on("evener/host/provision/run", (params: { operationId: string }) => {
+    submittedOperationId = params.operationId;
+    return { id: settled.id, clientOperationId: params.operationId, state: "pending" };
+  });
+  fake.on("evener/host/operations", () => ({
+    operations: [{ ...settled, clientOperationId: submittedOperationId }],
   }));
-  fake.on("evener/host/operations", () => ({ operations: [settled] }));
   render(<HostsSection sectionId="hosts" />);
 
   const sheet = await openHost("beta");

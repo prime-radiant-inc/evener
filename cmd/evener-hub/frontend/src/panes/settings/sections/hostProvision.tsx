@@ -10,9 +10,15 @@ import type {
   ProvisionSelection,
 } from "@evener/appwire-client";
 import { errorText } from "@evener/appwire-client";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { deviceStartOnHost } from "../../../stores/credentials";
-import { hostOpsStore, operationShownOnHost, operationStateSettled, useHostOpsStore } from "../../../stores/hostOps";
+import {
+  type HostOperationRef,
+  hostOpsStore,
+  operationShownOnHost,
+  operationStateSettled,
+  useHostOpsStore,
+} from "../../../stores/hostOps";
 import { Button, Chip, type ChipTone, Dialog, Disclosure, InlineNotice, Loader, Switch } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { DeviceCodeDialog } from "./credentials/oauthDialogs";
@@ -184,7 +190,7 @@ export function ProvisionDialog({
   const retryIds = useRef<Set<string> | null>(null);
   const [signIn, setSignIn] = useState<SignInFlow | null>(null);
   const [signInError, setSignInError] = useState<string | null>(null);
-  const [operationChecked, setOperationChecked] = useState(false);
+  const closeSignIn = useCallback(() => setSignIn(null), []);
   const byId = useMemo(() => new Map((plan?.items ?? []).map((item) => [item.id, item])), [plan]);
   const selections = useMemo(
     () => (plan === null ? [] : selectionsFrom(plan.items, selected, byId)),
@@ -196,11 +202,24 @@ export function ProvisionDialog({
     return grouped;
   }, [plan]);
   const canSubmit = planState?.phase === "planned" && !planState.submitting && plan?.attached && selections.length > 0;
+  // One identity check serves both an acknowledged submission and a recovered
+  // run: the tracked record must be a provision operation on this row's
+  // incarnation, submitted under the plan's persisted client operation ID.
+  const matchingOperation =
+    operation !== undefined && operation.kind === "provision" && operationShownOnHost(operation, row)
+      ? operation
+      : undefined;
+  const submittedRun =
+    planState?.phase === "planned" &&
+    planState.pendingOperationId !== undefined &&
+    matchingOperation !== undefined &&
+    matchingOperation.clientOperationId === planState.pendingOperationId;
+  const reporting = submittedRun || (initialView === "operation" && view !== "plan" && matchingOperation !== undefined);
   useEffect(() => {
-    if (initialView === "operation" || planState !== undefined) return;
+    if ((initialView === "operation" && matchingOperation !== undefined) || planState !== undefined) return;
     if (autoConnect) void hostOpsStore.getState().connectAndPlanProvision(name);
     else void hostOpsStore.getState().planProvision(name);
-  }, [name, autoConnect, initialView, planState]);
+  }, [name, autoConnect, initialView, matchingOperation, planState]);
   const phase = planState?.phase;
   useEffect(() => {
     if (phase === "error") retryIds.current = null;
@@ -209,35 +228,16 @@ export function ProvisionDialog({
     retryIds.current = null;
     setSelected(seedSelection(plan.items, only));
   }, [plan, phase]);
-  const recoveredRun =
-    planState?.phase === "planned" &&
-    planState.pendingOperationId !== undefined &&
-    operation !== undefined &&
-    operation.kind === "provision" &&
-    operation.clientOperationId === planState.pendingOperationId &&
-    operationShownOnHost(operation, row);
-  const reporting = phase === "running" || recoveredRun || (initialView === "operation" && view !== "plan");
-  const reinspectDisabled = phase === "planning" || (phase === "planned" && planState?.submitting === true);
-  useEffect(() => {
-    if (!reporting || operation !== undefined) return;
-    let cancelled = false;
-    setOperationChecked(false);
-    void hostOpsStore
-      .getState()
-      .loadLatestOperation({ name, generation: row.generation, incarnationId: row.incarnationId })
-      .finally(() => {
-        if (!cancelled) setOperationChecked(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [reporting, operation, name, row.generation, row.incarnationId]);
-  const activeOperation = operation !== undefined && operation.gone !== true && !operationStateSettled(operation.state);
+  const reinspectDisabled =
+    phase === "connecting" || phase === "planning" || (phase === "planned" && planState?.submitting === true);
+  const activeOperation =
+    matchingOperation !== undefined &&
+    matchingOperation.gone !== true &&
+    !operationStateSettled(matchingOperation.state);
   function close() {
     const current = hostOpsStore.getState().provisionPlans[name];
-    const settled = operation !== undefined && operationStateSettled(operation.state);
-    const activeRun = current?.phase === "running" || recoveredRun;
-    if (current !== undefined && (!activeRun || settled)) hostOpsStore.getState().discardProvisionPlan(name);
+    const settled = matchingOperation !== undefined && operationStateSettled(matchingOperation.state);
+    if (current !== undefined && (!submittedRun || settled)) hostOpsStore.getState().discardProvisionPlan(name);
     onClose();
   }
   function reinspect() {
@@ -268,46 +268,23 @@ export function ProvisionDialog({
     setView("plan");
     void hostOpsStore.getState().planProvision(name);
   }
-  function operationBody(): ReactNode {
-    if (operation === undefined) {
-      if (!operationChecked) return <Loader label={`Loading ${name}'s provision operation…`} />;
-      return (
-        <InlineNotice
-          tone="neutral"
-          data-testid="provision-operation-missing"
-          action={
-            <Button
-              size="sm"
-              data-testid="provision-replan"
-              onClick={() => {
-                setView("plan");
-                void hostOpsStore.getState().planProvision(name);
-              }}
-            >
-              Plan a new provision
-            </Button>
-          }
-        >
-          No provision operation is recorded for {name}. Plan a new provision to inspect its configuration.
-        </InlineNotice>
-      );
-    }
-    const provision = operation.provision;
-    const inFlight = operation.gone !== true && !operationStateSettled(operation.state);
+  function operationBody(activeOp: HostOperationRef): ReactNode {
+    const provision = activeOp.provision;
+    const inFlight = activeOp.gone !== true && !operationStateSettled(activeOp.state);
     const progressCounts = new Map<string, number>();
     return (
       <div className={CLASS.body}>
         <div className={CLASS.summary}>
-          <Chip tone={OPERATION_TONES[operation.state] ?? "attention"}>{operation.state}</Chip>
+          <Chip tone={OPERATION_TONES[activeOp.state] ?? "attention"}>{activeOp.state}</Chip>
           {provision !== undefined &&
             COUNT_ROWS.map(([key, chipTone, label]) =>
               provision[key] > 0 ? <Chip key={key} tone={chipTone}>{`${provision[key]} ${label}`}</Chip> : null,
             )}
         </div>
         {inFlight && <Loader label={`Provisioning ${name}…`} />}
-        {operation.progress.length > 0 && (
+        {activeOp.progress.length > 0 && (
           <ul className={CLASS.progress}>
-            {operation.progress.map((entry) => {
+            {activeOp.progress.map((entry) => {
               const base = `${entry.ts}:${entry.message}`;
               const count = (progressCounts.get(base) ?? 0) + 1;
               progressCounts.set(base, count);
@@ -436,7 +413,7 @@ export function ProvisionDialog({
     );
   }
   let body: ReactNode;
-  if (reporting) body = operationBody();
+  if (reporting && matchingOperation !== undefined) body = operationBody(matchingOperation);
   else if (planState === undefined) body = <Loader label={`Inspecting ${name}'s configuration…`} />;
   else {
     switch (planState.phase) {
@@ -471,7 +448,7 @@ export function ProvisionDialog({
         break;
     }
   }
-  const provision = operation?.provision;
+  const provision = matchingOperation?.provision;
   const footer = reporting ? (
     <div className={CLASS.footerActions}>
       {!activeOperation && provision !== undefined && provision.failed > 0 && (
@@ -508,8 +485,8 @@ export function ProvisionDialog({
           verificationUrl={signIn.verificationUrl}
           intervalSeconds={signIn.intervalSeconds}
           host={name}
-          onCancel={() => setSignIn(null)}
-          onSuccess={() => setSignIn(null)}
+          onCancel={closeSignIn}
+          onSuccess={closeSignIn}
           onRestart={() => void startSignIn(signIn.instanceName)}
         />
       )}
