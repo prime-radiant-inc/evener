@@ -212,6 +212,14 @@ These are advertisement views, not the runtime catalog: lookup retains every
 known winner for runtime validation and authorization. Neither hiding nor
 advertising a skill grants permissions or establishes activation history.
 
+A skill with `disable-model-invocation: true` never appears in
+`<skill-catalog>`, so post-install verification cannot rely on the catalog or
+on in-session model invocation: `use_skill` refuses a fresh model-route
+activation of it, and only a server-created user slash or selection grants
+ordinary authorization, so an agent session cannot slash-test the skill on its
+own. Verify the installed source by reading its `SKILL.md` frontmatter on disk
+or through full metadata inspection.
+
 ### Activation identity and persistence
 
 Lifecycle metadata records future ordinary activations only. Existing sessions

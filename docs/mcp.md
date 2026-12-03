@@ -69,6 +69,10 @@ merge individual fields:
 3. Files passed through repeatable `--mcp-config` options, in order.
 4. Repeatable `--mcp` inline specifications.
 
+Outside any Git repository, a session has no project `.evener/mcp.json` layer and
+loads the global (`$XDG_CONFIG_HOME/evener/mcp.json`), CLI (`--mcp-config` and
+`--mcp`), and plugin MCP configurations.
+
 Inline syntax is `--mcp 'name:command args...'`. It splits arguments on whitespace,
 not shell quoting; use a JSON file for paths or arguments containing spaces.
 A missing global or project file is normal. Malformed global or project layers
