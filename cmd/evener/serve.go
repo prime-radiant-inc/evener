@@ -516,11 +516,13 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			return fmt.Errorf("cannot determine working directory: %w", err)
 		}
 	}
-	// Reclaim stale scratch for the caller's directory before any resume work,
-	// so a resume that fails still cleans the directory serve was started in.
-	reclaimedWd := wd
-	if deps.reclaimScratch != nil {
-		deps.reclaimScratch(wd)
+	// The caller's directory is only the fallback: a resume that selects a
+	// different workspace must sweep that one alone, once.
+	callerWd := wd
+	reclaimScratch := func(dir string) {
+		if deps.reclaimScratch != nil {
+			deps.reclaimScratch(dir)
+		}
 	}
 	seedMarketplaces := deps.seedMarketplaces
 	if seedMarketplaces == nil {
@@ -564,11 +566,13 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		resolution, metaErr := resolveResumeBucketAndMeta(deps.resolveMeta, sd, *lf.resume, *lf.resumeLast,
 			*lf.resume != "" && !*lf.resumeLast && !stateDirExplicit)
 		if metaErr != nil {
+			reclaimScratch(callerWd)
 			return metaErr
 		}
 		resumedMeta, sd = resolution.meta, resolution.stateDir
 		wd, project, err = adoptResumedWorkingDir(resolution, *lf.workDir, wd, project)
 		if err != nil {
+			reclaimScratch(callerWd)
 			return err
 		}
 		// An implicit --resume-last that lands on a delegate resolves to the
@@ -582,12 +586,11 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		// Refuse a bare delegate resume before any session is reserved (#4442);
 		// refuseBareDelegateResume carries the rationale.
 		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
+			reclaimScratch(callerWd)
 			return err
 		}
 	}
-	if deps.reclaimScratch != nil && wd != reclaimedWd {
-		deps.reclaimScratch(wd)
-	}
+	reclaimScratch(wd)
 	resumeProvider := ""
 	resumeModel := ""
 	if resuming {

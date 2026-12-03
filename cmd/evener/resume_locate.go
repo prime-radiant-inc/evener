@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"primeradiant.com/evener/agent/doctor"
@@ -90,6 +91,11 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 			return "", identifier.Project{}, fmt.Errorf(
 				"resumed session %s records no working directory; pass --dir <path> to choose one", resolution.meta.ID)
 		}
+		if !filepath.IsAbs(homeDir) {
+			return "", identifier.Project{}, fmt.Errorf(
+				"resumed session %s records the relative working directory %q; pass --dir <path> to choose one",
+				resolution.meta.ID, homeDir)
+		}
 		if info, err := os.Stat(homeDir); err != nil || !info.IsDir() {
 			return "", identifier.Project{}, fmt.Errorf(
 				"resumed session %s was saved in %s, which is no longer an existing directory; pass --dir <path> to choose one",
@@ -97,6 +103,13 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 		}
 		wd = homeDir
 	}
-	project, _ = identifier.ResolveProject(homeDir)
+	// A relative home names no directory on its own, and ResolveProject would
+	// resolve it against the caller's current directory — the unrelated project
+	// this adoption exists to keep out of the resumed bucket.
+	if filepath.IsAbs(homeDir) {
+		project, _ = identifier.ResolveProject(homeDir)
+	} else {
+		project = identifier.Project{}
+	}
 	return wd, project, nil
 }

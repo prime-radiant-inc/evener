@@ -83,7 +83,7 @@ type resumeCapture struct {
 	workingDir string
 	project    identifier.Project
 	stateDir   string
-	reclaimed  string
+	reclaimed  []string
 }
 
 func captureRestore(capture *resumeCapture) func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
@@ -115,7 +115,7 @@ func runServeCrossBucket(t *testing.T, args []string, cwd string, capture *resum
 		deps.restoreSession = unreachableRestore(t)
 	} else {
 		deps.restoreSession = captureRestore(capture)
-		deps.reclaimScratch = func(dir string) { capture.reclaimed = dir }
+		deps.reclaimScratch = func(dir string) { capture.reclaimed = append(capture.reclaimed, dir) }
 	}
 	base := []string{"--model", "openai/gpt-test", "--addr", "127.0.0.1:0", "--run-dir", t.TempDir()}
 	return runServeWithDeps(append(base, args...), deps)
@@ -186,8 +186,8 @@ func TestServeResumeResolvesSessionInSiblingBucket(t *testing.T) {
 		t.Errorf("resumed working dir = %q, want the session's home %q", capture.workingDir, home.projectA)
 	}
 	requireForeignProject(t, capture)
-	if capture.reclaimed != home.projectA {
-		t.Errorf("scratch reclaim ran for %q, want the finalized working dir %q", capture.reclaimed, home.projectA)
+	if len(capture.reclaimed) != 1 || capture.reclaimed[0] != home.projectA {
+		t.Errorf("scratch reclaim ran for %v, want exactly the finalized working dir %q", capture.reclaimed, home.projectA)
 	}
 }
 
@@ -555,5 +555,89 @@ func TestServeResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	}
 	if len(reclaimed) != 1 || reclaimed[0] != home.projectB {
 		t.Errorf("scratch reclaim ran for %v, want the caller directory %q even though resume failed", reclaimed, home.projectB)
+	}
+}
+
+// TestResumeResolvesSessionWithOnlyMetadata pins the sweep's session marker:
+// restore recreates a missing transcript, so surviving metadata alone must
+// make a cross-bucket session resumable.
+func TestResumeResolvesSessionWithOnlyMetadata(t *testing.T) {
+	home := newCrossBucketHome(t)
+	metaOnlyID := identifier.MustNewSessionID()
+	seedCrossBucketSession(t, home.bucketA, metaOnlyID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+	if err := os.Remove(schema.SessionTranscriptPath(home.bucketA, metaOnlyID)); err != nil {
+		t.Fatalf("remove session transcript: %v", err)
+	}
+
+	t.Run("serve", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runServeCrossBucket(t, []string{"--resume", metaOnlyID}, home.projectB, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("serve --resume of a metadata-only session = %v, want the restore fixture", err)
+		}
+		if capture.workingDir != home.projectA {
+			t.Errorf("resumed working dir = %q, want the session's home %q", capture.workingDir, home.projectA)
+		}
+	})
+	t.Run("run", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runCrossBucket(t, runConfig{resume: metaOnlyID}, home.projectB, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("run --resume of a metadata-only session = %v, want the restore fixture", err)
+		}
+		if capture.workingDir != home.projectA {
+			t.Errorf("resumed working dir = %q, want the session's home %q", capture.workingDir, home.projectA)
+		}
+	})
+}
+
+// TestResumeRefusesRelativeRecordedHomeWithoutDir pins that a recorded
+// relative working directory can never silently become the caller's current
+// directory when a session is resumed from another project.
+func TestResumeRefusesRelativeRecordedHomeWithoutDir(t *testing.T) {
+	home := newCrossBucketHome(t)
+	relativeID := identifier.MustNewSessionID()
+	seedCrossBucketSession(t, home.bucketA, relativeID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: "."}
+	})
+
+	t.Run("serve", func(t *testing.T) {
+		err := runServeCrossBucket(t, []string{"--resume", relativeID}, home.projectB, nil)
+		if err == nil {
+			t.Fatal("serve --resume adopted a relative recorded working directory")
+		}
+		requireNames(t, err, `"."`, "--dir")
+	})
+	t.Run("run", func(t *testing.T) {
+		err := runCrossBucket(t, runConfig{resume: relativeID}, home.projectB, nil)
+		if err == nil {
+			t.Fatal("run --resume adopted a relative recorded working directory")
+		}
+		requireNames(t, err, `"."`, "--dir")
+	})
+}
+
+// TestResumeKeepsZeroProjectForRelativeRecordedHomeWithDir pins that an
+// explicit --dir wins the working directory while the untrustworthy relative
+// home contributes no project identity at all.
+func TestResumeKeepsZeroProjectForRelativeRecordedHomeWithDir(t *testing.T) {
+	home := newCrossBucketHome(t)
+	relativeID := identifier.MustNewSessionID()
+	seedCrossBucketSession(t, home.bucketA, relativeID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: "."}
+	})
+
+	capture := &resumeCapture{}
+	err := runServeCrossBucket(t, []string{"--dir", home.projectB, "--resume", relativeID}, home.projectB, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("serve --dir B --resume of a relative-home session = %v, want the restore fixture", err)
+	}
+	if capture.workingDir != home.projectB {
+		t.Errorf("resumed working dir = %q, want the explicit --dir %q", capture.workingDir, home.projectB)
+	}
+	if capture.project.ID != "" {
+		t.Errorf("restored project = %q, want zero: a relative recorded home cannot name a project", capture.project.ID)
 	}
 }

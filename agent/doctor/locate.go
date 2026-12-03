@@ -44,15 +44,18 @@ func Locate(stateBase, selector string) (Paths, error) {
 	}
 
 	if sel.projectID != "" {
-		return locateInBucket(buckets, stateRoot, sel)
+		return locateInBucket(buckets, stateRoot, sel, sessionInBucket)
 	}
 	return locateAcrossBuckets(buckets, stateRoot, sel)
 }
 
-// LocateAll returns every bucket that holds the bare selector, in bucket order.
-// It shares Locate's enumeration and symlink policy. A caller that must render
-// its own ambiguity message uses it instead of parsing Locate's error, whose
-// proj:<project-id>:<sid> hint does not fit every selector grammar.
+// LocateAll returns every bucket that can restore the bare selector, in bucket
+// order. It shares Locate's enumeration and symlink policy, and matches on the
+// session metadata rather than the transcript: restore recreates a missing
+// transcript, so metadata is the durable marker of a resumable session. A
+// caller that must render its own ambiguity message uses it instead of parsing
+// Locate's error, whose proj:<project-id>:<sid> hint does not fit every
+// selector grammar.
 func LocateAll(stateBase, selector string) ([]Paths, error) {
 	sel, err := parseSelector(selector)
 	if err != nil {
@@ -63,13 +66,13 @@ func LocateAll(stateBase, selector string) ([]Paths, error) {
 		return nil, err
 	}
 	if sel.projectID != "" {
-		paths, err := locateInBucket(buckets, stateRoot, sel)
+		paths, err := locateInBucket(buckets, stateRoot, sel, sessionResumableInBucket)
 		if err != nil {
 			return nil, err
 		}
 		return []Paths{paths}, nil
 	}
-	found := bucketsHolding(buckets, sel.sid)
+	found := bucketsHolding(buckets, sel.sid, sessionResumableInBucket)
 	matches := make([]Paths, 0, len(found))
 	for _, b := range found {
 		matches = append(matches, pathsFor(b, sel.sid))
@@ -81,9 +84,9 @@ func LocateAll(stateBase, selector string) ([]Paths, error) {
 // bucket. A project id that names no enumerated bucket is an explicit
 // not-found error carrying the state root and the scan breadth — never a
 // silent empty result.
-func locateInBucket(buckets []bucket, stateRoot string, sel selector) (Paths, error) {
+func locateInBucket(buckets []bucket, stateRoot string, sel selector, holds func(bucket, string) bool) (Paths, error) {
 	if b, ok := bucketByProjectID(buckets, sel.projectID); ok {
-		if !sessionInBucket(b, sel.sid) {
+		if !holds(b, sel.sid) {
 			return Paths{}, fmt.Errorf("session %s not found in project %s under %s", sel.sid, sel.projectID, stateRoot)
 		}
 		return pathsFor(b, sel.sid), nil
@@ -105,7 +108,7 @@ func bucketByProjectID(buckets []bucket, projectID string) (bucket, bool) {
 // locateAcrossBuckets resolves a bare <sid> (or local:<sid>) by searching every
 // bucket; a sid present in more than one bucket is reported as ambiguous.
 func locateAcrossBuckets(buckets []bucket, stateRoot string, sel selector) (Paths, error) {
-	found := bucketsHolding(buckets, sel.sid)
+	found := bucketsHolding(buckets, sel.sid, sessionInBucket)
 	switch len(found) {
 	case 0:
 		return Paths{}, fmt.Errorf("session %s not found %s", sel.sid, scannedUnder(stateRoot, len(buckets)))
@@ -122,12 +125,12 @@ func locateAcrossBuckets(buckets []bucket, stateRoot string, sel selector) (Path
 	}
 }
 
-// bucketsHolding returns the buckets whose transcript file holds sid, in bucket
-// order.
-func bucketsHolding(buckets []bucket, sid string) []bucket {
+// bucketsHolding returns the buckets whose session marker satisfies holds, in
+// bucket order.
+func bucketsHolding(buckets []bucket, sid string, holds func(bucket, string) bool) []bucket {
 	var found []bucket
 	for _, b := range buckets {
-		if sessionInBucket(b, sid) {
+		if holds(b, sid) {
 			found = append(found, b)
 		}
 	}
@@ -251,6 +254,16 @@ func sessionInBucket(b bucket, sid string) bool {
 		return false
 	}
 	return fileExists(schema.SessionTranscriptPath(b.dir, sid))
+}
+
+// sessionResumableInBucket reports whether the bucket holds the metadata a
+// restore needs. A session whose transcript is gone still restores from this
+// metadata into empty history, so a resume sweep must find it.
+func sessionResumableInBucket(b bucket, sid string) bool {
+	if identifier.ValidateSessionID(sid) != nil {
+		return false
+	}
+	return fileExists(schema.SessionMetaPath(b.dir, sid))
 }
 
 func isDir(path string) bool {
