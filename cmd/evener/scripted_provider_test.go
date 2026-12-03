@@ -30,6 +30,9 @@ func requireLiveOpenAI(t *testing.T) {
 
 type scriptedProvider struct {
 	name string
+	// listing is the live model roster this adapter answers with, for the
+	// paths that enumerate an instance's models.
+	listing []registry.Model
 
 	mu         sync.Mutex
 	requests   []llm.Request
@@ -39,6 +42,10 @@ type scriptedProvider struct {
 }
 
 func (p *scriptedProvider) Name() string { return p.name }
+
+func (p *scriptedProvider) LiveModels(context.Context) ([]registry.Model, error) {
+	return p.listing, nil
+}
 
 func (p *scriptedProvider) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	_ = ctx

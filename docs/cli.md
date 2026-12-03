@@ -57,7 +57,7 @@ evener --resume SESSION_ID --timeout 2m 'Continue and report what remains.'
 evener --resume-with SESSION_ID --timeout 2m 'Review the earlier findings independently.'
 ```
 
-Replace `SESSION_ID` with an ID from the listing. `--resume` continues the saved session; `--resume-with` creates a new session using the old context. `--resume-last` selects the most recent session. Use explicit IDs in scripts to avoid resuming unrelated work. Plugin selection cannot be changed with `--resume` or `--resume-last`; `--ask-responder` cannot be combined with any resume mode.
+Replace `SESSION_ID` with an ID from the listing; `--list-sessions` prints each session's saved `provider/model`. `--resume` continues the saved session and reuses its saved `provider/model` when `--model` is omitted; `--resume-with` creates a new session using the old context. `--resume-last` selects the most recent session. Use explicit IDs in scripts to avoid resuming unrelated work. Plugin selection cannot be changed with `--resume` or `--resume-last`; `--ask-responder` cannot be combined with any resume mode.
 
 ## Commands
 

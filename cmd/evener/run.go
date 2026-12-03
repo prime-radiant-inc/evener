@@ -337,8 +337,10 @@ func run(ctx context.Context, cfg runConfig) error {
 		profileCtx = llm.WithAPILogContext(ctx, meta.ID)
 	}
 	profile, startupListing, err := buildInitialProfile(profileCtx, client, modelRef, cfg.outputSchema, profileLaunch{
-		resuming:      meta != nil,
-		selectedModel: strings.TrimSpace(cfg.model) != "",
+		resuming:       meta != nil,
+		selectedModel:  strings.TrimSpace(cfg.model) != "",
+		resumeProvider: resumeProvider,
+		resumeModel:    resumeModel,
 	})
 	if err != nil {
 		return err
@@ -470,7 +472,9 @@ func run(ctx context.Context, cfg runConfig) error {
 			// after that with no session built to own it. The scratch still
 			// belongs to the session, so only its lease is released.
 			_ = env.EndSessionScratch()
-			return fmt.Errorf("restore session: %w", err)
+			return withSavedModelHint(client, fmt.Errorf("restore session: %w", err),
+				strings.TrimSpace(cfg.model) != "",
+				cmdutil.ModelRef{Provider: resumeProvider, Model: resumeModel})
 		}
 		if resumeWithChildID != "" {
 			resumeWithCommitted = true
@@ -704,7 +708,7 @@ func listSessions(cfg runConfig, stateDir string) error {
 			branch = "-"
 		}
 		fmt.Fprintf(cfg.stdout, "%s  %-16s  %-20s  %-20s  turns=%d\n", //nolint:errcheck
-			m.ID, m.Model, branch, m.UpdatedAt.Format("2006-01-02 15:04:05"), m.TurnCount)
+			m.ID, cmdutil.ModelRef{Provider: m.ProfileID, Model: m.Model}.Qualified(), branch, m.UpdatedAt.Format("2006-01-02 15:04:05"), m.TurnCount)
 	}
 	return nil
 }
