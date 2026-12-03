@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -44,11 +45,13 @@ func TestRunResumeModelRefusalNamesSavedModel(t *testing.T) {
 	}
 	mainWithDeps(deps)
 
-	var hinted *resumeModelHintError
-	if !errors.As(got, &hinted) {
-		t.Fatalf("resume refusal = %v, want the saved-model hint", got)
+	if got == nil {
+		t.Fatal("resume refusal = nil, want an error naming the saved model")
 	}
-	if hinted.saved != saved {
-		t.Fatalf("hinted saved model = %+v, want %+v", hinted.saved, saved)
+	if want := saved.Qualified(); !strings.Contains(got.Error(), want) {
+		t.Fatalf("resume refusal = %q, want the saved %s hint", got.Error(), want)
+	}
+	if _, ok := errors.AsType[*llm.ModelNotAvailableError](got); !ok {
+		t.Fatalf("resume refusal = %v, want the typed refusal to stay reachable", got)
 	}
 }

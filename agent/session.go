@@ -2286,11 +2286,15 @@ func (s *Session) resolveModelSwitchProfile(base *provider.Profile, target model
 			var err error
 			resolved, err = s.resolveProfile(target.ref())
 			if err != nil {
-				// The target names its instance, so a refusal here can name the
-				// other configured instances that serve the model.
-				if target.explicit() {
-					err = s.client.CodexRosterRefusal(target.provider, target.model, nil, err)
+				// The ref may qualify its instance instead of passing it
+				// separately, so the refusal names alternatives for whichever
+				// instance the resolver was asked about.
+				ref := registry.ParseRef(target.ref())
+				instance := ref.Instance
+				if instance == "" {
+					instance = s.client.DefaultProvider()
 				}
+				err = s.client.CodexRosterRefusal(instance, ref.Model, nil, err)
 				return nil, false, err
 			}
 		}
