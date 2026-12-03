@@ -8,19 +8,33 @@ The implementation lives in `agent/session_namer.go`.
 ## What generates a name
 
 One structured-output LLM call, not an agent and not a subagent. The call is
-handed a single source of text and returns JSON matching a small schema:
+handed a single source of text and returns JSON matching a small schema. First
+naming, and compaction naming before any title exists, answers a required name:
 
 ```json
 { "name": "Fix Flaky Parser Test" }
 ```
 
+When a compaction refresh already has a title, it answers whether the session's
+goal changed instead:
+
+```json
+{ "changed": false, "name": "" }
+```
+
+The replacement title is only meaningful when `changed` is true; an unchanged
+refresh replies with `changed: false` and an empty `name`.
+
 The system prompt asks for the session's overarching goal in 2–6 words, at most
 60 characters, Title Case, with no ending punctuation and no quotes or markdown.
-The schema enforces `{name: string, minLength: 1, maxLength: 60}` and forbids
-additional properties, so a malformed reply is rejected rather than persisted.
-The generated title is then sanitized (`sanitizeSessionName`, same file): trimmed,
-collapsed to one line, stripped of wrapping quotes and trailing punctuation, and
-truncated at the 60-character cap.
+The first-naming schema enforces `{name: string, minLength: 1, maxLength: 60}`
+and forbids additional properties, so a malformed reply is rejected rather than
+persisted. The compaction-refresh schema requires both `changed` (boolean) and
+`name` (`maxLength: 60`, empty allowed) and forbids additional properties; both
+properties are required because strict structured-output modes reject optional
+ones. The generated title is then sanitized (`sanitizeSessionName`, same file):
+trimmed, collapsed to one line, stripped of wrapping quotes and trailing
+punctuation, and truncated at the 60-character cap.
 
 ## When naming runs
 
@@ -32,10 +46,12 @@ session waits for them:
   the session has no name and no naming attempt is already in flight.
 - **Compaction refresh.** A `SUMMARY` or `CHECKPOINT` turn launches a refresh
   (`launchCompactionNamerGated`, from the compaction-turn effect). The existing
-  title is passed into the prompt so the model keeps a goal-level title unless
-  the checkpoint shows the goal changed. A refresh launched before a newer fold
-  published is dropped at completion, so a late async namer cannot overwrite a
-  name derived from newer history.
+  title is passed into the prompt, and the refresh keeps it unless the model
+  reports a genuinely changed goal: `changed: false`, an empty replacement, or a
+  case-insensitive repeat of the current title leaves the title untouched,
+  emits no name-changed event, and triggers no autosave. A refresh launched
+  before a newer fold published is dropped at completion, so a late async namer
+  cannot overwrite a name derived from newer history.
 
 Steering messages, system reminders, and tool output never trigger naming. A
 subagent (`IsSubagent`) has its task brief as its original prompt and names from

@@ -290,7 +290,7 @@ func TestSessionNameFromCompactionTurn_SendsCurrentTitleToLLM(t *testing.T) {
 		if !strings.Contains(joined, "Current title: Fix Parser Crashes") {
 			t.Errorf("naming request missing current title: %q", joined)
 		}
-		return llm.Response{Message: llm.Assistant(`{"name":"Fix Parser Crashes"}`)}
+		return llm.Response{Message: llm.Assistant(`{"changed":false,"name":""}`)}
 	})
 	client := llm.NewClient()
 	client.Register(adapter)

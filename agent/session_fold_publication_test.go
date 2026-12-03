@@ -31,6 +31,23 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+// namerRefreshResponse builds a session-namer answer valid for whichever
+// schema the request carries: a compaction refresh of an existing title
+// carries changed plus name, while first-time naming carries name alone.
+func namerRefreshResponse(req llm.Request, name string) string {
+	refresh := false
+	if req.ResponseFormat != nil {
+		props, _ := req.ResponseFormat.JSONSchema["properties"].(map[string]any)
+		_, refresh = props["changed"]
+	}
+	if refresh {
+		body, _ := json.Marshal(map[string]any{"changed": name != "", "name": name})
+		return string(body)
+	}
+	body, _ := json.Marshal(map[string]string{"name": name})
+	return string(body)
+}
+
 // seedOrphanedToolCallHistory replaces s.history with a short history whose
 // final assistant turn carries a tool call with no recorded result, so the
 // next prepareModelRequestWithError must run orphaned-tool-result repair.
@@ -1036,17 +1053,17 @@ func TestFoldPublication_NamerCompletingAfterNewerFoldFlushDoesNotOverride(t *te
 		// B's checkpoint carries A's summary forward; checkpoint naming
 		// still answers empty, whatever summaries it carries.
 		case strings.Contains(reqText.String(), "[CONTEXT CHECKPOINT]"):
-			return llm.Response{Message: llm.Assistant(`{"name":""}`)}
+			return llm.Response{Message: llm.Assistant(namerRefreshResponse(req, ""))}
 		case strings.Contains(reqText.String(), "fold A summary"):
 			aParked.Do(func() {
 				close(aNamerIn)
 				<-releaseANamer
 			})
-			return llm.Response{Message: llm.Assistant(`{"name":"name-A"}`)}
+			return llm.Response{Message: llm.Assistant(namerRefreshResponse(req, "name-A"))}
 		case strings.Contains(reqText.String(), "fold B summary"):
-			return llm.Response{Message: llm.Assistant(`{"name":"name-B"}`)}
+			return llm.Response{Message: llm.Assistant(namerRefreshResponse(req, "name-B"))}
 		default:
-			return llm.Response{Message: llm.Assistant(`{"name":""}`)}
+			return llm.Response{Message: llm.Assistant(namerRefreshResponse(req, ""))}
 		}
 	}})
 	updateSessionTestConfig(s, func(cfg *testConfig) { cfg.namerClient = namerClient })
@@ -1351,7 +1368,7 @@ func TestFoldPublication_NamerGateEvaluationRacesPublication(t *testing.T) {
 				<-releaseANamer
 			})
 		}
-		return llm.Response{Message: llm.Assistant(`{"name":"gate-race-name"}`)}
+		return llm.Response{Message: llm.Assistant(namerRefreshResponse(req, "gate-race-name"))}
 	}})
 	updateSessionTestConfig(s, func(cfg *testConfig) { cfg.namerClient = namerClient })
 
