@@ -51,6 +51,20 @@ Design documentation for the web hub (`cmd/evener-hub`).
   keybinding system). The multi-pane one is still named as source of truth by
   its implementation plan.
 
+## Rail working indicator and row summaries
+
+A rail row spins its StatusDot's `--alive` ring for an active turn, a running
+background shell job (`running_job_count` above zero, which keeps an idle
+session spinning between turns), or a top-level row's live subagent tally.
+Failed is red; a pending question, approval, or restart need outranks work and
+shows the amber Needs-you dot, and a warning yields to work unless it also
+carries a question. A Live row's `RailWhy` line names a usage-limit wait, then
+running subagents, running job intent or command, and state word. The idle or
+ended HoverCard shows `last_message`, the opening of the last agent message
+(including a reply to a background job notification), after any question,
+approval, or failure title. [Session activity](../product/session-activity.md)
+has the full precedence.
+
 ## New session and first-run provider setup
 
 The New session form keeps its working-directory and task drafts while provider
