@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -330,5 +331,210 @@ func TestUsagelimitMessageEmpty(t *testing.T) {
 	}
 	if strings.TrimSpace(lead) == "" || lead[0] == ' ' || lead[0] == '(' {
 		t.Fatalf("message %q has no headline before its details", msg)
+	}
+}
+
+// Google's free-tier zero-quota 429. The message is deliberately the generic
+// transient wording so only the structured QuotaFailure detail can classify it.
+const googleZeroQuotaQuotaFailureBody = `{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests","quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"0"}]}]}}`
+
+// The same shape with a transient per-minute allowance still remaining.
+const googleNonzeroQuotaFailureBody = `{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/generate_content_paid_tier_requests","quotaId":"GenerateRequestsPerMinutePerProjectPerModel","quotaValue":"60"}]}]}}`
+
+// A generic RESOURCE_EXHAUSTED throttle: violations name no quotaValue at all.
+const googleQuotavaluelessFailureBody = `{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/generate_content_requests","quotaId":"GenerateRequestsPerMinutePerProjectPerModel"}]}]}}`
+
+// Google's generic transient throttle, without any details.
+const googleTransientResourceExhaustedBody = `{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}`
+
+func assertQuotaExceeded(t *testing.T, err error) {
+	t.Helper()
+	var le Error
+	if !errors.As(err, &le) {
+		t.Fatalf("not an llm.Error: %T %v", err, err)
+	}
+	if got := Kind(err); got != KindQuotaExceeded {
+		t.Fatalf("Kind = %v, want KindQuotaExceeded (%v)", got, err)
+	}
+	if le.Retryable() {
+		t.Fatalf("Retryable = true, want false: a spent quota must not be retried (%v)", err)
+	}
+	if got := Classify(err); got != ErrorClassPermanent {
+		t.Fatalf("Classify = %v, want ErrorClassPermanent", got)
+	}
+	if reset, ok := UsageLimitResetAt(err); ok {
+		t.Fatalf("UsageLimitResetAt = %v, want none: a zero quota has no reset to wait for", reset)
+	}
+}
+
+func TestGoogleZeroQuotaQuotaFailureIsQuotaExceeded(t *testing.T) {
+	t.Parallel()
+	bodies := []struct {
+		name string
+		body string
+	}{
+		{"string zero", googleZeroQuotaQuotaFailureBody},
+		{"numeric zero", strings.Replace(googleZeroQuotaQuotaFailureBody, `"quotaValue":"0"`, `"quotaValue":0`, 1)},
+		{"bare detail type", strings.Replace(googleZeroQuotaQuotaFailureBody, `"@type":"type.googleapis.com/google.rpc.QuotaFailure"`, `"@type":"QuotaFailure"`, 1)},
+	}
+	for _, tc := range bodies {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := rawBody(t, tc.body)
+			limit, ok := parseUsageLimit(raw, time.Unix(1785000000, 0))
+			if !ok {
+				t.Fatal("parseUsageLimit reported no usage limit, want the zero-quota QuotaFailure")
+			}
+			if !limit.resetsAt.IsZero() {
+				t.Fatalf("resetsAt = %v, want zero", limit.resetsAt)
+			}
+			assertQuotaExceeded(t, ErrorFromHTTPStatus("google", 429, "generateContent failed", raw, nil))
+		})
+	}
+}
+
+// LunaRoute and other OpenAI-compatible gateways may forward only the message:
+// Google's zero-quota wording must classify without any structured detail.
+func TestGoogleZeroQuotaMessageFallbacks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "spent plan wording",
+			body: `{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED"}}`,
+		},
+		{
+			name: "free-tier zero limit wording",
+			body: `{"error":{"code":429,"message":"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0","status":"RESOURCE_EXHAUSTED"}}`,
+		},
+		{
+			name: "gateway-forwarded rate limit type",
+			body: `{"error":{"type":"rate_limit_error","message":"You exceeded your current quota, please check your plan and billing details."}}`,
+		},
+		{
+			name: "spent plan wording with forwarded reset",
+			body: `{"error":{"type":"rate_limit_error","message":"You exceeded your current quota, please check your plan and billing details.","resets_at":1785258150,"resets_in_seconds":3600}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assertQuotaExceeded(t, ErrorFromHTTPStatus("google", 429, "generateContent failed", rawBody(t, tc.body), nil))
+		})
+	}
+}
+
+// A rolling-window plan rejection names usage_limit_reached and carries an
+// explicit reset. Spent-plan prose alone must not strip that reset window.
+func TestUsageLimitReachedKeepsResetDespiteQuotaWording(t *testing.T) {
+	t.Parallel()
+	const body = `{"error":{"type":"usage_limit_reached","message":"You exceeded your current quota, please check your plan and billing details.","resets_in_seconds":3600}}`
+	err := ErrorFromHTTPStatus("openai", 429, "responses.create(stream) failed", rawBody(t, body), nil)
+	if got := Kind(err); got != KindQuotaExceeded {
+		t.Fatalf("Kind = %v, want KindQuotaExceeded (%v)", got, err)
+	}
+	reset, ok := UsageLimitResetAt(err)
+	if !ok || reset.IsZero() {
+		t.Fatalf("UsageLimitResetAt = (%v, %v), want the provider's rolling reset", reset, ok)
+	}
+}
+
+// A QuotaFailure that names a nonzero allowance is a transient throttle, not a
+// spent account, and must keep the rate-limit wall budget.
+func TestGoogleQuotaFailureWithNonzeroValueStaysRateLimit(t *testing.T) {
+	t.Parallel()
+	err := ErrorFromHTTPStatus("google", 429, "generateContent failed", rawBody(t, googleNonzeroQuotaFailureBody), nil)
+	if got := Kind(err); got != KindRateLimit {
+		t.Fatalf("Kind = %v, want KindRateLimit (%v)", got, err)
+	}
+	var le Error
+	if !errors.As(err, &le) {
+		t.Fatalf("not an llm.Error: %T", err)
+	}
+	if !le.Retryable() {
+		t.Fatalf("Retryable = false, want true for a nonzero allowance")
+	}
+	if got := Classify(err); got != ErrorClassRetryable {
+		t.Fatalf("Classify = %v, want ErrorClassRetryable", got)
+	}
+}
+
+// A non-empty violations list with no quotaValue field describes a transient
+// RPM/TPM throttle and must fall through to the message patterns.
+func TestGoogleQuotaFailureWithoutQuotaValueStaysRateLimit(t *testing.T) {
+	t.Parallel()
+	err := ErrorFromHTTPStatus("google", 429, "generateContent failed", rawBody(t, googleQuotavaluelessFailureBody), nil)
+	if got := Kind(err); got != KindRateLimit {
+		t.Fatalf("Kind = %v, want KindRateLimit (%v)", got, err)
+	}
+}
+
+// One nonzero violation disqualifies the zero-quota reading even when another
+// violation reports zero.
+func TestGoogleQuotaFailureMixedQuotaValuesStaysRateLimit(t *testing.T) {
+	t.Parallel()
+	bodies := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "one detail",
+			body: `{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaValue":"0"},{"quotaValue":"60"}]}]}}`,
+		},
+		{
+			name: "two details",
+			body: `{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaValue":"0"}]},{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaValue":"60"}]}]}}`,
+		},
+	}
+	for _, tc := range bodies {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := ErrorFromHTTPStatus("google", 429, "generateContent failed", rawBody(t, tc.body), nil)
+			if got := Kind(err); got != KindRateLimit {
+				t.Fatalf("Kind = %v, want KindRateLimit (%v)", got, err)
+			}
+		})
+	}
+}
+
+// The generic RESOURCE_EXHAUSTED throttle pinned by the google provider tests
+// must stay a retryable rate limit.
+func TestGenericResourceExhaustedStaysRateLimit(t *testing.T) {
+	t.Parallel()
+	err := ErrorFromHTTPStatus("google", 429, "generateContent failed", rawBody(t, googleTransientResourceExhaustedBody), nil)
+	if got := Kind(err); got != KindRateLimit {
+		t.Fatalf("Kind = %v, want KindRateLimit (%v)", got, err)
+	}
+	var le Error
+	if !errors.As(err, &le) {
+		t.Fatalf("not an llm.Error: %T", err)
+	}
+	if !le.Retryable() {
+		t.Fatalf("got %T, want a retryable rate limit", err)
+	}
+	if got := Classify(err); got != ErrorClassRetryable {
+		t.Fatalf("Classify = %v, want ErrorClassRetryable", got)
+	}
+	if _, ok := UsageLimitResetAt(err); ok {
+		t.Fatal("UsageLimitResetAt reported a reset for a transient rate limit")
+	}
+}
+
+// The default policy grants a rate limit a 30-minute wall budget; a zero-quota
+// rejection must fail the stream on the first attempt instead.
+func TestGoogleZeroQuotaFailsFirstRetryStreamAttempt(t *testing.T) {
+	t.Parallel()
+	quotaErr := ErrorFromHTTPStatus("google", 429, "generateContent failed", rawBody(t, googleZeroQuotaQuotaFailureBody), nil)
+	calls := 0
+	err := RetryStream(t.Context(), RetryStreamOptions{Policy: DefaultRetryPolicy(), Sleep: noSleepRetry}, func(context.Context) (AttemptReport, error) {
+		calls++
+		return AttemptReport{}, quotaErr
+	})
+	if err == nil {
+		t.Fatal("RetryStream returned nil error")
+	}
+	if calls != 1 {
+		t.Fatalf("attempts = %d, want 1: a zero quota must fail on the first attempt", calls)
 	}
 }
