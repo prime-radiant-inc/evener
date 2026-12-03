@@ -45,6 +45,7 @@ type hubHostProvisioner struct {
 // (hostManageHandler) and are refused to a remote origin.
 func registerHostProvisionHandlers(server *appserver.Server, provisioner *hubHostProvisioner) {
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostProvisionPlan, hostManageHandler(provisioner.Plan))
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostProvisionRun, hostManageHandler(provisioner.Run))
 }
 
 // Plan computes the selectable dry run for one host. An unknown name is a
@@ -339,12 +340,29 @@ func (p *hubHostProvisioner) supplementAuthSummaries(
 // remoteRead sends one read RPC through the shared per-host dispatch seam and
 // decodes its result into out.
 func (p *hubHostProvisioner) remoteRead(ctx context.Context, remote *appsource.RemoteHubSource, method string, params any, out any) error {
+	return p.remoteRPC(ctx, remote, method, params, out, false)
+}
+
+// remoteMutation sends one host-changing RPC. It uses AdminMutationCall so a
+// response lost after dispatch is reported as an unknown outcome rather than a
+// safe retry that would apply the change twice.
+func (p *hubHostProvisioner) remoteMutation(ctx context.Context, remote *appsource.RemoteHubSource, method string, params any, out any) error {
+	return p.remoteRPC(ctx, remote, method, params, out, true)
+}
+
+// remoteRPC sends one RPC through the shared per-host dispatch seam and decodes
+// its result into out.
+func (p *hubHostProvisioner) remoteRPC(ctx context.Context, remote *appsource.RemoteHubSource, method string, params any, out any, mutate bool) error {
 	rawParams, err := json.Marshal(params)
 	if err != nil {
 		return appwire.InternalError(fmt.Sprintf("encode %s params: %v", method, err))
 	}
 	var raw json.RawMessage
-	if err := remote.AdminCall(ctx, method, rawParams, &raw); err != nil {
+	call := remote.AdminCall
+	if mutate {
+		call = remote.AdminMutationCall
+	}
+	if err := call(ctx, method, rawParams, &raw); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
@@ -486,18 +504,19 @@ func (p *hubHostProvisioner) collectLocal(ctx context.Context) (planLocalState, 
 // there requires an upgrade, and no provider is planned as an add for a
 // credential to depend on.
 func planItems(local planLocalState, inspect planInventory, supportsBundle bool) []appwire.ProvisionPlanItem {
-	providerItems, providerAdds := planProviders(local, inspect)
+	providerItems, providerAdds, providerConflicts := planProviders(local, inspect)
 	userFileItems := planUserFiles(local, inspect)
 	if !supportsBundle {
 		providerItems = markAllRequiresUpgrade(providerItems)
 		userFileItems = markAllRequiresUpgrade(userFileItems)
 		providerAdds = nil
+		providerConflicts = nil
 	}
 	// An attached plan always carries an items array, even when it holds
 	// nothing: the wire shape is not allowed to encode "no items" as null.
 	items := make([]appwire.ProvisionPlanItem, 0, len(providerItems)+len(userFileItems))
 	items = append(items, providerItems...)
-	items = append(items, planCredentials(local, inspect, providerAdds)...)
+	items = append(items, planCredentials(local, inspect, providerAdds, providerConflicts)...)
 	items = append(items, planPlugins(local, inspect)...)
 	items = append(items, planAgentsDoc(local, inspect)...)
 	items = append(items, planLaunchDefaults(local, inspect)...)

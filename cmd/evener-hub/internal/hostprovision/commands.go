@@ -74,6 +74,29 @@ func ReadUserCommands(configRoot string) ([]LocalCommand, []string, error) {
 	return commands, warnings, nil
 }
 
+// ReadUserCommandFile reads one command file within its byte bound. The
+// selection names the command the way the plan and the host's apply both do:
+// by its name, without the .md extension the file on disk carries. A dotfiles
+// symlink is followed, so a linked command is a real command file.
+func ReadUserCommandFile(configRoot, name string) (string, error) {
+	if !validCommandName(name) {
+		return "", fmt.Errorf("command %q: name is empty, contains a colon or whitespace, or escapes the commands directory", name)
+	}
+	path := filepath.Join(configRoot, "commands", name+".md")
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("command %q: %w", name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("command %q: not a regular file", name)
+	}
+	data, err := readFileLimit(path, MaxCommandFileBytes)
+	if err != nil {
+		return "", fmt.Errorf("command %q: %w", name, err)
+	}
+	return string(data), nil
+}
+
 // ApplyUserCommands writes selected command files atomically with mode 0o644,
 // skipping a differing existing file unless overwrite is requested. A
 // dotfiles symlink is followed so its target keeps the managed copy.
@@ -97,11 +120,11 @@ func applyCommand(dir string, command CommandWrite) UserFileOutcome {
 	outcome := UserFileOutcome{Name: command.Name}
 	switch {
 	case !validCommandName(command.Name):
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = "command name is empty, contains a colon or whitespace, or escapes the commands directory"
 		return outcome
 	case len(command.Content) > MaxCommandFileBytes:
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = "command file exceeds its size bound"
 		return outcome
 	}
@@ -110,36 +133,36 @@ func applyCommand(dir string, command CommandWrite) UserFileOutcome {
 	existing, readErr := os.ReadFile(commandPath)
 	exists := readErr == nil
 	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = readErr.Error()
 		return outcome
 	}
 	if exists {
 		if bytes.Equal(existing, []byte(command.Content)) {
-			outcome.Action = actionUnchanged
+			outcome.Action = ActionUnchanged
 			return outcome
 		}
 		if !command.Overwrite {
-			outcome.Action = actionSkipped
+			outcome.Action = ActionSkipped
 			outcome.Reason = "host already has a different command file; overwrite was not requested"
 			return outcome
 		}
 	}
 	target, err := resolveWriteTarget(commandPath)
 	if err != nil {
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = err.Error()
 		return outcome
 	}
 	if err := fsatomic.Write(target, []byte(command.Content), 0o644); err != nil {
-		outcome.Action = actionFailed
+		outcome.Action = ActionFailed
 		outcome.Reason = err.Error()
 		return outcome
 	}
 	if exists {
-		outcome.Action = actionUpdated
+		outcome.Action = ActionUpdated
 	} else {
-		outcome.Action = actionAdded
+		outcome.Action = ActionAdded
 	}
 	return outcome
 }

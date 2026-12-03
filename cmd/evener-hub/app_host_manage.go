@@ -83,6 +83,13 @@ type hubHostManager struct {
 	// — the record and its stash left for the next boot after any failed step —
 	// is falsifiable without a store write failure. Nil in production.
 	testOnlyFailCompensationStep func(host, step string) error
+	// testOnlyProvisionWork, when non-nil, is called by the provisioning
+	// worker after it records `running` and before it settles the record. It
+	// exists so a test can hold the worker mid-flight deterministically and
+	// prove the RPC's own cancellation cannot reach it and that a controller
+	// shutdown settles an in-flight record while preserving the report it
+	// already flushed. Nil in production.
+	testOnlyProvisionWork func(ctx context.Context, id string)
 }
 
 // logf emits one diagnostic through the hub logger when one is wired (tests

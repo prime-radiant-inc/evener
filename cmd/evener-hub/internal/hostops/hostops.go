@@ -42,6 +42,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -460,6 +462,94 @@ func provisionReportSize(report *appwire.ProvisionReport) int {
 		return MaxProvisionReportBytes + 1
 	}
 	return len(raw)
+}
+
+// BoundProvisionReport returns a copy of report that fits
+// MaxProvisionReportBytes. The aggregate counts always describe every item the
+// caller supplied, even when the item list is trimmed, so a long run's report
+// still answers how much work happened. When the report is over the bound the
+// item list keeps the largest prefix of a stable priority order — failed,
+// action-needed, skipped, added/updated, unchanged — so the items an operator
+// most needs survive longest. Invalid UTF-8 is repaired and items carrying a
+// category or action outside the wire vocabulary are dropped, because the
+// store must be able to load back exactly what it accepted.
+func BoundProvisionReport(report appwire.ProvisionReport) appwire.ProvisionReport {
+	var out appwire.ProvisionReport
+	valid := make([]appwire.ProvisionItemResult, 0, len(report.Items))
+	for _, item := range report.Items {
+		if !item.Category.Valid() || !item.Action.Valid() {
+			continue
+		}
+		item.ID = strings.ToValidUTF8(item.ID, "\uFFFD")
+		item.Label = strings.ToValidUTF8(item.Label, "\uFFFD")
+		item.Reason = strings.ToValidUTF8(item.Reason, "\uFFFD")
+		item.InstanceName = strings.ToValidUTF8(item.InstanceName, "\uFFFD")
+		valid = append(valid, item)
+		switch item.Action {
+		case appwire.ProvisionResultAdded:
+			out.Added++
+		case appwire.ProvisionResultUpdated:
+			out.Updated++
+		case appwire.ProvisionResultUnchanged:
+			out.Unchanged++
+		case appwire.ProvisionResultSkipped:
+			out.Skipped++
+		case appwire.ProvisionResultFailed:
+			out.Failed++
+		case appwire.ProvisionResultActionNeeded:
+			out.ActionNeeded++
+		}
+	}
+	out.Items = valid
+	if provisionReportSize(&out) <= MaxProvisionReportBytes {
+		out.ItemsTruncated = false
+		return out
+	}
+
+	ranked := make([]appwire.ProvisionItemResult, 0, len(valid))
+	for priority := 0; priority <= 4; priority++ {
+		for _, item := range valid {
+			if provisionActionRank(item.Action) == priority {
+				ranked = append(ranked, item)
+			}
+		}
+	}
+	out.ItemsTruncated = true
+	out.Items = ranked
+	if provisionReportSize(&out) <= MaxProvisionReportBytes {
+		// The truncation marker fits in the remaining headroom: keep every item.
+		out.ItemsTruncated = false
+		return out
+	}
+	// The marshaled size grows with the prefix length, so the first prefix
+	// that is too large names the largest prefix that still fits, one item
+	// earlier.
+	n := sort.Search(len(ranked), func(length int) bool {
+		out.Items = ranked[:length]
+		return provisionReportSize(&out) > MaxProvisionReportBytes
+	})
+	if n > 0 {
+		n--
+	}
+	out.Items = append([]appwire.ProvisionItemResult(nil), ranked[:n]...)
+	return out
+}
+
+// provisionActionRank orders item actions by how much an operator reading a
+// trimmed report needs them.
+func provisionActionRank(action appwire.ProvisionResultAction) int {
+	switch action {
+	case appwire.ProvisionResultFailed:
+		return 0
+	case appwire.ProvisionResultActionNeeded:
+		return 1
+	case appwire.ProvisionResultSkipped:
+		return 2
+	case appwire.ProvisionResultAdded, appwire.ProvisionResultUpdated:
+		return 3
+	default:
+		return 4
+	}
 }
 
 // cloneProvisionReport copies a report and its item slice so a caller holding

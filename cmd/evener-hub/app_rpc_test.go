@@ -1471,6 +1471,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerHostProvisionInspect,
 		appwire.MethodEvenerHostProvisionApplyConfig,
 		appwire.MethodEvenerHostProvisionPlan,
+		appwire.MethodEvenerHostProvisionRun,
 	}
 
 	// The list is a lock, not a sample: nothing may be registered that it does

@@ -84,17 +84,30 @@ func markPlanUnchanged(item appwire.ProvisionPlanItem) appwire.ProvisionPlanItem
 	return item
 }
 
+// localProviderLoadErrors maps case-folded provider names whose controller
+// providers.toml entry failed to load to their LoadError.
+func localProviderLoadErrors(listing appwire.InstanceListResponse) map[string]string {
+	broken := map[string]string{}
+	for _, entry := range listing.Instances {
+		if reason := strings.TrimSpace(entry.LoadError); reason != "" {
+			broken[strings.ToLower(strings.TrimSpace(entry.Name))] = reason
+		}
+	}
+	return broken
+}
+
 // planRedactedWireConflict explains why a matching wire digest is not proof
 // the entries are equal: the digest omits credential and secret URL values.
 const planRedactedWireConflict = "non-secret fields match, but omitted credential or URL values could differ; enable overwrite to replace"
 
 // planProviders compares the controller's authored providers.toml entries with
-// the host's digests. The returned map names, case-folded, every authored
-// provider the plan would add, so a credential can depend on it.
-func planProviders(local planLocalState, inspect planInventory) ([]appwire.ProvisionPlanItem, map[string]string) {
+// the host's digests, returning the items plus case-folded maps of authored
+// providers the plan would add and those it sees as a conflict.
+func planProviders(local planLocalState, inspect planInventory) ([]appwire.ProvisionPlanItem, map[string]string, map[string]string) {
 	if local.readErr != nil || !local.userLayer || local.layer == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
+	loadErrors := localProviderLoadErrors(local.listing)
 	remote := make(map[string]appwire.ProvisionProviderDigest, len(inspect.Providers))
 	for _, digest := range inspect.Providers {
 		// The registry resolves provider ids case-insensitively, so an entry
@@ -110,12 +123,16 @@ func planProviders(local planLocalState, inspect planInventory) ([]appwire.Provi
 	}
 	var items []appwire.ProvisionPlanItem
 	adds := make(map[string]string, len(local.layer.Providers))
+	conflicts := make(map[string]string, len(local.layer.Providers))
 	for _, name := range slices.Sorted(maps.Keys(local.layer.Providers)) {
 		provider := local.layer.Providers[name]
 		hostDigest := remote[strings.ToLower(name)]
+		loadErr := loadErrors[strings.ToLower(strings.TrimSpace(name))]
 		item := planItem("provider:"+name, appwire.ProvisionCategoryProviders, name, "", appwire.ProvisionPlanAdd)
 		item.Advisory = providerAdvisory(provider)
 		switch {
+		case loadErr != "":
+			item = markPlanSkip(item, loadErr)
 		case refusal != "":
 			item = markPlanSkip(item, refusal)
 		case hostDigest.SHA256 != "":
@@ -140,6 +157,9 @@ func planProviders(local planLocalState, inspect planInventory) ([]appwire.Provi
 			item = markPlanConflict(item, "the host already resolves this instance from an active implicit source")
 		default:
 			adds[strings.ToLower(name)] = name
+		}
+		if item.Action == appwire.ProvisionPlanConflict {
+			conflicts[strings.ToLower(name)] = name
 		}
 		items = append(items, item)
 	}
@@ -191,7 +211,7 @@ func planProviders(local planLocalState, inspect planInventory) ([]appwire.Provi
 		}
 		items = append(items, item)
 	}
-	return items, adds
+	return items, adds, conflicts
 }
 
 // activeImplicitRemoteProvider reports whether the host already resolves name
@@ -260,10 +280,23 @@ func configValueIsExpression(value string) bool {
 // unselectable. A Codex instance the controller signed in locally is
 // action-needed, because an OAuth login cannot be copied; an unread instance
 // list leaves every credential row an unselectable skip.
-func planCredentials(local planLocalState, inspect planInventory, providerAdds map[string]string) []appwire.ProvisionPlanItem {
+//
+// A credential never travels to a destination the host resolved itself.
+func planCredentials(local planLocalState, inspect planInventory, providerAdds, providerConflicts map[string]string) []appwire.ProvisionPlanItem {
 	remote := make(map[string]appwire.ProvisionAuthSummary, len(inspect.Auth))
 	for _, entry := range inspect.Auth {
 		remote[strings.ToLower(strings.TrimSpace(entry.Instance))] = entry
+	}
+	remoteAuthored := make(map[string]bool, len(inspect.Providers))
+	for _, digest := range inspect.Providers {
+		remoteAuthored[strings.ToLower(strings.TrimSpace(digest.Name))] = true
+	}
+	var localAuthored map[string]bool
+	if local.layer != nil {
+		localAuthored = make(map[string]bool, len(local.layer.Providers))
+		for name := range local.layer.Providers {
+			localAuthored[strings.ToLower(strings.TrimSpace(name))] = true
+		}
 	}
 	var names []string
 	if local.creds != nil {
@@ -307,6 +340,20 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds m
 		}
 		if provider, dependent := providerAdds[key]; dependent {
 			item.DependsOn = append(item.DependsOn, "provider:"+provider)
+		}
+		if provider, conflicted := providerConflicts[key]; conflicted {
+			// The host already resolved this instance with its own provider
+			// definition, so the key only travels after an explicit overwrite.
+			item.DependsOn = append(item.DependsOn, "provider:"+provider)
+			item.DefaultSelected = false
+			if item.Reason == "" {
+				item.Reason = "the host defines this provider differently; overwrite the provider before pushing its credential"
+			}
+		}
+		if !localAuthored[key] && remoteAuthored[key] {
+			item = markPlanSkip(item, "the host overrides this provider in its own providers.toml, so destinations may differ")
+			items = append(items, item)
+			continue
 		}
 		remoteEntry, matched := remote[key]
 		if !matched && unmatchedFailure != "" && providerAdds[key] == "" {

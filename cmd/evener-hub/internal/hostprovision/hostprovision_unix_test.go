@@ -86,7 +86,7 @@ func TestResolveWriteTarget_RefusesDanglingMCPAndCommandSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyUserCommands: %v", err)
 	}
-	if got := outcomes[0].Action; got != actionFailed {
+	if got := outcomes[0].Action; got != ActionFailed {
 		t.Fatalf("command action = %q, want failed", got)
 	}
 	assertSymlinkTarget(t, commandPath, commandTarget)

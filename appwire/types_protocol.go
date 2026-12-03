@@ -315,6 +315,11 @@ const (
 	// results. It admits only the attached controller session. See
 	// HostProvisionApplyConfigParams.
 	MethodEvenerHostProvisionApplyConfig = "evener/host/provision/applyConfig"
+	// MethodEvenerHostProvisionRun starts one durable provisioning run for a
+	// named host: the controller writes a `provision` operation record, then
+	// answers immediately with it while a background worker executes the
+	// selected items. See HostProvisionRunParams.
+	MethodEvenerHostProvisionRun = "evener/host/provision/run"
 	// MethodEvenerSessionImage fetches one image out of the recipient hub's own
 	// local session state (multi-host component 05). The controller's
 	// host-qualified image routes proxy through it when the route id names

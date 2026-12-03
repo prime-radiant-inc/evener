@@ -1770,6 +1770,20 @@ export interface HostProvisionPlanResponse {
   warnings?: string[];
 }
 
+export interface HostProvisionRunParams {
+  name: string;
+  operationId: string;
+  generation: number;
+  incarnationId: string;
+  selections: ProvisionSelection[];
+}
+
+export interface HostProvisionRunResponse {
+  id: string;
+  clientOperationId: string;
+  state: OperationState;
+}
+
 export interface HostPushCredentialsParams {
   host: string;
 }
@@ -3804,6 +3818,11 @@ export interface ProvisionReport {
   actionNeeded: number;
   items?: ProvisionItemResult[];
   itemsTruncated?: boolean;
+}
+
+export interface ProvisionSelection {
+  id: string;
+  overwrite?: boolean;
 }
 
 export interface ProvisionSkillFile {
@@ -6719,6 +6738,7 @@ export const METHOD_NAMES = [
   "evener/host/provision/plan",
   "evener/host/provision/inspect",
   "evener/host/provision/applyConfig",
+  "evener/host/provision/run",
   "evener/session/image",
   "evener/session/document",
   "evener/session/documentDownloadChunk",
@@ -7414,6 +7434,7 @@ export interface MethodTypes {
   "evener/host/provision/plan": { params: HostProvisionPlanParams; result: HostProvisionPlanResponse };
   "evener/host/provision/inspect": { params: EmptyParams; result: HostProvisionInspectResponse };
   "evener/host/provision/applyConfig": { params: HostProvisionApplyConfigParams; result: HostProvisionApplyConfigResponse };
+  "evener/host/provision/run": { params: HostProvisionRunParams; result: HostProvisionRunResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };
   "evener/session/document": { params: SessionDocumentParams; result: SessionDocumentResponse };
   "evener/session/documentDownloadChunk": { params: SessionDocumentChunkParams; result: SessionDocumentChunkResponse };

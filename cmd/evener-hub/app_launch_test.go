@@ -483,3 +483,110 @@ func TestLaunchController_TrustRepo_RefusesUnavailableRoot(t *testing.T) {
 		t.Fatalf("TrustRepo error = %v, want errNoLaunchConfigRoot", err)
 	}
 }
+
+// TestLaunchController_SetLayer_GlobalPreservesDotfilesSymlink pins the global
+// save against a dotfiles-managed launch.toml: the write follows the link to
+// its target so the link survives, creates an ordinary file where nothing
+// exists yet, and refuses an unresolvable link instead of severing it.
+func TestLaunchController_SetLayer_GlobalPreservesDotfilesSymlink(t *testing.T) {
+	cwd := testfs.CanonicalTempDir(t)
+
+	t.Run("symlink to a dotfiles file keeps the link", func(t *testing.T) {
+		stateRoot := t.TempDir()
+		dotfiles := t.TempDir()
+		target := filepath.Join(dotfiles, "launch.toml")
+		if err := os.WriteFile(target, []byte("model = \"dotfiles-model\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		globalPath := filepath.Join(stateRoot, "launch.toml")
+		if err := os.Symlink(target, globalPath); err != nil {
+			t.Fatal(err)
+		}
+		c := newHubLaunchControllerWithEnv(stateRoot, func(string) string { return "" }, false)
+		if _, err := c.SetLayer(context.Background(), appwire.LaunchConfigSetLayerParams{
+			CWD: cwd, Layer: "global",
+			Config: appwire.LaunchConfigLayer{ReasoningEffort: "high"},
+		}); err != nil {
+			t.Fatalf("SetLayer: %v", err)
+		}
+		info, err := os.Lstat(globalPath)
+		if err != nil {
+			t.Fatalf("Lstat %s: %v", globalPath, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s is no longer a symlink after the save (mode %v)", globalPath, info.Mode())
+		}
+		linkTarget, err := os.Readlink(globalPath)
+		if err != nil {
+			t.Fatalf("Readlink %s: %v", globalPath, err)
+		}
+		if linkTarget != target {
+			t.Fatalf("link target = %q, want %q", linkTarget, target)
+		}
+		layer, err := launchconfig.LoadLayer(target)
+		if err != nil {
+			t.Fatalf("LoadLayer %s: %v", target, err)
+		}
+		if layer.ReasoningEffort != "high" {
+			t.Fatalf("dotfiles launch.toml reasoning_effort = %q, want high", layer.ReasoningEffort)
+		}
+		got, err := c.GetLayer(context.Background(), appwire.LaunchConfigGetLayerParams{CWD: cwd, Layer: "global"})
+		if err != nil {
+			t.Fatalf("GetLayer: %v", err)
+		}
+		if got.ReasoningEffort != "high" {
+			t.Fatalf("GetLayer reasoningEffort = %q, want high", got.ReasoningEffort)
+		}
+	})
+
+	t.Run("missing global file creates a regular file", func(t *testing.T) {
+		stateRoot := t.TempDir()
+		globalPath := filepath.Join(stateRoot, "launch.toml")
+		c := newHubLaunchControllerWithEnv(stateRoot, func(string) string { return "" }, false)
+		if _, err := c.SetLayer(context.Background(), appwire.LaunchConfigSetLayerParams{
+			CWD: cwd, Layer: "global",
+			Config: appwire.LaunchConfigLayer{ReasoningEffort: "high"},
+		}); err != nil {
+			t.Fatalf("SetLayer: %v", err)
+		}
+		info, err := os.Lstat(globalPath)
+		if err != nil {
+			t.Fatalf("Lstat %s: %v", globalPath, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("%s is a symlink, want an ordinary file", globalPath)
+		}
+		got, err := c.GetLayer(context.Background(), appwire.LaunchConfigGetLayerParams{CWD: cwd, Layer: "global"})
+		if err != nil {
+			t.Fatalf("GetLayer: %v", err)
+		}
+		if got.ReasoningEffort != "high" {
+			t.Fatalf("GetLayer reasoningEffort = %q, want high", got.ReasoningEffort)
+		}
+	})
+
+	t.Run("symlink loop is refused without clobbering", func(t *testing.T) {
+		stateRoot := t.TempDir()
+		globalPath := filepath.Join(stateRoot, "launch.toml")
+		if err := os.Symlink(globalPath, globalPath); err != nil {
+			t.Fatal(err)
+		}
+		c := newHubLaunchControllerWithEnv(stateRoot, func(string) string { return "" }, false)
+		if _, err := c.SetLayer(context.Background(), appwire.LaunchConfigSetLayerParams{
+			CWD: cwd, Layer: "global",
+			Config: appwire.LaunchConfigLayer{ReasoningEffort: "high"},
+		}); err == nil {
+			t.Fatal("SetLayer accepted a symlink loop instead of refusing to resolve it")
+		}
+		info, err := os.Lstat(globalPath)
+		if err != nil {
+			t.Fatalf("Lstat %s: %v", globalPath, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s was clobbered: mode %v", globalPath, info.Mode())
+		}
+		if linkTarget, err := os.Readlink(globalPath); err != nil || linkTarget != globalPath {
+			t.Fatalf("link = (%q, %v), want it to still point at %q", linkTarget, err, globalPath)
+		}
+	})
+}
