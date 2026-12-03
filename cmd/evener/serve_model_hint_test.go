@@ -54,7 +54,7 @@ func TestWithSavedModelHintWrapsRestoreRefusal(t *testing.T) {
 		Instance: "ollama", Model: "unpulled-model",
 	})
 
-	err := withSavedModelHint(refused, true, saved)
+	err := withSavedModelHint(nil, refused, true, saved)
 	var hinted *resumeModelHintError
 	if !errors.As(err, &hinted) {
 		t.Fatalf("error = %v, want the saved-model hint", err)
@@ -66,10 +66,10 @@ func TestWithSavedModelHintWrapsRestoreRefusal(t *testing.T) {
 		t.Fatalf("error = %v, want the typed refusal to stay reachable", err)
 	}
 	var again *resumeModelHintError
-	if !errors.As(withSavedModelHint(err, true, saved), &again) || again != hinted {
+	if !errors.As(withSavedModelHint(nil, err, true, saved), &again) || again != hinted {
 		t.Fatalf("second application = %v, want the already-hinted error", again)
 	}
-	if plainHint, ok := errors.AsType[*resumeModelHintError](withSavedModelHint(refused, false, saved)); ok {
+	if plainHint, ok := errors.AsType[*resumeModelHintError](withSavedModelHint(nil, refused, false, saved)); ok {
 		t.Fatalf("hint without an explicit selection = %v, want the refusal unchanged", plainHint)
 	}
 }
@@ -86,12 +86,12 @@ func TestBuildInitialProfileResumeModelHint(t *testing.T) {
 		client, ctx, hits := serveCopilotClientConfig(t, haikuOnlyRoster, http.StatusOK, altProviderConfig)
 		ref := cmdutil.ModelRef{Provider: "work", Model: "gpt-5.6-sol"}
 		_, _, err := buildInitialProfile(ctx, client, ref, "", profileLaunch{
-			resuming: true, selectedModel: true, resumeProvider: "saved", resumeModel: "old-model",
+			resuming: true, selectedModel: true, resumeProvider: "alt", resumeModel: "old-model",
 		})
 		if err == nil {
 			t.Fatal("explicit selection of an absent model = nil error")
 		}
-		wantRef := cmdutil.ModelRef{Provider: "saved", Model: "old-model"}.Qualified()
+		wantRef := cmdutil.ModelRef{Provider: "alt", Model: "old-model"}.Qualified()
 		if !strings.Contains(err.Error(), wantRef) {
 			t.Fatalf("error = %q, want the saved provider/model hint", err.Error())
 		}
@@ -133,6 +133,22 @@ func TestBuildInitialProfileResumeModelHint(t *testing.T) {
 		}
 		if *hits != 1 {
 			t.Fatalf("listing fetches = %d, want 1", *hits)
+		}
+	})
+
+	t.Run("saved model itself disabled adds no hint", func(t *testing.T) {
+		t.Parallel()
+		client, ctx, _ := serveCopilotClientConfig(t, haikuOnlyRoster, http.StatusOK,
+			altProviderConfig+"[providers.work.models.\"saved-model\"]\ndisabled = true\n")
+		ref := cmdutil.ModelRef{Provider: "work", Model: "saved-model"}
+		_, _, err := buildInitialProfile(ctx, client, ref, "", profileLaunch{
+			resuming: true, selectedModel: true, resumeProvider: "work", resumeModel: "saved-model",
+		})
+		if err == nil {
+			t.Fatal("explicit selection of a disabled model = nil error")
+		}
+		if hinted, ok := errors.AsType[*resumeModelHintError](err); ok {
+			t.Fatalf("error = %q, must not point at the saved model that is itself disabled", hinted.Error())
 		}
 	})
 }

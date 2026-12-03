@@ -8,18 +8,15 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent"
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
-// TestRunResumeModelRefusalNamesSavedModel drives the CLI resume path: a
-// refusal raised while the session restores carries the saved model an omitted
-// --model reuses, so the hint depends on the saved metadata reaching it.
+// TestRunResumeModelRefusalNamesSavedModel drives the CLI resume path through
+// the real restore: an explicit model the instance's live roster does not list
+// is refused, and the error carries the saved model an omitted --model reuses.
 func TestRunResumeModelRefusalNamesSavedModel(t *testing.T) {
 	dir := memoryLaunchFixture(t)
 	state := t.TempDir()
@@ -29,16 +26,10 @@ func TestRunResumeModelRefusalNamesSavedModel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
-	stop := &llm.ModelNotAvailableError{
-		Instance: "openai", Model: "other-model",
-	}
-	old := runRestoreSession
-	runRestoreSession = func(_ *llm.Client, _ *provider.Profile, env execenv.ExecutionEnvironment, _ schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
-		defer env.Cleanup()
-		return nil, stop
-	}
-	t.Cleanup(func() { runRestoreSession = old })
+	installRunScriptedProvider(t, &scriptedProvider{
+		name:    "openai",
+		listing: []registry.Model{{ID: saved.Model}},
+	})
 
 	var got error
 	deps := defaultMainDeps()

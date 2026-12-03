@@ -768,7 +768,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			// after that with no session built to own it. The scratch still
 			// belongs to the session, so only its lease is released.
 			_ = env.EndSessionScratch()
-			return withSavedModelHint(fmt.Errorf("restore session: %w", err),
+			return withSavedModelHint(client, fmt.Errorf("restore session: %w", err),
 				strings.TrimSpace(*lf.model) != "",
 				cmdutil.ModelRef{Provider: resumedMeta.ProfileID, Model: resumedMeta.Model})
 		}
@@ -1339,11 +1339,11 @@ func (l profileLaunch) strictRoster() bool {
 
 // withResumeModelHint appends the saved provider/model an omitted --model
 // reuses when an explicit selection is refused as unavailable.
-func (l profileLaunch) withResumeModelHint(err error) error {
+func (l profileLaunch) withResumeModelHint(client *llm.Client, err error) error {
 	if !l.resuming {
 		return err
 	}
-	return withSavedModelHint(err, l.selectedModel, cmdutil.ModelRef{Provider: l.resumeProvider, Model: l.resumeModel})
+	return withSavedModelHint(client, err, l.selectedModel, cmdutil.ModelRef{Provider: l.resumeProvider, Model: l.resumeModel})
 }
 
 // resumeModelHintError is a model refusal that names the saved model an
@@ -1363,7 +1363,7 @@ func (e *resumeModelHintError) Unwrap() error { return e.err }
 // withSavedModelHint appends the saved model a resumed session already owns
 // when an explicit selection was refused as unavailable, including a refusal
 // raised while the session restores.
-func withSavedModelHint(err error, selectedModel bool, saved cmdutil.ModelRef) error {
+func withSavedModelHint(client *llm.Client, err error, selectedModel bool, saved cmdutil.ModelRef) error {
 	var hinted *resumeModelHintError
 	if err == nil || !selectedModel || saved.Provider == "" || errors.As(err, &hinted) {
 		return err
@@ -1373,7 +1373,24 @@ func withSavedModelHint(err error, selectedModel bool, saved cmdutil.ModelRef) e
 		!errors.Is(err, registry.ErrCodexModelNotListed) && !errors.Is(err, registry.ErrModelDisabled) {
 		return err
 	}
+	if savedModelUnusable(client, saved) {
+		return err
+	}
 	return &resumeModelHintError{saved: saved, err: err}
+}
+
+// savedModelUnusable reports whether the saved reference already fails to
+// resolve, so omitting --model could not recover the session. A Codex roster
+// miss stays usable: an ordinary resume reads the provider's live listing.
+func savedModelUnusable(client *llm.Client, saved cmdutil.ModelRef) bool {
+	if client == nil || client.Registry() == nil {
+		return false
+	}
+	res, err := client.Registry().ResolveInstanceModelFacts(saved.Provider, saved.Model)
+	if err != nil {
+		return !errors.Is(err, registry.ErrCodexModelNotListed)
+	}
+	return registry.BoolValue(res.Model.Disabled)
 }
 
 // buildInitialProfile constructs the session's initial *Profile by resolving
@@ -1385,7 +1402,7 @@ func withSavedModelHint(err error, selectedModel bool, saved cmdutil.ModelRef) e
 func buildInitialProfile(ctx context.Context, client *llm.Client, modelRef cmdutil.ModelRef, outputSchemaJSON string, launch profileLaunch) (*provider.Profile, *agent.StartupModelListing, error) {
 	raw, startupListing, err := resolveInitialProfile(ctx, client, modelRef, launch)
 	if err != nil {
-		return nil, nil, launch.withResumeModelHint(err)
+		return nil, nil, launch.withResumeModelHint(client, err)
 	}
 	var outputSchema map[string]any
 	if trimmed := strings.TrimSpace(outputSchemaJSON); trimmed != "" {

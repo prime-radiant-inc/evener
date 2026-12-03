@@ -210,7 +210,14 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 			continue
 		}
 		inst, ok := reg.Instance(ref.Instance)
-		if !ok || inst.Hidden || !instanceHoldsCredential(inst) {
+		if !ok || inst.Hidden {
+			continue
+		}
+		// The named model's own route decides whether the instance can send
+		// the request; the instance's default route can carry credentials the
+		// model override does not.
+		res, err := reg.ResolveGateCredential(ref.Instance, model)
+		if err != nil || !resolvedHoldsCredential(res) {
 			continue
 		}
 		out = append(out, ref.Instance)
@@ -219,10 +226,10 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 	return out
 }
 
-// instanceHoldsCredential reports whether presence-depth resolution found
-// sign-in material for the instance, or the instance needs none.
-func instanceHoldsCredential(inst registry.Instance) bool {
-	return inst.CredentialSource != "none" || inst.Auth == registry.AuthNone || inst.Auth == registry.AuthOptionalBearer
+// resolvedHoldsCredential reports whether presence-depth resolution found
+// sign-in material for the resolved route, or the route needs none.
+func resolvedHoldsCredential(res registry.Resolved) bool {
+	return res.Credential.Source != "none" || res.Transport.Auth == registry.AuthNone || res.Transport.Auth == registry.AuthOptionalBearer
 }
 
 // ContinuationHasher returns the hasher for the client's state directory,

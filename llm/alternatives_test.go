@@ -97,3 +97,40 @@ func TestModelNotAvailableErrorNamesAlternatives(t *testing.T) {
 		}
 	}
 }
+
+// TestAlternativeInstancesForModelModelRouteCredential pins that the candidate
+// model's own route decides credential presence: an instance whose default
+// route carries a key but whose model override needs a sign-in it lacks is not
+// an alternative, even though its catalog lists the id.
+func TestAlternativeInstancesForModelModelRouteCredential(t *testing.T) {
+	t.Parallel()
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	r, err := registry.Load(
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+		registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"gw": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{
+				"model": {Transport: &registry.Transport{Auth: registry.AuthOAuthOpenAICodex}},
+			}, Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := NewClient(WithRegistry(r))
+	if got := client.AlternativeInstancesForModel("model", ""); len(got) != 0 {
+		t.Fatalf("alternatives = %v, want none for a model route without credentials", got)
+	}
+	if hits != 0 {
+		t.Fatalf("network requests = %d, want 0", hits)
+	}
+}

@@ -472,7 +472,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			// after that with no session built to own it. The scratch still
 			// belongs to the session, so only its lease is released.
 			_ = env.EndSessionScratch()
-			return withSavedModelHint(fmt.Errorf("restore session: %w", err),
+			return withSavedModelHint(client, fmt.Errorf("restore session: %w", err),
 				strings.TrimSpace(cfg.model) != "",
 				cmdutil.ModelRef{Provider: resumeProvider, Model: resumeModel})
 		}
