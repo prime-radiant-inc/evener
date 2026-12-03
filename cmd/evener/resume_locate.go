@@ -57,20 +57,16 @@ func resolveResumeBucketAndMeta(
 			"session %s not found in %s or any project bucket under %s; pass --state-dir <bucket> to name the project bucket that holds it: %w",
 			sessionID, stateDir, stateHome, err)
 	case 1:
-		meta, err = resolveMeta(matches[0].BucketDir, sessionID, false)
+		meta, err = resolveMeta(matches[0], sessionID, false)
 		if err != nil {
 			return resumeResolution{}, fmt.Errorf("load session %s from located bucket %s: %w",
-				sessionID, matches[0].BucketDir, err)
+				sessionID, matches[0], err)
 		}
-		return resumeResolution{stateDir: matches[0].BucketDir, meta: meta, adopted: true}, nil
+		return resumeResolution{stateDir: matches[0], meta: meta, adopted: true}, nil
 	default:
-		buckets := make([]string, 0, len(matches))
-		for _, match := range matches {
-			buckets = append(buckets, match.BucketDir)
-		}
 		return resumeResolution{}, fmt.Errorf(
 			"session %s is saved in %d project buckets: %s; pass --state-dir <bucket> to choose one",
-			sessionID, len(matches), strings.Join(buckets, ", "))
+			sessionID, len(matches), strings.Join(matches, ", "))
 	}
 }
 

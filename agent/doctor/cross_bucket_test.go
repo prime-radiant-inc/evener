@@ -110,8 +110,8 @@ func TestLocate_BucketDirBase_ProjectIDAndRefPopulated(t *testing.T) {
 }
 
 // TestLocateAll_ListsEveryBucketHoldingSession proves the resume sweep's match
-// enumeration: every bucket holding a bare id, one bucket for a project-
-// qualified selector, and no matches for an absent id.
+// enumeration: every bucket whose session metadata can restore the id, a
+// bucket whose transcript is gone, and no matches for an absent id.
 func TestLocateAll_ListsEveryBucketHoldingSession(t *testing.T) {
 	_, bucketA, bucketB := newTwoBucketState(t)
 	writeSession(t, bucketB, sidA)
@@ -124,17 +124,20 @@ func TestLocateAll_ListsEveryBucketHoldingSession(t *testing.T) {
 	if len(matches) != 2 {
 		t.Fatalf("LocateAll(bare id) returned %d matches, want 2: %+v", len(matches), matches)
 	}
-	found := map[string]bool{matches[0].BucketDir: true, matches[1].BucketDir: true}
+	found := map[string]bool{matches[0]: true, matches[1]: true}
 	if !found[bucketA] || !found[bucketB] {
 		t.Errorf("LocateAll(bare id) buckets = %+v, want both %s and %s", matches, bucketA, bucketB)
 	}
 
-	matches, err = LocateAll(bucketA, "proj:"+hash2+":"+sidA)
-	if err != nil {
-		t.Fatalf("LocateAll(proj ref): %v", err)
+	if err := os.Remove(filepath.Join(bucketB, "sessions", sidA+".transcript.jsonl")); err != nil {
+		t.Fatalf("remove transcript: %v", err)
 	}
-	if len(matches) != 1 || matches[0].BucketDir != bucketB {
-		t.Errorf("LocateAll(proj ref) = %+v, want one match in %s", matches, bucketB)
+	matches, err = LocateAll(bucketA, sidA)
+	if err != nil {
+		t.Fatalf("LocateAll(metadata-only session): %v", err)
+	}
+	if len(matches) != 2 {
+		t.Errorf("LocateAll(metadata-only session) = %+v, want both buckets: restore recreates a missing transcript", matches)
 	}
 
 	matches, err = LocateAll(bucketA, sidC)

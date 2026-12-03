@@ -33,22 +33,23 @@ type runConfig struct {
 	fastCheapModel            string // --fast-cheap-model override for auxiliary side calls
 	visionModel               string // --vision-model override for the image-description side-channel
 	workDir                   string
-	stateDir                  string   // --state-dir override
-	disableMemory             bool     // sticky session-wide native memory opt-out
-	systemPrompt              string   // --system-prompt file path
-	systemPromptAppend        []string // --system-prompt-append file paths
-	maxRounds                 int      // --max-rounds (-1=default, 0=unlimited, >0=limit)
-	maxSubagentDepth          int      // --max-subagent-depth (-1=default, 0=disabled)
-	maxConcurrentDelegates    int      // --max-concurrent-delegates (-1=default)
-	maxRetainedTerminal       int      // --max-retained-terminal (-1=default)
-	shareTaskStore            bool     // --share-task-store
-	resultToolName            string   // --result-tool-name override
-	reasoningEffort           string   // --reasoning-effort override (or EVENER_REASONING_EFFORT)
-	contextStrategy           string   // --context-strategy
-	compactAtPercent          int      // --compact-at-percent (0=default)
-	exportATIF                string   // --export-atif path
-	exportATIFProviderHandles string   // --export-atif-provider-handles
-	outputSchema              string   // --output-schema: raw JSON schema applied to communicate.output
+	reclaimScratch            func(string) // production entry point's crashed-scratch sweep; nil in tests
+	stateDir                  string       // --state-dir override
+	disableMemory             bool         // sticky session-wide native memory opt-out
+	systemPrompt              string       // --system-prompt file path
+	systemPromptAppend        []string     // --system-prompt-append file paths
+	maxRounds                 int          // --max-rounds (-1=default, 0=unlimited, >0=limit)
+	maxSubagentDepth          int          // --max-subagent-depth (-1=default, 0=disabled)
+	maxConcurrentDelegates    int          // --max-concurrent-delegates (-1=default)
+	maxRetainedTerminal       int          // --max-retained-terminal (-1=default)
+	shareTaskStore            bool         // --share-task-store
+	resultToolName            string       // --result-tool-name override
+	reasoningEffort           string       // --reasoning-effort override (or EVENER_REASONING_EFFORT)
+	contextStrategy           string       // --context-strategy
+	compactAtPercent          int          // --compact-at-percent (0=default)
+	exportATIF                string       // --export-atif path
+	exportATIFProviderHandles string       // --export-atif-provider-handles
+	outputSchema              string       // --output-schema: raw JSON schema applied to communicate.output
 	verbose                   bool
 	agentName                 string // --agent persona name (default: default)
 	stdout                    io.Writer
@@ -163,6 +164,14 @@ func run(ctx context.Context, cfg runConfig) error {
 		}
 		cfg.workDir = wd
 	}
+	// The caller's directory is only the fallback: a resume that selects a
+	// different workspace must sweep that one alone, once.
+	callerWorkDir := cfg.workDir
+	reclaimScratch := func(dir string) {
+		if cfg.reclaimScratch != nil {
+			cfg.reclaimScratch(dir)
+		}
+	}
 	// Before anything that can create the user config root: the legacy-data
 	// guard inside EnsureUserConfigDirs reads an existing root as already
 	// migrated, and resolving a requested bundled plugin materializes it under
@@ -218,6 +227,7 @@ func run(ctx context.Context, cfg runConfig) error {
 	}
 	// --list-sessions: print and exit.
 	if cfg.listSessions {
+		reclaimScratch(callerWorkDir)
 		return listSessions(cfg, stateDir)
 	}
 
@@ -229,6 +239,7 @@ func run(ctx context.Context, cfg runConfig) error {
 		if cfg.resumeWith != "" {
 			m, err := resolveSessionMeta(cfg, stateDir)
 			if err != nil {
+				reclaimScratch(callerWorkDir)
 				return err
 			}
 			meta = &m
@@ -236,16 +247,19 @@ func run(ctx context.Context, cfg runConfig) error {
 			resolution, err := resolveResumeBucketAndMeta(cmdutil.ResolveSessionMeta, stateDir, cfg.resume, cfg.resumeLast,
 				cfg.resume != "" && !cfg.resumeLast && !stateDirExplicit)
 			if err != nil {
+				reclaimScratch(callerWorkDir)
 				return err
 			}
 			meta = &resolution.meta
 			stateDir = resolution.stateDir
 			cfg.workDir, project, err = adoptResumedWorkingDir(resolution, explicitWorkDir, cfg.workDir, project)
 			if err != nil {
+				reclaimScratch(callerWorkDir)
 				return err
 			}
 		}
 	}
+	reclaimScratch(cfg.workDir)
 	// An implicit --resume-last that lands on a delegate resolves to the newest
 	// resumable root, so a recently-touched delegate does not make it useless; an
 	// explicit id is still refused below.

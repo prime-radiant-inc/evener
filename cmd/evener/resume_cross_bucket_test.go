@@ -132,6 +132,7 @@ func runCrossBucket(t *testing.T, cfg runConfig, cwd string, capture *resumeCapt
 		runRestoreSession = unreachableRestore(t)
 	} else {
 		runRestoreSession = captureRestore(capture)
+		cfg.reclaimScratch = func(dir string) { capture.reclaimed = append(capture.reclaimed, dir) }
 	}
 	cfg.noDefaultMarketplaces = true
 	if cfg.stdout == nil {
@@ -212,6 +213,9 @@ func TestRunResumeResolvesSessionInSiblingBucket(t *testing.T) {
 		t.Errorf("resumed working dir = %q, want the session's home %q", capture.workingDir, home.projectA)
 	}
 	requireForeignProject(t, capture)
+	if len(capture.reclaimed) != 1 || capture.reclaimed[0] != home.projectA {
+		t.Errorf("scratch reclaim ran for %v, want exactly the finalized working dir %q", capture.reclaimed, home.projectA)
+	}
 }
 
 func TestServeResumeDoesNotEscapeExplicitStateDir(t *testing.T) {
@@ -555,6 +559,20 @@ func TestServeResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	}
 	if len(reclaimed) != 1 || reclaimed[0] != home.projectB {
 		t.Errorf("scratch reclaim ran for %v, want the caller directory %q even though resume failed", reclaimed, home.projectB)
+	}
+}
+
+// TestRunResumeReclaimsScratchWhenResumeFails pins the same fallback for the
+// one-shot entry point.
+func TestRunResumeReclaimsScratchWhenResumeFails(t *testing.T) {
+	home := newCrossBucketHome(t)
+	capture := &resumeCapture{}
+	err := runCrossBucket(t, runConfig{resume: identifier.MustNewSessionID()}, home.projectB, capture)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("run --resume for an unsaved session = %v, want os.ErrNotExist", err)
+	}
+	if len(capture.reclaimed) != 1 || capture.reclaimed[0] != home.projectB {
+		t.Errorf("scratch reclaim ran for %v, want the caller directory %q even though resume failed", capture.reclaimed, home.projectB)
 	}
 }
 

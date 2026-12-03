@@ -44,49 +44,38 @@ func Locate(stateBase, selector string) (Paths, error) {
 	}
 
 	if sel.projectID != "" {
-		return locateInBucket(buckets, stateRoot, sel, sessionInBucket)
+		return locateInBucket(buckets, stateRoot, sel)
 	}
 	return locateAcrossBuckets(buckets, stateRoot, sel)
 }
 
-// LocateAll returns every bucket that can restore the bare selector, in bucket
-// order. It shares Locate's enumeration and symlink policy, and matches on the
-// session metadata rather than the transcript: restore recreates a missing
-// transcript, so metadata is the durable marker of a resumable session. A
-// caller that must render its own ambiguity message uses it instead of parsing
-// Locate's error, whose proj:<project-id>:<sid> hint does not fit every
-// selector grammar.
-func LocateAll(stateBase, selector string) ([]Paths, error) {
-	sel, err := parseSelector(selector)
+// LocateAll returns every project bucket directory that can restore the bare
+// session ID, in bucket order. It shares Locate's enumeration and symlink
+// policy, and matches the session metadata instead of the transcript: restore
+// recreates a missing transcript, so metadata is the durable marker of a
+// resumable session. A caller that must render its own ambiguity message uses
+// it instead of parsing Locate's error, whose proj:<project-id>:<sid> hint does
+// not fit a bare-ID caller.
+func LocateAll(stateBase, sessionID string) ([]string, error) {
+	buckets, _, err := resolveBuckets(stateBase)
 	if err != nil {
 		return nil, err
 	}
-	buckets, stateRoot, err := resolveBuckets(stateBase)
-	if err != nil {
-		return nil, err
-	}
-	if sel.projectID != "" {
-		paths, err := locateInBucket(buckets, stateRoot, sel, sessionResumableInBucket)
-		if err != nil {
-			return nil, err
-		}
-		return []Paths{paths}, nil
-	}
-	found := bucketsHolding(buckets, sel.sid, sessionResumableInBucket)
-	matches := make([]Paths, 0, len(found))
+	found := bucketsHolding(buckets, sessionID, sessionResumableInBucket)
+	dirs := make([]string, 0, len(found))
 	for _, b := range found {
-		matches = append(matches, pathsFor(b, sel.sid))
+		dirs = append(dirs, b.dir)
 	}
-	return matches, nil
+	return dirs, nil
 }
 
 // locateInBucket resolves a proj:<project-id>:<sid> selector to its named
 // bucket. A project id that names no enumerated bucket is an explicit
 // not-found error carrying the state root and the scan breadth — never a
 // silent empty result.
-func locateInBucket(buckets []bucket, stateRoot string, sel selector, holds func(bucket, string) bool) (Paths, error) {
+func locateInBucket(buckets []bucket, stateRoot string, sel selector) (Paths, error) {
 	if b, ok := bucketByProjectID(buckets, sel.projectID); ok {
-		if !holds(b, sel.sid) {
+		if !sessionInBucket(b, sel.sid) {
 			return Paths{}, fmt.Errorf("session %s not found in project %s under %s", sel.sid, sel.projectID, stateRoot)
 		}
 		return pathsFor(b, sel.sid), nil
