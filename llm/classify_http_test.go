@@ -20,6 +20,7 @@ func chatRes(maxTokensField string) registry.Resolved {
 
 var responsesRes = registry.Resolved{Instance: "groq-responses", Protocol: registry.ProtocolOpenAIResponses, ModelID: "openai/gpt-oss-120b"}
 var anthropicRes = registry.Resolved{Instance: "anthropic", Protocol: registry.ProtocolAnthropic, ModelID: "claude-opus-5"}
+var googleRes = registry.Resolved{Instance: "gemini", Protocol: registry.ProtocolGoogle, ModelID: "gemini-2.5-flash"}
 
 func TestClassifyHTTPErrorTable(t *testing.T) {
 	t.Parallel()
@@ -33,6 +34,8 @@ func TestClassifyHTTPErrorTable(t *testing.T) {
 		retryable bool
 		code      string
 		hint      string // "" = no hint; "generic" = the generic inspect hint
+		wantReset bool   // the error names a reset instant
+		noReset   bool   // the error must carry no reset instant
 	}{
 		{
 			name: "groq 413 TPM ceiling beats the rate-limit code", status: 413,
@@ -145,9 +148,34 @@ func TestClassifyHTTPErrorTable(t *testing.T) {
 			res:  chatRes(""), kind: KindQuotaExceeded, code: "insufficient_quota",
 		},
 		{
+			name: "google zero-quota QuotaFailure", status: 429,
+			body: googleZeroQuotaQuotaFailureBody,
+			res:  googleRes, kind: KindQuotaExceeded, code: "", noReset: true,
+		},
+		{
+			name: "lunaroute-forwarded gemini spent quota", status: 429,
+			body: `{"error":{"type":"rate_limit_error","message":"You exceeded your current quota, please check your plan and billing details."}}`,
+			res:  chatRes(""), kind: KindQuotaExceeded, code: "rate_limit_error",
+		},
+		{
+			name: "google generic resource exhausted stays rate limit", status: 429,
+			body: googleTransientResourceExhaustedBody,
+			res:  googleRes, kind: KindRateLimit, retryable: true, code: "",
+		},
+		{
+			name: "google QuotaFailure with nonzero quota stays rate limit", status: 429,
+			body: googleNonzeroQuotaFailureBody,
+			res:  googleRes, kind: KindRateLimit, retryable: true, code: "",
+		},
+		{
+			name: "google QuotaFailure without quotaValue stays rate limit", status: 429,
+			body: googleQuotavaluelessFailureBody,
+			res:  googleRes, kind: KindRateLimit, retryable: true, code: "",
+		},
+		{
 			name: "chatgpt usage_limit_reached by code", status: 429,
 			body: `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"plus","resets_in_seconds":3600}}`,
-			res:  registry.Resolved{Instance: "openai-codex", Protocol: registry.ProtocolOpenAIResponses, ModelID: "gpt-5.6"}, kind: KindQuotaExceeded, code: "usage_limit_reached",
+			res:  registry.Resolved{Instance: "openai-codex", Protocol: registry.ProtocolOpenAIResponses, ModelID: "gpt-5.6"}, kind: KindQuotaExceeded, code: "usage_limit_reached", wantReset: true,
 		},
 		{
 			name: "usage limit by phrase on 429", status: 429,
@@ -214,9 +242,14 @@ func TestClassifyHTTPErrorTable(t *testing.T) {
 					t.Fatalf("retry after = %v", le.RetryAfter())
 				}
 			}
-			if tc.name == "chatgpt usage_limit_reached by code" {
+			if tc.wantReset {
 				if _, ok := UsageLimitResetAt(err); !ok {
 					t.Fatal("usage limit reset time lost")
+				}
+			}
+			if tc.noReset {
+				if reset, ok := UsageLimitResetAt(err); ok {
+					t.Fatalf("UsageLimitResetAt = %v, want none: a zero quota has no reset to wait for", reset)
 				}
 			}
 		})

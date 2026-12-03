@@ -329,6 +329,21 @@ func TestProtocolReclassifiesGRPCStatus(t *testing.T) {
 	}
 }
 
+// A synthetic 400->429 reclassification must preserve the body's zero-quota
+// QuotaFailure detail and classify it as an exhausted allowance.
+func TestProtocolReclassifiesGRPCResourceExhaustedZeroQuota(t *testing.T) {
+	t.Parallel()
+	srv, _ := protoServer(t, 400, `{"error":{"code":400,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaValue":"0"}]}]}}`)
+	_, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), protoReq(""), protoLive(srv))
+	le, ok := errors.AsType[llm.Error](err)
+	if llm.Kind(err) != llm.KindQuotaExceeded || !ok || le.Retryable() {
+		t.Fatalf("zero-quota RESOURCE_EXHAUSTED on 400 must reclassify to a non-retryable quota error: %v", err)
+	}
+	if reset, ok := llm.UsageLimitResetAt(err); ok {
+		t.Fatalf("UsageLimitResetAt = %v, want none", reset)
+	}
+}
+
 func TestProtocolRegionalVertexLocation404ResidencyRemedy(t *testing.T) {
 	t.Parallel()
 	for _, loc := range []string{"us-central1", "europe-west1", "europe-west2", "asia-northeast1"} {

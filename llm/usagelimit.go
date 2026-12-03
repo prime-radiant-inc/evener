@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,6 +46,10 @@ type usageLimit struct {
 // present and sane, else from resets_in_seconds (relative). An unusable value
 // yields a zero resetsAt rather than a fabricated timestamp — a wrong reset
 // time is worse than none, because the user plans around it.
+//
+// A hard zero-quota rejection (Google's QuotaFailure detail with quotaValue 0,
+// or the spent-plan message shapes) matches with no reset instant: there is no
+// allowance to wait for.
 func parseUsageLimit(raw any, now time.Time) (usageLimit, bool) {
 	m, ok := raw.(map[string]any)
 	if !ok {
@@ -64,7 +70,8 @@ func parseUsageLimit(raw any, now time.Time) (usageLimit, bool) {
 		}
 	}
 	message, _ := errObj["message"].(string)
-	if code == "" && !usageLimitMessagePattern(message) {
+	zeroQuota := zeroQuotaFailure(errObj) || zeroQuotaMessagePattern(strings.ToLower(message))
+	if !zeroQuota && code == "" && !usageLimitMessagePattern(message) {
 		return usageLimit{}, false
 	}
 
@@ -72,6 +79,12 @@ func parseUsageLimit(raw any, now time.Time) (usageLimit, bool) {
 	limit.message = message
 	limit.planType, _ = errObj["plan_type"].(string)
 
+	if zeroQuota {
+		// A zero-quota account has no allowance to wait for. Leave resetsAt
+		// zero so the caller fails the turn immediately instead of sleeping
+		// for a reset that never comes.
+		return limit, true
+	}
 	if secs, ok := jsonInt64(errObj["resets_at"]); ok && secs > 0 {
 		limit.resetsAt = time.Unix(secs, 0)
 	} else if secs, ok := jsonInt64(errObj["resets_in_seconds"]); ok && secs > 0 {
@@ -79,6 +92,71 @@ func parseUsageLimit(raw any, now time.Time) (usageLimit, bool) {
 	}
 	return limit, true
 }
+
+// zeroQuotaFailure reports whether errObj carries a Google
+// google.rpc.QuotaFailure detail proving the account's allowance is zero: at
+// least one violation names quotaValue 0 and none names a nonzero value. A
+// QuotaFailure whose violations omit quotaValue describes a transient RPM/TPM
+// throttle, so it must not match here.
+func zeroQuotaFailure(errObj map[string]any) bool {
+	details, ok := errObj["details"].([]any)
+	if !ok {
+		return false
+	}
+	zero, nonzero := false, false
+	for _, detail := range details {
+		entry, ok := detail.(map[string]any)
+		if !ok || !isQuotaFailureType(entry["@type"]) {
+			continue
+		}
+		violations, ok := entry["violations"].([]any)
+		if !ok || len(violations) == 0 {
+			continue
+		}
+		for _, violation := range violations {
+			v, ok := violation.(map[string]any)
+			if !ok {
+				continue
+			}
+			value, present := v["quotaValue"]
+			if !present {
+				continue
+			}
+			if zeroQuotaValue(value) {
+				zero = true
+			} else {
+				// An unparseable quotaValue cannot prove a zero allowance, so
+				// it counts against the match instead of being ignored.
+				nonzero = true
+			}
+		}
+	}
+	return zero && !nonzero
+}
+
+// isQuotaFailureType recognizes the detail type by suffix, so both the full
+// "type.googleapis.com/google.rpc.QuotaFailure" name and the bare short name
+// match.
+func isQuotaFailureType(v any) bool {
+	s, _ := v.(string)
+	s = strings.TrimSpace(s)
+	return s == "QuotaFailure" || strings.HasSuffix(s, "/google.rpc.QuotaFailure")
+}
+
+// zeroQuotaValue reports whether a violation's quotaValue is explicitly zero.
+// Google sends it as a decimal string; gateways may forward a JSON number.
+func zeroQuotaValue(v any) bool {
+	if s, ok := v.(string); ok {
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		return err == nil && n == 0
+	}
+	n, ok := jsonInt64(v)
+	return ok && n == 0
+}
+
+// zeroQuotaLimitPattern matches Google's free-tier zero-quota message shape,
+// which names no dedicated code: "Quota exceeded for metric: ..., limit: 0".
+var zeroQuotaLimitPattern = regexp.MustCompile(`\blimit:\s*0\b`)
 
 // usageLimitMessagePattern reports whether message names a usage limit by
 // text alone, for providers that don't use one of usageLimitCodes. Kimi's
@@ -88,7 +166,20 @@ func parseUsageLimit(raw any, now time.Time) (usageLimit, bool) {
 // of classifyByMessage's bare "quota"/"billing" substrings, which would also
 // catch unrelated permission errors that merely mention billing.
 func usageLimitMessagePattern(message string) bool {
-	return strings.Contains(strings.ToLower(message), "usage limit")
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "usage limit") || zeroQuotaMessagePattern(lower)
+}
+
+// zeroQuotaMessagePattern reports the spent-plan wording that names a zero or
+// exhausted allowance with no reset window of its own.
+func zeroQuotaMessagePattern(lower string) bool {
+	// OpenAI's standard API and Gemini both use this spent-plan wording. It is
+	// distinct from Google's transient "Resource has been exhausted (e.g.
+	// check quota)." throttle, which must stay retryable.
+	if strings.Contains(lower, "exceeded your current quota") {
+		return true
+	}
+	return strings.Contains(lower, "quota") && zeroQuotaLimitPattern.MatchString(lower)
 }
 
 // jsonInt64 coerces a decoded JSON number to seconds. Adapters decode with
