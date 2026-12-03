@@ -59,12 +59,12 @@ session spinning between turns), or a top-level row's live subagent tally.
 Failed is red; a pending question, approval, or restart need outranks work and
 shows the amber Needs-you dot, and a warning yields to work unless it also
 carries a question. A Live row's `RailWhy` line names a usage-limit wait, then
-running subagents, running job intent or command. When none of those details is
-available it omits the status text (it can still show a host cue). The idle or
-ended HoverCard shows `last_message`, the opening of the last agent message
-(including a reply to a background job notification), after any question,
-approval, or failure title. [Session activity](../product/session-activity.md)
-has the full precedence.
+running subagents, running job intent or command. A working row with none of
+those details omits the status text (it can still show a host cue); a Needs-you
+row keeps its attention reason. The idle or ended HoverCard shows `last_message`,
+the opening of the last agent message (including a reply to a background job
+notification), after any question, approval, or failure title.
+[Session activity](../product/session-activity.md) has the full precedence.
 
 ## New session and first-run provider setup
 

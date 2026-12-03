@@ -213,11 +213,11 @@ approval, and a restart requirement outrank work and show the amber Needs-you
 dot. A warning keeps that dot while no work runs and yields to work unless it
 also blocks on a question. A Live row's second line (`RailWhy`) names a
 usage-limit wait first, then a working row's running subagents, running job
-intent or command. When none of those details is available the row omits the
-status text (it can still show a host cue). The title HoverCard's detail line
-names a pending question, approval, or failure title, then, while the session is
-idle or ended, `last_message`: the opening of the last agent message, including
-a reply to a background job notification.
+intent or command. A working row with none of those details omits the status
+text (it can still show a host cue); a Needs-you row keeps its attention reason.
+The title HoverCard's detail line names a pending question, approval, or failure
+title, then, while the session is idle or ended, `last_message`: the opening of
+the last agent message, including a reply to a background job notification.
 
 The phone's [alert feed](../../mobile-native/src/alerts/alertEvents.ts) follows
 Board bands. A new nonblocking Warning waits while live children run. A warning
