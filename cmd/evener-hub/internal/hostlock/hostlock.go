@@ -78,18 +78,14 @@ func AcquireLockWait(ctx context.Context, path string, wait time.Duration) (func
 		if !isLockContention(err) {
 			return nil, err
 		}
-		// The deadline and the ticker can both be ready; take the deadline
-		// first so a spent budget cannot be stretched by another poll.
-		select {
-		case <-deadline.C:
-			return nil, err
-		default:
-		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-deadline.C:
-			return nil, err
+			// The holder may have released during the final poll interval;
+			// make the last nonblocking attempt rather than reporting the
+			// previous poll's contention.
+			return AcquireLock(path)
 		case <-ticker.C:
 		}
 	}

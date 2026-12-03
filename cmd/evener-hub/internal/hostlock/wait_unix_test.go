@@ -63,6 +63,27 @@ func TestAcquireLockWaitFailsAfterDeadline(t *testing.T) {
 	}
 }
 
+// A holder that releases after the last scheduled poll but before the deadline
+// must still let the waiter acquire: the deadline path makes one last attempt
+// instead of returning the previous poll's contention error.
+func TestAcquireLockWaitChecksOnceMoreAtDeadline(t *testing.T) {
+	t.Parallel()
+	path, holder := acquireHeld(t)
+	// The poll cadence is 25ms, so a 120ms budget puts the last scheduled poll
+	// at 100ms and leaves a 20ms window before the deadline. Release in the
+	// middle of that window.
+	go func() {
+		time.Sleep(110 * time.Millisecond)
+		holder()
+	}()
+
+	release, err := AcquireLockWait(context.Background(), path, 120*time.Millisecond)
+	if err != nil {
+		t.Fatalf("AcquireLockWait missed a lock released before its deadline: %v", err)
+	}
+	release()
+}
+
 func TestAcquireLockWaitReturnsContextError(t *testing.T) {
 	t.Parallel()
 	t.Run("already canceled", func(t *testing.T) {
