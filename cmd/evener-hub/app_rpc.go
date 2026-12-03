@@ -1321,6 +1321,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 			MutationStatusV1:           true,
 			HistoryOutlineV1:           true,
 			HostProvisionV1:            cfg.Registry != nil,
+			NavigationProjectSort:      true,
 		},
 	})
 	// One credentials store for every credential surface this server builds.

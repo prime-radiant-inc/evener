@@ -1,6 +1,13 @@
 import { expect, test } from "vitest";
 import type { NavigationReadParams } from "../../types.gen";
-import { NAVIGATION_CATALOG_LIMIT, NAVIGATION_SECTION_LIMIT, navigationParamsToResourceKey } from "./types";
+import {
+  canonicalResourceKey,
+  keyID,
+  NAVIGATION_CATALOG_LIMIT,
+  NAVIGATION_SECTION_LIMIT,
+  navigationParamsToResourceKey,
+  navigationViewScope,
+} from "./types";
 
 // The hub serves an omitted `limit` as the MAXIMUM for the resource's family,
 // not one shared default: navigationReadPage in cmd/evener-hub/app_navigation.go
@@ -45,4 +52,45 @@ test("an explicit page wins over the maximum, and an unpaged resource carries no
     kind: "location",
     ref: "local:a",
   });
+});
+
+// The default project order is "createdAt", and a request naming it must be
+// the same key as one naming nothing: the default path keeps its existing
+// cache key, view scope and wire params byte-for-byte. Only "lastActivity" is
+// a distinct resource.
+test("a project read's sortKey is canonical, and only lastActivity is distinct", () => {
+  const atDefault = navigationParamsToResourceKey({ representationVersion: 3, resource: "project", projectKey: "p" });
+  const atCreatedAt = navigationParamsToResourceKey({
+    representationVersion: 3,
+    resource: "project",
+    projectKey: "p",
+    sortKey: "createdAt",
+  });
+  const atLastActivity = navigationParamsToResourceKey({
+    representationVersion: 3,
+    resource: "project",
+    projectKey: "p",
+    sortKey: "lastActivity",
+  });
+  expect(atCreatedAt).toEqual(atDefault);
+  expect(atLastActivity).toEqual({ kind: "project", projectKey: "p", sortKey: "lastActivity" });
+  expect(keyID(canonicalResourceKey(atCreatedAt))).toBe(keyID(atDefault));
+  expect(keyID(canonicalResourceKey(atLastActivity))).not.toBe(keyID(atDefault));
+  expect(navigationViewScope(atDefault)).toBe(navigationViewScope(atCreatedAt));
+  expect(navigationViewScope(atLastActivity)).toBe(`${navigationViewScope(atDefault)}/sort/lastActivity`);
+
+  const page = (sortKey?: "createdAt" | "lastActivity") =>
+    navigationParamsToResourceKey({
+      representationVersion: 3,
+      resource: "project_page",
+      projectKey: "p",
+      tier: "current",
+      offset: 0,
+      limit: 50,
+      ...(sortKey ? { sortKey } : {}),
+    });
+  expect(page("createdAt")).toEqual(page());
+  expect(page("lastActivity")).toEqual({ ...page(), sortKey: "lastActivity" });
+  expect(canonicalResourceKey(page("createdAt") as never)).toEqual(page());
+  expect(navigationViewScope(page("lastActivity"))).toBe(`${navigationViewScope(page())}/sort/lastActivity`);
 });

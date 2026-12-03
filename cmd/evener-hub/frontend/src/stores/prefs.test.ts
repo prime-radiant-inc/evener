@@ -431,6 +431,33 @@ describe("sidebarGrouping", () => {
   });
 });
 
+// projectSessionOrder: the order a project's session rows read in. "Newest
+// created" is the unchanged default; "recent activity" is opt-in, so an
+// empty or unrecognized store must keep today's order.
+describe("projectSessionOrder", () => {
+  test("defaults to newest-created with nothing persisted", () => {
+    expect(prefsStore.getState().projectSessionOrder).toBe("createdAt");
+  });
+
+  test("setProjectSessionOrder persists the raw value and updates state", () => {
+    prefsStore.getState().setProjectSessionOrder("lastActivity");
+    expect(localStorage.getItem(KEY("projectSessionOrder"))).toBe("lastActivity");
+    expect(prefsStore.getState().projectSessionOrder).toBe("lastActivity");
+  });
+
+  test("round-trips a persisted order across a fresh load", () => {
+    prefsStore.getState().setProjectSessionOrder("lastActivity");
+    resetPrefsStoreForTests();
+    expect(prefsStore.getState().projectSessionOrder).toBe("lastActivity");
+  });
+
+  test("an unrecognized stored value falls back to newest-created", () => {
+    localStorage.setItem(KEY("projectSessionOrder"), "by-vibes");
+    resetPrefsStoreForTests();
+    expect(prefsStore.getState().projectSessionOrder).toBe("createdAt");
+  });
+});
+
 // The docked rail's dragged width. Unlike every other pref here it carries
 // real bounds, and a value outside them would render an unusable (or
 // unrecoverable) sidebar - so the clamp is asserted on BOTH the read and the

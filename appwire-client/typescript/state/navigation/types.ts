@@ -24,6 +24,10 @@ export function isNavigationUnavailable(error: unknown): boolean {
 
 export type NavigationCatalog = "projects" | "archived_projects" | "test_runs";
 
+/** The orders a project or project page read may name. "createdAt" is the
+ * default, so a key carrying it is the same resource as one carrying none. */
+export type ProjectSortKey = "createdAt" | "lastActivity";
+
 export type ResourceKey =
   | { kind: "manifest" }
   | { kind: "section"; section: "live" | "needs_you"; offset: number; limit: number }
@@ -33,7 +37,7 @@ export type ResourceKey =
   // A project or project page read may name the catalog whose project it
   // reads (a location's catalog); without one the hub reads the first catalog
   // holding the key.
-  | { kind: "project"; projectKey: string; catalog?: NavigationCatalog }
+  | { kind: "project"; projectKey: string; catalog?: NavigationCatalog; sortKey?: ProjectSortKey }
   | {
       kind: "project_page";
       projectKey: string;
@@ -41,6 +45,7 @@ export type ResourceKey =
       tier: "current" | "recent" | "archived";
       offset: number;
       limit: number;
+      sortKey?: ProjectSortKey;
     }
   | { kind: "location"; ref: string };
 
@@ -65,6 +70,12 @@ function canonicalNavigationLimit(limit: number, maximum: number): number {
 }
 
 export function canonicalResourceKey(key: ResourceKey): ResourceKey {
+  // The default project order is the absent order: a key naming "createdAt"
+  // addresses the same cached resource as one naming nothing.
+  if ((key.kind === "project" || key.kind === "project_page") && key.sortKey === "createdAt") {
+    const { sortKey: _sortKey, ...rest } = key;
+    return rest;
+  }
   if (key.kind !== "location" || key.ref.includes(":")) return key;
   return { ...key, ref: `local:${key.ref}` };
 }
@@ -102,6 +113,7 @@ export function navigationParamsToResourceKey(params: NavigationReadParams): Res
         kind: "project",
         projectKey: params.projectKey as string,
         ...(params.catalog ? { catalog: params.catalog as NavigationCatalog } : {}),
+        ...(params.sortKey === "lastActivity" ? { sortKey: params.sortKey } : {}),
       };
     case "project_page":
       return {
@@ -110,6 +122,7 @@ export function navigationParamsToResourceKey(params: NavigationReadParams): Res
         ...(params.catalog ? { catalog: params.catalog as NavigationCatalog } : {}),
         tier: params.tier as "current" | "recent" | "archived",
         ...paged(NAVIGATION_SECTION_LIMIT),
+        ...(params.sortKey === "lastActivity" ? { sortKey: params.sortKey } : {}),
       };
     case "location":
       return { kind: "location", ref: params.ref as string };
@@ -129,6 +142,7 @@ export function navigationViewScope(key: ResourceKey): string {
   let offset = 0;
   let limit = 0;
   let catalog = "";
+  let sortKey: ProjectSortKey | "" = "";
   switch (key.kind) {
     case "section":
       kind = key.section;
@@ -152,6 +166,7 @@ export function navigationViewScope(key: ResourceKey): string {
     case "project":
       projectKey = key.projectKey;
       catalog = key.catalog ?? "";
+      sortKey = key.sortKey === "lastActivity" ? "lastActivity" : "";
       break;
     case "project_page":
       projectKey = key.projectKey;
@@ -159,6 +174,7 @@ export function navigationViewScope(key: ResourceKey): string {
       tier = key.tier;
       offset = key.offset;
       limit = canonicalNavigationLimit(key.limit, NAVIGATION_SECTION_LIMIT);
+      sortKey = key.sortKey === "lastActivity" ? "lastActivity" : "";
       break;
     case "location":
       id = key.ref;
@@ -167,7 +183,10 @@ export function navigationViewScope(key: ResourceKey): string {
   const scope = `nav3/${kind}/${rawBase64URL(id)}/${rawBase64URL(sectionID)}/${rawBase64URL(projectKey)}/${rawBase64URL(tier)}/${offset}/${limit}`;
   // Only a catalog-narrowed read carries its catalog, as the hub's
   // navigationViewScope appends it.
-  return catalog ? `${scope}/catalog/${catalog}` : scope;
+  const withCatalog = catalog ? `${scope}/catalog/${catalog}` : scope;
+  // Only a recent-activity read carries its order, so the default project
+  // scope stays byte-identical to what it always was.
+  return sortKey ? `${withCatalog}/sort/${sortKey}` : withCatalog;
 }
 
 export function navigationRootContainerKey(key: ResourceKey, slot: string): string {
@@ -213,9 +232,11 @@ export type NavigationRequest<T = unknown> = (
 export type ResourceListener = (state: ResourceState) => void;
 export function keyID(key: ResourceKey): string {
   const fields: Record<string, unknown> = { kind: key.kind };
-  for (const name of ["catalog", "limit", "offset", "projectKey", "ref", "section", "sectionId", "tier"]) {
+  for (const name of ["catalog", "limit", "offset", "projectKey", "ref", "section", "sectionId", "sortKey", "tier"]) {
     if (name in key) fields[name] = (key as Record<string, unknown>)[name];
   }
+  // The default order is the absent one, so "createdAt" never splits a key.
+  if (fields.sortKey !== "lastActivity") delete fields.sortKey;
   return JSON.stringify(fields);
 }
 export function isProjectResource(key: ResourceKey): boolean {

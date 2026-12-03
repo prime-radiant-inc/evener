@@ -1,6 +1,12 @@
 import { describe, expect, test } from "vitest";
-import type { RailSession } from "./railNodes";
-import { compareProjectSessions } from "./railResources";
+import type { RailProject, RailSession } from "./railNodes";
+import {
+  compareProjectSessions,
+  holdProjectRows,
+  projectRootKeyID,
+  projectRootOrder,
+  projectWireSortKey,
+} from "./railResources";
 
 function row(overrides: Partial<RailSession>): RailSession {
   return {
@@ -65,5 +71,78 @@ describe("project session order", () => {
     const timestamped = row({ row_id: "navigation:timestamped", created_at: "2026-01-01T00:00:00Z" });
     const untimestamped = row({ row_id: "navigation:untimestamped" });
     expect([untimestamped, timestamped].sort(compareProjectSessions)).toEqual([timestamped, untimestamped]);
+  });
+
+  test("recent activity orders by updated_at, not created_at", () => {
+    const olderCreated = row({
+      ref: "local:older",
+      row_id: "navigation:local:older",
+      title: "Older",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-11-05T12:00:00Z",
+    });
+    const newerCreated = row({
+      ref: "local:newer",
+      row_id: "navigation:local:newer",
+      title: "Newer",
+      created_at: "2026-06-01T00:00:00Z",
+      updated_at: "2026-06-01T00:00:00Z",
+    });
+    const order = (a: RailSession, b: RailSession) => compareProjectSessions(a, b, "lastActivity");
+    expect([newerCreated, olderCreated].sort(order)).toEqual([olderCreated, newerCreated]);
+  });
+
+  test("recent activity falls back to created_at and keeps untimestamped rows last", () => {
+    const createdOnly = row({ row_id: "navigation:created", created_at: "2026-03-01T00:00:00Z" });
+    const updated = row({ row_id: "navigation:updated", updated_at: "2026-06-01T00:00:00Z" });
+    const untimestamped = row({ row_id: "navigation:none" });
+    const order = (a: RailSession, b: RailSession) => compareProjectSessions(a, b, "lastActivity");
+    expect([untimestamped, createdOnly, updated].sort(order)).toEqual([updated, createdOnly, untimestamped]);
+  });
+});
+
+describe("project wire sort key", () => {
+  test("asks for recent activity only when the hub supports it and the reader chose it", () => {
+    expect(projectWireSortKey("lastActivity", true)).toBe("lastActivity");
+    expect(projectWireSortKey("lastActivity", false)).toBe("");
+    expect(projectWireSortKey("createdAt", true)).toBe("");
+    expect(projectWireSortKey("createdAt", false)).toBe("");
+  });
+
+  test("continues the order the project root actually answered under", () => {
+    const stateWith = (...ids: string[]) =>
+      ({ resources: new Map(ids.map((id) => [id, { normalized: {} }])) }) as never;
+    expect(projectRootOrder(stateWith(), "p", "lastActivity")).toBe("");
+    // Only the default root answered, so pages continue the default order
+    // rather than asking for an order no reader can see.
+    expect(projectRootOrder(stateWith(projectRootKeyID("p", "")), "p", "lastActivity")).toBe("");
+    expect(projectRootOrder(stateWith(projectRootKeyID("p", "lastActivity")), "p", "lastActivity")).toBe(
+      "lastActivity",
+    );
+  });
+
+  test("renders the other order's root until the reader's own order answers", () => {
+    const stateWith = (...ids: string[]) =>
+      ({ resources: new Map(ids.map((id) => [id, { normalized: {} }])) }) as never;
+    expect(projectRootOrder(stateWith(projectRootKeyID("p", "lastActivity")), "p", "")).toBe("lastActivity");
+    expect(projectRootOrder(stateWith(), "p", "")).toBe("");
+  });
+});
+
+describe("holding a project's rows while its dialog is open", () => {
+  const project = (key: string, rows: RailSession[]): RailProject =>
+    ({ key, name: key, session_count: rows.length, sessions: rows, loaded: true }) as RailProject;
+
+  test("keeps the row a refreshed root dropped, after the rows it kept", () => {
+    const edited = row({ ref: "local:edited", row_id: "navigation:local:edited" });
+    const kept = row({ ref: "local:kept", row_id: "navigation:local:kept" });
+    const held = holdProjectRows([project("p", [edited, kept])], [project("p", [kept])]);
+    expect(held[0]?.sessions.map((session) => session.ref)).toEqual(["local:kept", "local:edited"]);
+  });
+
+  test("leaves every project whose rows all survived untouched", () => {
+    const before = project("p", [row({})]);
+    const current = project("p", [row({})]);
+    expect(holdProjectRows([before], [current])[0]).toBe(current);
   });
 });

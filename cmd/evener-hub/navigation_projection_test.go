@@ -201,7 +201,7 @@ func TestNavigationProjectPagePreservesOrderAndUint32Offset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := projection.ProjectPage("", "project", "current", 50, 50)
+	page, err := projection.ProjectPage("", "project", "current", 50, 50, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestNavigationProjectPagePreservesOrderAndUint32Offset(t *testing.T) {
 	if got, want := page.Sessions[0].SessionID, "session-050"; got != want {
 		t.Fatalf("session=%q, want %q", got, want)
 	}
-	empty, err := projection.ProjectPage("", "project", "current", ^uint32(0), 50)
+	empty, err := projection.ProjectPage("", "project", "current", ^uint32(0), 50, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestNavigationSessionProjectMatchesCodecIdentityBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resource, ok := projection.Project("", "project")
+	resource, ok := projection.Project("", "project", "")
 	if !ok {
 		t.Fatal("project missing")
 	}
@@ -625,7 +625,7 @@ func TestNavigationCompactProjectPageContinuationIsContiguous(t *testing.T) {
 	}
 
 	const offset, limit = uint32(0), uint32(20)
-	first, err := projection.ProjectPage("", "project", "current", offset, int(limit))
+	first, err := projection.ProjectPage("", "project", "current", offset, int(limit), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +634,7 @@ func TestNavigationCompactProjectPageContinuationIsContiguous(t *testing.T) {
 		t.Fatalf("compact page did not retain its bounded rows: got %d of %d", got, limit)
 	}
 	nextOffset := offset + uint32(len(firstRows))
-	second, err := projection.ProjectPage("", "project", "current", nextOffset, int(limit))
+	second, err := projection.ProjectPage("", "project", "current", nextOffset, int(limit), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1378,5 +1378,157 @@ func TestNavigationMergeProjectKeepsFirstGroupArchivedFlag(t *testing.T) {
 	}
 	if merged.IsArchived {
 		t.Errorf("merged test-run row IsArchived = true, want the first group's false flag")
+	}
+}
+
+// A project's default order is newest-created first. Opting into lastActivity
+// orders the same tier by most recent update (creation time when no update is
+// recorded), and a page request under it continues from offset 0 through the
+// overflow page without dropping or duplicating a row. The shared tree slice
+// stays in its original order for every default reader.
+func TestNavigationProjectLastActivitySortAndPagination(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0).UTC()
+	const rowCount = 60
+	rows := make([]hubcore.TreeNode, rowCount)
+	for index := range rows {
+		// hubcore hands the projector a tree already ordered newest-created
+		// first, so the slice starts with the last-created session.
+		sessionID := rowCount - 1 - index
+		rows[index] = hubcore.TreeNode{
+			ID:        "s" + strconv.Itoa(sessionID),
+			Title:     "s" + strconv.Itoa(sessionID),
+			Project:   "p",
+			Kind:      "session",
+			State:     "idle",
+			CreatedAt: at.Add(time.Duration(sessionID) * time.Minute),
+			// Later-created rows were updated earlier, so activity order is the
+			// reverse of creation order.
+			UpdatedAt: at.Add(time.Duration(index) * time.Minute),
+		}
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation",
+		Revision:     1,
+		Tree:         hubcore.Tree{Projects: []hubcore.TreeProject{{Key: "p", Name: "p", Current: rows}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := func(page hubapi.NavigationArray[hubapi.NavigationSessionSummary]) []string {
+		out := make([]string, len(page))
+		for index, row := range page {
+			out[index] = row.SessionID
+		}
+		return out
+	}
+	wantCreated := func() []string {
+		out := make([]string, rowCount)
+		for index := range out {
+			out[index] = "s" + strconv.Itoa(rowCount-1-index)
+		}
+		return out
+	}
+	wantActivity := func() []string {
+		out := make([]string, rowCount)
+		for index := range out {
+			out[index] = "s" + strconv.Itoa(index)
+		}
+		return out
+	}
+
+	createdFirst, err := projection.ProjectPage("", "p", "current", 0, 50, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdSecond, err := projection.ProjectPage("", "p", "current", 50, 50, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := append(ids(createdFirst.Sessions), ids(createdSecond.Sessions)...)
+	if want := wantCreated(); !reflect.DeepEqual(created, want) {
+		t.Fatalf("default order = %v, want newest-created first %v", created, want)
+	}
+
+	first, err := projection.ProjectPage("", "p", "current", 0, 50, "lastActivity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := projection.ProjectPage("", "p", "current", 50, 50, "lastActivity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined := append(ids(first.Sessions), ids(second.Sessions)...)
+	if want := wantActivity(); !reflect.DeepEqual(combined, want) {
+		t.Fatalf("lastActivity pagination = %v, want %v", combined, want)
+	}
+	if len(first.Sessions) == 0 || first.Remaining != rowCount-len(first.Sessions) {
+		t.Fatalf("first page rows=%d remaining=%d, want %d rows and %d remaining", len(first.Sessions), first.Remaining, 50, rowCount-50)
+	}
+	if second.Remaining != 0 {
+		t.Fatalf("second page remaining = %d, want 0", second.Remaining)
+	}
+	seen := make(map[string]bool, rowCount)
+	for _, id := range combined {
+		if seen[id] {
+			t.Fatalf("lastActivity pagination repeated %q", id)
+		}
+		seen[id] = true
+	}
+	if len(seen) != rowCount {
+		t.Fatalf("lastActivity pagination covered %d of %d rows", len(seen), rowCount)
+	}
+
+	project, ok := projection.projectIn("", "p")
+	if !ok {
+		t.Fatal("project p not found")
+	}
+	sharedBefore, _ := project.TierRows("current")
+	before := make([]string, len(sharedBefore))
+	for index, row := range sharedBefore {
+		before[index] = row.ID
+	}
+	resource, ok := projection.Project("", "p", "lastActivity")
+	if !ok {
+		t.Fatal("lastActivity project read failed")
+	}
+	if got, want := ids(resource.Current.Sessions), wantActivity()[:len(resource.Current.Sessions)]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("lastActivity project rows = %v, want %v", got, want)
+	}
+	sharedAfter, _ := project.TierRows("current")
+	after := make([]string, len(sharedAfter))
+	for index, row := range sharedAfter {
+		after[index] = row.ID
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("a lastActivity read reordered the shared tier slice: before %v, after %v", before, after)
+	}
+}
+
+// A row with no update time sorts by its creation time in lastActivity order,
+// the same fallback the hub's session comparator uses.
+func TestNavigationProjectLastActivityFallsBackToCreatedAt(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0).UTC()
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation",
+		Revision:     1,
+		Tree: hubcore.Tree{Projects: []hubcore.TreeProject{{Key: "p", Name: "p", Current: []hubcore.TreeNode{
+			{ID: "updated-old", Title: "updated-old", Project: "p", Kind: "session", State: "idle", CreatedAt: at.Add(time.Minute), UpdatedAt: at.Add(2 * time.Minute)},
+			{ID: "created-newest", Title: "created-newest", Project: "p", Kind: "session", State: "idle", CreatedAt: at.Add(3 * time.Minute)},
+			{ID: "updated-newest", Title: "updated-newest", Project: "p", Kind: "session", State: "idle", CreatedAt: at, UpdatedAt: at.Add(4 * time.Minute)},
+		}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := projection.ProjectPage("", "p", "current", 0, 50, "lastActivity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(page.Sessions))
+	for index, row := range page.Sessions {
+		got[index] = row.SessionID
+	}
+	if want := []string{"updated-newest", "created-newest", "updated-old"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("lastActivity fallback order = %v, want %v", got, want)
 	}
 }

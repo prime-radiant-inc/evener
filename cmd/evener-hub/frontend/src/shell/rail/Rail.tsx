@@ -1,6 +1,6 @@
 import type { NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
-import { keyID, LIVE_BAND_ORDER } from "@evener/appwire-client/state/navigation";
+import { LIVE_BAND_ORDER, type ProjectSortKey } from "@evener/appwire-client/state/navigation";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -21,10 +21,16 @@ import {
   refreshArchivedList,
   useArchivedLists,
 } from "../../stores/archivedList";
-import { selectDisplaySources } from "../../stores/navigation/selectors";
+import { useConnectionStore } from "../../stores/connection";
+import { selectDisplaySources, selectProjectResource } from "../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
-import { defaultSessionListStyle, type SidebarGroupingPref, usePrefsStore } from "../../stores/prefs";
+import {
+  defaultSessionListStyle,
+  type ProjectSessionOrderPref,
+  type SidebarGroupingPref,
+  usePrefsStore,
+} from "../../stores/prefs";
 import { sessionReadProgress, useSessionSeen } from "../../stores/readProgress";
 import { threadsStore } from "../../stores/threads";
 import {
@@ -106,7 +112,13 @@ import { RailTickProvider } from "./railNow";
 import { applyPending, buildPinSourceIndex, type PendingOp } from "./railPending";
 import {
   allRailProjects,
+  holdProjectRows,
   nonEmpty,
+  projectContinuationOffset,
+  projectRootKey,
+  projectRootKeyID,
+  projectRootOrder,
+  projectWireSortKey,
   railResources,
   resourceData,
   resourceState,
@@ -236,6 +248,15 @@ interface NavigationRailRowProps {
   actions: RailRowActions;
   projectRetryCallback: (key: string) => () => void;
 }
+/** The reader's project session order, and the order a project read may name
+ * on the wire: the opt-in recent-activity sort only when the connected hub
+ * advertises it. An older hub refuses an unknown sortKey, so the rail there
+ * keeps the default read and orders the rows it has. */
+function useProjectSessionOrder(): { order: ProjectSessionOrderPref; wireSortKey: ProjectSortKey | "" } {
+  const order = usePrefsStore((state) => state.projectSessionOrder);
+  const hubSupportsProjectSort = useConnectionStore((state) => state.features?.navigationProjectSort === true);
+  return { order, wireSortKey: projectWireSortKey(order, hubSupportsProjectSort) };
+}
 function ProjectNavigationRailRow({
   node,
   info,
@@ -245,8 +266,9 @@ function ProjectNavigationRailRow({
   node: Extract<RailNode, { kind: "project" }>;
 }) {
   const projectKey = node.project.key;
+  const { wireSortKey: projectWireOrder } = useProjectSessionOrder();
   const resourceError = useNavigationStore((state) => {
-    const error = state.resources.get(keyID({ kind: "project", projectKey }))?.error;
+    const error = selectProjectResource(projectKey, projectWireOrder || undefined)(state)?.error;
     return error ? errorText(error) : undefined;
   });
   return (
@@ -527,6 +549,7 @@ function NavigationRail({
   // read). A hub with no configured hosts keeps today's rail exactly.
   const grouping = usePrefsStore((state) => state.sidebarGrouping);
   const setGrouping = usePrefsStore((state) => state.setSidebarGrouping);
+  const { order: projectSessionOrder, wireSortKey: projectWireOrder } = useProjectSessionOrder();
   const displaySources = useNavigationStore(selectDisplaySources);
   const hostGrouping = displaySources.some((source) => source.id !== LOCAL_HOST);
   const groupingMode: RailGroupingMode = hostGrouping ? grouping : "flat";
@@ -565,8 +588,12 @@ function NavigationRail({
   const state = { ...navigationStore.getState(), resources: resourcesState, expanded };
   const archivedLists = useArchivedLists();
   const navigationBase = useMemo(
-    () => railResources({ ...navigationStore.getState(), resources: resourcesState }),
-    [resourcesState],
+    () =>
+      railResources(
+        { ...navigationStore.getState(), resources: resourcesState },
+        { order: projectSessionOrder, wireSortKey: projectWireOrder },
+      ),
+    [resourcesState, projectSessionOrder, projectWireOrder],
   );
   const base = useMemo(() => withArchivedLists(navigationBase, archivedLists), [navigationBase, archivedLists]);
   const resources = useMemo(
@@ -591,6 +618,7 @@ function NavigationRail({
     navigationMode,
     isExpanded,
     groupingMode,
+    projectWireOrder,
   );
   // A hydrated project with archived sessions loads its archived list. A
   // loaded list refetches when the navigation count moves to a total the list
@@ -651,6 +679,24 @@ function NavigationRail({
     shownLiveBands.current = shown;
     return shown;
   }, [currentLiveBands, dialogOpen]);
+  // A project's rows leave the loaded root when a refresh re-ranks them (a
+  // quiet session past the cutoff, a session that just finished work).
+  // Unmounting the row that owns an open dialog would close it under the
+  // reader, so the project lists hold their last rows the same way the bands do.
+  const shownProjects = useRef(resources);
+  const heldResources = useMemo(() => {
+    if (!dialogOpen) {
+      shownProjects.current = resources;
+      return resources;
+    }
+    const shown = shownProjects.current;
+    return {
+      ...resources,
+      projects: holdProjectRows(shown.projects, resources.projects),
+      testRuns: holdProjectRows(shown.testRuns, resources.testRuns),
+      archivedProjects: holdProjectRows(shown.archivedProjects, resources.archivedProjects),
+    };
+  }, [resources, dialogOpen]);
   useRailReveal({
     revealTarget,
     onRevealConsumed,
@@ -662,6 +708,7 @@ function NavigationRail({
     setRowExpanded,
     groupingMode,
     bodyRef,
+    projectSortKey: projectWireOrder,
   });
 
   const filterCtx = useMemo(
@@ -689,7 +736,12 @@ function NavigationRail({
     const value = !node.expanded;
     if (filtering) setFilterExpanded((current) => new Map(current).set(node.id, value));
     else setRowExpanded(node.id, value);
-    if (!value && node.kind === "project") {
+    if (node.kind !== "project") return;
+    // The in-flight guard and the loaded-row lookups both address the project
+    // root this reader's order reads, so the key is derived once.
+    const rootKey = projectRootKey(node.project.key, projectWireOrder);
+    const rootKeyID = projectRootKeyID(node.project.key, projectWireOrder);
+    if (!value) {
       // The in-flight guard is project-wide but one project renders several
       // nodes (host-first copies): clear it only when no other copy stays
       // expanded, or the load effect re-fires a duplicate concurrent load.
@@ -700,14 +752,13 @@ function NavigationRail({
           id !== node.id &&
           (filtering ? filterExpanded.get(id) === true : isExpanded(id, node.project.default_expanded ?? false)),
       );
-      if (!stillExpanded) rootLoadsInFlight.current.delete(node.project.key);
+      if (!stillExpanded) rootLoadsInFlight.current.delete(rootKeyID);
+      return;
     }
     if (
-      value &&
-      node.kind === "project" &&
-      resourceState(state, { kind: "project", projectKey: node.project.key })?.normalized?.presence !== "gone" &&
-      !resourceData(state, { kind: "project", projectKey: node.project.key }) &&
-      !rootLoadsInFlight.current.has(node.project.key)
+      resourceState(state, rootKey)?.normalized?.presence !== "gone" &&
+      !resourceData(state, rootKey) &&
+      !rootLoadsInFlight.current.has(rootKeyID)
     ) {
       loadProjectRoot(node.project.key);
     }
@@ -743,7 +794,32 @@ function NavigationRail({
       return;
     }
     if (page.projectKey && page.tier) {
-      await navigationStore.getState().loadProjectPage(page.projectKey, page.tier, page.offset, page.limit);
+      const load = navigationStore.getState();
+      // The page continues the reader's order once its root has answered.
+      // Until then the rail renders the other order's root, which a page under
+      // the reader's order would not join, so the root is read first: the sort
+      // change effect already re-read the pages it could see.
+      let order = projectRootOrder(load, page.projectKey, projectWireOrder);
+      if (order !== projectWireOrder) {
+        await Promise.resolve(
+          projectWireOrder ? load.loadProject(page.projectKey, projectWireOrder) : load.loadProject(page.projectKey),
+        ).catch(() => undefined);
+        // A read that failed leaves the other order's root on screen, and the
+        // page continues that one rather than vanishing.
+        order = projectRootOrder(navigationStore.getState(), page.projectKey, projectWireOrder);
+      }
+      // A root that holds no rows to continue leaves the page at the offset the
+      // overflow row carried.
+      const offset = projectContinuationOffset(
+        navigationStore.getState(),
+        page.projectKey,
+        page.tier,
+        order,
+        page.offset,
+      );
+      await (order
+        ? load.loadProjectPage(page.projectKey, page.tier, offset, page.limit, order)
+        : load.loadProjectPage(page.projectKey, page.tier, offset, page.limit));
       return;
     }
     if (page.section) {
@@ -1002,13 +1078,13 @@ function NavigationRail({
   }
 
   const pinSections = [...resources.pinSections].sort(comparePinSections);
-  const unarchived = [...resources.projects, ...resources.testRuns];
+  const unarchived = [...heldResources.projects, ...heldResources.testRuns];
   const archivedNodes: RailNode[] = [
     ...archivedProjectNodes(
-      resources.archivedProjects,
+      heldResources.archivedProjects,
       new Map(
-        resources.archivedProjects
-          .filter((p) => resourceData(state, { kind: "project", projectKey: p.key }))
+        heldResources.archivedProjects
+          .filter((p) => resourceData(state, projectRootKey(p.key, projectWireOrder)))
           .map((p) => [p.key, p]),
       ),
       isExpanded,
@@ -1022,7 +1098,7 @@ function NavigationRail({
       ...catalogOverflowNode("catalog:archived_projects", "archived_projects", ov.remaining, ov.offset, ov.limit),
     );
   }
-  const projectsTier = projectsTierFor(groupingMode, resources.projects, displaySources, isExpanded, unreadOf);
+  const projectsTier = projectsTierFor(groupingMode, heldResources.projects, displaySources, isExpanded, unreadOf);
   const projectsSectionNodes = withCatalogOverflow(
     projectsTier.nodes,
     resources.catalogOverflow?.projects,
@@ -1116,7 +1192,7 @@ function NavigationRail({
   const visibleProjectsNodes = filterNodes(projectsSectionNodes);
   const visibleTestRunNodes = filterNodes(
     withCatalogOverflow(
-      projectNodes(resources.testRuns, isExpanded, displaySources, unreadOf),
+      projectNodes(heldResources.testRuns, isExpanded, displaySources, unreadOf),
       resources.catalogOverflow?.test_runs,
       "catalog:test_runs",
       "test_runs",

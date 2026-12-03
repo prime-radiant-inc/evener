@@ -139,7 +139,7 @@ func TestNavigationCatalogGraphCollapsesDuplicateProjectKeys(t *testing.T) {
 			// map, the manifest counts, and the location index, so a dropped group
 			// loses its sessions from the project entry and from a location lookup
 			// by ref.
-			project, ok := projection.Project("", "no-project")
+			project, ok := projection.Project("", "no-project", "")
 			if !ok {
 				t.Fatal("collapsed catalog row has no project entry")
 			}
@@ -339,7 +339,7 @@ func TestNavigationCatalogGraphMergeCapsTiersAndKeepsCreationOrder(t *testing.T)
 	// The project detail serves the same order, caps the initial page at the
 	// public tier, and pages through the retained rows beyond the cap instead of
 	// losing them to the merge.
-	project, ok := projection.Project("", "no-project")
+	project, ok := projection.Project("", "no-project", "")
 	if !ok {
 		t.Fatal("merged project missing from the project map")
 	}
@@ -349,7 +349,7 @@ func TestNavigationCatalogGraphMergeCapsTiersAndKeepsCreationOrder(t *testing.T)
 	if project.Current.Remaining != total-capacity {
 		t.Errorf("project current remaining = %d, want %d", project.Current.Remaining, total-capacity)
 	}
-	page, err := projection.ProjectPage("", "no-project", "current", capacity, capacity)
+	page, err := projection.ProjectPage("", "no-project", "current", capacity, capacity, "")
 	if err != nil {
 		t.Fatal(err)
 	}

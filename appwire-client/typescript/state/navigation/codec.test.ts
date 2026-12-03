@@ -1755,3 +1755,30 @@ test("codec decodes a catalog-narrowed project read under its catalog scope", ()
     ).toThrow();
   }
 });
+
+// A recent-activity project read round-trips under its own scope: the key
+// carries the order from the read's params, the codec expects the hub's
+// sort-suffixed scope, and the same snapshot under the default key rejects.
+test("codec decodes a recent-activity project read under its sort scope", () => {
+  for (const params of [
+    { representationVersion: 3, resource: "project", projectKey: "p", sortKey: "lastActivity" },
+    {
+      representationVersion: 3,
+      resource: "project_page",
+      projectKey: "p",
+      tier: "current",
+      offset: 0,
+      limit: 50,
+      sortKey: "lastActivity",
+    },
+  ]) {
+    const key = navigationParamsToResourceKey(params as Parameters<typeof navigationParamsToResourceKey>[0]);
+    expect(navigationViewScope(key)).toMatch(/\/sort\/lastActivity$/);
+    const snapshot = sessionBoundSnapshot(key, 2);
+    expect(decodeNavigationResponse(key, undefined, snapshotResponse(key, snapshot)).status).toBe("snapshot");
+    const { sortKey: _sortKey, ...unsorted } = key as ResourceKey & { sortKey?: string };
+    expect(() =>
+      decodeNavigationResponse(unsorted as ResourceKey, undefined, snapshotResponse(key, snapshot)),
+    ).toThrow();
+  }
+});
