@@ -386,8 +386,9 @@ through resume, process restart and Clear. Fresh roots and forks do not inherit
 it; a new Manager requires an explicit start parameter. A missing bit is false,
 with no migration of existing sessions.
 
-The daemon owns `thread.evener.manager`; S06 reads it, and S02–S03 show a
-read-only indication. S05 authenticates the local daemon binding and identifies
+The daemon owns `thread.evener.manager`; S06 reads it, projects it on navigation
+session summaries, and S02–S03 show a read-only indication on session details,
+rail rows and their hover cards. S05 authenticates the local daemon binding and identifies
 cooperating remote peers. S06–S07 route source-qualified discovery, model reads
 and controls through the Manager's own hub, including remote targets and other
 Managers. S08–S11 own target mutations, actor-attributed history and approval.

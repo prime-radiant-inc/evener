@@ -98,6 +98,7 @@ import {
   Button,
   type CadenceState,
   Chevron,
+  Chip,
   HoverCard,
   IconButton,
   Menu,
@@ -697,6 +698,9 @@ function SessionContextCard({
     state.state === "ready" && !session.offline && host?.online !== false ? state.client : null,
   );
   const hydrated = useHoverThreadModel(session.ref, client);
+  // The rail row's own field is immediate; an older hub names the role only in
+  // the hydrated thread, which stays the fallback until that hub upgrades.
+  const isManager = session.manager === true || hydrated?.manager === true;
   const notesReadable = hydrated !== undefined && canReadSharedNotes(hydrated);
   const humanNote = notesReadable && hasNoteText(hydrated.humanNote) ? hydrated.humanNote : "";
   const agentNote = notesReadable && hasNoteText(hydrated.agentNote) ? hydrated.agentNote : "";
@@ -800,7 +804,7 @@ function SessionContextCard({
               })
             : null,
           !shortViewport ? machineDetailRow("Session ID", threadId, "session-details-id") : null,
-          !shortViewport && hydrated?.manager
+          isManager && !tightViewport
             ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" })
             : null,
           !tightViewport && !previewsTrimRows && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
@@ -1020,6 +1024,17 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
         />
       }
       below={stacked ? null : detail}
+      afterLabel={
+        session.manager === true && (
+          <>
+            {/* The space is a text node, not layout: it keeps the treeitem's
+                accessible name from running the title and the role together. */}{" "}
+            <Chip variant="quiet" tone="neutral" kind="manager" data-testid="rail-row-manager-badge">
+              Manager
+            </Chip>
+          </>
+        )
+      }
       // The timestamp shares its slot with the actions menu; a flat row
       // renders no timestamp here and keeps the menu visible.
       right={

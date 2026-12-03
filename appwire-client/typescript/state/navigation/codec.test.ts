@@ -122,6 +122,17 @@ test("codec refuses a non-boolean approval flag on a session row", () => {
   expectContentFreeRejection(key, snapshot);
 });
 
+// The Manager role is an optional boolean row fact: a valid one survives into
+// the rendered rows and a non-boolean value is a schema error.
+test("codec keeps the Manager role marker on a session row and refuses a non-boolean", () => {
+  const withManager = (manager: unknown) => snapshotWithSessionField("manager", manager);
+  const rows = materializeSnapshot(key, decodedSnapshot(key, withManager(true))).sessions as Array<
+    Record<string, unknown>
+  >;
+  expect(rows[0]?.manager).toBe(true);
+  expectContentFreeRejection(key, withManager("private-body-value"));
+});
+
 // approval_tool is an identity (at most 1024 UTF-8 bytes) and approval_target a
 // label (at most 512 characters), as the hub bounds them. A value at a bound is
 // kept; past one, or of the wrong type, it is a schema error that names none of
