@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
@@ -656,9 +657,7 @@ func TestAHeaderCheckFailureStaysRetriable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("relies on a Unix file permission to make the header check fail transiently")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the file permission this test relies on")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	wireRepairsForTest(t)
 	feed, completions, calls := installRepairSeam(t)
 	cfg, entry, path := seedIndexedPastSession(t,
@@ -743,9 +742,7 @@ func TestAFailedRepairKeepsTheSidecarWhenTheTranscriptSurvives(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("relies on a Unix file permission to force a real rebuild failure")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the file permission this test relies on")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	_, _, path := seedIndexedPastSession(t,
 		execution("turn_m1", schema.NewTurn(schema.TurnUserInput, llm.User("question"))),
 	)

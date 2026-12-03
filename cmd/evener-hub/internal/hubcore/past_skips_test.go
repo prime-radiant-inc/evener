@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 // captureSkipReport runs fn with os.Stderr redirected to a temp file and
@@ -292,9 +293,7 @@ func fuzzScenarioPastIndex_UnlistableProjectDoesNotCoverTheTree(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("running as root bypasses filesystem permission checks")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	readable := hubtest.ProjectDir(t, projects, "alpha")

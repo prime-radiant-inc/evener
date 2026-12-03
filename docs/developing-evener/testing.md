@@ -90,6 +90,22 @@ When the text really is the contract (an enum token, a wire field, a CLI flag,
 a file format), assert it through its structured form, as above. When it is
 copy a person reads, review it in the diff and test the behavior around it.
 
+### Permission-Injection Tests Probe POSIX Enforcement
+
+A test that injects a permission failure with `os.Chmod` or `os.Mkdir` mode
+bits assumes the runtime honors them. Root, a Linux sandbox with
+`CAP_DAC_OVERRIDE`, and some permissive FUSE or overlay mounts read and write
+through a mode-`0000` path, so the test would take a branch the host never took
+and fail as a false regression. Call
+`testperm.RequireUnwritableDirEnforced(t)` for a write-denial injection and
+`testperm.RequireUnreadablePathEnforced(t)` for a read or traverse-denial
+injection (`cmd/evener-hub/internal/testperm`) before setting the mode. Each
+helper performs the same access against a scratch file or directory and skips
+the test with the euid when the host allowed it, so the test runs in full on an
+ordinary unprivileged Linux or macOS host and skips cleanly where mode bits are
+not enforced. A test that only inspects a mode value with `os.Stat().Mode()`
+needs no probe.
+
 ## Flakes and Timeouts
 
 Two rules.

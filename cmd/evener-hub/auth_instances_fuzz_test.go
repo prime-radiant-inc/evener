@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm/registry"
@@ -379,6 +380,7 @@ func FuzzAuthInstancesFactories(f *testing.F) {
 			t.Fatal(err)
 		}
 		sealedReg := newTestRegistry(t, istate, sealedPath, icreds, map[string]string{"BASE_KEY": "sk-base", "SECOND_KEY": "sk-second"})
+		testperm.RequireUnwritableDirEnforced(t)
 		if err := os.Chmod(sealedDir, 0o555); err != nil {
 			t.Fatal(err)
 		}

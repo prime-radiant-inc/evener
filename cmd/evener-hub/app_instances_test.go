@@ -27,6 +27,7 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm/registry"
@@ -3542,6 +3543,7 @@ func TestInstances_RefusalKindsAreDistinguishable(t *testing.T) {
 	})
 
 	t.Run("a write failure is not invalid params", func(t *testing.T) {
+		testperm.RequireUnwritableDirEnforced(t)
 		f := newInstancesFixture(t, map[string]string{"GROQ_API_KEY": "gk"})
 		// A real unwritable directory, sealed after the registry has loaded
 		// the file inside it: the read Create makes still succeeds (0555 is

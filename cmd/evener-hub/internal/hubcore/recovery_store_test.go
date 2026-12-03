@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 func TestPersistentRecoverySurvivesRecreationAndClearsOnlyItsGroup(t *testing.T) {
@@ -332,9 +333,7 @@ func TestRecoveryIntentNormalizesAliasesAndPreservesMemorySemantics(t *testing.T
 }
 
 func TestRecoveryPersistenceUnderTraversalOnlyAncestor(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses directory permissions")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	ancestor := t.TempDir()
 	root := filepath.Join(ancestor, "hub")
 	if err := os.Mkdir(root, 0700); err != nil {

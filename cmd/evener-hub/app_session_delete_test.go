@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
@@ -222,6 +223,7 @@ func TestSessionDeleteFailedSweepReleasesItsDeletionFence(t *testing.T) {
 		StateDir: stateRoot, Past: past, Roster: hubcore.NewRosterWithEntries(), DeletionStore: store,
 	})
 	sessionsDir := filepath.Join(stateDir, "sessions")
+	testperm.RequireUnwritableDirEnforced(t)
 	if err := os.Chmod(sessionsDir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -280,6 +282,7 @@ func TestSessionDeleteLateSweepFailureKeepsItsFence(t *testing.T) {
 	// The metadata removal succeeds; the rendezvous sweep that follows it
 	// cannot read the run directory, so the target reports skipped after the
 	// session is already gone.
+	testperm.RequireUnreadablePathEnforced(t)
 	if err := os.Chmod(runDir, 0o000); err != nil {
 		t.Fatal(err)
 	}

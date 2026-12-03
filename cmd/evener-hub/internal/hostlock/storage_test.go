@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 func TestStoragePathResolution(t *testing.T) {
@@ -75,6 +77,7 @@ func TestStoragePathResolution(t *testing.T) {
 				}
 				want = syscall.ELOOP
 			case "denied":
+				testperm.RequireUnreadablePathEnforced(t)
 				if err := os.Mkdir(path, 0000); err != nil {
 					t.Fatal(err)
 				}

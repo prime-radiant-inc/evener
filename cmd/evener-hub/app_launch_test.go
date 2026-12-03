@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -132,9 +133,7 @@ func TestLaunchController_SetLayer_GlobalRoundtrip(t *testing.T) {
 // layer on disk, so every other client's launch config is stale: the failure
 // must carry the applied mark.
 func TestLaunchController_SetLayer_PublishedButUnsyncedSaveCountsAsApplied(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root opens any directory")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	stateRoot := t.TempDir()
 	cwd := testfs.CanonicalTempDir(t)
 	c := newHubLaunchControllerWithEnv(stateRoot, func(string) string { return "" }, false)

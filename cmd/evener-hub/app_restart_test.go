@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/selfupdate"
 )
 
@@ -614,6 +615,7 @@ func TestHubRestartOnlyContinuesWhenInstallDirIsNotWritable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	testperm.RequireUnwritableDirEnforced(t)
 	shareDir := t.TempDir()
 	if err := os.Chmod(shareDir, 0o555); err != nil {
 		t.Fatal(err)

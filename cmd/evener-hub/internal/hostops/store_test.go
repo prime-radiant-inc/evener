@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 // validStoreJSON is a minimal store file in the on-disk shape: the file
@@ -352,9 +354,7 @@ func TestAFailedWriteIsNotAWrite(t *testing.T) {
 // corrupt file whose snapshot is provable, not to one this layer cannot read.
 func TestOpenFailsOnAStoreItCannotRead(t *testing.T) {
 	t.Run("unreadable file", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root bypasses filesystem permission checks")
-		}
+		testperm.RequireUnreadablePathEnforced(t)
 		path := StorePath(t.TempDir())
 		writeRawStore(t, path, 0o600, validStoreJSON)
 		if err := os.Chmod(path, 0o000); err != nil {
