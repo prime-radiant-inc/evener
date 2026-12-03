@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 // TestOpenDaemonLogNoRunDir covers the empty-runDir guard.
@@ -30,6 +32,7 @@ func TestOpenDaemonLogMkdirAllFailure(t *testing.T) {
 // TestOpenDaemonLogCreateTempFailure covers the CreateTemp error for pending logs.
 func TestOpenDaemonLogCreateTempFailure(t *testing.T) {
 	// Use a read-only directory to make CreateTemp fail.
+	testperm.RequireUnwritableDirEnforced(t)
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "run", "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

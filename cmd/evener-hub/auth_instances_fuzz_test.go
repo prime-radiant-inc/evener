@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm/registry"
@@ -379,16 +380,22 @@ func FuzzAuthInstancesFactories(f *testing.F) {
 			t.Fatal(err)
 		}
 		sealedReg := newTestRegistry(t, istate, sealedPath, icreds, map[string]string{"BASE_KEY": "sk-base", "SECOND_KEY": "sk-second"})
-		if err := os.Chmod(sealedDir, 0o555); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(sealedDir, 0o755) })
-		failWrite := &hubInstancesController{reg: sealedReg, providersConfigPath: sealedPath, auth: iauth}
-		_ = failWrite.List()
-		_, _ = failWrite.Create(appwire.InstanceCreateParams{Name: "third", Base: "anthropic"})
-		_, _ = failWrite.Edit(appwire.InstanceEditParams{Name: "base"})
-		_ = failWrite.Remove(appwire.InstanceRemoveParams{Name: "second"})
-		_ = failWrite.SetDefault(appwire.InstanceSetDefaultParams{Name: "second"})
+		// Directory mode bits gate only the sealed-directory write cases. The
+		// cases that fail by construction below must still run where the host
+		// bypasses them.
+		t.Run("sealed directory", func(t *testing.T) {
+			testperm.RequireUnwritableDirEnforced(t)
+			if err := os.Chmod(sealedDir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(sealedDir, 0o755) })
+			failWrite := &hubInstancesController{reg: sealedReg, providersConfigPath: sealedPath, auth: iauth}
+			_ = failWrite.List()
+			_, _ = failWrite.Create(appwire.InstanceCreateParams{Name: "third", Base: "anthropic"})
+			_, _ = failWrite.Edit(appwire.InstanceEditParams{Name: "base"})
+			_ = failWrite.Remove(appwire.InstanceRemoveParams{Name: "second"})
+			_ = failWrite.SetDefault(appwire.InstanceSetDefaultParams{Name: "second"})
+		})
 
 		unreadablePath := filepath.Join(root, "unreadable", "providers.toml")
 		if err := os.MkdirAll(unreadablePath, 0o700); err != nil {

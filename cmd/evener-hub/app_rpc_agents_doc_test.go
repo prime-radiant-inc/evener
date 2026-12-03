@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 func TestHubRPCAgentsDocGetReportsAMissingFile(t *testing.T) {
@@ -393,9 +394,10 @@ func linkChainBeyondTheKernel(t *testing.T, head, target string) {
 }
 
 func TestWriteAgentsDocFailureLeavesThePreviousFile(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+	if runtime.GOOS == "windows" {
 		t.Skip("relies on a directory the process cannot write")
 	}
+	testperm.RequireUnwritableDirEnforced(t)
 	root := t.TempDir()
 	path := agentsDocPath(root)
 	if err := os.WriteFile(path, []byte("keep me\n"), 0o644); err != nil {

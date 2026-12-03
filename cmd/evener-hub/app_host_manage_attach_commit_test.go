@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 // TestHostManageAddKeepsConcurrentAttachStateRecordedMidCommit pins the
@@ -150,9 +151,7 @@ func TestHostManageAddKeepsConcurrentAttachStateRecordedMidCommit(t *testing.T) 
 // a save that never touches the directory succeeds — the pre-fix behavior —
 // while the directory-syncing save refuses it.
 func TestHostManageHubTOMLSaveSyncsItsDirectory(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("the permission-based check cannot fail for root")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	dir := t.TempDir()
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	if err := os.Chmod(dir, 0o300); err != nil {

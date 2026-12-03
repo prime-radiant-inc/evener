@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm/registry"
@@ -81,9 +82,7 @@ func requireWritableDirRefusal(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("write-refusal injection relies on POSIX directory permission, which Windows does not enforce")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("write-refusal injection relies on directory write permission, which root bypasses")
-	}
+	testperm.RequireUnwritableDirEnforced(t)
 }
 
 // instanceRollbackFixture serves an RPC hub whose registry reloads normally

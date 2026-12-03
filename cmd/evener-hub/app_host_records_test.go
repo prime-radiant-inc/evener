@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 // readHostFileBytes returns path's bytes, failing the test when unreadable.
@@ -284,9 +285,7 @@ func TestHubTOMLRepairsAPartialRecordAtBoot(t *testing.T) {
 // when the boot materialization cannot write, the log line names the host whose
 // identity is not yet recorded — not only the file it tried to write.
 func TestHubTOMLRecordRepairLogNamesTheHost(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses filesystem permission checks")
-	}
+	testperm.RequireUnwritableDirEnforced(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")
 	if err := os.WriteFile(path, []byte("[[hosts]]\nname = \"alpha\"\nssh = \"alpha.example\"\n"), 0o600); err != nil {
