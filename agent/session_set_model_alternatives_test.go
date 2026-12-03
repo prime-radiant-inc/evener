@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -41,6 +43,55 @@ func TestModelSwitchRefusalNamesConfiguredAlternatives(t *testing.T) {
 	}
 	if hits != 0 {
 		t.Fatalf("network requests = %d, want 0", hits)
+	}
+}
+
+// TestSetModelCodexRosterMissNamesAlternatives pins the switch path the picker
+// takes: SetModel resolves an explicitly named instance before the membership
+// handler, and that early refusal must name the other configured instance that
+// serves the model.
+func TestSetModelCodexRosterMissNamesAlternatives(t *testing.T) {
+	t.Parallel()
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := llm.NewClient(llm.WithRegistry(mustTestRegistry(map[string]registry.Provider{
+		"altsrc": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"altsrc-only-model": {}}, Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
+	})))
+	sess, err := NewSession(client, newAnthropicProfile("claude-opus-4-6"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		ResolveProfile: func(ref string) (*provider.Profile, error) {
+			return provider.Resolve(client.Registry(), ref)
+		},
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+	// Session construction lists the configured instances once; the switch
+	// itself must not add a request.
+	baseline := hits
+
+	err = sess.SetModel("openai-codex", "altsrc-only-model")
+	if !errors.Is(err, registry.ErrCodexModelNotListed) {
+		t.Fatalf("error = %v, want the Codex roster sentinel", err)
+	}
+	var notAvailable *llm.ModelNotAvailableError
+	if !errors.As(err, &notAvailable) {
+		t.Fatalf("error = %T, want the typed model refusal", err)
+	}
+	if want := []string{"altsrc"}; !slices.Equal(notAvailable.Alternatives, want) {
+		t.Fatalf("alternatives = %v, want %v", notAvailable.Alternatives, want)
+	}
+	if want := (registry.Ref{Instance: "altsrc", Model: "altsrc-only-model"}).String(); !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to name %s", err.Error(), want)
+	}
+	if hits != baseline {
+		t.Fatalf("switch requests = %d, want 0", hits-baseline)
 	}
 }
 

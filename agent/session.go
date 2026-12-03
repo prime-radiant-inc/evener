@@ -2286,6 +2286,11 @@ func (s *Session) resolveModelSwitchProfile(base *provider.Profile, target model
 			var err error
 			resolved, err = s.resolveProfile(target.ref())
 			if err != nil {
+				// The target names its instance, so a refusal here can name the
+				// other configured instances that serve the model.
+				if target.explicit() {
+					err = s.client.CodexRosterRefusal(target.provider, target.model, nil, err)
+				}
 				return nil, false, err
 			}
 		}
