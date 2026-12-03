@@ -266,6 +266,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	// launch paths (resume's resolved is a historical reconstruction — the
 	// timeout must reflect the Hub's CURRENT config, not the past launch's).
 	req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
+	req.Resolved.DaemonNice = h.Cfg.DaemonNice
 	// A start-time property, assigned here rather than read from launch config:
 	// only a start request can grant it, and the daemon persists it itself.
 	req.Resolved.Manager = req.Manager
@@ -336,6 +337,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	// launch paths (resume's resolved is a historical reconstruction — the
 	// timeout must reflect the Hub's CURRENT config, not the past launch's).
 	req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
+	req.Resolved.DaemonNice = h.Cfg.DaemonNice
 	applyHubAPILogDefault(&req.Resolved, h.Cfg.APILog)
 	req.RunDir = h.RunDir
 	if req.Resolved.Effective.AppReplaySize != nil {
@@ -579,6 +581,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
 	preExec = false
+	applyDaemonNice(cmd.Process.Pid, req.Resolved.DaemonNice, hubLog)
 	_, _ = io.WriteString(hubLog, daemonLaunchBanner(cmd.Process.Pid))
 	cleanupProvider := providerConfig.transferToChild()
 	// The child holds its own descriptor from here on.
@@ -755,6 +758,7 @@ func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir st
 		}
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
+	applyDaemonNice(child.pid, req.Resolved.DaemonNice, hubLog)
 	_, _ = io.WriteString(hubLog, daemonLaunchBanner(child.pid))
 	cleanupProvider := providerConfig.transferToChild()
 	// The child holds its own descriptor from here on.
