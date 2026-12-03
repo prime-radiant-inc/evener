@@ -268,9 +268,10 @@ before any work starts and flushes a secret-free per-item report after each
 category. Progress and the final report stay available through
 `evener/host/operations` after a browser reconnect. Each host admits one
 provisioning run at a time, and an open teardown remnant fences the host until
-it is repaired. A host that does not advertise `FeatureSet.HostProvisionV1`
-returns a plan whose provider and user-file items require a host upgrade;
-upgrade the remote installation and reconnect before provisioning those items.
+it is repaired. A host that does not advertise `FeatureSet.HostProvisionV1` (or
+answers `CodeMethodNotFound` to `evener/host/provision/inspect`) returns an
+empty plan with `remoteSupportsBundle: false` and a warning directing the
+operator to deploy the latest build before provisioning.
 
 ## Restart and upgrade safely
 

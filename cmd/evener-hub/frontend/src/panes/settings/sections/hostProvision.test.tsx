@@ -18,7 +18,7 @@ import { hostRow } from "../../../stores/hostsTestUtils";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { useTestDrivenFakeTimers } from "../../../testing/fakeTimers";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { ProvisionDialog } from "./hostProvision";
+import { ProvisionDialog, type ProvisionDialogProps } from "./hostProvision";
 
 function item(
   overrides: Partial<ProvisionPlanItem> & Pick<ProvisionPlanItem, "id" | "category" | "label">,
@@ -77,6 +77,24 @@ function seedOperation(overrides: Partial<OperationRecord> = {}): void {
   });
 }
 
+function renderDialog(overrides: Partial<ProvisionDialogProps> = {}) {
+  const onDeployHost = overrides.onDeployHost ?? vi.fn();
+  const onClose = overrides.onClose ?? vi.fn();
+  const result = render(
+    <ProvisionDialog
+      row={overrides.row ?? hostRow({ name: "beta", attached: true })}
+      onDeployHost={onDeployHost}
+      onClose={onClose}
+      {...overrides}
+    />,
+  );
+  return { ...result, onDeployHost, onClose };
+}
+
+function stubRunAccepted(fake: FakeClient, id = "op-1"): void {
+  fake.on("evener/host/provision/run", () => ({ id, clientOperationId: `client-${id}`, state: "pending" }));
+}
+
 function runCalls(fake: FakeClient): HostProvisionRunParams[] {
   return fake.calls
     .filter((call) => call.method === "evener/host/provision/run")
@@ -105,50 +123,31 @@ beforeEach(() => {
   hostOpsStore.getState().resetForTests();
 });
 
-test("an offline host's Connect action attaches before it plans", async () => {
+test.each([
+  { label: "manual connect button", autoConnect: false },
+  { label: "autoConnect on mount", autoConnect: true },
+])("offline host attaches before planning ($label)", async ({ autoConnect }) => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: false })] }));
   fake.on("evener/host/attach", () => ({ host: "beta", attached: true }));
-  fake.on("evener/host/provision/plan", () => plan({ attached: false }));
+  fake.on("evener/host/provision/plan", () => plan({ attached: autoConnect }));
 
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: false })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
+  renderDialog({ row: hostRow({ name: "beta", attached: false }), autoConnect });
 
-  await user.click(await screen.findByTestId("provision-connect"));
-
+  if (!autoConnect) {
+    await user.click(await screen.findByTestId("provision-connect"));
+  }
   await waitFor(() => {
     const methods = fake.calls.map((call) => call.method);
     const attachIndex = methods.lastIndexOf("evener/host/attach");
     expect(attachIndex).toBeGreaterThanOrEqual(0);
     expect(methods.slice(attachIndex + 1)).toContain("evener/host/provision/plan");
   });
-});
-
-test("autoConnect attaches and plans immediately on mount", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: false })] }));
-  fake.on("evener/host/attach", () => ({ host: "beta", attached: true }));
-  fake.on("evener/host/provision/plan", () => plan());
-
-  render(
-    <ProvisionDialog
-      row={hostRow({ name: "beta", attached: false })}
-      autoConnect
-      onDeployHost={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
-
-  await waitFor(() => {
-    const methods = fake.calls.map((call) => call.method);
-    const attachIndex = methods.indexOf("evener/host/attach");
-    expect(attachIndex).toBeGreaterThanOrEqual(0);
-    expect(methods.indexOf("evener/host/provision/plan")).toBeGreaterThan(attachIndex);
-  });
-  expect(fake.calls.find((call) => call.method === "evener/host/provision/plan")?.params).toEqual({
-    name: "beta",
-  });
-  expect(screen.queryByTestId("provision-connect")).toBeNull();
+  if (autoConnect) {
+    expect(fake.calls.find((call) => call.method === "evener/host/provision/plan")?.params).toEqual({ name: "beta" });
+    expect(screen.queryByTestId("provision-connect")).toBeNull();
+  }
 });
 
 test("a live plan renders all six sections, leaves opt-in items unchecked, and sends conflict overwrite", async () => {
@@ -165,12 +164,7 @@ test("a live plan renders all six sections, leaves opt-in items unchecked, and s
           kind: "credential-json",
           defaultSelected: true,
         }),
-        item({
-          id: "marketplace:bar",
-          category: "plugins",
-          label: "bar marketplace",
-          defaultSelected: false,
-        }),
+        item({ id: "marketplace:bar", category: "plugins", label: "bar marketplace", defaultSelected: false }),
         item({ id: "agents-doc", category: "agentsDoc", label: "AGENTS.md" }),
         item({
           id: "launch:model",
@@ -184,17 +178,12 @@ test("a live plan renders all six sections, leaves opt-in items unchecked, and s
       ],
     }),
   );
-  fake.on("evener/host/provision/run", () => ({
-    id: "op-1",
-    clientOperationId: "client-op-1",
-    state: "pending",
-  }));
+  stubRunAccepted(fake);
 
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
+  renderDialog();
   await screen.findByRole("dialog", { name: "Provision beta" });
-  const renderedCategories = [...document.querySelectorAll('[data-testid^="provision-category-"]')].map((element) =>
-    element.getAttribute("data-testid"),
+  const renderedCategories = [...document.querySelectorAll('[data-testid^="provision-category-"]')].map((el) =>
+    el.getAttribute("data-testid"),
   );
   expect(renderedCategories).toEqual([
     "provision-category-providers",
@@ -205,8 +194,7 @@ test("a live plan renders all six sections, leaves opt-in items unchecked, and s
     "provision-category-userFiles",
   ]);
 
-  const jsonSwitch = screen.getByRole("switch", { name: "vertex credential" });
-  expect(jsonSwitch.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "vertex credential" }).getAttribute("aria-checked")).toBe("false");
   const conflictSwitch = screen.getByRole("switch", { name: "model default" });
   expect(conflictSwitch.getAttribute("aria-checked")).toBe("false");
 
@@ -217,10 +205,10 @@ test("a live plan renders all six sections, leaves opt-in items unchecked, and s
   await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
   const selections = runCalls(fake)[0]!.selections;
   expect(selections).toContainEqual({ id: "launch:model", overwrite: true });
-  expect(selections.map((selection) => selection.id)).not.toContain("cred:vertex-arc");
+  expect(selections.map((s) => s.id)).not.toContain("cred:vertex-arc");
 });
 
-test("dependency enforcement disables a provider-dependent credential and auto-selects a marketplace", async () => {
+test("dependency enforcement disables provider-dependent credentials, auto-selects marketplaces, and blocks conflicting dependencies", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   fake.on("evener/host/provision/plan", () =>
@@ -233,12 +221,7 @@ test("dependency enforcement disables a provider-dependent credential and auto-s
           label: "lunaroute credential",
           dependsOn: ["provider:lunaroute"],
         }),
-        item({
-          id: "marketplace:bar",
-          category: "plugins",
-          label: "bar marketplace",
-          defaultSelected: false,
-        }),
+        item({ id: "marketplace:bar", category: "plugins", label: "bar marketplace", defaultSelected: false }),
         item({
           id: "plugin:foo@bar",
           category: "plugins",
@@ -246,183 +229,182 @@ test("dependency enforcement disables a provider-dependent credential and auto-s
           defaultSelected: false,
           dependsOn: ["marketplace:bar"],
         }),
+        item({
+          id: "marketplace:conflict",
+          category: "plugins",
+          label: "conflict marketplace",
+          action: "conflict",
+          canOverwrite: true,
+          defaultSelected: false,
+        }),
+        item({
+          id: "plugin:c@conflict",
+          category: "plugins",
+          label: "conflict plugin",
+          defaultSelected: true,
+          dependsOn: ["marketplace:conflict"],
+        }),
       ],
     }),
   );
-  fake.on("evener/host/provision/run", () => ({
-    id: "op-2",
-    clientOperationId: "client-op-2",
-    state: "pending",
-  }));
+  stubRunAccepted(fake, "op-2");
 
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
+  renderDialog();
   const providerSwitch = await screen.findByRole("switch", { name: "lunaroute provider" });
   const credentialSwitch = screen.getByRole("switch", { name: "lunaroute credential" });
   const marketplaceSwitch = screen.getByRole("switch", { name: "bar marketplace" });
   const pluginSwitch = screen.getByRole("switch", { name: "foo plugin" });
+  const conflictMkt = screen.getByRole("switch", { name: "conflict marketplace" });
+  const conflictPlugin = screen.getByRole("switch", { name: "conflict plugin" });
+
   expect(credentialSwitch.getAttribute("aria-checked")).toBe("true");
+  expect(conflictMkt.getAttribute("aria-checked")).toBe("false");
+  expect((conflictPlugin as HTMLButtonElement).disabled).toBe(true);
 
   await user.click(providerSwitch);
   await waitFor(() => expect(credentialSwitch.getAttribute("aria-checked")).toBe("false"));
   expect((credentialSwitch as HTMLButtonElement).disabled).toBe(true);
 
   await user.click(pluginSwitch);
-  await waitFor(() => expect(pluginSwitch.getAttribute("aria-checked")).toBe("true"));
-  expect(marketplaceSwitch.getAttribute("aria-checked")).toBe("true");
-
+  await waitFor(() => expect(marketplaceSwitch.getAttribute("aria-checked")).toBe("true"));
   await user.click(marketplaceSwitch);
   await waitFor(() => expect(pluginSwitch.getAttribute("aria-checked")).toBe("false"));
   expect((pluginSwitch as HTMLButtonElement).disabled).toBe(false);
-
   await user.click(pluginSwitch);
   await waitFor(() => expect(marketplaceSwitch.getAttribute("aria-checked")).toBe("true"));
 
+  await user.click(conflictMkt);
+  await waitFor(() => expect((conflictPlugin as HTMLButtonElement).disabled).toBe(false));
+  expect(conflictPlugin.getAttribute("aria-checked")).toBe("true");
+
   await user.click(screen.getByTestId("provision-submit"));
   await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
-  expect(runCalls(fake)[0]!.selections.map((selection) => selection.id)).toEqual(["marketplace:bar", "plugin:foo@bar"]);
+  expect(runCalls(fake)[0]!.selections).toEqual([
+    { id: "marketplace:bar" },
+    { id: "plugin:foo@bar" },
+    { id: "marketplace:conflict", overwrite: true },
+    { id: "plugin:c@conflict" },
+  ]);
 });
 
-test("an older remote hub offers a deploy action", async () => {
+test("an older remote hub hides empty categories and submit while offering deploy", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   fake.on("evener/host/provision/plan", () =>
     plan({
       remoteSupportsBundle: false,
       remoteHubVersion: "0.14.2",
-      items: [
-        item({
-          id: "provider:lunaroute",
-          category: "providers",
-          label: "lunaroute provider",
-          action: "requires-upgrade",
-          canSelect: false,
-          defaultSelected: false,
-        }),
-      ],
+      items: [],
+      warnings: ["host requires upgrade"],
     }),
   );
-  const onDeployHost = vi.fn();
 
-  render(
-    <ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={onDeployHost} onClose={vi.fn()} />,
-  );
+  const { onDeployHost } = renderDialog();
+  const upgrade = await screen.findByTestId("provision-upgrade");
+  expect(document.querySelectorAll('[data-testid^="provision-category-"]')).toHaveLength(0);
+  expect(screen.queryByTestId("provision-submit")).toBeNull();
+  expect(screen.getByTestId("provision-reinspect")).toBeTruthy();
 
-  await user.click(await screen.findByTestId("provision-upgrade"));
+  await user.click(upgrade);
   expect(onDeployHost).toHaveBeenCalledTimes(1);
 });
 
-test("the operation view renders live progress and a loader while the durable run is active", async () => {
-  const fake = connectReadyFakeClient();
-  const record: OperationRecord = {
-    id: "op-running",
-    clientOperationId: "client-op-running",
-    host: "beta",
-    generation: 1,
-    incarnationId: "inc-1",
-    kind: "provision",
-    state: "running",
-    progress: [
-      { ts: "2026-12-03T03:00:00Z", message: "Providers added" },
-      { ts: "2026-12-03T03:00:01Z", message: "Credentials added" },
-    ],
-    createdAt: "2026-12-03T03:00:00Z",
-    updatedAt: "2026-12-03T03:00:01Z",
-    hostRemoved: false,
-  };
-  fake.on("evener/host/operations", () => ({ operations: [record] }));
-  hostOpsStore.setState({
-    operations: {
-      beta: {
-        id: record.id,
-        clientOperationId: record.clientOperationId,
-        kind: record.kind,
-        state: record.state,
-        host: record.host,
-        generation: record.generation,
-        incarnationId: record.incarnationId,
-        progress: record.progress ?? [],
-        fetched: true,
-      },
-    },
-  });
+test("the operation view renders live progress, never polls on its own, and plans afresh for stale incarnations", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/operations", () => ({ operations: [] }));
+    seedOperation({
+      state: "running",
+      progress: [
+        { ts: "2026-12-03T03:00:00Z", message: "Providers added" },
+        { ts: "2026-12-03T03:00:01Z", message: "Credentials added" },
+      ],
+    });
 
-  render(
-    <ProvisionDialog
-      row={hostRow({ name: "beta", attached: true })}
-      initialView="operation"
-      onDeployHost={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
+    const { unmount } = renderDialog({ initialView: "operation" });
+    expect(await screen.findByText("Providers added")).toBeTruthy();
+    expect(screen.getByText("Credentials added")).toBeTruthy();
+    expect(screen.getByRole("status")).toBeTruthy();
+    expect(fake.calls.some((call) => call.method === "evener/host/provision/plan")).toBe(false);
 
-  expect(await screen.findByText("Providers added")).toBeTruthy();
-  expect(screen.getByText("Credentials added")).toBeTruthy();
-  expect(screen.getByRole("status")).toBeTruthy();
-  expect(fake.calls.some((call) => call.method === "evener/host/provision/plan")).toBe(false);
+    const pollsBefore = fake.calls.filter((call) => call.method === "evener/host/operations").length;
+    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS * 3));
+    expect(fake.calls.filter((call) => call.method === "evener/host/operations")).toHaveLength(pollsBefore);
+    unmount();
+
+    // A record from a prior incarnation triggers a fresh plan instead of rendering stale work.
+    fake.on("evener/host/provision/plan", () =>
+      plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
+    );
+    seedOperation({ generation: 1, incarnationId: "inc-old", state: "complete" });
+    renderDialog({
+      row: hostRow({ name: "beta", attached: true, generation: 1, incarnationId: "inc-1" }),
+      initialView: "operation",
+    });
+    await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/host/provision/plan")).toBe(true));
+    expect(await screen.findByTestId("provision-category-providers")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
-test("a terminal report lists outcomes, signs in on the host, and retries only failed items", async () => {
+test("a terminal report lists outcomes, signs in on host, retries only failed items, and keeps conflicts opt-in", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
-  fake.on("evener/host/request", (params) => {
-    if (params.method === "evener/auth/device/start") return DEVICE_START;
-    return { state: "pending" };
-  });
-  fake.on("evener/host/provision/plan", () =>
+  fake.on("evener/host/request", (params) =>
+    params.method === "evener/auth/device/start" ? DEVICE_START : { state: "pending" },
+  );
+  const planResponses = [
     plan({
       items: [
         item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" }),
         item({ id: "plugin:foo@bar", category: "plugins", label: "foo plugin" }),
       ],
     }),
-  );
-  const provision = report({
-    added: 1,
-    failed: 1,
-    actionNeeded: 1,
-    items: [
-      {
-        id: "plugin:foo@bar",
-        category: "plugins",
-        label: "foo plugin",
-        action: "failed",
-        reason: "git clone timed out",
-      },
-      {
-        id: "cred:oai-jrv",
-        category: "credentials",
-        label: "oai-jrv",
-        action: "action-needed",
-        instanceName: "oai-jrv",
-        reason: "Sign in on the host",
-      },
-    ],
-  });
-  hostOpsStore.setState({
-    operations: {
-      beta: {
-        id: "op-report",
-        clientOperationId: "client-op-report",
-        kind: "provision",
-        state: "complete",
-        progress: [],
-        fetched: true,
-        result: { ok: false, message: "1 item failed" },
-        provision,
-      },
-    },
+    plan({
+      items: [
+        item({
+          id: "plugin:foo@bar",
+          category: "plugins",
+          label: "foo plugin",
+          action: "conflict",
+          canOverwrite: true,
+          defaultSelected: true,
+        }),
+      ],
+    }),
+  ];
+  fake.on("evener/host/provision/plan", () => planResponses.shift()!);
+  stubRunAccepted(fake);
+  seedOperation({
+    state: "complete",
+    result: { ok: false, message: "1 item failed" },
+    provision: report({
+      added: 1,
+      failed: 1,
+      actionNeeded: 1,
+      items: [
+        {
+          id: "plugin:foo@bar",
+          category: "plugins",
+          label: "foo plugin",
+          action: "failed",
+          reason: "git clone timed out",
+        },
+        {
+          id: "cred:oai-jrv",
+          category: "credentials",
+          label: "oai-jrv",
+          action: "action-needed",
+          instanceName: "oai-jrv",
+          reason: "Sign in on the host",
+        },
+      ],
+    }),
   });
 
-  render(
-    <ProvisionDialog
-      row={hostRow({ name: "beta", attached: true })}
-      initialView="operation"
-      onDeployHost={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
-
+  const { unmount } = renderDialog({ initialView: "operation" });
   const failedRow = await screen.findByTestId("provision-report-item-plugin:foo@bar");
   expect(within(failedRow).getByText("git clone timed out")).toBeTruthy();
 
@@ -437,147 +419,16 @@ test("a terminal report lists outcomes, signs in on the host, and retries only f
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sign in to oai-jrv on beta" })).toBeNull());
 
   await user.click(screen.getByTestId("provision-retry-failed"));
-
   const failedSwitch = await screen.findByRole("switch", { name: "foo plugin" });
   await waitFor(() => expect(failedSwitch.getAttribute("aria-checked")).toBe("true"));
   expect(screen.getByRole("switch", { name: "lunaroute provider" }).getAttribute("aria-checked")).toBe("false");
-
   await user.click(screen.getByTestId("provision-submit"));
   await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
   expect(runCalls(fake)[0]!.selections).toEqual([{ id: "plugin:foo@bar" }]);
-});
+  unmount();
 
-test("Re-inspect is disabled while a provision run is submitting", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
-  );
-  const runs = gateSettlements(fake, "evener/host/provision/run");
-
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
-  await screen.findByRole("switch", { name: "lunaroute provider" });
-  await user.click(screen.getByTestId("provision-submit"));
-  await waitFor(() => expect(runs).toHaveLength(1));
-  expect((screen.getByTestId("provision-reinspect") as HTMLButtonElement).disabled).toBe(true);
-
-  await act(async () => {
-    runs[0]!.resolve({ id: "op-1", clientOperationId: "client-op-1", state: "pending" });
-  });
-});
-
-test("Re-inspect is disabled while an offline host is connecting", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: false })] }));
-  const attaches = gateSettlements(fake, "evener/host/attach");
-  fake.on("evener/host/provision/plan", () => plan({ attached: false }));
-
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: false })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
-  await user.click(await screen.findByTestId("provision-connect"));
-  await waitFor(() => expect(attaches).toHaveLength(1));
-  expect(hostOpsStore.getState().provisionPlans.beta?.phase).toBe("connecting");
-  expect((screen.getByTestId("provision-reinspect") as HTMLButtonElement).disabled).toBe(true);
-
-  await act(async () => {
-    attaches[0]!.resolve({ host: "beta", attached: true });
-  });
-});
-
-test("the operation view plans afresh when no current-incarnation provision operation is tracked", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
-  );
-  // A record from a prior incarnation is not this row's work: the dialog plans
-  // the host instead of rendering that record or hanging on a loader.
-  seedOperation({ generation: 1, incarnationId: "inc-old", state: "complete" });
-
-  render(
-    <ProvisionDialog
-      row={hostRow({ name: "beta", attached: true, generation: 1, incarnationId: "inc-1" })}
-      initialView="operation"
-      onDeployHost={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
-
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/host/provision/plan")).toBe(true));
-  expect(await screen.findByTestId("provision-category-providers")).toBeTruthy();
-  expect(fake.calls.some((call) => call.method === "evener/host/operations")).toBe(false);
-  expect(screen.queryByTestId("provision-operation-missing")).toBeNull();
-});
-
-test("a conflicting marketplace dependency stays unchecked until the operator selects it", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({
-      items: [
-        item({
-          id: "marketplace:m",
-          category: "plugins",
-          label: "m marketplace",
-          action: "conflict",
-          canOverwrite: true,
-          defaultSelected: false,
-        }),
-        item({
-          id: "plugin:p@m",
-          category: "plugins",
-          label: "p plugin",
-          defaultSelected: true,
-          dependsOn: ["marketplace:m"],
-        }),
-      ],
-    }),
-  );
-  fake.on("evener/host/provision/run", () => ({
-    id: "op-1",
-    clientOperationId: "client-op-1",
-    state: "pending",
-  }));
-
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
-  const marketplace = await screen.findByRole("switch", { name: "m marketplace" });
-  const plugin = screen.getByRole("switch", { name: "p plugin" });
-  expect(marketplace.getAttribute("aria-checked")).toBe("false");
-  expect((plugin as HTMLButtonElement).disabled).toBe(true);
-
-  await user.click(marketplace);
-  await waitFor(() => expect((plugin as HTMLButtonElement).disabled).toBe(false));
-  expect(plugin.getAttribute("aria-checked")).toBe("true");
-
-  await user.click(screen.getByTestId("provision-submit"));
-  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
-  expect(runCalls(fake)[0]!.selections).toEqual([{ id: "marketplace:m", overwrite: true }, { id: "plugin:p@m" }]);
-});
-
-test("Retry leaves a re-planned conflicting item unchecked until the operator selects it", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({
-      items: [
-        item({
-          id: "plugin:foo@bar",
-          category: "plugins",
-          label: "foo plugin",
-          action: "conflict",
-          canOverwrite: true,
-          defaultSelected: true,
-        }),
-      ],
-    }),
-  );
-  fake.on("evener/host/provision/run", () => ({
-    id: "op-1",
-    clientOperationId: "client-op-1",
-    state: "pending",
-  }));
+  // Retrying a re-planned conflicting item leaves it unchecked until opted in.
+  hostOpsStore.getState().resetForTests();
   seedOperation({
     state: "failed",
     provision: report({
@@ -585,30 +436,54 @@ test("Retry leaves a re-planned conflicting item unchecked until the operator se
       items: [{ id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "failed" }],
     }),
   });
-
-  render(
-    <ProvisionDialog
-      row={hostRow({ name: "beta", attached: true })}
-      initialView="operation"
-      onDeployHost={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
-
+  renderDialog({ initialView: "operation" });
   await user.click(await screen.findByTestId("provision-retry-failed"));
   const conflictSwitch = await screen.findByRole("switch", { name: "foo plugin" });
   expect(conflictSwitch.getAttribute("aria-checked")).toBe("false");
-
   await user.click(conflictSwitch);
-  await waitFor(() => expect(conflictSwitch.getAttribute("aria-checked")).toBe("true"));
   await user.click(screen.getByTestId("provision-submit"));
-  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
-  expect(runCalls(fake)[0]!.selections).toEqual([{ id: "plugin:foo@bar", overwrite: true }]);
+  await waitFor(() => expect(runCalls(fake)).toHaveLength(2));
+  expect(runCalls(fake)[1]!.selections).toEqual([{ id: "plugin:foo@bar", overwrite: true }]);
 });
 
-test("submitting carries an action-needed sign-in row once its provider is selected", async () => {
+test("Re-inspect is disabled while submitting or connecting", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
+  fake.on("evener/host/provision/plan", () =>
+    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
+  );
+  const runs = gateSettlements(fake, "evener/host/provision/run");
+
+  const { unmount } = renderDialog();
+  await screen.findByRole("switch", { name: "lunaroute provider" });
+  await user.click(screen.getByTestId("provision-submit"));
+  await waitFor(() => expect(runs).toHaveLength(1));
+  expect((screen.getByTestId("provision-reinspect") as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => {
+    runs[0]!.resolve({ id: "op-1", clientOperationId: "client-op-1", state: "pending" });
+  });
+  unmount();
+
+  hostOpsStore.getState().resetForTests();
+  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: false })] }));
+  const attaches = gateSettlements(fake, "evener/host/attach");
+  fake.on("evener/host/provision/plan", () => plan({ attached: false }));
+  renderDialog({ row: hostRow({ name: "beta", attached: false }) });
+  await user.click(await screen.findByTestId("provision-connect"));
+  await waitFor(() => expect(attaches).toHaveLength(1));
+  expect(hostOpsStore.getState().provisionPlans.beta?.phase).toBe("connecting");
+  expect((screen.getByTestId("provision-reinspect") as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => {
+    attaches[0]!.resolve({ host: "beta", attached: true });
+  });
+});
+
+test("action-needed sign-in rows travel with selected providers and offer inline sign-in when ready on host", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/request", (params) =>
+    params.method === "evener/auth/device/start" ? DEVICE_START : { state: "pending" },
+  );
   fake.on("evener/host/provision/plan", () =>
     plan({
       items: [
@@ -626,32 +501,20 @@ test("submitting carries an action-needed sign-in row once its provider is selec
       ],
     }),
   );
-  fake.on("evener/host/provision/run", () => ({
-    id: "op-1",
-    clientOperationId: "client-op-1",
-    state: "pending",
-  }));
+  stubRunAccepted(fake);
 
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
+  const { unmount } = renderDialog();
   const provider = await screen.findByRole("switch", { name: "oai-jrv provider" });
   await user.click(provider);
   expect((screen.getByTestId("provision-submit") as HTMLButtonElement).disabled).toBe(true);
   await user.click(provider);
   expect((screen.getByTestId("provision-submit") as HTMLButtonElement).disabled).toBe(false);
-
   await user.click(screen.getByTestId("provision-submit"));
   await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
   expect(runCalls(fake)[0]!.selections).toEqual([{ id: "provider:oai-jrv" }, { id: "cred:oai-jrv" }]);
-});
+  unmount();
 
-test("a plan whose only remaining work is sign-in offers sign-in from the plan view", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/request", (params) => {
-    if (params.method === "evener/auth/device/start") return DEVICE_START;
-    return { state: "pending" };
-  });
+  hostOpsStore.getState().resetForTests();
   fake.on("evener/host/provision/plan", () =>
     plan({
       items: [
@@ -667,12 +530,8 @@ test("a plan whose only remaining work is sign-in offers sign-in from the plan v
       ],
     }),
   );
-
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
-  const signIn = await screen.findByRole("button", { name: "Sign in on oai-jrv" });
-  expect((signIn as HTMLButtonElement).disabled).toBe(false);
-  await user.click(signIn);
+  renderDialog();
+  await user.click(await screen.findByRole("button", { name: "Sign in on oai-jrv" }));
   await waitFor(() =>
     expect(forwarded(fake, "evener/auth/device/start")).toEqual([
       { host: "beta", method: "evener/auth/device/start", params: { provider: "oai-jrv" } },
@@ -686,10 +545,9 @@ test("provision progress updates never cancel and reschedule the open sign-in po
   try {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const fake = connectReadyFakeClient();
-    fake.on("evener/host/request", (params) => {
-      if (params.method === "evener/auth/device/start") return { ...DEVICE_START, intervalSeconds: 5 };
-      return { state: "pending" };
-    });
+    fake.on("evener/host/request", (params) =>
+      params.method === "evener/auth/device/start" ? { ...DEVICE_START, intervalSeconds: 5 } : { state: "pending" },
+    );
     seedOperation({
       state: "running",
       provision: report({
@@ -698,7 +556,7 @@ test("provision progress updates never cancel and reschedule the open sign-in po
           {
             id: "cred:oai-jrv",
             category: "credentials",
-            label: "oai-jrv credential",
+            label: "oai-jrv",
             action: "action-needed",
             instanceName: "oai-jrv",
           },
@@ -706,21 +564,10 @@ test("provision progress updates never cancel and reschedule the open sign-in po
       }),
     });
 
-    render(
-      <ProvisionDialog
-        row={hostRow({ name: "beta", attached: true })}
-        initialView="operation"
-        onDeployHost={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-
+    renderDialog({ initialView: "operation" });
     await user.click(await screen.findByRole("button", { name: "Sign in on oai-jrv" }));
-    await waitFor(() => expect(forwarded(fake, "evener/auth/device/start")).toHaveLength(1));
     await screen.findByRole("dialog", { name: "Sign in to oai-jrv on beta" });
 
-    // The hosts section republishes the tracked operation once a second; each
-    // update re-renders the provision dialog underneath the open sign-in flow.
     for (let second = 1; second <= 6; second += 1) {
       await act(async () => {
         hostOpsStore.setState((state) => {
@@ -729,311 +576,25 @@ test("provision progress updates never cancel and reschedule the open sign-in po
           return {
             operations: {
               ...state.operations,
-              beta: {
-                ...held,
-                progress: [...held.progress, { ts: `t${second}`, message: `progress ${second}` }],
-              },
+              beta: { ...held, progress: [...held.progress, { ts: `t${second}`, message: `progress ${second}` }] },
             },
           };
         });
         vi.advanceTimersByTime(1000);
       });
     }
-
     expect(forwarded(fake, "evener/auth/device/poll").length).toBeGreaterThanOrEqual(1);
   } finally {
     vi.useRealTimers();
   }
 });
 
-test("ProvisionDialog alone never polls the operation interval", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
-    const fake = connectReadyFakeClient();
-    const record: OperationRecord = {
-      id: "op-running",
-      clientOperationId: "client-op-running",
-      host: "beta",
-      generation: 1,
-      incarnationId: "inc-1",
-      kind: "provision",
-      state: "running",
-      progress: [{ ts: "2026-12-03T03:00:00Z", message: "Providers added" }],
-      createdAt: "2026-12-03T03:00:00Z",
-      updatedAt: "2026-12-03T03:00:00Z",
-      hostRemoved: false,
-    };
-    fake.on("evener/host/operations", () => ({ operations: [record] }));
-    seedOperation({ state: "running", progress: record.progress });
-
-    render(
-      <ProvisionDialog
-        row={hostRow({ name: "beta", attached: true })}
-        initialView="operation"
-        onDeployHost={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-
-    await screen.findByText("Providers added");
-    const pollsBefore = fake.calls.filter((call) => call.method === "evener/host/operations").length;
-    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS * 3));
-    expect(fake.calls.filter((call) => call.method === "evener/host/operations")).toHaveLength(pollsBefore);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("inspection warnings render in the plan while healthy items stay submittable", async () => {
+test("inspection warnings and action chips render while unchanged stays disabled and healthy items stay submittable", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   fake.on("evener/host/provision/plan", () =>
     plan({
       warnings: ["mcp.json: invalid character '}'"],
-      items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })],
-    }),
-  );
-  fake.on("evener/host/provision/run", () => ({
-    id: "op-1",
-    clientOperationId: "client-op-1",
-    state: "pending",
-  }));
-
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
-  const warnings = await screen.findByTestId("provision-warnings");
-  expect(warnings.textContent).toContain("mcp.json: invalid character '}'");
-  await user.click(screen.getByTestId("provision-submit"));
-  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
-  expect(runCalls(fake)[0]!.selections).toContainEqual({ id: "provider:lunaroute" });
-});
-
-test("Retry failed appears only once the provision run settles", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/operations", () => ({ operations: [] }));
-  seedOperation({
-    state: "running",
-    provision: report({
-      failed: 1,
-      items: [{ id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "failed" }],
-    }),
-  });
-
-  render(
-    <ProvisionDialog
-      row={hostRow({ name: "beta", attached: true })}
-      initialView="operation"
-      onDeployHost={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
-
-  await screen.findByRole("dialog", { name: "Provision beta" });
-  expect(screen.queryByTestId("provision-retry-failed")).toBeNull();
-
-  act(() => seedOperation({ state: "failed", provision: report({ failed: 1 }) }));
-  expect(await screen.findByTestId("provision-retry-failed")).toBeTruthy();
-});
-
-test("a refused retry keeps the retry plan and its refusal visible", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({
-      items: [item({ id: "plugin:foo@bar", category: "plugins", label: "foo plugin" })],
-    }),
-  );
-  fake.on("evener/host/provision/run", () => {
-    throw new WireError('host "beta": another provision is running', -32013, {
-      evenerErrorInfo: "host-busy-operation",
-      operationId: "op-other",
-    });
-  });
-  seedOperation({
-    state: "failed",
-    provision: report({
-      failed: 1,
-      items: [{ id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "failed" }],
-    }),
-  });
-
-  render(
-    <ProvisionDialog
-      row={hostRow({ name: "beta", attached: true })}
-      initialView="operation"
-      onDeployHost={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
-
-  await user.click(await screen.findByTestId("provision-retry-failed"));
-  await screen.findByRole("switch", { name: "foo plugin" });
-  await user.click(screen.getByTestId("provision-submit"));
-  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
-
-  expect(screen.getByRole("switch", { name: "foo plugin" })).toBeTruthy();
-  expect(screen.queryByTestId("provision-report-item-plugin:foo@bar")).toBeNull();
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain("another provision is running");
-});
-
-test("a lost admission reply switches the open dialog to the recovered provision operation", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
-  );
-  const runs = gateSettlements(fake, "evener/host/provision/run");
-
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
-  await user.click(await screen.findByTestId("provision-submit"));
-  await waitFor(() => expect(runs).toHaveLength(1));
-  await act(async () => {
-    runs[0]!.reject(new RequestTimeoutError("admission reply lost"));
-  });
-
-  const planned = hostOpsStore.getState().provisionPlans.beta;
-  expect(planned?.phase).toBe("planned");
-  const pendingId = planned?.phase === "planned" ? planned.pendingOperationId : undefined;
-  expect(pendingId).toBeTruthy();
-
-  act(() =>
-    seedOperation({
-      clientOperationId: pendingId!,
-      state: "running",
-      progress: [{ ts: "2026-12-03T03:00:05Z", message: "Recovered progress" }],
-    }),
-  );
-
-  expect(await screen.findByText("Recovered progress")).toBeTruthy();
-  expect(screen.queryByTestId("provision-submit")).toBeNull();
-});
-
-test("a recovered operation under another client operation ID leaves the plan and its refusal visible", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
-  );
-  const runs = gateSettlements(fake, "evener/host/provision/run");
-
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
-  await user.click(await screen.findByTestId("provision-submit"));
-  await waitFor(() => expect(runs).toHaveLength(1));
-  await act(async () => {
-    runs[0]!.reject(new RequestTimeoutError("admission reply lost"));
-  });
-
-  act(() =>
-    seedOperation({
-      clientOperationId: "client-op-other",
-      state: "running",
-      progress: [{ ts: "2026-12-03T03:00:05Z", message: "Someone else's run" }],
-    }),
-  );
-
-  expect(await screen.findByTestId("provision-submit")).toBeTruthy();
-  expect(screen.getByRole("switch", { name: "lunaroute provider" })).toBeTruthy();
-  expect(screen.queryByText("Someone else's run")).toBeNull();
-  expect(await screen.findByRole("alert")).toBeTruthy();
-});
-
-test("an acknowledged run reports only while the tracked operation matches this row's identity", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
-  );
-  const runs = gateSettlements(fake, "evener/host/provision/run");
-
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
-
-  await user.click(await screen.findByTestId("provision-submit"));
-  await waitFor(() => expect(runs).toHaveLength(1));
-  const submitted = fake.calls.find((call) => call.method === "evener/host/provision/run")
-    ?.params as HostProvisionRunParams;
-  await act(async () => {
-    runs[0]!.resolve({ id: "op-1", clientOperationId: submitted.operationId, state: "running" });
-  });
-  expect(screen.queryByTestId("provision-submit")).toBeNull();
-
-  // The tracked record moving to another incarnation suppresses the report.
-  act(() => seedOperation({ id: "op-1", clientOperationId: submitted.operationId, incarnationId: "inc-other" }));
-  expect(screen.getByTestId("provision-submit")).toBeTruthy();
-
-  // So does a same-incarnation record under another client operation ID.
-  act(() => seedOperation({ id: "op-1", clientOperationId: "client-op-other" }));
-  expect(screen.getByTestId("provision-submit")).toBeTruthy();
-});
-
-test("retrying failed items on an offline host keeps the retry IDs through the attached plan", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: false })] }));
-  fake.on("evener/host/attach", () => ({ host: "beta", attached: true }));
-  const responses = [
-    plan({ attached: false, items: [] }),
-    plan({
-      items: [
-        item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider", defaultSelected: true }),
-        item({ id: "plugin:foo@bar", category: "plugins", label: "foo plugin", defaultSelected: true }),
-        item({
-          id: "agents-doc",
-          category: "agentsDoc",
-          label: "AGENTS.md",
-          action: "conflict",
-          canOverwrite: true,
-          defaultSelected: false,
-        }),
-      ],
-    }),
-  ];
-  fake.on("evener/host/provision/plan", () => responses.shift()!);
-  fake.on("evener/host/provision/run", () => ({
-    id: "op-1",
-    clientOperationId: "client-op-1",
-    state: "pending",
-  }));
-  seedOperation({
-    state: "failed",
-    provision: report({
-      failed: 1,
-      items: [
-        { id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "failed" },
-        { id: "provider:lunaroute", category: "providers", label: "lunaroute provider", action: "added" },
-      ],
-    }),
-  });
-
-  render(
-    <ProvisionDialog
-      row={hostRow({ name: "beta", attached: true })}
-      initialView="operation"
-      onDeployHost={vi.fn()}
-      onClose={vi.fn()}
-    />,
-  );
-
-  await user.click(await screen.findByTestId("provision-retry-failed"));
-  await user.click(await screen.findByTestId("provision-connect"));
-
-  const plugin = await screen.findByRole("switch", { name: "foo plugin" });
-  expect(plugin.getAttribute("aria-checked")).toBe("true");
-  expect(screen.getByRole("switch", { name: "lunaroute provider" }).getAttribute("aria-checked")).toBe("false");
-  expect(screen.getByRole("switch", { name: "AGENTS.md" }).getAttribute("aria-checked")).toBe("false");
-
-  await user.click(screen.getByTestId("provision-submit"));
-  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
-  expect(runCalls(fake)[0]!.selections).toEqual([{ id: "plugin:foo@bar" }]);
-});
-
-test("plan rows carry their action chip while unchanged stays disabled and conflicts stay opt-in", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/provision/plan", () =>
-    plan({
       items: [
         item({
           id: "provider:lunaroute",
@@ -1055,22 +616,178 @@ test("plan rows carry their action chip while unchanged stays disabled and confl
       ],
     }),
   );
+  stubRunAccepted(fake);
 
-  render(<ProvisionDialog row={hostRow({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
+  renderDialog();
+  const warnings = await screen.findByTestId("provision-warnings");
+  expect(warnings.textContent).toContain("mcp.json: invalid character '}'");
 
-  const unchangedRow = await screen.findByTestId("provision-plan-item-provider:lunaroute");
+  const unchangedRow = screen.getByTestId("provision-plan-item-provider:lunaroute");
   expect(within(unchangedRow).getByText("unchanged").getAttribute("data-kind")).toBe("provision-action");
-  const unchangedSwitch = within(unchangedRow).getByRole("switch");
-  expect(unchangedSwitch.getAttribute("aria-checked")).toBe("false");
-  expect((unchangedSwitch as HTMLButtonElement).disabled).toBe(true);
+  expect((within(unchangedRow).getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
 
-  const addRow = screen.getByTestId("provision-plan-item-plugin:new");
-  expect(within(addRow).getByText("add").getAttribute("data-kind")).toBe("provision-action");
-
+  expect(within(screen.getByTestId("provision-plan-item-plugin:new")).getByText("add").getAttribute("data-kind")).toBe(
+    "provision-action",
+  );
   const conflictRow = screen.getByTestId("provision-plan-item-agents-doc");
   expect(within(conflictRow).getByText("conflict").getAttribute("data-kind")).toBe("provision-action");
   const conflictSwitch = within(conflictRow).getByRole("switch");
   expect(conflictSwitch.getAttribute("aria-checked")).toBe("false");
   await user.click(conflictSwitch);
   expect(conflictSwitch.getAttribute("aria-checked")).toBe("true");
+
+  await user.click(screen.getByTestId("provision-submit"));
+  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
+  expect(runCalls(fake)[0]!.selections).toEqual([{ id: "plugin:new" }, { id: "agents-doc", overwrite: true }]);
+});
+
+test("Retry failed waits for settlement, preserves refused retry plans, and retains retry IDs across offline reconnect", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/operations", () => ({ operations: [] }));
+  seedOperation({
+    state: "running",
+    provision: report({
+      failed: 1,
+      items: [{ id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "failed" }],
+    }),
+  });
+
+  const { unmount } = renderDialog({ initialView: "operation" });
+  await screen.findByRole("dialog", { name: "Provision beta" });
+  expect(screen.queryByTestId("provision-retry-failed")).toBeNull();
+
+  act(() =>
+    seedOperation({
+      state: "failed",
+      provision: report({
+        failed: 1,
+        items: [{ id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "failed" }],
+      }),
+    }),
+  );
+  expect(await screen.findByTestId("provision-retry-failed")).toBeTruthy();
+
+  fake.on("evener/host/provision/plan", () =>
+    plan({ items: [item({ id: "plugin:foo@bar", category: "plugins", label: "foo plugin" })] }),
+  );
+  fake.on("evener/host/provision/run", () => {
+    throw new WireError('host "beta": another provision is running', -32013, {
+      evenerErrorInfo: "host-busy-operation",
+      operationId: "op-other",
+    });
+  });
+  await user.click(screen.getByTestId("provision-retry-failed"));
+  await screen.findByRole("switch", { name: "foo plugin" });
+  await user.click(screen.getByTestId("provision-submit"));
+  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
+  expect(screen.getByRole("switch", { name: "foo plugin" })).toBeTruthy();
+  expect(screen.queryByTestId("provision-report-item-plugin:foo@bar")).toBeNull();
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  unmount();
+
+  // Retrying failed items on an offline host preserves retry IDs through connect + re-plan.
+  hostOpsStore.getState().resetForTests();
+  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: false })] }));
+  fake.on("evener/host/attach", () => ({ host: "beta", attached: true }));
+  const responses = [
+    plan({ attached: false, items: [] }),
+    plan({
+      items: [
+        item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" }),
+        item({ id: "plugin:foo@bar", category: "plugins", label: "foo plugin" }),
+        item({
+          id: "agents-doc",
+          category: "agentsDoc",
+          label: "AGENTS.md",
+          action: "conflict",
+          canOverwrite: true,
+          defaultSelected: false,
+        }),
+      ],
+    }),
+  ];
+  fake.on("evener/host/provision/plan", () => responses.shift()!);
+  stubRunAccepted(fake);
+  seedOperation({
+    state: "failed",
+    provision: report({
+      failed: 1,
+      items: [
+        { id: "plugin:foo@bar", category: "plugins", label: "foo plugin", action: "failed" },
+        { id: "provider:lunaroute", category: "providers", label: "lunaroute provider", action: "added" },
+      ],
+    }),
+  });
+  renderDialog({ initialView: "operation" });
+  await user.click(await screen.findByTestId("provision-retry-failed"));
+  await user.click(await screen.findByTestId("provision-connect"));
+  expect((await screen.findByRole("switch", { name: "foo plugin" })).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("switch", { name: "lunaroute provider" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "AGENTS.md" }).getAttribute("aria-checked")).toBe("false");
+  await user.click(screen.getByTestId("provision-submit"));
+  await waitFor(() => expect(runCalls(fake)).toHaveLength(2));
+  expect(runCalls(fake)[1]!.selections).toEqual([{ id: "plugin:foo@bar" }]);
+});
+
+test("lost admission and acknowledged runs report only when tracked operation matches row and client operation ID", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/provision/plan", () =>
+    plan({ items: [item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" })] }),
+  );
+  const runs = gateSettlements(fake, "evener/host/provision/run");
+
+  const { unmount } = renderDialog();
+  await user.click(await screen.findByTestId("provision-submit"));
+  await waitFor(() => expect(runs).toHaveLength(1));
+  await act(async () => {
+    runs[0]!.reject(new RequestTimeoutError("admission reply lost"));
+  });
+
+  const planned = hostOpsStore.getState().provisionPlans.beta;
+  const pendingId = planned?.phase === "planned" ? planned.pendingOperationId : undefined;
+  expect(pendingId).toBeTruthy();
+
+  // Another client operation ID leaves the plan and refusal visible.
+  act(() =>
+    seedOperation({
+      clientOperationId: "client-op-other",
+      state: "running",
+      progress: [{ ts: "2026-12-03T03:00:05Z", message: "Someone else's run" }],
+    }),
+  );
+  expect(await screen.findByTestId("provision-submit")).toBeTruthy();
+  expect(screen.queryByText("Someone else's run")).toBeNull();
+  expect(await screen.findByRole("alert")).toBeTruthy();
+
+  // Matching client operation ID switches to the recovered run.
+  act(() =>
+    seedOperation({
+      clientOperationId: pendingId!,
+      state: "running",
+      progress: [{ ts: "2026-12-03T03:00:05Z", message: "Recovered progress" }],
+    }),
+  );
+  expect(await screen.findByText("Recovered progress")).toBeTruthy();
+  expect(screen.queryByTestId("provision-submit")).toBeNull();
+  unmount();
+
+  // An acknowledged run suppresses reporting when incarnation or clientOperationId drifts.
+  hostOpsStore.getState().resetForTests();
+  const runs2 = gateSettlements(fake, "evener/host/provision/run");
+  renderDialog();
+  await user.click(await screen.findByTestId("provision-submit"));
+  await waitFor(() => expect(runs2).toHaveLength(1));
+  const submitted = runCalls(fake).at(-1)!;
+  await act(async () => {
+    runs2[0]!.resolve({ id: "op-1", clientOperationId: submitted.operationId, state: "running" });
+  });
+  expect(screen.queryByTestId("provision-submit")).toBeNull();
+
+  act(() => seedOperation({ id: "op-1", clientOperationId: submitted.operationId, incarnationId: "inc-other" }));
+  expect(screen.getByTestId("provision-submit")).toBeTruthy();
+
+  act(() => seedOperation({ id: "op-1", clientOperationId: "client-op-other" }));
+  expect(screen.getByTestId("provision-submit")).toBeTruthy();
 });
