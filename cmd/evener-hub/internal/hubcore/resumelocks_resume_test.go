@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
+	"primeradiant.com/evener/internal/daemonprocess"
 )
 
 func TestResumeMutexCanceledWaiterDoesNotAcquireOrReleaseOwner(t *testing.T) {

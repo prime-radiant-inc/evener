@@ -31,6 +31,7 @@ import (
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/commitprovenance"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
@@ -1074,6 +1075,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err := deps.register(rvRegistration, runDir, rvEntry); err != nil {
 		serveLogf(diagOut, live.session().ID(), "rendezvous write failed: %v", err)
 	} else {
+		reclaimStaleSessionEntries(runDir, rvEntry, diagOut)
 		defer func() {
 			removeRendezvousAtShutdown(rvRegistration.Remove, deps.rendezvousRetryPause, func(err error) {
 				serveLogf(diagOut, live.session().ID(), "rendezvous removal failed after %d attempts, entry may be stale: %v", rendezvousRemovalAttempts, err)
@@ -1249,6 +1251,34 @@ func reportServeResume(w io.Writer, meta schema.SessionMeta, model cmdutil.Model
 func printServeSandboxLine(w io.Writer, line string) {
 	if line != "" {
 		_, _ = fmt.Fprintln(w, line)
+	}
+}
+
+// reclaimStaleSessionEntries removes rendezvous files this session's earlier
+// daemons left behind after an unclean exit. It only unlinks an entry whose
+// process is positively not the daemon that wrote it, and always through the
+// exact-ownership guard, so a replacement that reused the PID is untouched. A
+// failure never fails the launch.
+func reclaimStaleSessionEntries(runDir string, own rendezvous.Entry, diagOut io.Writer) {
+	entries, err := rendezvous.List(runDir)
+	if err != nil {
+		serveLogf(diagOut, own.SessionID, "stale rendezvous scan failed: %v", err)
+		return
+	}
+	var errs []error
+	for _, other := range entries {
+		if !daemonprocess.Supersedes(own.SessionID, own.PID, own.StateDir, other) {
+			continue
+		}
+		if daemonprocess.IdentifyEntry(other) != daemonprocess.IdentityNotOwner {
+			continue
+		}
+		if err := rendezvous.RemoveIfOwned(runDir, other); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		serveLogf(diagOut, own.SessionID, "stale rendezvous reclaim incomplete: %v", err)
 	}
 }
 

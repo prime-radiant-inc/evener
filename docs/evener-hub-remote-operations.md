@@ -243,6 +243,35 @@ Client-side `normalizeHostDiagnostic` and `resolveAttachDiagnostic` in `@evener/
 
 Unattended `Ensure` stops retry loops immediately and publishes the structured diagnostic on `HostRow` for unretryable drift classes including `ErrControllerRestartRequired` (`controller-restart-required`) and `ErrEndpointMigration` (`old-remote-binary`, including an older remote binary exiting with unsupported `endpoint --json` arguments). Explicit `Connect` retries fresh after the operator resolves the drift. Each hub also shares one process-start instant across `/api/health`, `hub-endpoint.json`, `evener/hub/restart`, and `evener/host/running`.
 
+### Provisioning a remote host
+
+The Hosts settings section provisions a connected host from a portable bundle:
+the controller's authored `providers.toml` entries with their default and globs,
+stored credentials, remote marketplaces and plugins, personal `AGENTS.md`,
+portable global `launch.toml` defaults, global `mcp.json` servers, and user
+skills and commands. The plan joins that bundle with the host's secret-free
+inventory, so every item shows whether the run would add or update it, is
+already unchanged, conflicts, is skipped, or needs the operator. Start a plan
+with Add & provision in the add-host dialog, Provision on the host sheet, or
+Provision full config… from Credentials settings.
+
+Merging is additive by default. A conflicting item stays unselected until the
+operator opts into overwrite, and a Google credential JSON document always
+needs that explicit opt-in because it carries long-lived private material.
+Host-local paths and directory marketplaces stay on the controller and are
+reported as skipped rather than copied. Codex OAuth stays on the host: the plan
+carries an `action-needed` sign-in row, and the host completes its own inline
+device-code flow.
+
+`evener/host/provision/run` writes a durable `hostops.KindProvision` operation
+before any work starts and flushes a secret-free per-item report after each
+category. Progress and the final report stay available through
+`evener/host/operations` after a browser reconnect. Each host admits one
+provisioning run at a time, and an open teardown remnant fences the host until
+it is repaired. A host that does not advertise `FeatureSet.HostProvisionV1`
+returns a plan whose provider and user-file items require a host upgrade;
+upgrade the remote installation and reconnect before provisioning those items.
+
 ## Restart and upgrade safely
 
 Record the actual supervisor job, executable, flags, and config paths when provisioning. Keep environment sources private. Restart that exact service rather than killing every process named `evener`; session daemons can share the same executable name.

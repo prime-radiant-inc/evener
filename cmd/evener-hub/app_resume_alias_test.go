@@ -16,10 +16,10 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
-	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -833,7 +833,7 @@ func startAliasRecoveryDaemon(t *testing.T, sessionID, workspaceID string) *alia
 	return fixture
 }
 
-func TestRepeatedRecoveryRetainsCrashMarkersAndPendingGroups(t *testing.T) {
+func TestRepeatedRecoveryReclaimsSupersededMarkersAndRetainsPendingGroups(t *testing.T) {
 	for _, clearTranscript := range []bool{true, false} {
 		t.Run(map[bool]string{true: "clear to a new transcript", false: "stop the same transcript"}[clearTranscript], func(t *testing.T) {
 			a, b, c := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
@@ -928,6 +928,7 @@ func TestRepeatedRecoveryRetainsCrashMarkersAndPendingGroups(t *testing.T) {
 			mu.Lock()
 			got := launches
 			target := current.entry.SessionID
+			livePID := current.entry.PID
 			mu.Unlock()
 			want := b
 			if clearTranscript {
@@ -937,8 +938,11 @@ func TestRepeatedRecoveryRetainsCrashMarkersAndPendingGroups(t *testing.T) {
 				t.Fatalf("launches=%d target=%s want=%s", got, target, want)
 			}
 			entries, err := rendezvous.ListStrict(cfg.RunDir)
-			if err != nil || len(entries) != 3 {
-				t.Fatalf("crash markers were not retained: entries=%v err=%v", entries, err)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("superseded crash markers were not reclaimed: entries=%v err=%v", entries, err)
+			}
+			if entries[0].PID != livePID {
+				t.Fatalf("reclaimed marker list kept PID %d, want the live daemon %d", entries[0].PID, livePID)
 			}
 			if cfg.ResumeLocks.RecoveryState(want).ResumeRequired {
 				t.Fatal("successful owning-session recovery left target fenced")

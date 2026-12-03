@@ -24,9 +24,11 @@ import {
   type HostOpRecovery,
   hostOperationView,
   hostOpsStore,
+  OPERATION_POLL_MS,
   operationNeedsRead,
   operationReadPending,
   operationShownOnHost,
+  operationStateSettled,
   planNoTokenAction,
   restartRefusalAction,
   retryArmResolved,
@@ -60,19 +62,14 @@ import {
   VisuallyHidden,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
+import { ProvisionDialog } from "./hostProvision";
 import styles from "./hosts.module.css";
 import { SectionGate } from "./sectionGate";
 import { Code } from "./settingsField";
 import { useConnectedEffect } from "./useConnectedEffect";
 import { useSettingsPoll } from "./useSettingsPoll";
 
-// How often the section reads a tracked operation's record while it is
-// mounted (S15). The read is a cheap controller-local store read that never
-// dials (08b §6, §10), and an operation runs for minutes, so one second keeps
-// the row's progress line fresh without hammering the hub; unlike the row poll
-// there is no separate slow cadence to settle for, because the read is exact
-// and bounded (one record by id).
-export const OPERATION_POLL_MS = 1000;
+export { OPERATION_POLL_MS };
 
 const CLASS = {
   root: requireClass(styles.root, "hosts.module.css", "root"),
@@ -204,6 +201,14 @@ export function HostsSection(_props: HostsSectionProps) {
   // the intended (generation, incarnation id) pair Restart carries.
   const [deployTarget, setDeployTarget] = useState<HostRow | null>(null);
   const [restartTarget, setRestartTarget] = useState<HostRow | null>(null);
+  // The host whose provision dialog is open, and the view it opens on: the
+  // sheet's Provision opens the plan, its operation block opens the durable
+  // report, and Add & provision opens the plan with an automatic Connect.
+  const [provisionTarget, setProvisionTarget] = useState<{
+    row: HostRow;
+    initialView: "plan" | "operation";
+    autoConnect: boolean;
+  } | null>(null);
   // The NAME whose remnant repair dialog is open, and the action it started
   // from (the escalated row's recover affordance opens the attestation form).
   // Only the name is captured: the dialog renders the LIVE row, so a
@@ -294,6 +299,20 @@ export function HostsSection(_props: HostsSectionProps) {
     if (!load.hosts.some((candidate) => candidate.name === selectedName)) setSelectedName(null);
   }, [selectedName, load]);
 
+  // A hand-off from another settings surface (Credentials' "Provision full
+  // config") names the host to provision; the registry's answer supplies the
+  // row, so a name it does not list opens nothing.
+  useEffect(() => {
+    if (load.phase !== "ready") return;
+    const pending = hostOpsStore.getState().consumeProvisionHost();
+    if (pending === null) return;
+    const target = load.hosts.find((candidate) => candidate.name === pending);
+    if (target === undefined) return;
+    setSelectedName(target.name);
+    hostOpsStore.getState().discardProvisionPlan(target.name);
+    setProvisionTarget({ row: target, initialView: "plan", autoConnect: false });
+  }, [load]);
+
   // Drop stored Connect refusals once the host attaches, leaves the listing,
   // or rolls to a new incarnation.
   useEffect(() => {
@@ -331,9 +350,12 @@ export function HostsSection(_props: HostsSectionProps) {
     return connecting.has(row.name) || row.midAttach;
   }
 
-  async function handleAdd(entry: HostEntry): Promise<void> {
-    await hostsStore.getState().add(entry);
+  async function handleAdd(entry: HostEntry, provision: boolean): Promise<void> {
+    const added = await hostsStore.getState().add(entry);
     toasts.push("success", `Added ${entry.name}`);
+    if (!provision) return;
+    setSelectedName(added.name);
+    setProvisionTarget({ row: added, initialView: "plan", autoConnect: true });
   }
 
   // row is the snapshot the dialog opened on, so the edit echoes the pair of
@@ -521,10 +543,18 @@ export function HostsSection(_props: HostsSectionProps) {
           connectRefusal={connectRefusals[selectedRow.name]}
           operationView={selectedOperationView}
           operationState={selectedOperation?.state}
+          operationKind={selectedOperation?.kind}
           onClose={() => setSelectedName(null)}
           onConnect={() => void handleConnect(selectedRow)}
           onDeploy={() => setDeployTarget(selectedRow)}
           onRestart={() => setRestartTarget(selectedRow)}
+          onProvision={() => {
+            // A previous run's plan must never hijack a fresh Provision click;
+            // the durable operation stays in `operations`, so reports survive.
+            hostOpsStore.getState().discardProvisionPlan(selectedRow.name);
+            setProvisionTarget({ row: selectedRow, initialView: "plan", autoConnect: false });
+          }}
+          onViewProvision={() => setProvisionTarget({ row: selectedRow, initialView: "operation", autoConnect: false })}
           onEdit={() => setDialog({ mode: "edit", row: selectedRow })}
           onRemove={() => setPendingRemove(selectedRow)}
           onRepair={(action) => setRepairTarget({ name: selectedRow.name, action })}
@@ -539,9 +569,9 @@ export function HostsSection(_props: HostsSectionProps) {
           mode={dialog.mode}
           row={dialog.mode === "edit" ? dialog.row : undefined}
           onClose={() => setDialog(null)}
-          onSubmit={async (entry) => {
+          onSubmit={async (entry, provision) => {
             if (dialog.mode === "edit") await handleEdit(dialog.row, entry);
-            else await handleAdd(entry);
+            else await handleAdd(entry, provision);
           }}
         />
       )}
@@ -583,6 +613,23 @@ export function HostsSection(_props: HostsSectionProps) {
           }}
         />
       )}
+      {provisionTarget !== null && (
+        <ProvisionDialog
+          key={`provision:${provisionTarget.row.name}`}
+          row={provisionTarget.row}
+          initialView={provisionTarget.initialView}
+          autoConnect={provisionTarget.autoConnect}
+          onDeployHost={() => {
+            const target = provisionTarget.row;
+            // Switching to Deploy drops the unbundled-host plan: it cannot be
+            // acted on here, and a later Provision opening should re-inspect.
+            hostOpsStore.getState().discardProvisionPlan(target.name);
+            setProvisionTarget(null);
+            setDeployTarget(target);
+          }}
+          onClose={() => setProvisionTarget(null)}
+        />
+      )}
       {repairTarget !== null && repairRow !== undefined && (repairRow.openRemnantId ?? "") !== "" && (
         <RemnantRepairDialog
           // Keyed per (name, remnant): a dialog opened for another remnant is a
@@ -608,10 +655,15 @@ interface HostSheetProps {
   /** The tracked operation's wire state, rendered as the operation block's
    * `data-state`. */
   operationState: string | undefined;
+  /** The tracked operation's kind, so a provision operation offers its report. */
+  operationKind: string | undefined;
   onClose: () => void;
   onConnect: () => void;
   onDeploy: () => void;
   onRestart: () => void;
+  onProvision: () => void;
+  /** Opens the host's provision operation on its durable progress/report view. */
+  onViewProvision: () => void;
   onEdit: () => void;
   onRemove: () => void;
   onRepair: (action: "retry" | "recover") => void;
@@ -620,8 +672,8 @@ interface HostSheetProps {
 /**
  * HostSheet is one host's detail sheet (design-system §10): its state, its
  * tracked operation's progress, and every per-host action - Connect, Deploy,
- * Restart, Edit, the remnant repairs, and Remove below a divider. The actions'
- * own dialogs open over it.
+ * Restart, Provision, Edit, the remnant repairs, and Remove below a divider.
+ * The actions' own dialogs open over it.
  */
 // hostFacts: the host's last-known facts for its sheet, each value wrapping
 // and the row tagged with data-field so tests find a fact without reading its
@@ -695,10 +747,13 @@ function HostSheet({
   connectRefusal,
   operationView,
   operationState,
+  operationKind,
   onClose,
   onConnect,
   onDeploy,
   onRestart,
+  onProvision,
+  onViewProvision,
   onEdit,
   onRemove,
   onRepair,
@@ -781,6 +836,13 @@ function HostSheet({
             {operationView.unavailable !== null && (
               <InlineNotice tone="danger">{operationView.unavailable}</InlineNotice>
             )}
+            {operationKind === "provision" && (
+              <Button size="sm" variant="secondary" onClick={onViewProvision}>
+                {operationState !== undefined && operationStateSettled(operationState)
+                  ? "View report"
+                  : "View progress"}
+              </Button>
+            )}
           </div>
         )}
         <div className={CLASS.sheetActions}>
@@ -789,16 +851,19 @@ function HostSheet({
               {connecting ? "Connecting…" : "Connect"}
             </Button>
           )}
-          {/* Deploy and Restart render for every host: a detached live host is
-              a legitimate target (plan answers `unattached` with a
-              Connect-first affordance, and restart attach-firsts under its own
-              gate), while a tombstone disables both and never fires (registry
-              spec 08 §13). */}
+          {/* Deploy, Restart and Provision render for every host: a detached
+              live host is a legitimate target (plan answers `unattached` with a
+              Connect-first affordance, restart attach-firsts under its own
+              gate, and provision offers its own Connect), while a tombstone
+              disables all three and they never fire (registry spec 08 §13). */}
           <Button variant="quiet" disabled={row.removed} onClick={onDeploy}>
             Deploy
           </Button>
           <Button variant="quiet" disabled={row.removed} onClick={onRestart}>
             Restart
+          </Button>
+          <Button variant="quiet" disabled={row.removed} onClick={onProvision}>
+            Provision
           </Button>
           {!row.removed && (
             <Button variant="quiet" onClick={onEdit}>
@@ -837,11 +902,15 @@ function HostSheet({
 // control. Add carries the name; Edit does not, because a name is immutable and
 // the host being edited is named in the title. A refusal the hub blames on an
 // input is placed in that row's own error slot; anything else is form-level.
+// In Add mode the footer splits the commit: Add only writes the registry entry,
+// while Add & provision continues into the new host's provision dialog.
 interface HostEntryDialogProps {
   mode: "add" | "edit";
   row?: HostRow;
   onClose: () => void;
-  onSubmit: (entry: HostEntry) => Promise<void>;
+  /** `provision` is true when the add should continue into the host's
+   * provision dialog; edit mode ignores it. */
+  onSubmit: (entry: HostEntry, provision: boolean) => Promise<void>;
 }
 
 function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps) {
@@ -878,20 +947,23 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
   // Submission stays available for invalid values so the hub remains the one
   // validator and can blame the precise input. It is disabled only in flight.
 
-  async function handleSubmit(): Promise<void> {
+  async function handleSubmit(provision: boolean): Promise<void> {
     setBusy(true);
     setError(null);
     try {
-      await onSubmit({
-        ...(mode === "add" ? { name: name.trim() } : {}),
-        address: address.trim(),
-        user: user.trim(),
-        keyPath: keyPath.trim(),
-        evenerPath: evenerPath.trim(),
-        configPath: configPath.trim(),
-        addr: addr.trim(),
-        roots: rootsFromText(roots),
-      });
+      await onSubmit(
+        {
+          ...(mode === "add" ? { name: name.trim() } : {}),
+          address: address.trim(),
+          user: user.trim(),
+          keyPath: keyPath.trim(),
+          evenerPath: evenerPath.trim(),
+          configPath: configPath.trim(),
+          addr: addr.trim(),
+          roots: rootsFromText(roots),
+        },
+        provision,
+      );
       onClose();
     } catch (err) {
       // Remove's posture, carried over: the failure is shown, never swallowed.
@@ -910,6 +982,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
   }
 
   const prefix = `hosts-${mode}`;
+  const submitLabel = mode === "add" ? "Add & provision" : "Save";
   return (
     <Dialog
       open
@@ -922,8 +995,13 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
           <Button variant="quiet" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={busy} onClick={() => void handleSubmit()}>
-            {busy ? "Saving…" : mode === "add" ? "Add host" : "Save"}
+          {mode === "add" && (
+            <Button variant="secondary" disabled={busy} onClick={() => void handleSubmit(false)}>
+              Add only
+            </Button>
+          )}
+          <Button variant="primary" disabled={busy} onClick={() => void handleSubmit(mode === "add")}>
+            {busy ? "Saving…" : submitLabel}
           </Button>
         </>
       }

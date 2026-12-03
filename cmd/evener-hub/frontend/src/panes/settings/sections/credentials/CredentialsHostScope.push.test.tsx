@@ -3,15 +3,22 @@ import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { deferRequest, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { useEffect, useState } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetChromeStoreForTests } from "../../../../shell/chromeStore";
+import { urlToPane } from "../../../../shell/routing";
+import { resetWorkspaceStoreForTests } from "../../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetCredentialsStoreForTests, resetHostInstancesForTests } from "../../../../stores/credentials";
+import { hostOpsStore } from "../../../../stores/hostOps";
 import { HOST_GATE_TIMEOUT_MS, hostsStore } from "../../../../stores/hosts";
 import { hostRow } from "../../../../stores/hostsTestUtils";
 import { setMutationClientIdentityForTests } from "../../../../stores/mutationClientIdentity";
+import { resetPrefsStoreForTests } from "../../../../stores/prefs";
 import { resetSettingsHostForTests, settingsHostStore } from "../../../../stores/settingsHost";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
 import { resetToastStoreForTests } from "../../../../widgets/toast/store";
+import Settings from "../../Settings";
 import { shownReasons, statusReasons } from "../reasonTestUtils";
 import { CredentialsHostScope } from "./CredentialsHostScope";
 import { instance } from "./credentialsTestUtils";
@@ -47,7 +54,11 @@ beforeEach(() => {
   resetHostInstancesForTests();
   resetToastStoreForTests();
   hostsStore.getState().resetForTests();
+  hostOpsStore.getState().resetForTests();
   resetSettingsHostForTests();
+  resetPrefsStoreForTests();
+  resetWorkspaceStoreForTests();
+  resetChromeStoreForTests();
   window.history.pushState({}, "", "/settings/credentials");
   setMutationClientIdentityForTests("test-tab");
 });
@@ -55,6 +66,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
+  hostOpsStore.getState().resetForTests();
+  resetPrefsStoreForTests();
+  resetWorkspaceStoreForTests();
+  resetChromeStoreForTests();
   window.history.pushState({}, "", "/");
 });
 
@@ -861,4 +876,83 @@ test("a report on screen is withheld once the connection it described is replace
   // push from here goes to the connection that is current.
   expect(await screen.findByText("on-beta")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Push credentials to beta" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+function RoutedSettings() {
+  const [section, setSection] = useState(() => {
+    const resolved = urlToPane(window.location.pathname);
+    return (resolved?.params as { section?: string } | undefined)?.section ?? "credentials";
+  });
+  useEffect(() => {
+    const onPop = () => {
+      const resolved = urlToPane(window.location.pathname);
+      const next = (resolved?.params as { section?: string } | undefined)?.section;
+      if (next !== undefined) setSection(next);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  return <Settings params={{ section }} paneId="settings-1" focused={true} />;
+}
+
+// Provisioning a host's full configuration hands off from Credentials to the
+// routed Settings > Hosts section, where HostsSection consumes the pending host
+// and opens its Provision plan. The credential push itself stays untouched.
+test("a remote host offers provisioning its full config in Settings > Hosts beside the push action", async () => {
+  const previousMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn().mockReturnValue({
+    matches: false,
+    media: "",
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }) as unknown as typeof window.matchMedia;
+  try {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/instance/list", () => CONTROLLER_LIST);
+    fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
+    fake.on("evener/host/request", () => HOST_LIST);
+    fake.on("evener/host/operations", () => ({ operations: [] }));
+    fake.on("evener/host/provision/plan", () => ({
+      host: "beta",
+      generation: 1,
+      incarnationId: "inc-1",
+      attached: true,
+      remoteSupportsBundle: true,
+      remoteHubVersion: "1.5.0",
+      items: [
+        {
+          id: "provider:lunaroute",
+          category: "providers",
+          label: "lunaroute",
+          action: "add",
+          defaultSelected: true,
+          canSelect: true,
+        },
+      ],
+    }));
+
+    render(<RoutedSettings />);
+    const user = userEvent.setup();
+    const select = await screen.findByLabelText("Host");
+    await screen.findByRole("option", { name: "beta" });
+    await user.selectOptions(select, "beta");
+    await screen.findByRole("heading", { name: "Providers on beta" });
+
+    // The existing push action is still offered exactly as before.
+    expect(screen.getByRole("button", { name: "Push credentials to beta" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /provision full config/i }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/settings/hosts");
+      expect(fake.calls.some((call) => call.method === "evener/host/provision/plan")).toBe(true);
+    });
+    const planCall = fake.calls.find((call) => call.method === "evener/host/provision/plan");
+    expect(planCall?.params).toEqual({ name: "beta" });
+    expect(hostOpsStore.getState().pendingProvisionHost).toBeNull();
+    expect(await screen.findByRole("dialog", { name: "Provision beta" })).toBeTruthy();
+    expect(await screen.findByRole("switch", { name: "lunaroute" })).toBeTruthy();
+  } finally {
+    window.matchMedia = previousMatchMedia;
+  }
 });

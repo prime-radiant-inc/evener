@@ -1,0 +1,11 @@
+.body { composes: stack3 from "../../../styles/surface.module.css"; }
+.summary { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
+.sectionBody { composes: stack2 from "../../../styles/surface.module.css"; }
+.item { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.trailing { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
+.progress { composes: listReset from "../../../styles/surface.module.css"; display: flex; flex-direction: column; gap: var(--space-1); color: var(--ink-mid); font-size: var(--font-size-caption); }
+.reportList { composes: listReset from "../../../styles/surface.module.css"; display: flex; flex-direction: column; gap: var(--space-2); }
+.reportRow { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.reportCopy { display: flex; min-width: 0; flex-direction: column; gap: var(--space-1); }
+.reportReason { composes: helpCaption from "../../../styles/help.module.css"; }
+.footerActions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
