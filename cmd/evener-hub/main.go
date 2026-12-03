@@ -363,7 +363,7 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 	}()
 	announceHub(stderr, record, r.runDir, r.hubStateRoot, r.authToken, func() (string, error) {
 		return localHostName, localHostNameErr
-	})
+	}, distFS())
 	if err := deps.serve(ctx, srv); err != nil {
 		log.Info(fmt.Sprintf("%v", err))
 		return err
