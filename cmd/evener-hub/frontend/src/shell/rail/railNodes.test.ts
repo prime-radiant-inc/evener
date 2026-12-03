@@ -22,6 +22,7 @@ import {
   pinSectionDisclosureID,
   projectNodes,
   projectNodesWithHostBranches,
+  projectRowId,
   revealExpansionIds,
   sessionNodes,
   watchCountLabel,
@@ -180,7 +181,18 @@ describe("resource projection semantics", () => {
     const working = session({ row_id: "working", ref: "working", state: "active" });
     const approval = session({ row_id: "approval", ref: "approval", state: "active", approval_pending: true });
     const [node] = projectNodes([project({ sessions: [working, approval] })], closed);
-    expect(node?.children.map((child) => child.id)).toEqual(["working", "approval"]);
+    expect(node?.children.map((child) => child.id)).toEqual([
+      projectRowId("p1", "working"),
+      projectRowId("p1", "approval"),
+    ]);
+  });
+  test("a project session keeps the same row id across sort-scoped entity keys", () => {
+    const defaultRow = session({ row_id: "navigation:project/p1:local:s1", ref: "local:s1" });
+    const activityRow = session({ row_id: "navigation:project/p1/sort/lastActivity:local:s1", ref: "local:s1" });
+    const [defaultProject] = projectNodes([project({ key: "p1", sessions: [defaultRow] })], closed);
+    const [activityProject] = projectNodes([project({ key: "p1", sessions: [activityRow] })], closed);
+    expect(defaultProject?.children[0]?.id).toBe(projectRowId("p1", "local:s1"));
+    expect(activityProject?.children[0]?.id).toBe(defaultProject?.children[0]?.id);
   });
   test("projects current/recent rows and deterministic bounded overflow pages", () => {
     const rows = [
@@ -189,7 +201,11 @@ describe("resource projection semantics", () => {
     ];
     const [node] = projectNodes([project({ sessions: rows, more_current: 7, more_recent: 5 })], closed);
     const overflow = node?.children.at(-1);
-    expect(node?.children.map((child) => child.id)).toEqual(["current", "recent", "projectnode:p1:overflow"]);
+    expect(node?.children.map((child) => child.id)).toEqual([
+      projectRowId("p1", "current"),
+      projectRowId("p1", "recent"),
+      "projectnode:p1:overflow",
+    ]);
     expect(overflow).toMatchObject({ kind: "overflow", count: 12 });
     expect(overflow && "pages" in overflow ? overflow.pages[0] : undefined).toMatchObject({ offset: 1, limit: 7 });
   });
@@ -209,7 +225,9 @@ describe("resource projection semantics", () => {
       "frontend (repoA)",
       "frontend (repoB)",
     ]);
-    expect(archivedSessionGroups([a], closed, NO_SOURCES)[0]?.children[0]).toMatchObject({ id: "navigation:old-a" });
+    expect(archivedSessionGroups([a], closed, NO_SOURCES)[0]?.children[0]).toMatchObject({
+      id: projectRowId("a", "old-a"),
+    });
   });
   test("counts archived rows plus archived remainder in active and test projects", () => {
     const active = project({ sessions: [session({ tier: "archived" })], more_archived: 4 });
@@ -229,7 +247,7 @@ describe("resource projection semantics", () => {
       archivedProjectNodes([stub], new Map([["archived", hydrated]]), closed, NO_SOURCES)[0]?.children.map(
         (row) => row.id,
       ),
-    ).toEqual(["navigation:old", "projectnode:archived:overflow"]);
+    ).toEqual([projectRowId("archived", "old"), "projectnode:archived:overflow"]);
     expect(archivedCount([stub], [])).toBe(3);
     expect(archivedCount([hydrated], [])).toBe(3);
   });
@@ -350,11 +368,11 @@ describe("host grouping (organize by)", () => {
     expect(local?.children.map((child) => child.id)).toEqual(["projectnode:evener@local"]);
     const localCopy = local?.children[0];
     expect(localCopy).toMatchObject({ kind: "project", project: { key: "evener" } });
-    expect(childIds(localCopy)).toEqual(["navigation:local:l1"]);
+    expect(childIds(localCopy)).toEqual([projectRowId("evener", "local:l1")]);
     // The wire order survives the per-host filter.
     expect(devbox?.children.map((child) => child.id)).toEqual(["projectnode:evener@devbox"]);
     const devboxCopy = devbox?.children[0];
-    expect(childIds(devboxCopy)).toEqual(["navigation:devbox:d1", "navigation:devbox:d2"]);
+    expect(childIds(devboxCopy)).toEqual([projectRowId("evener", "devbox:d1"), projectRowId("evener", "devbox:d2")]);
   });
 
   test("hostProjectNodes re-ids the project's overflow under the one copy that carries it", () => {
@@ -371,7 +389,7 @@ describe("host grouping (organize by)", () => {
     expect(localOverflow).toMatchObject({ id: "projectnode:evener@local:overflow", kind: "overflow", count: 7 });
     // The overflow is the project's, so exactly one copy - the first in rail
     // order - carries it; the other host's copy keeps only its own rows.
-    expect(devboxCopy?.kind === "project" ? childIds(devboxCopy) : []).toEqual(["navigation:devbox:d1"]);
+    expect(devboxCopy?.kind === "project" ? childIds(devboxCopy) : []).toEqual([projectRowId("evener", "devbox:d1")]);
   });
 
   test("hostProjectNodes keeps the loading placeholder on an unloaded project's copies and places projects missing sources by their sessions", () => {
@@ -408,7 +426,7 @@ describe("host grouping (organize by)", () => {
     ]);
     const localBranch = node?.children[0];
     expect(localBranch).toMatchObject({ kind: "host", host: { id: "local" } });
-    expect(childIds(localBranch)).toEqual(["navigation:local:l1"]);
+    expect(childIds(localBranch)).toEqual([projectRowId("evener", "local:l1")]);
   });
 
   test("projectNodesWithHostBranches leaves an unloaded project's loading placeholder alone", () => {
@@ -427,7 +445,7 @@ describe("host grouping (organize by)", () => {
     // today's flat children - a lone "this host" branch would bury every
     // session one expansion deeper for no grouping gained.
     const [branchNode] = projectNodesWithHostBranches([evener], sources, closed);
-    expect(childIds(branchNode)).toEqual(["navigation:local:l1", "projectnode:evener:overflow"]);
+    expect(childIds(branchNode)).toEqual([projectRowId("evener", "local:l1"), "projectnode:evener:overflow"]);
     // Host-first: the overflow is the PROJECT's, so it renders once - on the
     // first copy in rail order - instead of claiming "+7" under every host.
     // The empty devbox copy stays: revealed rows land under their hosts, and
@@ -435,7 +453,7 @@ describe("host grouping (organize by)", () => {
     const hosts = hostProjectNodes([evener], sources, closed);
     const localCopy = hosts.find((node) => node.id === "host:local")?.children[0];
     const devboxCopy = hosts.find((node) => node.id === "host:devbox")?.children[0];
-    expect(childIds(localCopy)).toEqual(["navigation:local:l1", "projectnode:evener@local:overflow"]);
+    expect(childIds(localCopy)).toEqual([projectRowId("evener", "local:l1"), "projectnode:evener@local:overflow"]);
     expect(childIds(devboxCopy)).toEqual([]);
   });
 
@@ -728,15 +746,18 @@ describe("host grouping (organize by)", () => {
     const first = hostProjectNodes([evener], online(), closed);
     const alphaCopy = first.find((node) => node.id === "host:render-farm")?.children[0];
     const devboxCopy = first.find((node) => node.id === "host:devbox")?.children[0];
-    expect(childIds(alphaCopy)).toEqual(["navigation:render-farm:r1", "projectnode:evener@render-farm:overflow"]);
-    expect(childIds(devboxCopy)).toEqual(["navigation:devbox:d1"]);
+    expect(childIds(alphaCopy)).toEqual([
+      projectRowId("evener", "render-farm:r1"),
+      "projectnode:evener@render-farm:overflow",
+    ]);
+    expect(childIds(devboxCopy)).toEqual([projectRowId("evener", "devbox:d1")]);
     // The farm drops offline and behind devbox; the overflow must move
     // with the new first host instead of duplicating or disappearing.
     const second = hostProjectNodes([evener], offline(), closed);
     const devboxAfter = second.find((node) => node.id === "host:devbox")?.children[0];
     const alphaAfter = second.find((node) => node.id === "host:render-farm")?.children[0];
-    expect(childIds(devboxAfter)).toEqual(["navigation:devbox:d1", "projectnode:evener@devbox:overflow"]);
-    expect(childIds(alphaAfter)).toEqual(["navigation:render-farm:r1"]);
+    expect(childIds(devboxAfter)).toEqual([projectRowId("evener", "devbox:d1"), "projectnode:evener@devbox:overflow"]);
+    expect(childIds(alphaAfter)).toEqual([projectRowId("evener", "render-farm:r1")]);
   });
 });
 

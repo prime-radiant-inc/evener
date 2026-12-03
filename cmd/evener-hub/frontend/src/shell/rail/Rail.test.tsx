@@ -2909,6 +2909,90 @@ describe("resource-backed Rail", () => {
     expect(screen.getByDisplayValue("Renamed")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /actions for rename me/i })).not.toBeNull();
   });
+  test("keeps a project session's open rename dialog mounted when the recent-activity root arrives", async () => {
+    resetPrefsStoreForTests();
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    const digits: Record<string, string> = { busy: "2", renamed: "3" };
+    const projectRoot = (rows: NavigationSessionSummary[], sortKey?: "lastActivity") => {
+      const key = { kind: "project", projectKey: "p", ...(sortKey ? { sortKey } : {}) } as const;
+      const projectEntityKey = scopedEntityKey(key, "1");
+      const keyed = rows.map((row) => ({ row, key: scopedEntityKey(key, digits[row.session_id] ?? "9") }));
+      return normalizedResource(
+        key,
+        {
+          generation_id: "g1",
+          revision: 1,
+          key: "p",
+          current: { sessions: rows, remaining: 0 },
+          recent: { sessions: [], remaining: 0 },
+          archived: { sessions: [], remaining: 0 },
+          truncated: false,
+        },
+        {
+          metadata: { current_remaining: 0, recent_remaining: 0, archived_remaining: 0 },
+          entities: [
+            { key: projectEntityKey, kind: "project", value: { key: "p" } },
+            ...keyed.map((entry) => sessionEntity(entry.key, entry.row)),
+          ],
+          containers: [
+            {
+              key: navigationOwnedContainerKey(projectEntityKey, "current"),
+              owner: { kind: "entity" as const, entityKey: projectEntityKey, slot: "current" },
+              children: keyed.map((entry) => entry.key),
+            },
+            ...(["recent", "archived"] as const).map((slot) => ({
+              key: navigationOwnedContainerKey(projectEntityKey, slot),
+              owner: { kind: "entity" as const, entityKey: projectEntityKey, slot },
+              children: [],
+            })),
+            ...keyed.map((entry) => childContainer(entry.key)),
+          ],
+        },
+      );
+    };
+    const renamed = summary({
+      ref: "local:renamed",
+      session_id: "renamed",
+      title: "Rename me",
+      rename: true,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    const busy = summary({
+      ref: "local:busy",
+      session_id: "busy",
+      title: "Busy row",
+      created_at: "2026-06-01T00:00:00Z",
+      updated_at: "2026-06-01T00:00:00Z",
+    });
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 2, default_expanded: true }]),
+      projectRoot([busy, renamed]),
+    ]);
+    // Keep the activity-ordered read pending while the reader starts renaming.
+    navigationStore.setState({ loadProject: vi.fn().mockResolvedValue(undefined) });
+    render(<Rail />);
+    await act(async () => undefined);
+
+    // Switch to recent activity while the default-order rows are shown, then open
+    // Rename on a session that appears in both orders and type an unsaved name.
+    act(() => prefsStore.setState({ projectSessionOrder: "lastActivity" }));
+    fireEvent.click(screen.getByRole("button", { name: /actions for rename me/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Unsaved draft" } });
+
+    // The recent-activity root arrives with a different AppWire entity key scope
+    // (/sort/lastActivity) for the same session ref.
+    const arrived = projectRoot([renamed, busy], "lastActivity");
+    act(() => {
+      navigationStore.setState((state) => ({
+        resources: new Map([...state.resources, [keyID(arrived.key), arrived]]),
+      }));
+    });
+
+    expect(screen.getByDisplayValue("Unsaved draft")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /actions for rename me/i })).not.toBeNull();
+  });
   test("routes project favorite through the rendered project menu", async () => {
     const applyNavigationMutation = vi.fn().mockResolvedValue(undefined);
     installState([catalogResource([{ key: "p", name: "Project", session_count: 0 }])]);

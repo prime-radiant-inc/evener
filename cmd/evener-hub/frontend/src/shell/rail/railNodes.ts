@@ -326,8 +326,13 @@ export function watchCountLabel(armed: number, total: number): string {
 // identity), a fresh summary or a flipped verdict mints a fresh node so the
 // row re-renders. No expansion state: there is nothing under the row to
 // expand into.
-function toSessionNode(n: RailSession, crossProjectTier = false, unseen = false): SessionRailNode {
-  const variant = `${crossProjectTier ? "crossProject" : "nested"}|${unseen ? "unread" : "read"}`;
+function toSessionNode(
+  n: RailSession,
+  crossProjectTier = false,
+  unseen = false,
+  id: string = n.row_id,
+): SessionRailNode {
+  const variant = `${id}|${crossProjectTier ? "crossProject" : "nested"}|${unseen ? "unread" : "read"}`;
   let variants = sessionNodeCache.get(n as object);
   if (!variants) {
     variants = new Map();
@@ -336,8 +341,8 @@ function toSessionNode(n: RailSession, crossProjectTier = false, unseen = false)
   let node = variants.get(variant);
   if (!node) {
     node = crossProjectTier
-      ? { id: n.row_id, kind: "session", session: n, children: [], crossProjectTier: true }
-      : { id: n.row_id, kind: "session", session: n, children: [] };
+      ? { id, kind: "session", session: n, children: [], crossProjectTier: true }
+      : { id, kind: "session", session: n, children: [] };
     if (unseen) node.unseen = true;
     variants.set(variant, node);
   }
@@ -346,25 +351,31 @@ function toSessionNode(n: RailSession, crossProjectTier = false, unseen = false)
 
 // Expansion callbacks are immutable snapshots, so each disclosure state gets
 // its own memoized archived tree while unchanged rows retain widget identity.
-const archivedSessionNodeCache = new WeakMap<RailSession, WeakMap<IsExpanded, SessionRailNode>>();
-function toArchivedSessionNode(session: RailSession, isExpanded: IsExpanded): SessionRailNode {
+const archivedSessionNodeCache = new WeakMap<RailSession, WeakMap<IsExpanded, Map<string, SessionRailNode>>>();
+function toArchivedSessionNode(session: RailSession, isExpanded: IsExpanded, projectKey: string): SessionRailNode {
+  const id = projectRowId(projectKey, session.ref);
   const originals = session.children.filter((child) => child.kind === "fork");
-  if (originals.length === 0) return toSessionNode(session);
+  if (originals.length === 0) return toSessionNode(session, false, false, id);
   let entries = archivedSessionNodeCache.get(session);
-  const cached = entries?.get(isExpanded);
+  let byProject = entries?.get(isExpanded);
+  const cached = byProject?.get(projectKey);
   if (cached) return cached;
   const node: SessionRailNode = {
-    id: session.row_id,
+    id,
     kind: "session",
     session,
-    expanded: isExpanded(session.row_id, false),
-    children: originals.map((child) => toArchivedSessionNode(child, isExpanded)),
+    expanded: isExpanded(id, false),
+    children: originals.map((child) => toArchivedSessionNode(child, isExpanded, projectKey)),
   };
   if (!entries) {
     entries = new WeakMap();
     archivedSessionNodeCache.set(session, entries);
   }
-  entries.set(isExpanded, node);
+  if (!byProject) {
+    byProject = new Map();
+    entries.set(isExpanded, byProject);
+  }
+  byProject.set(projectKey, node);
   return node;
 }
 
@@ -374,6 +385,15 @@ function toArchivedSessionNode(session: RailSession, isExpanded: IsExpanded): Se
 // torn down in place.
 export function liveRowId(ref: string): string {
   return `liverow:${ref}`;
+}
+
+// A project row is one row whichever project root or page order supplied its
+// summary: an AppWire entity key carries the sort scope (such as
+// `/sort/lastActivity`), so switching order while a session's menu or rename
+// dialog is open would otherwise change the row's React key and tear down the
+// row in place.
+export function projectRowId(projectKey: string, ref: string): string {
+  return `projectrow:${projectKey}:${ref}`;
 }
 
 // A Live row's node, cached per session object and per the facts the band
@@ -636,7 +656,7 @@ function projectIsLoading(p: RailProject): boolean {
 function activeSessionNodes(p: RailProject, unreadOf: RailUnreadOf, hostId?: string): SessionRailNode[] {
   return p.sessions
     .filter((n) => !isArchivedTier(n) && (hostId === undefined || n.host_id === hostId))
-    .map((n) => toSessionNode(n, false, unreadOf(n)));
+    .map((n) => toSessionNode(n, false, unreadOf(n), projectRowId(p.key, n.ref)));
 }
 
 /** The envelope every active-tier children list shares: the loading
@@ -941,7 +961,7 @@ export function revealExpansionIds(
     const path = p.sessions.map(pathToRef).find((path) => path !== undefined);
     if (!path) continue;
     const carrier = path[0];
-    const originalFolds = path.slice(0, -1).map((row) => row.row_id);
+    const originalFolds = path.slice(0, -1).map((row) => projectRowId(p.key, row.ref));
     // An archived-tier row renders in the Archived sessions section's
     // archived-group fold (archivedSessionGroups), never under the flat or
     // grouped project branch, whatever mode the rail is in - unless these
@@ -1069,7 +1089,7 @@ export function archivedSessionGroups(
     const expanded = isExpanded(id, false);
     const spawnHost = projectLaunchHost(p, sources);
     const children = projectChildren(p, isExpanded, "archived-group", () => [
-      ...archived.map((n) => toArchivedSessionNode(n, isExpanded)),
+      ...archived.map((n) => toArchivedSessionNode(n, isExpanded, p.key)),
       ...projectOverflowNode(id, p, ["archived"]),
     ]);
     // The launch host rides the node cache's key, so a manifest that
@@ -1161,7 +1181,7 @@ export function archivedProjectNodes(
       // The hydrated detail is the authority on both the rows and what was
       // capped away from them - the stub carried neither.
       children = projectChildren(detail, isExpanded, "archived-detail", () => [
-        ...detail.sessions.map((n) => toArchivedSessionNode(n, isExpanded)),
+        ...detail.sessions.map((n) => toArchivedSessionNode(n, isExpanded, detail.key)),
         ...projectOverflowNode(id, detail, ["current", "recent", "archived"]),
       ]);
     } else if ((p.session_count ?? 0) > 0) {
