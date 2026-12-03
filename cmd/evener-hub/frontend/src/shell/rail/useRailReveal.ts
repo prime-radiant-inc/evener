@@ -136,6 +136,10 @@ export function useRailReveal({
       Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-session-ref]") ?? []).find(
         (element) => element.dataset.sessionRef === ref,
       );
+    const findRowByProjectKey = (key: string) =>
+      Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-project-key]") ?? []).find(
+        (element) => element.dataset.projectKey === key,
+      );
     // The chain must name folds that actually render: only the Projects
     // section honors the grouping, so grouped ids apply to it alone while
     // the always-flat tiers keep flat ids whatever the mode. A test run's
@@ -276,6 +280,18 @@ export function useRailReveal({
             requestRevealResource(revealTarget, `archived:${catalog}:${location.project_key}:retry`, () =>
               refreshArchivedList(catalog, location.project_key as string),
             );
+        }
+        return;
+      }
+      // The loaded root holds the rows its order ranks highest, so a quiet
+      // session can be missing from it even though its location resolved.
+      // Once the root has settled without the row, land on the project node:
+      // the command still reveals the project, and the row is one scroll away.
+      if (projectState?.data != null) {
+        const projectRow = findRowByProjectKey(location.project_key);
+        if (projectRow) {
+          projectRow.scrollIntoView({ block: "center", behavior: scrollBehavior });
+          consumeReveal();
         }
       }
       return;

@@ -201,7 +201,7 @@ func TestNavigationProjectPagePreservesOrderAndUint32Offset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := projection.ProjectPage("", "project", "current", 50, 50)
+	page, err := projection.ProjectPage("", "project", "current", 50, 50, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestNavigationProjectPagePreservesOrderAndUint32Offset(t *testing.T) {
 	if got, want := page.Sessions[0].SessionID, "session-050"; got != want {
 		t.Fatalf("session=%q, want %q", got, want)
 	}
-	empty, err := projection.ProjectPage("", "project", "current", ^uint32(0), 50)
+	empty, err := projection.ProjectPage("", "project", "current", ^uint32(0), 50, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestNavigationSessionProjectMatchesCodecIdentityBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resource, ok := projection.Project("", "project")
+	resource, ok := projection.Project("", "project", "")
 	if !ok {
 		t.Fatal("project missing")
 	}
@@ -625,7 +625,7 @@ func TestNavigationCompactProjectPageContinuationIsContiguous(t *testing.T) {
 	}
 
 	const offset, limit = uint32(0), uint32(20)
-	first, err := projection.ProjectPage("", "project", "current", offset, int(limit))
+	first, err := projection.ProjectPage("", "project", "current", offset, int(limit), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +634,7 @@ func TestNavigationCompactProjectPageContinuationIsContiguous(t *testing.T) {
 		t.Fatalf("compact page did not retain its bounded rows: got %d of %d", got, limit)
 	}
 	nextOffset := offset + uint32(len(firstRows))
-	second, err := projection.ProjectPage("", "project", "current", nextOffset, int(limit))
+	second, err := projection.ProjectPage("", "project", "current", nextOffset, int(limit), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1436,11 +1436,11 @@ func TestNavigationProjectLastActivitySortAndPagination(t *testing.T) {
 		return out
 	}
 
-	createdFirst, err := projection.ProjectPage("", "p", "current", 0, 50)
+	createdFirst, err := projection.ProjectPage("", "p", "current", 0, 50, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	createdSecond, err := projection.ProjectPage("", "p", "current", 50, 50)
+	createdSecond, err := projection.ProjectPage("", "p", "current", 50, 50, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1449,11 +1449,11 @@ func TestNavigationProjectLastActivitySortAndPagination(t *testing.T) {
 		t.Fatalf("default order = %v, want newest-created first %v", created, want)
 	}
 
-	first, err := projection.ProjectPageIn("", "p", "current", 0, 50, "lastActivity")
+	first, err := projection.ProjectPage("", "p", "current", 0, 50, "lastActivity")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := projection.ProjectPageIn("", "p", "current", 50, 50, "lastActivity")
+	second, err := projection.ProjectPage("", "p", "current", 50, 50, "lastActivity")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1487,7 +1487,7 @@ func TestNavigationProjectLastActivitySortAndPagination(t *testing.T) {
 	for index, row := range sharedBefore {
 		before[index] = row.ID
 	}
-	resource, ok := projection.ProjectIn("", "p", "lastActivity")
+	resource, ok := projection.Project("", "p", "lastActivity")
 	if !ok {
 		t.Fatal("lastActivity project read failed")
 	}
@@ -1520,7 +1520,7 @@ func TestNavigationProjectLastActivityFallsBackToCreatedAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := projection.ProjectPageIn("", "p", "current", 0, 50, "lastActivity")
+	page, err := projection.ProjectPage("", "p", "current", 0, 50, "lastActivity")
 	if err != nil {
 		t.Fatal(err)
 	}

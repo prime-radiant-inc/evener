@@ -154,7 +154,7 @@ func TestNavigationProjectDetailTruncatesAcrossTiersWhenOverBudget(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resource, ok := projection.Project("", "project")
+	resource, ok := projection.Project("", "project", "")
 	if !ok {
 		t.Fatal("project missing")
 	}
@@ -299,11 +299,11 @@ func TestNavigationResourceReadsRefuseUnknownSelectors(t *testing.T) {
 			return err
 		},
 		"unknown project page key": func() error {
-			_, err := projection.ProjectPage("", "missing", "current", 0, maxNavigationSectionRows)
+			_, err := projection.ProjectPage("", "missing", "current", 0, maxNavigationSectionRows, "")
 			return err
 		},
 		"unknown project page tier": func() error {
-			_, err := projection.ProjectPage("", "project", "bogus", 0, maxNavigationSectionRows)
+			_, err := projection.ProjectPage("", "project", "bogus", 0, maxNavigationSectionRows, "")
 			return err
 		},
 	} {
@@ -317,12 +317,12 @@ func TestNavigationResourceReadsRefuseUnknownSelectors(t *testing.T) {
 	if _, ok := projection.Location("local:missing"); ok {
 		t.Error("unknown location returned ok")
 	}
-	if _, ok := projection.Project("", "missing"); ok {
+	if _, ok := projection.Project("", "missing", ""); ok {
 		t.Error("unknown project detail returned ok")
 	}
 	// A project in the active catalog is invisible to a read that names
 	// another catalog: a catalog narrows, it never falls through.
-	if _, ok := projection.Project(navigationResourceArchivedProjects, "project"); ok {
+	if _, ok := projection.Project(navigationResourceArchivedProjects, "project", ""); ok {
 		t.Error("active project answered an archived-catalog read")
 	}
 	// A pin-section read without its SectionID falls back to the key's ID.

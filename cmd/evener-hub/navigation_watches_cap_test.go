@@ -39,7 +39,7 @@ func projectSessionWithWatches(t *testing.T, watches []appwire.EvenerWatchInfo) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	resource, ok := projection.Project("", "project")
+	resource, ok := projection.Project("", "project", "")
 	if !ok {
 		t.Fatal("project missing")
 	}

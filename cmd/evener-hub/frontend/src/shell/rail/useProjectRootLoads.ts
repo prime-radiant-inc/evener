@@ -1,5 +1,6 @@
 import type { ProjectSortKey } from "@evener/appwire-client/state/navigation";
 import { useCallback, useEffect, useRef } from "react";
+import { selectProjectResource } from "../../stores/navigation/selectors";
 import { navigationStore } from "../../stores/navigation/store";
 import { type IsExpanded, projectLoadExpansionKeys, type RailGroupingMode } from "./railNodes";
 import type { RailResources } from "./railPending";
@@ -61,7 +62,7 @@ export function useProjectRootLoads(
     }
     for (const project of allRailProjects(resources)) {
       const id = loadID(project.key);
-      const scoped = navigationStore.getState().resources.get(id);
+      const scoped = selectProjectResource(project.key, projectSortKey || undefined)(navigationStore.getState());
       const expanded = projectLoadExpansionKeys(project, groupingMode).some((id) =>
         isExpanded(id, project.default_expanded ?? false),
       );
@@ -79,6 +80,6 @@ export function useProjectRootLoads(
         continue;
       loadProjectRoot(project.key);
     }
-  }, [navigationMode, resources, isExpanded, loadProjectRoot, groupingMode, loadID]);
+  }, [navigationMode, resources, isExpanded, loadProjectRoot, groupingMode, loadID, projectSortKey]);
   return { rootLoadsInFlight, loadProjectRoot, projectRetryCallback };
 }

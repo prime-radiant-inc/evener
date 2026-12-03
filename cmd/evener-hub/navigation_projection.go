@@ -877,15 +877,10 @@ func (p navigationProjection) projectIn(catalog navigationResourceKind, key stri
 }
 
 // Project is the project resource for key in catalog, or in the first
-// catalog holding it when catalog is empty, in the default newest-created
-// order.
-func (p navigationProjection) Project(catalog navigationResourceKind, key string) (hubapi.NavigationProjectResource, bool) {
-	return p.ProjectIn(catalog, key, "")
-}
-
-// ProjectIn is Project under the named session order: "lastActivity" orders
-// the rows by recent activity, and the empty key keeps the default order.
-func (p navigationProjection) ProjectIn(catalog navigationResourceKind, key, sortKey string) (hubapi.NavigationProjectResource, bool) {
+// catalog holding it when catalog is empty, under the named session order:
+// "lastActivity" orders the rows by recent activity, and the empty key keeps
+// the default newest-created order.
+func (p navigationProjection) Project(catalog navigationResourceKind, key, sortKey string) (hubapi.NavigationProjectResource, bool) {
 	project, ok := p.projectIn(catalog, key)
 	if !ok {
 		return hubapi.NavigationProjectResource{}, false
@@ -898,16 +893,10 @@ func (p navigationProjection) ProjectIn(catalog navigationResourceKind, key, sor
 	return resource, true
 }
 
-// ProjectPage is one tier page of key's project in catalog, or in the
-// first catalog holding it when catalog is empty, in the default
-// newest-created order.
-func (p navigationProjection) ProjectPage(catalog navigationResourceKind, key, tier string, offset uint32, limit int) (hubapi.NavigationProjectPage, error) {
-	return p.ProjectPageIn(catalog, key, tier, offset, limit, "")
-}
-
-// ProjectPageIn is ProjectPage under the named session order, so a large
-// project's overflow pages continue the order its root started.
-func (p navigationProjection) ProjectPageIn(catalog navigationResourceKind, key, tier string, offset uint32, limit int, sortKey string) (hubapi.NavigationProjectPage, error) {
+// ProjectPage is one tier page of key's project in catalog, or in the first
+// catalog holding it when catalog is empty, under the same session order, so a
+// large project's overflow pages continue the order its root started.
+func (p navigationProjection) ProjectPage(catalog navigationResourceKind, key, tier string, offset uint32, limit int, sortKey string) (hubapi.NavigationProjectPage, error) {
 	project, ok := p.projectIn(catalog, key)
 	if !ok {
 		return hubapi.NavigationProjectPage{}, fmt.Errorf("navigation project %q not found", key)
@@ -1305,12 +1294,12 @@ func (p navigationProjection) Resource(key navigationResourceKey) (any, navigati
 		resource, err = p.CatalogPage(key.Kind, key.Offset, int(key.Limit))
 	case navigationResourceProject:
 		var ok bool
-		resource, ok = p.ProjectIn(key.Catalog, key.ProjectKey, key.SortKey)
+		resource, ok = p.Project(key.Catalog, key.ProjectKey, key.SortKey)
 		if !ok {
 			err = fmt.Errorf("navigation project %q not found", key.ProjectKey)
 		}
 	case navigationResourceProjectPage:
-		resource, err = p.ProjectPageIn(key.Catalog, key.ProjectKey, key.Tier, key.Offset, int(key.Limit), key.SortKey)
+		resource, err = p.ProjectPage(key.Catalog, key.ProjectKey, key.Tier, key.Offset, int(key.Limit), key.SortKey)
 	case navigationResourceLocation:
 		var ok bool
 		resource, ok = p.Location(key.ID)

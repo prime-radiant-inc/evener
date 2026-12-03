@@ -12,7 +12,7 @@ import {
   type ResourceState,
 } from "@evener/appwire-client/state/navigation";
 import { type ArchivedList, archivedListKey } from "../../stores/archivedList";
-import { selectPinSections, selectRailModel } from "../../stores/navigation/selectors";
+import { selectPinSections, selectProjectResource, selectRailModel } from "../../stores/navigation/selectors";
 import type { navigationStore } from "../../stores/navigation/store";
 import type { ProjectSessionOrderPref } from "../../stores/prefs";
 import type { RailProject, RailSession } from "./railNodes";
@@ -439,7 +439,7 @@ export function projectRootOrder(
   projectKey: string,
   wireSortKey: ProjectSortKey | "",
 ): ProjectSortKey | "" {
-  const preferred = state.resources.get(projectRootKeyID(projectKey, wireSortKey));
+  const preferred = selectProjectResource(projectKey, wireSortKey || undefined)(state);
   return preferred && isGraphResource(preferred) ? wireSortKey : "";
 }
 function projectsFor(

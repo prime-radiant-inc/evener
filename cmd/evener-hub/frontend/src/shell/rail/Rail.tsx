@@ -22,7 +22,7 @@ import {
   useArchivedLists,
 } from "../../stores/archivedList";
 import { useConnectionStore } from "../../stores/connection";
-import { selectDisplaySources } from "../../stores/navigation/selectors";
+import { selectDisplaySources, selectProjectResource } from "../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import {
@@ -266,7 +266,7 @@ function ProjectNavigationRailRow({
   const projectKey = node.project.key;
   const { wireSortKey: projectWireOrder } = useProjectSessionOrder();
   const resourceError = useNavigationStore((state) => {
-    const error = state.resources.get(projectRootKeyID(projectKey, projectWireOrder))?.error;
+    const error = selectProjectResource(projectKey, projectWireOrder || undefined)(state)?.error;
     return error ? errorText(error) : undefined;
   });
   return (

@@ -387,9 +387,9 @@ describe("project session order", () => {
   const older = stamped("old", "Older", "2026-01-01T00:00:00Z", "2026-11-10T00:00:00Z");
   const middle = stamped("mid", "Middle", "2026-03-01T00:00:00Z", "2026-11-05T00:00:00Z");
   const newer = stamped("new", "Newer", "2026-06-01T00:00:00Z", "2026-06-01T00:00:00Z");
-  const projectRows = (key: string, rows: NavigationSessionSummary[], remaining = 0) =>
+  const projectRows = (key: string, rows: NavigationSessionSummary[], remaining = 0, sortKey?: "lastActivity") =>
     resource(
-      { kind: "project", projectKey: key },
+      { kind: "project", projectKey: key, ...(sortKey ? { sortKey } : {}) },
       {
         generation_id: "g1",
         revision: 1,
@@ -505,6 +505,65 @@ describe("project session order", () => {
     render(<Rail />);
     await act(async () => undefined);
     expect(loadProject).toHaveBeenCalledWith("p", "lastActivity");
+  });
+
+  test("an overflow page continues the recent-activity order its root started", async () => {
+    resetPrefsStoreForTests();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    const loadProjectPage = vi.fn().mockResolvedValue(undefined);
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 3 }]),
+      // The hub advertises the feature, so the root the rail renders is the
+      // one read under recent activity.
+      projectRows("p", [older, newer, middle], 2, "lastActivity"),
+    ]);
+    navigationStore.setState({ loadProjectPage });
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByText("+2 older"));
+    await act(async () => undefined);
+    expect(loadProjectPage).toHaveBeenCalledTimes(1);
+    const [projectKey, tier, , , sortKey] = loadProjectPage.mock.calls[0] ?? [];
+    expect([projectKey, tier, sortKey]).toEqual(["p", "current", "lastActivity"]);
+  });
+
+  test("a reveal under recent activity lands on the project when the sorted root omits the row", async () => {
+    const restoreScroll = stubScrollIntoView();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    // Recent-activity order ranks the revealed session past the root's rows,
+    // so the row it names never renders.
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 3 }]),
+      projectRows("p", [older, newer, middle], 0, "lastActivity"),
+      resource(
+        { kind: "location", ref: "local:absent" },
+        {
+          generation_id: "g1",
+          revision: 1,
+          ref: "local:absent",
+          top_level_ref: "local:absent",
+          top_level: true,
+          project_key: "p",
+          tier: "current",
+          session: summary({ ref: "local:absent", title: "Absent row" }),
+        },
+      ),
+    ]);
+    const consumed = vi.fn();
+    try {
+      render(<Rail revealTarget="local:absent" onRevealConsumed={consumed} />);
+      await act(async () => undefined);
+      expect(consumed).toHaveBeenCalledTimes(1);
+      const projectRow = document.querySelector<HTMLElement>('[data-project-key="p"]');
+      expect(projectRow).not.toBeNull();
+      const scroll = HTMLElement.prototype.scrollIntoView as unknown as { mock: { instances: HTMLElement[] } };
+      expect(scroll.mock.instances.at(-1)).toBe(projectRow);
+    } finally {
+      restoreScroll();
+    }
   });
 
   test("switching the order reorders a loaded project without refetching it", async () => {
