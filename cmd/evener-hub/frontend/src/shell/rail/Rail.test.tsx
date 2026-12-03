@@ -112,6 +112,7 @@ function readParamsFor(key: ResourceKey): NavigationReadParams {
         ...v3,
         projectKey: key.projectKey,
         ...(key.catalog ? { catalog: key.catalog } : {}),
+        ...(key.sortKey ? { sortKey: key.sortKey } : {}),
       };
     case "project_page":
       return {
@@ -122,6 +123,7 @@ function readParamsFor(key: ResourceKey): NavigationReadParams {
         offset: key.offset,
         limit: key.limit,
         ...v3,
+        ...(key.sortKey ? { sortKey: key.sortKey } : {}),
       };
     case "location":
       return { resource: "location", ...v3, ref: key.ref };
@@ -400,9 +402,15 @@ describe("project session order", () => {
         truncated: false,
       },
     );
-  const pageRows = (projectKey: string, offset: number, rows: NavigationSessionSummary[], remaining = 0) =>
+  const pageRows = (
+    projectKey: string,
+    offset: number,
+    rows: NavigationSessionSummary[],
+    remaining = 0,
+    sortKey?: "lastActivity",
+  ) =>
     resource(
-      { kind: "project_page", projectKey, tier: "current", offset, limit: 50 },
+      { kind: "project_page", projectKey, tier: "current", offset, limit: 50, ...(sortKey ? { sortKey } : {}) },
       {
         generation_id: "g1",
         revision: 1,
@@ -569,7 +577,23 @@ describe("project session order", () => {
   test("an overflow activation during a sort change continues the order the rail switches to", async () => {
     prefsStore.setState({ projectSessionOrder: "createdAt" });
     connectionStore.setState({ features: { navigationProjectSort: true } as never });
-    const loadProjectPage = vi.fn().mockResolvedValue(undefined);
+    const loadProjectPage = vi.fn(
+      async (
+        projectKey: string,
+        _tier: "current",
+        offset: number,
+        _limit: number,
+        sortKey?: "lastActivity",
+      ): Promise<never> => {
+        const page = pageRows(projectKey, offset, [middle], 0, sortKey);
+        act(() => {
+          navigationStore.setState((state) => ({
+            resources: new Map([...state.resources, [keyID(page.key), page]]),
+          }));
+        });
+        return undefined as never;
+      },
+    );
     // The preferred root arrives a row shorter than the default one, so its
     // continuation is not the offset the overflow row was built against.
     const preferred = projectRows("p", [older], 3, "lastActivity");
@@ -606,6 +630,66 @@ describe("project session order", () => {
 
     expect(loadProjectPage).toHaveBeenCalledTimes(1);
     expect(loadProjectPage).toHaveBeenCalledWith("p", "current", 1, 2, "lastActivity");
+    // The page the request named arrives under the same order and joins the
+    // root's row exactly once.
+    expect(renderedRefs()).toEqual(["local:old", "local:mid"]);
+  });
+
+  test("an overflow activation while switching back continues the newest-created root", async () => {
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    const loadProjectPage = vi.fn().mockResolvedValue(undefined);
+    // The newest-created root arrives a row longer than the activity-ordered
+    // one, so the page continues that root rather than the row on screen.
+    const preferred = projectRows("p", [newer, older], 2);
+    let release: () => void = () => undefined;
+    const arriving = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loadProject = vi.fn(() =>
+      arriving.then(() => {
+        act(() => {
+          navigationStore.setState((state) => ({
+            resources: new Map([...state.resources, [keyID(preferred.key), preferred]]),
+          }));
+        });
+        return preferred;
+      }),
+    );
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 2 }]),
+      projectRows("p", [older], 1, "lastActivity"),
+    ]);
+    navigationStore.setState({ loadProject, loadProjectPage });
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+
+    act(() => prefsStore.setState({ projectSessionOrder: "createdAt" }));
+    fireEvent.click(screen.getByText("+1 older"));
+    await act(async () => {
+      release();
+      await arriving;
+    });
+    await act(async () => undefined);
+
+    expect(loadProject).toHaveBeenCalledWith("p");
+    expect(loadProjectPage).toHaveBeenCalledWith("p", "current", 2, 1);
+  });
+
+  test("an activity-ordered page joins the activity-ordered root exactly once", async () => {
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 4 }]),
+      projectRows("p", [older, newer], 2, "lastActivity"),
+      // The page repeats a row the root already holds.
+      pageRows("p", 2, [middle, older], 0, "lastActivity"),
+    ]);
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    expect(renderedRefs()).toEqual(["local:old", "local:mid", "local:new"]);
   });
 
   test("switching to newest created keeps the loaded rows until its root arrives", async () => {

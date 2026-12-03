@@ -824,21 +824,28 @@ function NavigationRail({
     }
     if (page.projectKey && page.tier) {
       const load = navigationStore.getState();
-      // The page continues the root the rail is rendering: while the preferred
-      // order's root is still loading the rail shows the default order's rows,
-      // and a page under the other order would not join them.
+      // The page continues the reader's order once its root has answered.
+      // Until then the rail renders the other order's root, which a page under
+      // the reader's order would not join, so the root is read first: the sort
+      // change effect already re-read the pages it could see.
       let order = projectRootOrder(load, page.projectKey, projectWireOrder);
-      if (!order && projectWireOrder) {
-        // The reader asked for older rows while the preferred order's root was
-        // still arriving. Read that root and continue it: the sort-change effect
-        // already re-read the pages it could see, so a page fetched under the
-        // default order now would stay out of the ordered project.
-        await Promise.resolve(load.loadProject(page.projectKey, projectWireOrder)).catch(() => undefined);
+      if (order !== projectWireOrder) {
+        await Promise.resolve(
+          projectWireOrder ? load.loadProject(page.projectKey, projectWireOrder) : load.loadProject(page.projectKey),
+        ).catch(() => undefined);
+        // A read that failed leaves the other order's root on screen, and the
+        // page continues that one rather than vanishing.
         order = projectRootOrder(navigationStore.getState(), page.projectKey, projectWireOrder);
       }
-      const offset = order
-        ? projectContinuationOffset(navigationStore.getState(), page.projectKey, page.tier, order, page.offset)
-        : page.offset;
+      // A root that holds no rows to continue leaves the page at the offset the
+      // overflow row carried.
+      const offset = projectContinuationOffset(
+        navigationStore.getState(),
+        page.projectKey,
+        page.tier,
+        order,
+        page.offset,
+      );
       await (order
         ? load.loadProjectPage(page.projectKey, page.tier, offset, page.limit, order)
         : load.loadProjectPage(page.projectKey, page.tier, offset, page.limit));
