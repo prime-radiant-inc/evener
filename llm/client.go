@@ -220,6 +220,13 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 		if err != nil || !resolvedHoldsCredential(res) {
 			continue
 		}
+		// The candidate's own row decides whether the instance offers it: a
+		// catalog row the provider hides, or one the live layer says has no
+		// tools, is not a route the caller could launch.
+		row, err := reg.ResolveListing(ref.Instance + "/" + model)
+		if err != nil || row.Model.Hidden || LiveSaysNoTools(row) {
+			continue
+		}
 		if reg.LiveListingAuthoritative(ref.Instance) && !c.liveRosterLists(ref.Instance, model) {
 			continue
 		}

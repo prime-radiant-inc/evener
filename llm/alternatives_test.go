@@ -214,6 +214,31 @@ func TestAlternativeInstancesForModelAuthoritativeRosterHonorsVisibility(t *test
 	}
 }
 
+// TestAlternativeInstancesForModelSkipsHiddenRows pins the candidate row's own
+// visibility: a catalog row the provider hides is not a launchable route, so an
+// instance that carries it hidden must not be offered as an alternative.
+func TestAlternativeInstancesForModelSkipsHiddenRows(t *testing.T) {
+	t.Parallel()
+	r, err := registry.Load(
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+		registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"hiddensrc":  {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"model": {Hidden: true}}},
+			"visiblesrc": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"model": {}}},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := NewClient(WithRegistry(r))
+	if got, want := client.AlternativeInstancesForModel("model", ""), []string{"visiblesrc"}; !slices.Equal(got, want) {
+		t.Fatalf("alternatives = %v, want %v", got, want)
+	}
+}
+
 // TestCodexRosterRefusalNamesAlternatives pins the Codex allowlist miss: the
 // refusal keeps the registry's sentinel and allowlist text, and gains the other
 // configured, credentialed instance that serves the id.
