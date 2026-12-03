@@ -11,16 +11,8 @@ import type {
 } from "@evener/appwire-client";
 import { errorText } from "@evener/appwire-client";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { usePaneDocument } from "../../../shell/paneDocument";
-import { useVisibleInterval } from "../../../shell/useVisibleInterval";
 import { deviceStartOnHost } from "../../../stores/credentials";
-import {
-  hostOpsStore,
-  OPERATION_POLL_MS,
-  operationReadPending,
-  operationStateSettled,
-  useHostOpsStore,
-} from "../../../stores/hostOps";
+import { hostOpsStore, operationStateSettled, useHostOpsStore } from "../../../stores/hostOps";
 import { Button, Chip, type ChipTone, Dialog, Disclosure, InlineNotice, Loader, Switch } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { DeviceCodeDialog } from "./credentials/oauthDialogs";
@@ -76,9 +68,8 @@ type SignInFlow = { instanceName: string } & AuthDeviceStartResponse;
 function seedSelection(items: ProvisionPlanItem[], only: ReadonlySet<string> | null): SelectionMap {
   const selected: SelectionMap = {};
   for (const item of items) {
-    const recommended =
-      item.canSelect && item.defaultSelected && item.action !== "conflict" && item.kind !== "credential-json";
-    selected[item.id] = only === null ? recommended : only.has(item.id) && item.canSelect;
+    const safe = item.canSelect && item.action !== "conflict" && item.kind !== "credential-json";
+    selected[item.id] = only === null ? safe && item.defaultSelected : only.has(item.id) && safe;
   }
   return selected;
 }
@@ -87,6 +78,7 @@ function blocked(item: ProvisionPlanItem, byId: ReadonlyMap<string, ProvisionPla
     const dependency = byId.get(id);
     if (dependency === undefined) return false;
     if (!dependency.canSelect) return dependency.action !== "unchanged";
+    if (dependency.action === "conflict") return selected[id] !== true;
     return id.startsWith("provider:") && selected[id] !== true;
   });
 }
@@ -108,7 +100,7 @@ function toggled(
     } else {
       for (const id of candidate.dependsOn ?? []) {
         const dependency = byId.get(id);
-        if (dependency?.canSelect === true) {
+        if (dependency?.canSelect === true && dependency.action !== "conflict") {
           updated[id] = true;
           walk(dependency, false);
         }
@@ -119,14 +111,52 @@ function toggled(
   walk(item, !next);
   return updated;
 }
+function actionNeededReady(
+  item: ProvisionPlanItem,
+  byId: ReadonlyMap<string, ProvisionPlanItem>,
+  ready: (id: string) => boolean,
+): boolean {
+  if (item.action !== "action-needed" || item.instanceName === undefined) return false;
+  return (item.dependsOn ?? []).every((id) => {
+    const dependency = byId.get(id);
+    return dependency === undefined || dependency.action === "unchanged" || ready(id);
+  });
+}
+function actionNeededReadyOnHost(item: ProvisionPlanItem, byId: ReadonlyMap<string, ProvisionPlanItem>): boolean {
+  return actionNeededReady(item, byId, () => false);
+}
+function actionNeededReadyWithSelections(
+  item: ProvisionPlanItem,
+  byId: ReadonlyMap<string, ProvisionPlanItem>,
+  selectedIds: ReadonlySet<string>,
+): boolean {
+  return actionNeededReady(item, byId, (id) => selectedIds.has(id));
+}
 function selectionsFrom(
   items: ProvisionPlanItem[],
   selected: SelectionMap,
   byId: ReadonlyMap<string, ProvisionPlanItem>,
 ): ProvisionSelection[] {
-  return items
-    .filter((item) => item.canSelect && selected[item.id] === true && !blocked(item, byId, selected))
-    .map((item) => (item.action === "conflict" ? { id: item.id, overwrite: true } : { id: item.id }));
+  const selectable = items.filter(
+    (item) => item.canSelect && selected[item.id] === true && !blocked(item, byId, selected),
+  );
+  if (selectable.length === 0) return [];
+  const selectedIds = new Set(selectable.map((item) => item.id));
+  const selections: ProvisionSelection[] = selectable.map((item) =>
+    item.action === "conflict" ? { id: item.id, overwrite: true } : { id: item.id },
+  );
+  for (const item of items) {
+    if (actionNeededReadyWithSelections(item, byId, selectedIds)) selections.push({ id: item.id });
+  }
+  return selections;
+}
+function occurrenceKeys(values: string[]): string[] {
+  const counts = new Map<string, number>();
+  return values.map((value) => {
+    const count = (counts.get(value) ?? 0) + 1;
+    counts.set(value, count);
+    return count === 1 ? value : `${value}#${count}`;
+  });
 }
 function actionTone(action: string): ChipTone {
   return ACTION_TONES[action] ?? "neutral";
@@ -196,16 +226,6 @@ export function ProvisionDialog({
     };
   }, [reporting, operation, name, row.generation, row.incarnationId]);
   const activeOperation = operation !== undefined && operation.gone !== true && !operationStateSettled(operation.state);
-  useVisibleInterval(
-    () => {
-      const current = hostOpsStore.getState().operations[name];
-      if (current === undefined || current.gone === true || operationReadPending(name, current.id)) return;
-      void hostOpsStore.getState().pollOperation(name);
-    },
-    OPERATION_POLL_MS,
-    reporting && activeOperation,
-    usePaneDocument(),
-  );
   function close() {
     const current = hostOpsStore.getState().provisionPlans[name];
     const settled = operation !== undefined && operationStateSettled(operation.state);
@@ -215,12 +235,10 @@ export function ProvisionDialog({
   }
   function reinspect() {
     retryIds.current = null;
-    setView(null);
     void hostOpsStore.getState().planProvision(name);
   }
   function submit() {
     if (selections.length === 0 || planState?.phase !== "planned" || planState.submitting) return;
-    setView(null);
     void hostOpsStore.getState().runProvision(name, selections);
   }
   async function startSignIn(instanceName: string) {
@@ -338,6 +356,8 @@ export function ProvisionDialog({
         </div>
       );
     }
+    const warnings = current.warnings ?? [];
+    const warningKeys = occurrenceKeys(warnings);
     return (
       <div className={CLASS.body}>
         {!current.remoteSupportsBundle && (
@@ -354,6 +374,16 @@ export function ProvisionDialog({
           </InlineNotice>
         )}
         {state.runRefusal !== null && <InlineNotice tone="danger">{state.runRefusal.message}</InlineNotice>}
+        {warnings.length > 0 && (
+          <InlineNotice tone="neutral" title="Inspection warnings" data-testid="provision-warnings">
+            <ul className={CLASS.reportList}>
+              {warningKeys.map((key, index) => (
+                <li key={key}>{warnings[index]}</li>
+              ))}
+            </ul>
+          </InlineNotice>
+        )}
+        {signInError !== null && <InlineNotice tone="danger">{signInError}</InlineNotice>}
         {CATEGORIES.map(([id, title]) => (
           <Disclosure
             key={id}
@@ -367,6 +397,7 @@ export function ProvisionDialog({
                 const isBlocked = blocked(item, byId, selected);
                 const checked = item.canSelect && !isBlocked && selected[item.id] === true;
                 const description = [item.reason, item.advisory].filter(Boolean).join(" ");
+                const instanceName = item.instanceName;
                 return (
                   <div className={CLASS.item} key={item.id}>
                     <Switch
@@ -378,6 +409,13 @@ export function ProvisionDialog({
                         setSelected((currentSelected) => toggled(current.items, byId, currentSelected, item, next))
                       }
                     />
+                    {instanceName !== undefined && actionNeededReadyOnHost(item, byId) && (
+                      <div className={CLASS.trailing}>
+                        <Button size="sm" variant="secondary" onClick={() => void startSignIn(instanceName)}>
+                          Sign in on {instanceName}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -426,7 +464,7 @@ export function ProvisionDialog({
   const provision = operation?.provision;
   const footer = reporting ? (
     <div className={CLASS.footerActions}>
-      {provision !== undefined && provision.failed > 0 && (
+      {!activeOperation && provision !== undefined && provision.failed > 0 && (
         <Button variant="secondary" data-testid="provision-retry-failed" onClick={() => retryFailed(provision)}>
           Retry {provision.failed} failed {provision.failed === 1 ? "item" : "items"}
         </Button>
