@@ -463,16 +463,42 @@ func hubRestartArgsForOrigin(ctx context.Context, args []string) []string {
 		if len(args) <= 1 {
 			return nil
 		}
-		return slices.Clone(args[1:])
+		return stripOneShotStartupFlags(slices.Clone(args[1:]))
 	}
 	return hubRestartArgs(args)
+}
+
+// stripOneShotStartupFlags drops flags that describe this launch only before
+// the argument is handed to an in-place replacement. The replacement may be an
+// older release installed by the update path, and a release that predates a
+// flag refuses to start with it; the new process also does not need the grace
+// the retiring one may have used to wait out this lock release.
+func stripOneShotStartupFlags(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return append(out, args[i:]...)
+		}
+		if strings.HasPrefix(arg, "-wait-lock=") || strings.HasPrefix(arg, "--wait-lock=") {
+			continue
+		}
+		if arg == "-wait-lock" || arg == "--wait-lock" {
+			if i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
 }
 
 func hubRestartArgs(args []string) []string {
 	if len(args) == 0 {
 		return nil
 	}
-	out := append([]string(nil), args[1:]...)
+	out := stripOneShotStartupFlags(append([]string(nil), args[1:]...))
 	if hubBoundAddr == "" {
 		return out
 	}

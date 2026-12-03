@@ -281,6 +281,7 @@ func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
 		bindEphemeral  bool
 		wantEndpoint   []string
 		wantRestartArg string
+		wantArgs       []string
 	}{
 		{
 			name:           "direct browser explicit --addr overrides empty env",
@@ -306,6 +307,27 @@ func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
 			bindEphemeral:  true,
 			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:0"},
 			wantRestartArg: "127.0.0.1:0",
+		},
+		{
+			// A replacement binary may be an older release that does not
+			// register --wait-lock, so the one-shot startup grace must not
+			// travel through an in-place restart.
+			name:           "direct browser drops --wait-lock and its value",
+			ctx:            context.Background(),
+			procArgs:       []string{bin, "hub", "--config", cfgPath, "--wait-lock", "2s", "--addr", "127.0.0.1:19180"},
+			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:19180"},
+			wantRestartArg: "127.0.0.1:19180",
+			wantArgs:       []string{"hub", "--config", cfgPath, "--addr", "127.0.0.1:19180"},
+		},
+		{
+			name:           "bridge origin drops --wait-lock=value",
+			ctx:            withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge),
+			procArgs:       []string{bin, "hub", "--config=" + cfgPath, "--wait-lock=3s", "--addr=127.0.0.1:0"},
+			boundAddr:      "127.0.0.1:43210",
+			bindEphemeral:  true,
+			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:0"},
+			wantRestartArg: "127.0.0.1:0",
+			wantArgs:       []string{"hub", "--config=" + cfgPath, "--addr=127.0.0.1:0"},
 		},
 	}
 
@@ -335,6 +357,9 @@ func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
 			}
 			if !strings.Contains(strings.Join(scheduledArgs, " "), tc.wantRestartArg) {
 				t.Fatalf("scheduledArgs = %q, want %q", scheduledArgs, tc.wantRestartArg)
+			}
+			if tc.wantArgs != nil && strings.Join(scheduledArgs, "\x00") != strings.Join(tc.wantArgs, "\x00") {
+				t.Fatalf("scheduledArgs = %q, want %q", scheduledArgs, tc.wantArgs)
 			}
 			restartArgs := hubRestartArgsForOrigin(tc.ctx, hubProcessArgs())
 			gotEndpoint := hubEndpointCommandArgs(restartArgs)
