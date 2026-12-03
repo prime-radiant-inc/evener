@@ -151,7 +151,7 @@ func validateModelSwitchMembership(client *llm.Client, profile *provider.Profile
 	}
 	if !client.CanServe(profile.ID(), profile.Model()) {
 		_, err := client.Resolve(profile.ID() + "/" + profile.Model())
-		return err
+		return client.CodexRosterRefusal(profile.ID(), profile.Model(), cappedModelIDs(listing.Models), err)
 	}
 	if client.ListingProvesUnavailable(profile.ID(), listing) {
 		return modelSwitchNotAvailableError(client, profile, listing)

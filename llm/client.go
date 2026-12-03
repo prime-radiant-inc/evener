@@ -220,7 +220,7 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 		if err != nil || !resolvedHoldsCredential(res) {
 			continue
 		}
-		if reg.LiveListingAuthoritative(ref.Instance) && !cachedLiveListsModel(reg, ref.Instance, model) {
+		if reg.LiveListingAuthoritative(ref.Instance) && !c.liveRosterLists(ref.Instance, model) {
 			continue
 		}
 		out = append(out, ref.Instance)
@@ -235,16 +235,52 @@ func resolvedHoldsCredential(res registry.Resolved) bool {
 	return res.Credential.Source != "none" || res.Transport.Auth == registry.AuthNone || res.Transport.Auth == registry.AuthOptionalBearer
 }
 
-// cachedLiveListsModel reports whether an instance's cached live roster shows
-// the model. An account-owned roster is the whole catalog, so a bundled row it
-// leaves out is not evidence that the account serves the id.
-func cachedLiveListsModel(reg *registry.Registry, instance, model string) bool {
-	for _, row := range reg.LiveModels(instance) {
+// liveRosterLists reports whether the instance's cached account roster shows
+// model among the rows its own listing would offer. That roster is the whole
+// catalog, so an id it leaves out is not evidence that the account serves it,
+// and a roster row the §5 visibility rule hides is not offered either. An
+// account whose roster was never fetched lists nothing here.
+func (c *Client) liveRosterLists(instance, model string) bool {
+	roster, ok := c.Registry().LiveListingFor(instance)
+	if !ok || !rosterHasModel(roster.Rows, model) {
+		return false
+	}
+	listing, err := c.resolveListing(instance)
+	if err != nil {
+		return false
+	}
+	for _, row := range listing.Models {
+		if strings.EqualFold(row.ModelID, model) {
+			return true
+		}
+	}
+	return false
+}
+
+func rosterHasModel(rows []registry.Model, model string) bool {
+	for _, row := range rows {
 		if strings.EqualFold(row.ID, model) {
 			return true
 		}
 	}
 	return false
+}
+
+// CodexRosterRefusal annotates a refusal the Codex transport's roster caused
+// with the other configured instances that serve model, so a resumed or
+// switched-to id names a route the way a listing refusal does. Errors that are
+// not a Codex roster miss are returned unchanged.
+func (c *Client) CodexRosterRefusal(instance, model string, available []string, cause error) error {
+	if !errors.Is(cause, registry.ErrCodexModelNotListed) {
+		return cause
+	}
+	return &ModelNotAvailableError{
+		Instance:     instance,
+		Model:        model,
+		Available:    available,
+		Alternatives: c.AlternativeInstancesForModel(model, instance),
+		Cause:        cause,
+	}
 }
 
 // ContinuationHasher returns the hasher for the client's state directory,
@@ -564,9 +600,9 @@ type ModelListing struct {
 	Models []registry.Resolved
 }
 
-// ModelNotAvailableError reports a launch naming a model the instance's
-// authoritative roster does not list. Available names every model the roster
-// offers, so the caller can tell the user what to choose instead.
+// ModelNotAvailableError reports a model an instance does not serve. Available
+// names every model the instance's listing offers, so the caller can tell the
+// user what to choose instead.
 type ModelNotAvailableError struct {
 	Instance  string
 	Model     string
@@ -574,15 +610,24 @@ type ModelNotAvailableError struct {
 	// Alternatives names other configured, credentialed instances that serve
 	// Model, so the error can suggest a requalified ref.
 	Alternatives []string
+	// Cause is the refusal this error annotates when it is not a listing
+	// membership failure, such as a Codex allowlist miss. It keeps the
+	// original text and sentinel reachable.
+	Cause error
 }
 
 func (e *ModelNotAvailableError) Error() string {
+	if e.Cause != nil {
+		return e.Cause.Error() + ModelAlternativesHint(e.Alternatives, e.Model)
+	}
 	msg := fmt.Sprintf("%s does not list %q and offers no models", e.Instance, e.Model)
 	if len(e.Available) > 0 {
 		msg = fmt.Sprintf("%s does not list %q; available models: %s", e.Instance, e.Model, strings.Join(e.Available, ", "))
 	}
 	return msg + ModelAlternativesHint(e.Alternatives, e.Model)
 }
+
+func (e *ModelNotAvailableError) Unwrap() error { return e.Cause }
 
 // ModelAlternativesHint renders the alternatives clause appended to a
 // not-available error: "; try another configured instance such as a/model".

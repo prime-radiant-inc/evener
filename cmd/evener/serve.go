@@ -1482,7 +1482,7 @@ func resolveInitialProfile(ctx context.Context, client *llm.Client, modelRef cmd
 	}
 	profile, err := cmdutil.ResolveProfile(client, modelRef.Qualified())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model, listedModelIDs(listing.Models), err)
 	}
 	if !listing.Usable {
 		return profile, nil, nil

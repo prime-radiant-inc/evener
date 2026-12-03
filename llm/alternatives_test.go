@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -174,5 +175,96 @@ func TestAlternativeInstancesForModelAuthoritativeRoster(t *testing.T) {
 	client := NewClient(WithRegistry(r))
 	if got, want := client.AlternativeInstancesForModel("hidden-model", ""), []string{"other"}; !slices.Equal(got, want) {
 		t.Fatalf("alternatives = %v, want %v", got, want)
+	}
+}
+
+// TestAlternativeInstancesForModelAuthoritativeRosterHonorsVisibility pins that
+// the roster match reads the same rows a caller's listing would. An account
+// roster that carries the id while §5 hides it (the live layer says the row has
+// no tools) is not evidence that the account serves it.
+func TestAlternativeInstancesForModelAuthoritativeRosterHonorsVisibility(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	if err := githubcopilot.SaveAuth(state, "work", githubcopilot.AuthRecord{
+		Instance: "work", Scheme: githubcopilot.AuthScheme, Version: 1,
+		AccessToken: "access", CopilotToken: "copilot", AccountID: "account-1",
+		ObtainedAt: time.Now().Add(-time.Hour), CopilotExpiry: time.Now().Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatalf("SaveAuth: %v", err)
+	}
+	r, err := registry.Load(
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+		registry.WithNoUserLayer(),
+		registry.WithStateRoot(state),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"work": {Base: "github-copilot", Models: map[string]registry.Model{"no-tools-model": {}}},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	noTools := false
+	r.ApplyLive("work", []registry.Model{{ID: "no-tools-model", Caps: registry.Caps{Tools: &noTools}}})
+
+	client := NewClient(WithRegistry(r))
+	if got := client.AlternativeInstancesForModel("no-tools-model", ""); len(got) != 0 {
+		t.Fatalf("alternatives = %v, want none for a roster row the listing hides", got)
+	}
+}
+
+// TestCodexRosterRefusalNamesAlternatives pins the Codex allowlist miss: the
+// refusal keeps the registry's sentinel and allowlist text, and gains the other
+// configured, credentialed instance that serves the id.
+func TestCodexRosterRefusalNamesAlternatives(t *testing.T) {
+	t.Parallel()
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	r, err := registry.Load(
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+		registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"plan":   {Base: "openai-codex", Models: map[string]registry.Model{"allowed-model": {}}},
+			"altsrc": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"wanted-model": {}}, Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := NewClient(WithRegistry(r))
+
+	_, cause := client.Resolve("plan/wanted-model")
+	if !errors.Is(cause, registry.ErrCodexModelNotListed) {
+		t.Fatalf("resolve = %v, want the Codex roster sentinel", cause)
+	}
+	err = client.CodexRosterRefusal("plan", "wanted-model", []string{"allowed-model"}, cause)
+	if !errors.Is(err, registry.ErrCodexModelNotListed) {
+		t.Fatalf("error = %v, want it to keep the Codex sentinel", err)
+	}
+	var notAvailable *ModelNotAvailableError
+	if !errors.As(err, &notAvailable) {
+		t.Fatalf("error = %T, want the typed model refusal", err)
+	}
+	if want := []string{"altsrc"}; !slices.Equal(notAvailable.Alternatives, want) {
+		t.Fatalf("alternatives = %v, want %v", notAvailable.Alternatives, want)
+	}
+	if want := (registry.Ref{Instance: "altsrc", Model: "wanted-model"}).String(); !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %q does not name %q", err.Error(), want)
+	}
+	other := errors.New("not a roster miss")
+	if got := client.CodexRosterRefusal("plan", "wanted-model", nil, other); got == nil || got.Error() != other.Error() {
+		t.Fatalf("unrelated error = %v, want it returned unchanged", got)
+	}
+	if hits != 0 {
+		t.Fatalf("network requests = %d, want 0", hits)
 	}
 }
