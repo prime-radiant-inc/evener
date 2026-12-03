@@ -328,7 +328,18 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 // home-dir join. The independently selected past index does not move with a
 // hub_state_root override.
 func (r *hubRuntime) acquireProcessLock() (func(), error) {
-	release, err := r.deps.acquireLock(filepath.Join(r.hubStateRoot, "hub.lock"))
+	lockPath := filepath.Join(r.hubStateRoot, "hub.lock")
+	var (
+		release func()
+		err     error
+	)
+	if r.opts.waitLock <= 0 {
+		release, err = r.deps.acquireLock(lockPath)
+	} else {
+		// The hub installs its lifecycle signal context after this step; until
+		// then a signal terminates the waiting process by default.
+		release, err = hostlock.AcquireLockWait(context.Background(), lockPath, r.opts.waitLock)
+	}
 	if err != nil {
 		r.logf("%v", err)
 		return nil, err

@@ -2,10 +2,12 @@
 package hostlock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // AcquireLock takes exclusive nonblocking ownership on path. Linux retains
@@ -44,6 +46,53 @@ func AcquireLock(path string) (func(), error) {
 	return func() {
 		_ = f.Close()
 	}, nil
+}
+
+// lockRetryInterval paces AcquireLockWait's retries. It is short enough that a
+// restarting hub takes the lock promptly once its predecessor exits and long
+// enough not to spin while the predecessor drains.
+const lockRetryInterval = 25 * time.Millisecond
+
+// AcquireLockWait takes exclusive ownership on path, waiting up to wait for a
+// held lock to clear. A non-positive wait attempts the lock once, preserving
+// AcquireLock's fail-fast behavior. Only contention is retried: an unsupported
+// filesystem, permission failure, or unsafe lock returns immediately. On
+// deadline expiry the returned error is the final flock refusal, so it still
+// names the path.
+func AcquireLockWait(ctx context.Context, path string, wait time.Duration) (func(), error) {
+	if wait <= 0 {
+		return AcquireLock(path)
+	}
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(lockRetryInterval)
+	defer ticker.Stop()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for {
+		release, err := AcquireLock(path)
+		if err == nil {
+			return release, nil
+		}
+		if !isLockContention(err) {
+			return nil, err
+		}
+		// The deadline and the ticker can both be ready; take the deadline
+		// first so a spent budget cannot be stretched by another poll.
+		select {
+		case <-deadline.C:
+			return nil, err
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			return nil, err
+		case <-ticker.C:
+		}
+	}
 }
 
 // IsHeld inspects the existing lock inode without creating or replacing it.

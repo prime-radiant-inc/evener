@@ -140,6 +140,9 @@ type hubOptions struct {
 	addrPresent    bool
 	evenerBinary   string
 	appwireTrace   string
+	// waitLock is the optional grace period to wait for a held hub.lock, for
+	// example while a predecessor finishes shutting down. Zero fails fast.
+	waitLock time.Duration
 	// deployBinary and buildSource describe how a host needing installation gets the
 	// controller's build pushed to it. With neither set, deployBinary defaults to
 	// this hub's own executable (deployDefault records that), so a host that
@@ -481,6 +484,7 @@ func parseHubOptions(args []string, stderr io.Writer) (hubOptions, error) {
 	fs.StringVar(&opts.deployBinary, "deploy-binary", "", "path to a pre-built evener for the host's target, pushed as-is (no build source or Go toolchain needed)")
 	fs.StringVar(&opts.buildSource, "build-source", "", "path to an evener checkout's module root to cross-compile the host's target from")
 	fs.BoolVar(&opts.noDeploy, "no-deploy", false, "never deploy to hosts: disable the own-executable default and ignore -deploy-binary/-build-source")
+	fs.DurationVar(&opts.waitLock, "wait-lock", 0, "wait up to this duration for a held hub.lock to clear instead of failing immediately")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(stderr, "Usage: evener-hub [flags]\n\nMulti-session web orchestrator for evener serve daemons.\n\n")
 		fs.PrintDefaults()
@@ -501,6 +505,9 @@ func parseHubOptions(args []string, stderr io.Writer) (hubOptions, error) {
 		set := setFlagNames(fs)
 		opts.configExplicit = set["config"]
 		opts.addrPresent = set["addr"]
+	}
+	if err == nil && opts.waitLock < 0 {
+		err = fmt.Errorf("--wait-lock must not be negative: %s", opts.waitLock)
 	}
 	// Validate the deploy flags where they are read: a bad path fails startup
 	// naming the flag rather than surfacing at the first attach as a deploy
