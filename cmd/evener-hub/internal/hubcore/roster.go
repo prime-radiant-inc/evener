@@ -568,6 +568,11 @@ func (r *Roster) refresh() error {
 
 	bySess := make(map[string]LiveEntry, len(entries))
 	byPID := make(map[int]LiveEntry, len(entries))
+	// confirmedBySess holds only rows a probe confirmed as this hub's live
+	// daemon for the session. A protocol-mismatch answer names the session the
+	// file carries but vouches for nothing, so it publishes a restart-required
+	// row without becoming evidence that a crashed predecessor was superseded.
+	confirmedBySess := make(map[string]LiveEntry, len(entries))
 	type crashedEntry struct {
 		sessionID string
 		entry     rendezvous.Entry
@@ -627,6 +632,11 @@ func (r *Roster) refresh() error {
 			if prev, ok := bySess[res.SessionID]; !ok || preferLiveEntry(live, prev) {
 				bySess[res.SessionID] = live
 			}
+			if !res.ProtocolMismatch {
+				if prev, ok := confirmedBySess[res.SessionID]; !ok || preferLiveEntry(live, prev) {
+					confirmedBySess[res.SessionID] = live
+				}
+			}
 		}
 		byPID[e.PID] = live
 	}
@@ -634,12 +644,12 @@ func (r *Roster) refresh() error {
 	// A live daemon supersedes its session's crashed predecessor. Reclaim the
 	// predecessor's file now so retiring the replacement cleanly cannot
 	// resurface the old crash as an error. The exact-ownership guard leaves a
-	// replacement that reused the PID intact, and only a row this scan's probe
-	// confirmed counts as the replacement: a retained keep-alive row is no
-	// evidence that the session's crash record was superseded.
+	// replacement that reused the PID intact, and only a session-confirming
+	// probe counts as the replacement: neither a retained keep-alive row nor a
+	// protocol-mismatch answer is evidence that the crash record was superseded.
 	for _, c := range crashed {
-		live, ok := bySess[c.sessionID]
-		if !ok || live.Crashed || live.ProbeState != appwire.ThreadProbeStateFresh {
+		live, ok := confirmedBySess[c.sessionID]
+		if !ok {
 			continue
 		}
 		if !daemonprocess.Supersedes(c.sessionID, live.PID, live.StateDir, c.entry) {

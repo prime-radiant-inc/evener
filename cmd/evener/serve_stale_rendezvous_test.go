@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,5 +59,54 @@ func TestReclaimStaleSessionEntriesRemovesOnlyDeadSessionPredecessors(t *testing
 		if _, err := os.Stat(filepath.Join(runDir, strconv.Itoa(entry.PID)+".json")); err != nil {
 			t.Fatalf("entry %d should have been left in place: %v", entry.PID, err)
 		}
+	}
+}
+
+// A resumed daemon reclaims its own session's defunct predecessor as part of
+// starting up, through the same path a user's `evener serve --resume` takes.
+func TestServeResumeReclaimsDefunctSessionPredecessor(t *testing.T) {
+	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+	stateDir := t.TempDir()
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	seedResumableSession(t, stateDir, sessionID, sessionID)
+
+	runDir := t.TempDir()
+	stale := rendezvous.Entry{
+		PID:       reapedPID(t),
+		SessionID: sessionID,
+		ThreadID:  sessionID,
+		StartedAt: time.Now().Add(-time.Minute).UTC(),
+	}
+	if _, err := rendezvous.Write(runDir, stale); err != nil {
+		t.Fatalf("write defunct predecessor: %v", err)
+	}
+
+	deps := defaultServeDeps()
+	deps.ensureConfigDirs = func() error { return nil }
+	deps.seedMarketplaces = func(context.Context) error { return nil }
+	var cancel context.CancelFunc
+	deps.notifyContext = func(ctx context.Context, _ ...os.Signal) (context.Context, context.CancelFunc) {
+		next, stop := context.WithCancel(ctx)
+		cancel = stop
+		return next, stop
+	}
+	deps.serveHTTP = func(*http.Server, net.Listener) error {
+		cancel()
+		return http.ErrServerClosed
+	}
+
+	if err := runServeWithDeps([]string{
+		"--model", "openai/gpt-test",
+		"--addr", "127.0.0.1:0",
+		"--resume", sessionID,
+		"--dir", t.TempDir(),
+		"--state-dir", stateDir,
+		"--run-dir", runDir,
+	}, deps); err != nil {
+		t.Fatalf("runServeWithDeps(resume): %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(runDir, strconv.Itoa(stale.PID)+".json")); !os.IsNotExist(err) {
+		t.Fatalf("resumed daemon left its defunct predecessor on disk: err=%v", err)
 	}
 }

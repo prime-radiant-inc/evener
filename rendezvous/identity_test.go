@@ -31,27 +31,6 @@ func ownershipFixture() Entry {
 	}
 }
 
-func TestCompatibleStateDir(t *testing.T) {
-	cases := []struct {
-		name string
-		a, b string
-		want bool
-	}{
-		{"both recorded and equal", "/state/a", "/state/a", true},
-		{"both recorded and different", "/state/a", "/state/b", false},
-		{"cleaned equal", "/state/a/", "/state/a", true},
-		{"one unrecorded", "", "/state/a", true},
-		{"both unrecorded", "", "", true},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := CompatibleStateDir(c.a, c.b); got != c.want {
-				t.Fatalf("CompatibleStateDir(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
-			}
-		})
-	}
-}
-
 func TestOwnershipFingerprintStable(t *testing.T) {
 	entry := ownershipFixture()
 	first := OwnershipFingerprint(entry)

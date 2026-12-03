@@ -3,17 +3,9 @@ package rendezvous
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"path/filepath"
 	"strconv"
 	"time"
 )
-
-// CompatibleStateDir reports whether two entries may describe the same
-// session's state directory. An entry that recorded none imposes no
-// constraint; two recorded paths must name the same cleaned directory.
-func CompatibleStateDir(a, b string) bool {
-	return a == "" || b == "" || filepath.Clean(a) == filepath.Clean(b)
-}
 
 // OwnershipFingerprint returns the opaque, non-secret fingerprint of exact
 // daemon ownership. Both consumers are wired: the Hub roster's daemonIdentity

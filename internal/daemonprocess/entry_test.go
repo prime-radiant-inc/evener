@@ -47,19 +47,23 @@ func TestIdentifyEntryReportsDeadPIDAsNotOwner(t *testing.T) {
 // directories.
 func TestSupersedesRequiresSameSessionDifferentPIDAndCompatibleStateDir(t *testing.T) {
 	cases := []struct {
-		name  string
-		stale rendezvous.Entry
-		want  bool
+		name     string
+		stateDir string
+		stale    rendezvous.Entry
+		want     bool
 	}{
-		{"same session other pid", rendezvous.Entry{PID: 2, SessionID: "01S", StateDir: "/state"}, true},
-		{"thread id resolves session", rendezvous.Entry{PID: 2, ThreadID: "01S", StateDir: "/state"}, true},
-		{"same pid", rendezvous.Entry{PID: 1, SessionID: "01S", StateDir: "/state"}, false},
-		{"different session", rendezvous.Entry{PID: 2, SessionID: "02S", StateDir: "/state"}, false},
-		{"different state dir", rendezvous.Entry{PID: 2, SessionID: "01S", StateDir: "/other"}, false},
+		{"same session other pid", "/state", rendezvous.Entry{PID: 2, SessionID: "01S", StateDir: "/state"}, true},
+		{"thread id resolves session", "/state", rendezvous.Entry{PID: 2, ThreadID: "01S", StateDir: "/state"}, true},
+		{"cleaned state dir matches", "/state", rendezvous.Entry{PID: 2, SessionID: "01S", StateDir: "/state/"}, true},
+		{"stale dir unrecorded", "/state", rendezvous.Entry{PID: 2, SessionID: "01S"}, true},
+		{"both dirs unrecorded", "", rendezvous.Entry{PID: 2, SessionID: "01S"}, true},
+		{"same pid", "/state", rendezvous.Entry{PID: 1, SessionID: "01S", StateDir: "/state"}, false},
+		{"different session", "/state", rendezvous.Entry{PID: 2, SessionID: "02S", StateDir: "/state"}, false},
+		{"different state dir", "/state", rendezvous.Entry{PID: 2, SessionID: "01S", StateDir: "/other"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := Supersedes("01S", 1, "/state", c.stale); got != c.want {
+			if got := Supersedes("01S", 1, c.stateDir, c.stale); got != c.want {
 				t.Fatalf("Supersedes() = %v, want %v", got, c.want)
 			}
 		})

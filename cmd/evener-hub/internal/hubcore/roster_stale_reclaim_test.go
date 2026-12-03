@@ -16,9 +16,13 @@ import (
 type pidProber struct {
 	sessionID string
 	livePIDs  map[int]bool
+	mismatch  map[int]bool
 }
 
 func (p pidProber) Probe(entry rendezvous.Entry) ProbeResult {
+	if p.mismatch[entry.PID] {
+		return ProbeResult{SessionID: p.sessionID, Status: appwire.ThreadStatusRestartRequired, ProtocolMismatch: true, OK: true}
+	}
 	if p.livePIDs[entry.PID] {
 		return ProbeResult{SessionID: p.sessionID, Status: "idle", OK: true}
 	}
@@ -192,6 +196,38 @@ func TestRosterRefreshKeepsCrashBesideUnconfirmedRow(t *testing.T) {
 	}
 	if _, ok := r.byPID[crashed.PID]; !ok {
 		t.Fatal("unconfirmed row dropped the crash record from byPID")
+	}
+}
+
+// A replacement that answers as a protocol mismatch tells the hub which session
+// the file names, not that the running daemon owns it, so it cannot erase the
+// predecessor's crash record.
+func TestRosterRefreshKeepsCrashForProtocolMismatchedReplacement(t *testing.T) {
+	dir := t.TempDir()
+	crashed := deadEntry("01S", 100, time.Now().Add(-time.Minute).UTC())
+	writeRendezvous(t, dir, crashed)
+
+	r := NewRoster(dir, pidProber{sessionID: "01S"})
+	r.SetProcessIdentity(func(rendezvous.Entry) ProcessIdentity { return ProcessNotOwner })
+	r.Refresh()
+
+	replacement := deadEntry("01S", 200, time.Now().UTC())
+	writeRendezvous(t, dir, replacement)
+	r.prober = pidProber{sessionID: "01S", mismatch: map[int]bool{replacement.PID: true}}
+	r.SetProcessIdentity(func(entry rendezvous.Entry) ProcessIdentity {
+		if entry.PID == replacement.PID {
+			return ProcessIdentityUnknown
+		}
+		return ProcessNotOwner
+	})
+	r.Refresh()
+
+	if _, err := os.Stat(rendezvousPath(dir, crashed.PID)); err != nil {
+		t.Fatalf("protocol-mismatched replacement reclaimed the crash record: %v", err)
+	}
+	got, ok := r.Find("01S")
+	if !ok || got.PID != replacement.PID || got.Status != appwire.ThreadStatusRestartRequired {
+		t.Fatalf("Find(01S) = %+v, ok=%v, want the restart-required replacement", got, ok)
 	}
 }
 

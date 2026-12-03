@@ -1,6 +1,8 @@
 package daemonprocess
 
 import (
+	"path/filepath"
+
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -41,5 +43,12 @@ func Supersedes(sessionID string, pid int, stateDir string, stale rendezvous.Ent
 	if envvars.FirstNonEmpty(stale.SessionID, stale.ThreadID) != sessionID {
 		return false
 	}
-	return rendezvous.CompatibleStateDir(stale.StateDir, stateDir)
+	return compatibleStateDir(stale.StateDir, stateDir)
+}
+
+// compatibleStateDir reports whether two entries may describe the same
+// session's state directory. An entry that recorded none imposes no
+// constraint; two recorded paths must name the same cleaned directory.
+func compatibleStateDir(a, b string) bool {
+	return a == "" || b == "" || filepath.Clean(a) == filepath.Clean(b)
 }
