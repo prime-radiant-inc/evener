@@ -93,6 +93,12 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 				resolution.meta.ID, homeDir)
 		}
 		if info, err := os.Stat(homeDir); err != nil || !info.IsDir() {
+			// The pre-worktree root is gone, but a worktree that still exists names
+			// the checkout the session belongs to; restore re-enters it and runs
+			// its own registration and lock checks from there.
+			if checkout, ok := worktreeCheckoutProject(resolution.meta); ok {
+				return checkout.CanonicalPath, checkout, nil
+			}
 			return "", identifier.Project{}, fmt.Errorf(
 				"resumed session %s was saved in %s, which is no longer an existing directory; pass --dir <path> to choose one",
 				resolution.meta.ID, homeDir)
@@ -104,8 +110,29 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 	// this adoption exists to keep out of the resumed bucket.
 	if filepath.IsAbs(homeDir) {
 		project, _ = identifier.ResolveProject(homeDir)
+		if project.ID == "" {
+			if checkout, ok := worktreeCheckoutProject(resolution.meta); ok {
+				project = checkout
+			}
+		}
 	} else {
 		project = identifier.Project{}
 	}
 	return wd, project, nil
+}
+
+// worktreeCheckoutProject resolves the checkout a resumed session's persisted
+// worktree belongs to. It is the fallback for a record whose pre-worktree home
+// no longer exists: the worktree names a live checkout the session can
+// continue from, and restore decides whether it may re-enter that worktree.
+func worktreeCheckoutProject(meta schema.SessionMeta) (identifier.Project, bool) {
+	path := strings.TrimSpace(meta.WorktreePath)
+	if !filepath.IsAbs(path) {
+		return identifier.Project{}, false
+	}
+	project, err := identifier.ResolveProject(path)
+	if err != nil || project.CanonicalPath == "" {
+		return identifier.Project{}, false
+	}
+	return project, true
 }
