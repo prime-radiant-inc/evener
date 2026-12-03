@@ -83,6 +83,26 @@ func spaDist() fs.FS {
 	return fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte(`<!doctype html><div id="root"></div>`)}}
 }
 
+func TestWebAppBuilt(t *testing.T) {
+	cases := []struct {
+		name string
+		dist fs.FS
+		want bool
+	}{
+		{"built", spaDist(), true},
+		{"unbuilt", unbuiltDist(), false},
+		{"nil dist", nil, false},
+		{"index.html is a directory", fstest.MapFS{"index.html/asset.js": &fstest.MapFile{Data: []byte("x")}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := webAppBuilt(tc.dist); got != tc.want {
+				t.Fatalf("webAppBuilt = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // authedGet issues a GET through the full Handler() — auth guard included —
 // and returns the recorded response. No test in this package configures an
 // AuthToken, so the guard is disabled the same way it is everywhere else.

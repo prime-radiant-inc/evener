@@ -88,6 +88,7 @@ func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		StateGlob:        s.apiStateGlob(),
 		BackendGitSha:    buildinfo.GitSHA,
 		FrontendHash:     s.frontendHash,
+		WebAppBuilt:      webAppBuilt(distFS()),
 		Capabilities: hubapi.HealthCapabilities{
 			TranscriptFollow: true,
 			Fork:             true,
