@@ -2,10 +2,18 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/llm"
 )
 
@@ -238,4 +246,305 @@ func messagesText(messages []llm.Message) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// TestNameSession_CompactionRefreshUsesChangeSchema pins the compaction
+// refresh request shape: a title already exists, so the model answers whether
+// the goal changed rather than being forced to emit a replacement title. The
+// schema must accept an empty replacement name and must not carry the initial
+// naming path's minLength: 1.
+func TestNameSession_CompactionRefreshUsesChangeSchema(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		if req.ResponseFormat == nil || req.ResponseFormat.Type != "json_schema" {
+			t.Fatalf("ResponseFormat = %#v, want json_schema", req.ResponseFormat)
+		}
+		props, _ := req.ResponseFormat.JSONSchema["properties"].(map[string]any)
+		changed, _ := props["changed"].(map[string]any)
+		if changed == nil || changed["type"] != "boolean" {
+			t.Fatalf("changed property = %#v, want a boolean", changed)
+		}
+		name, _ := props["name"].(map[string]any)
+		if name == nil || name["type"] != "string" {
+			t.Fatalf("name property = %#v, want a string", name)
+		}
+		if _, ok := name["minLength"]; ok {
+			t.Fatalf("compaction refresh name property = %#v, must allow an empty replacement", name)
+		}
+		if !requiredFieldsAre(req.ResponseFormat.JSONSchema, "changed", "name") {
+			t.Fatalf("required = %#v, want changed and name", req.ResponseFormat.JSONSchema["required"])
+		}
+		return llm.Response{Message: llm.Assistant(`{"changed":true,"name":"New Overarching Goal"}`)}
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+
+	got, err := nameSession(context.Background(), client, NewOpenAIProfile("gpt-5.2"), sessionNameSourceCompaction, "[CONTEXT SUMMARY] new direction", "Old Title", noNamerSleep)
+	if err != nil {
+		t.Fatalf("nameSession: %v", err)
+	}
+	if got.Unchanged {
+		t.Fatal("Unchanged = true, want the replacement title applied")
+	}
+	if got.Name != "New Overarching Goal" {
+		t.Fatalf("Name = %q, want New Overarching Goal", got.Name)
+	}
+}
+
+// TestNameSession_CompactionRefreshPreservesTitleWhenUnchanged pins the
+// preserve-by-default contract: only a genuinely changed goal replaces an
+// existing title. A missing/false changed flag, an empty replacement, and a
+// case-insensitive repetition of the current title all report Unchanged
+// without an error or a replacement name.
+func TestNameSession_CompactionRefreshPreservesTitleWhenUnchanged(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		response string
+	}{
+		{name: "changed false empty name", response: `{"changed":false,"name":""}`},
+		{name: "changed false drifted name", response: `{"changed":false,"name":"Some Drift"}`},
+		{name: "changed true empty name", response: `{"changed":true,"name":""}`},
+		{name: "changed true same title", response: `{"changed":true,"name":"  fix parser crashes  "}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := llm.NewClient()
+			client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
+				return llm.Response{Message: llm.Assistant(tc.response)}
+			}))
+
+			got, err := nameSession(context.Background(), client, NewOpenAIProfile("gpt-5.2"), sessionNameSourceCompaction, "[CONTEXT SUMMARY] continued work", "Fix Parser Crashes", noNamerSleep)
+			if err != nil {
+				t.Fatalf("nameSession: %v", err)
+			}
+			if !got.Unchanged {
+				t.Fatalf("Unchanged = false, want the existing title preserved")
+			}
+			if got.Name != "" {
+				t.Fatalf("Name = %q, want empty on an unchanged result", got.Name)
+			}
+			if got.Source != sessionNameSourceCompaction {
+				t.Fatalf("Source = %q, want compaction", got.Source)
+			}
+		})
+	}
+}
+
+// TestNameSession_CompactionWithoutTitleUsesInitialSchema pins the fallback:
+// when compaction naming runs before any title exists (initial naming never
+// succeeded), it uses the first-time schema and sets the title normally.
+func TestNameSession_CompactionWithoutTitleUsesInitialSchema(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		if req.ResponseFormat == nil || req.ResponseFormat.JSONSchema == nil {
+			t.Fatalf("ResponseFormat = %#v, want a json schema", req.ResponseFormat)
+		}
+		props, _ := req.ResponseFormat.JSONSchema["properties"].(map[string]any)
+		if _, ok := props["changed"]; ok {
+			t.Fatalf("first-time naming schema = %#v, want no changed flag", props)
+		}
+		name, _ := props["name"].(map[string]any)
+		if name == nil || name["minLength"] != 1 {
+			t.Fatalf("name property = %#v, want minLength 1", name)
+		}
+		if !requiredFieldsAre(req.ResponseFormat.JSONSchema, "name") {
+			t.Fatalf("required = %#v, want name", req.ResponseFormat.JSONSchema["required"])
+		}
+		return llm.Response{Message: llm.Assistant(`{"name":"Fresh Title"}`)}
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+
+	got, err := nameSession(context.Background(), client, NewOpenAIProfile("gpt-5.2"), sessionNameSourceCompaction, "[CONTEXT SUMMARY] fresh work", "", noNamerSleep)
+	if err != nil {
+		t.Fatalf("nameSession: %v", err)
+	}
+	if got.Unchanged {
+		t.Fatal("Unchanged = true, want the first title applied")
+	}
+	if got.Name != "Fresh Title" {
+		t.Fatalf("Name = %q, want Fresh Title", got.Name)
+	}
+}
+
+// TestApplySessionNameResult_UnchangedKeepsTitleAndSkipsEffects pins the
+// apply-side half of preserve-by-default: an unchanged result leaves the
+// naming state alone, emits no name-changed event, and triggers no autosave.
+func TestApplySessionNameResult_UnchangedKeepsTitleAndSkipsEffects(t *testing.T) {
+	t.Parallel()
+	fs := &metaWriteCountingFS{Fs: afero.NewMemMapFs()}
+	sess := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), testOnly: testConfig{metaFS: fs}}))
+	seededAt := seedNamingState(sess, "Fix Parser Crashes", sessionNameSourcePrompt)
+	drainPendingEvents(sess)
+	fs.resetWrites()
+
+	if err := sess.applySessionNameResult(sessionNameResult{Unchanged: true, Source: sessionNameSourceCompaction}, ungatedFoldRevision); err != nil {
+		t.Fatalf("applySessionNameResult: %v", err)
+	}
+
+	sess.mu.Lock()
+	value, source, updated := sess.naming.value, sess.naming.source, sess.naming.updated
+	sess.mu.Unlock()
+	if value != "Fix Parser Crashes" || source != sessionNameSourcePrompt {
+		t.Fatalf("naming = %q/%q, want the seeded title and source untouched", value, source)
+	}
+	if !updated.Equal(seededAt) {
+		t.Fatalf("naming updated = %v, want %v", updated, seededAt)
+	}
+	if got := len(sessionNameChangedEvents(drainPendingEvents(sess))); got != 0 {
+		t.Fatalf("session name changed events = %d, want 0", got)
+	}
+	if got := fs.writeCount(); got != 0 {
+		t.Fatalf("metadata writes = %d, want 0 autosaves", got)
+	}
+
+	// The publication and closing gates run before the no-op, exactly as they
+	// run before a rename.
+	sess.mu.Lock()
+	sess.newestPublishedFoldRevision = 5
+	sess.mu.Unlock()
+	if err := sess.applySessionNameResult(sessionNameResult{Unchanged: true, Source: sessionNameSourceCompaction}, 4); err != nil {
+		t.Fatalf("stale unchanged applySessionNameResult: %v", err)
+	}
+	sess.mu.Lock()
+	sess.closing = true
+	sess.mu.Unlock()
+	if err := sess.applySessionNameResult(sessionNameResult{Unchanged: true, Source: sessionNameSourceCompaction}, ungatedFoldRevision); !errors.Is(err, context.Canceled) {
+		t.Fatalf("closing unchanged error = %v, want context.Canceled", err)
+	}
+	if got := len(sessionNameChangedEvents(drainPendingEvents(sess))); got != 0 {
+		t.Fatalf("gated unchanged name changed events = %d, want 0", got)
+	}
+	if got := fs.writeCount(); got != 0 {
+		t.Fatalf("gated unchanged metadata writes = %d, want 0", got)
+	}
+	if got := sess.currentSessionName(); got != "Fix Parser Crashes" {
+		t.Fatalf("Name after gated unchanged applies = %q, want the seeded title", got)
+	}
+}
+
+// TestApplySessionNameResult_ChangedUpdatesTitlePersistsAndGates pins the
+// changed-goal path end to end: a genuine replacement updates the naming
+// state, emits the event, autosaves, and still honors the fold-publication
+// staleness gate.
+func TestApplySessionNameResult_ChangedUpdatesTitlePersistsAndGates(t *testing.T) {
+	t.Parallel()
+	fs := &metaWriteCountingFS{Fs: afero.NewMemMapFs()}
+	dir := t.TempDir()
+	sess := newSession(t, withConfig(SessionConfig{StateDir: dir, testOnly: testConfig{metaFS: fs}}))
+	seedNamingState(sess, "Old Title", sessionNameSourcePrompt)
+	drainPendingEvents(sess)
+	fs.resetWrites()
+
+	if err := sess.applySessionNameResult(sessionNameResult{Name: "New Overarching Goal", Source: sessionNameSourceCompaction}, ungatedFoldRevision); err != nil {
+		t.Fatalf("applySessionNameResult: %v", err)
+	}
+	if got := sess.Meta().Name; got != "New Overarching Goal" {
+		t.Fatalf("Name = %q, want New Overarching Goal", got)
+	}
+	if got := sess.Meta().NameSource; got != sessionNameSourceCompaction {
+		t.Fatalf("NameSource = %q, want compaction", got)
+	}
+	changed := sessionNameChangedEvents(drainPendingEvents(sess))
+	if len(changed) != 1 || changed[0].Name != "New Overarching Goal" {
+		t.Fatalf("name changed events = %#v, want one New Overarching Goal", changed)
+	}
+	if fs.writeCount() == 0 {
+		t.Fatal("metadata writes = 0, want the changed title autosaved")
+	}
+
+	// A naming attempt launched for an older fold must not overwrite a newer
+	// publication's title.
+	sess.mu.Lock()
+	sess.newestPublishedFoldRevision = 7
+	sess.mu.Unlock()
+	fs.resetWrites()
+	if err := sess.applySessionNameResult(sessionNameResult{Name: "Stale Fold Title", Source: sessionNameSourceCompaction}, 6); err != nil {
+		t.Fatalf("stale applySessionNameResult: %v", err)
+	}
+	if got := sess.Meta().Name; got != "New Overarching Goal" {
+		t.Fatalf("Name after stale fold = %q, want New Overarching Goal", got)
+	}
+	if got := len(sessionNameChangedEvents(drainPendingEvents(sess))); got != 0 {
+		t.Fatalf("stale fold name changed events = %d, want 0", got)
+	}
+	if got := fs.writeCount(); got != 0 {
+		t.Fatalf("stale fold metadata writes = %d, want 0", got)
+	}
+}
+
+// TestNameSessionFromText_UserSetTitleImmutable pins that a user-set title is
+// never re-derived by compaction naming.
+func TestNameSessionFromText_UserSetTitleImmutable(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		t.Error("namer called for a user-set title")
+		return llm.Response{Message: llm.Assistant(`{"changed":true,"name":"Overwritten"}`)}
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess := newSession(t, withClient(client), withConfig(SessionConfig{StateDir: t.TempDir()}))
+	seedNamingState(sess, "User Chosen Title", sessionNameSourceUser)
+
+	if err := sess.nameSessionFromText(context.Background(), sessionNameSourceCompaction, "[CONTEXT SUMMARY] unrelated work"); err != nil {
+		t.Fatalf("nameSessionFromText: %v", err)
+	}
+	if got := sess.Meta().Name; got != "User Chosen Title" {
+		t.Fatalf("Name = %q, want the user-set title", got)
+	}
+}
+
+// metaWriteCountingFS counts filesystem opens that can write. It makes "no
+// autosave" observable without inspecting timing or log output.
+type metaWriteCountingFS struct {
+	afero.Fs
+	mu     sync.Mutex
+	writes int
+}
+
+func (fs *metaWriteCountingFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE) != 0 {
+		fs.mu.Lock()
+		fs.writes++
+		fs.mu.Unlock()
+	}
+	return fs.Fs.OpenFile(name, flag, perm)
+}
+
+func (fs *metaWriteCountingFS) writeCount() int {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return fs.writes
+}
+
+func (fs *metaWriteCountingFS) resetWrites() {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.writes = 0
+}
+
+func seedNamingState(sess *Session, value, source string) time.Time {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	sess.naming.value = value
+	sess.naming.source = source
+	sess.naming.updated = sess.sclock().Now().UTC()
+	sess.naming.set = true
+	return sess.naming.updated
+}
+
+func requiredFieldsAre(schema map[string]any, want ...string) bool {
+	return slices.Equal(toStringSlice(schema["required"]), want)
+}
+
+func sessionNameChangedEvents(evs []events.SessionEvent) []events.SessionNameChangedData {
+	var changed []events.SessionNameChangedData
+	for _, ev := range evs {
+		if data, ok := ev.Data.(events.SessionNameChangedData); ok {
+			changed = append(changed, data)
+		}
+	}
+	return changed
 }

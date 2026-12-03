@@ -33,6 +33,9 @@ type sessionNameResult struct {
 	Source string
 	// Usage is the token usage reported for the naming LLM call.
 	Usage llm.Usage
+	// Unchanged reports that the existing title still names the session's goal
+	// and must be preserved rather than overwritten.
+	Unchanged bool
 }
 
 // nameSession generates a short human-readable title with one LLM call, routed
@@ -52,6 +55,7 @@ func nameSession(ctx context.Context, client *llm.Client, profile *provider.Prof
 	}
 	source = normalizeSessionNameSource(source)
 	text = strings.TrimSpace(text)
+	currentTitle = strings.TrimSpace(currentTitle)
 	if text == "" {
 		return sessionNameResult{}, errors.New("session namer: source text is empty")
 	}
@@ -82,6 +86,16 @@ func nameSession(ctx context.Context, client *llm.Client, profile *provider.Prof
 	// real turn waits on the same provider bucket.
 	namerPolicy := llm.DefaultRetryPolicy()
 	namerPolicy.RateLimitWallBudget = 0
+	// A compaction refresh of an existing title asks whether the goal changed
+	// rather than requiring a replacement title. Forcing a string invites the
+	// model to paraphrase a title that still names the goal, or to echo a
+	// schema/placeholder token. First-time naming (and compaction naming before
+	// any title exists) still requires a real name.
+	refresh := source == sessionNameSourceCompaction && currentTitle != ""
+	nameSchema := sessionNameSchema()
+	if refresh {
+		nameSchema = compactionSessionNameSchema()
+	}
 	opts := llm.GenerateObjectOptions{
 		Client:          client,
 		Provider:        profile.CheapProvider(),
@@ -92,7 +106,7 @@ func nameSession(ctx context.Context, client *llm.Client, profile *provider.Prof
 		ReasoningEffort: &reasoningOff,
 		Sleep:           sleep,
 		RetryPolicy:     &namerPolicy,
-		Schema:          sessionNameSchema(),
+		Schema:          nameSchema,
 	}
 	if len(timeout) > 0 {
 		opts.AdapterTimeout = timeout[0]
@@ -112,6 +126,10 @@ func nameSession(ctx context.Context, client *llm.Client, profile *provider.Prof
 	obj, _ := res.Output.(map[string]any)
 	name, _ := obj["name"].(string)
 	name = sanitizeSessionName(name)
+	changed, _ := obj["changed"].(bool)
+	if refresh && (!changed || name == "" || strings.EqualFold(name, currentTitle)) {
+		return sessionNameResult{Unchanged: true, Source: source, Usage: res.TotalUsage}, nil
+	}
 	if name == "" {
 		return sessionNameResult{}, errors.New("session namer: generated name is empty")
 	}
@@ -260,6 +278,30 @@ func sessionNameSchema() map[string]any {
 			},
 		},
 		"required": []string{"name"},
+	}
+}
+
+// compactionSessionNameSchema asks a compaction refresh whether the session's
+// goal changed. Both properties are required because strict structured-output
+// modes on several providers reject optional properties; an unchanged refresh
+// answers changed=false with an empty name, which also removes the prompt
+// pressure that made models fabricate a replacement title.
+func compactionSessionNameSchema() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"changed": map[string]any{
+				"type":        "boolean",
+				"description": "True only if the session's overarching goal genuinely changed and the current title is now misleading. Default false.",
+			},
+			"name": map[string]any{
+				"type":        "string",
+				"description": "Replacement title (2 to 6 words, Title Case, <=60 chars). Always present in the response; keep empty when changed is false.",
+				"maxLength":   sessionNameMaxRunes,
+			},
+		},
+		"required": []string{"changed", "name"},
 	}
 }
 
@@ -637,6 +679,16 @@ func (s *Session) applySessionNameResult(result sessionNameResult, publishedRevi
 	}
 	if publishedRevision != ungatedFoldRevision && publishedRevision < s.newestPublishedFoldRevision {
 		s.mu.Unlock()
+		return nil
+	}
+	if result.Unchanged {
+		s.mu.Unlock()
+		s.appendSessionNamerLog(sessionlog.SessionLogEntry{
+			Kind:    "advisory",
+			Action:  "session_namer",
+			Summary: fmt.Sprintf("Kept existing session name after %s refresh", sessionNameSourceLabel(result.Source)),
+			Outcome: "success",
+		})
 		return nil
 	}
 	s.naming.value = result.Name
