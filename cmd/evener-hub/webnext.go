@@ -22,8 +22,11 @@ var distFS = func() fs.FS {
 // webAppBuilt reports whether dist carries the built app shell. A plain
 // `go build` embeds only frontend/dist/PLACEHOLDER, so every page route 503s.
 func webAppBuilt(dist fs.FS) bool {
-	_, err := fs.Stat(dist, "index.html")
-	return err == nil
+	if dist == nil {
+		return false
+	}
+	info, err := fs.Stat(dist, "index.html")
+	return err == nil && !info.IsDir()
 }
 
 // serveSPAIndex serves the app shell for every page route: client routing owns
