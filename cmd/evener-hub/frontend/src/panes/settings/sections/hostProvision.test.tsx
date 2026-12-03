@@ -1,0 +1,422 @@
+import type {
+  HostProvisionPlanResponse,
+  HostProvisionRunParams,
+  HostRequestParams,
+  HostRow,
+  OperationRecord,
+  ProvisionPlanItem,
+  ProvisionReport,
+} from "@evener/appwire-client";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, test, vi } from "vitest";
+import { resetConnectionStoreForTests } from "../../../stores/connection";
+import { hostOpsStore } from "../../../stores/hostOps";
+import { hostsStore } from "../../../stores/hosts";
+import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
+import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { ProvisionDialog } from "./hostProvision";
+
+function row(overrides: Partial<HostRow> & Pick<HostRow, "name">): HostRow {
+  return {
+    generation: 1,
+    incarnationId: "inc-1",
+    origin: "hub.toml",
+    attached: false,
+    midAttach: false,
+    removed: false,
+    ...overrides,
+  };
+}
+
+function item(
+  overrides: Partial<ProvisionPlanItem> & Pick<ProvisionPlanItem, "id" | "category" | "label">,
+): ProvisionPlanItem {
+  return { action: "add", defaultSelected: true, canSelect: true, ...overrides };
+}
+
+function plan(overrides: Partial<HostProvisionPlanResponse> = {}): HostProvisionPlanResponse {
+  return {
+    host: "beta",
+    generation: 1,
+    incarnationId: "inc-1",
+    attached: true,
+    remoteSupportsBundle: true,
+    remoteHubVersion: "1.5.0",
+    items: [],
+    ...overrides,
+  };
+}
+
+function report(overrides: Partial<ProvisionReport> = {}): ProvisionReport {
+  return { added: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0, actionNeeded: 0, ...overrides };
+}
+
+function runCalls(fake: FakeClient): HostProvisionRunParams[] {
+  return fake.calls
+    .filter((call) => call.method === "evener/host/provision/run")
+    .map((call) => call.params as HostProvisionRunParams);
+}
+
+function forwarded(fake: FakeClient, method: string): HostRequestParams[] {
+  return fake.calls
+    .filter((call) => call.method === "evener/host/request")
+    .map((call) => call.params as HostRequestParams)
+    .filter((params) => params.method === method);
+}
+
+const DEVICE_START = {
+  provider: "oai-jrv",
+  flowId: "flow-1",
+  userCode: "CODE-1",
+  verificationUrl: "https://verify.example/codex",
+  intervalSeconds: 60,
+};
+
+beforeEach(() => {
+  resetDisclosureStoreForTests();
+  resetConnectionStoreForTests();
+  hostsStore.getState().resetForTests();
+  hostOpsStore.getState().resetForTests();
+});
+
+test("an offline host's Connect action attaches before it plans", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", attached: false })] }));
+  fake.on("evener/host/attach", () => ({ host: "beta", attached: true }));
+  fake.on("evener/host/provision/plan", () => plan({ attached: false }));
+
+  render(<ProvisionDialog row={row({ name: "beta", attached: false })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
+
+  await user.click(await screen.findByTestId("provision-connect"));
+
+  await waitFor(() => {
+    const methods = fake.calls.map((call) => call.method);
+    const attachIndex = methods.lastIndexOf("evener/host/attach");
+    expect(attachIndex).toBeGreaterThanOrEqual(0);
+    expect(methods.slice(attachIndex + 1)).toContain("evener/host/provision/plan");
+  });
+});
+
+test("autoConnect attaches and plans immediately on mount", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", attached: false })] }));
+  fake.on("evener/host/attach", () => ({ host: "beta", attached: true }));
+  fake.on("evener/host/provision/plan", () => plan());
+
+  render(
+    <ProvisionDialog
+      row={row({ name: "beta", attached: false })}
+      autoConnect
+      onDeployHost={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  await waitFor(() => {
+    const methods = fake.calls.map((call) => call.method);
+    const attachIndex = methods.indexOf("evener/host/attach");
+    expect(attachIndex).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf("evener/host/provision/plan")).toBeGreaterThan(attachIndex);
+  });
+  expect(fake.calls.find((call) => call.method === "evener/host/provision/plan")?.params).toEqual({
+    name: "beta",
+  });
+  expect(screen.queryByTestId("provision-connect")).toBeNull();
+});
+
+test("a live plan renders all six sections, leaves opt-in items unchecked, and sends conflict overwrite", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/provision/plan", () =>
+    plan({
+      items: [
+        item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" }),
+        item({
+          id: "cred:vertex-arc",
+          category: "credentials",
+          label: "vertex credential",
+          kind: "credential-json",
+          defaultSelected: true,
+        }),
+        item({
+          id: "marketplace:bar",
+          category: "plugins",
+          label: "bar marketplace",
+          defaultSelected: false,
+        }),
+        item({ id: "agents-doc", category: "agentsDoc", label: "AGENTS.md" }),
+        item({
+          id: "launch:model",
+          category: "launchDefaults",
+          label: "model default",
+          action: "conflict",
+          defaultSelected: true,
+          canOverwrite: true,
+        }),
+        item({ id: "mcp:github", category: "userFiles", label: "github mcp" }),
+      ],
+    }),
+  );
+  fake.on("evener/host/provision/run", () => ({
+    id: "op-1",
+    clientOperationId: "client-op-1",
+    state: "pending",
+  }));
+
+  render(<ProvisionDialog row={row({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
+
+  await screen.findByRole("dialog", { name: "Provision beta" });
+  const renderedCategories = [...document.querySelectorAll('[data-testid^="provision-category-"]')].map((element) =>
+    element.getAttribute("data-testid"),
+  );
+  expect(renderedCategories).toEqual([
+    "provision-category-providers",
+    "provision-category-credentials",
+    "provision-category-plugins",
+    "provision-category-agentsDoc",
+    "provision-category-launchDefaults",
+    "provision-category-userFiles",
+  ]);
+
+  const jsonSwitch = screen.getByRole("switch", { name: "vertex credential" });
+  expect(jsonSwitch.getAttribute("aria-checked")).toBe("false");
+  const conflictSwitch = screen.getByRole("switch", { name: "model default" });
+  expect(conflictSwitch.getAttribute("aria-checked")).toBe("false");
+
+  await user.click(conflictSwitch);
+  expect(conflictSwitch.getAttribute("aria-checked")).toBe("true");
+
+  await user.click(screen.getByTestId("provision-submit"));
+  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
+  const selections = runCalls(fake)[0]!.selections;
+  expect(selections).toContainEqual({ id: "launch:model", overwrite: true });
+  expect(selections.map((selection) => selection.id)).not.toContain("cred:vertex-arc");
+});
+
+test("dependency enforcement disables a provider-dependent credential and auto-selects a marketplace", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/provision/plan", () =>
+    plan({
+      items: [
+        item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" }),
+        item({
+          id: "cred:lunaroute",
+          category: "credentials",
+          label: "lunaroute credential",
+          dependsOn: ["provider:lunaroute"],
+        }),
+        item({
+          id: "marketplace:bar",
+          category: "plugins",
+          label: "bar marketplace",
+          defaultSelected: false,
+        }),
+        item({
+          id: "plugin:foo@bar",
+          category: "plugins",
+          label: "foo plugin",
+          defaultSelected: false,
+          dependsOn: ["marketplace:bar"],
+        }),
+      ],
+    }),
+  );
+  fake.on("evener/host/provision/run", () => ({
+    id: "op-2",
+    clientOperationId: "client-op-2",
+    state: "pending",
+  }));
+
+  render(<ProvisionDialog row={row({ name: "beta", attached: true })} onDeployHost={vi.fn()} onClose={vi.fn()} />);
+
+  const providerSwitch = await screen.findByRole("switch", { name: "lunaroute provider" });
+  const credentialSwitch = screen.getByRole("switch", { name: "lunaroute credential" });
+  const marketplaceSwitch = screen.getByRole("switch", { name: "bar marketplace" });
+  const pluginSwitch = screen.getByRole("switch", { name: "foo plugin" });
+  expect(credentialSwitch.getAttribute("aria-checked")).toBe("true");
+
+  await user.click(providerSwitch);
+  await waitFor(() => expect(credentialSwitch.getAttribute("aria-checked")).toBe("false"));
+  expect((credentialSwitch as HTMLButtonElement).disabled).toBe(true);
+
+  await user.click(pluginSwitch);
+  await waitFor(() => expect(pluginSwitch.getAttribute("aria-checked")).toBe("true"));
+  expect(marketplaceSwitch.getAttribute("aria-checked")).toBe("true");
+
+  await user.click(marketplaceSwitch);
+  await waitFor(() => expect(pluginSwitch.getAttribute("aria-checked")).toBe("false"));
+  expect((pluginSwitch as HTMLButtonElement).disabled).toBe(false);
+
+  await user.click(pluginSwitch);
+  await waitFor(() => expect(marketplaceSwitch.getAttribute("aria-checked")).toBe("true"));
+
+  await user.click(screen.getByTestId("provision-submit"));
+  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
+  expect(runCalls(fake)[0]!.selections.map((selection) => selection.id)).toEqual(["marketplace:bar", "plugin:foo@bar"]);
+});
+
+test("an older remote hub offers a deploy action", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/provision/plan", () =>
+    plan({
+      remoteSupportsBundle: false,
+      remoteHubVersion: "0.14.2",
+      items: [
+        item({
+          id: "provider:lunaroute",
+          category: "providers",
+          label: "lunaroute provider",
+          action: "requires-upgrade",
+          canSelect: false,
+          defaultSelected: false,
+        }),
+      ],
+    }),
+  );
+  const onDeployHost = vi.fn();
+
+  render(<ProvisionDialog row={row({ name: "beta", attached: true })} onDeployHost={onDeployHost} onClose={vi.fn()} />);
+
+  await user.click(await screen.findByTestId("provision-upgrade"));
+  expect(onDeployHost).toHaveBeenCalledTimes(1);
+});
+
+test("the operation view renders live progress and a loader while the durable run is active", async () => {
+  const fake = connectReadyFakeClient();
+  const record: OperationRecord = {
+    id: "op-running",
+    clientOperationId: "client-op-running",
+    host: "beta",
+    generation: 1,
+    incarnationId: "inc-1",
+    kind: "provision",
+    state: "running",
+    progress: [
+      { ts: "2026-12-03T03:00:00Z", message: "Providers added" },
+      { ts: "2026-12-03T03:00:01Z", message: "Credentials added" },
+    ],
+    createdAt: "2026-12-03T03:00:00Z",
+    updatedAt: "2026-12-03T03:00:01Z",
+    hostRemoved: false,
+  };
+  fake.on("evener/host/operations", () => ({ operations: [record] }));
+  hostOpsStore.setState({
+    operations: {
+      beta: {
+        id: record.id,
+        clientOperationId: record.clientOperationId,
+        kind: record.kind,
+        state: record.state,
+        host: record.host,
+        generation: record.generation,
+        incarnationId: record.incarnationId,
+        progress: record.progress ?? [],
+        fetched: true,
+      },
+    },
+  });
+
+  render(
+    <ProvisionDialog
+      row={row({ name: "beta", attached: true })}
+      initialView="operation"
+      onDeployHost={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  expect(await screen.findByText("Providers added")).toBeTruthy();
+  expect(screen.getByText("Credentials added")).toBeTruthy();
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(fake.calls.some((call) => call.method === "evener/host/provision/plan")).toBe(false);
+});
+
+test("a terminal report lists outcomes, signs in on the host, and retries only failed items", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/request", (params) => {
+    if (params.method === "evener/auth/device/start") return DEVICE_START;
+    return { state: "pending" };
+  });
+  fake.on("evener/host/provision/plan", () =>
+    plan({
+      items: [
+        item({ id: "provider:lunaroute", category: "providers", label: "lunaroute provider" }),
+        item({ id: "plugin:foo@bar", category: "plugins", label: "foo plugin" }),
+      ],
+    }),
+  );
+  const provision = report({
+    added: 1,
+    failed: 1,
+    actionNeeded: 1,
+    items: [
+      {
+        id: "plugin:foo@bar",
+        category: "plugins",
+        label: "foo plugin",
+        action: "failed",
+        reason: "git clone timed out",
+      },
+      {
+        id: "cred:oai-jrv",
+        category: "credentials",
+        label: "oai-jrv",
+        action: "action-needed",
+        instanceName: "oai-jrv",
+        reason: "Sign in on the host",
+      },
+    ],
+  });
+  hostOpsStore.setState({
+    operations: {
+      beta: {
+        id: "op-report",
+        clientOperationId: "client-op-report",
+        kind: "provision",
+        state: "complete",
+        progress: [],
+        fetched: true,
+        result: { ok: false, message: "1 item failed" },
+        provision,
+      },
+    },
+  });
+
+  render(
+    <ProvisionDialog
+      row={row({ name: "beta", attached: true })}
+      initialView="operation"
+      onDeployHost={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  const failedRow = await screen.findByTestId("provision-report-item-plugin:foo@bar");
+  expect(within(failedRow).getByText("git clone timed out")).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: "Sign in on oai-jrv" }));
+  await waitFor(() =>
+    expect(forwarded(fake, "evener/auth/device/start")).toEqual([
+      { host: "beta", method: "evener/auth/device/start", params: { provider: "oai-jrv" } },
+    ]),
+  );
+  const signInDialog = await screen.findByRole("dialog", { name: "Sign in to oai-jrv on beta" });
+  await user.click(within(signInDialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sign in to oai-jrv on beta" })).toBeNull());
+
+  await user.click(screen.getByTestId("provision-retry-failed"));
+
+  const failedSwitch = await screen.findByRole("switch", { name: "foo plugin" });
+  await waitFor(() => expect(failedSwitch.getAttribute("aria-checked")).toBe("true"));
+  expect(screen.getByRole("switch", { name: "lunaroute provider" }).getAttribute("aria-checked")).toBe("false");
+
+  await user.click(screen.getByTestId("provision-submit"));
+  await waitFor(() => expect(runCalls(fake)).toHaveLength(1));
+  expect(runCalls(fake)[0]!.selections).toEqual([{ id: "plugin:foo@bar" }]);
+});
