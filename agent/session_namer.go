@@ -251,16 +251,23 @@ Rules:
   debugged.`
 
 func sessionNamerUserPrompt(source, text, currentTitle string) string {
+	currentTitle = strings.TrimSpace(currentTitle)
 	var label string
 	switch normalizeSessionNameSource(source) {
 	case sessionNameSourceCompaction:
 		label = "Use this compaction summary/checkpoint to refresh the session title. The title must still name the session's overarching goal, not the momentary activity. Keep the current title unless it no longer names the goal. Find the goal in the user's original request and the conversation timeline."
+		if currentTitle != "" {
+			// Some naming providers run in JSON mode without schema
+			// enforcement, so the reply contract must also travel in the
+			// prompt or the model cannot know the refresh schema's fields.
+			label += " Reply with JSON: {\"changed\": true|false, \"name\": \"\"}. Set \"changed\" to false and leave \"name\" empty when the current title still names the goal. Set \"changed\" to true and give a 2-6 word Title Case replacement in \"name\" only when the goal genuinely changed."
+		}
 	default:
 		label = "Use this initial user prompt to name the session"
 	}
 	prompt := label + ":\n\n"
-	if title := strings.TrimSpace(currentTitle); title != "" {
-		prompt += "Current title: " + title + "\n\n"
+	if currentTitle != "" {
+		prompt += "Current title: " + currentTitle + "\n\n"
 	}
 	return prompt + trimForSessionNamer(text)
 }
