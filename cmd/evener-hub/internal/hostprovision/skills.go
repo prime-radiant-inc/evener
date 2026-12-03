@@ -43,7 +43,8 @@ type SkillWrite struct {
 // matching agent/skill/candidate.go; symlinks inside a skill, special files,
 // oversized files, too many files, and paths deeper than MaxSkillDepth are
 // rejected for that skill only, with a warning, so one broken skill never
-// hides healthy siblings. Each digest covers the sorted (relPath, executable,
+// hides healthy siblings. .git directories and files are skipped so git-backed
+// local skills transfer without VCS metadata. Each digest covers the sorted (relPath, executable,
 // fileSHA256) tuples and is computed without returning file bodies.
 func ReadUserSkills(configRoot string) ([]LocalSkill, []string, error) {
 	root := filepath.Join(configRoot, "skills")
@@ -157,11 +158,20 @@ func readSkillTree(root string, withContent bool) ([]SkillFile, error) {
 	var files []SkillFile
 	var total int64
 	err := filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
+		if current == root {
 			return walkErr
 		}
-		if current == root {
+		// Skip .git directories and worktree/submodule .git files so git-backed
+		// local skills transfer cleanly without copying VCS metadata that would
+		// later trip containsGitMetadata on overwrite.
+		if filepath.Base(current) == ".git" {
+			if entry != nil && entry.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
+		}
+		if walkErr != nil {
+			return walkErr
 		}
 		rel, err := filepath.Rel(root, current)
 		if err != nil {

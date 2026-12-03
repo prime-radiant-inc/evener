@@ -31,31 +31,6 @@ func planItem(id string, category appwire.ProvisionCategory, label, kind string,
 	return item
 }
 
-// markAllRequiresUpgrade turns every item into a requires-upgrade row.
-func markAllRequiresUpgrade(items []appwire.ProvisionPlanItem) []appwire.ProvisionPlanItem {
-	for i := range items {
-		items[i] = markPlanRequiresUpgrade(items[i], provisionUpgradeReason)
-	}
-	return items
-}
-
-// provisionUpgradeReason is the default requires-upgrade reason: the attached
-// host predates the provisioning bundle.
-const provisionUpgradeReason = "the remote hub does not serve the host provisioning bundle; upgrade it to provision this item"
-
-// markPlanRequiresUpgrade turns an item into an unselectable requires-upgrade
-// row: the attached host predates the provisioning bundle, so the category
-// this item belongs to cannot be provisioned on it.
-func markPlanRequiresUpgrade(item appwire.ProvisionPlanItem, reason string) appwire.ProvisionPlanItem {
-	item.Action = appwire.ProvisionPlanRequiresUpgrade
-	item.DefaultSelected = false
-	item.CanSelect = false
-	item.CanOverwrite = false
-	item.DefaultOverwrite = false
-	item.Reason = reason
-	return item
-}
-
 // markPlanSkip turns an item into an unselectable skip carrying reason.
 func markPlanSkip(item appwire.ProvisionPlanItem, reason string) appwire.ProvisionPlanItem {
 	item.Action = appwire.ProvisionPlanSkip
@@ -304,7 +279,6 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds, 
 	}
 	seen := make(map[string]bool, len(names))
 	var items []appwire.ProvisionPlanItem
-	readFailure := inspect.readErrors[appwire.ProvisionCategoryCredentials]
 	unmatchedFailure := inspect.unmatchedCredErr
 	for _, name := range names {
 		key := strings.ToLower(name)
@@ -323,11 +297,6 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds, 
 		item := planItem("cred:"+name, appwire.ProvisionCategoryCredentials, name, string(kind), action)
 		if action == appwire.ProvisionPlanSkip {
 			item = markPlanSkip(item, "the stored value begins with a brace or bracket, so it cannot be told apart from a credential document and is never copied")
-			items = append(items, item)
-			continue
-		}
-		if readFailure != "" {
-			item = markPlanSkip(item, readFailure)
 			items = append(items, item)
 			continue
 		}
@@ -407,8 +376,6 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds, 
 		}
 		remoteEntry, matched := remote[key]
 		switch {
-		case readFailure != "":
-			item = markPlanSkip(item, readFailure)
 		case !matched && unmatchedFailure != "" && providerAdds[key] == "":
 			item = markPlanSkip(item, unmatchedFailure)
 		case matched && remoteEntry.AuthScheme == registry.AuthOAuthOpenAICodex:
@@ -424,8 +391,6 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds, 
 			}
 		case providerAdds[key] != "":
 			// This plan provisions the controller's Codex provider first.
-		case !inspect.supportsBundle:
-			item = markPlanRequiresUpgrade(item, "upgrade the remote hub to provision this custom Codex instance before signing in")
 		default:
 			item = markPlanSkip(item, "the host has no Codex instance for this name and this plan does not provision one")
 		}
@@ -548,8 +513,8 @@ func planPlugins(local planLocalState, inspect planInventory) []appwire.Provisio
 	for _, entry := range inspect.Plugins {
 		remotePlugins[entry.Plugin+"@"+entry.Marketplace] = entry
 	}
-	marketplacesErr := inspect.marketplacesErr
-	pluginsErr := inspect.readErrors[appwire.ProvisionCategoryPlugins]
+	marketplacesErr := inspect.categoryWarning("marketplaces:")
+	pluginsErr := inspect.categoryWarning("plugins:")
 
 	var items []appwire.ProvisionPlanItem
 	marketplaceAction := make(map[string]appwire.ProvisionPlanAction, len(local.marketplaces))
@@ -639,7 +604,7 @@ func planAgentsDoc(local planLocalState, inspect planInventory) []appwire.Provis
 	}
 	localDigest := hostprovision.SHA256Hex([]byte(local.agentsDoc.Content))
 	item := planItem("agents-doc", appwire.ProvisionCategoryAgentsDoc, "AGENTS.md", "", appwire.ProvisionPlanAdd)
-	if readFailure := inspect.readErrors[appwire.ProvisionCategoryAgentsDoc]; readFailure != "" {
+	if readFailure := inspect.categoryWarning("AGENTS.md:"); readFailure != "" {
 		return []appwire.ProvisionPlanItem{markPlanSkip(item, readFailure)}
 	}
 	switch {
@@ -726,13 +691,13 @@ func planLaunchDefaults(local planLocalState, inspect planInventory) []appwire.P
 	}
 	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(local.launch))
 	remote := appwire.LaunchConfigLayer{}
-	readFailure := inspect.readErrors[appwire.ProvisionCategoryLaunchDefaults]
+	readFailure := inspect.categoryWarning("launch.toml:")
 	if inspect.LaunchGlobal != nil {
 		remote = *inspect.LaunchGlobal
 	} else if readFailure == "" {
 		// A bundle inspector leaves LaunchGlobal unset when launch.toml does
 		// not parse; that is an unread layer, not an empty one.
-		readFailure = unreadLaunchReason(inspect.Warnings)
+		readFailure = "the host's launch.toml could not be read"
 	}
 	var items []appwire.ProvisionPlanItem
 	for _, field := range planLaunchFields {
@@ -809,17 +774,6 @@ func planLaunchPromptText(item appwire.ProvisionPlanItem, remoteMode string, loc
 		return markPlanUnchanged(item)
 	}
 	return markPlanConflict(item, "the host already sets a different value for this field")
-}
-
-// unreadLaunchReason names why the inventory carries no launch layer: the
-// inspector's own warning when it recorded one, else the general fact.
-func unreadLaunchReason(warnings []string) string {
-	for _, warning := range warnings {
-		if reason, ok := strings.CutPrefix(warning, "launch.toml:"); ok && strings.TrimSpace(reason) != "" {
-			return warning
-		}
-	}
-	return "the host's launch.toml could not be read"
 }
 
 // planLaunchEnv merges the portable env overlay key by key: keys the host does
@@ -954,9 +908,9 @@ func planUserFiles(local planLocalState, inspect planInventory) []appwire.Provis
 		commandEntries = append(commandEntries, planDigestEntry{label: command.Name, kind: "command", digest: command.SHA256})
 	}
 
-	items := planDigestItems(mcpEntries, digests(inspect.MCPServers), unread(inspect.mcpErr), "the host defines a different server under this name")
-	items = append(items, planDigestItems(skillEntries, digests(inspect.Skills), unread(inspect.skillsErr), "the host defines a different skill under this name")...)
-	items = append(items, planDigestItems(commandEntries, digests(inspect.Commands), unread(inspect.commandsErr), "the host defines a different command under this name")...)
+	items := planDigestItems(mcpEntries, digests(inspect.MCPServers), unread(inspect.categoryWarning("mcp.json:")), "the host defines a different server under this name")
+	items = append(items, planDigestItems(skillEntries, digests(inspect.Skills), unread(inspect.categoryWarning("skills:")), "the host defines a different skill under this name")...)
+	items = append(items, planDigestItems(commandEntries, digests(inspect.Commands), unread(inspect.categoryWarning("commands:")), "the host defines a different command under this name")...)
 	return items
 }
 

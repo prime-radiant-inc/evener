@@ -201,7 +201,12 @@ export function ProvisionDialog({
     for (const item of plan?.items ?? []) grouped.set(item.category, [...(grouped.get(item.category) ?? []), item]);
     return grouped;
   }, [plan]);
-  const canSubmit = planState?.phase === "planned" && !planState.submitting && plan?.attached && selections.length > 0;
+  const canSubmit =
+    planState?.phase === "planned" &&
+    !planState.submitting &&
+    plan?.attached &&
+    plan.remoteSupportsBundle &&
+    selections.length > 0;
   // One identity check serves both an acknowledged submission and a recovered
   // run: the tracked record must be a provision operation on this row's
   // incarnation, submitted under the plan's persisted client operation ID.
@@ -340,11 +345,9 @@ export function ProvisionDialog({
         </div>
       );
     }
-    const warnings = current.warnings ?? [];
-    const warningKeys = occurrenceKeys(warnings);
-    return (
-      <div className={CLASS.body}>
-        {!current.remoteSupportsBundle && (
+    if (!current.remoteSupportsBundle) {
+      return (
+        <div className={CLASS.body}>
           <InlineNotice
             tone="neutral"
             action={
@@ -353,10 +356,16 @@ export function ProvisionDialog({
               </Button>
             }
           >
-            {name} runs an older hub build. Deploy the latest build to provision providers and user files; credentials,
-            plugins, AGENTS.md, and launch defaults work now.
+            {name} runs an older hub build that must be upgraded before provisioning. Deploy the latest build to upgrade
+            it.
           </InlineNotice>
-        )}
+        </div>
+      );
+    }
+    const warnings = current.warnings ?? [];
+    const warningKeys = occurrenceKeys(warnings);
+    return (
+      <div className={CLASS.body}>
         {state.runRefusal !== null && <InlineNotice tone="danger">{state.runRefusal.message}</InlineNotice>}
         {warnings.length > 0 && (
           <InlineNotice tone="neutral" title="Inspection warnings" data-testid="provision-warnings">
@@ -449,6 +458,7 @@ export function ProvisionDialog({
     }
   }
   const provision = matchingOperation?.provision;
+  const hideSubmit = plan?.attached === true && !plan.remoteSupportsBundle;
   const footer = reporting ? (
     <div className={CLASS.footerActions}>
       {!activeOperation && provision !== undefined && provision.failed > 0 && (
@@ -466,9 +476,11 @@ export function ProvisionDialog({
       <Button variant="quiet" data-testid="provision-reinspect" onClick={reinspect} disabled={reinspectDisabled}>
         Re-inspect
       </Button>
-      <Button data-testid="provision-submit" onClick={submit} disabled={!canSubmit}>
-        Provision {name} ({selections.length} {selections.length === 1 ? "item" : "items"})
-      </Button>
+      {!hideSubmit && (
+        <Button data-testid="provision-submit" onClick={submit} disabled={!canSubmit}>
+          Provision {name} ({selections.length} {selections.length === 1 ? "item" : "items"})
+        </Button>
+      )}
     </div>
   );
   return (

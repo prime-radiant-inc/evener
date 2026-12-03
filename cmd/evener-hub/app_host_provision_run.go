@@ -98,8 +98,16 @@ func (p *hubHostProvisioner) Run(ctx context.Context, params appwire.HostProvisi
 		return appwire.HostProvisionRunResponse{}, appwire.StaleEntry(appwire.StaleEntryBindingGeneration, fmt.Sprintf(
 			"host %q's registration moved while this run was being resolved; retry", entry.Name))
 	}
-	if _, attached := p.hosts.attachedClient(entry); !attached {
+	client, attached := p.hosts.attachedClient(entry)
+	if !attached || client == nil {
 		return appwire.HostProvisionRunResponse{}, hostDetachedRefusal(entry.Name)
+	}
+	if p.hosts.cfg.handshake != nil {
+		if handshake, ok := p.hosts.cfg.handshake(entry.Name, client); ok && !handshake.Features.HostProvisionV1 {
+			return appwire.HostProvisionRunResponse{}, appwire.Conflict(fmt.Sprintf(
+				"host %q runs an older hub build that does not support provisioning; deploy the latest build to upgrade it before provisioning",
+				entry.Name))
+		}
 	}
 	if p.admin == nil {
 		return appwire.HostProvisionRunResponse{}, appwire.InternalError(
