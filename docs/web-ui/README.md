@@ -53,9 +53,10 @@ Design documentation for the web hub (`cmd/evener-hub`).
 
 ## Rail working indicator and row summaries
 
-A rail row spins its StatusDot's `--alive` ring for an active turn, a running
-background shell job (`running_job_count` above zero, which keeps an idle
-session spinning between turns), or a top-level row's live subagent tally.
+A rail row spins its StatusDot's `--alive` ring while its turn is active, while
+a background shell job still runs (`running_job_count` above zero, which keeps
+an idle session spinning between turns), or while a top-level row's live tally
+contains a running subagent.
 Failed is red; a pending question, approval, or restart need outranks work and
 shows the amber Needs-you dot, and a warning yields to work unless it also
 carries a question. A Live row's `RailWhy` line names a usage-limit wait, then
