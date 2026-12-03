@@ -14,3 +14,14 @@ export function filesFromClipboard(clipboardData: DataTransfer | null): File[] {
   }
   return files;
 }
+
+// A paste carrying files is an attachment paste: its text flavors describe
+// those files, not content to insert beside them. Both lists are consulted
+// because hosts disagree about which one carries a pasted file.
+export function hasClipboardFiles(clipboardData: DataTransfer | null): boolean {
+  if ((clipboardData?.files?.length ?? 0) > 0) return true;
+  for (const item of clipboardData?.items ?? []) {
+    if (item.kind === "file") return true;
+  }
+  return false;
+}
