@@ -112,7 +112,9 @@ import { RailTickProvider } from "./railNow";
 import { applyPending, buildPinSourceIndex, type PendingOp } from "./railPending";
 import {
   allRailProjects,
+  holdProjectRows,
   nonEmpty,
+  projectContinuationOffset,
   projectRootKey,
   projectRootKeyID,
   projectRootOrder,
@@ -677,6 +679,24 @@ function NavigationRail({
     shownLiveBands.current = shown;
     return shown;
   }, [currentLiveBands, dialogOpen]);
+  // A project's rows leave the loaded root when a refresh re-ranks them (a
+  // quiet session past the cutoff, a session that just finished work).
+  // Unmounting the row that owns an open dialog would close it under the
+  // reader, so the project lists hold their last rows the same way the bands do.
+  const shownProjects = useRef(resources);
+  const heldResources = useMemo(() => {
+    if (!dialogOpen) {
+      shownProjects.current = resources;
+      return resources;
+    }
+    const shown = shownProjects.current;
+    return {
+      ...resources,
+      projects: holdProjectRows(shown.projects, resources.projects),
+      testRuns: holdProjectRows(shown.testRuns, resources.testRuns),
+      archivedProjects: holdProjectRows(shown.archivedProjects, resources.archivedProjects),
+    };
+  }, [resources, dialogOpen]);
   useRailReveal({
     revealTarget,
     onRevealConsumed,
@@ -803,10 +823,21 @@ function NavigationRail({
       // The page continues the root the rail is rendering: while the preferred
       // order's root is still loading the rail shows the default order's rows,
       // and a page under the other order would not join them.
-      const order = projectRootOrder(load, page.projectKey, projectWireOrder);
+      let order = projectRootOrder(load, page.projectKey, projectWireOrder);
+      if (!order && projectWireOrder) {
+        // The reader asked for older rows while the preferred order's root was
+        // still arriving. Read that root and continue it: the sort-change effect
+        // already re-read the pages it could see, so a page fetched under the
+        // default order now would stay out of the ordered project.
+        await Promise.resolve(load.loadProject(page.projectKey, projectWireOrder)).catch(() => undefined);
+        order = projectRootOrder(navigationStore.getState(), page.projectKey, projectWireOrder);
+      }
+      const offset = order
+        ? projectContinuationOffset(navigationStore.getState(), page.projectKey, page.tier, order, page.offset)
+        : page.offset;
       await (order
-        ? load.loadProjectPage(page.projectKey, page.tier, page.offset, page.limit, order)
-        : load.loadProjectPage(page.projectKey, page.tier, page.offset, page.limit));
+        ? load.loadProjectPage(page.projectKey, page.tier, offset, page.limit, order)
+        : load.loadProjectPage(page.projectKey, page.tier, offset, page.limit));
       return;
     }
     if (page.section) {
@@ -1065,12 +1096,12 @@ function NavigationRail({
   }
 
   const pinSections = [...resources.pinSections].sort(comparePinSections);
-  const unarchived = [...resources.projects, ...resources.testRuns];
+  const unarchived = [...heldResources.projects, ...heldResources.testRuns];
   const archivedNodes: RailNode[] = [
     ...archivedProjectNodes(
-      resources.archivedProjects,
+      heldResources.archivedProjects,
       new Map(
-        resources.archivedProjects
+        heldResources.archivedProjects
           .filter((p) => resourceData(state, projectRootKey(p.key, projectWireOrder)))
           .map((p) => [p.key, p]),
       ),
@@ -1085,7 +1116,7 @@ function NavigationRail({
       ...catalogOverflowNode("catalog:archived_projects", "archived_projects", ov.remaining, ov.offset, ov.limit),
     );
   }
-  const projectsTier = projectsTierFor(groupingMode, resources.projects, displaySources, isExpanded, unreadOf);
+  const projectsTier = projectsTierFor(groupingMode, heldResources.projects, displaySources, isExpanded, unreadOf);
   const projectsSectionNodes = withCatalogOverflow(
     projectsTier.nodes,
     resources.catalogOverflow?.projects,
@@ -1179,7 +1210,7 @@ function NavigationRail({
   const visibleProjectsNodes = filterNodes(projectsSectionNodes);
   const visibleTestRunNodes = filterNodes(
     withCatalogOverflow(
-      projectNodes(resources.testRuns, isExpanded, displaySources, unreadOf),
+      projectNodes(heldResources.testRuns, isExpanded, displaySources, unreadOf),
       resources.catalogOverflow?.test_runs,
       "catalog:test_runs",
       "test_runs",

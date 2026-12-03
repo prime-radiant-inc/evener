@@ -15,7 +15,7 @@ import { type ArchivedList, archivedListKey } from "../../stores/archivedList";
 import { selectPinSections, selectProjectResource, selectRailModel } from "../../stores/navigation/selectors";
 import type { navigationStore } from "../../stores/navigation/store";
 import type { ProjectSessionOrderPref } from "../../stores/prefs";
-import type { RailProject, RailSession } from "./railNodes";
+import type { RailProject, RailSession, TreeTier } from "./railNodes";
 import type { RailResources } from "./railPending";
 
 type CatalogKind = keyof NavigationCatalogs;
@@ -193,6 +193,20 @@ export function compareProjectSessions(
   if (foldedTitle !== 0) return foldedTitle;
   if (a.title !== b.title) return a.title < b.title ? -1 : 1;
   return a.row_id.localeCompare(b.row_id);
+}
+
+/** Holds each project's last rendered rows while a row's own dialog is open: a
+ * refreshed root can re-rank a row out of the loaded set, and unmounting that
+ * row would close the dialog the reader is typing in. Rows the new read
+ * dropped join the end of the list until the dialog closes. */
+export function holdProjectRows(previous: readonly RailProject[], current: readonly RailProject[]): RailProject[] {
+  return current.map((project) => {
+    const before = previous.find((candidate) => candidate.key === project.key);
+    if (!before) return project;
+    const present = new Set(project.sessions.map((session) => session.ref));
+    const dropped = before.sessions.filter((session) => !present.has(session.ref));
+    return dropped.length === 0 ? project : { ...project, sessions: dedupeSessions([...project.sessions, ...dropped]) };
+  });
 }
 
 /** The order a project read asks the hub for, or "" for the default order.
@@ -441,6 +455,20 @@ export function projectRootOrder(
 ): ProjectSortKey | "" {
   const preferred = selectProjectResource(projectKey, wireSortKey || undefined)(state);
   return preferred && isGraphResource(preferred) ? wireSortKey : "";
+}
+/** The offset a project tier continues from under `wireSortKey`, or `fallback`
+ * while that order's root holds no rows to continue. */
+export function projectContinuationOffset(
+  state: ReturnType<typeof navigationStore.getState>,
+  projectKey: string,
+  tier: TreeTier,
+  wireSortKey: ProjectSortKey | "",
+  fallback: number,
+): number {
+  const ordered = railResources(state, { order: wireSortKey || "createdAt", wireSortKey });
+  const project = allRailProjects(ordered).find((candidate) => candidate.key === projectKey);
+  const offset = project?.nextOffsets?.[tier];
+  return typeof offset === "number" ? offset : fallback;
 }
 function projectsFor(
   state: ReturnType<typeof navigationStore.getState>,

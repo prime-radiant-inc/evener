@@ -566,6 +566,48 @@ describe("project session order", () => {
     }
   });
 
+  test("an overflow activation during a sort change continues the order the rail switches to", async () => {
+    prefsStore.setState({ projectSessionOrder: "createdAt" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    const loadProjectPage = vi.fn().mockResolvedValue(undefined);
+    // The preferred root arrives a row shorter than the default one, so its
+    // continuation is not the offset the overflow row was built against.
+    const preferred = projectRows("p", [older], 3, "lastActivity");
+    let release: () => void = () => undefined;
+    const arriving = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loadProject = vi.fn(() =>
+      arriving.then(() => {
+        act(() => {
+          navigationStore.setState((state) => ({
+            resources: new Map([...state.resources, [keyID(preferred.key), preferred]]),
+          }));
+        });
+        return preferred;
+      }),
+    );
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 4 }]),
+      projectRows("p", [newer, older], 2),
+    ]);
+    navigationStore.setState({ loadProject, loadProjectPage });
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+
+    act(() => prefsStore.setState({ projectSessionOrder: "lastActivity" }));
+    fireEvent.click(screen.getByText("+2 older"));
+    await act(async () => {
+      release();
+      await arriving;
+    });
+    await act(async () => undefined);
+
+    expect(loadProjectPage).toHaveBeenCalledTimes(1);
+    expect(loadProjectPage).toHaveBeenCalledWith("p", "current", 1, 2, "lastActivity");
+  });
+
   test("switching the order reorders a loaded project without refetching it", async () => {
     resetPrefsStoreForTests();
     const loadProject = vi.fn().mockResolvedValue(undefined);
@@ -2666,6 +2708,89 @@ describe("resource-backed Rail", () => {
       method: "evener/thread/name/set",
       params: { ref: "local:a", name: "Renamed" },
     });
+  });
+
+  test("a project row's open dialog survives the root dropping its row", async () => {
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    // The hub addresses each row's entity by its session identity, so a row
+    // that leaves the root keeps the entity key it had in the earlier read.
+    const digits: Record<string, string> = { busy: "2", renamed: "3", fresh: "4" };
+    const activityRoot = (rows: NavigationSessionSummary[]) => {
+      const key = { kind: "project", projectKey: "p", sortKey: "lastActivity" } as const;
+      const projectEntityKey = scopedEntityKey(key, "1");
+      const keyed = rows.map((row) => ({ row, key: scopedEntityKey(key, digits[row.session_id] ?? "9") }));
+      return normalizedResource(
+        key,
+        {
+          generation_id: "g1",
+          revision: 1,
+          key: "p",
+          current: { sessions: rows, remaining: 0 },
+          recent: { sessions: [], remaining: 0 },
+          archived: { sessions: [], remaining: 0 },
+          truncated: false,
+        },
+        {
+          metadata: { current_remaining: 0, recent_remaining: 0, archived_remaining: 0 },
+          entities: [
+            { key: projectEntityKey, kind: "project", value: { key: "p" } },
+            ...keyed.map((entry) => sessionEntity(entry.key, entry.row)),
+          ],
+          containers: [
+            {
+              key: navigationOwnedContainerKey(projectEntityKey, "current"),
+              owner: { kind: "entity" as const, entityKey: projectEntityKey, slot: "current" },
+              children: keyed.map((entry) => entry.key),
+            },
+            ...(["recent", "archived"] as const).map((slot) => ({
+              key: navigationOwnedContainerKey(projectEntityKey, slot),
+              owner: { kind: "entity" as const, entityKey: projectEntityKey, slot },
+              children: [],
+            })),
+            ...keyed.map((entry) => childContainer(entry.key)),
+          ],
+        },
+      );
+    };
+    const renamed = summary({
+      ref: "local:renamed",
+      session_id: "renamed",
+      title: "Rename me",
+      rename: true,
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    const busy = summary({
+      ref: "local:busy",
+      session_id: "busy",
+      title: "Busy row",
+      updated_at: "2026-12-01T00:00:00Z",
+    });
+    const fresh = summary({
+      ref: "local:fresh",
+      session_id: "fresh",
+      title: "Fresh row",
+      updated_at: "2026-12-02T00:00:00Z",
+    });
+    installState([catalogResource([{ key: "p", name: "Proj", session_count: 3 }]), activityRoot([busy, renamed])]);
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("button", { name: /actions for rename me/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed" } });
+
+    // A session below the cutoff finishes work and re-ranks the root, which
+    // drops the row being edited out of the loaded rows.
+    const reRanked = activityRoot([fresh, busy]);
+    act(() => {
+      navigationStore.setState((state) => ({
+        resources: new Map([...state.resources, [keyID(reRanked.key), reRanked]]),
+      }));
+    });
+
+    expect(screen.getByDisplayValue("Renamed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /actions for rename me/i })).not.toBeNull();
   });
   test("routes project favorite through the rendered project menu", async () => {
     const applyNavigationMutation = vi.fn().mockResolvedValue(undefined);

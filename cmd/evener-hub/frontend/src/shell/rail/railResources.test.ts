@@ -1,6 +1,12 @@
 import { describe, expect, test } from "vitest";
-import type { RailSession } from "./railNodes";
-import { compareProjectSessions, projectRootKeyID, projectRootOrder, projectWireSortKey } from "./railResources";
+import type { RailProject, RailSession } from "./railNodes";
+import {
+  compareProjectSessions,
+  holdProjectRows,
+  projectRootKeyID,
+  projectRootOrder,
+  projectWireSortKey,
+} from "./railResources";
 
 function row(overrides: Partial<RailSession>): RailSession {
   return {
@@ -113,5 +119,23 @@ describe("project wire sort key", () => {
     expect(projectRootOrder(stateWith(projectRootKeyID("p", "lastActivity")), "p", "lastActivity")).toBe(
       "lastActivity",
     );
+  });
+});
+
+describe("holding a project's rows while its dialog is open", () => {
+  const project = (key: string, rows: RailSession[]): RailProject =>
+    ({ key, name: key, session_count: rows.length, sessions: rows, loaded: true }) as RailProject;
+
+  test("keeps the row a refreshed root dropped, after the rows it kept", () => {
+    const edited = row({ ref: "local:edited", row_id: "navigation:local:edited" });
+    const kept = row({ ref: "local:kept", row_id: "navigation:local:kept" });
+    const held = holdProjectRows([project("p", [edited, kept])], [project("p", [kept])]);
+    expect(held[0]?.sessions.map((session) => session.ref)).toEqual(["local:kept", "local:edited"]);
+  });
+
+  test("leaves every project whose rows all survived untouched", () => {
+    const before = project("p", [row({})]);
+    const current = project("p", [row({})]);
+    expect(holdProjectRows([before], [current])[0]).toBe(current);
   });
 });
