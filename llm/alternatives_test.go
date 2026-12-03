@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/auth/githubcopilot"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -132,5 +134,45 @@ func TestAlternativeInstancesForModelModelRouteCredential(t *testing.T) {
 	}
 	if hits != 0 {
 		t.Fatalf("network requests = %d, want 0", hits)
+	}
+}
+
+// TestAlternativeInstancesForModelAuthoritativeRoster pins that an
+// account-owned roster decides membership: an instance whose cached roster
+// leaves the id out is not an alternative, even though its bundled catalog
+// still carries a row for it. A cached roster is required evidence, so an
+// authoritative instance without one is not suggested either.
+func TestAlternativeInstancesForModelAuthoritativeRoster(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	for _, instance := range []string{"work", "nolist"} {
+		if err := githubcopilot.SaveAuth(state, instance, githubcopilot.AuthRecord{
+			Instance: instance, Scheme: githubcopilot.AuthScheme, Version: 1,
+			AccessToken: "access", CopilotToken: "copilot", AccountID: "account-1",
+			ObtainedAt: time.Now().Add(-time.Hour), CopilotExpiry: time.Now().Add(24 * time.Hour),
+		}); err != nil {
+			t.Fatalf("SaveAuth: %v", err)
+		}
+	}
+	r, err := registry.Load(
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+		registry.WithNoUserLayer(),
+		registry.WithStateRoot(state),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"work":   {Base: "github-copilot", Models: map[string]registry.Model{"hidden-model": {}}},
+			"other":  {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"hidden-model": {}}},
+			"nolist": {Base: "github-copilot", Models: map[string]registry.Model{"hidden-model": {}}},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	r.ApplyLive("work", []registry.Model{{ID: "visible-model"}})
+
+	client := NewClient(WithRegistry(r))
+	if got, want := client.AlternativeInstancesForModel("hidden-model", ""), []string{"other"}; !slices.Equal(got, want) {
+		t.Fatalf("alternatives = %v, want %v", got, want)
 	}
 }

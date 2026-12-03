@@ -220,6 +220,9 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 		if err != nil || !resolvedHoldsCredential(res) {
 			continue
 		}
+		if reg.LiveListingAuthoritative(ref.Instance) && !cachedLiveListsModel(reg, ref.Instance, model) {
+			continue
+		}
 		out = append(out, ref.Instance)
 	}
 	sort.Strings(out)
@@ -230,6 +233,18 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 // sign-in material for the resolved route, or the route needs none.
 func resolvedHoldsCredential(res registry.Resolved) bool {
 	return res.Credential.Source != "none" || res.Transport.Auth == registry.AuthNone || res.Transport.Auth == registry.AuthOptionalBearer
+}
+
+// cachedLiveListsModel reports whether an instance's cached live roster shows
+// the model. An account-owned roster is the whole catalog, so a bundled row it
+// leaves out is not evidence that the account serves the id.
+func cachedLiveListsModel(reg *registry.Registry, instance, model string) bool {
+	for _, row := range reg.LiveModels(instance) {
+		if strings.EqualFold(row.ID, model) {
+			return true
+		}
+	}
+	return false
 }
 
 // ContinuationHasher returns the hasher for the client's state directory,
