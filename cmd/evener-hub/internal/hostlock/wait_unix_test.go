@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -68,20 +69,22 @@ func TestAcquireLockWaitFailsAfterDeadline(t *testing.T) {
 // instead of returning the previous poll's contention error.
 func TestAcquireLockWaitChecksOnceMoreAtDeadline(t *testing.T) {
 	t.Parallel()
-	path, holder := acquireHeld(t)
-	// The poll cadence is 25ms, so a 120ms budget puts the last scheduled poll
-	// at 100ms and leaves a 20ms window before the deadline. Release in the
-	// middle of that window.
-	go func() {
-		time.Sleep(110 * time.Millisecond)
-		holder()
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		path, holder := acquireHeld(t)
+		// The poll cadence is 25ms, so a 120ms budget puts the last scheduled
+		// poll at 100ms and leaves a 20ms window before the deadline. Release
+		// in the middle of that window on the bubble's fake clock.
+		go func() {
+			time.Sleep(110 * time.Millisecond)
+			holder()
+		}()
 
-	release, err := AcquireLockWait(context.Background(), path, 120*time.Millisecond)
-	if err != nil {
-		t.Fatalf("AcquireLockWait missed a lock released before its deadline: %v", err)
-	}
-	release()
+		release, err := AcquireLockWait(context.Background(), path, 120*time.Millisecond)
+		if err != nil {
+			t.Fatalf("AcquireLockWait missed a lock released before its deadline: %v", err)
+		}
+		release()
+	})
 }
 
 func TestAcquireLockWaitReturnsContextError(t *testing.T) {
