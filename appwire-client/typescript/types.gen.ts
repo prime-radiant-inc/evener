@@ -1387,6 +1387,11 @@ export interface FeatureSet {
    * it.
    */
   hostProvisionV1?: boolean;
+  /**
+   * NavigationProjectSort marks a hub that accepts NavigationReadParams
+   * SortKey on project and project_page reads.
+   */
+  navigationProjectSort?: boolean;
 }
 
 export interface FencingEpoch {
@@ -3078,6 +3083,14 @@ export interface NavigationReadParams {
   ref?: string;
   offset?: number;
   limit?: number;
+  /**
+   * SortKey names the order a project or project_page read serves its
+   * sessions in: "" (or "createdAt") is the default newest-created order,
+   * and "lastActivity" orders by the most recent activity. A hub that
+   * predates the feature refuses it, so a client sends it only when the
+   * hub advertises NavigationProjectSort.
+   */
+  sortKey?: string;
   base?: NavigationReadBase;
 }
 

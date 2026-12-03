@@ -5,6 +5,8 @@ import {
   quotaWaitRemainingMs,
   quotaWaitState,
   selectDisplaySources,
+  selectProjectPage,
+  selectProjectResource,
   selectSectionCanDemand,
   selectSectionRemaining,
   selectSources,
@@ -45,8 +47,38 @@ test.each([
     },
     "nav3/project_page///bm8tcHJvamVjdA/Y3VycmVudA/1/2/catalog/archived_projects",
   ],
+  [{ kind: "project", projectKey: "p", sortKey: "lastActivity" }, "nav3/project///cA//0/0/sort/lastActivity"],
+  [
+    { kind: "project_page", projectKey: "p", tier: "current", offset: 0, limit: 50, sortKey: "lastActivity" },
+    "nav3/project_page///cA/Y3VycmVudA/0/50/sort/lastActivity",
+  ],
 ] as const)("navigation view scope matches Go parity vector %#", (key, expected) => {
   expect(navigationViewScope(key as ResourceKey)).toBe(expected);
+});
+
+// A project read under the recent-activity order is its own resource: the
+// selector for that order finds it and the default order's selector does not,
+// so a page read under one order never answers the other.
+test("project selectors address the order they were asked for", () => {
+  const projectKey = { kind: "project", projectKey: "p", sortKey: "lastActivity" } as const;
+  const pageKey = {
+    kind: "project_page",
+    projectKey: "p",
+    tier: "current",
+    offset: 0,
+    limit: 50,
+    sortKey: "lastActivity",
+  } as const;
+  const state = {
+    resources: new Map([
+      [keyID(projectKey), { key: projectKey }],
+      [keyID(pageKey), { key: pageKey }],
+    ]),
+  } as unknown as NavigationStoreState;
+  expect(selectProjectResource("p", "lastActivity")(state)?.key).toEqual(projectKey);
+  expect(selectProjectResource("p")(state)).toBeUndefined();
+  expect(selectProjectPage("p", "current", 0, 50, "lastActivity")(state)?.key).toEqual(pageKey);
+  expect(selectProjectPage("p", "current")(state)).toBeUndefined();
 });
 
 // The tri-state view the pane's quota line reads: a recorded instant is one

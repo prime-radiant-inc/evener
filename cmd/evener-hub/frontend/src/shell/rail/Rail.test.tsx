@@ -377,6 +377,156 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Recent activity is opt-in: the rail joins a project's root rows and its
+// loaded pages, then orders the lot by the reader's choice. A hub without the
+// navigationProjectSort feature still gets the local order, and never sees a
+// sortKey it would reject.
+describe("project session order", () => {
+  const stamped = (sessionID: string, title: string, created: string, updated: string): NavigationSessionSummary =>
+    summary({ ref: `local:${sessionID}`, session_id: sessionID, title, created_at: created, updated_at: updated });
+  const older = stamped("old", "Older", "2026-01-01T00:00:00Z", "2026-11-10T00:00:00Z");
+  const middle = stamped("mid", "Middle", "2026-03-01T00:00:00Z", "2026-11-05T00:00:00Z");
+  const newer = stamped("new", "Newer", "2026-06-01T00:00:00Z", "2026-06-01T00:00:00Z");
+  const projectRows = (key: string, rows: NavigationSessionSummary[], remaining = 0) =>
+    resource(
+      { kind: "project", projectKey: key },
+      {
+        generation_id: "g1",
+        revision: 1,
+        key,
+        current: { sessions: rows, remaining },
+        recent: { sessions: [], remaining: 0 },
+        archived: { sessions: [], remaining: 0 },
+        truncated: false,
+      },
+    );
+  const pageRows = (projectKey: string, offset: number, rows: NavigationSessionSummary[], remaining = 0) =>
+    resource(
+      { kind: "project_page", projectKey, tier: "current", offset, limit: 50 },
+      {
+        generation_id: "g1",
+        revision: 1,
+        key: projectKey,
+        tier: "current",
+        offset,
+        sessions: rows,
+        remaining,
+        truncated: false,
+      },
+    );
+  const renderedRefs = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-session-ref]")].map((row) =>
+      row.getAttribute("data-session-ref"),
+    );
+
+  // The order is a preference the whole rail reads, so a test that leaves it
+  // on recent activity would reorder every later suite's rows. The rail goes
+  // first: a preference write under a mounted rail is a render outside act.
+  afterEach(() => {
+    cleanup();
+    resetPrefsStoreForTests();
+  });
+
+  test("recent activity reorders an already-loaded project locally", async () => {
+    resetPrefsStoreForTests();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 3 }]),
+      projectRows("p", [older, newer, middle]),
+    ]);
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    expect(renderedRefs()).toEqual(["local:old", "local:mid", "local:new"]);
+  });
+
+  test("recent activity orders rows loaded from a project page together with the root's", async () => {
+    resetPrefsStoreForTests();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    const rootRows = Array.from({ length: 50 }, (_, index) =>
+      stamped(`root-${index}`, `Root ${index}`, "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"),
+    );
+    const overflow = [
+      stamped("page-a", "Page A", "2026-02-01T00:00:00Z", "2026-12-02T00:00:00Z"),
+      stamped("page-b", "Page B", "2026-02-02T00:00:00Z", "2026-12-01T00:00:00Z"),
+    ];
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 52 }]),
+      projectRows("p", rootRows, 2),
+      pageRows("p", 50, overflow),
+    ]);
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    const refs = renderedRefs();
+    expect(refs).toHaveLength(52);
+    expect(refs.slice(0, 2)).toEqual(["local:page-a", "local:page-b"]);
+  });
+
+  test("a hub advertising navigationProjectSort loads the project under recent activity", async () => {
+    resetPrefsStoreForTests();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    const loadProject = vi.fn().mockResolvedValue(undefined);
+    installState([catalogResource([{ key: "p", name: "Proj", session_count: 1 }])]);
+    navigationStore.setState({ loadProject });
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    expect(loadProject).toHaveBeenCalledWith("p", "lastActivity");
+  });
+
+  test("an older hub keeps the default project read while the rail orders locally", async () => {
+    resetPrefsStoreForTests();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    const loadProject = vi.fn().mockResolvedValue(undefined);
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 3 }]),
+      projectRows("p", [older, newer, middle]),
+    ]);
+    navigationStore.setState({ loadProject });
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    expect(loadProject).not.toHaveBeenCalled();
+    expect(renderedRefs()).toEqual(["local:old", "local:mid", "local:new"]);
+  });
+
+  test("an expanded project already read under the default order still asks for recent activity", async () => {
+    resetPrefsStoreForTests();
+    prefsStore.setState({ projectSessionOrder: "lastActivity" });
+    connectionStore.setState({ features: { navigationProjectSort: true } as never });
+    const loadProject = vi.fn().mockResolvedValue(undefined);
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 3, default_expanded: true }]),
+      projectRows("p", [older, newer, middle]),
+    ]);
+    navigationStore.setState({ loadProject });
+    render(<Rail />);
+    await act(async () => undefined);
+    expect(loadProject).toHaveBeenCalledWith("p", "lastActivity");
+  });
+
+  test("switching the order reorders a loaded project without refetching it", async () => {
+    resetPrefsStoreForTests();
+    const loadProject = vi.fn().mockResolvedValue(undefined);
+    installState([
+      catalogResource([{ key: "p", name: "Proj", session_count: 3 }]),
+      projectRows("p", [older, newer, middle]),
+    ]);
+    navigationStore.setState({ loadProject });
+    render(<Rail />);
+    fireEvent.click(screen.getByText("Proj"));
+    await act(async () => undefined);
+    expect(renderedRefs()).toEqual(["local:new", "local:mid", "local:old"]);
+
+    act(() => prefsStore.setState({ projectSessionOrder: "lastActivity" }));
+
+    expect(renderedRefs()).toEqual(["local:old", "local:mid", "local:new"]);
+    expect(loadProject).not.toHaveBeenCalled();
+  });
+});
+
 describe("resource-backed Rail", () => {
   test("static section labels use the canonical eyebrow recipe without uppercasing authored pin names", () => {
     const name = "Research notes to revisit";

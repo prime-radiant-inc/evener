@@ -44,12 +44,14 @@ func (key navigationResourceKey) canonical() navigationResourceKey {
 	case navigationResourceProject:
 		canonical.ProjectKey = key.ProjectKey
 		canonical.Catalog = key.Catalog
+		canonical.SortKey = canonicalNavigationProjectSortKey(key.SortKey)
 	case navigationResourceProjectPage:
 		canonical.ProjectKey = key.ProjectKey
 		canonical.Catalog = key.Catalog
 		canonical.Tier = key.Tier
 		canonical.Offset = key.Offset
 		canonical.Limit = canonicalNavigationLimit(key.Limit, maxNavigationSectionRows)
+		canonical.SortKey = canonicalNavigationProjectSortKey(key.SortKey)
 	case navigationResourceLocation:
 		canonical.ID = key.ID
 	default:
@@ -84,6 +86,11 @@ func navigationViewScope(key navigationResourceKey) string {
 	// keeps the scope it always had.
 	if view.Catalog != "" {
 		scope += "/catalog/" + string(view.Catalog)
+	}
+	// Only a recent-activity read carries its order, so the default project
+	// scope stays byte-identical to what it always was.
+	if view.SortKey != "" {
+		scope += "/sort/" + view.SortKey
 	}
 	return scope
 }
@@ -133,13 +140,14 @@ func (key navigationResourceKey) String() string {
 		ProjectKey string                 `json:"project_key,omitempty"`
 		Catalog    navigationResourceKind `json:"catalog,omitempty"`
 		Tier       string                 `json:"tier,omitempty"`
+		SortKey    string                 `json:"sort_key,omitempty"`
 		Offset     uint32                 `json:"offset,omitempty"`
 		Limit      uint32                 `json:"limit,omitempty"`
 		Generation string                 `json:"generation"`
 		Revision   uint64                 `json:"revision"`
 	}{
 		Kind: key.Kind, ID: key.ID, SectionID: key.SectionID,
-		ProjectKey: key.ProjectKey, Catalog: key.Catalog, Tier: key.Tier, Offset: key.Offset,
+		ProjectKey: key.ProjectKey, Catalog: key.Catalog, Tier: key.Tier, SortKey: key.SortKey, Offset: key.Offset,
 		Limit: key.Limit, Generation: key.Generation, Revision: key.Revision,
 	}
 	encoded, _ := json.Marshal(identity)
@@ -148,4 +156,14 @@ func (key navigationResourceKey) String() string {
 
 func navigationETag(key navigationResourceKey, generation string, revision uint64) string {
 	return fmt.Sprintf(`W/"nav-%s-%x-%d"`, generation, sha256.Sum256([]byte(key.String())), revision)
+}
+
+// canonicalNavigationProjectSortKey collapses a project key's sortKey to the
+// empty default. Only "lastActivity" names a distinct order; "createdAt" and
+// an absent key are the same read.
+func canonicalNavigationProjectSortKey(value string) string {
+	if value == "lastActivity" {
+		return value
+	}
+	return ""
 }

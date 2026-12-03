@@ -91,6 +91,18 @@ func TestHubNavigationReadServesEveryResourceFamily(t *testing.T) {
 			wantEntities: 1,
 		},
 		{
+			name:         "project recent activity",
+			params:       appwire.NavigationReadParams{Resource: "project", ProjectKey: "p1", SortKey: "lastActivity"},
+			wantEntities: 2,
+		},
+		{
+			name: "project page recent activity",
+			params: appwire.NavigationReadParams{
+				Resource: "project_page", ProjectKey: "p1", Tier: "current", SortKey: "lastActivity",
+			},
+			wantEntities: 1,
+		},
+		{
 			name:         "location",
 			params:       appwire.NavigationReadParams{Resource: "location", Ref: navigationTestSessionID},
 			wantEntities: 1,
@@ -272,6 +284,26 @@ func TestHubNavigationReadNormalizesPagingAndRejectsInvalidCombinations(t *testi
 			name:   "location with malformed ref",
 			params: appwire.NavigationReadParams{Resource: "location", Ref: "not a ref"},
 		},
+		{
+			name:   "section with sort key",
+			params: appwire.NavigationReadParams{Resource: "section", Section: "live", SortKey: "lastActivity"},
+		},
+		{
+			name:   "catalog with sort key",
+			params: appwire.NavigationReadParams{Resource: "catalog", Catalog: "projects", SortKey: "lastActivity"},
+		},
+		{
+			name:   "manifest with sort key",
+			params: appwire.NavigationReadParams{Resource: "manifest", SortKey: "lastActivity"},
+		},
+		{
+			name:   "project with unknown sort key",
+			params: appwire.NavigationReadParams{Resource: "project", ProjectKey: "p1", SortKey: "recent"},
+		},
+		{
+			name:   "project page with unknown sort key",
+			params: appwire.NavigationReadParams{Resource: "project_page", ProjectKey: "p1", Tier: "current", SortKey: "recent"},
+		},
 	}
 	for _, tt := range invalid {
 		t.Run(tt.name, func(t *testing.T) {
@@ -291,6 +323,98 @@ func TestHubNavigationReadNormalizesPagingAndRejectsInvalidCombinations(t *testi
 			_, err := dispatchNavigationReadRaw(t, server, raw)
 			assertNavigationWireError(t, err, appwire.CodeInvalidParams, appwire.ErrorInvalidParams)
 		})
+	}
+}
+
+// Project and project-page reads accept an optional sortKey. "createdAt" is the
+// unchanged default and canonicalizes to the empty key, so the default request
+// and an explicit "createdAt" share one cache key, view scope, and ETag;
+// "lastActivity" is its own representation, scoped with /sort/lastActivity.
+func TestHubNavigationReadProjectSortKeyCanonicalizes(t *testing.T) {
+	tests := []struct {
+		name   string
+		params appwire.NavigationReadParams
+		want   navigationResourceKey
+	}{
+		{
+			name:   "project default",
+			params: appwire.NavigationReadParams{Resource: "project", ProjectKey: "p1"},
+			want:   navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"},
+		},
+		{
+			name:   "project explicit created",
+			params: appwire.NavigationReadParams{Resource: "project", ProjectKey: "p1", SortKey: "createdAt"},
+			want:   navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"},
+		},
+		{
+			name:   "project recent activity",
+			params: appwire.NavigationReadParams{Resource: "project", ProjectKey: "p1", SortKey: "lastActivity"},
+			want:   navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1", SortKey: "lastActivity"},
+		},
+		{
+			name:   "project page default",
+			params: appwire.NavigationReadParams{Resource: "project_page", ProjectKey: "p1", Tier: "current"},
+			want:   navigationResourceKey{Kind: navigationResourceProjectPage, ProjectKey: "p1", Tier: "current", Limit: maxNavigationSectionRows},
+		},
+		{
+			name:   "project page explicit created",
+			params: appwire.NavigationReadParams{Resource: "project_page", ProjectKey: "p1", Tier: "current", SortKey: "createdAt"},
+			want:   navigationResourceKey{Kind: navigationResourceProjectPage, ProjectKey: "p1", Tier: "current", Limit: maxNavigationSectionRows},
+		},
+		{
+			name:   "project page recent activity",
+			params: appwire.NavigationReadParams{Resource: "project_page", ProjectKey: "p1", Tier: "current", SortKey: "lastActivity"},
+			want:   navigationResourceKey{Kind: navigationResourceProjectPage, ProjectKey: "p1", Tier: "current", Limit: maxNavigationSectionRows, SortKey: "lastActivity"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := navigationReadKey(tt.params)
+			if err != nil {
+				t.Fatalf("navigationReadKey: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("key = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+
+	for _, resource := range []appwire.NavigationReadParams{
+		{Resource: "project", ProjectKey: "p1"},
+		{Resource: "project_page", ProjectKey: "p1", Tier: "current"},
+	} {
+		created := resource
+		created.SortKey = "createdAt"
+		def, err := navigationReadKey(resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		explicit, err := navigationReadKey(created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if explicit.String() != def.String() {
+			t.Errorf("%s createdAt key = %s, want default key %s", resource.Resource, explicit.String(), def.String())
+		}
+		if navigationViewScope(explicit) != navigationViewScope(def) {
+			t.Errorf("%s createdAt scope = %q, want default scope %q", resource.Resource, navigationViewScope(explicit), navigationViewScope(def))
+		}
+
+		recent := resource
+		recent.SortKey = "lastActivity"
+		lastActivity, err := navigationReadKey(recent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lastActivity.String() == def.String() {
+			t.Errorf("%s lastActivity key shares the default key %s", resource.Resource, def.String())
+		}
+		if !strings.HasSuffix(navigationViewScope(lastActivity), "/sort/lastActivity") {
+			t.Errorf("%s lastActivity scope = %q, want a /sort/lastActivity suffix", resource.Resource, navigationViewScope(lastActivity))
+		}
+		if !strings.Contains(lastActivity.String(), "sort_key") {
+			t.Errorf("%s lastActivity key = %s, want a sort_key field", resource.Resource, lastActivity.String())
+		}
 	}
 }
 

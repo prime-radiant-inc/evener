@@ -1,17 +1,20 @@
 import type { NavigationCatalogs, NavigationProjectSummary, NavigationSessionSummary } from "@evener/appwire-client";
 import { errorText } from "@evener/appwire-client";
 import {
+  hubTime,
   keyID,
   type NormalizedResource,
   navigationOwnedContainerKey,
   navigationRootContainerKey,
   nextNavigationOffset,
+  type ProjectSortKey,
   type ResourceKey,
   type ResourceState,
 } from "@evener/appwire-client/state/navigation";
 import { type ArchivedList, archivedListKey } from "../../stores/archivedList";
 import { selectPinSections, selectRailModel } from "../../stores/navigation/selectors";
 import type { navigationStore } from "../../stores/navigation/store";
+import type { ProjectSessionOrderPref } from "../../stores/prefs";
 import type { RailProject, RailSession } from "./railNodes";
 import type { RailResources } from "./railPending";
 
@@ -25,6 +28,7 @@ type ProjectPageDependency = Readonly<{
 type ProjectModelCacheEntry = Readonly<{
   root: object;
   pages: readonly ProjectPageDependency[];
+  order: ProjectSessionOrderPref;
   result: RailProject;
 }>;
 const projectModelCache = new WeakMap<object, ProjectModelCacheEntry>();
@@ -106,16 +110,24 @@ function returnedRootRows(resource: GraphResource, slot: string): number {
 // The tiers a project resource serves rows for. Archived rows come from the
 // project's archived list (withArchivedList), not from navigation.
 const PROJECT_TIERS = ["current", "recent"] as const;
+/** The canonical form of an order in a resource key: only recent activity is
+ * distinct, so the default is the absence of a sort key. */
+function canonicalSortKey(sortKey: ProjectSortKey | "" | undefined): ProjectSortKey | "" {
+  return sortKey === "lastActivity" ? "lastActivity" : "";
+}
 function projectPageStates(
   pages: ReadonlyMap<string, ResourceState>,
   projectKey: string,
+  sortKey: ProjectSortKey | "",
 ): Array<GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> }> {
   const tierOrder = { current: 0, recent: 1, archived: 2 } as const;
+  const order = canonicalSortKey(sortKey);
   return [...pages.values()]
     .filter(
       (state): state is GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> } =>
         state.key.kind === "project_page" &&
         state.key.projectKey === projectKey &&
+        (state.key.sortKey ?? "") === order &&
         state.data !== null &&
         isGraphResource(state) &&
         state.normalized.presence !== "gone",
@@ -135,29 +147,63 @@ function projectPageDependencies(states: readonly GraphResource[]): ProjectPageD
   });
 }
 
-function sessionCreatedAt(row: RailSession): number | undefined {
-  const stamp = row.created_at ?? row.updated_at;
-  const parsed = stamp ? Date.parse(stamp) : Number.NaN;
-  return Number.isNaN(parsed) ? undefined : parsed;
+function sessionOrderStamp(row: RailSession, mode: ProjectSessionOrderPref): number | undefined {
+  // Recent activity measures a row by when it was last worked on, and falls
+  // back to its creation time when the hub sent no update time; newest-created
+  // order is the mirror image. A hub that predates creation times keeps its
+  // rows ordered by whatever stamp it does send.
+  const stamp =
+    mode === "lastActivity"
+      ? (hubTime(row.updated_at) ?? hubTime(row.created_at))
+      : (hubTime(row.created_at) ?? hubTime(row.updated_at));
+  return stamp ?? undefined;
+}
+/** The created-at stamp the hub breaks equal activity ties with. */
+function createdOrderStamp(row: RailSession): number | undefined {
+  return hubTime(row.created_at) ?? hubTime(row.updated_at) ?? undefined;
+}
+/** Newest first, with rows that carry no readable stamp last. */
+function newestFirst(a: number | undefined, b: number | undefined): number {
+  if (a === b) return 0;
+  if (a === undefined) return 1;
+  if (b === undefined) return -1;
+  return b - a;
 }
 
-/** Orders a project's joined Current and Recent rows newest-created first,
- * matching the hub's project session comparator. A hub that predates
- * created_at falls back to updated_at. */
-export function compareProjectSessions(a: RailSession, b: RailSession): number {
-  const at = sessionCreatedAt(a);
-  const bt = sessionCreatedAt(b);
-  // Untimestamped rows form one class at the end; two of them keep their
-  // input order. Treating a row with one timestamped neighbour as equal to
-  // both would make the comparator non-transitive.
+/** Orders a project's joined Current and Recent rows under the reader's
+ * chosen order, matching the hub's project session comparator. */
+export function compareProjectSessions(
+  a: RailSession,
+  b: RailSession,
+  mode: ProjectSessionOrderPref = "createdAt",
+): number {
+  // The hub compares the chosen stamp, then newest creation, then the title,
+  // then the id (hubcore.ProjectSessionOrderLess). Rows that carry no readable
+  // stamp form one class at the end; two of them keep their input order, and
+  // treating a row with one timestamped neighbour as equal to both would make
+  // the comparator non-transitive.
+  const at = sessionOrderStamp(a, mode);
+  const bt = sessionOrderStamp(b, mode);
   if (at === undefined && bt === undefined) return 0;
-  if (at === undefined) return 1;
-  if (bt === undefined) return -1;
-  if (at !== bt) return bt - at;
+  const stamp = newestFirst(at, bt);
+  if (stamp !== 0) return stamp;
+  const created = newestFirst(createdOrderStamp(a), createdOrderStamp(b));
+  if (created !== 0) return created;
   const foldedTitle = a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
   if (foldedTitle !== 0) return foldedTitle;
   if (a.title !== b.title) return a.title < b.title ? -1 : 1;
   return a.row_id.localeCompare(b.row_id);
+}
+
+/** The order a project read asks the hub for, or "" for the default order.
+ * The reader's recent-activity choice only reaches the wire when the connected
+ * hub advertises it: an older hub refuses an unknown sortKey, while the rail's
+ * own ordering still applies locally. */
+export function projectWireSortKey(
+  order: ProjectSessionOrderPref,
+  hubSupportsProjectSort: boolean,
+): ProjectSortKey | "" {
+  return hubSupportsProjectSort && order === "lastActivity" ? "lastActivity" : "";
 }
 function sameProjectPageDependencies(
   left: readonly ProjectPageDependency[],
@@ -177,17 +223,21 @@ function cachedProject(
   summary: NavigationProjectSummary,
   root: object,
   pages: readonly ProjectPageDependency[],
+  order: ProjectSessionOrderPref,
 ): RailProject | undefined {
   const cached = projectModelCache.get(summary as object);
-  return cached?.root === root && sameProjectPageDependencies(cached.pages, pages) ? cached.result : undefined;
+  return cached?.root === root && cached.order === order && sameProjectPageDependencies(cached.pages, pages)
+    ? cached.result
+    : undefined;
 }
 function cacheProject(
   summary: NavigationProjectSummary,
   root: object,
   pages: readonly ProjectPageDependency[],
+  order: ProjectSessionOrderPref,
   result: RailProject,
 ): RailProject {
-  projectModelCache.set(summary as object, { root, pages, result });
+  projectModelCache.set(summary as object, { root, pages, order, result });
   return result;
 }
 interface LoadedSection {
@@ -267,12 +317,14 @@ function projectFromGraph(
   summary: NavigationProjectSummary,
   resource: GraphResource,
   pages: ReadonlyMap<string, ResourceState>,
+  order: ProjectSessionOrderPref,
 ): RailProject | null {
   const normalized = resource.normalized;
   if (normalized.presence === "gone") return null;
-  const allPageStates = projectPageStates(pages, summary.key);
+  const rootSortKey = resource.key.kind === "project" ? canonicalSortKey(resource.key.sortKey) : "";
+  const allPageStates = projectPageStates(pages, summary.key, rootSortKey);
   const pageDependencies = projectPageDependencies(allPageStates);
-  const cached = cachedProject(summary, normalized.graph as object, pageDependencies);
+  const cached = cachedProject(summary, normalized.graph as object, pageDependencies, order);
   if (cached) return cached;
   const projectEntity = [...normalized.graph.entities.values()].find(
     (entity) =>
@@ -312,8 +364,8 @@ function projectFromGraph(
     const metadataRemaining = metadata[`${tier}_remaining`];
     more[tier] = pageRemaining?.remaining ?? (typeof metadataRemaining === "number" ? metadataRemaining : 0);
   }
-  all.sort(compareProjectSessions);
-  return cacheProject(summary, normalized.graph as object, pageDependencies, {
+  all.sort((a, b) => compareProjectSessions(a, b, order));
+  return cacheProject(summary, normalized.graph as object, pageDependencies, order, {
     ...summary,
     loaded: true,
     sessions: all,
@@ -370,7 +422,32 @@ export function withArchivedLists(
     testRuns: apply(resources.testRuns, "test_runs"),
   };
 }
-function projectsFor(state: ReturnType<typeof navigationStore.getState>, catalog: CatalogKind): RailProject[] {
+/** The root resource a project is read under: the default key, or the
+ * recent-activity key when that order is in effect. */
+export function projectRootKey(projectKey: string, sortKey: ProjectSortKey | ""): ResourceKey {
+  return { kind: "project", projectKey, ...(sortKey === "lastActivity" ? { sortKey } : {}) };
+}
+/** The resource id a project root is stored under for `sortKey`. */
+export function projectRootKeyID(projectKey: string, sortKey: ProjectSortKey | ""): string {
+  return keyID(projectRootKey(projectKey, sortKey));
+}
+/** The order the project's rendered root was read under: the preferred order
+ * once its root has answered, otherwise the default root the rail fell back
+ * to. Pages and overflow requests continue that root, never the other one. */
+export function projectRootOrder(
+  state: ReturnType<typeof navigationStore.getState>,
+  projectKey: string,
+  wireSortKey: ProjectSortKey | "",
+): ProjectSortKey | "" {
+  const preferred = state.resources.get(projectRootKeyID(projectKey, wireSortKey));
+  return preferred && isGraphResource(preferred) ? wireSortKey : "";
+}
+function projectsFor(
+  state: ReturnType<typeof navigationStore.getState>,
+  catalog: CatalogKind,
+  order: ProjectSessionOrderPref,
+  wireSortKey: ProjectSortKey | "",
+): RailProject[] {
   const output: RailProject[] = [];
   const catalogResources = [...state.resources.values()]
     .filter(
@@ -395,9 +472,14 @@ function projectsFor(state: ReturnType<typeof navigationStore.getState>, catalog
     });
     for (const summary of summaries) {
       if (output.some((project) => project.key === summary.key)) continue;
-      const rootState = state.resources.get(keyID({ kind: "project", projectKey: summary.key }));
+      // A recent-activity order reads its own root resource. Until that read
+      // answers, the default order's root (already on screen) still supplies
+      // the rows, so switching the preference never blanks a project.
+      const rootState = state.resources.get(
+        projectRootKeyID(summary.key, projectRootOrder(state, summary.key, wireSortKey)),
+      );
       const graphProject =
-        rootState && isGraphResource(rootState) ? projectFromGraph(summary, rootState, state.resources) : null;
+        rootState && isGraphResource(rootState) ? projectFromGraph(summary, rootState, state.resources, order) : null;
       if (graphProject) {
         output.push(graphProject);
         continue;
@@ -437,7 +519,16 @@ function catalogOverflowFor(
     limit: pageKey.limit,
   };
 }
-export function railResources(state: ReturnType<typeof navigationStore.getState>): RailResources {
+export interface RailResourceOptions {
+  order?: ProjectSessionOrderPref;
+  wireSortKey?: ProjectSortKey | "";
+}
+export function railResources(
+  state: ReturnType<typeof navigationStore.getState>,
+  options: RailResourceOptions = {},
+): RailResources {
+  const order = options.order ?? "createdAt";
+  const wireSortKey = options.wireSortKey ?? "";
   const live = loadedSection(state, "live");
   const needsYou = loadedSection(state, "needs_you");
   const pinCatalog = [...state.resources.values()]
@@ -490,9 +581,9 @@ export function railResources(state: ReturnType<typeof navigationStore.getState>
     liveOverflow: { remaining: live.remaining, offset: live.offset, limit: live.limit },
     needsYouOverflow: { remaining: needsYou.remaining, offset: needsYou.offset, limit: needsYou.limit },
     pinSections,
-    projects: projectsFor(state, "projects"),
-    archivedProjects: projectsFor(state, "archived_projects").map(asArchivedProject),
-    testRuns: projectsFor(state, "test_runs"),
+    projects: projectsFor(state, "projects", order, wireSortKey),
+    archivedProjects: projectsFor(state, "archived_projects", order, wireSortKey).map(asArchivedProject),
+    testRuns: projectsFor(state, "test_runs", order, wireSortKey),
     catalogOverflow: {
       projects: catalogOverflowFor(state, "projects"),
       archived_projects: catalogOverflowFor(state, "archived_projects"),

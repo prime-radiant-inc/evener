@@ -98,6 +98,10 @@ export type NotificationsLoudScopePref = "asks" | "all";
 // control must unlock first.
 export type SidebarGroupingPref = "host-project" | "project-host";
 export type SessionListStylePref = "auto" | "flat" | "compact";
+// The order a project's session rows read in. "createdAt" (newest created
+// first) is the unchanged default; "lastActivity" orders by the most recent
+// activity, opt-in from Settings -> Appearance.
+export type ProjectSessionOrderPref = "createdAt" | "lastActivity";
 
 export function defaultSessionListStyle(layout: WebLayout): Exclude<SessionListStylePref, "auto"> {
   return layout === "desktop" || hasFineHoverPointer() ? "compact" : "flat";
@@ -111,6 +115,7 @@ export interface PrefsStoreState {
   overviewWidth: number;
   sidebarGrouping: SidebarGroupingPref;
   sessionListStyle: Record<WebLayout, SessionListStylePref>;
+  projectSessionOrder: ProjectSessionOrderPref;
   fontSize: FontSizePref;
   transcriptMeasure: TranscriptMeasurePref;
   // Composer prefs (Display section, parity-m7-settings.md §5). Field names
@@ -146,6 +151,7 @@ export interface PrefsStoreState {
   setOverviewWidth(value: number): void;
   setSidebarGrouping(value: SidebarGroupingPref): void;
   setSessionListStyle(layout: WebLayout, value: SessionListStylePref): void;
+  setProjectSessionOrder(value: ProjectSessionOrderPref): void;
   setFontSize(value: FontSizePref): void;
   setTranscriptMeasure(value: TranscriptMeasurePref): void;
   setEnterToSend(value: boolean): void;
@@ -402,6 +408,7 @@ const FONT_SIZE_VALUES: readonly FontSizePref[] = ["s", "m", "l", "xl"];
 const TRANSCRIPT_MEASURE_VALUES: readonly TranscriptMeasurePref[] = ["reading", "wide"];
 const LOUD_SCOPE_VALUES: readonly NotificationsLoudScopePref[] = ["asks", "all"];
 const SIDEBAR_GROUPING_VALUES: readonly SidebarGroupingPref[] = ["host-project", "project-host"];
+const PROJECT_SESSION_ORDER_VALUES: readonly ProjectSessionOrderPref[] = ["createdAt", "lastActivity"];
 
 function sessionListStyleKey(layout: WebLayout): string {
   return `sessionListStyle.${layout}`;
@@ -557,6 +564,7 @@ function loadInitialState(): Omit<
   | "setOverviewWidth"
   | "setSidebarGrouping"
   | "setSessionListStyle"
+  | "setProjectSessionOrder"
   | "setFontSize"
   | "setTranscriptMeasure"
   | "setEnterToSend"
@@ -586,6 +594,7 @@ function loadInitialState(): Omit<
       tablet: readSessionListStyle("tablet"),
       desktop: readSessionListStyle("desktop"),
     },
+    projectSessionOrder: readEnum("projectSessionOrder", PROJECT_SESSION_ORDER_VALUES, "createdAt"),
     fontSize,
     transcriptMeasure,
     enterToSend: readBool("enterToSend", false),
@@ -647,6 +656,11 @@ export const prefsStore = createStore<PrefsStoreState>((set) => ({
     if (value === "auto") removeRaw(key);
     else writeRaw(key, value);
     set((state) => ({ sessionListStyle: { ...state.sessionListStyle, [layout]: value } }));
+  },
+
+  setProjectSessionOrder(value) {
+    writeRaw("projectSessionOrder", value);
+    set({ projectSessionOrder: value });
   },
 
   setFontSize(value) {
