@@ -35,12 +35,13 @@ import (
 // LastTurnEndedAt turns a row Finished when a turn starts and ends between two
 // probes; ActiveTurnID and ActiveTurnStartedAt move when a turn starts or
 // settles; ProbeState moves when a local probe is retained or recovers;
-// CurrentModel is what a model switch moves.
+// CurrentModel is what a model switch moves; Manager is the role the row
+// marks.
 var rosterShownFields = []string{
 	"Status", "ActiveTurnID", "ActiveTurnStartedAt", "ProbeState", "Crashed", "PendingAsk", "PendingEscalation",
 	"PendingEscalations.EscalationID",
 	"PendingQuestion", "PendingAskState", "Failure",
-	"Capabilities", "CapabilitiesKnown",
+	"Capabilities", "CapabilitiesKnown", "Manager",
 	"RunningSubagentIDs", "RunningSubagentStates", "ChildWatches", "ChildQuotaWaits",
 	"RunningJobs.JobID", "RunningJobs.JobType", "RunningJobs.Status",
 	"RunningJobs.Command", "RunningJobs.Task", "RunningJobs.Reason", "RunningJobs.Intent",
@@ -60,14 +61,14 @@ var rosterShownFields = []string{
 // Entry is the rendezvous record and SessionID is the map key the fingerprint
 // already hashes. Activity's bars move every minute a session works, so
 // hashing them would broadcast an invalidation on every probe. Profile and
-// Project reach no row. Manager is read from the session, outside navigation.
+// Project reach no row.
 // RosterInstanceID belongs to remote Manager roster publications, not local probes.
 // The rest are the parts of a shown struct that no row
 // reads: an escalation card's body (the ID names the card), a job's exit and
 // provenance details, a task list's Remaining (its three counts determine it)
 // and a lifecycle's last retirement attempt.
 var rosterNotShownFields = []string{
-	"Entry", "SessionID", "RosterInstanceID", "Activity", "Profile", "Project", "Manager",
+	"Entry", "SessionID", "RosterInstanceID", "Activity", "Profile", "Project",
 	"PendingEscalations.ThreadID", "PendingEscalations.Ref", "PendingEscalations.Mode",
 	"PendingEscalations.Tool", "PendingEscalations.Kind", "PendingEscalations.DeniedPath", "PendingEscalations.RequestedPath",
 	"PendingEscalations.Command", "PendingEscalations.OutputSoFar", "PendingEscalations.PartiallyRan",

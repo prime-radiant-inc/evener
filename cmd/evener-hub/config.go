@@ -89,6 +89,12 @@ type Config struct {
 	// unlike the auto-upgrade interval, zero here is the documented kill
 	// switch, not a panic risk. Negative values are rejected at load.
 	DaemonIdleTimeout time.Duration `toml:"daemon_idle_timeout"`
+	// DaemonNice is the Unix scheduling niceness (0..19, default 0) the hub
+	// applies to every session daemon it spawns or resumes, and through it to
+	// the shells and builds those daemons start. A non-zero value only raises
+	// niceness, which needs no special privilege on Linux and macOS, so the
+	// loader accepts exactly that range and refuses anything outside it.
+	DaemonNice int `toml:"daemon_nice"`
 	// APILog is the hub's default for durable API-request logging on the
 	// evener serve daemons it spawns: true passes --api-log on, so every
 	// provider request and response body is recorded to the session's
@@ -122,6 +128,9 @@ type Config struct {
 }
 
 const (
+	// maxDaemonNice is the lowest scheduling priority (the highest niceness) an
+	// unprivileged hub can apply, and the top of the accepted daemon_nice range.
+	maxDaemonNice = 19
 	// DefaultHostProbeTimeout is the default deadline for one
 	// evener/host/running round trip. Ten seconds is generous for a loopback
 	// AppWire call proxied over the SSH bridge — the probe's own work is a
@@ -330,6 +339,9 @@ func decodeConfig(name, data string) (Config, error) {
 	cfg.Roots = normalizeMachineRoots(cfg.Roots)
 	if cfg.DaemonIdleTimeout < 0 {
 		return cfg, fmt.Errorf("daemon_idle_timeout must not be negative (got %v)", cfg.DaemonIdleTimeout)
+	}
+	if cfg.DaemonNice < 0 || cfg.DaemonNice > maxDaemonNice {
+		return cfg, fmt.Errorf("daemon_nice must be between 0 and %d (got %d)", maxDaemonNice, cfg.DaemonNice)
 	}
 	if err := validateHostConfigs(cfg.Hosts); err != nil {
 		return cfg, fmt.Errorf("validate hosts: %w", err)

@@ -161,14 +161,16 @@ Retained failed subagents remain in the web title context, phone activity histor
 and Agents/Subagents detail views without making a healthy parent look broken.
 
 The existing live compact navigation summary supplies running-subagent work.
-The web rail shows its Running spinner; the phone Board classifies the parent
-as Working, using its existing pulse meter in Live and static mark elsewhere.
-This applies to quiet parents and nonblocking warnings, including mixed running
-and failed children. A pending `ask_user` question owns the daemon's `awaiting`
-state; a pending approval is a separate reason to show Needs you. Both the web
-rail and the phone Board treat legacy or remote `awaiting` without `askPending`
-or a pending approval as Idle, while running children still make the parent
-Working.
+The web rail shows the StatusDot's spinning `--alive` green ring, while the
+phone Board classifies the parent as Working with its existing pulse meter in
+Live and static mark elsewhere. A rail row works while its turn is active,
+while `running_job_count` is above zero between turns, or while a top-level
+row's live tally has a running subagent. This applies to quiet parents and
+nonblocking warnings, including mixed running and failed children.
+A pending `ask_user` question owns the daemon's `awaiting` state; a pending
+approval is a separate reason to show Needs you. Both the web rail and the
+phone Board treat legacy or remote `awaiting` without `askPending` or a
+pending approval as Idle, while running children still make the parent Working.
 Warnings carrying a question or approval remain attention states. Own failure,
 restart-required and existing unavailable-session presentations remain unchanged.
 Background attention paused by a permanent provider failure is not live work
@@ -205,6 +207,17 @@ the last running child settles, each client resumes its normal parent-state and
 quiet/completion presentation, even with retained failures. Refresh and reconnect
 apply the same rule to newly delivered summaries without clearing failure history
 or changing session lifecycle state.
+
+A failed session shows the red failed marker. A pending question, a pending
+approval, and a restart requirement outrank work and show the amber Needs-you
+dot. A warning keeps that dot while no work runs and yields to work unless it
+also blocks on a question. A Live row's second line (`RailWhy`) names a
+usage-limit wait first, then a working row's running subagents, running job
+intent or command. A working row with none of those details omits the status
+text (it can still show a host cue); a Needs-you row keeps its attention reason.
+The title HoverCard's detail line names a pending question, approval, or failure
+title, then, while the session is idle or ended, `last_message`: the opening of
+the last agent message, including a reply to a background job notification.
 
 The phone's [alert feed](../../mobile-native/src/alerts/alertEvents.ts) follows
 Board bands. A new nonblocking Warning waits while live children run. A warning

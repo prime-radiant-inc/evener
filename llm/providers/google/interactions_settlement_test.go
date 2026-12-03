@@ -875,6 +875,76 @@ func TestInteraction_StatusAndErrorClassification(t *testing.T) {
 		}
 	})
 
+	t.Run("step RPC RESOURCE_EXHAUSTED quota classification", func(t *testing.T) {
+		const (
+			genericMessage = "Resource has been exhausted (e.g. check quota)."
+			quotaZero      = `[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaValue":"0"}]}]`
+			quotaSixty     = `[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaValue":"60"}]}]`
+		)
+		stepErrorBody := func(status, message, details string) []byte {
+			base := `{"id":"int_step_quota","model":"gemini-4-neon","status":"` + status + `","steps":[{"type":"model_output","error":{"code":8,"message":"` + message + `"`
+			if details != "" {
+				base += `,"details":` + details
+			}
+			return []byte(base + `}}]}`)
+		}
+
+		for _, tc := range []struct {
+			name      string
+			status    string
+			message   string
+			details   string
+			wantKind  llm.ErrorKind
+			wantRetry bool
+		}{
+			{"zero quota detail is an exhausted allowance", "completed", genericMessage, quotaZero, llm.KindQuotaExceeded, false},
+			{"nonzero quota detail stays retryable", "completed", genericMessage, quotaSixty, llm.KindRateLimit, true},
+			{"no details stays retryable", "completed", genericMessage, "", llm.KindRateLimit, true},
+			{"spent quota prose is an exhausted allowance", "completed", "You exceeded your current quota, please check your plan and billing details.", "", llm.KindQuotaExceeded, false},
+			{"zero limit prose is an exhausted allowance", "completed", "Quota exceeded for quota metric 'generate content requests' and limit: 0", "", llm.KindQuotaExceeded, false},
+			{"terminal zero quota keeps its classification", "budget_exceeded", genericMessage, quotaZero, llm.KindQuotaExceeded, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := stepErrorBody(tc.status, tc.message, tc.details)
+				_, err := fromInteraction(decodeJSONForTest(t, body), "gemini-4-neon", body, "gemini-prod", "gemini-4-neon")
+				if err == nil {
+					t.Fatal("expected a terminal error, got none")
+				}
+				if tc.status == "budget_exceeded" && !errors.Is(err, ErrTerminalStatusStepFailure) {
+					t.Fatalf("err = %T %v, want ErrTerminalStatusStepFailure", err, err)
+				}
+				var le llm.Error
+				if !errors.As(err, &le) {
+					t.Fatalf("settled error is not a typed llm.Error: %T %v", err, err)
+				}
+				wantStatus := http.StatusTooManyRequests
+				if tc.status == "budget_exceeded" {
+					// The shared terminal sentinel reports no HTTP status.
+					wantStatus = 0
+				}
+				if le.StatusCode() != wantStatus {
+					t.Fatalf("StatusCode = %d, want %d: %v", le.StatusCode(), wantStatus, err)
+				}
+				if got := llm.Kind(err); got != tc.wantKind {
+					t.Fatalf("Kind = %v, want %v: %v", got, tc.wantKind, err)
+				}
+				if got := le.Retryable(); got != tc.wantRetry {
+					t.Fatalf("Retryable = %v, want %v: %v", got, tc.wantRetry, err)
+				}
+				wantClass := llm.ErrorClassPermanent
+				if tc.wantRetry {
+					wantClass = llm.ErrorClassRetryable
+				}
+				if got := llm.Classify(err); got != wantClass {
+					t.Fatalf("Classify = %v, want %v: %v", got, wantClass, err)
+				}
+				if _, ok := llm.UsageLimitResetAt(err); ok {
+					t.Fatalf("UsageLimitResetAt = true, want no reset instant: %v", err)
+				}
+			})
+		}
+	})
+
 	t.Run("queued/in_progress and missing/unknown status and media-only output", func(t *testing.T) {
 		for _, status := range []string{"queued", "in_progress"} {
 			body := []byte(`{"id":"int_p","model":"gemini-4-neon","status":"` + status + `"}`)

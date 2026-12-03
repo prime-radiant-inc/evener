@@ -287,6 +287,7 @@ field is absent.
 | Field | Default | Effect |
 | --- | --- | --- |
 | `daemon_idle_timeout` | `"1h"` | Idle retirement interval; `"0s"` disables it. See above. |
+| `daemon_nice` | `0` | Unix scheduling niceness from `0` to `19` for every session daemon the hub spawns or resumes, inherited by the shells and builds those daemons start. Unix only; a value the hub cannot apply logs a warning and the daemon starts at the hub's priority. |
 | `plugin_auto_upgrade` | `true` | Master switch for the background plugin upgrade daemon. A plugin still opts in individually. |
 | `plugin_auto_upgrade_interval` | `"12h"` | How often marketplaces refresh and opted-in plugins are re-checked. |
 | `host_probe_timeout` | `"10s"` | Deadline for one remote-host health probe; also bounds how long a hung remote holds a deploy gate. |

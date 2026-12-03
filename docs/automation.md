@@ -118,7 +118,10 @@ remain ordinary without migration.
 
 The daemon reports `thread.evener.manager`, and the hub reads that projection
 rather than storing a separate preference. Web **Session Details** and native
-**Session Info** show a read-only Manager indication. Normal refresh preserves
+**Session Info** show a read-only Manager indication. Navigation summaries
+carry the same bit, so rail session rows mark a Manager with a Manager chip at
+every list density, and the row hover card lists `Role: Manager` unless the
+viewport is too short to show the role. Normal refresh preserves
 loaded history pages when their source identity still matches, and preserves
 unsent input. Reconnect may replace stale pages with the latest authoritative
 window.

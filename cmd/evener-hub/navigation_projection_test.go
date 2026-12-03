@@ -106,6 +106,65 @@ func TestPinSectionRowCarriesTheArchivedFlag(t *testing.T) {
 	}
 }
 
+// A session's immutable Manager role rides its navigation row: a live session
+// takes it from its daemon's probe, an ended or resumed one from its saved
+// meta, and an ordinary session omits it. The cleared row models the meta a
+// Clear leaves behind, which still carries the bit; a fork starts with its own
+// false bit.
+func TestNavigationProjectionCarriesManagerRole(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	metas := []schema.SessionMeta{
+		{ID: "live-manager", Name: "Live Manager", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
+		{ID: "resumed-manager", Name: "Resumed Manager", Manager: true, CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
+		{ID: "cleared-manager", Name: "Cleared Manager", Manager: true, CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
+		{ID: "ordinary", Name: "Ordinary", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
+		{ID: "fork", Name: "Fork", ParentSessionID: "cleared-manager", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
+	}
+	live := []hubcore.LiveEntry{
+		{SessionID: "live-manager", Manager: true, Status: "idle", Entry: rendezvous.Entry{SessionID: "live-manager", StartedAt: now}},
+		// Registered before its first probe: the rendezvous entry carries no
+		// answer yet, so the saved meta keeps the resumed Manager marked.
+		{SessionID: "resumed-manager", Status: "idle", Entry: rendezvous.Entry{SessionID: "resumed-manager", StartedAt: now}},
+		{SessionID: "ordinary", Status: "idle", Entry: rendezvous.Entry{SessionID: "ordinary", StartedAt: now}},
+	}
+	tree := hubcore.BuildTreeAt(metas, live, nil, now, map[string]identifier.Project{"/w": {ID: "project", CanonicalPath: "/w"}})
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation",
+		Revision:     1,
+		Tree:         tree,
+		LiveEntries:  live,
+		Live:         map[string]bool{"live-manager": true, "resumed-manager": true, "ordinary": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range []struct {
+		ref     string
+		manager bool
+	}{
+		{"local:live-manager", true},
+		{"local:resumed-manager", true},
+		{"local:cleared-manager", true},
+		{"local:ordinary", false},
+		{"local:fork", false},
+	} {
+		location, ok := projection.Location(testCase.ref)
+		if !ok || location.Session == nil {
+			t.Fatalf("%s: location missing", testCase.ref)
+		}
+		if location.Session.Manager != testCase.manager {
+			t.Errorf("%s: manager = %t, want %t", testCase.ref, location.Session.Manager, testCase.manager)
+		}
+		raw, err := json.Marshal(location.Session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(raw), `"manager":`); got != testCase.manager {
+			t.Errorf("%s: wire manager present = %t, want %t: %s", testCase.ref, got, testCase.manager, raw)
+		}
+	}
+}
+
 func TestNavigationSectionFlattensDeepTrees(t *testing.T) {
 	// A 40-deep subagent chain no longer costs the list anything: the row is
 	// flat, and the tree arrives through the per-session location instead.

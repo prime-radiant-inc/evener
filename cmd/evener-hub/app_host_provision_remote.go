@@ -566,3 +566,62 @@ func estimateApplyConfigBytes(params appwire.HostProvisionApplyConfigParams) int
 	}
 	return total
 }
+
+// provisionAuthSummaries converts an instance listing into the credential
+// summaries the bundle inventory compares against. Every listed instance is
+// one, and so is every implicit provider the listing advertises: the host
+// resolves that provider id without an authored entry, which is the same
+// fallback the credential push matches on (ProviderDescriptor.Implicit). An
+// explicit instance row wins over the provider descriptor for the same id.
+func provisionAuthSummaries(listing appwire.InstanceListResponse) []appwire.ProvisionAuthSummary {
+	summaries := make([]appwire.ProvisionAuthSummary, 0, len(listing.Instances)+len(listing.AvailableProviders))
+	seen := make(map[string]bool, len(listing.Instances))
+	for _, entry := range listing.Instances {
+		seen[strings.ToLower(strings.TrimSpace(entry.Name))] = true
+		activeSource := entry.ActiveSource
+		if entry.Implicit && activeSource == "none" && strings.TrimSpace(entry.BaseURL) == "" &&
+			(entry.Auth == registry.AuthNone || entry.Auth == registry.AuthOptionalBearer) {
+			// A keyless instance without a destination is not live: the
+			// merge only protects an instance whose BaseURL resolves.
+			activeSource = ""
+		}
+		summaries = append(summaries, appwire.ProvisionAuthSummary{
+			Instance:       entry.Name,
+			Implicit:       entry.Implicit,
+			AuthScheme:     entry.Auth,
+			ActiveSource:   activeSource,
+			HasStoredFile:  entry.HasStoredFile,
+			HasStoredOAuth: entry.HasStoredOAuth,
+			ConfigRevision: entry.ConfigRevision,
+		})
+	}
+	for _, provider := range listing.AvailableProviders {
+		if !provider.Implicit {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(provider.ID))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		summary := appwire.ProvisionAuthSummary{
+			Instance:   provider.ID,
+			Implicit:   true,
+			AuthScheme: provider.Auth,
+		}
+		if setup := provider.Setup; setup != nil {
+			summary.AuthScheme = setup.Auth
+			summary.ActiveSource = setup.ActiveSource
+			if summary.ActiveSource == "none" {
+				// Setup-only entries describe a provider the host advertises
+				// without an instance; that is not a live keyless resolution.
+				summary.ActiveSource = ""
+			}
+			summary.HasStoredFile = setup.HasStoredFile
+			summary.HasStoredOAuth = setup.HasStoredOAuth
+			summary.ConfigRevision = setup.ConfigRevision
+		}
+		summaries = append(summaries, summary)
+	}
+	return summaries
+}

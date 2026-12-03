@@ -27,10 +27,11 @@ import (
 // runs; CreatedAt and UpdatedAt order and age the row; TurnCount and
 // AcceptedInputTurns decide dormancy; Model, LastMessage and LastTurnEndedAt are
 // row facts for an ended session; ObservedBy re-saves without moving UpdatedAt;
-// JobTreeRootSessionID feeds the restart-required ownership walk.
+// Manager is the role the row marks; JobTreeRootSessionID feeds the
+// restart-required ownership walk.
 var shownMetaFields = []string{
 	"ID", "Name", "OriginalPrompt", "ForkLabel", "ParentSessionID", "IsSubagent",
-	"Origin", "Model", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
+	"Origin", "Model", "Manager", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
 	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
 	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "JobTreeRootSessionID",
@@ -40,9 +41,6 @@ var shownMetaFields = []string{
 // SessionMeta field on neither list fails TestShownMetaFieldsCoverSessionMeta,
 // which is what forces the next added field to be classified.
 var notShownMetaFields = []string{
-	// Manager is the session's start-time property; the projected thread
-	// carries it, no navigation row does.
-	"Manager",
 	"ProfileID", "CheapModel", "VisionModel", "Config", "Revision",
 	"TurnBudgetWarningEmitted", "LastInputTokens", "LastInputMeasuredLen", "LastInputAnchor", "LastInputTarget",
 	"ContextWindow", "ContextWindowSource", "NameSource", "NameUpdatedAt",

@@ -97,3 +97,26 @@ func TestAppThreadTreeEntries_NoParentLeavesDivergenceTurnZero(t *testing.T) {
 		t.Fatalf("DivergenceTurn=%d should be 0 for a thread with no parent (not a fork)", meta.DivergenceTurn)
 	}
 }
+
+// TestAppThreadTreeEntries_CopiesManagerRole pins issue #8279's saved remote
+// half: a remote thread's Manager bit must reach the synthesized metadata, or
+// an ended or offline host's last-known row loses the badge its live row
+// showed.
+func TestAppThreadTreeEntries_CopiesManagerRole(t *testing.T) {
+	thread := appwire.Thread{
+		Source:    "remote",
+		ID:        "manager-thread-1",
+		SessionID: "manager-session-1",
+		Evener: appwire.EvenerThread{
+			Ref:     "remote:manager-thread-1",
+			Manager: true,
+		},
+	}
+	meta, _, ok := appThreadTreeEntries(thread)
+	if !ok {
+		t.Fatalf("appThreadTreeEntries returned ok=false for a thread with a valid ref")
+	}
+	if !meta.Manager {
+		t.Fatal("a remote Manager's saved row loses the role: the synthesized meta does not carry Evener.Manager")
+	}
+}
