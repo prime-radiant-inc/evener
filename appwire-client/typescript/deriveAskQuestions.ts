@@ -157,7 +157,7 @@ function refsForItem(item: ItemModel): AskQuestionRef[] {
         question,
         options: (q.optionLabels ?? []).map((label, index) => ({
           label,
-          detail: q.optionDetails?.[index] ?? "",
+          description: q.optionDetails?.[index] ?? "",
         })),
         multiSelect: q.multiSelect === true,
         why: q.why,

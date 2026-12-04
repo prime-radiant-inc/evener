@@ -211,7 +211,7 @@ func (s *Session) appendAskPendingLocked(parsed []askQuestion, argsJSON []byte, 
 				if j < len(bounded.Options) && bounded.Options[j] != appwire.Excerpt(option.Label, utf8.RuneCountInString(option.Label)+1) {
 					truncated = true
 				}
-				complete = complete && option.Detail == "" && !option.Recommended
+				complete = complete && option.Description == "" && !option.Recommended
 			}
 			complete = complete && !truncated
 			parsed[i].Complete, parsed[i].Truncated = &complete, &truncated
@@ -309,7 +309,7 @@ func (s *Session) clearAskPendingResolutionLocked(resolution *schema.AskResoluti
 // PendingAskArguments returns each pending ask_user call's own arguments —
 // already normalized, one entry per call, in call order — for an external
 // ask-responder that needs the full question detail (options and their
-// detail text) a live call carried. Session.Events() drops on a full buffer
+// description text) a live call carried. Session.Events() drops on a full buffer
 // (session_events.go); this reads durable session state instead, so a
 // caller for whom missing a call would leave state permanently wrong (a
 // real pending question it never answers) cannot miss one. Each entry
@@ -475,7 +475,7 @@ func parseAskQuestions(args map[string]any) ([]askQuestion, error) {
 // ParseAskUserCallArguments parses one ask_user call's arguments, as the
 // session records them for PendingAskArguments (already normalized; parsing
 // them again is a no-op), into its full questions, including each
-// option's detail text. It accepts both the batch ("questions") and
+// option's description text. It accepts both the batch ("questions") and
 // shorthand ("question"+"options") forms via tool.NormalizeAskUserArgs, the same
 // normalization the live tool call goes through, and applies
 // parseAskQuestions' same semantic checks (unique labels, at most one
@@ -501,7 +501,7 @@ func ParseAskUserCallArguments(argsJSON []byte) ([]schema.AskUserQuestion, error
 
 func projectAskUserQuestions(normalized map[string]any, parsed []askQuestion) []schema.AskUserQuestion {
 	// parseAskQuestions checked semantics and carries header, question, and
-	// labels; the optional fields (detail, recommended, multi_select, why,
+	// labels; the optional fields (description, recommended, multi_select, why,
 	// if_unanswered) are read from the same normalized call.
 	raw, _ := normalized["questions"].([]any)
 	out := make([]schema.AskUserQuestion, 0, len(parsed))
@@ -517,9 +517,14 @@ func projectAskUserQuestions(normalized map[string]any, parsed []askQuestion) []
 			if j < len(rawOpts) {
 				om, _ = rawOpts[j].(map[string]any)
 			}
-			detail, _ := om["detail"].(string)
+			// Options recorded before the 2026-12-04 rename carry the old `detail`
+			// key; the canonical `description` wins whenever it is a string.
+			description, hasDescription := om["description"].(string)
+			if !hasDescription {
+				description, _ = om["detail"].(string)
+			}
 			recommended, _ := om["recommended"].(bool)
-			options = append(options, schema.AskUserOption{Label: label, Detail: detail, Recommended: recommended})
+			options = append(options, schema.AskUserOption{Label: label, Description: description, Recommended: recommended})
 		}
 		multiSelect, _ := qm["multi_select"].(bool)
 		why, _ := qm["why"].(string)

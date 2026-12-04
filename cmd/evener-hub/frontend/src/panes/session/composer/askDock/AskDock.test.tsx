@@ -188,8 +188,8 @@ test("shows an N of M answered footer count that updates as questions are answer
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   const twoQuestions = [
-    { header: "First", question: "q1", options: [{ label: "a", detail: "b" }] },
-    { header: "Second", question: "q2", options: [{ label: "c", detail: "d" }] },
+    { header: "First", question: "q1", options: [{ label: "a", description: "b" }] },
+    { header: "Second", question: "q2", options: [{ label: "c", description: "d" }] },
   ];
   fake.on("thread/read", () => readResponse("ref_a"));
   await threadsStore.getState().ensureThread("ref_a");
@@ -288,7 +288,7 @@ test("does not steal focus from an in-progress answer when a later ask_user call
 
   await act(async () => {
     ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", [
-      { header: "Second", question: "q2", options: [{ label: "x", detail: "y" }] },
+      { header: "Second", question: "q2", options: [{ label: "x", description: "y" }] },
     ]);
   });
 
@@ -335,8 +335,8 @@ test("has no residual askDockStore state for this ref after the batch settles an
 // --- kata 99yf: one question on screen at a time, behind a tab strip ------
 
 const TWO_QUESTIONS = [
-  { header: "First", question: "q1", options: [{ label: "a", detail: "b" }] },
-  { header: "Second", question: "q2", options: [{ label: "c", detail: "d" }] },
+  { header: "First", question: "q1", options: [{ label: "a", description: "b" }] },
+  { header: "Second", question: "q2", options: [{ label: "c", description: "d" }] },
 ];
 
 async function hydrateWithTwoAsk(
@@ -412,11 +412,11 @@ test("a multi-select answer does not auto-advance - more boxes may follow", asyn
       question: "q1",
       multi_select: true,
       options: [
-        { label: "a", detail: "b" },
-        { label: "c", detail: "d" },
+        { label: "a", description: "b" },
+        { label: "c", description: "d" },
       ],
     },
-    { header: "Second", question: "q2", options: [{ label: "e", detail: "f" }] },
+    { header: "Second", question: "q2", options: [{ label: "e", description: "f" }] },
   ]);
   render(<AskDock ref="ref_a" />);
 
@@ -460,7 +460,7 @@ test("a late-arriving question growing the batch keeps the in-progress answer's 
   // in-progress card must survive that exact re-render with focus intact.
   await act(async () => {
     ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", [
-      { header: "Second", question: "q2", options: [{ label: "x", detail: "y" }] },
+      { header: "Second", question: "q2", options: [{ label: "x", description: "y" }] },
     ]);
   });
 
@@ -590,8 +590,8 @@ test("a recommended option starts selected and counts as answered", async () => 
       header: "Design",
       question: "Approve?",
       options: [
-        { label: "Approve", detail: "go", recommended: true },
-        { label: "Revise", detail: "no" },
+        { label: "Approve", description: "go", recommended: true },
+        { label: "Revise", description: "no" },
       ],
     },
   ]);
@@ -651,7 +651,7 @@ test("Mod+Enter on a focused link in the question prose opens the link, not the 
     {
       header: "Deploy?",
       question: "Ship now, per [the runbook](https://example.com/runbook)?",
-      options: [{ label: "Yes", detail: "" }],
+      options: [{ label: "Yes", description: "" }],
     },
   ]);
   render(<AskDock ref="ref_a" />);
@@ -681,7 +681,7 @@ test("a file:// report link in the question opens the document beside", async ()
     {
       header: "Deploy?",
       question: "See [the report](file:///tmp/project/docs/report.md) first?",
-      options: [{ label: "Yes", detail: "" }],
+      options: [{ label: "Yes", description: "" }],
     },
   ]);
   const thread = threadsStore.getState().threads.get("ref_a");
@@ -749,7 +749,7 @@ test("a job id in the question prose resolves from the transcript's entity map",
     {
       header: "Deploy?",
       question: `What about job ${ASK_JOB} that just finished?`,
-      options: [{ label: "Yes", detail: "" }],
+      options: [{ label: "Yes", description: "" }],
     },
   ]);
   const thread = threadsStore.getState().threads.get("ref_a");
@@ -1323,7 +1323,7 @@ test("an atomic pending-set replacement with an identical count re-announces the
 //   a send with batches still pending moves focus to the next batch's entry
 //   control instead, because the composer input row is still hidden/inert.
 
-const SECOND_ASK = [{ header: "Later", question: "q_later", options: [{ label: "later-opt", detail: "d" }] }];
+const SECOND_ASK = [{ header: "Later", question: "q_later", options: [{ label: "later-opt", description: "d" }] }];
 
 // renderTwoBatches drives the REAL two-batch route
 // (protocol/reconcileBatches.ts: a batch mid-send is frozen, so the late
@@ -1390,8 +1390,8 @@ test("Alt+PageDown/Alt+PageUp jump focus between batches, wrapping at both ends"
 test("batch jump lands on the target batch's selected tab when it has a tab strip", async () => {
   const fake = connectReadyFakeClient();
   await renderTwoBatches(fake, [
-    { header: "Alpha", question: "q_alpha", options: [{ label: "alpha-opt", detail: "" }] },
-    { header: "Beta", question: "q_beta", options: [{ label: "beta-opt", detail: "" }] },
+    { header: "Alpha", question: "q_alpha", options: [{ label: "alpha-opt", description: "" }] },
+    { header: "Beta", question: "q_beta", options: [{ label: "beta-opt", description: "" }] },
   ]);
 
   const batch1Radio = screen.getByRole("radio", { name: "Yes" });
@@ -1526,7 +1526,7 @@ test("post-send focus lands on the first NON-sending remaining batch when severa
   expect(askDockStore.getState().byRef.get("ref_a")?.batches.length).toBe(2);
 
   // Answer and send batch 2; the next late ask mints batch 3.
-  const THIRD_ASK = [{ header: "Third", question: "q_third", options: [{ label: "third-opt", detail: "d" }] }];
+  const THIRD_ASK = [{ header: "Third", question: "q_third", options: [{ label: "third-opt", description: "d" }] }];
   await act(async () => {
     fireEvent.click(screen.getByRole("radio", { name: "later-opt" }));
   });

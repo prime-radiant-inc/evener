@@ -20,7 +20,7 @@ func TestAskFenceSnapshotMetadataUsesFullLiveArguments(t *testing.T) {
 		complete, truncated bool
 	}{
 		{name: "complete", complete: true},
-		{name: "detail", mutate: func(q *schema.AskUserQuestion) { q.Options[0].Detail = "decision detail" }},
+		{name: "description", mutate: func(q *schema.AskUserQuestion) { q.Options[0].Description = "decision description" }},
 		{name: "recommended", mutate: func(q *schema.AskUserQuestion) { q.Options[0].Recommended = true }},
 		{name: "multi_select", mutate: func(q *schema.AskUserQuestion) { q.MultiSelect = true }},
 		{name: "why", mutate: func(q *schema.AskUserQuestion) { q.Why = "decision reason" }},
@@ -51,10 +51,10 @@ func TestAskFenceSnapshotMetadataUsesFullLiveArguments(t *testing.T) {
 			if err := json.Unmarshal(args, &input); err != nil {
 				t.Fatal(err)
 			}
-			// Input requires detail even when empty, unlike persisted state.
+			// Input requires description even when empty, unlike persisted state.
 			for i, rawQuestion := range input["questions"].([]any) {
 				for j, option := range rawQuestion.(map[string]any)["options"].([]any) {
-					option.(map[string]any)["detail"] = questions[i].Options[j].Detail
+					option.(map[string]any)["description"] = questions[i].Options[j].Description
 				}
 			}
 			res := s.reg.ExecuteCall(context.WithValue(tripwireCtx(t), ctxToolCallID, "displayed-call"), s.env, askUserCall("displayed-call", input))

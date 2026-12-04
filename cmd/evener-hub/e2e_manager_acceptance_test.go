@@ -153,7 +153,7 @@ func TestE2E_ManagerAcceptance(t *testing.T) {
 		t.Fatalf("independent worker capabilities: %+v", worker.Evener)
 	}
 	const question = "ACCEPT-WORKER-QUESTION"
-	workerFirst.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": question, "options": []any{map[string]any{"label": "Proceed", "detail": "Continue"}, map[string]any{"label": "Wait", "detail": "Pause"}}}}})
+	workerFirst.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": question, "options": []any{map[string]any{"label": "Proceed", "description": "Continue"}, map[string]any{"label": "Wait", "description": "Pause"}}}}})
 	awaitThread(ctx, t, human, workerRef, "question pending", func(thread appwire.Thread) bool {
 		return thread.Evener.AskPending && thread.Evener.PendingQuestion != nil && thread.Evener.PendingQuestion.Question == question
 	})
@@ -553,7 +553,7 @@ func acceptanceRemoteManagerInput(ctx context.Context, t *testing.T, provider *f
 			if !managerToolResult(managerCall, &replay) || replay.Start == nil || replay.Start.Receipt.Disposition != appwire.MutationDispositionReplayed || replay.Start.Receipt.ClientMutationID != mutationID || replay.Start.Receipt.TurnID != firstResult.Start.Receipt.TurnID {
 				t.Fatalf("Manager exact replay receipt: first=%+v replay=%+v", firstResult.Start.Receipt, replay)
 			}
-			targetCall.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": question, "options": []any{map[string]any{"label": "Proceed", "detail": "Continue"}, map[string]any{"label": "Wait", "detail": "Pause"}}}}})
+			targetCall.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": question, "options": []any{map[string]any{"label": "Proceed", "description": "Continue"}, map[string]any{"label": "Wait", "description": "Pause"}}}}})
 			awaitThread(ctx, t, human, target, "remote question pending", func(thread appwire.Thread) bool {
 				return thread.Evener.AskPending && thread.Evener.PendingQuestion != nil && thread.Evener.PendingQuestion.Question == question
 			})

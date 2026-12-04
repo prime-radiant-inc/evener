@@ -317,7 +317,7 @@ function QuestionOptions({
 								? `${option.shown?.label ?? option.label}, Recommended`
 								: (option.shown?.label ?? option.label)
 						}
-						accessibilityHint={option.shown?.detail || undefined}
+						accessibilityHint={option.shown?.description || undefined}
 						accessibilityState={{ checked, disabled: !editable }}
 						disabled={!editable}
 						onPress={() => {
@@ -364,12 +364,12 @@ function QuestionOptions({
 									</Text>
 								) : null}
 							</Text>
-							{option.shown?.detail ? (
+							{option.shown?.description ? (
 								<Text
 									allowFontScaling={allowFontScaling}
 									style={{ fontSize: 15 * scale, lineHeight: 20 * scale, color: palette.inkMid }}
 								>
-									{option.shown.detail}
+									{option.shown.description}
 								</Text>
 							) : null}
 						</View>

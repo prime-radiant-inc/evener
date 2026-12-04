@@ -15,11 +15,11 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// serveAskOption is one {label, detail} option for a scripted ask_user call
+// serveAskOption is one {label, description} option for a scripted ask_user call
 // (spec §4.2's questions[].options[] shape).
 type serveAskOption struct {
-	Label  string `json:"label"`
-	Detail string `json:"detail"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
 }
 
 // scriptedAskUserCall builds a single-question ask_user tool call. There is
@@ -151,8 +151,8 @@ func TestServeAsk_StatusAwaitingAtRest(t *testing.T) {
 		steps: []func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
 				return scriptedToolCalls(scriptedAskUserCall("ask1", "DB", "Which datastore for the ingest path?",
-					serveAskOption{Label: "Postgres", Detail: "matches prod; heavier local setup"},
-					serveAskOption{Label: "SQLite", Detail: "zero setup; diverges from prod"}))
+					serveAskOption{Label: "Postgres", Description: "matches prod; heavier local setup"},
+					serveAskOption{Label: "SQLite", Description: "zero setup; diverges from prod"}))
 			},
 			func(llm.Request) llm.Response {
 				return scriptedCommunicate("answered")
@@ -271,8 +271,8 @@ func TestServeAsk_NoFlickerOnJobCompletion(t *testing.T) {
 				return scriptedToolCalls(
 					scriptedBackgroundShellCall("job1", "sleep 0.3 && echo done > '"+markerPath+"'"),
 					scriptedAskUserCall("ask1", "DB", "Which datastore for the ingest path?",
-						serveAskOption{Label: "Postgres", Detail: "matches prod; heavier local setup"},
-						serveAskOption{Label: "SQLite", Detail: "zero setup; diverges from prod"}),
+						serveAskOption{Label: "Postgres", Description: "matches prod; heavier local setup"},
+						serveAskOption{Label: "SQLite", Description: "zero setup; diverges from prod"}),
 				)
 			},
 		},
@@ -383,8 +383,8 @@ func TestServeAsk_RestoreReportsAwaitingImmediately(t *testing.T) {
 		steps: []func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
 				return scriptedToolCalls(scriptedAskUserCall("ask1", "DB", "Which datastore for the ingest path?",
-					serveAskOption{Label: "Postgres", Detail: "matches prod; heavier local setup"},
-					serveAskOption{Label: "SQLite", Detail: "zero setup; diverges from prod"}))
+					serveAskOption{Label: "Postgres", Description: "matches prod; heavier local setup"},
+					serveAskOption{Label: "SQLite", Description: "zero setup; diverges from prod"}))
 			},
 		},
 	})
