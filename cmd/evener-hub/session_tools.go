@@ -1693,6 +1693,9 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		read.finish(false)
 		return appwire.ThreadReadResponse{}, err
 	}
+	if params.ItemsView == appwire.ItemsViewOutline {
+		resp.Thread.Evener.Diagnostics = slimOutlineDiagnostics(resp.Thread.Evener.Diagnostics)
+	}
 	if params.IncludeTurns && resp.DeltaOnly {
 		resp.Changes = enrichChangedItems(source, resp.Thread, resp.Changes)
 		resp.Thread.Turns = nil

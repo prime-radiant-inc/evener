@@ -173,42 +173,7 @@ test("transcript retains its shared collection demand after tab disposal and pub
   expect(client.calls).toHaveLength(calls);
 });
 
-function delegateLaunchItem(id: string, delegateId: string, childRef: string, outlined = false): ItemModel {
-  if (outlined) {
-    return {
-      id,
-      turnId: "turn-1",
-      type: "commandExecution",
-      toolName: "delegate",
-      text: "",
-      bodyOmitted: true,
-      outlineMeta: { delegate: { delegateId, transcriptRef: childRef, status: "completed" } },
-      status: "completed",
-    };
-  }
-  return {
-    id,
-    turnId: "turn-1",
-    type: "commandExecution",
-    toolName: "delegate",
-    text: "",
-    output: JSON.stringify({ delegate_id: delegateId, status: "running", transcript_ref: childRef }),
-    status: "completed",
-  };
-}
-
-function delegateNotificationItem(id: string, delegateId: string): ItemModel {
-  return {
-    id,
-    turnId: "turn-1",
-    type: "steering",
-    steeringKind: "notification",
-    text: `<delegate-notification delegate_id="${delegateId}" name="worker" kind="report">{"kind":"reported","message":"done","metadata":{"outcome":"done"}}</delegate-notification>`,
-    status: "completed",
-  };
-}
-
-test("advances delegate activity pages only when a displayed transcript delegate is missing and stops once resolved", async () => {
+test("exposes a rotating requestMoreDelegates callback per incomplete page and clears it when complete", async () => {
   const client = activityClient();
   const cursors: Array<string | undefined> = [];
   client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
@@ -217,7 +182,7 @@ test("advances delegate activity pages only when a displayed transcript delegate
     if (!cursor) {
       return {
         context,
-        scope: scope ?? "session",
+        scope: scope ?? "subtree",
         delegates: [activityDelegate({ delegateId: "dlg_newest", ownerRef: ref, rootRef: ref, childRef: "local:c1" })],
         page: { complete: false, nextCursor: "page-2", issues: [] },
       };
@@ -225,22 +190,13 @@ test("advances delegate activity pages only when a displayed transcript delegate
     if (cursor === "page-2") {
       return {
         context,
-        scope: scope ?? "session",
+        scope: scope ?? "subtree",
         delegates: [
           activityDelegate({
             delegateId: "dlg_older",
             ownerRef: ref,
             rootRef: ref,
             childRef: "local:c2",
-            status: "completed",
-            outcome: "done",
-            terminal: true,
-          }),
-          activityDelegate({
-            delegateId: "dlg_notified",
-            ownerRef: ref,
-            rootRef: ref,
-            childRef: "local:c3",
             status: "completed",
             outcome: "done",
             terminal: true,
@@ -252,7 +208,7 @@ test("advances delegate activity pages only when a displayed transcript delegate
     if (cursor === "page-3") {
       return {
         context,
-        scope: scope ?? "session",
+        scope: scope ?? "subtree",
         delegates: [
           activityDelegate({
             delegateId: "dlg_page3",
@@ -264,63 +220,35 @@ test("advances delegate activity pages only when a displayed transcript delegate
             terminal: true,
           }),
         ],
-        page: { complete: false, nextCursor: "page-4", issues: [] },
+        page: { complete: true, issues: [] },
       };
     }
-    return {
-      context,
-      scope: scope ?? "session",
-      delegates: [activityDelegate({ delegateId: "dlg_oldest", ownerRef: ref, rootRef: ref, childRef: "local:c5" })],
-      page: { complete: true, issues: [] },
-    };
+    throw new Error(`unexpected cursor ${cursor}`);
   });
   connectionStore.getState().connect(client);
 
-  // First, only a newest-page delegate is in the loaded transcript window: no
-  // extra page should be requested while hasMore is true.
-  const { result, rerender } = renderHook(({ model }) => useEntityView(SESSION_REF, model), {
-    initialProps: { model: thread([turn([delegateLaunchItem("d1", "dlg_newest", "local:c1")])]) },
-  });
-  await waitFor(() =>
-    expect(findEntityView(result.current.entities, "delegate", "dlg_newest", SESSION_REF)?.kind).toBe("delegate"),
-  );
+  const { result } = renderHook(() => useEntityView(SESSION_REF, thread([])));
+  await waitFor(() => expect(result.current.requestMoreDelegates).toBeTypeOf("function"));
   expect(cursors).toEqual([undefined]);
+  const page1Demand = result.current.requestMoreDelegates;
 
-  // Scrolling back loads older turns carrying an outlined delegate card and a
-  // delegate notification from page 2: pagination advances to page 2 and stops
-  // without requesting page 3.
-  rerender({
-    model: thread([
-      turn([
-        delegateLaunchItem("d2", "dlg_older", "local:c2", true),
-        delegateNotificationItem("n3", "dlg_notified"),
-        delegateLaunchItem("d1", "dlg_newest", "local:c1"),
-      ]),
-    ]),
-  });
+  act(() => page1Demand?.());
   await waitFor(() =>
     expect(findEntityView(result.current.entities, "delegate", "dlg_older", SESSION_REF)?.kind).toBe("delegate"),
   );
-  expect(findEntityView(result.current.entities, "delegate", "dlg_notified", SESSION_REF)?.kind).toBe("delegate");
+  await waitFor(() => expect(result.current.requestMoreDelegates).toBeTypeOf("function"));
+  expect(result.current.requestMoreDelegates).not.toBe(page1Demand);
   expect(cursors).toEqual([undefined, "page-2"]);
 
-  // Scrolling even further back advances across page 3 and stops before page 4.
-  rerender({
-    model: thread([
-      turn([
-        delegateLaunchItem("d4", "dlg_page3", "local:c4"),
-        delegateLaunchItem("d2", "dlg_older", "local:c2", true),
-        delegateLaunchItem("d1", "dlg_newest", "local:c1"),
-      ]),
-    ]),
-  });
+  act(() => result.current.requestMoreDelegates?.());
   await waitFor(() =>
     expect(findEntityView(result.current.entities, "delegate", "dlg_page3", SESSION_REF)?.kind).toBe("delegate"),
   );
+  expect(result.current.requestMoreDelegates).toBeUndefined();
   expect(cursors).toEqual([undefined, "page-2", "page-3"]);
 });
 
-test("stops advancing delegate pages when a continuation fails", async () => {
+test("clears requestMoreDelegates when a continuation fails", async () => {
   const client = activityClient();
   const cursors: Array<string | undefined> = [];
   client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
@@ -328,7 +256,7 @@ test("stops advancing delegate pages when a continuation fails", async () => {
     if (!cursor) {
       return {
         context: activityContext(ref),
-        scope: scope ?? "session",
+        scope: scope ?? "subtree",
         delegates: [activityDelegate({ delegateId: "dlg_newest", ownerRef: ref, rootRef: ref, childRef: "local:c1" })],
         page: { complete: false, nextCursor: "page-2", issues: [] },
       };
@@ -336,138 +264,13 @@ test("stops advancing delegate pages when a continuation fails", async () => {
     throw new Error("permanent failure");
   });
   connectionStore.getState().connect(client);
-  renderHook(() => useEntityView(SESSION_REF, thread([turn([delegateLaunchItem("d2", "dlg_older", "local:c2")])])));
+  const { result } = renderHook(() => useEntityView(SESSION_REF, thread([])));
+  await waitFor(() => expect(result.current.requestMoreDelegates).toBeTypeOf("function"));
+  act(() => result.current.requestMoreDelegates?.());
   await waitFor(() => expect(cursors).toEqual([undefined, "page-2"]));
   await waitFor(() => expect(sessionActivitySnapshot(client, SESSION_REF, "subtree")?.delegates.error).not.toBeNull());
+  expect(result.current.requestMoreDelegates).toBeUndefined();
   expect(cursors).toEqual([undefined, "page-2"]);
-});
-
-const VALID_DELEGATE_ID = "dlg_02wMz5TxvEMoJEDTDGOTil";
-const VALID_SHELL_JOB_ID = "job_02wMz5TxvEMoJEDTDGOTil_000000000123";
-
-test.each<[string, ItemModel]>([
-  [
-    "hydrated job_status call",
-    {
-      id: "js-1",
-      turnId: "turn-1",
-      type: "commandExecution",
-      toolName: "job_status",
-      text: "",
-      argumentsJSON: JSON.stringify({ target: VALID_DELEGATE_ID }),
-      output: JSON.stringify({ id: VALID_DELEGATE_ID, type: "delegate", status: "completed" }),
-      raw: { id: VALID_DELEGATE_ID, type: "delegate", status: "completed" },
-      status: "completed",
-    },
-  ],
-  [
-    "outlined job_status call",
-    {
-      id: "js-outline",
-      turnId: "turn-1",
-      type: "commandExecution",
-      toolName: "job_status",
-      text: "",
-      bodyOmitted: true,
-      outlineMeta: { summaryTarget: VALID_DELEGATE_ID, jobSummary: `${VALID_DELEGATE_ID} · completed` },
-      status: "completed",
-    },
-  ],
-  [
-    "job_stop call",
-    {
-      id: "jstop-1",
-      turnId: "turn-1",
-      type: "commandExecution",
-      toolName: "job_stop",
-      text: "",
-      argumentsJSON: JSON.stringify({ target: VALID_DELEGATE_ID }),
-      status: "completed",
-    },
-  ],
-  [
-    "job_list structured row",
-    {
-      id: "jlist-1",
-      turnId: "turn-1",
-      type: "commandExecution",
-      toolName: "job_list",
-      text: "",
-      raw: { items: [{ id: VALID_DELEGATE_ID, type: "delegate", status: "completed" }], total: 1 },
-      status: "completed",
-    },
-  ],
-  ["agent message mentioning delegate id", prose(`See ${VALID_DELEGATE_ID} for the finished audit.`)],
-])("advances delegate activity pages when %s references a delegate beyond page 1", async (_label, item) => {
-  const client = activityClient();
-  const cursors: Array<string | undefined> = [];
-  client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
-    cursors.push(cursor);
-    const context = activityContext(ref);
-    if (!cursor) {
-      return {
-        context,
-        scope: scope ?? "session",
-        delegates: [activityDelegate({ delegateId: "dlg_newest", ownerRef: ref, rootRef: ref, childRef: "local:c1" })],
-        page: { complete: false, nextCursor: "page-2", issues: [] },
-      };
-    }
-    return {
-      context,
-      scope: scope ?? "session",
-      delegates: [
-        activityDelegate({
-          delegateId: VALID_DELEGATE_ID,
-          ownerRef: ref,
-          rootRef: ref,
-          childRef: "local:c-older",
-          status: "completed",
-          outcome: "done",
-          terminal: true,
-        }),
-      ],
-      page: { complete: true, issues: [] },
-    };
-  });
-  connectionStore.getState().connect(client);
-
-  const { result } = renderHook(() => useEntityView(SESSION_REF, thread([turn([item])])));
-  await waitFor(() =>
-    expect(findEntityView(result.current.entities, "delegate", VALID_DELEGATE_ID, SESSION_REF)?.kind).toBe("delegate"),
-  );
-  expect(cursors).toEqual([undefined, "page-2"]);
-});
-
-test("shell job_status target does not advance delegate activity pages", async () => {
-  const client = activityClient();
-  const cursors: Array<string | undefined> = [];
-  client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
-    cursors.push(cursor);
-    return {
-      context: activityContext(ref),
-      scope: scope ?? "session",
-      delegates: [activityDelegate({ delegateId: "dlg_newest", ownerRef: ref, rootRef: ref, childRef: "local:c1" })],
-      page: { complete: false, nextCursor: "page-2", issues: [] },
-    };
-  });
-  connectionStore.getState().connect(client);
-
-  const shellStatus: ItemModel = {
-    id: "js-shell",
-    turnId: "turn-1",
-    type: "commandExecution",
-    toolName: "job_status",
-    text: "",
-    argumentsJSON: JSON.stringify({ target: VALID_SHELL_JOB_ID }),
-    output: JSON.stringify({ id: VALID_SHELL_JOB_ID, type: "shell", status: "completed" }),
-    raw: { id: VALID_SHELL_JOB_ID, type: "shell", status: "completed" },
-    status: "completed",
-  };
-  const { result } = renderHook(() => useEntityView(SESSION_REF, thread([turn([shellStatus])])));
-  await waitFor(() =>
-    expect(findEntityView(result.current.entities, "delegate", "dlg_newest", SESSION_REF)?.kind).toBe("delegate"),
-  );
-  expect(cursors).toEqual([undefined]);
 });
 
 test("adopts resolved activity context.ref as ownerRef only when context.sessionId matches the rendered thread", async () => {
@@ -531,3 +334,15 @@ test("adopts resolved activity context.ref as ownerRef only when context.session
     "delegate",
   );
 });
+
+function delegateLaunchItem(id: string, delegateId: string, childRef: string): ItemModel {
+  return {
+    id,
+    turnId: "turn-1",
+    type: "commandExecution",
+    toolName: "delegate",
+    text: "",
+    output: JSON.stringify({ delegate_id: delegateId, status: "running", transcript_ref: childRef }),
+    status: "completed",
+  };
+}

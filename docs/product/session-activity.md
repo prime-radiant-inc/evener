@@ -153,9 +153,9 @@ unknown generations retain revision ordering without inferred settlement. Each
 selected entity remains one whole snapshot, so resumed status is not combined
 with a previous generation's report. These labels reuse the
 transcript's existing activity binding without adding new subscriptions; when a
-delegate shown in the transcript is absent from an incomplete delegate activity
-result, that binding advances its existing delegate pagination to recover its
-settled state.
+mounted delegate card, notification, or inline entity reference misses in an
+incomplete subtree delegate result, it advances that binding's pagination to
+recover settled state under the resolved session owner.
 
 ## Navigation session status
 

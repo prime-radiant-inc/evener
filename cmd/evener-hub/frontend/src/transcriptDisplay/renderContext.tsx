@@ -155,6 +155,7 @@ export interface TranscriptRenderProviderProps extends Partial<Omit<TranscriptRe
    * on the render context (which EntityRef no longer reads). */
   entities?: ReadonlyMap<string, EntityView>;
   entityOwnerRef?: string;
+  requestMoreDelegates?: () => void;
 }
 
 function isFullConfig(config: TranscriptDisplayConfigV1): boolean {
@@ -184,6 +185,7 @@ export function TranscriptRenderProvider({
   sourcePaneId,
   entities,
   entityOwnerRef,
+  requestMoreDelegates,
 }: TranscriptRenderProviderProps) {
   const semanticConfig = normalizeConfig(config ?? DEFAULT_CONFIG);
   const semanticMetadata = metadataFor(semanticConfig, metadata ?? projectedMetadata ?? projection?.metadata);
@@ -288,7 +290,11 @@ export function TranscriptRenderProvider({
 
   return (
     <TranscriptRenderContext.Provider value={context}>
-      <EntityViewsProvider entities={entities} ownerRef={entityOwnerRef ?? sessionRef}>
+      <EntityViewsProvider
+        entities={entities}
+        ownerRef={entityOwnerRef ?? sessionRef}
+        requestMoreDelegates={requestMoreDelegates}
+      >
         {children}
       </EntityViewsProvider>
     </TranscriptRenderContext.Provider>

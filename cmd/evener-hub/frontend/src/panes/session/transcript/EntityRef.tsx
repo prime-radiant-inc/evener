@@ -17,7 +17,7 @@ import {
   watchTriggerPhrases,
 } from "@evener/appwire-client";
 import type { ReactNode } from "react";
-import { useEntityOwnerRef, useEntityViews } from "../../../transcriptDisplay/entityViews";
+import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../transcriptDisplay/entityViews";
 import { Eyebrow, HoverCard, OpenButton, PropertyList, type PropertyListRow } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
@@ -271,6 +271,9 @@ export function EntityRef({ view, id, ownerRef, kind, display, triggerOnly, embe
   const owner = ownerRef ?? contextRef;
   const resolved =
     view ?? (entities && owner && entityKind ? findEntityView(entities, entityKind, id, owner) : undefined);
+  useDelegateLookupDemand(
+    view === undefined && entityKind === "delegate" && Boolean(entities && owner) && resolved === undefined,
+  );
   const text = display ?? id;
   if (!resolved) return <span>{text}</span>;
 

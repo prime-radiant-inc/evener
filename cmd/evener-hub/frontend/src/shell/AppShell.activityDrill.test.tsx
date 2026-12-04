@@ -515,12 +515,12 @@ test.each([
       // publish each read awaited before the next synchronous query.
       const settleDelegates = async (ref: string): Promise<void> => {
         await act(async () => {
-          await settleSessionActivityForTests(client, ref, "session", "delegates");
+          await settleSessionActivityForTests(client, ref, "subtree", "delegates");
         });
         // The helper resolves immediately when no store is owned, so prove the
         // sidebar body for this scope was mounted and its read settled: a
         // no-op join must fail here, not as an unexplained missing row later.
-        const delegates = sessionActivitySnapshot(client, ref, "session")?.delegates;
+        const delegates = sessionActivitySnapshot(client, ref, "subtree")?.delegates;
         expect(delegates?.loading).toBe(false);
       };
       const hydrateThread = async (ref: string): Promise<void> => {
@@ -545,7 +545,7 @@ test.each([
       // and a captured node would answer from a detached tree.
       const sidebarNow = () => within(screen.getByTestId("activity-sidebar"));
       const delegateChildRefs = (ref: string): readonly string[] =>
-        sessionActivitySnapshot(client, ref, "session")?.delegates.rows.map((row) => row.childRef) ?? [];
+        sessionActivitySnapshot(client, ref, "subtree")?.delegates.rows.map((row) => row.childRef) ?? [];
       // Open the native inactive disclosure when the wanted row is not current.
       const revealInactive = async (row: RegExp): Promise<void> => {
         if (sidebarNow().queryByRole("button", { name: row })) return;

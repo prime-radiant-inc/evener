@@ -1205,6 +1205,29 @@ func liveThreadCanMergeLocalPast(live appwire.Thread) bool {
 	return true
 }
 
+// slimOutlineDiagnostics trims a live source's diagnostics block for an outline
+// thread/read so older attached daemons (such as across a hub upgrade) also
+// return slim outline responses, including deltaOnly confirmations. Nil and
+// non-nil empty Commands and Plugins slices stay distinct.
+func slimOutlineDiagnostics(diag *appwire.EvenerDiagnostics) *appwire.EvenerDiagnostics {
+	if diag == nil {
+		return nil
+	}
+	out := &appwire.EvenerDiagnostics{
+		Commands:  diag.Commands,
+		Plugins:   diag.Plugins,
+		Skills:    diag.Skills,
+		TurnSlots: diag.TurnSlots,
+	}
+	for _, delegate := range diag.Delegates {
+		if delegate.Terminal {
+			continue
+		}
+		out.Delegates = append(out.Delegates, appwire.SlimDelegateForRoster(delegate))
+	}
+	return out
+}
+
 // mergePastThreadForRead merges a saved session's metadata (and, when
 // includePastTurns asks for it, its full turns projection) into a live read's
 // thread. The thread/read handler owns the includePastTurns decision because

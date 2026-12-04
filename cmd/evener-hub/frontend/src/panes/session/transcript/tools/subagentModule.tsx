@@ -7,6 +7,7 @@ import {
   delegateEndingText,
   delegateSummary,
   delegateTiming,
+  findEntityView,
   formatElapsed,
   type ItemModel,
   parseJSONObject,
@@ -16,7 +17,7 @@ import {
 } from "@evener/appwire-client";
 import { useEffect } from "react";
 import { threadsStore, useThreadsStore } from "../../../../stores/threads";
-import { useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
+import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import {
   Chevron,
@@ -195,6 +196,16 @@ function SubagentCard({
   const stable =
     currentDelegate(row.delegateId, entityOwner ?? context.thread?.ref, context.thread, entities, transcriptRef) ??
     (entities === undefined && context.thread === undefined ? storedStable : undefined);
+  const lookupOwner = entityOwner ?? context.thread?.ref;
+  useDelegateLookupDemand(
+    Boolean(
+      row.delegateId &&
+        entities &&
+        lookupOwner &&
+        stable === undefined &&
+        findEntityView(entities, "delegate", row.delegateId, lookupOwner) === undefined,
+    ),
+  );
   const displayKind = effectiveRowKind(row, stable);
   const childRunning = displayKind === "running";
 
@@ -441,11 +452,23 @@ function DelegateStatusLine({ item, live, sessionRef, thread, expanded }: ToolSt
   const entities = useEntityViews();
   const entityOwner = useEntityOwnerRef() ?? sessionRef;
   const { parsed, stable, kind } = delegateStableState(item, live, entityOwner, thread, entities);
+  const hidden = expanded && delegateOutputHasCard(parsed);
+  const delegateId = (parsed ? str(parsed, "delegate_id") : undefined) || item.outlineMeta?.delegate?.delegateId;
+  useDelegateLookupDemand(
+    !hidden &&
+      Boolean(
+        delegateId &&
+          entities &&
+          entityOwner &&
+          stable === undefined &&
+          findEntityView(entities, "delegate", delegateId, entityOwner) === undefined,
+      ),
+  );
   // While the expanded card renders, its own first line carries the lifecycle
   // word; a standalone div here would duplicate it on back-to-back lines.
   // Collapsed - or for an activation-only receipt whose card renders nothing -
   // this line is the row's only status surface.
-  if (expanded && delegateOutputHasCard(parsed)) return null;
+  if (hidden) return null;
   return (
     <div className={CLASS.lifecycle} data-testid="delegate-lifecycle" data-status-line="delegate" data-kind={kind}>
       <DelegateStatusWord kind={kind} stable={stable} />

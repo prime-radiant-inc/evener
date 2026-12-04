@@ -1012,3 +1012,104 @@ func TestSavedOutlineReadOmitsHistoricalDelegatesAndKeepsSkills(t *testing.T) {
 		t.Fatalf("full merge delegates = %+v, want dlg_hist", mergedFull.Evener.Diagnostics)
 	}
 }
+
+func TestHubSlimsLiveOutlineDiagnosticsFromOlderDaemon(t *testing.T) {
+	makeFullDiagnostics := func(nilInventory bool) *appwire.EvenerDiagnostics {
+		diag := &appwire.EvenerDiagnostics{
+			Skills:           []appwire.EvenerSkillInfo{{Name: "kept-skill"}},
+			TurnSlots:        &appwire.EvenerTurnSlots{InUse: 1, Cap: 4, Jobs: 1, Drives: 1},
+			Tools:            []appwire.EvenerToolInfo{{Name: "shell", Source: "builtin"}},
+			MCP:              []appwire.EvenerMCPServerInfo{{Name: "srv", Tools: []string{"ping"}, Status: "connected"}},
+			SkillDiagnostics: []appwire.EvenerSkillDiagnostic{{Category: "invalid", Name: "bad"}},
+			HookEvents:       []appwire.EvenerHookEventStatus{{Event: "SessionStart", Count: 1}},
+			Jobs:             []appwire.EvenerJobInfo{{JobID: "job_1", Status: "completed"}},
+			Watches:          []appwire.EvenerWatchInfo{{ID: "watch_1", Source: "job_1"}},
+			Agents:           []string{"explorer"},
+			Delegates: []appwire.EvenerDelegateInfo{
+				{DelegateID: "dlg_live", ChildSessionID: "c1", TranscriptRef: "local:c1", Terminal: false, Status: "running", Task: "huge task payload", Message: json.RawMessage(`"huge message"`)},
+				{DelegateID: "dlg_done", ChildSessionID: "c2", TranscriptRef: "local:c2", Terminal: true, Status: "completed"},
+			},
+		}
+		if !nilInventory {
+			diag.Commands = []appwire.CommandDescriptor{}
+			diag.Plugins = []appwire.EvenerPluginInfo{}
+		}
+		return diag
+	}
+
+	for _, tc := range []struct {
+		name         string
+		deltaOnly    bool
+		nilInventory bool
+	}{
+		{name: "live outline window with empty inventories", deltaOnly: false, nilInventory: false},
+		{name: "live deltaOnly confirmation with nil inventories", deltaOnly: true, nilInventory: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testWebConfig(t, hubcore.WebConfig{StateDir: t.TempDir()})
+			sources := appsource.NewRegistry()
+			sessionID := "th_older_daemon"
+			readResp := appwire.ThreadReadResponse{
+				Thread: appwire.Thread{
+					ID: sessionID, SessionID: sessionID,
+					Evener: appwire.EvenerThread{
+						Ref:         "local:" + sessionID,
+						Diagnostics: makeFullDiagnostics(tc.nilInventory),
+					},
+				},
+				BootGeneration: "10", Epoch: 2, DeltaOnly: tc.deltaOnly,
+			}
+			if !tc.deltaOnly {
+				readResp.Thread.Turns = []appwire.Turn{{
+					ID: "turn-1", Status: appwire.TurnStatusCompleted,
+					Items: []appwire.ThreadItem{{
+						Type: "agentMessage", ID: "m1", TranscriptKey: "m1", Text: "hi",
+						Position: &appwire.ThreadItemPosition{Entry: 1, Item: 0},
+					}},
+				}}
+			}
+			source := &servingLiveSource{read: readResp, canceled: make(chan struct{})}
+			sources.Add(source)
+			client := dialHubClientForConfig(t, cfg, sources)
+
+			params := appwire.ThreadReadParams{Ref: "local:" + sessionID, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline}
+			if tc.deltaOnly {
+				params.HeldSnapshot = &appwire.SnapshotIdentity{Incarnation: "inc", Length: 1}
+			}
+			got, err := client.ThreadHistoryRead(t.Context(), params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			diag := got.Thread.Evener.Diagnostics
+			if diag == nil {
+				t.Fatal("outline diagnostics = nil")
+			}
+			if (diag.Commands == nil) != tc.nilInventory || (diag.Plugins == nil) != tc.nilInventory {
+				t.Fatalf("commandsNil=%v pluginsNil=%v, want %v", diag.Commands == nil, diag.Plugins == nil, tc.nilInventory)
+			}
+			if len(diag.Skills) != 1 || diag.Skills[0].Name != "kept-skill" || diag.TurnSlots == nil || diag.TurnSlots.Cap != 4 {
+				t.Fatalf("outline lost kept fields: %+v", diag)
+			}
+			if len(diag.Tools) != 0 || len(diag.MCP) != 0 || len(diag.Jobs) != 0 || len(diag.Watches) != 0 ||
+				len(diag.HookEvents) != 0 || len(diag.Agents) != 0 || len(diag.SkillDiagnostics) != 0 {
+				t.Fatalf("outline retained heavy diagnostics: %+v", diag)
+			}
+			if len(diag.Delegates) != 1 || diag.Delegates[0].DelegateID != "dlg_live" || len(diag.Delegates[0].Message) != 0 {
+				t.Fatalf("outline delegates = %+v, want only slimmed non-terminal dlg_live", diag.Delegates)
+			}
+
+			if !tc.deltaOnly {
+				full, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+					Ref: "local:" + sessionID, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				fullDiag := full.Thread.Evener.Diagnostics
+				if fullDiag == nil || len(fullDiag.Tools) != 1 || len(fullDiag.Delegates) != 2 {
+					t.Fatalf("full read lost diagnostics: %+v", fullDiag)
+				}
+			}
+		})
+	}
+}

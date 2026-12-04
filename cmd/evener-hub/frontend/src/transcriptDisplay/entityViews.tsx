@@ -18,7 +18,7 @@ import {
   type SessionActivitySnapshot,
   type TurnModel,
 } from "@evener/appwire-client";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useEffect } from "react";
 
 /** Builds the entity map a surface can share from evidence it already holds:
  * the session-activity snapshot, plus a transcript's optional turns and live
@@ -44,6 +44,7 @@ export function sessionEntityViews({
 
 const EntityOwnerRefContext = createContext<string | undefined>(undefined);
 
+const EntityDelegateDemandContext = createContext<(() => void) | undefined>(undefined);
 const EntityViewsContext = createContext<ReadonlyMap<string, EntityView> | undefined>(undefined);
 
 /** Supplies the entity views EntityRef resolves ids from. The value is the map
@@ -52,15 +53,19 @@ const EntityViewsContext = createContext<ReadonlyMap<string, EntityView> | undef
 export function EntityViewsProvider({
   entities,
   ownerRef,
+  requestMoreDelegates,
   children,
 }: {
   entities?: ReadonlyMap<string, EntityView>;
   ownerRef?: string;
+  requestMoreDelegates?: () => void;
   children: ReactNode;
 }): ReactNode {
   return (
     <EntityOwnerRefContext.Provider value={ownerRef}>
-      <EntityViewsContext.Provider value={entities}>{children}</EntityViewsContext.Provider>
+      <EntityDelegateDemandContext.Provider value={requestMoreDelegates}>
+        <EntityViewsContext.Provider value={entities}>{children}</EntityViewsContext.Provider>
+      </EntityDelegateDemandContext.Provider>
     </EntityOwnerRefContext.Provider>
   );
 }
@@ -73,4 +78,13 @@ export function useEntityViews(): ReadonlyMap<string, EntityView> | undefined {
 
 export function useEntityOwnerRef(): string | undefined {
   return useContext(EntityOwnerRefContext);
+}
+
+/** Requests the next page of delegate activity when a mounted transcript
+ * delegate control misses in the enclosing EntityViewsProvider map. */
+export function useDelegateLookupDemand(missing: boolean): void {
+  const requestMore = useContext(EntityDelegateDemandContext);
+  useEffect(() => {
+    if (missing) requestMore?.();
+  }, [missing, requestMore]);
 }

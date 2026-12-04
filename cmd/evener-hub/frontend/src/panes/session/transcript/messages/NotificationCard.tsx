@@ -35,7 +35,7 @@ import {
   parseAnsiLines,
 } from "@evener/appwire-client";
 import { Fragment, type ReactNode } from "react";
-import { useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
+import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
@@ -400,6 +400,11 @@ export function NotificationCard({
     notification.type === "delegate" && notification.delegateId && entities && entityOwner
       ? findEntityView(entities, "delegate", notification.delegateId, entityOwner)
       : undefined;
+  useDelegateLookupDemand(
+    notification.type === "delegate" &&
+      Boolean(notification.delegateId && entities && entityOwner) &&
+      delegateView === undefined,
+  );
   const resolvedRef = delegateView?.kind === "delegate" ? entityOpenTarget(delegateView)?.ref : undefined;
   const transcriptRef =
     notification.type === "delegate" ? [notification.transcriptRef, resolvedRef].find(isValidTranscriptRef) : undefined;

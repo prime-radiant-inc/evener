@@ -549,3 +549,194 @@ test("post-Clear workspace resolves finished delegate card and controls under re
   expect(screen.getByTestId("delegate-lifecycle").getAttribute("data-kind")).toBe("done");
   expect(delegateRefsAsked).toEqual([workspaceRef]);
 });
+
+test("find_session_transcripts query summary resolves inline delegate control beyond page 1", async () => {
+  const sessionRef = "local:owner-find-sessions";
+  const olderDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const cursors: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_newest",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-newest",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "subtree",
+      delegates: [
+        activityDelegate({
+          delegateId: olderDelegateId,
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-found",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_newest", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-find",
+      status: "completed",
+      items: [
+        {
+          id: "item-find-sessions",
+          turnId: "turn-find",
+          type: "commandExecution",
+          toolName: "find_session_transcripts",
+          text: "",
+          callId: "call-find-sessions",
+          argumentsJSON: JSON.stringify({ query: olderDelegateId }),
+          output: "No matching sessions (scope: project).",
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:find-sessions-delegate"
+    />,
+  );
+
+  const trigger = await screen.findByTestId("entity-trigger");
+  expect(trigger.textContent).toBe(olderDelegateId);
+  expect(cursors).toEqual([undefined, "page-2"]);
+});
+
+test("delegate ids inside markdown code blocks or closed disclosures do not advance delegate pagination until mounted", async () => {
+  const sessionRef = "local:owner-mounted-only";
+  const codeDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const cursors: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_newest",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-newest",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "subtree",
+      delegates: [
+        activityDelegate({
+          delegateId: codeDelegateId,
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-closed",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_newest", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-unmounted",
+      status: "completed",
+      items: [
+        {
+          id: "item-code-msg",
+          turnId: "turn-unmounted",
+          type: "agentMessage",
+          text: `Look at \`${codeDelegateId}\` inside inline code.`,
+          status: "completed",
+        },
+        {
+          id: "item-closed-list",
+          turnId: "turn-unmounted",
+          type: "commandExecution",
+          toolName: "job_list",
+          text: "",
+          callId: "call-closed-list",
+          raw: { items: [{ id: codeDelegateId, type: "delegate", status: "completed" }], total: 1 },
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:mounted-only-demand"
+    />,
+  );
+
+  await waitFor(() => expect(sessionActivitySnapshot(client, sessionRef, "subtree")?.delegates.rows).toHaveLength(1));
+  expect(cursors).toEqual([undefined]);
+
+  // Opening the job_list disclosure mounts the EntityRef and advances to page 2.
+  const toggle = screen.getByTestId("tool-row").querySelector("button[aria-controls]");
+  if (!toggle) throw new Error("job_list disclosure missing");
+  fireEvent.click(toggle);
+  const trigger = await screen.findByTestId("entity-trigger");
+  expect(trigger.textContent).toBe(codeDelegateId);
+  expect(cursors).toEqual([undefined, "page-2"]);
+});
