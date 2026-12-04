@@ -335,3 +335,60 @@ func TestMaintainLiveSessionsFreezesWhenShutdownBegins(t *testing.T) {
 		t.Fatalf("live-set after a running-hub refresh = %+v, want the departed session gone", rows)
 	}
 }
+
+// The recording side of the live-set is production wiring, not just a tested
+// method: the roster's change hook — the one wireNavigationInvalidation
+// registers — must record a daemon that appears live, or the replacement hub
+// boots to a live-set that names nothing. This drives the real registration
+// over a real roster and web server; only daemon liveness is faked, through
+// the same prober the sweep tests use, because the wiring under test is the
+// hook, not the probe.
+func TestRosterChangeHookRecordsLiveSessions(t *testing.T) {
+	root := t.TempDir()
+	runDir := filepath.Join(root, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stateRoot := filepath.Join(root, "hub")
+	session := hubtest.SessionID(t)
+	entry := answeringReplacementDaemon(t, session, t.TempDir(), 4242)
+	writeRendezvous(t, runDir, entry)
+
+	roster := hubcore.NewRoster(runDir, selectiveProber{okPID: entry.PID})
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	cfg := hubcore.WebConfig{
+		RunDir:      runDir,
+		Roster:      roster,
+		Spawner:     &fakeRPCSpawner{},
+		Past:        past,
+		ResumeLocks: hubcore.NewResumeLocks(),
+	}
+	hub, web := newHubRPCTestServerWithWeb(t, testWebConfig(t, cfg))
+	defer hub.Close()
+
+	store := hubcore.NewLiveSessionsStore(stateRoot)
+	r := &hubRuntime{
+		roster:       roster,
+		past:         past,
+		liveSessions: store,
+		inputs:       &hubcore.InputsVersion{},
+		archive:      hubcore.NewArchiveStore(filepath.Join(root, "archive.db")),
+		favorite:     hubcore.NewFavoriteStore(filepath.Join(root, "favorite.db")),
+		remoteCache:  &hubcore.RemoteThreadCache{},
+		pinSections:  hubcore.NewPinSectionStore(filepath.Join(root, "pins.db")),
+		sessionSeen:  hubcore.NewSessionSeenStore(filepath.Join(root, "seen.db")),
+	}
+	r.wireNavigationInvalidation(web)
+
+	// The daemon appears: the publication must fire the registered hook and
+	// the hook must record it.
+	roster.Refresh()
+
+	rows, err := store.Snapshot()
+	if err != nil {
+		t.Fatalf("snapshot the live-set: %v", err)
+	}
+	if len(rows) != 1 || rows[0].SessionID != session || rows[0].PID != entry.PID {
+		t.Fatalf("live-set after the daemon appeared = %+v, want the live daemon's session and PID", rows)
+	}
+}
