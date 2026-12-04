@@ -285,9 +285,12 @@ func TestTargetProjectionsSkipUnchangedList(t *testing.T) {
 	}{
 		{
 			name: "tool-result media",
-			project: func(messages []llm.Message) []llm.Message {
-				return projectToolResultMediaFor(keepsEverything, messages)
-			},
+			project: func() func([]llm.Message) []llm.Message {
+				var empty Session
+				return func(messages []llm.Message) []llm.Message {
+					return empty.projectToolResultMediaFor(keepsEverything, messages)
+				}
+			}(),
 		},
 		{
 			name: "thinking",
@@ -335,7 +338,7 @@ func TestProjectToolResultMediaForCopiesWhenPayloadDrops(t *testing.T) {
 		llm.User("after"),
 	}
 
-	projected := projectToolResultMediaFor(profile, history)
+	projected := (&Session{}).projectToolResultMediaFor(profile, history)
 	if len(projected) != len(history) {
 		t.Fatalf("projected %d messages, want %d", len(projected), len(history))
 	}

@@ -1174,27 +1174,20 @@ func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.
 	return messages
 }
 
-// projectToolResultMediaFor returns messages with tool-result media bytes the
-// profile's row cannot see removed. A fallback reuses the primary's built
-// request, so it applies the fallback's own delivery decision before dispatch
-// and budgeting (#4217).
-func projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message) []llm.Message {
-	return projectToolResultMediaWith(profile, messages, false)
-}
-
 func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dropImages bool) bool {
 	return !llm.RowSeesToolResultMedia(res, mediaType) || (dropImages && llm.IsImageMediaType(mediaType))
 }
 
+// projectToolResultMediaFor returns messages with tool-result media bytes the
+// profile's row cannot see (or that this session latched unsupported) removed.
+// A fallback reuses the primary's built request, so it applies the fallback's
+// own delivery decision before dispatch and budgeting (#4217).
 func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message) []llm.Message {
-	return projectToolResultMediaWith(profile, messages, s.isNativeImageUnsupported(profile))
-}
-
-func projectToolResultMediaWith(profile *provider.Profile, messages []llm.Message, dropImages bool) []llm.Message {
 	if profile == nil {
 		return messages
 	}
 	res := profile.Resolved()
+	dropImages := s.isNativeImageUnsupported(profile)
 	scope := replayScope{dropsToolResultMedia: func(mediaType string) bool {
 		return dropsToolResultMediaForResolved(res, mediaType, dropImages)
 	}}

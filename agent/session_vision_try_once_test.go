@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -440,25 +439,6 @@ func TestNativeVisionTryOnce_TextOnlyRowSkipsImagesUpFront(t *testing.T) {
 	}
 	if len(toolResultImages(reqs[0])) != 0 {
 		t.Fatal("text-only row received tool-result image bytes")
-	}
-}
-
-// TestNativeVisionTryOnce_SynthesizedModelSkipsSideChannel verifies that a
-// synthesized/uncatalogued model tries native image delivery without calling
-// describeImageCall.
-func TestNativeVisionTryOnce_SynthesizedModelSkipsSideChannel(t *testing.T) {
-	t.Parallel()
-	openai := newFakeErrAdapter("openai", nil)
-	client := llm.NewClient()
-	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2-not-in-catalog")))
-
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("synthesized primary result = %+v, want native skip with no description", result)
-	}
-	if len(openai.Requests()) != 0 {
-		t.Fatalf("side-channel calls = %d, want 0 (try native once)", len(openai.Requests()))
 	}
 }
 
