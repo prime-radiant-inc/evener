@@ -3265,14 +3265,6 @@ func (s *Session) hasAwaitingAnswer() bool {
 	return s.awaitingAnswer
 }
 
-// clearAwaitingAnswer drops the awaiting-answer pause and its paused turn
-// identity.
-func (s *Session) clearAwaitingAnswer() {
-	s.mu.Lock()
-	s.clearAwaitingAnswerLocked()
-	s.mu.Unlock()
-}
-
 // clearAwaitingAnswerLocked drops the awaiting-answer pause; the caller holds
 // mu.
 func (s *Session) clearAwaitingAnswerLocked() {

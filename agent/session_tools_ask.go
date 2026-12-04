@@ -770,7 +770,7 @@ func deriveRestoredState(history []schema.Turn, divergenceTurn int, origins map[
 //     failed wake leaves the session waiting on the partner, so the scan keeps
 //     going to the pause it rested on.
 func deriveRestoredAwaitingAnswer(history []schema.Turn, resultToolName string) (bool, string) {
-	for i := len(history) - 1; i >= 0; i-- {
+	for i := range slices.Backward(history) {
 		turn := history[i]
 		if turnResolvesAskBoundary(turn, nil) {
 			return false, ""

@@ -512,7 +512,7 @@ func TestAwaitAnswerConcurrentSampling(t *testing.T) {
 	requireAwaiting(t, s)
 
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		wg.Add(2)
 		go func() { defer wg.Done(); s.AwaitingAnswer() }()
 		go func() { defer wg.Done(); s.Meta() }()
