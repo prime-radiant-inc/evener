@@ -41,7 +41,8 @@ exports[`fixture basic-turn reduces to the expected model 1`] = `
     "epoch": 0,
     "incarnation": "inc_a",
     "issuedGeneration": 1,
-    "length": 2,
+    "length": 3,
+    "readLength": 2,
     "turns": [
       {
         "completedAt": "1970-01-01T00:00:12.000Z",
@@ -515,7 +516,8 @@ exports[`fixture streaming-with-reset reduces to the expected model 1`] = `
     "epoch": 0,
     "incarnation": "inc_a",
     "issuedGeneration": 1,
-    "length": 0,
+    "length": 1,
+    "readLength": 0,
     "turns": [
       {
         "completedAt": "1970-01-01T00:00:03.200Z",
@@ -768,7 +770,8 @@ exports[`fixture tool-and-jobs reduces to the expected model 1`] = `
     "epoch": 0,
     "incarnation": "inc_a",
     "issuedGeneration": 1,
-    "length": 0,
+    "length": 3,
+    "readLength": 0,
     "turns": [
       {
         "completedAt": "1970-01-01T00:00:03.000Z",

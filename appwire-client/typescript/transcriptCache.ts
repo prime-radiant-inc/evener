@@ -188,6 +188,7 @@ export function decodeCurrentTranscriptState(value: unknown): CurrentTranscriptS
     "epoch",
     "incarnation",
     "length",
+    "readLength",
     "appliedGeneration",
     "issuedGeneration",
     "invalidatedAtGeneration",

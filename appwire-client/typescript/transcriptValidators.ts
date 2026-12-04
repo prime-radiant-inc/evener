@@ -938,6 +938,7 @@ export function validCurrentHistory(value: unknown): value is CurrentTranscriptS
     "epoch",
     "incarnation",
     "length",
+    "readLength",
     "appliedGeneration",
     "issuedGeneration",
     "invalidatedAtGeneration",
@@ -954,6 +955,7 @@ export function validCurrentHistory(value: unknown): value is CurrentTranscriptS
     typeof value.bootGeneration === "string" &&
     isNonNegativeInteger(value.epoch) &&
     isNonNegativeInteger(value.length) &&
+    (value.readLength === undefined || (isNonNegativeInteger(value.readLength) && value.readLength <= value.length)) &&
     isNonNegativeInteger(value.appliedGeneration) &&
     isNonNegativeInteger(value.issuedGeneration) &&
     Array.isArray(value.deferredPages) &&

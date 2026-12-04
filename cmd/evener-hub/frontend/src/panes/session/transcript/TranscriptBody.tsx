@@ -499,8 +499,12 @@ export function TranscriptBody({
     // A place Find or another jump placed the reader at is not history they
     // scrolled into: a programmatic landing near the oldest chunk's midpoint
     // must not page older turns. The hold lifts when the reader moves.
+    // A reader pinned to the live bottom has not scrolled up into history
+    // either, even if a tall latest turn or landing settlement puts the first
+    // visible row at or above the midpoint.
     if (
       !holdsPlace &&
+      followingBottom?.() !== true &&
       listRef?.current?.isLayoutCurrent() === true &&
       port !== null &&
       port !== undefined &&

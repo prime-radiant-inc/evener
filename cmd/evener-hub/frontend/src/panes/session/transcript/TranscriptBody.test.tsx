@@ -3610,4 +3610,79 @@ describe("outline midpoint prefetch", () => {
       external.restore();
     }
   });
+
+  test("following the live bottom keeps the midpoint prefetch idle until the reader scrolls away", async () => {
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 24 }, () => 5000),
+    }));
+    try {
+      const reads: Array<{ cursor?: string }> = [];
+      connectReadyFakeClient((fake) => {
+        fake.scriptHandshake({
+          serverInfo: { name: "outline-fake", version: "0.0.0" },
+          protocolVersion: 1,
+          sourceId: "outline-test",
+          features: {
+            threadList: false,
+            threadTurnsList: true,
+            turnStart: false,
+            turnSteer: false,
+            threadClear: false,
+            threadShutdown: false,
+            forkFromTurn: false,
+            tasks: false,
+            transcriptList: false,
+            modelList: false,
+            directoryComplete: false,
+            auth: false,
+            historyOutlineV1: true,
+          },
+        } as never);
+        fake.on("thread/read", () => initialRead());
+        fake.on("thread/turns/list", (params) => {
+          reads.push(params as { cursor?: string });
+          return olderRead();
+        });
+      });
+      await threadsStore.getState().ensureThread(REF);
+      const model = threadsStore.getState().threads.get(REF);
+      if (model === undefined) throw new Error("the outline thread did not hydrate");
+      const listRef = createRef<VirtualListHandle>();
+      let following = true;
+      render(
+        <TranscriptBody
+          model={model}
+          config={preset("chat")}
+          surface="live"
+          disclosureScope="live:midpoint-following"
+          hydrator={outlineHydratorFor(REF)}
+          listRef={listRef}
+          followingBottom={() => following}
+        />,
+      );
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+
+      await act(async () => {
+        port.scrollTop = 1;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      expect(reads.some((read) => read.cursor === "cursor-1")).toBe(false);
+
+      following = false;
+      await act(async () => {
+        port.scrollTop = 2;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      await waitFor(() => expect(reads.some((read) => read.cursor === "cursor-1")).toBe(true));
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
 });

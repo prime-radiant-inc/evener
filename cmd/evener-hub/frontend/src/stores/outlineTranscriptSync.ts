@@ -347,6 +347,7 @@ export interface OutlineSession {
 
 const sessions = new Map<string, OutlineSession>();
 const inFlightWrites = new Set<Promise<unknown>>();
+const refWriteChains = new Map<string, Promise<unknown>>();
 // A session adopted without a cache lookup has no fence to write under; an
 // epoch no store can hold makes every write attempt a refusal, so the session
 // serves the hydrator and the display only.
@@ -380,6 +381,21 @@ function trackWrite<T>(work: Promise<T>): Promise<T> {
     () => inFlightWrites.delete(work),
   );
   return work;
+}
+
+function serializeRefWrite<T>(ref: string, work: () => Promise<T>): Promise<T> {
+  const prev = refWriteChains.get(ref) ?? Promise.resolve();
+  const next = prev.then(work, work);
+  const tail = next.then(
+    () => {
+      if (refWriteChains.get(ref) === tail) refWriteChains.delete(ref);
+    },
+    () => {
+      if (refWriteChains.get(ref) === tail) refWriteChains.delete(ref);
+    },
+  );
+  refWriteChains.set(ref, tail);
+  return trackWrite(next);
 }
 
 /**
@@ -675,6 +691,7 @@ function ensureSession(input: {
     current.header = input.header ?? current.header;
     return current;
   }
+  if (current !== undefined) clearPendingLive(current);
   current?.hydrator.close();
   const hubScope = transcriptCacheHubScope();
   const cacheKey = input.cacheKey ?? outlineCacheKey(hubScope, input.ref, input.authority.incarnation);
@@ -786,6 +803,11 @@ export function hasOutlineSession(ref: string): boolean {
   return sessions.has(ref);
 }
 
+/** Whether durable outline writes for this ref are paused pending cache repair. */
+export function outlineSessionPaused(ref: string): boolean {
+  return sessions.get(ref)?.paused === true;
+}
+
 function releaseLivePins(session: OutlineSession, items: Iterable<ItemModel>): void {
   for (const item of items) {
     if (item.transcriptKey !== undefined) session.hydrator.unpin("liveWrite", item.transcriptKey);
@@ -876,82 +898,106 @@ function scheduleLiveWrite(session: OutlineSession): void {
   }, OUTLINE_LIVE_WRITE_DEBOUNCE_MS);
 }
 
+function pauseOutlineSession(
+  session: OutlineSession,
+  client: AppwireClientLike | undefined,
+  outcome: CacheWriteOutcome,
+): void {
+  const newlyPaused = !session.paused;
+  session.paused = true;
+  if (
+    !newlyPaused ||
+    client === undefined ||
+    outcome === "stale-fence" ||
+    sessions.get(session.ref) !== session ||
+    suppressionReader(session.ref)
+  ) {
+    return;
+  }
+  repairRequester?.(client, session.ref);
+}
+
 /**
  * Writes one coalesced live batch, or drops it when writes are suppressed. A
  * predecessor gap suspends later live writes until an authoritative read
  * repairs the cache, while live frames keep publishing in memory.
  */
 export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutcome> {
-  return trackWrite(flushLiveWriteNow(session));
-}
-
-async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOutcome> {
   const pending = session.pending;
   const retained = pending.retained;
   pending.retained = [];
-  const releaseRetained = (): void => {
-    if (retained.length === 0) return;
-    releaseLivePins(
-      session,
-      retained.map((entry) => entry.item),
-    );
-    session.admission.release(
-      retained.map((entry) => entry.body),
-      session.admissionOwner,
-    );
-  };
-  const bodyWriteRefused = pending.bodyWriteRefused;
-  const drop = (): CacheWriteOutcome => {
-    clearPendingLive(session);
-    releaseRetained();
-    return "skipped";
-  };
-  if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return drop();
-  const headerOnly = pending.items.size === 0 && pending.turns.size === 0;
-  if (headerOnly && !pending.headerDirty) {
-    releaseRetained();
-    return "applied";
-  }
   const items = [...pending.items.values()];
   const turns = [...pending.turns.values()];
-  // A header-only write carries no rows, so it must not advance the stored
-  // snapshot: the rows of a newer frame may still be in the debounce window.
-  const authority = headerOnly ? session.storedAuthority : pending.authority;
-  const write: OutlineCacheWrite = {
-    hubScope: session.hubScope,
-    cacheKey: session.cacheKey,
-    mode: "delta",
-    fence: session.fence,
-    sourceAuthority: authority,
-    baseSnapshotLength: headerOnly ? authority.snapshotLength : session.cacheSnapshotLength,
-    meta: metaFor(session, authority, session.outlineComplete, session.oldest),
-    items: items.flatMap((item) => {
-      const row = outlineRowOf(item);
-      return row === undefined ? [] : [row];
-    }),
-    turns,
-  };
+  const headerDirty = pending.headerDirty;
+  const bodyWriteRefused = pending.bodyWriteRefused;
+  const pendingAuthority = { ...pending.authority };
+  // Detach this batch at queue entry so a waiting flush never scoops up rows or
+  // watermarks arriving after an intervening refresh read.
   clearPendingLive(session);
-  let outcome: CacheWriteOutcome;
-  try {
-    outcome = await putOutlineSafely(write);
-    if (outcome === "applied") {
+  return serializeRefWrite(session.ref, async (): Promise<CacheWriteOutcome> => {
+    const releaseRetained = (): void => {
+      if (retained.length === 0) return;
+      releaseLivePins(
+        session,
+        retained.map((entry) => entry.item),
+      );
+      session.admission.release(
+        retained.map((entry) => entry.body),
+        session.admissionOwner,
+      );
+    };
+    try {
+      if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return "skipped";
+      const headerOnly = items.length === 0 && turns.length === 0;
+      if (headerOnly && !headerDirty) return "applied";
       if (!headerOnly) {
-        session.cacheSnapshotLength = authority.snapshotLength;
-        session.storedAuthority = { ...authority };
-        session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
-        if (items.length > 0 && !bodyWriteRefused) await putLiveBodies(session, retained);
+        if (pendingAuthority.incarnation !== session.incarnation) return "incarnation-mismatch";
+        if (
+          pendingAuthority.bootGeneration !== session.storedAuthority.bootGeneration ||
+          pendingAuthority.epoch < session.storedAuthority.epoch ||
+          (pendingAuthority.epoch === session.storedAuthority.epoch &&
+            pendingAuthority.snapshotLength < session.cacheSnapshotLength)
+        ) {
+          return "source-authority";
+        }
+      }
+      // A header-only write carries no rows, so it must not advance the stored
+      // snapshot: the rows of a newer frame may still be in the debounce window.
+      const authority = headerOnly ? session.storedAuthority : pendingAuthority;
+      const write: OutlineCacheWrite = {
+        hubScope: session.hubScope,
+        cacheKey: session.cacheKey,
+        mode: "delta",
+        fence: session.fence,
+        sourceAuthority: authority,
+        baseSnapshotLength: headerOnly ? authority.snapshotLength : session.cacheSnapshotLength,
+        meta: metaFor(session, authority, session.outlineComplete, session.oldest),
+        items: items.flatMap((item) => {
+          const row = outlineRowOf(item);
+          return row === undefined ? [] : [row];
+        }),
+        turns,
+      };
+      const outcome = await putOutlineSafely(write);
+      if (outcome === "applied") {
+        if (!headerOnly) {
+          session.cacheSnapshotLength = authority.snapshotLength;
+          session.storedAuthority = { ...authority };
+          session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
+          if (items.length > 0 && !bodyWriteRefused) await putLiveBodies(session, retained);
+        }
+        return outcome;
+      }
+      // A failed row write already cleared its pending batch, so later batches
+      // must not advance the durable snapshot past those missing rows.
+      if (!headerOnly || outcome === "predecessor-gap") {
+        pauseOutlineSession(session, session.client, outcome);
       }
       return outcome;
+    } finally {
+      releaseRetained();
     }
-    if (outcome === "predecessor-gap") {
-      session.paused = true;
-      if (session.client !== undefined) repairRequester?.(session.client, session.ref);
-    }
-    return outcome;
-  } finally {
-    releaseRetained();
-  }
+  });
 }
 
 async function putLiveBodies(
@@ -1014,33 +1060,66 @@ export interface OutlineCommitInput {
   stillValid?: () => boolean;
 }
 
-/** Applies one accepted read to the cache; the caller may fire and forget. */
-export function commitOutlineRead(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
-  return trackWrite(commitOutlineReadNow(input));
-}
-
-async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
-  if (!outlineProtocolEnabled(input.client)) return undefined;
-  if (outlineReadsDisabled(input.ref)) return undefined;
-  const authority = authorityOf(input.response);
-  if (authority === undefined) return undefined;
-  if (historyFallback(input.response)) return undefined;
-  if (input.stillValid?.() === false) return undefined;
-  const fence = input.fence ?? (input.readFreshFence === true ? await readOutlineFenceNow(input.ref) : undefined);
-  if (input.stillValid?.() === false) return undefined;
+function sessionForCommit(
+  input: OutlineCommitInput,
+  authority: CacheSourceAuthority,
+  fence: CacheFence | undefined,
+): OutlineSession {
   const existing = sessions.get(input.ref);
-  const session = ensureSession({
+  const sameIncarnation = existing !== undefined && existing.incarnation === authority.incarnation;
+  const header =
+    input.response.deltaOnly === true && sameIncarnation
+      ? headerForSession(existing, input.model, Date.now())
+      : displayHeader(input.model, input.ref, Date.now());
+  if (sameIncarnation && existing.client === input.client) {
+    existing.header = header;
+    return existing;
+  }
+  const cachedKey = existing === undefined || sameIncarnation ? input.cachedKey : undefined;
+  return ensureSession({
     client: input.client,
     ref: input.ref,
     fence,
     authority,
-    ...(input.cachedKey === undefined ? {} : { cacheKey: input.cachedKey }),
+    ...(cachedKey === undefined ? {} : { cacheKey: cachedKey }),
     ...(input.requestedRefs === undefined ? {} : { requestedRefs: input.requestedRefs }),
     threadId: input.model.threadId,
-    cacheWritten: input.cachedKey !== undefined,
-    cacheSnapshotLength: input.cachedKey === undefined ? 0 : existing?.cacheSnapshotLength,
-    header: displayHeader(input.model, input.ref, Date.now()),
+    cacheWritten: cachedKey !== undefined ? true : sameIncarnation ? existing.cacheWritten : false,
+    cacheSnapshotLength: sameIncarnation ? existing.cacheSnapshotLength : 0,
+    ...(sameIncarnation
+      ? { outlineComplete: existing.outlineComplete, oldest: existing.oldest }
+      : input.response.deltaOnly !== true
+        ? { outlineComplete: input.response.olderCursor === undefined }
+        : {}),
+    header,
   });
+}
+
+/** Applies one accepted read to the cache; the caller may fire and forget. */
+export function commitOutlineRead(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
+  if (!outlineProtocolEnabled(input.client)) return Promise.resolve(undefined);
+  if (outlineReadsDisabled(input.ref)) return Promise.resolve(undefined);
+  const authority = authorityOf(input.response);
+  if (authority === undefined || historyFallback(input.response)) return Promise.resolve(undefined);
+  // Authorize synchronously before queuing behind an earlier write: the read
+  // can publish and retire its pending hydration before its queue turn runs.
+  if (input.stillValid?.() === false) return Promise.resolve(undefined);
+  const authorizedSession = input.readFreshFence === true ? undefined : sessionForCommit(input, authority, input.fence);
+  return serializeRefWrite(input.ref, () => commitOutlineReadNow(input, authority, authorizedSession));
+}
+
+async function commitOutlineReadNow(
+  input: OutlineCommitInput,
+  authority: CacheSourceAuthority,
+  authorizedSession: OutlineSession | undefined,
+): Promise<OutlineCommit | undefined> {
+  if (outlineReadsDisabled(input.ref) || suppressionReader(input.ref)) return undefined;
+  const fence = input.fence ?? (input.readFreshFence === true ? await readOutlineFenceNow(input.ref) : undefined);
+  if ((input.readFreshFence === true && input.stillValid?.() === false) || suppressionReader(input.ref)) {
+    return undefined;
+  }
+  const session = authorizedSession ?? sessionForCommit(input, authority, fence);
+  if (fence !== undefined) session.fence = fence;
   session.authority = authority;
   session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
   // A delta response confirms the held snapshot instead of serving a fresh
@@ -1051,10 +1130,20 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
     session.olderCursor = input.response.olderCursor;
   }
   const items = outlineItemsOfModel(input.model);
-  session.oldest = earliestPosition(items.map((row) => row.item));
+  if (input.response.deltaOnly !== true || session.oldest === undefined) {
+    session.oldest = earliestPosition(items.map((row) => row.item));
+  }
 
   if (input.response.deltaOnly === true) {
-    if (isEmptyDelta(input.response)) return { session, outcome: "applied" };
+    if (
+      isEmptyDelta(input.response) &&
+      !session.paused &&
+      session.storedAuthority.bootGeneration === authority.bootGeneration &&
+      session.storedAuthority.epoch === authority.epoch &&
+      session.cacheSnapshotLength >= authority.snapshotLength
+    ) {
+      return { session, outcome: "applied" };
+    }
     if (!session.cacheWritten) return { session, outcome: "session-missing" };
     const write: OutlineCacheWrite = {
       hubScope: session.hubScope,
@@ -1072,10 +1161,8 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
       session.cacheSnapshotLength = authority.snapshotLength;
       session.storedAuthority = { ...authority };
       session.paused = false;
-    }
-    if (outcome === "predecessor-gap") {
-      session.paused = true;
-      repairRequester?.(input.client, session.ref);
+    } else if (outcome !== "source-authority" && outcome !== "ignored") {
+      pauseOutlineSession(session, input.client, outcome);
     }
     return { session, outcome };
   }
@@ -1099,6 +1186,8 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
     session.incarnation = authority.incarnation;
     session.prefetchedOlder.clear();
     session.paused = false;
+  } else if (fence !== undefined && outcome !== "source-authority" && outcome !== "ignored") {
+    pauseOutlineSession(session, input.client, outcome);
   }
   return { session, outcome };
 }
@@ -1232,19 +1321,24 @@ export interface OlderOutlinePage {
 export async function stashOlderOutlinePage(
   ref: string,
   page: OlderOutlinePage,
+  cursor?: string,
 ): Promise<CacheWriteOutcome | undefined> {
   const session = sessions.get(ref);
   if (session === undefined || session.outlineComplete || session.oldest === undefined) return undefined;
   if (suppressionReader(ref)) return undefined;
-  return trackWrite(writeOlderOutlinePage(session, page));
+  return serializeRefWrite(session.ref, () => writeOlderOutlinePage(session, page, cursor));
 }
 
 async function writeOlderOutlinePage(
   session: OutlineSession,
   page: OlderOutlinePage,
+  cursor?: string,
 ): Promise<CacheWriteOutcome | undefined> {
   const authority = authorityOf(page);
   if (authority === undefined) return undefined;
+  if (cursor !== undefined && session.olderCursor !== undefined && cursor !== session.olderCursor) {
+    return "prepend-position";
+  }
   const turns = page.data;
   const items: ItemModel[] = [];
   for (const turn of turns) {
@@ -1305,16 +1399,21 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     itemLimit: OUTLINE_ITEM_LIMIT,
     cursor,
   });
-  const outcome = await writeOlderOutlinePage(session, {
-    data: response.data,
-    ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
-    bootGeneration: response.bootGeneration,
-    epoch: response.epoch,
-    snapshot: response.snapshot,
-  });
-  if (outcome === "applied") {
+  const outcome = await stashOlderOutlinePage(
+    ref,
+    {
+      data: response.data,
+      ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
+      bootGeneration: response.bootGeneration,
+      epoch: response.epoch,
+      snapshot: response.snapshot,
+    },
+    cursor,
+  );
+  if (sessions.get(ref) === session && !suppressionReader(ref)) {
     // Hold the prefetched page by its cursor so the upcoming scroll-back
-    // applies it directly instead of re-fetching the same page from the wire.
+    // applies it directly instead of re-fetching the same page from the wire;
+    // loadOlderTurns validates it through page admission and falls through if stale.
     session.prefetchedOlder.set(cursor, response);
     while (session.prefetchedOlder.size > 3) {
       const oldest = session.prefetchedOlder.keys().next().value;
@@ -1437,6 +1536,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   sessions.clear();
   olderPrefetchFor.clear();
   inFlightWrites.clear();
+  refWriteChains.clear();
   outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;
