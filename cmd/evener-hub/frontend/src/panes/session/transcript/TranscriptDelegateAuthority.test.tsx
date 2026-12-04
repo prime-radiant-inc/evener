@@ -7,7 +7,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, test } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
-import { activityClient, activitySummary } from "../../../stores/sessionActivityTestUtils";
+import {
+  activityClient,
+  activityContext,
+  activityDelegate,
+  activitySummary,
+} from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { TranscriptBody } from "./TranscriptBody";
@@ -110,3 +115,134 @@ test.each([
     ]);
   },
 );
+
+test("older finished delegate cards recover settled status from later activity pages without diagnostics delegates", async () => {
+  const sessionRef = "local:owner-paged";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const cursors: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "session",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_newest",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-newest",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "session",
+      delegates: [
+        activityDelegate({
+          delegateId: "dlg_older_done",
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-older-done",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+        activityDelegate({
+          delegateId: "dlg_older_outlined",
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-older-outlined",
+          status: "failed",
+          outcome: "failed",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_newest", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-older",
+      status: "completed",
+      items: [
+        {
+          id: "item-older-done",
+          turnId: "turn-older",
+          type: "commandExecution",
+          toolName: "delegate",
+          text: "",
+          callId: "call-older-done",
+          output: JSON.stringify({
+            delegate_id: "dlg_older_done",
+            status: "running",
+            transcript_ref: "local:child-older-done",
+          }),
+          status: "completed",
+        },
+        {
+          id: "item-older-outlined",
+          turnId: "turn-older",
+          type: "commandExecution",
+          toolName: "delegate",
+          text: "",
+          callId: "call-older-outlined",
+          bodyOmitted: true,
+          outlineMeta: {
+            delegate: {
+              delegateId: "dlg_older_outlined",
+              transcriptRef: "local:child-older-outlined",
+              status: "failed",
+            },
+          },
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:paged-delegates"
+    />,
+  );
+
+  await waitFor(() =>
+    expect(screen.getAllByTestId("delegate-status-word").map((el) => el.getAttribute("data-kind"))).toEqual([
+      "done",
+      "failed",
+    ]),
+  );
+  expect(cursors).toEqual([undefined, "page-2"]);
+
+  // Collapsing the outlined delegate card keeps its settled status word rather
+  // than dropping back to unknown before body hydration.
+  const bodies = screen.getAllByTestId("tool-call-body");
+  const outlinedBody = bodies[1];
+  if (!outlinedBody) throw new Error("outlined delegate body missing");
+  const toggle = document.querySelector(`button[aria-controls="${outlinedBody.id}"]`);
+  if (!toggle) throw new Error("outlined delegate disclosure missing");
+  fireEvent.click(toggle);
+  expect(screen.getByTestId("delegate-lifecycle").getAttribute("data-kind")).toBe("failed");
+});

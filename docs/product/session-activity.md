@@ -152,7 +152,10 @@ projection revisions. A known generation outranks an unknown generation; two
 unknown generations retain revision ordering without inferred settlement. Each
 selected entity remains one whole snapshot, so resumed status is not combined
 with a previous generation's report. These labels reuse the
-transcript's existing activity binding without adding reads or subscriptions.
+transcript's existing activity binding without adding new subscriptions; when a
+delegate shown in the transcript is absent from an incomplete delegate activity
+result, that binding advances its existing delegate pagination to recover its
+settled state.
 
 ## Navigation session status
 
