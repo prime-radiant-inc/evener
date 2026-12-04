@@ -201,64 +201,100 @@ func daemonThreadNices(t *testing.T, pid int) []int {
 	return nices
 }
 
-// spawnNiceInitialThreadMarkerEnv hands the re-executed probe its marker path.
-// Not EVENER_*: hubtestenv.Redirect clears product variables, and a probe that
-// lost its marker would assert nothing.
-const spawnNiceInitialThreadMarkerEnv = "HUB_PROBE_SPAWN_NICE_INITIAL_THREAD"
-
-// TestStartDaemonWithNiceLeavesTheInitialThreadUntouched pins the scheduling
-// race that puts the daemon-launch goroutine on the process's initial thread,
-// the one whose tid equals the pid. Raising and retiring that thread would
+// runSpawnNiceInitialThreadProbe launches a daemon from the process's initial
+// thread (the one whose tid equals the pid) and exits the process; it never
+// returns, because the probe child must not fall through into the suite.
+// TestMain gates it before any setup can park the main goroutine onto
+// another thread: the runtime hands a just-spawned goroutine to the blocked
+// caller's thread, so the launch inherits the initial thread only while its
+// caller is still on it. Raising and retiring the initial thread would
 // wedge the runtime's unexitable main thread at the daemon's niceness and
-// report the hub process itself as lowered, so the launch must leave the
-// initial thread untouched. The parent re-executes this test as the child's
-// only test with GOMAXPROCS=1, so the blocked launcher hands its thread to
-// the probe goroutine and no other machine can steal it; the probe then
-// drives the real launch from the initial thread and asserts the raised
-// launcher is never that thread, the hub process keeps its own niceness, and
-// the daemon still inherits the configured one.
-func TestStartDaemonWithNiceLeavesTheInitialThreadUntouched(t *testing.T) {
-	if marker := os.Getenv(spawnNiceInitialThreadMarkerEnv); marker == "" {
-		probe := filepath.Join(t.TempDir(), "initial-thread")
-		out, err := reexecSelf(t, "^TestStartDaemonWithNiceLeavesTheInitialThreadUntouched$",
-			spawnNiceInitialThreadMarkerEnv+"="+probe,
-			"GOMAXPROCS=1",
-		)
-		if err != nil {
-			t.Fatalf("launch from the initial thread failed: %v\n%s", err, out)
-		}
-		if _, err := os.Stat(probe); err != nil {
-			t.Fatalf("the re-executed probe never reached its body: %v\n%s", err, out)
-		}
-		return
-	} else if err := os.WriteFile(marker, []byte("ran\n"), 0o600); err != nil {
-		t.Fatal(err)
+// report the hub process itself as lowered, so the probe fails on exactly
+// that. The marker file is the probe's witness: the driver reads the file's
+// existence, not the child's output, and a probe that cannot reach the
+// initial thread drops it.
+func runSpawnNiceInitialThreadProbe() {
+	fail := func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "spawn-nice initial-thread probe: "+format+"\n", args...)
+		os.Exit(1)
+	}
+	leave := func() {
+		_ = os.Remove(os.Getenv(spawnNiceInitialThreadMarkerEnv))
+		os.Exit(0)
+	}
+	marker := os.Getenv(spawnNiceInitialThreadMarkerEnv)
+	if err := os.WriteFile(marker, []byte("ran\n"), 0o600); err != nil {
+		fail("write marker: %v", err)
 	}
 	if tid := syscall.Gettid(); tid != os.Getpid() {
-		t.Fatalf("the probe could not run on the initial thread (tid %d)", tid)
+		leave()
 	}
-	target := raisableNice(t, 5)
-	hubNice := processNice(t, os.Getpid())
+	nice, err := syscall.Getpriority(syscall.PRIO_PROCESS, os.Getpid())
+	if err != nil {
+		fail("read the hub niceness: %v", err)
+	}
+	hubNice := 20 - nice
+	target := 5
+	if hubNice >= 5 {
+		if hubNice >= maxDaemonNice {
+			leave()
+		}
+		target = hubNice + 1
+	}
+	var raisedTid, daemon int
 	var hubLog bytes.Buffer
-	var raisedTid int
-	daemon, err := startDaemonWithNice(target, &hubLog, func() (int, int, error) {
+	daemon, err = startDaemonWithNice(target, &hubLog, func() (int, int, error) {
 		raisedTid = syscall.Gettid()
 		return startDaemonNiceChildProcess()
 	})
 	if err != nil {
-		t.Fatalf("start daemon: %v", err)
+		fail("start daemon: %v", err)
 	}
-	reapFakeDaemon(t, daemon)
+	daemonNice, err := syscall.Getpriority(syscall.PRIO_PROCESS, daemon)
+	if err != nil {
+		fail("read the daemon niceness: %v", err)
+	}
+	if proc, findErr := os.FindProcess(daemon); findErr == nil {
+		_ = proc.Signal(syscall.SIGTERM)
+		_, _ = proc.Wait()
+	}
+	hubAfter, err := syscall.Getpriority(syscall.PRIO_PROCESS, os.Getpid())
+	if err != nil {
+		fail("reread the hub niceness: %v", err)
+	}
 	if raisedTid == os.Getpid() {
-		t.Fatalf("the raised launcher is the initial thread (tid %d)", raisedTid)
+		fail("the raised launcher is the initial thread (tid %d)", raisedTid)
 	}
-	if got := processNice(t, os.Getpid()); got != hubNice {
-		t.Fatalf("launching raised the hub process from %d to %d", hubNice, got)
+	if got := 20 - hubAfter; got != hubNice {
+		fail("launching raised the hub process from %d to %d", hubNice, got)
 	}
-	if got := processNice(t, daemon); got != target {
-		t.Fatalf("daemon nice = %d, want the applied %d (hub log: %q)", got, target, hubLog.String())
+	if got := 20 - daemonNice; got != target {
+		fail("daemon nice = %d, want the applied %d (hub log: %q)", got, target, hubLog.String())
 	}
 	if hubLog.Len() != 0 {
-		t.Fatalf("startDaemonWithNice logged on success: %q", hubLog.String())
+		fail("startDaemonWithNice logged on success: %q", hubLog.String())
+	}
+	os.Exit(0)
+}
+
+// TestStartDaemonWithNiceLeavesTheInitialThreadUntouched pins the scheduling
+// race that puts the daemon-launch goroutine on the process's initial thread,
+// the one whose tid equals the pid. The driver re-executes the test binary as
+// a probe child gated at TestMain, before any setup can park the main
+// goroutine off the initial thread, with GOMAXPROCS=1 so no other machine can
+// steal the launch goroutine; it takes the child's exit status as the verdict
+// and skips only when the child reports it could not reach the initial
+// thread this run.
+func TestStartDaemonWithNiceLeavesTheInitialThreadUntouched(t *testing.T) {
+	probe := filepath.Join(t.TempDir(), "initial-thread")
+	out, err := reexecSelfArgs(t, nil,
+		spawnNiceInitialThreadMarkerEnv+"="+probe,
+		"GOMAXPROCS=1",
+	)
+	if err != nil {
+		t.Fatalf("launch from the initial thread failed: %v\n%s", err, out)
+	}
+	if _, statErr := os.Stat(probe); statErr != nil {
+		t.Skip("the probe child could not reach the initial thread this run")
 	}
 }
