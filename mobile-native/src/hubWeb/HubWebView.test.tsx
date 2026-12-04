@@ -1711,3 +1711,39 @@ it("aborts a file share when the web withdraws its target and streams again when
 	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id, share.path);
 	act(() => tree.unmount());
 });
+
+
+it("blocks entity link schemes from reaching Linking.openURL or triggering redirect errors", async () => {
+	const { Linking } = await import("react-native");
+	const openURLSpy = vi.spyOn(Linking, "openURL");
+	const profile = { id: "desk", name: "Desk", origin: "https://desk.example" };
+	const tree = render(
+		<HubWebView profile={profile} token="saved" initialPath="/" onPath={vi.fn()} onHubMenu={vi.fn()} />,
+	);
+	onTestFinished(() => {
+		openURLSpy.mockRestore();
+		act(() => tree.unmount());
+	});
+	const view = () => tree.root.findByType("WebView" as never);
+
+	for (const url of [
+		"job:job_02wMz5TxvEMoJEDTDGOTil_000000000123",
+		"task:7",
+		"agent:dlg_02wMz5TxvEMoJEDTDGOTil",
+		"session:local:sess_1",
+	]) {
+		let allowed = true;
+		act(() => {
+			allowed = view().props.onShouldStartLoadWithRequest({
+				url,
+				isTopFrame: true,
+				navigationType: "click",
+			});
+			view().props.onOpenWindow({ nativeEvent: { targetUrl: url } });
+		});
+		expect(allowed).toBe(false);
+	}
+	await settle();
+	expect(openURLSpy).not.toHaveBeenCalled();
+	expect(tree.root.findAllByProps({ testID: "error-message" })).toHaveLength(0);
+});

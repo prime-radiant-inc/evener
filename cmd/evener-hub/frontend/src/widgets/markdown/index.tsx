@@ -242,7 +242,7 @@ const SANITIZE_CONFIG = {
   // on this widget, which the design system makes Jesse's call, not a local
   // edit.
   ALLOWED_URI_REGEXP:
-    /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+    /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|file|job|task|agent|session):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
 };
 
 // One prose slice of a segmented message: the same parse+sanitize pipeline as

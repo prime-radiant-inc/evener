@@ -1,13 +1,15 @@
-import { isValidTranscriptRef } from "@evener/appwire-client";
+import { hasEntityLinkScheme, isValidTranscriptRef, parseEntityLink } from "@evener/appwire-client";
 import { parseFileReference } from "@evener/appwire-client/docContent";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useEntityRoutingRef } from "../../../../transcriptDisplay/entityViews";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { Markdown, OpenButton } from "../../../../widgets";
 import { MERMAID_DIAGRAM_ATTR } from "../../../../widgets/mermaid/markers";
 import { openDocBeside } from "../../../doc/openDoc";
 import { enhanceEntityText } from "../EntityText";
 import { type AnalysisCache, createAnalysisCache } from "./analysisCache";
+import { enhanceEntityLinks } from "./entityLinkDOM";
 import { enhanceFileReferences, resolveAnchorReference } from "./fileReferenceDOM";
 
 // A bare relative href the shared resolver accepts as a file link is the only
@@ -16,6 +18,7 @@ import { enhanceFileReferences, resolveAnchorReference } from "./fileReferenceDO
 // destination. parseFileReference classifies a relative link without the real
 // cwd, so every held href is one the replay resolves.
 function deferrableFileHref(href: string): boolean {
+  if (parseEntityLink(href) !== undefined || hasEntityLinkScheme(href)) return false;
   return !href.startsWith("/") && parseFileReference(href, "link", "/", undefined) !== undefined;
 }
 
@@ -23,6 +26,7 @@ function deferrableFileHref(href: string): boolean {
  * the shared Markdown renderer's URL policy or admitting authored HTML. */
 export function AgentMarkdown({ source, live = false }: { source: string; live?: boolean }) {
   const { thread, sourcePaneId } = useTranscriptRenderContext();
+  const routingRef = useEntityRoutingRef();
   const sessionRef = thread?.ref;
   const cwd = thread?.cwd;
   const artifactsDir = thread?.artifactsDir;
@@ -78,6 +82,7 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
       ownerRef && paneID && cwd
         ? { sessionRef: ownerRef, cwd, sourcePaneId: paneID, artifactsDir, scratchDir }
         : undefined;
+    const entityLinkResult = enhanceEntityLinks(element, sessionRef, routingRef);
     let removeClickHold = () => {};
     if (!context && ownerRef && paneID) {
       const holdOrGuard = (event: MouseEvent) => {
@@ -133,14 +138,15 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
     }
     const restoreFiles = context ? enhanceFileReferences(element, context, analysis) : () => {};
     const entityResult = enhanceEntityText(element, analysis);
-    setPortals([...affordances, ...entityResult.portals]);
+    setPortals([...entityLinkResult.portals, ...affordances, ...entityResult.portals]);
     return () => {
       removeClickHold();
       entityResult.cleanup();
       restoreFiles();
       for (const slot of slots) slot.remove();
+      entityLinkResult.cleanup();
     };
-  }, [source, live, sessionRef, cwd, artifactsDir, scratchDir, sourcePaneId]);
+  }, [source, live, sessionRef, routingRef, cwd, artifactsDir, scratchDir, sourcePaneId]);
 
   return (
     <>
