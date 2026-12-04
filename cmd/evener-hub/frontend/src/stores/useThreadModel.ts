@@ -8,7 +8,7 @@ import { useEffect } from "react";
 import type { TranscriptReadView } from "../panes/session/transcript/transcriptReadView";
 import { connectionStore } from "./connection";
 import { hasConversationHandoff, registerConversationClaim } from "./conversationClaimHandoff";
-import { threadsStore, useThreadsStore } from "./threads";
+import { previewCachedThread, releaseCachedThreadPreview, threadsStore, useThreadsStore } from "./threads";
 
 // useThreadClaim holds one ensureThread(ref) claim while the caller is
 // mounted, starting it once the connection is ready, and releases it on
@@ -18,12 +18,24 @@ export function useThreadClaim(ref: string, readView?: TranscriptReadView): void
   useEffect(() => {
     let started = false;
     let rejected = false;
+    let previewing = false;
     let unregister: (() => void) | undefined;
+    const stopPreview = () => {
+      if (!previewing) return;
+      previewing = false;
+      releaseCachedThreadPreview(ref);
+    };
     const tryStart = () => {
       if (started) return;
       // A retained, started claim survives connection loss. A never-started
       // reader still waits for readiness, exactly like unbound callers.
-      if (connectionStore.getState().state !== "ready" && !(readView && hasConversationHandoff(ref, readView))) return;
+      if (connectionStore.getState().state !== "ready" && !(readView && hasConversationHandoff(ref, readView))) {
+        if (!previewing) {
+          previewing = true;
+          void previewCachedThread(ref);
+        }
+        return;
+      }
       started = true;
       threadsStore
         .getState()
@@ -36,6 +48,7 @@ export function useThreadClaim(ref: string, readView?: TranscriptReadView): void
           rejected = true;
           unregister?.();
         });
+      stopPreview();
       if (readView) unregister = registerConversationClaim(ref, readView);
     };
     tryStart();
@@ -43,6 +56,7 @@ export function useThreadClaim(ref: string, readView?: TranscriptReadView): void
     return () => {
       unsubscribe();
       unregister?.();
+      stopPreview();
       // started AND not rejected: a reader that never called ensureThread
       // (mounted during reconnect, unmounted before readiness) owns nothing,
       // and a rejected call rolled its own claim back.

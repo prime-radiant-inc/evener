@@ -1,6 +1,7 @@
 package google
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -235,4 +236,206 @@ func TestBuildBodyImageParts(t *testing.T) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing assistant local image must fail with ErrNotExist, got %T %v", err, err)
 	}
+}
+
+func TestSanitizeGeminiSchemaReconcilesRequiredProperties(t *testing.T) {
+	t.Parallel()
+
+	t.Run("combinators inherit enclosing properties and preserve not", func(t *testing.T) {
+		t.Parallel()
+		in := map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"target": map[string]any{"type": []any{"string", "null"}, "description": "id"},
+				"hub": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"properties":           map[string]any{"ref": map[string]any{"type": "string"}},
+					"required":             []string{"ref"},
+				},
+			},
+			"anyOf": []any{
+				map[string]any{
+					"type":                 "object",
+					"required":             []string{"hub"},
+					"properties":           map[string]any{"hub": map[string]any{"type": "object", "description": "narrowed"}},
+					"additionalProperties": false,
+				},
+				map[string]any{
+					"type":     "object",
+					"required": []any{"target"},
+					"not":      map[string]any{"type": "object", "required": []string{"hub"}},
+				},
+			},
+			"oneOf": []any{
+				map[string]any{"type": "object", "required": []string{"target"}},
+			},
+			"allOf": []any{
+				map[string]any{"type": "object", "required": []any{"hub"}},
+			},
+		}
+
+		got := sanitizeGeminiSchema(in).(map[string]any)
+		// Branch 0 keeps its own narrowed hub property.
+		anyOf := got["anyOf"].([]any)
+		b0 := anyOf[0].(map[string]any)
+		if b0["properties"].(map[string]any)["hub"].(map[string]any)["description"] != "narrowed" {
+			t.Fatalf("branch 0 overwrote own hub property: %#v", b0)
+		}
+		// Branch 1 inherits sanitized target property and leaves not untouched.
+		b1 := anyOf[1].(map[string]any)
+		b1Props, ok := b1["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("anyOf[1] missing inherited properties: %#v", b1)
+		}
+		wantTarget := map[string]any{"type": "string", "nullable": true, "description": "id"}
+		if !reflect.DeepEqual(b1Props["target"], wantTarget) {
+			t.Fatalf("anyOf[1].properties.target = %#v, want %#v", b1Props["target"], wantTarget)
+		}
+		// Cloned property map must not alias parent's property map.
+		b1Props["target"].(map[string]any)["description"] = "mutated"
+		if got["properties"].(map[string]any)["target"].(map[string]any)["description"] != "id" {
+			t.Fatal("inherited branch property aliases parent property map")
+		}
+		wantNot := map[string]any{"type": "object", "required": []string{"hub"}}
+		if !reflect.DeepEqual(b1["not"], wantNot) {
+			t.Fatalf("anyOf[1].not = %#v, want %#v", b1["not"], wantNot)
+		}
+		// oneOf and allOf inherit enclosing properties too.
+		oneOf0 := got["oneOf"].([]any)[0].(map[string]any)
+		if !reflect.DeepEqual(oneOf0["properties"].(map[string]any)["target"], wantTarget) {
+			t.Fatalf("oneOf[0] missing inherited target: %#v", oneOf0)
+		}
+		allOf0 := got["allOf"].([]any)[0].(map[string]any)
+		wantHub := map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"ref": map[string]any{"type": "string"}},
+			"required":   []string{"ref"},
+		}
+		if !reflect.DeepEqual(allOf0["properties"].(map[string]any)["hub"], wantHub) {
+			t.Fatalf("allOf[0] missing inherited hub: %#v", allOf0)
+		}
+	})
+
+	t.Run("nested combinators shadow parent properties and never leak into child values", func(t *testing.T) {
+		t.Parallel()
+		in := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"a": map[string]any{"type": "string", "description": "parent-a"},
+				"b": map[string]any{"type": "string", "description": "parent-b"},
+				"child": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"x": map[string]any{"type": "integer"}},
+					"required":   []string{"x", "a"}, // "a" belongs to parent, not child
+				},
+				"list": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"y": map[string]any{"type": "boolean"}},
+						"required":   []any{"y", "b"}, // "b" belongs to parent, not item
+					},
+				},
+			},
+			"anyOf": []any{
+				map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"a": map[string]any{"type": "string", "description": "branch-a"},
+					},
+					"required": []string{"a"},
+					"oneOf": []any{
+						map[string]any{"type": "object", "required": []string{"a", "b"}},
+					},
+				},
+			},
+		}
+
+		got := sanitizeGeminiSchema(in).(map[string]any)
+		inner := got["anyOf"].([]any)[0].(map[string]any)["oneOf"].([]any)[0].(map[string]any)
+		innerProps, ok := inner["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("nested oneOf[0] missing inherited properties: %#v", inner)
+		}
+		if innerProps["a"].(map[string]any)["description"] != "branch-a" {
+			t.Fatalf("nested combinator did not prefer branch shadow for a: %#v", innerProps["a"])
+		}
+		if innerProps["b"].(map[string]any)["description"] != "parent-b" {
+			t.Fatalf("nested combinator did not inherit root b: %#v", innerProps["b"])
+		}
+		child := got["properties"].(map[string]any)["child"].(map[string]any)
+		if !reflect.DeepEqual(child["required"], []string{"x"}) {
+			t.Fatalf("child object leaked parent property into required: %#v", child)
+		}
+		if _, leaked := child["properties"].(map[string]any)["a"]; leaked {
+			t.Fatalf("child object leaked parent property into properties: %#v", child)
+		}
+		item := got["properties"].(map[string]any)["list"].(map[string]any)["items"].(map[string]any)
+		if !reflect.DeepEqual(item["required"], []any{"y"}) {
+			t.Fatalf("array item leaked parent property into required: %#v", item)
+		}
+	})
+
+	t.Run("undefined required fields are dropped and empty required stays empty", func(t *testing.T) {
+		t.Parallel()
+		allUndefined := map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"a": map[string]any{"type": "string"}},
+			"required":   []string{"ghost"},
+		}
+		gotAll := sanitizeGeminiSchema(allUndefined).(map[string]any)
+		if _, hasReq := gotAll["required"]; hasReq {
+			t.Fatalf("all-undefined required must be omitted: %#v", gotAll)
+		}
+
+		partial := map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"a": map[string]any{"type": "string"}, "null_prop": nil},
+			"required":   []any{"ghost", "null_prop", "a", 42, "a"},
+		}
+		gotPartial := sanitizeGeminiSchema(partial).(map[string]any)
+		if !reflect.DeepEqual(gotPartial["required"], []any{"a"}) {
+			t.Fatalf("partial required = %#v, want [a]", gotPartial["required"])
+		}
+
+		empty := map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"a": map[string]any{"type": "string"}},
+			"required":   []any{},
+		}
+		gotEmpty := sanitizeGeminiSchema(empty).(map[string]any)
+		if req, ok := gotEmpty["required"].([]any); !ok || len(req) != 0 {
+			t.Fatalf("originally empty required = %#v, want empty []any", gotEmpty["required"])
+		}
+	})
+
+	t.Run("reconciliation is deterministic across map iteration orders", func(t *testing.T) {
+		t.Parallel()
+		in := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"a": map[string]any{"type": "string"},
+				"b": map[string]any{"type": "integer"},
+				"c": map[string]any{"type": "boolean"},
+			},
+			"anyOf": []any{
+				map[string]any{"type": "object", "required": []string{"c", "a", "missing"}},
+			},
+		}
+		want, err := json.Marshal(sanitizeGeminiSchema(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 200 {
+			got, err := json.Marshal(sanitizeGeminiSchema(in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("iteration %d diverged:\ngot:  %s\nwant: %s", i, got, want)
+			}
+		}
+	})
 }

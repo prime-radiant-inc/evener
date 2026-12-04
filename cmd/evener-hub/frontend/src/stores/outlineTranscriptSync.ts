@@ -98,6 +98,11 @@ function tryCurrentTranscriptCachePort(): TranscriptCachePort | undefined {
   }
 }
 
+/** True when durable transcript cache storage is available in this runtime. */
+export function hasTranscriptCachePort(): boolean {
+  return tryCurrentTranscriptCachePort() !== undefined;
+}
+
 /** Test-only: install a port directly, or undefined to restore the factory. */
 export function setTranscriptCachePortForTests(port: TranscriptCachePort | undefined): void {
   portInstance?.close();
@@ -307,7 +312,7 @@ interface PendingLive {
 }
 
 export interface OutlineSession {
-  readonly client: AppwireClientLike;
+  readonly client: AppwireClientLike | undefined;
   readonly ref: string;
   readonly hubScope: string;
   readonly cacheKey: string;
@@ -445,18 +450,21 @@ export interface OutlineOpen {
 }
 
 /**
- * Reads the cached outline a first paint may use. The fence is captured with
- * the rows and re-read before the rows are returned, so a Clear or a deletion
- * that committed during the lookup discards the open instead of painting rows
- * the cache no longer authorizes. A stalled lookup yields no open and lets the
- * network read proceed.
+ * Reads the cached outline a first paint may use. When a live client is
+ * supplied, gates on the peer's outline protocol feature; when omitted
+ * (pre-ready preview), opens an offline session whose hydrator serves cached
+ * bodies locally and upgrades cleanly once an outline-capable client connects.
+ * The fence is captured with the rows and re-read before the rows are returned,
+ * so a Clear or a deletion that committed during the lookup discards the open
+ * instead of painting rows the cache no longer authorizes. A stalled lookup
+ * yields no open and lets the network read proceed.
  */
 export async function openCachedOutline(
   client: AppwireClientLike | undefined,
   ref: string,
   options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
 ): Promise<OutlineOpen | undefined> {
-  if (client === undefined || !outlineProtocolEnabled(client)) return undefined;
+  if (client !== undefined && !outlineProtocolEnabled(client)) return undefined;
   if (outlineReadsDisabled(ref)) return undefined;
   const port = tryCurrentTranscriptCachePort();
   if (port === undefined) return undefined;
@@ -653,7 +661,7 @@ async function readOutlineFenceNow(ref: string): Promise<CacheFence | undefined>
 }
 
 function ensureSession(input: {
-  client: AppwireClientLike;
+  client: AppwireClientLike | undefined;
   ref: string;
   fence?: CacheFence;
   authority: CacheSourceAuthority;
@@ -669,7 +677,7 @@ function ensureSession(input: {
   const current = sessions.get(input.ref);
   if (
     current !== undefined &&
-    current.client === input.client &&
+    (input.client === undefined || current.client === input.client) &&
     current.incarnation === input.authority.incarnation &&
     (input.cacheKey === undefined || current.cacheKey === input.cacheKey)
   ) {
@@ -981,7 +989,12 @@ async function flushLiveWriteNow(
     // must not advance the durable snapshot past those missing rows.
     if (!headerOnly || outcome === "predecessor-gap") {
       session.paused = true;
-      if (outcome !== "stale-fence" && sessions.get(session.ref) === session && !suppressionReader(session.ref)) {
+      if (
+        outcome !== "stale-fence" &&
+        session.client !== undefined &&
+        sessions.get(session.ref) === session &&
+        !suppressionReader(session.ref)
+      ) {
         repairRequester?.(session.client, session.ref);
       }
     }
@@ -1147,7 +1160,7 @@ async function commitOutlineReadNow(
     } else if (outcome !== "source-authority" && outcome !== "ignored") {
       session.paused = true;
       if (outcome === "predecessor-gap") {
-        repairRequester?.(session.client, session.ref);
+        repairRequester?.(input.client, session.ref);
       }
     }
     return { session, outcome };
@@ -1376,7 +1389,8 @@ async function writeOlderOutlinePage(
 /** Reads and stores the next older outline chunk. */
 export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Promise<CacheWriteOutcome | undefined> {
   const session = sessions.get(ref);
-  if (session === undefined || session.outlineComplete || session.oldest === undefined) return undefined;
+  if (session === undefined || session.client === undefined || session.outlineComplete || session.oldest === undefined)
+    return undefined;
   if (suppressionReader(ref)) return undefined;
   const response = await session.client.request("thread/turns/list", {
     ref,
@@ -1434,7 +1448,8 @@ export function prefetchOlderOutlineAtMidpoint(
   firstVisible: ThreadItemPosition | undefined,
 ): void {
   const session = sessions.get(ref);
-  if (session === undefined || firstVisible === undefined || session.outlineComplete) return;
+  if (session === undefined || session.client === undefined || firstVisible === undefined || session.outlineComplete)
+    return;
   const oldest = session.oldest;
   const newest = latestPosition((model.history?.turns ?? []).flatMap((turn) => turn.items));
   if (oldest === undefined || newest === undefined) return;
