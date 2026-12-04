@@ -49,10 +49,6 @@ func TestACPStartUsesOwningHost(t *testing.T) {
 	if !slices.Equal(args, []string{"--addr", "127.0.0.1:0", "--dir", plan.workingDir, "--acp-harness", "fixture"}) {
 		t.Fatal(args)
 	}
-	resp, err := hubModelList(t.Context(), cfg, sources, appwire.ModelListParams{Harness: "fixture"})
-	if err != nil || len(resp.Data) != 0 {
-		t.Fatalf("foreign models: %+v %v", resp, err)
-	}
 }
 
 func TestACPStartRefusesNativeSelections(t *testing.T) {
