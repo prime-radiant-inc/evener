@@ -522,9 +522,9 @@ test("real Zoom preserves the leaf and retires readable parent ownership on phon
       ...activitySummary(requested, scope),
       context: context(requested),
     }));
-    client.on("evener/thread/delegates/list", ({ ref: requested }) => ({
+    client.on("evener/thread/delegates/list", ({ ref: requested, scope }) => ({
       context: context(requested),
-      scope: "session",
+      scope: scope ?? "session",
       delegates: [],
       page: { complete: true, issues: [] },
     }));
@@ -599,9 +599,9 @@ test("saved legacy cascade returned on phone preserves the conversation during d
       ...activitySummary(requested, scope),
       context: context(requested),
     }));
-    client.on("evener/thread/delegates/list", ({ ref: requested }) => ({
+    client.on("evener/thread/delegates/list", ({ ref: requested, scope }) => ({
       context: context(requested),
-      scope: "session",
+      scope: scope ?? "session",
       delegates: [],
       page: { complete: true, issues: [] },
     }));

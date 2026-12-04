@@ -371,7 +371,7 @@ export function NotificationCard({
   const context = useTranscriptRenderContext();
   const entities = useEntityViews();
   const contextOwner = useEntityOwnerRef();
-  const entityOwner = sessionRef ?? contextOwner;
+  const entityOwner = contextOwner ?? sessionRef;
   const disclosureScope = disclosureScopeForSession(context, sessionRef);
   // The card's own identity and its raw frame's, both scoped to this view:
   // Find opens the same keys (notificationText's identity rule).

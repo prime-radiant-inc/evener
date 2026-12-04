@@ -1,4 +1,4 @@
-import type { SessionActivityCollection, ThreadModel, TurnModel } from "@evener/appwire-client";
+import type { SessionActivitySnapshot, ThreadModel, TurnModel } from "@evener/appwire-client";
 import {
   type EntityView,
   entityKindOf,
@@ -16,8 +16,6 @@ import {
 import { useEffect, useMemo } from "react";
 import { useSessionActivity } from "../../../stores/sessionActivity";
 import { sessionEntityViews } from "../../../transcriptDisplay/entityViews";
-
-const ENTITY_COLLECTIONS: readonly SessionActivityCollection[] = ["jobs", "delegates"];
 
 const DELEGATE_REF_TOOLS = new Set([
   "job_status",
@@ -119,16 +117,51 @@ function transcriptDelegateIds(turns: TurnModel[]): Set<string> {
   return ids;
 }
 
-export function useEntityView(sessionRef: string, model: ThreadModel): Map<string, EntityView> {
-  const { snapshot, loadMore } = useSessionActivity(sessionRef, "session", ENTITY_COLLECTIONS);
+function combineActivitySnapshots(
+  jobsSnapshot: SessionActivitySnapshot | null,
+  delegatesSnapshot: SessionActivitySnapshot | null,
+  modelSessionId: string,
+): SessionActivitySnapshot | null {
+  if (!jobsSnapshot) return delegatesSnapshot;
+  if (!delegatesSnapshot) return jobsSnapshot;
+  const jobsCtx = jobsSnapshot.context;
+  const delegatesCtx = delegatesSnapshot.context;
+  if (jobsCtx && delegatesCtx && jobsCtx.sessionId !== delegatesCtx.sessionId) {
+    if (modelSessionId && jobsCtx.sessionId === modelSessionId) return jobsSnapshot;
+    return delegatesSnapshot;
+  }
+  const base = delegatesCtx ? delegatesSnapshot : jobsSnapshot;
+  return {
+    ...base,
+    context: delegatesCtx ?? jobsCtx,
+    delegates: delegatesSnapshot.delegates,
+    jobs: jobsSnapshot.jobs,
+  };
+}
+
+export function useEntityView(
+  sessionRef: string,
+  model: ThreadModel,
+): { entities: Map<string, EntityView>; ownerRef: string } {
+  const jobsActivity = useSessionActivity(sessionRef, "session", "jobs");
+  const delegatesActivity = useSessionActivity(sessionRef, "subtree", "delegates");
   const watchKey = watchFoldKey(model.turns);
+  const modelSessionId = (model.imageSessionId || model.threadId || "").trim();
+  const snapshot = useMemo(
+    () => combineActivitySnapshots(jobsActivity.snapshot, delegatesActivity.snapshot, modelSessionId),
+    [jobsActivity.snapshot, delegatesActivity.snapshot, modelSessionId],
+  );
+  const ownerRef =
+    snapshot?.context?.ref && modelSessionId && snapshot.context.sessionId === modelSessionId
+      ? snapshot.context.ref
+      : sessionRef;
 
   // watchKey represents every watch-fold input; prose-only turns changes must
   // not rebuild the shared map, while watch payload enrichment must.
   // biome-ignore lint/correctness/useExhaustiveDependencies: watchKey covers the watch-relevant subset of model.turns
   const entities = useMemo(
-    () => sessionEntityViews({ sessionRef, snapshot, delegates: model.delegates, turns: model.turns }),
-    [sessionRef, snapshot, model.delegates, watchKey],
+    () => sessionEntityViews({ sessionRef: ownerRef, snapshot, delegates: model.delegates, turns: model.turns }),
+    [ownerRef, snapshot, model.delegates, watchKey],
   );
 
   const delegates = snapshot?.delegates;
@@ -139,17 +172,18 @@ export function useEntityView(sessionRef: string, model: ThreadModel): Map<strin
   const hasMissingDelegate = useMemo(() => {
     if (!delegatesHasMore) return false;
     for (const id of transcriptDelegateIds(model.turns)) {
-      if (findEntityView(entities, "delegate", id, sessionRef) === undefined) return true;
+      if (findEntityView(entities, "delegate", id, ownerRef) === undefined) return true;
     }
     return false;
-  }, [delegatesHasMore, model.turns, entities, sessionRef]);
+  }, [delegatesHasMore, model.turns, entities, ownerRef]);
 
+  const loadMoreDelegates = delegatesActivity.loadMore;
   useEffect(() => {
     if (!hasMissingDelegate || !canLoadMore || !delegatesRows) return;
     void Promise.resolve()
-      .then(() => loadMore("delegates"))
+      .then(() => loadMoreDelegates("delegates"))
       .catch(() => {});
-  }, [hasMissingDelegate, canLoadMore, delegatesRows, loadMore]);
+  }, [hasMissingDelegate, canLoadMore, delegatesRows, loadMoreDelegates]);
 
-  return entities;
+  return { entities, ownerRef };
 }

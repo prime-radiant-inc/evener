@@ -16,7 +16,7 @@ import {
 } from "@evener/appwire-client";
 import { useEffect } from "react";
 import { threadsStore, useThreadsStore } from "../../../../stores/threads";
-import { useEntityViews } from "../../../../transcriptDisplay/entityViews";
+import { useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import {
   Chevron,
@@ -172,6 +172,7 @@ function SubagentCard({
   const scopeKey = turnScopeKey(sessionRef, turnId);
   const context = useTranscriptRenderContext();
   const entities = useEntityViews();
+  const entityOwner = useEntityOwnerRef() ?? sessionRef;
   // Captured once so the effect closures below reference this narrowed local,
   // not row.transcriptRef re-read through a closure TS can't narrow.
   const transcriptRef = row.transcriptRef;
@@ -192,7 +193,7 @@ function SubagentCard({
     return currentDelegate(row.delegateId, sessionRef, owner, undefined, transcriptRef);
   });
   const stable =
-    currentDelegate(row.delegateId, sessionRef ?? context.thread?.ref, context.thread, entities, transcriptRef) ??
+    currentDelegate(row.delegateId, entityOwner ?? context.thread?.ref, context.thread, entities, transcriptRef) ??
     (entities === undefined && context.thread === undefined ? storedStable : undefined);
   const displayKind = effectiveRowKind(row, stable);
   const childRunning = displayKind === "running";
@@ -438,7 +439,8 @@ function DelegateBody({ item, live, sessionRef }: ToolRenderProps) {
 // data-status-line identity.
 function DelegateStatusLine({ item, live, sessionRef, thread, expanded }: ToolStatusLineProps) {
   const entities = useEntityViews();
-  const { parsed, stable, kind } = delegateStableState(item, live, sessionRef, thread, entities);
+  const entityOwner = useEntityOwnerRef() ?? sessionRef;
+  const { parsed, stable, kind } = delegateStableState(item, live, entityOwner, thread, entities);
   // While the expanded card renders, its own first line carries the lifecycle
   // word; a standalone div here would duplicate it on back-to-back lines.
   // Collapsed - or for an activation-only receipt whose card renders nothing -
