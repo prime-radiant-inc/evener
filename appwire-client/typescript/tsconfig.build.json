@@ -44,6 +44,7 @@
     "activityRows.ts",
     "sessionActivityPresentation.ts",
     "entityIds.ts",
+    "entityLinks.ts",
     "entityView.ts",
     "watchConditionPhrase.ts",
     "watchRows.ts",
