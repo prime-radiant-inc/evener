@@ -103,11 +103,13 @@ type Config struct {
 	// the sessions it believes live in a durable live-set, and a boot resumes
 	// exactly the rows whose daemon it finds gone, so sessions that stopped
 	// while a hub was watching are not recorded and force-stopped sessions are
-	// never resurrected. Interrupted turns continue through the ordinary
-	// resume path; a daemon that gets SIGTERM flushes its transcript and
-	// removes its own rendezvous file before it exits, so a supervised restart
-	// resumes a cleanly interrupted turn rather than a mid-tool-call one.
-	// Opt-in and default false: an unattended resume can repeat a
+	// never resurrected. Interrupted turns return through the ordinary resume
+	// path, and what happens to one follows how the daemon died: a turn still
+	// running when a hard kill took the daemon is reclaimed by the replacement
+	// daemon and continues on its own, while the turn a SIGTERM interrupted —
+	// the supervised restart itself — settles as cleanly interrupted and waits
+	// for the next message, because a graceful shutdown finalizes the turn
+	// rather than leaving it in flight. Opt-in and default false: an unattended resume can repeat a
 	// side-effectful tool call whose external effect already happened
 	// (docs/automation.md, "Handle completion, cancellation and retries"), so
 	// each hub chooses that trade for itself. The live-set is recorded only

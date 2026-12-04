@@ -288,7 +288,7 @@ field is absent.
 | --- | --- | --- |
 | `daemon_idle_timeout` | `"1h"` | Idle retirement interval; `"0s"` disables it. See above. |
 | `daemon_nice` | `0` | Unix scheduling niceness from `0` to `19` for every session daemon the hub spawns or resumes, inherited by the shells and builds those daemons start. Unix only; a value the hub cannot apply logs a warning and the daemon starts at the hub's priority. |
-| `resume_killed_sessions_on_boot` | `false` | Opt-in: a boot resumes the sessions whose daemons died with the previous hub instance (a `KillMode=control-group` restart, a machine freeze), continuing interrupted turns through the ordinary resume path. The live-set that decides which sessions is recorded only while the knob is on, and a knob-off boot discards it. See [Restarting the hub](#restarting-the-hub). |
+| `resume_killed_sessions_on_boot` | `false` | Opt-in: a boot resumes the sessions whose daemons died with the previous hub instance (a `KillMode=control-group` restart, a machine freeze), returning them through the ordinary resume path. The live-set that decides which sessions is recorded only while the knob is on, and a knob-off boot discards it. See [Restarting the hub](#restarting-the-hub). |
 | `plugin_auto_upgrade` | `true` | Master switch for the background plugin upgrade daemon. A plugin still opts in individually. |
 | `plugin_auto_upgrade_interval` | `"12h"` | How often marketplaces refresh and opted-in plugins are re-checked. |
 | `host_probe_timeout` | `"10s"` | Deadline for one remote-host health probe; also bounds how long a hung remote holds a deploy gate. |
@@ -470,8 +470,13 @@ verifier says is not the daemon (a hard kill, a machine freeze, a power loss,
 even one older than the roster's crash retention), or no leftover at all with
 no live row for the session (the supervised restart itself, where every
 daemon gets SIGTERM, tears down cleanly and removes its own file). A daemon
-that survived the restart is left running, and interrupted turns continue
-through the ordinary resume path. The knob is off by default, because an
+that survived the restart is left running. A session that comes back does so
+through the ordinary resume path, and what happens to an interrupted turn
+follows how the daemon died: a turn still running when a hard kill took the
+daemon is reclaimed by the replacement daemon and continues on its own,
+while the turn a SIGTERM interrupted — the supervised restart itself —
+settles as cleanly interrupted and waits for the next message, because a
+graceful shutdown finalizes the turn rather than leaving it in flight. The knob is off by default, because an
 unattended resume can repeat a side-effectful tool call whose external effect
 already happened ([handle completion, cancellation and
 retries](automation.md#handle-completion-cancellation-and-retries)). The
