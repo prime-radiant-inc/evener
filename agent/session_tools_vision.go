@@ -292,7 +292,7 @@ func (s *Session) applyVisionRouteEffort(req *llm.Request, profile *provider.Pro
 }
 
 func sessionSeesToolResultMedia(profile *provider.Profile, mediaType string, nativeImageUnsupported bool) bool {
-	return profile != nil && profile.SeesToolResultMedia(mediaType) && !(llm.IsImageMediaType(mediaType) && nativeImageUnsupported)
+	return profile != nil && profile.SeesToolResultMedia(mediaType) && (!nativeImageUnsupported || !llm.IsImageMediaType(mediaType))
 }
 
 func (s *Session) seesToolResultMediaLocked(profile *provider.Profile, mediaType string) bool {
@@ -531,7 +531,7 @@ func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visi
 	resp, ranSessionModel, err := s.cheap.CompleteRouted(visionCtx, profile, routeProvider, routeModel, req)
 	if err != nil && !ranSessionModel && visionCtx.Err() == nil &&
 		sessionModelTakesRequestMedia(mediaPart, profile) &&
-		!(mediaPart.Kind == llm.ContentImage && sessionNativeImageUnsupported) {
+		(!sessionNativeImageUnsupported || mediaPart.Kind != llm.ContentImage) {
 		// The failed attempt never touched the session model — cheapmodel
 		// reroutes unservable routes and its own refusal fallback there, and
 		// both report it — the fixed deadline is not spent, and the session
