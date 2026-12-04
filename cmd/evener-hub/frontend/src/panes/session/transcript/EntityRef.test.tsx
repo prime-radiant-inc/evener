@@ -488,6 +488,31 @@ test("job card carries normalized detail plus a stale caption", () => {
   expect(text).toContain("stale");
 });
 
+// The summary reads the description through the shared stated-intent rule, so
+// a whitespace-only description is absence, not an empty detail line: the
+// summary falls to the job's task, then its command.
+test("a whitespace-only job description leaves the card summary to the task, then the command", () => {
+  vi.useFakeTimers();
+  const cases = [
+    { id: "job_ws_task", overrides: { task: "Restore the release notes" }, summary: "Restore the release notes" },
+    { id: "job_ws_command", overrides: {}, summary: "npm run build" },
+  ];
+  for (const { id, overrides, summary } of cases) {
+    const { unmount } = render(<EntityRef view={jobView(id, "   ", {}, overrides)} id={id} />);
+    expect(focusCard().querySelector('[data-entity-kind="job"] > [class*="summary"]')?.textContent).toBe(summary);
+    unmount();
+  }
+});
+
+test("a padded job description renders trimmed as the card summary", () => {
+  vi.useFakeTimers();
+  render(<EntityRef view={jobView("job_padded", "  Restore the release notes  ")} id="job_padded" />);
+
+  expect(focusCard().querySelector('[data-entity-kind="job"] > [class*="summary"]')?.textContent).toBe(
+    "Restore the release notes",
+  );
+});
+
 test("delegate card carries status, mandate, agent/model, duration, and usage", () => {
   vi.useFakeTimers();
   render(<EntityRef view={delegateView()} id="dlg_x" />);
