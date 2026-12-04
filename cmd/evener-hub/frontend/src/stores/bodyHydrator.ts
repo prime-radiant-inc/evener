@@ -82,7 +82,7 @@ interface ResidentBody {
 }
 
 export interface BodyHydratorOptions {
-  client: Pick<AppwireClientLike, "threadHistoryItemsFetch">;
+  client?: Pick<AppwireClientLike, "threadHistoryItemsFetch">;
   incarnation: string;
   threadId?: string;
   ref?: string;
@@ -420,7 +420,7 @@ export function layerHydratedTurns(turns: readonly TurnModel[], hydrator: BodyHy
  * incarnation of one session; a new incarnation starts a new instance.
  */
 export class BodyHydrator {
-  readonly #client: Pick<AppwireClientLike, "threadHistoryItemsFetch">;
+  readonly #client: Pick<AppwireClientLike, "threadHistoryItemsFetch"> | undefined;
   readonly #incarnation: string;
   readonly #threadId: string | undefined;
   readonly #ref: string | undefined;
@@ -729,14 +729,24 @@ export class BodyHydrator {
         }
       }
     }
-    if (misses.length > 0) await this.#fetchBatch(misses, residentChanged);
+    if (misses.length > 0) {
+      if (this.#client === undefined) {
+        for (const pending of misses) this.#resolve(pending, undefined);
+      } else {
+        await this.#fetchBatch(this.#client, misses, residentChanged);
+      }
+    }
     if (residentChanged.size > 0) this.#notify();
   }
 
-  async #fetchBatch(batch: PendingBodyRequest[], residentChanged: Set<ItemModel>): Promise<void> {
+  async #fetchBatch(
+    client: Pick<AppwireClientLike, "threadHistoryItemsFetch">,
+    batch: PendingBodyRequest[],
+    residentChanged: Set<ItemModel>,
+  ): Promise<void> {
     let response: ThreadHistoryItemsFetchResponse;
     try {
-      response = await this.#client.threadHistoryItemsFetch({
+      response = await client.threadHistoryItemsFetch({
         ...(this.#threadId === undefined ? {} : { threadId: this.#threadId }),
         ...(this.#ref === undefined ? {} : { ref: this.#ref }),
         incarnation: this.#incarnation,

@@ -1648,7 +1648,9 @@ describe("outline review regressions", () => {
       expect(pruned && itemIsIdentityOnly(pruned)).toBe(true);
 
       // Foreground promotion restores the cached outline rows even though older pages remain.
+      const readsBeforePromotion = readCalls.length;
       await threadsStore.getState().ensureThread(REF);
+      expect(readCalls).toHaveLength(readsBeforePromotion);
       const restored = threadsStore.getState().threads.get(REF)?.turns[0]?.items[0];
       expect(restored?.text).toBe("multi page body");
       expect(restored && itemIsIdentityOnly(restored)).toBe(false);
@@ -1920,6 +1922,88 @@ describe("outline review regressions", () => {
     try {
       await bg.ready;
       expect(lookups).toBe(1);
+    } finally {
+      await bg.release();
+    }
+  });
+
+  it("keeps openCachedOutline(undefined, ref) returning undefined while restoring live-confirmed pruned multi-page sessions with zero wire reads and live fields intact", async () => {
+    await seedCachedOutline(port, 40);
+    expect(await openCachedOutline(undefined, REF)).toBeUndefined();
+    await port.clear(HUB);
+
+    const skills = [
+      {
+        name: "preserved-skill",
+        description: "kept across pruned restore",
+        disableModelInvocation: false,
+        userInvocable: true,
+        available: true,
+      },
+    ];
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        const resp = responseFixture({
+          response: { olderCursor: "older-cursor-1" },
+          turns: [
+            turnFixture("turn_2", [
+              itemFixture({
+                id: "item_long",
+                turnId: "turn_2",
+                position: { entry: 20, item: 0 },
+                transcriptKey: "key_long",
+                text: "long session row",
+              }),
+            ]),
+          ],
+        });
+        resp.thread.evener.diagnostics = { skills };
+        resp.thread.evener.capabilities.send = true;
+        return resp;
+      });
+    });
+
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      await settleOutlineWritesForTests();
+      expect(outlineSessionForTests(REF)?.outlineComplete).toBe(false);
+      const prunedModel = threadsStore.getState().threads.get(REF);
+      expect(
+        prunedModel?.history?.turns[0]?.items[0] && itemIsIdentityOnly(prunedModel.history.turns[0].items[0]),
+      ).toBe(true);
+
+      // Returning to the live-confirmed background-pruned session restores from
+      // cache with zero wire reads while preserving live fields and cursors.
+      const readsBefore = readCalls.length;
+      await threadsStore.getState().ensureThread(REF);
+      expect(readCalls).toHaveLength(readsBefore);
+      const restored = threadsStore.getState().threads.get(REF);
+      expect(restored?.turns[0]?.items[0]?.text).toBe("long session row");
+      expect(restored?.turns[0]?.items[0] && itemIsIdentityOnly(restored.turns[0].items[0])).toBe(false);
+      expect(restored?.olderCursor).toBe("older-cursor-1");
+      expect(restored?.olderFrontier).toBe("older-cursor-1");
+      expect(restored?.skills).toEqual(skills);
+      expect(restored?.capabilities.send).toBe(true);
+      threadsStore.getState().releaseThread(REF);
+
+      // When the live model's snapshot length diverges from the cached outline
+      // while outlineComplete is false, a confirming read still runs.
+      const current = threadsStore.getState().threads.get(REF);
+      if (current?.history === undefined) throw new Error("missing model history");
+      putThreadModel(
+        REF,
+        pruneBackgroundHistoryBodies({
+          ...current,
+          history: { ...current.history, length: current.history.length + 5 },
+        }),
+      );
+      const readsBeforeMismatch = readCalls.length;
+      await threadsStore.getState().ensureThread(REF);
+      expect(readCalls.length).toBeGreaterThan(readsBeforeMismatch);
+      threadsStore.getState().releaseThread(REF);
     } finally {
       await bg.release();
     }

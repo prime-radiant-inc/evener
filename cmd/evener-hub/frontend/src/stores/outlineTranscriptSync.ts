@@ -307,7 +307,7 @@ interface PendingLive {
 }
 
 export interface OutlineSession {
-  readonly client: AppwireClientLike;
+  readonly client: AppwireClientLike | undefined;
   readonly ref: string;
   readonly hubScope: string;
   readonly cacheKey: string;
@@ -401,6 +401,7 @@ export function settleOutlineWritesForTests(): Promise<void> {
 
 let suppressionReader: (ref: string) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
+let cacheInvalidatedHandler: ((refs?: readonly string[]) => void) | undefined;
 
 function sharedAdmission(): EntryWriteAdmission {
   return outlineWriteAdmission();
@@ -419,6 +420,11 @@ export function setOutlineWriteSuppressionReader(reader: (ref: string) => boolea
 /** Install the store's authoritative repair-read requester. */
 export function setOutlineRepairRequester(requester: (client: AppwireClientLike, ref: string) => void): void {
   repairRequester = requester;
+}
+
+/** Install the store's cache-invalidation hook for active offline previews. */
+export function setOutlineCacheInvalidatedHandler(handler: (refs?: readonly string[]) => void): void {
+  cacheInvalidatedHandler = handler;
 }
 
 export interface OutlineOpen {
@@ -441,6 +447,26 @@ export async function openCachedOutline(
   options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
 ): Promise<OutlineOpen | undefined> {
   if (client === undefined || !outlineProtocolEnabled(client)) return undefined;
+  return openCachedOutlineWithClient(client, ref, options);
+}
+
+/**
+ * Reads the fence-verified cached outline before a live peer connection is
+ * ready. Creates an offline session whose hydrator serves cached bodies locally
+ * and upgrades cleanly once an outline-capable client connects.
+ */
+export async function openOfflineCachedOutline(
+  ref: string,
+  options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
+): Promise<OutlineOpen | undefined> {
+  return openCachedOutlineWithClient(undefined, ref, options);
+}
+
+async function openCachedOutlineWithClient(
+  client: AppwireClientLike | undefined,
+  ref: string,
+  options: { now?: number; stillValid?: () => boolean; threadId?: string },
+): Promise<OutlineOpen | undefined> {
   if (outlineReadsDisabled(ref)) return undefined;
   const port = tryCurrentTranscriptCachePort();
   if (port === undefined) return undefined;
@@ -637,7 +663,7 @@ async function readOutlineFenceNow(ref: string): Promise<CacheFence | undefined>
 }
 
 function ensureSession(input: {
-  client: AppwireClientLike;
+  client: AppwireClientLike | undefined;
   ref: string;
   fence?: CacheFence;
   authority: CacheSourceAuthority;
@@ -653,7 +679,7 @@ function ensureSession(input: {
   const current = sessions.get(input.ref);
   if (
     current !== undefined &&
-    current.client === input.client &&
+    (current.client === input.client || (input.client === undefined && current.client !== undefined)) &&
     current.incarnation === input.authority.incarnation &&
     (input.cacheKey === undefined || current.cacheKey === input.cacheKey)
   ) {
@@ -938,7 +964,7 @@ async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOut
     }
     if (outcome === "predecessor-gap") {
       session.paused = true;
-      repairRequester?.(session.client, session.ref);
+      if (session.client !== undefined) repairRequester?.(session.client, session.ref);
     }
     return outcome;
   } finally {
@@ -1067,7 +1093,7 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
     }
     if (outcome === "predecessor-gap") {
       session.paused = true;
-      repairRequester?.(session.client, session.ref);
+      repairRequester?.(input.client, session.ref);
     }
     return { session, outcome };
   }
@@ -1288,7 +1314,8 @@ async function writeOlderOutlinePage(
 /** Reads and stores the next older outline chunk. */
 export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Promise<CacheWriteOutcome | undefined> {
   const session = sessions.get(ref);
-  if (session === undefined || session.outlineComplete || session.oldest === undefined) return undefined;
+  if (session === undefined || session.client === undefined || session.outlineComplete || session.oldest === undefined)
+    return undefined;
   if (suppressionReader(ref)) return undefined;
   const response = await session.client.request("thread/turns/list", {
     ref,
@@ -1329,7 +1356,8 @@ export function prefetchOlderOutlineAtMidpoint(
   firstVisible: ThreadItemPosition | undefined,
 ): void {
   const session = sessions.get(ref);
-  if (session === undefined || firstVisible === undefined || session.outlineComplete) return;
+  if (session === undefined || session.client === undefined || firstVisible === undefined || session.outlineComplete)
+    return;
   const oldest = session.oldest;
   const newest = latestPosition((model.history?.turns ?? []).flatMap((turn) => turn.items));
   if (oldest === undefined || newest === undefined) return;
@@ -1373,6 +1401,7 @@ export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: 
     session.paused = true;
     clearPendingLive(session);
   }
+  cacheInvalidatedHandler?.();
   try {
     return await currentTranscriptCachePort().clear(transcriptCacheHubScope());
   } catch {
@@ -1411,6 +1440,7 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
       clearPendingLive(session);
     }
   }
+  cacheInvalidatedHandler?.(refs);
   try {
     await currentTranscriptCachePort().deleteSessionsByRefs(transcriptCacheHubScope(), refs);
   } catch {
@@ -1430,6 +1460,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;
+  cacheInvalidatedHandler = undefined;
   suppressionReader = () => false;
   portInstance?.close();
   portInstance = undefined;
