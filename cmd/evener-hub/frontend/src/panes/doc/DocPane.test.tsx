@@ -805,48 +805,34 @@ test("a restored artifacts document says unavailable when the snapshot advertise
   expect(requests.map((url) => url.searchParams.get("path"))).not.toContain("/state/a/sessions/s1/artifacts/report.md");
 });
 
-// A cached shell publishes before the authoritative read and carries no
-// artifacts root yet. The pane must stay pending while that is true, not tell
-// the user the report is gone.
-test("a restored artifacts document stays pending while the thread is a cached shell", async () => {
-  // A shell model carries no artifacts root, and its authoritative read has
-  // not landed. That absence must not read as rejection while the shell stands.
-  client.on("thread/read", () => new Promise(() => {}));
-  await act(async () => {
-    threadsStore.setState((state) => ({
-      threads: new Map(state.threads).set(ref, hydrateThreadForTest(cwd)),
-      cacheLifetimes: new Map(state.cacheLifetimes).set(ref, { shell: true }),
-    }));
-  });
-  respond("not read");
-  workspaceStore.getState().openPane("doc", {
-    session: ref,
-    path: "report.md",
-    root: "artifacts",
-    artifactTarget: "/state/a/sessions/s1/artifacts/report.md",
-    kind: "file",
-  });
-  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
-  if (!pane) throw new Error("expected a document pane");
-  render(
-    <PaneVisibilityContext value={true}>
-      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
-    </PaneVisibilityContext>,
-  );
-  expect(screen.queryByTestId("empty-state")).toBeNull();
-});
-
+// A cached shell or unconfirmed cached preview publishes before the
+// authoritative read and carries no artifacts/scratch root yet. The pane must
+// stay pending while that is true, not tell the user the report is gone.
 test.each([
-  ["artifacts", { root: "artifacts" as const, artifactTarget: "/state/a/sessions/s1/artifacts/report.md" }],
-  ["scratch", { root: "scratch" as const, scratchTarget: "/state/a/sessions/s1/scratch/notes.md" }],
-])("a restored %s document stays pending while the thread is an unconfirmed cached preview", async (_kind, target) => {
+  [
+    "cached shell",
+    { cacheShell: true, statusType: "idle" },
+    { root: "artifacts" as const, artifactTarget: "/state/a/sessions/s1/artifacts/report.md" },
+  ],
+  [
+    "unconfirmed artifacts preview",
+    { cacheShell: false, statusType: "" },
+    { root: "artifacts" as const, artifactTarget: "/state/a/sessions/s1/artifacts/report.md" },
+  ],
+  [
+    "unconfirmed scratch preview",
+    { cacheShell: false, statusType: "" },
+    { root: "scratch" as const, scratchTarget: "/state/a/sessions/s1/scratch/notes.md" },
+  ],
+])("a restored document stays pending while the thread is a %s", async (_label, mode, target) => {
   client.on("thread/read", () => new Promise(() => {}));
   await act(async () => {
     threadsStore.setState((state) => ({
       threads: new Map(state.threads).set(ref, {
         ...hydrateThreadForTest(cwd),
-        status: { type: "" },
+        status: { type: mode.statusType },
       }),
+      ...(mode.cacheShell ? { cacheLifetimes: new Map(state.cacheLifetimes).set(ref, { shell: true }) } : {}),
     }));
   });
   respond("not read");
