@@ -1648,7 +1648,9 @@ describe("outline review regressions", () => {
       expect(pruned && itemIsIdentityOnly(pruned)).toBe(true);
 
       // Foreground promotion restores the cached outline rows even though older pages remain.
+      const readsBeforePromotion = readCalls.length;
       await threadsStore.getState().ensureThread(REF);
+      expect(readCalls).toHaveLength(readsBeforePromotion);
       const restored = threadsStore.getState().threads.get(REF)?.turns[0]?.items[0];
       expect(restored?.text).toBe("multi page body");
       expect(restored && itemIsIdentityOnly(restored)).toBe(false);
@@ -1920,6 +1922,197 @@ describe("outline review regressions", () => {
     try {
       await bg.ready;
       expect(lookups).toBe(1);
+    } finally {
+      await bg.release();
+    }
+  });
+
+  it("opens offline outlines when client is omitted, gates on outline capability when a client is supplied, and restores live-confirmed pruned multi-page sessions with zero wire reads and live fields intact", async () => {
+    await seedCachedOutline(port, 40);
+    const offlineOpen = await openCachedOutline(undefined, REF);
+    expect(offlineOpen?.model?.name).toBe("Cached");
+    expect(offlineOpen?.session?.client).toBeUndefined();
+    expect(await openCachedOutline({ initializeResult: { features: {} } } as never, REF)).toBeUndefined();
+    await port.clear(HUB);
+
+    const skills = [
+      {
+        name: "preserved-skill",
+        description: "kept across pruned restore",
+        disableModelInvocation: false,
+        userInvocable: true,
+        available: true,
+      },
+    ];
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        const resp = responseFixture({
+          response: { olderCursor: "older-cursor-1" },
+          turns: [
+            turnFixture("turn_2", [
+              itemFixture({
+                id: "item_long",
+                turnId: "turn_2",
+                position: { entry: 20, item: 0 },
+                transcriptKey: "key_long",
+                text: "long session row",
+              }),
+            ]),
+          ],
+        });
+        resp.thread.evener.diagnostics = { skills };
+        resp.thread.evener.capabilities.send = true;
+        return resp;
+      });
+    });
+
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      await settleOutlineWritesForTests();
+      expect(outlineSessionForTests(REF)?.outlineComplete).toBe(false);
+      const prunedModel = threadsStore.getState().threads.get(REF);
+      expect(
+        prunedModel?.history?.turns[0]?.items[0] && itemIsIdentityOnly(prunedModel.history.turns[0].items[0]),
+      ).toBe(true);
+
+      // Seed both a live streaming overlay and a notice before foreground open.
+      fake.emitNotification({
+        method: "overlay/upserted",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          item: {
+            key: "notice:bg",
+            kind: "notice",
+            turnId: "turn_2",
+            item: itemFixture({ id: "notice:bg", turnId: "turn_2", type: "systemMessage", text: "withheld notice" }),
+          },
+        },
+      });
+      fake.emitNotification({
+        method: "overlay/upserted",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          item: {
+            key: "stream:1:agentMessage",
+            kind: "stream",
+            turnId: "turn_2",
+            streamId: "1",
+            item: itemFixture({ id: "stream_1", turnId: "turn_2", text: "Hello" }),
+          },
+        },
+      });
+      fake.emitNotification({
+        method: "overlay/upserted",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          item: {
+            key: "stream:reset:agentMessage",
+            kind: "stream",
+            turnId: "turn_2",
+            streamId: "reset",
+            item: itemFixture({ id: "stream_reset", turnId: "turn_2", text: "discarded draft" }),
+          },
+        },
+      });
+      await flushUntil(
+        () =>
+          threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello" &&
+          threadsStore.getState().threads.get(REF)?.overlay?.["stream:reset:agentMessage"]?.item.text ===
+            "discarded draft",
+        "streaming overlay applied",
+      );
+      const outlineSession = outlineSessionForTests(REF);
+      if (outlineSession === undefined) throw new Error("missing outline session");
+      await flushLiveWrite(outlineSession);
+      await settleOutlineWritesForTests();
+      expect(
+        (await port.getSessionByRef(HUB, REF)).session?.meta.cachedHeader?.overlay?.["stream:reset:agentMessage"]?.item
+          .text,
+      ).toBe("discarded draft");
+
+      // Returning to the live-confirmed background-pruned session while an
+      // overlay/delta arrives mid-lookup restores cached history with zero wire
+      // reads, keeps the latest streamed delta, and restores withheld notices.
+      const origGet = port.getSessionByRef.bind(port);
+      const lookupGate = deferred<Awaited<ReturnType<typeof origGet>>>();
+      let lookupStarted = false;
+      port.getSessionByRef = async () => {
+        lookupStarted = true;
+        port.getSessionByRef = origGet;
+        return lookupGate.promise;
+      };
+      const readsBefore = readCalls.length;
+      const opening = threadsStore.getState().ensureThread(REF);
+      await flushUntil(() => lookupStarted, "pruned cache lookup started");
+      fake.emitNotification({
+        method: "overlay/delta",
+        params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: " world" },
+      });
+      fake.emitNotification({
+        method: "overlay/reset",
+        params: { ref: REF, threadId: THREAD_ID, streamId: "reset" },
+      });
+      fake.emitNotification({
+        method: "overlay/upserted",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          item: {
+            key: "stream:retry:agentMessage",
+            kind: "stream",
+            turnId: "turn_2",
+            streamId: "retry",
+            item: itemFixture({ id: "stream_retry", turnId: "turn_2", text: "retry reply" }),
+          },
+        },
+      });
+      lookupGate.resolve(await origGet(HUB, REF));
+      await opening;
+      expect(readCalls).toHaveLength(readsBefore);
+      const restored = threadsStore.getState().threads.get(REF);
+      const restoredLong = restored?.turns[0]?.items.find((item) => item.id === "item_long");
+      expect(restoredLong?.text).toBe("long session row");
+      expect(restoredLong && itemIsIdentityOnly(restoredLong)).toBe(false);
+      expect(restored?.overlay?.["stream:reset:agentMessage"]).toBeUndefined();
+      expect(restored?.overlay?.["stream:retry:agentMessage"]?.item.text).toBe("retry reply");
+      expect(restored?.overlay?.["stream:1:agentMessage"]?.item.text).toBe("Hello world");
+      expect(restored?.overlay?.["notice:bg"]?.item.id).toBe("notice:bg");
+      fake.emitNotification({
+        method: "overlay/delta",
+        params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: "!" },
+      });
+      await flushUntil(
+        () =>
+          threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello world!",
+        "post-restore overlay delta",
+      );
+      expect(restored?.olderCursor).toBe("older-cursor-1");
+      expect(restored?.olderFrontier).toBe("older-cursor-1");
+      expect(restored?.skills).toEqual(skills);
+      expect(restored?.capabilities.send).toBe(true);
+      threadsStore.getState().releaseThread(REF);
+
+      // When the live model's snapshot length diverges from the cached outline
+      // while outlineComplete is false, a confirming read still runs.
+      const current = threadsStore.getState().threads.get(REF);
+      if (current?.history === undefined) throw new Error("missing model history");
+      putThreadModel(
+        REF,
+        pruneBackgroundHistoryBodies({
+          ...current,
+          history: { ...current.history, length: current.history.length + 5 },
+        }),
+      );
+      const readsBeforeMismatch = readCalls.length;
+      await threadsStore.getState().ensureThread(REF);
+      expect(readCalls.length).toBeGreaterThan(readsBeforeMismatch);
+      threadsStore.getState().releaseThread(REF);
     } finally {
       await bg.release();
     }

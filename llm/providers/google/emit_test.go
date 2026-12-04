@@ -35,6 +35,20 @@ func googleEmitCatalog() []llm.ToolDefinition {
 				"required":   []string{"path"},
 			},
 		},
+		{
+			Name: "combinator",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"target": map[string]any{"type": "string"},
+					"hub":    map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}}, "required": []string{"ref"}},
+				},
+				"anyOf": []any{
+					map[string]any{"type": "object", "required": []string{"target"}},
+					map[string]any{"type": "object", "required": []string{"hub"}},
+				},
+			},
+		},
 	}
 }
 

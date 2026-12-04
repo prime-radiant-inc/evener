@@ -9,16 +9,16 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/google"
 	"primeradiant.com/evener/llm/providers/responses"
 	"primeradiant.com/evener/llm/registry"
 )
 
 var managerComposedSchemaNames = []string{"job_list", "job_status", "read_transcript", "model_list", "job_watch", "delegate_send", "delegate", "job_stop", "session_control"}
 
-// Capture the actual agent request, then use the production Sol route's shaping,
-// Responses body builder and JSON encoding. No auth store or network is used.
-func managerProviderSchemas(t *testing.T) (*Session, map[string]map[string]any) {
+func captureManagerRequest(t *testing.T) (*Session, llm.Request) {
 	t.Helper()
 	adapter := newMessagingAdapter()
 	adapter.script("root", func(llm.Request) llm.Response { return agenttest.FinalResponse("captured") })
@@ -27,11 +27,24 @@ func managerProviderSchemas(t *testing.T) (*Session, map[string]map[string]any) 
 	if _, err := root.ProcessInput(t.Context(), "capture Manager tool definitions", nil); err != nil {
 		t.Fatal(err)
 	}
-	req := adapter.waitForRequests(t, "root", 1)[0]
+	return root, adapter.waitForRequests(t, "root", 1)[0]
+}
+
+func loadOfflineRegistry(t *testing.T) *registry.Registry {
+	t.Helper()
 	r, err := registry.Load(registry.WithNoUserLayer(), registry.WithoutCache(), registry.WithOffline(true), registry.WithStateRoot(t.TempDir()), registry.WithEnv(func(string) (string, bool) { return "", false }))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return r
+}
+
+// Capture the actual agent request, then use the production Sol route's shaping,
+// Responses body builder and JSON encoding. No auth store or network is used.
+func managerProviderSchemas(t *testing.T) (*Session, map[string]map[string]any) {
+	t.Helper()
+	root, req := captureManagerRequest(t)
+	r := loadOfflineRegistry(t)
 	res, err := r.Resolve("openai-codex/gpt-6.1-sol")
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +207,130 @@ func checkManagerSchemaTypes(t *testing.T, schema map[string]any, path string) {
 		if children, ok := schema[keyword].([]any); ok {
 			for i, child := range children {
 				checkManagerSchemaTypes(t, child.(map[string]any), fmt.Sprintf("%s.%s[%d]", path, keyword, i))
+			}
+		}
+	}
+}
+
+func TestManagerProviderSchemasDefineRequiredPropertiesOnGoogleWire(t *testing.T) {
+	t.Parallel()
+	_, req := captureManagerRequest(t)
+	r := loadOfflineRegistry(t)
+	res, err := r.Resolve("google/gemini-3.8-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkGoogleTools := func(t *testing.T, tools []llm.ToolDefinition, wantNames []string) {
+		t.Helper()
+		gReq := llm.Request{
+			Model:    res.WireID,
+			Tools:    tools,
+			Messages: []llm.Message{llm.User("schema check")},
+		}
+		body, err := (&google.Protocol{}).BuildBody(gReq, res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Tools []struct {
+				Type       string         `json:"type"`
+				Name       string         `json:"name"`
+				Parameters map[string]any `json:"parameters"`
+			} `json:"tools"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&wire); err != nil {
+			t.Fatal(err)
+		}
+		emitted, changed := (&google.Protocol{}).EmitToolSchemas(tools, res)
+		if !changed || len(emitted) != len(tools) {
+			t.Fatalf("EmitToolSchemas returned len=%d changed=%v, want len=%d changed=true", len(emitted), changed, len(tools))
+		}
+		seen := make(map[string]bool, len(wire.Tools))
+		var funcIndex int
+		for _, toolDecl := range wire.Tools {
+			if toolDecl.Type != "function" {
+				continue
+			}
+			seen[toolDecl.Name] = true
+			checkManagerRequiredInProperties(t, toolDecl.Parameters, "google."+toolDecl.Name)
+			wireBytes, err := json.Marshal(toolDecl.Parameters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pricedBytes, err := json.Marshal(emitted[funcIndex].Parameters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(wireBytes, pricedBytes) {
+				t.Errorf("tool %q: EmitToolSchemas bytes differ from BuildBody wire bytes", toolDecl.Name)
+			}
+			funcIndex++
+		}
+		for _, name := range wantNames {
+			if !seen[name] {
+				t.Errorf("serialized Google Interactions body missing Manager tool %q", name)
+			}
+		}
+	}
+
+	t.Run("ordinary_and_hub_session_tools", func(t *testing.T) {
+		shaped := llm.ShapeRequest(req, res)
+		checkGoogleTools(t, shaped.Tools, managerComposedSchemaNames)
+	})
+
+	t.Run("hub_only_manager_tools", func(t *testing.T) {
+		hubOnly := []llm.ToolDefinition{
+			managerReadDefinition(tool.DefJobStatusNamed(tool.DefaultResultToolName), false),
+			managerReadDefinition(tool.DefJobListNamed(tool.DefaultResultToolName), false),
+			managerReadDefinition(tool.DefReadTranscript(), false),
+			managerReadDefinition(tool.DefModelList(), false),
+			managerDelegateDefinition(tool.DefDelegate(), false),
+			managerSendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false),
+		}
+		names := make([]string, len(hubOnly))
+		for i, td := range hubOnly {
+			names[i] = td.Name
+		}
+		checkGoogleTools(t, hubOnly, names)
+	})
+}
+
+// Gemini Interactions validates each schema object independently and rejects
+// any non-negated object whose required field is absent from its own properties.
+func checkManagerRequiredInProperties(t *testing.T, schema map[string]any, path string) {
+	t.Helper()
+	if reqRaw, ok := schema["required"].([]any); ok && len(reqRaw) > 0 {
+		props, _ := schema["properties"].(map[string]any)
+		for _, item := range reqRaw {
+			field, _ := item.(string)
+			if props == nil || props[field] == nil {
+				t.Errorf("%s: required field %q is not defined in properties", path, field)
+			}
+		}
+	}
+	if props, ok := schema["properties"].(map[string]any); ok {
+		for name, child := range props {
+			if m, ok := child.(map[string]any); ok {
+				checkManagerRequiredInProperties(t, m, path+".properties."+name)
+			}
+		}
+	}
+	if items, ok := schema["items"].(map[string]any); ok {
+		checkManagerRequiredInProperties(t, items, path+".items")
+	}
+	for _, keyword := range []string{"anyOf", "oneOf", "allOf"} {
+		if children, ok := schema[keyword].([]any); ok {
+			for i, child := range children {
+				if m, ok := child.(map[string]any); ok {
+					checkManagerRequiredInProperties(t, m, fmt.Sprintf("%s.%s[%d]", path, keyword, i))
+				}
 			}
 		}
 	}
