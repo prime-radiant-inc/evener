@@ -8,10 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -129,8 +129,7 @@ func TestNativeVisionTryOnce_UnknownModalityChatModelSucceedsNatively(t *testing
 		t.Fatalf("read_file description for unknown-modality chat model did not match Regime 2 PDF-only definition")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "inspect pic.png", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -241,8 +240,7 @@ func TestNativeVisionTryOnce_RejectLatchesRecoversAndFreshOnModelSwitch(t *testi
 		}),
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 
 	// Turn 1: tries image once -> 400 -> latches -> strips + steers unavailable -> retries -> succeeds.
 	if _, err := sess.ProcessInput(ctx, "read a.png", nil); err != nil {
@@ -370,8 +368,7 @@ func TestNativeVisionTryOnce_NonImage400DoesNotLatchSession(t *testing.T) {
 	sess := newSession(t, withClient(client), withProfile(prof), withConfig(SessionConfig{StateDir: dir}))
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "first", nil); err == nil {
 		t.Fatal("first turn unexpectedly succeeded; want non-image 400 failure")
 	}
@@ -433,8 +430,7 @@ func TestNativeVisionTryOnce_TextOnlyRowSkipsImagesUpFront(t *testing.T) {
 	sess := newSession(t, withClient(client), withProfile(prof), withConfig(SessionConfig{StateDir: dir}))
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -506,9 +502,10 @@ func TestNativeVisionTryOnce_DistinctVisionFallbackDescribesOnReject(t *testing.
 		},
 		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered with description") },
 	}
+	const sentinelDescription = "opaque-vision-sentinel-42"
 	visAdapter := &agenttest.ScriptedAdapter{
 		Provider:  "vis",
-		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("a bar chart showing sales") },
+		Responder: func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(sentinelDescription)} },
 	}
 	client := llm.NewClient(llm.WithRegistry(r))
 	client.Register(gwAdapter)
@@ -521,8 +518,7 @@ func TestNativeVisionTryOnce_DistinctVisionFallbackDescribesOnReject(t *testing.
 		withConfig(SessionConfig{StateDir: dir, VisionModel: "vis/v1"}))
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "what is in the chart?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -532,7 +528,19 @@ func TestNativeVisionTryOnce_DistinctVisionFallbackDescribesOnReject(t *testing.
 	if got := len(gwAdapter.Requests()); got != 2 {
 		t.Fatalf("gw calls = %d, want 2 (1 rejected with image, 1 retried without image)", got)
 	}
-	if len(toolResultImages(gwAdapter.Requests()[1])) != 0 {
+	retryReq := gwAdapter.Requests()[1]
+	if len(toolResultImages(retryReq)) != 0 {
 		t.Fatal("retried request still carried tool-result image bytes")
+	}
+	foundDescription := false
+	for _, msg := range retryReq.Messages {
+		for _, part := range msg.Content {
+			if part.Kind == llm.ContentText && strings.Contains(part.Text, sentinelDescription) {
+				foundDescription = true
+			}
+		}
+	}
+	if !foundDescription {
+		t.Fatalf("retried request omitted vision fallback description sentinel %q", sentinelDescription)
 	}
 }
