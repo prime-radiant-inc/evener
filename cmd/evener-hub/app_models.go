@@ -77,20 +77,20 @@ func attachRecentModels(cfg hubcore.WebConfig, resp appwire.ModelListResponse) a
 func hubModelListInner(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ModelListParams) (appwire.ModelListResponse, error) {
 	harness := strings.TrimSpace(params.Harness)
 	if harness != "" && harness != "evener" && harness != "local" {
+		source, sourceErr := sourceForModelHarness(sources, harness)
+		if sourceErr == nil {
+			sourceParams := params
+			sourceParams.Harness = ""
+			resp, err := source.ListModels(ctx, sourceParams)
+			if err != nil {
+				return appwire.ModelListResponse{}, err
+			}
+			return sanitizeModelListResponse(resp), nil
+		}
 		if _, err := lookupACPProfile(harness); err == nil {
 			return appwire.ModelListResponse{}, nil
 		}
-		source, err := sourceForModelHarness(sources, harness)
-		if err != nil {
-			return appwire.ModelListResponse{}, err
-		}
-		sourceParams := params
-		sourceParams.Harness = ""
-		resp, err := source.ListModels(ctx, sourceParams)
-		if err != nil {
-			return appwire.ModelListResponse{}, err
-		}
-		return sanitizeModelListResponse(resp), nil
+		return appwire.ModelListResponse{}, sourceErr
 	}
 
 	// The evener launch contract is the picker's source whenever a spawner is
@@ -129,11 +129,12 @@ func hubModelListInner(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 }
 
 func sourceForModelHarness(sources *appsource.Registry, harness string) (appsource.Source, error) {
-	source, ok := sources.Source(harness)
-	if !ok {
-		return nil, appwire.Unavailable("model list source is not available: " + harness)
+	if sources != nil {
+		if source, ok := sources.Source(harness); ok {
+			return source, nil
+		}
 	}
-	return source, nil
+	return nil, appwire.Unavailable("model list source is not available: " + harness)
 }
 
 // launchModelsCacheKey normalizes a working directory so model/list (raw CWD)
