@@ -9,58 +9,14 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/liveeval"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
 	"primeradiant.com/evener/llm/registry"
 )
-
-type liveCaptureAdapter struct {
-	name string
-	req  llm.Request
-}
-
-func (a *liveCaptureAdapter) Name() string { return a.name }
-func (a *liveCaptureAdapter) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
-	a.req = req
-	return agenttest.FinalResponse("captured"), nil
-}
-func (a *liveCaptureAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
-	return nil, llm.ErrStreamUnsupported
-}
-
-func captureManagerRequestForProfile(t *testing.T, prof *provider.Profile) llm.Request {
-	t.Helper()
-	adapter := &liveCaptureAdapter{name: prof.ID()}
-	client := llm.NewClient()
-	client.Register(adapter)
-	cfg := SessionConfig{StateDir: t.TempDir(), Manager: true}
-	cfg.testOnly = sharingHostProbe(cfg.testOnly)
-	sess, err := NewSession(client, withTestSessionNamer(client, prof), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(sess.Close)
-	sess.SetHubClient(&managerStateForUnit{})
-	if _, err := sess.ProcessInput(t.Context(), "capture Manager tool definitions", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	return adapter.req
-}
-
-type liveStoreCreds struct{ store *credentials.Store }
-
-func (s liveStoreCreds) Lookup(name string) (string, bool) {
-	if s.store == nil {
-		return "", false
-	}
-	return s.store.Get(name)
-}
 
 func TestLiveGeminiManagerToolSchemas(t *testing.T) {
 	if !liveeval.Enabled(os.Getenv(liveeval.OptInEnv)) {
@@ -74,18 +30,15 @@ func TestLiveGeminiManagerToolSchemas(t *testing.T) {
 	if err != nil {
 		t.Skipf("live provider sources unavailable: %v", err)
 	}
-	credPath := filepath.Join(filepath.Dir(providersConfig), "credentials.toml")
-	if v, ok := envvars.EVENERCredentialsConfig.LookupEnv(); ok && strings.TrimSpace(v) != "" {
-		credPath = v
-	}
-	credStore, err := credentials.LoadStore(credPath)
+	home, _ := os.UserHomeDir()
+	credStore, err := credentials.LoadStore(skillsLiveCredentialsPath(home, providersConfig))
 	if err != nil {
 		t.Fatalf("credentials.LoadStore: %v", err)
 	}
 	stateRoot := filepath.Dir(filepath.Dir(authPath))
 	r, err := registry.Load(
 		registry.WithConfigPath(providersConfig),
-		registry.WithCredentials(liveStoreCreds{store: credStore}),
+		registry.WithCredentials(skillsLiveCredentialSource{store: credStore}),
 		registry.WithStateRoot(stateRoot),
 	)
 	if err != nil {
@@ -99,11 +52,28 @@ func TestLiveGeminiManagerToolSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("provider.Resolve(%s): %v", targetRef, err)
 	}
-	req := captureManagerRequestForProfile(t, prof)
 	liveClient := llm.NewClient(llm.WithRegistry(r), llm.WithClientStateDir(stateRoot))
+	cfg := SessionConfig{StateDir: t.TempDir(), Manager: true}
+	cfg.testOnly = sharingHostProbe(cfg.testOnly)
+	sess, err := NewSession(liveClient, withTestSessionNamer(liveClient, prof), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	tools := sess.ToolDefinitions()
+	seen := make(map[string]bool, len(tools))
+	for _, td := range tools {
+		seen[td.Name] = true
+	}
+	for _, name := range managerComposedSchemaNames {
+		if !seen[name] {
+			t.Fatalf("Manager session ToolDefinitions missing %q", name)
+		}
+	}
 
-	send := func(t *testing.T, tools []llm.ToolDefinition) error {
+	send := func(t *testing.T, catalog []llm.ToolDefinition) error {
 		t.Helper()
+		// TRIPWIRE: live network requests settle in ~3-10s; 90s bounds hung streams only.
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		maxTok := 32
@@ -111,7 +81,7 @@ func TestLiveGeminiManagerToolSchemas(t *testing.T) {
 			Provider:  res.Instance,
 			Model:     res.ModelID,
 			MaxTokens: &maxTok,
-			Tools:     tools,
+			Tools:     catalog,
 			Messages:  []llm.Message{llm.User("Reply with the single word ok. Do not call any tool.")},
 		}
 		stream, err := liveClient.Stream(ctx, liveReq)
@@ -132,8 +102,8 @@ func TestLiveGeminiManagerToolSchemas(t *testing.T) {
 
 	t.Run("all_tools", func(t *testing.T) {
 		t.Parallel()
-		if err := send(t, req.Tools); err != nil {
-			t.Errorf("all tools (%d) rejected by %s: %v", len(req.Tools), targetRef, err)
+		if err := send(t, tools); err != nil {
+			t.Errorf("all tools (%d) rejected by %s: %v", len(tools), targetRef, err)
 		}
 	})
 
