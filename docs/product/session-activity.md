@@ -85,8 +85,11 @@ workspace-ref map as the roster broker. These fields describe the roster's
 published observation, which can lag the row's newer status; they are absent
 for subagents and disk-only rows outside that population. Archived and remote
 roster lanes retain their facts. `askPending` reports the session's own pending
-`ask_user` question. `needsResponse` can describe a legacy or remote `awaiting`
-frame without a pending question; it does not make the row actionable.
+`ask_user` question, and `awaitingAnswer` reports a lane stopped with
+`communicate` (`next="send_and_await_answer"`) for a free-form answer, which
+needs no ask paging or fence. `needsResponse` can describe a legacy or remote
+`awaiting` frame without either pending fact; it does not make the row
+actionable.
 
 Roster question notices carry the bounded excerpt, exact composite identities,
 the boot/revision pair, instance identity, composite total and call-less count.
@@ -170,10 +173,12 @@ Live and static mark elsewhere. A rail row works while its turn is active,
 while `running_job_count` is above zero between turns, or while a top-level
 row's live tally has a running subagent. This applies to quiet parents and
 nonblocking warnings, including mixed running and failed children.
-A pending `ask_user` question owns the daemon's `awaiting` state; a pending
-approval is a separate reason to show Needs you. Both the web rail and the
-phone Board treat legacy or remote `awaiting` without `askPending` or a
-pending approval as Idle, while running children still make the parent Working.
+A pending `ask_user` question or a `communicate` stop with
+`next="send_and_await_answer"` owns the daemon's `awaiting` state; the wire's
+`awaitingAnswer` names the latter, and a pending approval is a separate reason
+to show Needs you. Both the web rail and the phone Board treat legacy or remote
+`awaiting` without `askPending`, `awaitingAnswer`, or a pending approval as
+Idle, while running children still make the parent Working.
 Warnings carrying a question or approval remain attention states. Own failure,
 restart-required and existing unavailable-session presentations remain unchanged.
 Background attention paused by a permanent provider failure is not live work
@@ -211,13 +216,14 @@ quiet/completion presentation, even with retained failures. Refresh and reconnec
 apply the same rule to newly delivered summaries without clearing failure history
 or changing session lifecycle state.
 
-A failed session shows the red failed marker. A pending question, a pending
-approval, and a restart requirement outrank work and show the amber Needs-you
-dot. A warning keeps that dot while no work runs and yields to work unless it
-also blocks on a question. A Live row's second line (`RailWhy`) names a
-usage-limit wait first, then a working row's running subagents, running job
-intent or command. A working row with none of those details omits the status
-text (it can still show a host cue); a Needs-you row keeps its attention reason.
+A failed session shows the red failed marker. A pending question, an awaited
+answer, a pending approval, and a restart requirement outrank work and show the
+amber Needs-you dot. A warning keeps that dot while no work runs and yields to
+work unless it also blocks on a question or awaited answer. A Live row's
+second line (`RailWhy`) names a usage-limit wait first, then a working row's
+running subagents, running job intent or command. A working row with none of
+those details omits the status text (it can still show a host cue); a Needs-you
+row keeps its attention reason.
 The title HoverCard's detail line names a pending question, approval, or failure
 title, then, while the session is idle or ended, `last_message`: the opening of
 the last agent message, including a reply to a background job notification.
@@ -226,7 +232,8 @@ The phone's [alert feed](../../mobile-native/src/alerts/alertEvents.ts) follows
 Board bands. A new nonblocking Warning waits while live children run. A warning
 that remains alerts when the last child settles; one that clears first never
 alerts. Warnings carrying a pending question or approval remain immediately
-eligible. An `awaiting` frame normalized to Idle does not alert. First-read and
+eligible; so do warnings carrying an awaited answer. An `awaiting` frame
+normalized to Idle does not alert. First-read and
 offline rules still apply. Combined banners, Needs you counts and Next
 navigation use the same Board attention membership.
 
@@ -241,8 +248,9 @@ collection demand. Hub aggregation and domain activity authority stay independen
 The attention class itself comes from one precedence order, `attentionState` in
 the [shared client](../../appwire-client/typescript/sessionAttention.ts): offline
 or ended, failed, restart needed, a blocking warning, a question (an awaiting
-turn with a pending question), an approval, working, a nonblocking warning, then
-idle. The phone Board marks and
+turn with a pending question), an approval, an awaited answer (an awaiting turn
+whose `communicate` call used `next="send_and_await_answer"`), working, a
+nonblocking warning, then idle. The phone Board marks and
 state line, Board search marks, the browser's Cadence family and the
 notification level all read it. A pending approval never masks a failure, a
 restart need, an ended or not-loaded session; the hub states the same rule in
