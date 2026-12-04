@@ -215,6 +215,32 @@ describe("BodyHydrator", () => {
     expect(hydrator.bodyFor(item)?.text).toBe("FROM_CACHE");
   });
 
+  test("serves cached bodies from the cache port and resolves misses to undefined without a live client", async () => {
+    const cached = wireItem(7, "OFFLINE_CACHED_BODY");
+    const getBodies = vi.fn(async () => new Map([[cached.transcriptKey ?? "tk7", cachedBody(cached)]]));
+    const hydrator = new BodyHydrator({
+      incarnation: "inc_1",
+      threadId: "thread_1",
+      ref: "ref_1",
+      port: fakePort({ getBodies }),
+      hubScope: "hub",
+      cacheKey: "cache_key",
+      requestedRefs: ["ref_1"],
+    });
+    const hitItem = bodyOf(wireItem(7, ""));
+    const missItem = bodyOf(wireItem(8, ""));
+
+    const hitPromise = hydrator.ensureBody(hitItem);
+    const missPromise = hydrator.ensureBody(missItem);
+    await vi.advanceTimersByTimeAsync(16);
+
+    await expect(hitPromise).resolves.toMatchObject({ text: "OFFLINE_CACHED_BODY" });
+    await expect(missPromise).resolves.toBeUndefined();
+    expect(getBodies).toHaveBeenCalledWith("hub", "cache_key", ["tk7", "tk8"]);
+    expect(hydrator.bodyFor(hitItem)?.text).toBe("OFFLINE_CACHED_BODY");
+    expect(hydrator.remainingPositions).toEqual([]);
+  });
+
   test("treats a cached body older than the requested version as a miss and fetches", async () => {
     const stale = wireItem(7, "STALE");
     stale.version = 1;
