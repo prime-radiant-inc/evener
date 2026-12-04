@@ -389,4 +389,60 @@ func TestToChatMessages_ToolResultImagesFollowUpUserMessage(t *testing.T) {
 			t.Fatalf("unknown-modality messages = %#v, want tool + user image_url message", unknownMsgs)
 		}
 	})
+
+	t.Run("unencodable retained tool-result raster is omitted while sibling images and user refusal stay intact", func(t *testing.T) {
+		t.Parallel()
+		// Minimal 54-byte BMP header declaring a 5000x4000 (20 MP > 16 MP budget)
+		// canvas, matching a retained oversized pre-upgrade tool-result raster.
+		oversizedBMP := make([]byte, 54)
+		oversizedBMP[0], oversizedBMP[1] = 'B', 'M'
+		oversizedBMP[2] = 54 // file size
+		oversizedBMP[10] = 54
+		oversizedBMP[14] = 40 // BITMAPINFOHEADER size
+		// Width = 5000 (0x1388) little-endian at offset 18
+		oversizedBMP[18], oversizedBMP[19] = 0x88, 0x13
+		// Height = 4000 (0x0FA0) little-endian at offset 22
+		oversizedBMP[22], oversizedBMP[23] = 0xA0, 0x0F
+		oversizedBMP[26] = 1  // planes
+		oversizedBMP[28] = 24 // bpp
+
+		msgs := []llm.Message{
+			{Role: llm.RoleTool, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "c1", Name: "read_file", Content: "[image: legacy.bmp]",
+					ImageData: oversizedBMP, ImageMediaType: "image/bmp",
+				}},
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "c2", Name: "read_file", Content: "[image: ok.png]",
+					ImageData: png, ImageMediaType: "image/png",
+				}},
+			}},
+		}
+		out, err := toChatMessages(msgs, registry.Caps{}, false)
+		if err != nil {
+			t.Fatalf("toChatMessages failed on retained unencodable tool-result raster: %v", err)
+		}
+		if len(out) != 3 || out[2]["role"] != "user" {
+			t.Fatalf("messages = %#v, want 2 tool messages + 1 user follow-up", out)
+		}
+		parts, ok := out[2]["content"].([]map[string]any)
+		if !ok || len(parts) != 2 {
+			t.Fatalf("follow-up content = %#v, want 1 omission text part + 1 image_url part", out[2]["content"])
+		}
+		if parts[0]["type"] != "text" || parts[0]["text"] == "" {
+			t.Fatalf("parts[0] = %#v, want non-empty omission text part", parts[0])
+		}
+		if parts[1]["type"] != "image_url" {
+			t.Fatalf("parts[1] = %#v, want surviving valid image_url part", parts[1])
+		}
+		if got := msgs[0].Content[0].ToolResult.ImageData; len(got) != len(oversizedBMP) {
+			t.Fatalf("retained transcript bytes were mutated: len=%d, want %d", len(got), len(oversizedBMP))
+		}
+
+		// User-supplied oversized raster keeps the existing local refusal error.
+		userMsgs := []llm.Message{chatImageMessageWith(oversizedBMP, "image/bmp")}
+		if _, err := toChatMessages(userMsgs, registry.Caps{}, false); err == nil {
+			t.Fatal("user-supplied oversized BMP unexpectedly succeeded; want refusal error")
+		}
+	})
 }

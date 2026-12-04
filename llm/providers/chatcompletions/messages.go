@@ -50,25 +50,30 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 
 	out := make([]map[string]any, 0, len(messages))
 	var pendingToolImages []llm.ContentPart
-	flushToolImages := func() error {
+	flushToolImages := func() {
 		if len(pendingToolImages) == 0 {
-			return nil
+			return
 		}
-		parts, err := buildMultimodalParts(pendingToolImages, caps)
+		parts := make([]map[string]any, 0, len(pendingToolImages))
+		for _, imgPart := range pendingToolImages {
+			encoded, err := buildMultimodalParts([]llm.ContentPart{imgPart}, caps)
+			if err != nil {
+				parts = append(parts, map[string]any{
+					"type": "text",
+					"text": "[tool image omitted: unable to encode image for chat request]",
+				})
+				continue
+			}
+			parts = append(parts, encoded...)
+		}
 		pendingToolImages = pendingToolImages[:0]
-		if err != nil {
-			return err
-		}
 		if len(parts) > 0 {
 			out = append(out, map[string]any{"role": "user", "content": parts})
 		}
-		return nil
 	}
 	for _, m := range messages {
 		if m.Role != llm.RoleTool {
-			if err := flushToolImages(); err != nil {
-				return nil, err
-			}
+			flushToolImages()
 		}
 		content := m.Content
 		if registry.BoolValue(caps.StripEmptyContent) {
@@ -214,9 +219,7 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 			}
 		}
 	}
-	if err := flushToolImages(); err != nil {
-		return nil, err
-	}
+	flushToolImages()
 	if registry.BoolValue(caps.AssistantAfterToolResult) {
 		out = insertAssistantAfterToolResults(out)
 	}
