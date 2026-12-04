@@ -3,7 +3,6 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -93,7 +92,10 @@ func TestRunMainBootResumeRestoresTheSessionThePreviousHubLost(t *testing.T) {
 		return nil
 	}
 
-	var stderr bytes.Buffer
+	// runMain logs from its own goroutine and the boot-resume sweep logs
+	// from a background one, so stderr needs the concurrency-safe sink the
+	// package already uses for runMain tests.
+	var stderr lockedBuffer
 	if err := runMain([]string{"-addr", cfg.Addr, "-evener", bin}, &stderr, deps); err != nil {
 		t.Fatalf("runMain: %v, stderr=%s", err, stderr.String())
 	}
