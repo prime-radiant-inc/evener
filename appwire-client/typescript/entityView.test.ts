@@ -208,13 +208,21 @@ test("a delegate lookup follows the parent chain down any depth and stops at a g
   expect(findEntityView(gapped, "delegate", "dlg_orphan", "local:child-a")).toBeUndefined();
 });
 
-test("a nested delegate whose parent is not listed belongs to the viewed session", () => {
+test("a nested delegate whose parent is not listed belongs to the viewed session only when activity identifies that subagent", () => {
   // A subagent's thread lists its subtree; its top rows name its own delegate,
   // which its list does not hold, as their parent.
   const top = { ...liveDelegate("dlg_b", 2, "local:child-b"), parentDelegateId: "dlg_self" };
-  const view = liveView([top]);
+  const view = buildEntityView({
+    sessionRef: "local:s",
+    sessionDelegateId: "dlg_self",
+    delegates: [top],
+    turns: [],
+    stale: false,
+    ended: false,
+  });
 
   expect(findEntityView(view, "delegate", "dlg_b", "local:s")).toMatchObject({ ownerRef: "local:s" });
+  expect(findEntityView(liveView([top]), "delegate", "dlg_b", "local:s")).toBeUndefined();
 });
 
 test("a nested tree row keeps its name when the stable row for it is older", () => {
@@ -282,12 +290,11 @@ test("a running nested diagnostics row keeps its activity parent when its settle
   expect(wokenEntity).toMatchObject({ kind: "delegate", ownerRef: "local:child-a", stable: newerLive });
   expect(entityOpenTarget(wokenEntity!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
 
-  // When activity context identifies a root session (sessionDelegateId: null) and
-  // neither the settled parent nor the nested child has loaded from activity yet,
-  // leave the nested row unresolved rather than attaching it to the workspace root.
+  // When no activity context or root session has loaded the settled parent or
+  // nested child yet, leave the nested row unresolved rather than attaching it
+  // to the workspace root.
   const unloadedRootView = buildEntityView({
     sessionRef: "local:s",
-    sessionDelegateId: null,
     tree: treeWithEntries([]),
     delegates: [newerLive],
     turns: [],

@@ -464,22 +464,35 @@ test("job_list(include_descendants=true) resolves nested finished delegate contr
 
 test("opening a woken nested delegate preserves its settled immediate parent when outline diagnostics omits the parent", async () => {
   const sessionRef = "local:owner-woken-nested";
-  const parentDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const parentDelegateId = "dlg_settled_parent";
   const nestedDelegateId = "dlg_034HQ2kSDXfKFq1mm3idL1";
+  const rootLiveDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
   const parentChildRef = "local:child-settled-parent";
   const nestedChildRef = "local:grandchild-woken";
+  const rootLiveChildRef = "local:child-root-live";
   const context = { ...activityContext(sessionRef), availability: "live" as const };
   const cursors: Array<string | undefined> = [];
+  let releaseActivity: (() => void) | undefined;
+  const activityGate = new Promise<void>((resolve) => {
+    releaseActivity = resolve;
+  });
   const client = activityClient();
-  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
-  client.on("evener/thread/jobs/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    jobs: [],
-    page: { complete: true, issues: [] },
-  }));
-  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+  client.on("evener/thread/activity/read", async ({ scope }) => {
+    await activityGate;
+    return { ...activitySummary(sessionRef, scope), context };
+  });
+  client.on("evener/thread/jobs/list", async ({ scope }) => {
+    await activityGate;
+    return {
+      context,
+      scope: scope ?? "session",
+      jobs: [],
+      page: { complete: true, issues: [] },
+    };
+  });
+  client.on("evener/thread/delegates/list", async ({ scope, cursor }) => {
     cursors.push(cursor);
+    await activityGate;
     if (!cursor) {
       return {
         context,
@@ -528,8 +541,24 @@ test("opening a woken nested delegate preserves its settled immediate parent whe
   connectionStore.setState({ client, state: "ready" });
 
   const model = seedCurrentDelegate(sessionRef, parentDelegateId, "done");
-  // Outline diagnostics keeps only the running nested delegate and omits the settled parent.
+  // Outline diagnostics keeps running delegates (one root-owned, one nested) and omits the settled parent.
   model.delegates = [
+    {
+      runGeneration: 1,
+      delegateId: rootLiveDelegateId,
+      ownerSessionId: "owner-woken-nested",
+      rootSessionId: "owner-woken-nested",
+      childSessionId: "child-root-live",
+      transcriptRef: rootLiveChildRef,
+      type: "delegate",
+      lifecycle: "running",
+      phase: "running",
+      status: "running",
+      terminal: false,
+      resumable: true,
+      needsAttention: false,
+      projectionRevision: 2,
+    },
     {
       runGeneration: 2,
       delegateId: nestedDelegateId,
@@ -557,7 +586,7 @@ test("opening a woken nested delegate preserves its settled immediate parent whe
           id: "item-nested-inline",
           turnId: "turn-nested-inline",
           type: "agentMessage",
-          text: `Inspect nested delegate ${nestedDelegateId}.`,
+          text: `Inspect root delegate ${rootLiveDelegateId} and nested delegate ${nestedDelegateId}.`,
           status: "completed",
         },
       ],
@@ -574,10 +603,22 @@ test("opening a woken nested delegate preserves its settled immediate parent whe
     />,
   );
 
+  // While initial activity responses are still pending, the root-owned delegate
+  // is immediately interactive, while the nested delegate with an omitted parent
+  // stays unlinked instead of prematurely attaching to the workspace root.
+  await waitFor(() => expect(cursors).toEqual([undefined]));
+  const pendingTriggers = screen.getAllByTestId("entity-trigger");
+  expect(pendingTriggers.map((el) => el.textContent)).toEqual([rootLiveDelegateId]);
+
+  releaseActivity?.();
+
   await waitFor(() => expect(cursors).toEqual([undefined, "page-2"]));
   await waitFor(() => expect(sessionActivitySnapshot(client, sessionRef, "subtree")?.delegates.rows).toHaveLength(3));
-  const trigger = await screen.findByTestId("entity-trigger");
-  expect(trigger.textContent).toBe(nestedDelegateId);
+  const trigger = await waitFor(() => {
+    const found = screen.getAllByTestId("entity-trigger").find((el) => el.textContent === nestedDelegateId);
+    if (!found) throw new Error("nested delegate trigger not yet rendered");
+    return found;
+  });
   const openButton = trigger.parentElement?.querySelector("button");
   if (!openButton) throw new Error("expected inline open control for woken nested delegate");
   fireEvent.click(openButton);
