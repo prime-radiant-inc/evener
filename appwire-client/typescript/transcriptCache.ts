@@ -221,6 +221,9 @@ export function threadModelFromCurrentState(
   };
   const model: ThreadModel = {
     ...state.fields,
+    // The cached field set predates the awaited-answer wait, so a restore
+    // has none to replay; the next thread read carries the wire's value.
+    awaitingAnswer: false,
     turns: [],
     capabilities: { ...EMPTY_CAPABILITIES },
     // The cached field set does not carry the context-assumption flag, and an

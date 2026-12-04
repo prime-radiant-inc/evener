@@ -499,10 +499,13 @@ type SearchTopLevel struct {
 	Project string `json:"project,omitempty"`
 	State   string `json:"state"`
 	Age     string `json:"age,omitempty"`
-	// AskPending and ApprovalPending carry the flags of the anchor's own
-	// navigation row, so a live anchor renders its real marks. Absent from
-	// an older hub and from an ended anchor.
+	// AskPending, AwaitingAnswer and ApprovalPending carry the flags of the
+	// anchor's own navigation row, so a live anchor renders its real marks.
+	// Absent from an older hub and from an ended anchor. AwaitingAnswer is
+	// the communicate_next send_and_await_answer wait, distinct from a
+	// pending question.
 	AskPending      bool `json:"askPending,omitempty"`
+	AwaitingAnswer  bool `json:"awaitingAnswer,omitempty"`
 	ApprovalPending bool `json:"approvalPending,omitempty"`
 }
 

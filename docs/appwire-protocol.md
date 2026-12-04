@@ -4065,6 +4065,7 @@ Underlying Go kind: `string` (no struct fields).
 | `state` | string |  |  |
 | `age` | string | yes |  |
 | `askPending` | bool | yes |  |
+| `awaitingAnswer` | bool | yes |  |
 | `approvalPending` | bool | yes |  |
 
 

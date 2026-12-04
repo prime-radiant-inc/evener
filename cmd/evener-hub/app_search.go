@@ -370,6 +370,7 @@ func topLevelFromResult(result appwire.SearchResult) *appwire.SearchTopLevel {
 		State:           result.State,
 		Age:             result.Age,
 		AskPending:      result.AskPending,
+		AwaitingAnswer:  result.AwaitingAnswer,
 		ApprovalPending: result.ApprovalPending,
 	}
 }

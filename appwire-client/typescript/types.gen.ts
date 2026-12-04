@@ -4156,11 +4156,14 @@ export interface SearchTopLevel {
   state: string;
   age?: string;
   /**
-   * AskPending and ApprovalPending carry the flags of the anchor's own
-   * navigation row, so a live anchor renders its real marks. Absent from
-   * an older hub and from an ended anchor.
+   * AskPending, AwaitingAnswer and ApprovalPending carry the flags of the
+   * anchor's own navigation row, so a live anchor renders its real marks.
+   * Absent from an older hub and from an ended anchor. AwaitingAnswer is
+   * the communicate_next send_and_await_answer wait, distinct from a
+   * pending question.
    */
   askPending?: boolean;
+  awaitingAnswer?: boolean;
   approvalPending?: boolean;
 }
 
