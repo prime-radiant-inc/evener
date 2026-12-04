@@ -6,7 +6,14 @@
 // "Retry turn" and a "Reconnect & retry" action; this reproduces that decision
 // purely from the TurnError the reducer already maps onto TurnModel.error
 // (reducer.ts:216, wireToTurnScalars).
-import { echoesTurnError, type ItemModel, isTurnError, type TurnError, type TurnModel } from "@evener/appwire-client";
+import {
+  echoesTurnError,
+  type ItemModel,
+  isTurnError,
+  statedIntentOf,
+  type TurnError,
+  type TurnModel,
+} from "@evener/appwire-client";
 
 // The reconnect-class message substrings the legacy hub-recovery button keyed
 // off (renderer.js:4463-4471) - a daemon/session that went away, where the
@@ -67,7 +74,7 @@ export const FAILURE_FALLBACK_LABEL = "Turn failed";
 // at all, or an earlier, distinct error in the same turn, nothing else carries
 // it, and a failure is never left unstated.
 export function failureText(item: ItemModel, turn: TurnModel): string | undefined {
-  const named = item.description?.trim();
+  const named = statedIntentOf(item);
   const message = item.text.trim();
   const preferred = echoesTurnError(item, asTurnError(turn.error)) ? [named, message] : [message, named];
   return preferred.find((candidate) => candidate);
