@@ -898,6 +898,25 @@ function scheduleLiveWrite(session: OutlineSession): void {
   }, OUTLINE_LIVE_WRITE_DEBOUNCE_MS);
 }
 
+function pauseOutlineSession(
+  session: OutlineSession,
+  client: AppwireClientLike | undefined,
+  outcome: CacheWriteOutcome,
+): void {
+  const newlyPaused = !session.paused;
+  session.paused = true;
+  if (
+    !newlyPaused ||
+    client === undefined ||
+    outcome === "stale-fence" ||
+    sessions.get(session.ref) !== session ||
+    suppressionReader(session.ref)
+  ) {
+    return;
+  }
+  repairRequester?.(client, session.ref);
+}
+
 /**
  * Writes one coalesced live batch, or drops it when writes are suppressed. A
  * predecessor gap suspends later live writes until an authoritative read
@@ -972,15 +991,7 @@ export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutco
       // A failed row write already cleared its pending batch, so later batches
       // must not advance the durable snapshot past those missing rows.
       if (!headerOnly || outcome === "predecessor-gap") {
-        session.paused = true;
-        if (
-          outcome !== "stale-fence" &&
-          session.client !== undefined &&
-          sessions.get(session.ref) === session &&
-          !suppressionReader(session.ref)
-        ) {
-          repairRequester?.(session.client, session.ref);
-        }
+        pauseOutlineSession(session, session.client, outcome);
       }
       return outcome;
     } finally {
@@ -1146,10 +1157,7 @@ async function commitOutlineReadNow(
       session.storedAuthority = { ...authority };
       session.paused = false;
     } else if (outcome !== "source-authority" && outcome !== "ignored") {
-      session.paused = true;
-      if (outcome === "predecessor-gap") {
-        repairRequester?.(input.client, session.ref);
-      }
+      pauseOutlineSession(session, input.client, outcome);
     }
     return { session, outcome };
   }
@@ -1173,8 +1181,8 @@ async function commitOutlineReadNow(
     session.incarnation = authority.incarnation;
     session.prefetchedOlder.clear();
     session.paused = false;
-  } else if (session.cacheWritten && outcome !== "source-authority" && outcome !== "ignored") {
-    session.paused = true;
+  } else if (fence !== undefined && outcome !== "source-authority" && outcome !== "ignored") {
+    pauseOutlineSession(session, input.client, outcome);
   }
   return { session, outcome };
 }

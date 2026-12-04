@@ -1093,6 +1093,74 @@ describe("outline live history", () => {
     expect(stored.session?.items.map((row) => row.transcriptKey)).toEqual(["key_cached", "key_after_boot"]);
   });
 
+  it("repairs and resumes live caching after a catch-up delta read write transiently aborts", async () => {
+    resetThreadsStoreForTests();
+    const abortPort = new AbortOncePort();
+    setTranscriptCachePortForTests(abortPort);
+    await seedCachedOutline(abortPort, 40);
+
+    const itemCatchup = itemFixture({
+      id: "item_catchup",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_catchup",
+      text: "recovered delta row",
+      version: 1,
+    });
+    const itemLive = itemFixture({
+      id: "item_after_catchup",
+      turnId: "turn_1",
+      position: { entry: 3, item: 0 },
+      transcriptKey: "key_after_catchup",
+      text: "live after recovery",
+      version: 1,
+    });
+    const readHeldLengths: Array<number | undefined> = [];
+
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readHeldLengths.push(params.heldSnapshot?.length);
+        return responseFixture({
+          turns: [],
+          response: {
+            deltaOnly: true,
+            snapshot: { incarnation: INCARNATION, length: 41 },
+            changes: { items: [itemCatchup] },
+          },
+        });
+      });
+    });
+
+    abortPort.abortNext = true;
+    await threadsStore.getState().ensureThread(REF);
+    await flushUntil(
+      () => outlineSessionForTests(REF)?.paused === false && outlineSessionForTests(REF)?.cacheSnapshotLength === 41,
+      "catch-up read abort repair to finish",
+    );
+    await settleOutlineWritesForTests();
+    expect(readHeldLengths).toEqual([40, 40]);
+
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 42 },
+        items: [itemLive],
+      },
+    });
+    expect(await flushLiveWrite(outlineSessionForTests(REF) as never)).toBe("applied");
+    const stored = await abortPort.getSessionByRef(HUB, REF);
+    expect(stored.session?.meta.snapshotLength).toBe(42);
+    expect(stored.session?.items.map((row) => row.transcriptKey)).toEqual([
+      "key_cached",
+      "key_catchup",
+      "key_after_catchup",
+    ]);
+  });
+
   it("repairs a watch-only include-turns outline session after an aborted live write and resumes caching", async () => {
     resetThreadsStoreForTests();
     const abortPort = new AbortOncePort();
