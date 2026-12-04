@@ -482,7 +482,10 @@ already happened ([handle completion, cancellation and
 retries](automation.md#handle-completion-cancellation-and-retries)). The
 live-set is recorded only while the knob is on, and a boot with the knob off
 discards it, so sessions that stopped before the knob was enabled are never
-resumed. Sessions that stopped while a hub was watching are not recorded, and
+resumed. The set freezes when the hub begins shutting down, so a daemon whose
+departure is observed in that window — it died with the hub, not before it —
+stays recorded for the next boot to adjudicate. Sessions that stopped while a
+hub was watching are not recorded, and
 force-stopped sessions are never resurrected: the resume goes through the same
 automatic path a user action's retry uses, so every fence that governs an
 ordinary resume governs these too.

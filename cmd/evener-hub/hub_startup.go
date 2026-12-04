@@ -168,7 +168,14 @@ type hubRuntime struct {
 	// the sessions it believes live, so a boot can tell a daemon that died
 	// with the previous hub instance from one that crashed long before it.
 	// Nil while the knob is off; every use is nil-tolerant.
-	liveSessions     *hubcore.LiveSessionsStore
+	liveSessions *hubcore.LiveSessionsStore
+	// lifetime ends when the hub begins shutting down (a signal or the
+	// background cleanup). The live-set freezes at that moment: a roster
+	// refresh that observes daemon departures while the hub is going down —
+	// the supervised restart's simultaneous SIGTERM — must not erase the rows
+	// the next boot's resume sweep needs to adjudicate. Nil until
+	// startBackground, which is also when the roster starts publishing.
+	lifetime         context.Context
 	past             *hubcore.PastIndex
 	archive          *hubcore.ArchiveStore
 	favorite         *hubcore.FavoriteStore
@@ -913,9 +920,15 @@ func (r *hubRuntime) wireNavigationInvalidation(web *WebServer) {
 // maintainLiveSessions records the hub's current live-set after every roster
 // change, so the next boot can tell a daemon that died with this hub instance
 // from one that crashed long before it. A nil store (knob off) is a no-op, so
-// the roster hook carries no branch.
+// the roster hook carries no branch. Once shutdown begins the live-set
+// freezes: departures observed while the hub is going down belong to the next
+// boot's sweep, which has the rendezvous and verifier evidence to tell a
+// daemon that died with the hub from one that died before it.
 func (r *hubRuntime) maintainLiveSessions() {
 	if r.liveSessions == nil {
+		return
+	}
+	if r.lifetime != nil && r.lifetime.Err() != nil {
 		return
 	}
 	if err := r.liveSessions.Replace(hubcore.LiveSessionRows(r.roster.List())); err != nil {
@@ -935,6 +948,10 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// refresh) hangs off this context, so shutdown cancels an outstanding
 	// launch check instead of leaving it to outlive the hub.
 	web.lifetime = ctx
+	// The live-set freezes from this same context: a roster refresh still
+	// running when shutdown begins must not erase the rows the next boot's
+	// resume sweep adjudicates.
+	r.lifetime = ctx
 	var background sync.WaitGroup
 	cleanup := func() {
 		cancelBackground()

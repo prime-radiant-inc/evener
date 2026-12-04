@@ -292,3 +292,46 @@ func TestResumeKilledBootSessionsContinuesPastAFailedResume(t *testing.T) {
 		t.Fatalf("the failed resume left a live daemon behind: (%+v)", live)
 	}
 }
+
+// A roster refresh that observes a daemon's departure while the hub itself is
+// shutting down must not rewrite the live-set: a supervised restart SIGTERMs
+// the hub and every daemon at once, and a departure observed in that window is
+// exactly the death the next boot's sweep must adjudicate, not one the dying
+// hub settles by erasing the row.
+func TestMaintainLiveSessionsFreezesWhenShutdownBegins(t *testing.T) {
+	stateRoot := t.TempDir()
+	store := hubcore.NewLiveSessionsStore(stateRoot)
+	session := hubtest.SessionID(t)
+	if err := store.Replace([]hubcore.LiveSessionRow{{SessionID: session, PID: 10}}); err != nil {
+		t.Fatalf("seed the live-set: %v", err)
+	}
+	// The roster's listing no longer holds the daemon.
+	roster := hubcore.NewRosterWithEntries()
+
+	shutdown, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := &hubRuntime{roster: roster, liveSessions: store, lifetime: shutdown}
+	r.maintainLiveSessions()
+
+	rows, err := store.Snapshot()
+	if err != nil {
+		t.Fatalf("snapshot the frozen live-set: %v", err)
+	}
+	if len(rows) != 1 || rows[0].SessionID != session {
+		t.Fatalf("live-set after a shutdown-time refresh = %+v, want the recorded row kept", rows)
+	}
+
+	// While the hub is running, the same departure is recorded: a crash the
+	// running hub watches leaves the live-set, which is what lets the next
+	// boot tell it from a daemon that died with the hub.
+	running := &hubRuntime{roster: roster, liveSessions: store}
+	running.maintainLiveSessions()
+
+	rows, err = store.Snapshot()
+	if err != nil {
+		t.Fatalf("snapshot the rewritten live-set: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("live-set after a running-hub refresh = %+v, want the departed session gone", rows)
+	}
+}
