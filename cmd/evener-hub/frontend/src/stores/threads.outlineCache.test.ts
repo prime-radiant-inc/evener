@@ -1186,6 +1186,158 @@ describe("outline live history", () => {
     expect(reopenedIds).toContain("item_later");
   });
 
+  it("installs a replacement incarnation session at authorization so intervening live rows commit after the replacement baseline", async () => {
+    resetThreadsStoreForTests();
+    const gatedPort = new GatedWritePort();
+    setTranscriptCachePortForTests(gatedPort);
+    await seedCachedOutline(gatedPort, 40);
+
+    const INC_REBUILT = "inc-rebuilt";
+    const itemOldLive = itemFixture({
+      id: "item_old_live",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_old_live",
+      text: "old incarnation live row",
+      version: 1,
+    });
+    const itemRebuilt = itemFixture({
+      id: "item_rebuilt",
+      turnId: "turn_rebuilt",
+      position: { entry: 1, item: 0 },
+      transcriptKey: "key_rebuilt",
+      text: "rebuilt baseline row",
+      version: 1,
+    });
+    const itemIntervening = itemFixture({
+      id: "item_intervening",
+      turnId: "turn_rebuilt",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_intervening",
+      text: "intervening rebuilt live row",
+      version: 1,
+    });
+    const itemPostReplace = itemFixture({
+      id: "item_post_replace",
+      turnId: "turn_rebuilt",
+      position: { entry: 3, item: 0 },
+      transcriptKey: "key_post_replace",
+      text: "post-replace live row",
+      version: 1,
+    });
+    let rebuilt = false;
+    const rebuiltLog: Array<{ readonly length: number; readonly item: ThreadItem }> = [];
+
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        if (!rebuilt) {
+          return responseFixture({
+            turns: [],
+            response: { deltaOnly: true, snapshot: { incarnation: INCARNATION, length: 40 } },
+          });
+        }
+        const held = params.heldSnapshot;
+        const currentLength = rebuiltLog.at(-1)?.length ?? 10;
+        if (held?.incarnation === INC_REBUILT) {
+          const changed = rebuiltLog.filter((entry) => entry.length > held.length).map((entry) => entry.item);
+          return responseFixture({
+            turns: [],
+            response: {
+              deltaOnly: true,
+              snapshot: { incarnation: INC_REBUILT, length: currentLength },
+              ...(changed.length > 0 ? { changes: { items: changed } } : {}),
+            },
+          });
+        }
+        return responseFixture({
+          turns: [turnFixture("turn_rebuilt", [itemRebuilt])],
+          response: {
+            replacedHeldHistory: true,
+            snapshot: { incarnation: INC_REBUILT, length: 10 },
+          },
+        });
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    const oldSession = outlineSessionForTests(REF);
+    expect(oldSession?.incarnation).toBe(INCARNATION);
+
+    // Hold an old-incarnation live write in flight.
+    gatedPort.holdNextDelta();
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [itemOldLive],
+      },
+    });
+    const oldFlush = flushLiveWrite(oldSession as never);
+    await flushUntil(() => gatedPort.gateReached, "old incarnation write to enter putOutline");
+
+    // Index rebuilds to INC_REBUILT; resync read publishes while its durable replace waits behind oldFlush.
+    rebuilt = true;
+    await threadsStore.getState().refreshThread(REF);
+
+    // An intervening live frame for INC_REBUILT arrives before the queued replace runs.
+    rebuiltLog.push({ length: 11, item: itemIntervening });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INC_REBUILT, length: 11 },
+        items: [itemIntervening],
+      },
+    });
+    const interveningSession = outlineSessionForTests(REF);
+    const interveningFlush = flushLiveWrite(interveningSession as never);
+
+    gatedPort.releaseDelta();
+    await Promise.all([oldFlush, interveningFlush]);
+    await settleOutlineWritesForTests();
+
+    // A later live frame advances INC_REBUILT to 12; reopening must still contain item_intervening.
+    rebuiltLog.push({ length: 12, item: itemPostReplace });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INC_REBUILT, length: 12 },
+        items: [itemPostReplace],
+      },
+    });
+    await flushLiveWrite(outlineSessionForTests(REF) as never);
+    await settleOutlineWritesForTests();
+
+    const stored = await gatedPort.getSessionByRef(HUB, REF);
+    expect(stored.session?.meta.incarnation).toBe(INC_REBUILT);
+    expect(stored.session?.meta.snapshotLength).toBe(12);
+    expect(stored.session?.items.map((row) => row.transcriptKey)).toEqual([
+      "key_rebuilt",
+      "key_intervening",
+      "key_post_replace",
+    ]);
+
+    threadsStore.getState().releaseThread(REF);
+    await settleOutlineWritesForTests();
+    await threadsStore.getState().ensureThread(REF);
+    const reopenedIds = (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) =>
+      turn.items.map((item) => item.id),
+    );
+    expect(reopenedIds).toContain("item_intervening");
+    expect(reopenedIds).toContain("item_post_replace");
+  });
+
   it("suppresses writes while keeping the hydrator readable and resumes later", async () => {
     connectOutlineClient((client) => {
       client.on("thread/read", () =>

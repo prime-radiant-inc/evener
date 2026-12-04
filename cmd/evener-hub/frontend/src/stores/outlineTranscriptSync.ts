@@ -691,6 +691,7 @@ function ensureSession(input: {
     current.header = input.header ?? current.header;
     return current;
   }
+  if (current !== undefined) clearPendingLive(current);
   current?.hydrator.close();
   const hubScope = transcriptCacheHubScope();
   const cacheKey = input.cacheKey ?? outlineCacheKey(hubScope, input.ref, input.authority.incarnation);
@@ -1064,6 +1065,38 @@ export interface OutlineCommitInput {
   stillValid?: () => boolean;
 }
 
+function sessionForCommit(
+  input: OutlineCommitInput,
+  authority: CacheSourceAuthority,
+  fence: CacheFence | undefined,
+): OutlineSession {
+  const existing = sessions.get(input.ref);
+  const sameIncarnation = existing !== undefined && existing.incarnation === authority.incarnation;
+  const header = displayHeader(input.model, input.ref, Date.now());
+  if (sameIncarnation && existing.client === input.client) {
+    existing.header = header;
+    return existing;
+  }
+  const cachedKey = existing === undefined || sameIncarnation ? input.cachedKey : undefined;
+  return ensureSession({
+    client: input.client,
+    ref: input.ref,
+    fence,
+    authority,
+    ...(cachedKey === undefined ? {} : { cacheKey: cachedKey }),
+    ...(input.requestedRefs === undefined ? {} : { requestedRefs: input.requestedRefs }),
+    threadId: input.model.threadId,
+    cacheWritten: cachedKey !== undefined ? true : sameIncarnation ? existing.cacheWritten : false,
+    cacheSnapshotLength: sameIncarnation ? existing.cacheSnapshotLength : 0,
+    ...(sameIncarnation
+      ? { outlineComplete: existing.outlineComplete, oldest: existing.oldest }
+      : input.response.deltaOnly !== true
+        ? { outlineComplete: input.response.olderCursor === undefined }
+        : {}),
+    header,
+  });
+}
+
 /** Applies one accepted read to the cache; the caller may fire and forget. */
 export function commitOutlineRead(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
   if (!outlineProtocolEnabled(input.client)) return Promise.resolve(undefined);
@@ -1073,21 +1106,7 @@ export function commitOutlineRead(input: OutlineCommitInput): Promise<OutlineCom
   // Authorize synchronously before queuing behind an earlier write: the read
   // can publish and retire its pending hydration before its queue turn runs.
   if (input.stillValid?.() === false) return Promise.resolve(undefined);
-  const existingAtCall = sessions.get(input.ref);
-  const authorizedSession =
-    existingAtCall !== undefined || input.readFreshFence === true
-      ? existingAtCall
-      : ensureSession({
-          client: input.client,
-          ref: input.ref,
-          fence: input.fence,
-          authority,
-          ...(input.cachedKey === undefined ? {} : { cacheKey: input.cachedKey }),
-          ...(input.requestedRefs === undefined ? {} : { requestedRefs: input.requestedRefs }),
-          threadId: input.model.threadId,
-          cacheWritten: input.cachedKey !== undefined,
-          header: displayHeader(input.model, input.ref, Date.now()),
-        });
+  const authorizedSession = input.readFreshFence === true ? undefined : sessionForCommit(input, authority, input.fence);
   return serializeRefWrite(input.ref, () => commitOutlineReadNow(input, authority, authorizedSession));
 }
 
@@ -1101,29 +1120,8 @@ async function commitOutlineReadNow(
   if ((input.readFreshFence === true && input.stillValid?.() === false) || suppressionReader(input.ref)) {
     return undefined;
   }
-  const existing = sessions.get(input.ref);
-  if (existing === undefined && authorizedSession !== undefined) {
-    if (authorizedSession.client !== input.client || authorizedSession.incarnation !== authority.incarnation) {
-      return undefined;
-    }
-    if (fence !== undefined) authorizedSession.fence = fence;
-    authorizedSession.header = displayHeader(input.model, input.ref, Date.now());
-  }
-  const session =
-    existing === undefined && authorizedSession !== undefined
-      ? authorizedSession
-      : ensureSession({
-          client: input.client,
-          ref: input.ref,
-          fence,
-          authority,
-          ...(input.cachedKey === undefined ? {} : { cacheKey: input.cachedKey }),
-          ...(input.requestedRefs === undefined ? {} : { requestedRefs: input.requestedRefs }),
-          threadId: input.model.threadId,
-          cacheWritten: input.cachedKey !== undefined ? true : existing?.cacheWritten,
-          cacheSnapshotLength: existing?.cacheSnapshotLength,
-          header: displayHeader(input.model, input.ref, Date.now()),
-        });
+  const session = authorizedSession ?? sessionForCommit(input, authority, fence);
+  if (fence !== undefined) session.fence = fence;
   session.authority = authority;
   session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
   // A delta response confirms the held snapshot instead of serving a fresh
