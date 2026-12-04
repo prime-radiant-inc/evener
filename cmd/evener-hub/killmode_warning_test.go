@@ -1,9 +1,11 @@
 package hub
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -182,39 +184,63 @@ func TestWarnOnceAboutSupervisorKillModeRecordsClearsAndKeepsMarker(t *testing.T
 	safe := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "process"}
 	unknown := supervisorSurvey{UnderSystemd: true, Unit: "evener.service"}
 
-	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unsafe)
+	// Each boot's warning records are counted, never matched: the warn-once
+	// contract is how many records a boot emits, not what they say.
+	var out bytes.Buffer
+	emitted := func() int {
+		n := strings.Count(out.String(), "\n")
+		out.Reset()
+		return n
+	}
+
+	warnOnceAboutSupervisorKillMode(&out, stateRoot, unsafe)
 	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "control-group" {
 		t.Fatalf("marker after the warning = %+v, want the warned unit and mode recorded", marker)
+	}
+	if n := emitted(); n != 1 {
+		t.Fatalf("the first boot emitted %d records, want exactly the one warning", n)
 	}
 
 	// A repeated boot with the same condition stays silent: the marker is
 	// the proof it already warned, and it is left exactly as it was.
-	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unsafe)
+	warnOnceAboutSupervisorKillMode(&out, stateRoot, unsafe)
 	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "control-group" {
 		t.Fatalf("marker after a repeated warning = %+v, want it kept", marker)
+	}
+	if n := emitted(); n != 0 {
+		t.Fatalf("the repeated boot emitted %d records, want silence under the same condition", n)
 	}
 
 	// The same unit switching to the other daemon-endangering mode warns
 	// once more, and records the new condition.
 	mixed := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "mixed"}
-	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, mixed)
+	warnOnceAboutSupervisorKillMode(&out, stateRoot, mixed)
 	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.KillMode != "mixed" {
 		t.Fatalf("marker after a mode change = %+v, want the new mode recorded", marker)
+	}
+	if n := emitted(); n != 1 {
+		t.Fatalf("the mode-change boot emitted %d records, want exactly the one warning", n)
 	}
 
 	// A survey that cannot say leaves the marker alone: a transient failure
 	// must not erase the warn-once memory.
-	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unknown)
+	warnOnceAboutSupervisorKillMode(&out, stateRoot, unknown)
 	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "mixed" {
 		t.Fatalf("marker after an unknown survey = %+v, want it kept", marker)
 	}
+	if n := emitted(); n != 0 {
+		t.Fatalf("the unknown-survey boot emitted %d records, want no warning from a guess", n)
+	}
 
 	// A safe mode drops the marker, so a later regression warns again.
-	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, safe)
+	warnOnceAboutSupervisorKillMode(&out, stateRoot, safe)
 	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.Unit != "" {
 		t.Fatalf("marker after a safe survey = %+v, want it cleared", marker)
 	}
 	if _, err := os.Stat(filepath.Join(stateRoot, "killmode-warning.json")); !os.IsNotExist(err) {
 		t.Fatalf("the cleared marker file still exists (stat err %v)", err)
+	}
+	if n := emitted(); n != 0 {
+		t.Fatalf("the safe boot emitted %d records, want no warning for a safe mode", n)
 	}
 }
