@@ -1055,10 +1055,18 @@ describe("outline live history", () => {
       text: "in-flight live row",
       version: 1,
     });
+    const itemWaiting = itemFixture({
+      id: "item_waiting",
+      turnId: "turn_1",
+      position: { entry: 3, item: 0 },
+      transcriptKey: "key_waiting",
+      text: "waiting live row",
+      version: 1,
+    });
     const itemQueued = itemFixture({
       id: "item_queued",
       turnId: "turn_1",
-      position: { entry: 3, item: 0 },
+      position: { entry: 4, item: 0 },
       transcriptKey: "key_queued",
       text: "follow-up from refresh",
       version: 1,
@@ -1066,7 +1074,7 @@ describe("outline live history", () => {
     const itemLater = itemFixture({
       id: "item_later",
       turnId: "turn_1",
-      position: { entry: 4, item: 0 },
+      position: { entry: 5, item: 0 },
       transcriptKey: "key_later",
       text: "later live row",
       version: 1,
@@ -1110,17 +1118,9 @@ describe("outline live history", () => {
     const firstFlush = flushLiveWrite(session as never);
     await flushUntil(() => gatedPort.gateReached, "first live delta write to enter putOutline");
 
-    // While length 41 is still in flight, a refresh reads length 42 (item_queued),
-    // publishes it to threadsStore, and retires its pending hydration.
-    serverLog.push({ length: 42, item: itemQueued });
-    await threadsStore.getState().refreshThread(REF);
-    expect(
-      (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id)),
-    ).toContain("item_queued");
-
-    // A later live batch at length 43 compares against the displayed model (so it
-    // carries only item_later) and queues behind the refresh's cache write.
-    serverLog.push({ length: 43, item: itemLater });
+    // Queue a second live flush at length 42 ahead of the refresh while length 41
+    // is still blocked in putOutline.
+    serverLog.push({ length: 42, item: itemWaiting });
     fake.emitNotification({
       method: "history/updated",
       params: {
@@ -1128,32 +1128,60 @@ describe("outline live history", () => {
         ref: REF,
         bootGeneration: "1",
         epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 43 },
+        snapshot: { incarnation: INCARNATION, length: 42 },
+        items: [itemWaiting],
+      },
+    });
+    const waitingFlush = flushLiveWrite(session as never);
+
+    // While length 41 is still in flight and length 42 is waiting in the queue,
+    // a refresh reads length 43 (item_queued), publishes it to threadsStore, and
+    // retires its pending hydration.
+    serverLog.push({ length: 43, item: itemQueued });
+    await threadsStore.getState().refreshThread(REF);
+    expect(
+      (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id)),
+    ).toContain("item_queued");
+
+    // A later live frame at length 44 arrives after publication while length 42's
+    // flush is still waiting; the waiting flush must not scoop up item_later/44
+    // ahead of the refresh's cache write.
+    serverLog.push({ length: 44, item: itemLater });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 44 },
         items: [itemLater],
       },
     });
     const laterFlush = flushLiveWrite(session as never);
 
     gatedPort.releaseDelta();
-    await Promise.all([firstFlush, laterFlush]);
+    await Promise.all([firstFlush, waitingFlush, laterFlush]);
     await settleOutlineWritesForTests();
 
     const stored = await gatedPort.getSessionByRef(HUB, REF);
-    expect(stored.session?.meta.snapshotLength).toBe(43);
+    expect(stored.session?.meta.snapshotLength).toBe(44);
     expect(stored.session?.items.map((row) => row.transcriptKey)).toEqual([
       "key_cached",
       "key_first",
+      "key_waiting",
       "key_queued",
       "key_later",
     ]);
 
-    // Reopening advertises 43 (server answers empty delta) and retains item_queued.
+    // Reopening advertises 44 (server answers empty delta) and retains item_queued.
     threadsStore.getState().releaseThread(REF);
     await settleOutlineWritesForTests();
     await threadsStore.getState().ensureThread(REF);
     const reopenedIds = (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) =>
       turn.items.map((item) => item.id),
     );
+    expect(reopenedIds).toContain("item_waiting");
     expect(reopenedIds).toContain("item_queued");
     expect(reopenedIds).toContain("item_later");
   });

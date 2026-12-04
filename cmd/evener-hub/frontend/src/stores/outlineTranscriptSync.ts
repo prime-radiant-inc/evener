@@ -895,13 +895,35 @@ function scheduleLiveWrite(session: OutlineSession): void {
  * repairs the cache, while live frames keep publishing in memory.
  */
 export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutcome> {
-  return serializeRefWrite(session.ref, () => flushLiveWriteNow(session));
-}
-
-async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOutcome> {
   const pending = session.pending;
   const retained = pending.retained;
   pending.retained = [];
+  const batch = {
+    items: [...pending.items.values()],
+    turns: [...pending.turns.values()],
+    headerDirty: pending.headerDirty,
+    bodyWriteRefused: pending.bodyWriteRefused,
+    pendingAuthority: { ...pending.authority },
+    retained,
+  };
+  // Detach this batch at queue entry so a waiting flush never scoops up rows or
+  // watermarks arriving after an intervening refresh read.
+  clearPendingLive(session);
+  return serializeRefWrite(session.ref, () => flushLiveWriteNow(session, batch));
+}
+
+async function flushLiveWriteNow(
+  session: OutlineSession,
+  batch: {
+    readonly items: readonly ItemModel[];
+    readonly turns: readonly CachedTurnScalars[];
+    readonly headerDirty: boolean;
+    readonly bodyWriteRefused: boolean;
+    readonly pendingAuthority: CacheSourceAuthority;
+    readonly retained: ReadonlyArray<{ readonly body: EntryRetainedBody; readonly item: ItemModel }>;
+  },
+): Promise<CacheWriteOutcome> {
+  const { items, turns, headerDirty, bodyWriteRefused, pendingAuthority, retained } = batch;
   const releaseRetained = (): void => {
     if (retained.length === 0) return;
     releaseLivePins(
@@ -913,41 +935,39 @@ async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOut
       session.admissionOwner,
     );
   };
-  const bodyWriteRefused = pending.bodyWriteRefused;
-  const drop = (): CacheWriteOutcome => {
-    clearPendingLive(session);
-    releaseRetained();
-    return "skipped";
-  };
-  if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return drop();
-  const headerOnly = pending.items.size === 0 && pending.turns.size === 0;
-  if (headerOnly && !pending.headerDirty) {
-    releaseRetained();
-    return "applied";
-  }
-  const items = [...pending.items.values()];
-  const turns = [...pending.turns.values()];
-  // A header-only write carries no rows, so it must not advance the stored
-  // snapshot: the rows of a newer frame may still be in the debounce window.
-  const authority = headerOnly ? session.storedAuthority : pending.authority;
-  const write: OutlineCacheWrite = {
-    hubScope: session.hubScope,
-    cacheKey: session.cacheKey,
-    mode: "delta",
-    fence: session.fence,
-    sourceAuthority: authority,
-    baseSnapshotLength: headerOnly ? authority.snapshotLength : session.cacheSnapshotLength,
-    meta: metaFor(session, authority, session.outlineComplete, session.oldest),
-    items: items.flatMap((item) => {
-      const row = outlineRowOf(item);
-      return row === undefined ? [] : [row];
-    }),
-    turns,
-  };
-  clearPendingLive(session);
-  let outcome: CacheWriteOutcome;
   try {
-    outcome = await putOutlineSafely(write);
+    if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return "skipped";
+    const headerOnly = items.length === 0 && turns.length === 0;
+    if (headerOnly && !headerDirty) return "applied";
+    if (!headerOnly) {
+      if (pendingAuthority.incarnation !== session.incarnation) return "incarnation-mismatch";
+      if (
+        pendingAuthority.bootGeneration !== session.storedAuthority.bootGeneration ||
+        pendingAuthority.epoch < session.storedAuthority.epoch ||
+        (pendingAuthority.epoch === session.storedAuthority.epoch &&
+          pendingAuthority.snapshotLength < session.cacheSnapshotLength)
+      ) {
+        return "source-authority";
+      }
+    }
+    // A header-only write carries no rows, so it must not advance the stored
+    // snapshot: the rows of a newer frame may still be in the debounce window.
+    const authority = headerOnly ? session.storedAuthority : pendingAuthority;
+    const write: OutlineCacheWrite = {
+      hubScope: session.hubScope,
+      cacheKey: session.cacheKey,
+      mode: "delta",
+      fence: session.fence,
+      sourceAuthority: authority,
+      baseSnapshotLength: headerOnly ? authority.snapshotLength : session.cacheSnapshotLength,
+      meta: metaFor(session, authority, session.outlineComplete, session.oldest),
+      items: items.flatMap((item) => {
+        const row = outlineRowOf(item);
+        return row === undefined ? [] : [row];
+      }),
+      turns,
+    };
+    const outcome = await putOutlineSafely(write);
     if (outcome === "applied") {
       if (!headerOnly) {
         session.cacheSnapshotLength = authority.snapshotLength;
