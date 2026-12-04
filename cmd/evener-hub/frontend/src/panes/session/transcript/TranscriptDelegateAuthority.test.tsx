@@ -462,6 +462,112 @@ test("job_list(include_descendants=true) resolves nested finished delegate contr
   expect(jobScopes).toEqual(["session"]);
 });
 
+test("opening a woken nested delegate preserves its settled immediate parent when outline diagnostics omits the parent", async () => {
+  const sessionRef = "local:owner-woken-nested";
+  const parentDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const nestedDelegateId = "dlg_034HQ2kSDXfKFq1mm3idL1";
+  const parentChildRef = "local:child-settled-parent";
+  const nestedChildRef = "local:grandchild-woken";
+  const context = { ...activityContext(sessionRef), availability: "live" as const };
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope }) => {
+    const parent = activityDelegate({
+      delegateId: parentDelegateId,
+      ownerRef: sessionRef,
+      rootRef: sessionRef,
+      childRef: parentChildRef,
+      status: "completed",
+      outcome: "done",
+      terminal: true,
+    });
+    const nested = activityDelegate({
+      delegateId: nestedDelegateId,
+      ownerRef: parentChildRef,
+      rootRef: sessionRef,
+      parentDelegateId,
+      childRef: nestedChildRef,
+      status: "running",
+      terminal: false,
+      runGeneration: 2,
+      projectionRevision: 5,
+    });
+    return {
+      context,
+      scope: scope ?? "subtree",
+      delegates: scope === "subtree" ? [parent, nested] : [parent],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, parentDelegateId, "done");
+  // Outline diagnostics keeps only the running nested delegate and omits the settled parent.
+  model.delegates = [
+    {
+      runGeneration: 2,
+      delegateId: nestedDelegateId,
+      parentDelegateId,
+      ownerSessionId: "child-settled-parent",
+      rootSessionId: "owner-woken-nested",
+      childSessionId: "grandchild-woken",
+      transcriptRef: nestedChildRef,
+      type: "delegate",
+      lifecycle: "running",
+      phase: "running",
+      status: "running",
+      terminal: false,
+      resumable: true,
+      needsAttention: false,
+      projectionRevision: 6,
+    },
+  ];
+  model.turns = [
+    {
+      id: "turn-nested-inline",
+      status: "completed",
+      items: [
+        {
+          id: "item-nested-inline",
+          turnId: "turn-nested-inline",
+          type: "agentMessage",
+          text: `Inspect nested delegate ${nestedDelegateId}.`,
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:woken-nested-open"
+    />,
+  );
+
+  await waitFor(() => expect(sessionActivitySnapshot(client, sessionRef, "subtree")?.delegates.rows).toHaveLength(2));
+  const trigger = await screen.findByTestId("entity-trigger");
+  expect(trigger.textContent).toBe(nestedDelegateId);
+  const openButton = trigger.parentElement?.querySelector("button");
+  if (!openButton) throw new Error("expected inline open control for woken nested delegate");
+  fireEvent.click(openButton);
+
+  const nestedPane = workspaceStore
+    .getState()
+    .panes.find((pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === nestedChildRef);
+  if (!nestedPane) throw new Error("expected woken nested delegate session pane");
+  expect(conversationOpenParentRef(nestedPane)).toBe(parentChildRef);
+});
+
 test("post-Clear workspace resolves finished delegate card and controls under replacement session ownerRef", async () => {
   const workspaceRef = "local:ws_original";
   const replacementSessionId = "sess_replacement";

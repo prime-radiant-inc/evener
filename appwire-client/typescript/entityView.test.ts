@@ -230,6 +230,59 @@ test("a nested tree row keeps its name when the stable row for it is older", () 
   expect(delegateSource(entity as DelegateEntityView)).toBe("tree");
 });
 
+test("a running nested diagnostics row keeps its activity parent when its settled parent is omitted from delegates[]", () => {
+  const settledParent = { ...delegate("dlg_a", 2), childRef: "local:child-a", terminal: true };
+  const retainedNested = {
+    ...delegate("dlg_b", 5),
+    ownerRef: "local:child-a",
+    parentDelegateId: "dlg_a",
+    name: "named nested",
+    runGeneration: 2,
+    terminal: false,
+  };
+  const olderLive = { ...liveDelegate("dlg_b", 4, "local:tree-dlg_b"), parentDelegateId: "dlg_a", runGeneration: 2 };
+  const newerLive = { ...liveDelegate("dlg_b", 6, "local:tree-dlg_b"), parentDelegateId: "dlg_a", runGeneration: 2 };
+  const tree = treeWithEntries([
+    { kind: "delegate", delegate: settledParent },
+    { kind: "delegate", delegate: retainedNested },
+  ]);
+
+  // Older diagnostics row must still lose preferActivityDelegate and keep the tree row + owner.
+  const olderView = liveView([olderLive], tree);
+  const fromTree = findEntityView(olderView, "delegate", "dlg_b", "local:s");
+  expect(fromTree).toMatchObject({ kind: "delegate", name: "named nested", ownerRef: "local:child-a" });
+  expect(delegateSource(fromTree as DelegateEntityView)).toBe("tree");
+  expect(entityOpenTarget(fromTree!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+
+  // Newer diagnostics row must carry the parent owner and immutable name instead of falling back to local:s.
+  const newerView = liveView([newerLive], tree);
+  const fromLive = findEntityView(newerView, "delegate", "dlg_b", "local:s");
+  expect(fromLive).toMatchObject({
+    kind: "delegate",
+    name: "named nested",
+    ownerRef: "local:child-a",
+    stable: newerLive,
+  });
+  expect(delegateSource(fromLive as DelegateEntityView)).toBe("live");
+  expect(entityOpenTarget(fromLive!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+
+  // Even before the settled parent page loads, the nested activity row's own ownerRef is preserved.
+  const partialTree = treeWithEntries([{ kind: "delegate", delegate: retainedNested }]);
+  const partialView = liveView([newerLive], partialTree);
+  const partialEntity = partialView.get(
+    activityNodeID({ kind: "delegate", delegateId: "dlg_b", childRef: "local:tree-dlg_b" }),
+  );
+  expect(partialEntity).toMatchObject({ kind: "delegate", name: "named nested", ownerRef: "local:child-a" });
+  expect(entityOpenTarget(partialEntity!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+
+  // A newly woken nested delegate whose settled parent is already in the tree also resolves under that parent.
+  const parentOnlyTree = treeWithEntries([{ kind: "delegate", delegate: settledParent }]);
+  const parentOnlyView = liveView([newerLive], parentOnlyTree);
+  const wokenEntity = findEntityView(parentOnlyView, "delegate", "dlg_b", "local:s");
+  expect(wokenEntity).toMatchObject({ kind: "delegate", ownerRef: "local:child-a", stable: newerLive });
+  expect(entityOpenTarget(wokenEntity!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+});
+
 test("live update and retained row reconcile by qualified identity with one action target", () => {
   const retained = treeWithDelegate("same", 3);
   const live = { ...liveDelegate("same", 4, "local:tree-same"), runGeneration: 2 };
