@@ -2,6 +2,7 @@ import {
   activityDelegateState,
   compactDuration,
   delegateModel,
+  delegateTiming,
   type EntityLinkTarget,
   type EntityView,
   entityKindOf,
@@ -285,16 +286,17 @@ function DelegateCard({ view, live }: { view: Extract<EntityView, { kind: "deleg
   let mandateSource: string | undefined;
   let agent: string | undefined;
   let model: string | undefined;
-  let durationMs: number | null | undefined;
   let runningForMs: number | null | undefined;
   let quietForMs: number | null | undefined;
+  const timingSource = view.row !== undefined ? view.row.delegate : view.stable;
+  const timing = delegateTiming(timingSource, Number.NaN);
+  const durationMs = timing.terminal ? timing.durationMs : timingSource.durationMs;
   if (view.row !== undefined) {
     const { delegate } = view.row;
     status = activityDelegateState(delegate).status;
     mandateSource = delegate.mandate ?? delegate.task ?? delegate.description;
     agent = delegate.agentType;
     model = delegateModel(delegate).model;
-    durationMs = delegate.durationMs;
     runningForMs = delegate.runningForMs;
     quietForMs = delegate.quietForMs;
   } else {
@@ -303,7 +305,6 @@ function DelegateCard({ view, live }: { view: Extract<EntityView, { kind: "deleg
     mandateSource = stable.task ?? stable.description;
     agent = stable.agentType;
     model = delegateModel(stable).model;
-    durationMs = stable.durationMs;
     runningForMs = stable.runningForMs;
     quietForMs = stable.quietForMs;
   }
@@ -312,8 +313,11 @@ function DelegateCard({ view, live }: { view: Extract<EntityView, { kind: "deleg
     live || statusKind === "done" || statusKind === "failed" || statusKind === "stopped" ? status : undefined;
   const mandate = mandateSource ? plainQuoteLine(mandateSource) : undefined;
   const duration = durationMs == null ? undefined : formatElapsed(durationMs);
-  const running = live && duration === undefined && runningForMs != null ? formatElapsed(runningForMs) : undefined;
-  const quiet = live && quietForMs != null ? compactDuration(quietForMs) : undefined;
+  const running =
+    live && !timing.terminal && duration === undefined && runningForMs != null
+      ? formatElapsed(runningForMs)
+      : undefined;
+  const quiet = live && !timing.terminal && quietForMs != null ? compactDuration(quietForMs) : undefined;
   return (
     <EntityCardShell
       view={view}
