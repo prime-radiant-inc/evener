@@ -65,6 +65,13 @@ func (s *Session) isSubagentSession() bool {
 	return s.cfg.spawn.parentSessionID != "" || s.restoredMetaIsSubagent
 }
 
+// isInteractiveRoot reports whether this session is an interactive
+// human-partner root session. Unlike hasHumanPartnerToAsk, an attached
+// --ask-responder does not make a one-shot headless run interactive.
+func (s *Session) isInteractiveRoot() bool {
+	return !s.cfg.NonInteractive && !s.isSubagentSession()
+}
+
 // hasHumanPartnerToAsk reports whether someone can answer this session: an
 // interactive root. It gates ask_user.
 func (s *Session) hasHumanPartnerToAsk() bool {
