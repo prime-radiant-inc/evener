@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -873,5 +875,140 @@ func requireOutlineUnsupported(t *testing.T, err error) {
 	data, ok := appwire.DecodedErrorData(wireErr.Data)
 	if !ok || data.EvenerErrorInfo != appwire.ErrorOutlineUnsupported {
 		t.Fatalf("error data=%#v, want outlineUnsupported", wireErr.Data)
+	}
+}
+
+func TestSavedOutlineReadOmitsHistoricalDelegatesAndKeepsSkills(t *testing.T) {
+	isolateThreadSkillHome(t)
+	cfg, entry, _ := seedIndexedPastSession(t,
+		execution("turn-1", schema.NewTurn(schema.TurnUserInput, llm.User("question"))),
+		execution("turn-1", schema.NewTurn(schema.TurnAssistant, llm.Assistant("answer"))),
+		completedExecution("turn-1"),
+	)
+	writeSkillFixture(t, filepath.Join(entry.Meta.EnvInfo.WorkingDir, "skills"), "project-skill", "project description")
+	writeSkillFile(t, filepath.Join(entry.Meta.EnvInfo.WorkingDir, "skills", "broken-skill", "SKILL.md"), "---\nname: [\n---\n")
+
+	delegateDir := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID)
+	if err := os.MkdirAll(delegateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	childWriter, err := transcript.NewWriter(filepath.Join(entry.StateDir, "sessions", "child-hist.transcript.jsonl"), transcript.Header{
+		SessionID:       "child-hist",
+		ParentSessionID: entry.Meta.ID,
+		ProfileID:       "openai",
+		Model:           "gpt-5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := childWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000100, 0).UTC()
+	descriptor := map[string]any{
+		"child_session_id":  "child-hist",
+		"transcript_ref":    "local:child-hist",
+		"owner_session_id":  entry.Meta.ID,
+		"task":              "historical delegate task",
+		"description":       "historical delegate task",
+		"agent_type":        "explorer",
+		"tool_name_ceiling": []string{"communicate"},
+		"resumable":         true,
+		"config":            map[string]any{},
+	}
+	batch, err := json.Marshal(map[string]any{"events": []any{
+		map[string]any{
+			"kind": "delegate_created", "seq": 1, "ts": now,
+			"delegate_id": "dlg_hist", "created": map[string]any{"descriptor": descriptor},
+		},
+		map[string]any{
+			"kind": "delegate_run_started", "seq": 2, "ts": now.Add(time.Second),
+			"delegate_id": "dlg_hist", "run_started": map[string]any{"generation": 1, "trigger": "initial", "started_at": now.Add(time.Second)},
+		},
+		map[string]any{
+			"kind": "delegate_run_finished", "seq": 3, "ts": now.Add(2 * time.Second),
+			"delegate_id": "dlg_hist", "run_finished": map[string]any{
+				"generation":  1,
+				"outcome":     map[string]any{"status": "completed", "ended_at": now.Add(2 * time.Second)},
+				"disposition": "reported",
+				"delivery_id": "dlg_hist/delivery/1",
+				"packet":      map[string]any{"kind": "reported", "message": "done"},
+			},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := append([]byte("{\"version\":1}\n"), append(batch, '\n')...)
+	if err := os.WriteFile(filepath.Join(delegateDir, "delegates.jsonl"), journal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client := dialHubClientForConfig(t, cfg, appsource.NewRegistry())
+	ref := "local:" + entry.Meta.ID
+	outlineParams := appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline}
+
+	requireSavedOutlineDiagnostics := func(t *testing.T, label string, diag *appwire.EvenerDiagnostics) {
+		t.Helper()
+		if diag == nil {
+			t.Fatalf("%s: diagnostics = nil, want skills populated", label)
+		}
+		if len(diag.Delegates) != 0 {
+			t.Fatalf("%s: delegates = %+v, want historical terminal delegates omitted", label, diag.Delegates)
+		}
+		if len(diag.DelegateDiagnostics) != 0 {
+			t.Fatalf("%s: delegateDiagnostics = %+v, want none", label, diag.DelegateDiagnostics)
+		}
+		if len(diag.SkillDiagnostics) != 0 {
+			t.Fatalf("%s: skillDiagnostics = %+v, want none", label, diag.SkillDiagnostics)
+		}
+		if !hasSkill(diag.Skills, "project-skill") {
+			t.Fatalf("%s: skills = %+v, want project-skill", label, diag.Skills)
+		}
+	}
+
+	initial, err := client.ThreadHistoryRead(t.Context(), outlineParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSavedOutlineDiagnostics(t, "initial saved outline read", initial.Thread.Evener.Diagnostics)
+
+	deltaParams := outlineParams
+	deltaParams.HeldSnapshot = initial.Snapshot
+	delta, err := client.ThreadHistoryRead(t.Context(), deltaParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !delta.DeltaOnly || len(delta.Thread.Turns) != 0 {
+		t.Fatalf("saved deltaOnly=%v turns=%d, want empty delta", delta.DeltaOnly, len(delta.Thread.Turns))
+	}
+	requireSavedOutlineDiagnostics(t, "saved deltaOnly confirmation", delta.Thread.Evener.Diagnostics)
+
+	full, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullDiag := full.Thread.Evener.Diagnostics
+	if fullDiag == nil || len(fullDiag.Delegates) != 1 || fullDiag.Delegates[0].DelegateID != "dlg_hist" || !fullDiag.Delegates[0].Terminal {
+		t.Fatalf("saved full read delegates = %+v, want terminal dlg_hist", fullDiag)
+	}
+	if !hasSkill(fullDiag.Skills, "project-skill") || len(fullDiag.SkillDiagnostics) == 0 {
+		t.Fatalf("saved full read skills/diagnostics = %+v, want project-skill and skill diagnostics", fullDiag)
+	}
+
+	mergedOutline, err := mergePastThreadForRead(t.Context(), cfg, outlineParams, appwire.Thread{ID: entry.Meta.ID, SessionID: entry.Meta.ID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSavedOutlineDiagnostics(t, "live-descendant outline merge", mergedOutline.Evener.Diagnostics)
+
+	mergedFull, err := mergePastThreadForRead(t.Context(), cfg, appwire.ThreadReadParams{Ref: ref, ItemsView: string(appwire.TurnItemsViewFull)}, appwire.Thread{ID: entry.Meta.ID, SessionID: entry.Meta.ID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mergedFull.Evener.Diagnostics == nil || len(mergedFull.Evener.Diagnostics.Delegates) != 1 {
+		t.Fatalf("full merge delegates = %+v, want dlg_hist", mergedFull.Evener.Diagnostics)
 	}
 }

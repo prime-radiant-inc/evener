@@ -121,6 +121,14 @@ when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
+An outline read trims `thread.evener.diagnostics` to the fields outline clients
+read: live daemons return `commands`, `plugins`, `skills`, `turnSlots`, and
+non-terminal `delegates`, omitting terminal `delegates`, `jobs`, `watches`,
+`tools`, `mcp`, `hookEvents`, `agents`, and `skillDiagnostics`; saved outline
+reads skip persisted delegate history while still attaching `skills` when
+present. Full delegate, job, and watch history stays on the
+[session activity](session-activity.md) reads.
+
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
 A stored outline belongs to the projection that produced it, so a projection
 bump that changes a row's summary target rebuilds the index from the journal

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -405,5 +407,152 @@ func TestFullViewReadHonorsViewPageLimit(t *testing.T) {
 	}
 	if got := len(outlineItems(page.Data)); got != older {
 		t.Fatalf("continuation served %d items, want %d", got, older)
+	}
+}
+
+func TestOutlineReadSlimsDiagnostics(t *testing.T) {
+	exitCode := 0
+	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_outline_diag",
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+	)
+	st.settle(t)
+	setEnvelope(st.srv, func(e *stubThreadEnvelopeSource) {
+		e.detailedStatus = DetailedStatus{
+			Commands: []appwire.CommandDescriptor{{Name: "deploy", Source: "project"}},
+			Plugins: []PluginStatusInfo{{
+				Name: "tools-plugin", Version: "1.0.0", SkillCount: 1, AgentCount: 1, HookCount: 1, MCPCount: 1,
+			}},
+			Skills: []SkillInfo{{
+				Name: "review", Description: "review changes", UserInvocable: true, Available: true, AllowedTools: []string{"read_file"},
+			}},
+			TurnSlots: &TurnSlotStatus{InUse: 2, Cap: 50, Jobs: 1, Drives: 1},
+			Delegates: []DelegateStatusInfo{
+				{
+					DelegateID: "dlg_live", OwnerSessionID: "th_outline_diag", RootSessionID: "th_outline_diag",
+					ChildSessionID: "child_live", TranscriptRef: "local:child_live", Type: "delegate",
+					Lifecycle: "running", Phase: "running", Status: "running", Terminal: false,
+					Task: "live work", Description: "live work", Message: json.RawMessage(`"raw"`),
+				},
+				{
+					DelegateID: "dlg_done", OwnerSessionID: "th_outline_diag", RootSessionID: "th_outline_diag",
+					ChildSessionID: "child_done", TranscriptRef: "local:child_done", Type: "delegate",
+					Lifecycle: "idle", Phase: "idle", Status: "idle", Outcome: "completed", Terminal: true,
+					Task: "finished work",
+				},
+			},
+			Jobs:       []JobStatusInfo{{JobID: "job_1", JobType: "shell", Status: "completed", ExitCode: &exitCode, Command: "make"}},
+			Tools:      []ToolInfo{{Name: "read_file", Source: "builtin"}},
+			MCP:        []MCPServerInfo{{Name: "mcp_srv", Tools: []string{"query"}, Status: "connected"}},
+			HookEvents: []HookEventStatus{{Event: "PreToolUse", Count: 1, Tier: "claude-compatible-subset", Supported: true}},
+			Watches:    []agent.WatchStatusInfo{{ID: "watch_1", Source: "timer", Active: true}},
+			Agents:     []string{"explorer"},
+			SkillDiagnostics: []SkillDiagnosticInfo{{
+				Category: "collision", Name: "review", Source: "/a", OtherSource: "/b", Message: "duplicate",
+			}},
+		}
+	})
+	client := dialServerAppWire(t, st.srv)
+
+	requireSlimDiagnostics := func(t *testing.T, label string, diag *appwire.EvenerDiagnostics) {
+		t.Helper()
+		if diag == nil {
+			t.Fatalf("%s: diagnostics = nil", label)
+		}
+		wantCommands := []appwire.CommandDescriptor{{Name: "deploy", Source: "project"}}
+		if !reflect.DeepEqual(diag.Commands, wantCommands) {
+			t.Fatalf("%s: commands = %+v, want %+v", label, diag.Commands, wantCommands)
+		}
+		wantPlugins := []appwire.EvenerPluginInfo{{Name: "tools-plugin", Version: "1.0.0", SkillCount: 1, AgentCount: 1, HookCount: 1, MCPCount: 1}}
+		if !reflect.DeepEqual(diag.Plugins, wantPlugins) {
+			t.Fatalf("%s: plugins = %+v, want %+v", label, diag.Plugins, wantPlugins)
+		}
+		wantSkills := []appwire.EvenerSkillInfo{{
+			Name: "review", Description: "review changes", UserInvocable: true, Available: true, AllowedTools: []string{"read_file"},
+		}}
+		if !reflect.DeepEqual(diag.Skills, wantSkills) {
+			t.Fatalf("%s: skills = %+v, want %+v", label, diag.Skills, wantSkills)
+		}
+		wantSlots := &appwire.EvenerTurnSlots{InUse: 2, Cap: 50, Jobs: 1, Drives: 1}
+		if !reflect.DeepEqual(diag.TurnSlots, wantSlots) {
+			t.Fatalf("%s: turnSlots = %+v, want %+v", label, diag.TurnSlots, wantSlots)
+		}
+		if len(diag.Delegates) != 1 || diag.Delegates[0].DelegateID != "dlg_live" || diag.Delegates[0].Terminal {
+			t.Fatalf("%s: delegates = %+v, want only non-terminal dlg_live", label, diag.Delegates)
+		}
+		if diag.Delegates[0].Description != "" || len(diag.Delegates[0].Message) != 0 {
+			t.Fatalf("%s: non-terminal delegate was not slimmed for roster: %+v", label, diag.Delegates[0])
+		}
+		if len(diag.Jobs) != 0 || len(diag.Tools) != 0 || len(diag.MCP) != 0 || len(diag.HookEvents) != 0 ||
+			len(diag.Watches) != 0 || len(diag.Agents) != 0 || len(diag.SkillDiagnostics) != 0 {
+			t.Fatalf("%s: outline diagnostics retained omitted fields: %+v", label, diag)
+		}
+	}
+
+	params := outlineReadParams("local:th_outline_diag")
+	initial := historyRead(t, client, params)
+	requireSlimDiagnostics(t, "initial outline read", initial.Thread.Evener.Diagnostics)
+
+	if initial.Snapshot == nil {
+		t.Fatal("initial outline read carried no snapshot")
+	}
+	deltaParams := params
+	deltaParams.HeldSnapshot = initial.Snapshot
+	delta := historyRead(t, client, deltaParams)
+	if !delta.DeltaOnly || len(delta.Thread.Turns) != 0 {
+		t.Fatalf("caught-up outline read deltaOnly=%v turns=%d, want empty delta", delta.DeltaOnly, len(delta.Thread.Turns))
+	}
+	requireSlimDiagnostics(t, "deltaOnly outline confirmation", delta.Thread.Evener.Diagnostics)
+
+	full := historyRead(t, client, appwire.ThreadReadParams{
+		Ref:          "local:th_outline_diag",
+		IncludeTurns: true,
+		ItemsView:    string(appwire.TurnItemsViewFull),
+	})
+	fullDiag := full.Thread.Evener.Diagnostics
+	if fullDiag == nil {
+		t.Fatal("full read diagnostics = nil")
+	}
+	if len(fullDiag.Delegates) != 2 || len(fullDiag.Jobs) != 1 || len(fullDiag.Tools) != 1 ||
+		len(fullDiag.MCP) != 1 || len(fullDiag.HookEvents) != 1 || len(fullDiag.Watches) != 1 ||
+		len(fullDiag.Agents) != 1 || len(fullDiag.SkillDiagnostics) != 1 {
+		t.Fatalf("full read lost diagnostics fields: %+v", fullDiag)
+	}
+}
+
+func TestOutlineReadDiagnosticsPreservesNilVsEmptyCommandsAndPlugins(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		commands []appwire.CommandDescriptor
+		plugins  []PluginStatusInfo
+		wantNil  bool
+	}{
+		{name: "nil inventories stay absent", commands: nil, plugins: nil, wantNil: true},
+		{name: "empty inventories stay present", commands: []appwire.CommandDescriptor{}, plugins: []PluginStatusInfo{}, wantNil: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newServedTranscript(t, NewServer(ServerConfig{}), "th_outline_inv",
+				schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+			)
+			st.settle(t)
+			setEnvelope(st.srv, func(e *stubThreadEnvelopeSource) {
+				e.detailedStatus = DetailedStatus{
+					Commands: tc.commands,
+					Plugins:  tc.plugins,
+					Tools:    []ToolInfo{{Name: "read_file", Source: "builtin"}},
+				}
+			})
+			client := dialServerAppWire(t, st.srv)
+			resp := historyRead(t, client, outlineReadParams("local:th_outline_inv"))
+			diag := resp.Thread.Evener.Diagnostics
+			if diag == nil {
+				t.Fatal("outline diagnostics = nil")
+			}
+			if (diag.Commands == nil) != tc.wantNil || (diag.Plugins == nil) != tc.wantNil {
+				t.Fatalf("commandsNil=%v pluginsNil=%v, want %v", diag.Commands == nil, diag.Plugins == nil, tc.wantNil)
+			}
+			if len(diag.Tools) != 0 {
+				t.Fatalf("outline diagnostics retained tools: %+v", diag.Tools)
+			}
+		})
 	}
 }

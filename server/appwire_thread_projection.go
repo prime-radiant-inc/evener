@@ -21,13 +21,13 @@ import (
 // here; four of them could block behind a transcript fsync, a synchronous
 // jobs.jsonl read, or the session's own mutex.
 func (s *Server) appThread() appwire.Thread {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.appThreadLocked()
+	return s.appThreadWithDiagnostics(appDiagnosticsFromDetailedStatus)
 }
 
-func (s *Server) appThreadLocked() appwire.Thread {
-	return s.appThreadWithDiagnosticsLocked(appDiagnosticsFromDetailedStatus)
+func (s *Server) appThreadWithDiagnostics(diagnostics func(DetailedStatus) *appwire.EvenerDiagnostics) appwire.Thread {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appThreadWithDiagnosticsLocked(diagnostics)
 }
 
 // appThreadWithDiagnosticsLocked assembles the thread snapshot with its
@@ -175,17 +175,10 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	}
 }
 
-func appDiagnosticsFromDetailedStatus(ds DetailedStatus) *appwire.EvenerDiagnostics {
-	out := &appwire.EvenerDiagnostics{}
+func copyCoreDiagnosticsFromDetailedStatus(out *appwire.EvenerDiagnostics, ds DetailedStatus) {
 	out.Commands = slices.Clone(ds.Commands)
 	if ds.Plugins != nil {
 		out.Plugins = make([]appwire.EvenerPluginInfo, 0, len(ds.Plugins))
-	}
-	for _, tool := range ds.Tools {
-		out.Tools = append(out.Tools, appwire.EvenerToolInfo{Name: tool.Name, Source: tool.Source})
-	}
-	for _, srv := range ds.MCP {
-		out.MCP = append(out.MCP, appwire.EvenerMCPServerInfo{Name: srv.Name, Tools: append([]string(nil), srv.Tools...), Status: srv.Status, Error: srv.Error})
 	}
 	for _, skill := range ds.Skills {
 		out.Skills = append(out.Skills, appwire.EvenerSkillInfo{
@@ -197,16 +190,6 @@ func appDiagnosticsFromDetailedStatus(ds DetailedStatus) *appwire.EvenerDiagnost
 			AllowedTools:           append([]string(nil), skill.AllowedTools...),
 		})
 	}
-	for _, d := range ds.SkillDiagnostics {
-		out.SkillDiagnostics = append(out.SkillDiagnostics, appwire.EvenerSkillDiagnostic{
-			Category:    d.Category,
-			Name:        d.Name,
-			Source:      d.Source,
-			OtherSource: d.OtherSource,
-			Field:       d.Field,
-			Message:     d.Message,
-		})
-	}
 	for _, plugin := range ds.Plugins {
 		out.Plugins = append(out.Plugins, appwire.EvenerPluginInfo{
 			Name:       plugin.Name,
@@ -215,6 +198,32 @@ func appDiagnosticsFromDetailedStatus(ds DetailedStatus) *appwire.EvenerDiagnost
 			AgentCount: plugin.AgentCount,
 			HookCount:  plugin.HookCount,
 			MCPCount:   plugin.MCPCount,
+		})
+	}
+	if ds.TurnSlots != nil {
+		out.TurnSlots = &appwire.EvenerTurnSlots{
+			InUse: ds.TurnSlots.InUse, Cap: ds.TurnSlots.Cap, Jobs: ds.TurnSlots.Jobs, Drives: ds.TurnSlots.Drives,
+		}
+	}
+}
+
+func appDiagnosticsFromDetailedStatus(ds DetailedStatus) *appwire.EvenerDiagnostics {
+	out := &appwire.EvenerDiagnostics{}
+	copyCoreDiagnosticsFromDetailedStatus(out, ds)
+	for _, tool := range ds.Tools {
+		out.Tools = append(out.Tools, appwire.EvenerToolInfo{Name: tool.Name, Source: tool.Source})
+	}
+	for _, srv := range ds.MCP {
+		out.MCP = append(out.MCP, appwire.EvenerMCPServerInfo{Name: srv.Name, Tools: append([]string(nil), srv.Tools...), Status: srv.Status, Error: srv.Error})
+	}
+	for _, d := range ds.SkillDiagnostics {
+		out.SkillDiagnostics = append(out.SkillDiagnostics, appwire.EvenerSkillDiagnostic{
+			Category:    d.Category,
+			Name:        d.Name,
+			Source:      d.Source,
+			OtherSource: d.OtherSource,
+			Field:       d.Field,
+			Message:     d.Message,
 		})
 	}
 	for _, he := range ds.HookEvents {
@@ -237,12 +246,23 @@ func appDiagnosticsFromDetailedStatus(ds DetailedStatus) *appwire.EvenerDiagnost
 	for _, watch := range ds.Watches {
 		out.Watches = append(out.Watches, appWatchFromDetailedStatus(watch))
 	}
-	if ds.TurnSlots != nil {
-		out.TurnSlots = &appwire.EvenerTurnSlots{
-			InUse: ds.TurnSlots.InUse, Cap: ds.TurnSlots.Cap, Jobs: ds.TurnSlots.Jobs, Drives: ds.TurnSlots.Drives,
-		}
-	}
 	out.Agents = append(out.Agents, ds.Agents...)
+	return out
+}
+
+// appOutlineDiagnosticsFromDetailedStatus projects only what an outline
+// thread/read consumes: commands, plugins, skills, turn slots, and non-terminal
+// delegates. Full delegate, job, and watch history lives behind the
+// session-activity endpoints.
+func appOutlineDiagnosticsFromDetailedStatus(ds DetailedStatus) *appwire.EvenerDiagnostics {
+	out := &appwire.EvenerDiagnostics{}
+	copyCoreDiagnosticsFromDetailedStatus(out, ds)
+	for _, delegate := range ds.Delegates {
+		if delegate.Terminal {
+			continue
+		}
+		out.Delegates = append(out.Delegates, appwire.SlimDelegateForRoster(delegate.AppwireInfo()))
+	}
 	return out
 }
 
