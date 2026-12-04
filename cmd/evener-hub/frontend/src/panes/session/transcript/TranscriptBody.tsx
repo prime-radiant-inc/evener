@@ -384,7 +384,11 @@ export function TranscriptBody({
   const preparedHydrated =
     preparedView !== undefined && (hydrator === undefined || preparedView.hydrationRevision === hydrationRevision);
   const hydratedModel = useHydratedThreadModel(model, preparedHydrated ? undefined : hydrator) ?? model;
-  const entities = useEntityView(sessionRef ?? model.ref, hydratedModel);
+  const {
+    entities,
+    ownerRef: entityOwnerRef,
+    requestMoreDelegates,
+  } = useEntityView(sessionRef ?? model.ref, hydratedModel);
   const projection = useMemo(
     () => (preparedHydrated ? preparedView.projection : projectThread(hydratedModel, config)),
     [preparedHydrated, preparedView, hydratedModel, config],
@@ -852,6 +856,8 @@ export function TranscriptBody({
       thread={hydratedModel}
       sourcePaneId={sourcePaneId}
       entities={entities}
+      entityOwnerRef={entityOwnerRef}
+      requestMoreDelegates={requestMoreDelegates}
     >
       <BodyHydrationProvider hydrator={hydrator}>{content}</BodyHydrationProvider>
     </TranscriptRenderProvider>

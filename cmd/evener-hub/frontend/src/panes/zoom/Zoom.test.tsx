@@ -171,9 +171,9 @@ function fixture(ancestryKnown = true, leafRef = "child") {
     ...activitySummary(ref, scope),
     context: context(ref),
   }));
-  fake.on("evener/thread/delegates/list", ({ ref }) => ({
+  fake.on("evener/thread/delegates/list", ({ ref, scope }) => ({
     context: context(ref),
-    scope: "session",
+    scope: scope ?? "session",
     delegates: [],
     page: { complete: true, issues: [] },
   }));

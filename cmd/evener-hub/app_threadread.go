@@ -468,11 +468,17 @@ func pastEntryItemReadResponseOwned(
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
-	thread, err := pastEntryThread(ctx, cfg, entry, false)
+	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
+	thread, err := projectPastEntryThread(ctx, cfg, entry, pastEntryThreadProjection{
+		turns:       false,
+		tasks:       true,
+		diagnostics: fullDiagnostics,
+		projects:    true,
+	})
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
-	thread = attachPastThreadSkillCatalog(entry, thread)
+	thread = attachPastThreadSkills(entry, thread, fullDiagnostics)
 	if query := params.AnswerContinuation; query != nil {
 		verdict := appwire.AnswerContinuationVerdict{AncestorTurnID: query.AncestorTurnID, CandidateTurnID: query.CandidateTurnID}
 		var snapshot appwire.SnapshotIdentity
@@ -1199,6 +1205,29 @@ func liveThreadCanMergeLocalPast(live appwire.Thread) bool {
 	return true
 }
 
+// slimOutlineDiagnostics trims a live source's diagnostics block for an outline
+// thread/read so older attached daemons (such as across a hub upgrade) also
+// return slim outline responses, including deltaOnly confirmations. Nil and
+// non-nil empty Commands and Plugins slices stay distinct.
+func slimOutlineDiagnostics(diag *appwire.EvenerDiagnostics) *appwire.EvenerDiagnostics {
+	if diag == nil {
+		return nil
+	}
+	out := &appwire.EvenerDiagnostics{
+		Commands:  diag.Commands,
+		Plugins:   diag.Plugins,
+		Skills:    diag.Skills,
+		TurnSlots: diag.TurnSlots,
+	}
+	for _, delegate := range diag.Delegates {
+		if delegate.Terminal {
+			continue
+		}
+		out.Delegates = append(out.Delegates, appwire.SlimDelegateForRoster(delegate))
+	}
+	return out
+}
+
 // mergePastThreadForRead merges a saved session's metadata (and, when
 // includePastTurns asks for it, its full turns projection) into a live read's
 // thread. The thread/read handler owns the includePastTurns decision because
@@ -1226,16 +1255,17 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	// A live window is authoritative. Read saved turns only as the compatibility
 	// fallback for a live source that returned none; the metadata merged below
 	// does not use pastThreadForRead's full-transcript usage or failure scans.
+	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
 	past, err := projectPastEntryThread(ctx, cfg, entry, pastEntryThreadProjection{
 		turns:       includePastTurns,
 		tasks:       live.Evener.Tasks == nil,
-		diagnostics: live.Evener.Diagnostics == nil,
+		diagnostics: live.Evener.Diagnostics == nil && fullDiagnostics,
 	})
 	if err != nil {
 		return appwire.Thread{}, err
 	}
 	if live.Evener.Diagnostics == nil {
-		past = attachPastThreadSkillCatalog(entry, past)
+		past = attachPastThreadSkills(entry, past, fullDiagnostics)
 	}
 	if live.ID == "" {
 		live.ID = past.ID
@@ -1384,15 +1414,23 @@ func pastThreadSkillDiagnostic(d skill.Diagnostic) appwire.EvenerSkillDiagnostic
 }
 
 func attachPastThreadSkillCatalog(entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	return attachPastThreadSkills(entry, thread, true)
+}
+
+func attachPastThreadSkills(entry hubcore.PastEntry, thread appwire.Thread, includeDiagnostics bool) appwire.Thread {
 	catalog := discoverPastThreadSkillCatalog(entry)
-	if len(catalog.Skills) == 0 && len(catalog.Diagnostics) == 0 {
+	var diagnostics []appwire.EvenerSkillDiagnostic
+	if includeDiagnostics {
+		diagnostics = catalog.Diagnostics
+	}
+	if len(catalog.Skills) == 0 && len(diagnostics) == 0 {
 		return thread
 	}
 	if thread.Evener.Diagnostics == nil {
 		thread.Evener.Diagnostics = &appwire.EvenerDiagnostics{}
 	}
 	thread.Evener.Diagnostics.Skills = catalog.Skills
-	thread.Evener.Diagnostics.SkillDiagnostics = catalog.Diagnostics
+	thread.Evener.Diagnostics.SkillDiagnostics = diagnostics
 	return thread
 }
 

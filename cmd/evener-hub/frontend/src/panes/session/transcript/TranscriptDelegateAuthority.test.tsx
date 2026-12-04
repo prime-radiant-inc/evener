@@ -4,28 +4,39 @@ import {
   subagentWireStep,
 } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, beforeAll, expect, test } from "vitest";
+import { conversationOpenParentRef, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
-import { activityClient, activitySummary } from "../../../stores/sessionActivityTestUtils";
+import {
+  activityClient,
+  activityContext,
+  activityDelegate,
+  activitySummary,
+} from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { conversationContextIncludes } from "./openTranscript";
 import { TranscriptBody } from "./TranscriptBody";
 import { seedCurrentDelegate } from "./tools/currentDelegate.testFixture";
 import { currentDelegate, resetSubagentModuleStoreForTests } from "./tools/subagentModuleStore";
 import { useEntityView } from "./useEntityView";
 
 function SelectedSnapshot({ model }: { model: ThreadModel }) {
-  const entities = useEntityView(model.ref, model);
-  const selected = currentDelegate("dlg_reported", model.ref, model, entities, "local:child-dlg_reported");
+  const { entities, ownerRef } = useEntityView(model.ref, model);
+  const selected = currentDelegate("dlg_reported", ownerRef, model, entities, "local:child-dlg_reported");
   return <output data-testid="selected-snapshot">{JSON.stringify(selected)}</output>;
 }
+beforeAll(async () => {
+  await import("../");
+});
 afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
   resetSubagentModuleStoreForTests();
   resetThreadsStoreForTests();
   resetDisclosureStoreForTests();
+  resetWorkspaceStoreForTests();
 });
 
 test.each([
@@ -67,7 +78,7 @@ test.each([
     if (diagnosticGeneration === undefined) model.delegates = undefined;
     model.turns = [{ id: receipt.turnId, status: "completed", items: [receipt] }];
     const client = activityClient();
-    client.on("evener/thread/delegates/list", () => ({ ...response, scope: "session" }));
+    client.on("evener/thread/delegates/list", ({ scope }) => ({ ...response, scope: scope ?? "subtree" }));
     client.on("evener/thread/activity/read", ({ scope }) => ({
       ...activitySummary(model.ref, scope),
       context: response.context,
@@ -92,7 +103,7 @@ test.each([
       </>,
     );
     await waitFor(() =>
-      expect(sessionActivitySnapshot(client, model.ref, "session")?.delegates.rows).toHaveLength(
+      expect(sessionActivitySnapshot(client, model.ref, "subtree")?.delegates.rows).toHaveLength(
         response.delegates.length,
       ),
     );
@@ -110,3 +121,872 @@ test.each([
     ]);
   },
 );
+
+test("older finished delegate cards recover settled status from later activity pages without diagnostics delegates", async () => {
+  const sessionRef = "local:owner-paged";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const cursors: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "session",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_newest",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-newest",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "session",
+      delegates: [
+        activityDelegate({
+          delegateId: "dlg_older_done",
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-older-done",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+        activityDelegate({
+          delegateId: "dlg_older_outlined",
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-older-outlined",
+          status: "failed",
+          outcome: "failed",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_newest", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-older",
+      status: "completed",
+      items: [
+        {
+          id: "item-older-done",
+          turnId: "turn-older",
+          type: "commandExecution",
+          toolName: "delegate",
+          text: "",
+          callId: "call-older-done",
+          output: JSON.stringify({
+            delegate_id: "dlg_older_done",
+            status: "running",
+            transcript_ref: "local:child-older-done",
+          }),
+          status: "completed",
+        },
+        {
+          id: "item-older-outlined",
+          turnId: "turn-older",
+          type: "commandExecution",
+          toolName: "delegate",
+          text: "",
+          callId: "call-older-outlined",
+          bodyOmitted: true,
+          outlineMeta: {
+            delegate: {
+              delegateId: "dlg_older_outlined",
+              transcriptRef: "local:child-older-outlined",
+              status: "failed",
+            },
+          },
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:paged-delegates"
+    />,
+  );
+
+  await waitFor(() =>
+    expect(screen.getAllByTestId("delegate-status-word").map((el) => el.getAttribute("data-kind"))).toEqual([
+      "done",
+      "failed",
+    ]),
+  );
+  expect(cursors).toEqual([undefined, "page-2"]);
+
+  // Collapsing the outlined delegate card keeps its settled status word rather
+  // than dropping back to unknown before body hydration.
+  const bodies = screen.getAllByTestId("tool-call-body");
+  const outlinedBody = bodies[1];
+  if (!outlinedBody) throw new Error("outlined delegate body missing");
+  const toggle = document.querySelector(`button[aria-controls="${outlinedBody.id}"]`);
+  if (!toggle) throw new Error("outlined delegate disclosure missing");
+  fireEvent.click(toggle);
+  expect(screen.getByTestId("delegate-lifecycle").getAttribute("data-kind")).toBe("failed");
+});
+
+test("job_status row resolves inline delegate control from later activity pages when launch and report are outside window", async () => {
+  const sessionRef = "local:owner-status-paged";
+  const olderDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const cursors: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "session",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_newest",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-newest",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "session",
+      delegates: [
+        activityDelegate({
+          delegateId: olderDelegateId,
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-status-older",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_newest", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-status-only",
+      status: "completed",
+      items: [
+        {
+          id: "item-job-status",
+          turnId: "turn-status-only",
+          type: "commandExecution",
+          toolName: "job_status",
+          text: "",
+          callId: "call-job-status",
+          argumentsJSON: JSON.stringify({ target: olderDelegateId }),
+          output: JSON.stringify({
+            id: olderDelegateId,
+            type: "delegate",
+            status: "completed",
+            transcript_ref: "local:child-status-older",
+          }),
+          raw: {
+            id: olderDelegateId,
+            type: "delegate",
+            status: "completed",
+            transcript_ref: "local:child-status-older",
+          },
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:paged-job-status"
+    />,
+  );
+
+  const trigger = await screen.findByTestId("entity-trigger");
+  expect(trigger.textContent).toBe(olderDelegateId);
+  const openButton = trigger.parentElement?.querySelector("button");
+  if (!openButton) throw new Error("expected inline open control for resolved delegate");
+  fireEvent.click(openButton);
+  expect(
+    workspaceStore
+      .getState()
+      .panes.some(
+        (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:child-status-older",
+      ),
+  ).toBe(true);
+  expect(cursors).toEqual([undefined, "page-2"]);
+});
+
+test("job_list(include_descendants=true) resolves nested finished delegate control via subtree activity while keeping session jobs", async () => {
+  const sessionRef = "local:owner-subtree";
+  const nestedDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const jobScopes: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => {
+    jobScopes.push(scope);
+    return {
+      context,
+      scope: scope ?? "session",
+      jobs: [],
+      page: { complete: true, issues: [] },
+    };
+  });
+  client.on("evener/thread/delegates/list", ({ scope }) => {
+    const direct = activityDelegate({
+      delegateId: "dlg_direct_parent",
+      ownerRef: sessionRef,
+      rootRef: sessionRef,
+      childRef: "local:child-direct",
+      status: "completed",
+      outcome: "done",
+      terminal: true,
+    });
+    const nested = activityDelegate({
+      delegateId: nestedDelegateId,
+      ownerRef: "local:child-direct",
+      rootRef: sessionRef,
+      parentDelegateId: "dlg_direct_parent",
+      childRef: "local:grandchild-nested",
+      status: "completed",
+      outcome: "done",
+      terminal: true,
+    });
+    return {
+      context,
+      scope: scope ?? "session",
+      delegates: scope === "subtree" ? [direct, nested] : [direct],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_direct_parent", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-job-list",
+      status: "completed",
+      items: [
+        {
+          id: "item-job-list",
+          turnId: "turn-job-list",
+          type: "commandExecution",
+          toolName: "job_list",
+          text: "",
+          callId: "call-job-list",
+          argumentsJSON: JSON.stringify({ include_descendants: true }),
+          raw: {
+            items: [{ id: nestedDelegateId, type: "delegate", status: "completed" }],
+            total: 1,
+          },
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:nested-job-list"
+    />,
+  );
+
+  const toggle = screen.getByTestId("tool-row").querySelector("button[aria-controls]");
+  if (!toggle) throw new Error("job_list disclosure missing");
+  fireEvent.click(toggle);
+
+  const trigger = await screen.findByTestId("entity-trigger");
+  expect(trigger.textContent).toBe(nestedDelegateId);
+  const openButton = trigger.parentElement?.querySelector("button");
+  if (!openButton) throw new Error("expected inline open control for nested delegate");
+  fireEvent.click(openButton);
+  expect(
+    workspaceStore
+      .getState()
+      .panes.some(
+        (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:grandchild-nested",
+      ),
+  ).toBe(true);
+  expect(jobScopes).toEqual(["session"]);
+});
+
+test("opening a woken nested delegate preserves its settled immediate parent when outline diagnostics omits the parent", async () => {
+  const sessionRef = "local:owner-woken-nested";
+  const parentDelegateId = "dlg_settled_parent";
+  const nestedDelegateId = "dlg_034HQ2kSDXfKFq1mm3idL1";
+  const rootLiveDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const parentChildRef = "local:child-settled-parent";
+  const nestedChildRef = "local:grandchild-woken";
+  const rootLiveChildRef = "local:child-root-live";
+  const context = { ...activityContext(sessionRef), availability: "live" as const };
+  const cursors: Array<string | undefined> = [];
+  let releaseActivity: (() => void) | undefined;
+  const activityGate = new Promise<void>((resolve) => {
+    releaseActivity = resolve;
+  });
+  const client = activityClient();
+  client.on("evener/thread/activity/read", async ({ scope }) => {
+    await activityGate;
+    return { ...activitySummary(sessionRef, scope), context };
+  });
+  client.on("evener/thread/jobs/list", async ({ scope }) => {
+    await activityGate;
+    return {
+      context,
+      scope: scope ?? "session",
+      jobs: [],
+      page: { complete: true, issues: [] },
+    };
+  });
+  client.on("evener/thread/delegates/list", async ({ scope, cursor }) => {
+    cursors.push(cursor);
+    await activityGate;
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_page1_other",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-page1-other",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    const parent = activityDelegate({
+      delegateId: parentDelegateId,
+      ownerRef: sessionRef,
+      rootRef: sessionRef,
+      childRef: parentChildRef,
+      status: "completed",
+      outcome: "done",
+      terminal: true,
+    });
+    const nested = activityDelegate({
+      delegateId: nestedDelegateId,
+      ownerRef: parentChildRef,
+      rootRef: sessionRef,
+      parentDelegateId,
+      childRef: nestedChildRef,
+      status: "running",
+      terminal: false,
+      runGeneration: 2,
+      projectionRevision: 5,
+    });
+    return {
+      context,
+      scope: scope ?? "subtree",
+      delegates: scope === "subtree" ? [parent, nested] : [parent],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, parentDelegateId, "done");
+  // Outline diagnostics keeps running delegates (one root-owned, one nested) and omits the settled parent.
+  model.delegates = [
+    {
+      runGeneration: 1,
+      delegateId: rootLiveDelegateId,
+      ownerSessionId: "owner-woken-nested",
+      rootSessionId: "owner-woken-nested",
+      childSessionId: "child-root-live",
+      transcriptRef: rootLiveChildRef,
+      type: "delegate",
+      lifecycle: "running",
+      phase: "running",
+      status: "running",
+      terminal: false,
+      resumable: true,
+      needsAttention: false,
+      projectionRevision: 2,
+    },
+    {
+      runGeneration: 2,
+      delegateId: nestedDelegateId,
+      parentDelegateId,
+      ownerSessionId: "child-settled-parent",
+      rootSessionId: "owner-woken-nested",
+      childSessionId: "grandchild-woken",
+      transcriptRef: nestedChildRef,
+      type: "delegate",
+      lifecycle: "running",
+      phase: "running",
+      status: "running",
+      terminal: false,
+      resumable: true,
+      needsAttention: false,
+      projectionRevision: 6,
+    },
+  ];
+  model.turns = [
+    {
+      id: "turn-nested-inline",
+      status: "completed",
+      items: [
+        {
+          id: "item-nested-inline",
+          turnId: "turn-nested-inline",
+          type: "agentMessage",
+          text: `Inspect root delegate ${rootLiveDelegateId} and nested delegate ${nestedDelegateId}.`,
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:woken-nested-open"
+    />,
+  );
+
+  // While initial activity responses are still pending, the root-owned delegate
+  // is immediately interactive, while the nested delegate with an omitted parent
+  // stays unlinked instead of prematurely attaching to the workspace root.
+  await waitFor(() => expect(cursors).toEqual([undefined]));
+  const pendingTriggers = screen.getAllByTestId("entity-trigger");
+  expect(pendingTriggers.map((el) => el.textContent)).toEqual([rootLiveDelegateId]);
+
+  releaseActivity?.();
+
+  await waitFor(() => expect(cursors).toEqual([undefined, "page-2"]));
+  await waitFor(() => expect(sessionActivitySnapshot(client, sessionRef, "subtree")?.delegates.rows).toHaveLength(3));
+  const trigger = await waitFor(() => {
+    const found = screen.getAllByTestId("entity-trigger").find((el) => el.textContent === nestedDelegateId);
+    if (!found) throw new Error("nested delegate trigger not yet rendered");
+    return found;
+  });
+  const openButton = trigger.parentElement?.querySelector("button");
+  if (!openButton) throw new Error("expected inline open control for woken nested delegate");
+  fireEvent.click(openButton);
+
+  const nestedPane = workspaceStore
+    .getState()
+    .panes.find((pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === nestedChildRef);
+  if (!nestedPane) throw new Error("expected woken nested delegate session pane");
+  expect(conversationOpenParentRef(nestedPane)).toBe(parentChildRef);
+});
+
+test("post-Clear workspace resolves finished delegate card and controls under replacement session ownerRef", async () => {
+  const workspaceRef = "local:ws_original";
+  const replacementSessionId = "sess_replacement";
+  const replacementRef = `local:${replacementSessionId}`;
+  const directDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const nestedDelegateId = "dlg_034HQ2kSDXfKFq1mm3idL1";
+  const context = {
+    ...activityContext(replacementRef),
+    sessionId: replacementSessionId,
+    rootRef: replacementRef,
+    availability: "live" as const,
+  };
+  const delegateRefsAsked: string[] = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({
+    ...activitySummary(replacementRef, scope),
+    context,
+  }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ ref, scope }) => {
+    delegateRefsAsked.push(ref);
+    return {
+      context,
+      scope: scope ?? "session",
+      delegates: [
+        activityDelegate({
+          delegateId: directDelegateId,
+          ownerRef: replacementRef,
+          rootRef: replacementRef,
+          childRef: "local:child-after-clear",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+        activityDelegate({
+          delegateId: nestedDelegateId,
+          ownerRef: "local:child-after-clear",
+          rootRef: replacementRef,
+          parentDelegateId: directDelegateId,
+          childRef: "local:grandchild-after-clear",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(workspaceRef, directDelegateId, "done");
+  model.delegates = undefined;
+  model.threadId = replacementSessionId;
+  model.imageSessionId = replacementSessionId;
+  model.turns = [
+    {
+      id: "turn-after-clear",
+      status: "completed",
+      items: [
+        {
+          id: "item-delegate-after-clear",
+          turnId: "turn-after-clear",
+          type: "commandExecution",
+          toolName: "delegate",
+          text: "",
+          callId: "call-after-clear",
+          output: JSON.stringify({
+            delegate_id: directDelegateId,
+            status: "running",
+            transcript_ref: "local:child-after-clear",
+          }),
+          status: "completed",
+        },
+        {
+          id: "item-job-status-after-clear",
+          turnId: "turn-after-clear",
+          type: "commandExecution",
+          toolName: "job_status",
+          text: "",
+          callId: "call-job-status-after-clear",
+          argumentsJSON: JSON.stringify({ target: directDelegateId }),
+          output: JSON.stringify({
+            id: directDelegateId,
+            type: "delegate",
+            status: "completed",
+            transcript_ref: "local:child-after-clear",
+          }),
+          raw: {
+            id: directDelegateId,
+            type: "delegate",
+            status: "completed",
+            transcript_ref: "local:child-after-clear",
+          },
+          status: "completed",
+        },
+        {
+          id: "item-job-status-nested-after-clear",
+          turnId: "turn-after-clear",
+          type: "commandExecution",
+          toolName: "job_status",
+          text: "",
+          callId: "call-job-status-nested-after-clear",
+          argumentsJSON: JSON.stringify({ target: nestedDelegateId }),
+          output: JSON.stringify({ id: nestedDelegateId, type: "delegate", status: "completed" }),
+          status: "completed",
+        },
+      ],
+    },
+  ];
+  // Seat the cleared workspace in the main pane under its original link so
+  // inline Open exercises real AppShell parent-chain matching.
+  const mainId = workspaceStore.getState().openPane("session", { ref: workspaceRef });
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={workspaceRef}
+      disclosureScope="review:post-clear-owner"
+    />,
+  );
+
+  await waitFor(() => expect(screen.getByTestId("delegate-status-word").getAttribute("data-kind")).toBe("done"));
+  const bodyId = screen.getByTestId("tool-call-body").id;
+  const toggle = document.querySelector(`button[aria-controls="${bodyId}"]`);
+  if (!toggle) throw new Error("delegate disclosure missing");
+  fireEvent.click(toggle);
+  expect(screen.getByTestId("delegate-lifecycle").getAttribute("data-kind")).toBe("done");
+  expect(delegateRefsAsked).toEqual([workspaceRef]);
+
+  // Inline Open for a direct child of the cleared workspace records the
+  // original workspace routing ref as parent so route reconciliation keeps
+  // the child focused beside the main workspace.
+  const triggers = await screen.findAllByTestId("entity-trigger");
+  const directTrigger = triggers.find((el) => el.textContent === directDelegateId);
+  const directOpen = directTrigger?.parentElement?.querySelector("button");
+  if (!directOpen) throw new Error("expected inline open control for post-Clear direct delegate");
+  fireEvent.click(directOpen);
+  const directPane = workspaceStore
+    .getState()
+    .panes.find(
+      (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:child-after-clear",
+    );
+  if (!directPane) throw new Error("expected direct child session pane");
+  expect(workspaceStore.getState().mainPane()?.id).toBe(mainId);
+  expect(workspaceStore.getState().focusedPaneId).toBe(directPane.id);
+  expect(conversationOpenParentRef(directPane)).toBe(workspaceRef);
+  expect(conversationContextIncludes(conversationOpenParentRef(directPane) ?? "", workspaceRef)).toBe(true);
+
+  // Nested delegates preserve their actual parent ref rather than rewriting it
+  // to the workspace routing ref.
+  const nestedTrigger = triggers.find((el) => el.textContent === nestedDelegateId);
+  const nestedOpen = nestedTrigger?.parentElement?.querySelector("button");
+  if (!nestedOpen) throw new Error("expected inline open control for post-Clear nested delegate");
+  fireEvent.click(nestedOpen);
+  const nestedPane = workspaceStore
+    .getState()
+    .panes.find(
+      (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:grandchild-after-clear",
+    );
+  if (!nestedPane) throw new Error("expected nested child session pane");
+  expect(conversationOpenParentRef(nestedPane)).toBe("local:child-after-clear");
+});
+
+test("find_session_transcripts query summary resolves inline delegate control beyond page 1", async () => {
+  const sessionRef = "local:owner-find-sessions";
+  const olderDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const cursors: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_newest",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-newest",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "subtree",
+      delegates: [
+        activityDelegate({
+          delegateId: olderDelegateId,
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-found",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_newest", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-find",
+      status: "completed",
+      items: [
+        {
+          id: "item-find-sessions",
+          turnId: "turn-find",
+          type: "commandExecution",
+          toolName: "find_session_transcripts",
+          text: "",
+          callId: "call-find-sessions",
+          argumentsJSON: JSON.stringify({ query: olderDelegateId }),
+          output: "No matching sessions (scope: project).",
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:find-sessions-delegate"
+    />,
+  );
+
+  const trigger = await screen.findByTestId("entity-trigger");
+  expect(trigger.textContent).toBe(olderDelegateId);
+  expect(cursors).toEqual([undefined, "page-2"]);
+});
+
+test("delegate ids inside markdown code blocks or closed disclosures do not advance delegate pagination until mounted", async () => {
+  const sessionRef = "local:owner-mounted-only";
+  const codeDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const cursors: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_newest",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-newest",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "subtree",
+      delegates: [
+        activityDelegate({
+          delegateId: codeDelegateId,
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-closed",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_newest", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-unmounted",
+      status: "completed",
+      items: [
+        {
+          id: "item-code-msg",
+          turnId: "turn-unmounted",
+          type: "agentMessage",
+          text: `Look at \`${codeDelegateId}\` inside inline code.`,
+          status: "completed",
+        },
+        {
+          id: "item-closed-list",
+          turnId: "turn-unmounted",
+          type: "commandExecution",
+          toolName: "job_list",
+          text: "",
+          callId: "call-closed-list",
+          raw: { items: [{ id: codeDelegateId, type: "delegate", status: "completed" }], total: 1 },
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:mounted-only-demand"
+    />,
+  );
+
+  await waitFor(() => expect(sessionActivitySnapshot(client, sessionRef, "subtree")?.delegates.rows).toHaveLength(1));
+  expect(cursors).toEqual([undefined]);
+
+  // Opening the job_list disclosure mounts the EntityRef and advances to page 2.
+  const toggle = screen.getByTestId("tool-row").querySelector("button[aria-controls]");
+  if (!toggle) throw new Error("job_list disclosure missing");
+  fireEvent.click(toggle);
+  const trigger = await screen.findByTestId("entity-trigger");
+  expect(trigger.textContent).toBe(codeDelegateId);
+  expect(cursors).toEqual([undefined, "page-2"]);
+});

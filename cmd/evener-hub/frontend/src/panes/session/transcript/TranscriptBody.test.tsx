@@ -1786,10 +1786,10 @@ test.each([
     }),
   };
   const client = activityClient();
-  client.on("evener/thread/delegates/list", () => ({
+  client.on("evener/thread/delegates/list", ({ scope }) => ({
     ...response,
     context: { ...response.context, availability: "retained" },
-    scope: "session",
+    scope: scope ?? "subtree",
   }));
   client.on("evener/thread/activity/read", ({ scope }) => ({
     ...activitySummary(response.context.ref, scope),
@@ -1819,7 +1819,7 @@ test.each([
       />,
     );
     await waitFor(() =>
-      expect(sessionActivitySnapshot(client, response.context.ref, "session")?.delegates.rows).toHaveLength(
+      expect(sessionActivitySnapshot(client, response.context.ref, "subtree")?.delegates.rows).toHaveLength(
         response.delegates.length,
       ),
     );

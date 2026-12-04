@@ -246,6 +246,12 @@ export default function Zoom({ paneId, focused }: PaneProps<SessionZoomParams>) 
   const pane = useStore(workspaceStore, (state) =>
     state.panes.find((record) => record.id === paneId && record.type === "sessionZoom"),
   );
+  // workspaceStore updates pane.slot in place on promotion/demotion without
+  // replacing the pane object, so subscribe to slot separately.
+  const paneSlot = useStore(
+    workspaceStore,
+    (state) => state.panes.find((record) => record.id === paneId && record.type === "sessionZoom")?.slot,
+  );
   const singlePaneRoute = useSyncExternalStore(subscribePathname, isCurrentSinglePaneRoute, () => false);
   const params = pane?.params as SessionZoomParams | undefined;
   const { snapshot } = useSessionActivity(params?.ref ?? null);
@@ -318,7 +324,7 @@ export default function Zoom({ paneId, focused }: PaneProps<SessionZoomParams>) 
   // action on desktop whenever the host hides or cannot use tab close: legacy
   // saved in-place cascades (!params.inspection), inspectors seated in the
   // tabless main slot, and /thread/{ref} single-pane routes.
-  const needsDesktopReturn = !mobile && (!params.inspection || pane.slot === "main" || singlePaneRoute);
+  const needsDesktopReturn = !mobile && (!params.inspection || paneSlot === "main" || singlePaneRoute);
   const desktopReturn = needsDesktopReturn ? (
     <Button variant="quiet" size="sm" onClick={() => returnFromAgentCascade(paneId)}>
       Return to previous view
