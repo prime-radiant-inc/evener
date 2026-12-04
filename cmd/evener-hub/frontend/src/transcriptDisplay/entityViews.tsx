@@ -43,6 +43,7 @@ export function sessionEntityViews({
 }
 
 const EntityOwnerRefContext = createContext<string | undefined>(undefined);
+const EntityRoutingRefContext = createContext<string | undefined>(undefined);
 
 const EntityDelegateDemandContext = createContext<(() => void) | undefined>(undefined);
 const EntityViewsContext = createContext<ReadonlyMap<string, EntityView> | undefined>(undefined);
@@ -53,19 +54,23 @@ const EntityViewsContext = createContext<ReadonlyMap<string, EntityView> | undef
 export function EntityViewsProvider({
   entities,
   ownerRef,
+  routingRef,
   requestMoreDelegates,
   children,
 }: {
   entities?: ReadonlyMap<string, EntityView>;
   ownerRef?: string;
+  routingRef?: string;
   requestMoreDelegates?: () => void;
   children: ReactNode;
 }): ReactNode {
   return (
     <EntityOwnerRefContext.Provider value={ownerRef}>
-      <EntityDelegateDemandContext.Provider value={requestMoreDelegates}>
-        <EntityViewsContext.Provider value={entities}>{children}</EntityViewsContext.Provider>
-      </EntityDelegateDemandContext.Provider>
+      <EntityRoutingRefContext.Provider value={routingRef}>
+        <EntityDelegateDemandContext.Provider value={requestMoreDelegates}>
+          <EntityViewsContext.Provider value={entities}>{children}</EntityViewsContext.Provider>
+        </EntityDelegateDemandContext.Provider>
+      </EntityRoutingRefContext.Provider>
     </EntityOwnerRefContext.Provider>
   );
 }
@@ -78,6 +83,10 @@ export function useEntityViews(): ReadonlyMap<string, EntityView> | undefined {
 
 export function useEntityOwnerRef(): string | undefined {
   return useContext(EntityOwnerRefContext);
+}
+
+export function useEntityRoutingRef(): string | undefined {
+  return useContext(EntityRoutingRefContext);
 }
 
 /** Requests the next page of delegate activity when a mounted transcript

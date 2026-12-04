@@ -293,6 +293,7 @@ export function TranscriptRenderProvider({
       <EntityViewsProvider
         entities={entities}
         ownerRef={entityOwnerRef ?? sessionRef}
+        routingRef={sessionRef ?? thread?.ref}
         requestMoreDelegates={requestMoreDelegates}
       >
         {children}

@@ -5,7 +5,7 @@ import {
 } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
+import { conversationOpenParentRef, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { conversationContextIncludes } from "./openTranscript";
 import { TranscriptBody } from "./TranscriptBody";
 import { seedCurrentDelegate } from "./tools/currentDelegate.testFixture";
 import { currentDelegate, resetSubagentModuleStoreForTests } from "./tools/subagentModuleStore";
@@ -465,6 +466,8 @@ test("post-Clear workspace resolves finished delegate card and controls under re
   const workspaceRef = "local:ws_original";
   const replacementSessionId = "sess_replacement";
   const replacementRef = `local:${replacementSessionId}`;
+  const directDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const nestedDelegateId = "dlg_034HQ2kSDXfKFq1mm3idL1";
   const context = {
     ...activityContext(replacementRef),
     sessionId: replacementSessionId,
@@ -490,10 +493,20 @@ test("post-Clear workspace resolves finished delegate card and controls under re
       scope: scope ?? "session",
       delegates: [
         activityDelegate({
-          delegateId: "dlg_after_clear",
+          delegateId: directDelegateId,
           ownerRef: replacementRef,
           rootRef: replacementRef,
           childRef: "local:child-after-clear",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+        activityDelegate({
+          delegateId: nestedDelegateId,
+          ownerRef: "local:child-after-clear",
+          rootRef: replacementRef,
+          parentDelegateId: directDelegateId,
+          childRef: "local:grandchild-after-clear",
           status: "completed",
           outcome: "done",
           terminal: true,
@@ -504,7 +517,7 @@ test("post-Clear workspace resolves finished delegate card and controls under re
   });
   connectionStore.setState({ client, state: "ready" });
 
-  const model = seedCurrentDelegate(workspaceRef, "dlg_after_clear", "done");
+  const model = seedCurrentDelegate(workspaceRef, directDelegateId, "done");
   model.delegates = undefined;
   model.threadId = replacementSessionId;
   model.imageSessionId = replacementSessionId;
@@ -521,15 +534,51 @@ test("post-Clear workspace resolves finished delegate card and controls under re
           text: "",
           callId: "call-after-clear",
           output: JSON.stringify({
-            delegate_id: "dlg_after_clear",
+            delegate_id: directDelegateId,
             status: "running",
             transcript_ref: "local:child-after-clear",
           }),
           status: "completed",
         },
+        {
+          id: "item-job-status-after-clear",
+          turnId: "turn-after-clear",
+          type: "commandExecution",
+          toolName: "job_status",
+          text: "",
+          callId: "call-job-status-after-clear",
+          argumentsJSON: JSON.stringify({ target: directDelegateId }),
+          output: JSON.stringify({
+            id: directDelegateId,
+            type: "delegate",
+            status: "completed",
+            transcript_ref: "local:child-after-clear",
+          }),
+          raw: {
+            id: directDelegateId,
+            type: "delegate",
+            status: "completed",
+            transcript_ref: "local:child-after-clear",
+          },
+          status: "completed",
+        },
+        {
+          id: "item-job-status-nested-after-clear",
+          turnId: "turn-after-clear",
+          type: "commandExecution",
+          toolName: "job_status",
+          text: "",
+          callId: "call-job-status-nested-after-clear",
+          argumentsJSON: JSON.stringify({ target: nestedDelegateId }),
+          output: JSON.stringify({ id: nestedDelegateId, type: "delegate", status: "completed" }),
+          status: "completed",
+        },
       ],
     },
   ];
+  // Seat the cleared workspace in the main pane under its original link so
+  // inline Open exercises real AppShell parent-chain matching.
+  const mainId = workspaceStore.getState().openPane("session", { ref: workspaceRef });
 
   render(
     <TranscriptBody
@@ -543,11 +592,44 @@ test("post-Clear workspace resolves finished delegate card and controls under re
 
   await waitFor(() => expect(screen.getByTestId("delegate-status-word").getAttribute("data-kind")).toBe("done"));
   const bodyId = screen.getByTestId("tool-call-body").id;
-  const toggle = screen.getByTestId("tool-row").querySelector(`button[aria-controls="${bodyId}"]`);
+  const toggle = document.querySelector(`button[aria-controls="${bodyId}"]`);
   if (!toggle) throw new Error("delegate disclosure missing");
   fireEvent.click(toggle);
   expect(screen.getByTestId("delegate-lifecycle").getAttribute("data-kind")).toBe("done");
   expect(delegateRefsAsked).toEqual([workspaceRef]);
+
+  // Inline Open for a direct child of the cleared workspace records the
+  // original workspace routing ref as parent so route reconciliation keeps
+  // the child focused beside the main workspace.
+  const triggers = await screen.findAllByTestId("entity-trigger");
+  const directTrigger = triggers.find((el) => el.textContent === directDelegateId);
+  const directOpen = directTrigger?.parentElement?.querySelector("button");
+  if (!directOpen) throw new Error("expected inline open control for post-Clear direct delegate");
+  fireEvent.click(directOpen);
+  const directPane = workspaceStore
+    .getState()
+    .panes.find(
+      (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:child-after-clear",
+    );
+  if (!directPane) throw new Error("expected direct child session pane");
+  expect(workspaceStore.getState().mainPane()?.id).toBe(mainId);
+  expect(workspaceStore.getState().focusedPaneId).toBe(directPane.id);
+  expect(conversationOpenParentRef(directPane)).toBe(workspaceRef);
+  expect(conversationContextIncludes(conversationOpenParentRef(directPane) ?? "", workspaceRef)).toBe(true);
+
+  // Nested delegates preserve their actual parent ref rather than rewriting it
+  // to the workspace routing ref.
+  const nestedTrigger = triggers.find((el) => el.textContent === nestedDelegateId);
+  const nestedOpen = nestedTrigger?.parentElement?.querySelector("button");
+  if (!nestedOpen) throw new Error("expected inline open control for post-Clear nested delegate");
+  fireEvent.click(nestedOpen);
+  const nestedPane = workspaceStore
+    .getState()
+    .panes.find(
+      (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:grandchild-after-clear",
+    );
+  if (!nestedPane) throw new Error("expected nested child session pane");
+  expect(conversationOpenParentRef(nestedPane)).toBe("local:child-after-clear");
 });
 
 test("find_session_transcripts query summary resolves inline delegate control beyond page 1", async () => {
