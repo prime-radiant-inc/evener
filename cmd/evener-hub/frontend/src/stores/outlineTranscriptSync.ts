@@ -401,7 +401,6 @@ export function settleOutlineWritesForTests(): Promise<void> {
 
 let suppressionReader: (ref: string) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
-let cacheInvalidatedHandler: ((refs?: readonly string[]) => void) | undefined;
 
 function sharedAdmission(): EntryWriteAdmission {
   return outlineWriteAdmission();
@@ -422,11 +421,6 @@ export function setOutlineRepairRequester(requester: (client: AppwireClientLike,
   repairRequester = requester;
 }
 
-/** Install the store's cache-invalidation hook for active offline previews. */
-export function setOutlineCacheInvalidatedHandler(handler: (refs?: readonly string[]) => void): void {
-  cacheInvalidatedHandler = handler;
-}
-
 export interface OutlineOpen {
   readonly fence: CacheFence;
   readonly heldSnapshot?: SnapshotIdentity;
@@ -434,41 +428,22 @@ export interface OutlineOpen {
   readonly session?: OutlineSession;
 }
 
-type OutlineOpenOptions = { now?: number; stillValid?: () => boolean; threadId?: string };
-
 /**
- * Reads the cached outline a first paint may use. The fence is captured with
- * the rows and re-read before the rows are returned, so a Clear or a deletion
- * that committed during the lookup discards the open instead of painting rows
- * the cache no longer authorizes. A stalled lookup yields no open and lets the
- * network read proceed.
+ * Reads the cached outline a first paint may use. When a live client is
+ * supplied, gates on the peer's outline protocol feature; when omitted
+ * (pre-ready preview), opens an offline session whose hydrator serves cached
+ * bodies locally and upgrades cleanly once an outline-capable client connects.
+ * The fence is captured with the rows and re-read before the rows are returned,
+ * so a Clear or a deletion that committed during the lookup discards the open
+ * instead of painting rows the cache no longer authorizes. A stalled lookup
+ * yields no open and lets the network read proceed.
  */
 export async function openCachedOutline(
   client: AppwireClientLike | undefined,
   ref: string,
-  options: OutlineOpenOptions = {},
+  options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
 ): Promise<OutlineOpen | undefined> {
-  if (client === undefined || !outlineProtocolEnabled(client)) return undefined;
-  return openCachedOutlineWithClient(client, ref, options);
-}
-
-/**
- * Reads the fence-verified cached outline before a live peer connection is
- * ready. Creates an offline session whose hydrator serves cached bodies locally
- * and upgrades cleanly once an outline-capable client connects.
- */
-export async function openOfflineCachedOutline(
-  ref: string,
-  options: OutlineOpenOptions = {},
-): Promise<OutlineOpen | undefined> {
-  return openCachedOutlineWithClient(undefined, ref, options);
-}
-
-async function openCachedOutlineWithClient(
-  client: AppwireClientLike | undefined,
-  ref: string,
-  options: OutlineOpenOptions,
-): Promise<OutlineOpen | undefined> {
+  if (client !== undefined && !outlineProtocolEnabled(client)) return undefined;
   if (outlineReadsDisabled(ref)) return undefined;
   const port = tryCurrentTranscriptCachePort();
   if (port === undefined) return undefined;
@@ -1403,7 +1378,6 @@ export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: 
     session.paused = true;
     clearPendingLive(session);
   }
-  cacheInvalidatedHandler?.();
   try {
     return await currentTranscriptCachePort().clear(transcriptCacheHubScope());
   } catch {
@@ -1442,7 +1416,6 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
       clearPendingLive(session);
     }
   }
-  cacheInvalidatedHandler?.(refs);
   try {
     await currentTranscriptCachePort().deleteSessionsByRefs(transcriptCacheHubScope(), refs);
   } catch {
@@ -1462,7 +1435,6 @@ export function resetOutlineTranscriptSyncForTests(): void {
   outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;
-  cacheInvalidatedHandler = undefined;
   suppressionReader = () => false;
   portInstance?.close();
   portInstance = undefined;

@@ -164,7 +164,6 @@ import {
   noteOutlineUnsupported,
   OUTLINE_ITEM_LIMIT,
   openCachedOutline,
-  openOfflineCachedOutline,
   outlineDeltaDiscarded,
   outlineHydratorFor,
   outlineProtocolEnabled,
@@ -173,7 +172,6 @@ import {
   prefetchOlderOutlineChunk,
   reclaimOutlineBodiesForBackground,
   resetOutlineTranscriptSyncForTests,
-  setOutlineCacheInvalidatedHandler,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
   settleOutlineWrites,
@@ -597,8 +595,7 @@ const cacheLifetimeHeld = new Map<string, boolean>();
 const ensureGenerations = new Map<string, number>();
 // Pre-ready cache previews are refcounted independently of foreground holds so
 // a pane mounted before readiness paints cached rows without owning the thread.
-const previewRefCounts = new Map<string, number>();
-const previewGenerations = new Map<string, number>();
+const previewEntries = new Map<string, { count: number; token?: number }>();
 // A fresh foreground lifetime over a background-pruned display withholds that
 // display's overlay until the durable outline restores its recorded bodies. The
 // historical notice must never be the only content painted for an opening, so
@@ -687,12 +684,6 @@ function hasLiveThreadOwner(ref: string): boolean {
   return canonicalThreadOwnerActive(ref) || hasFinalReleaseOwner(ref) || (watchRefCounts.get(ref) ?? 0) > 0;
 }
 
-function bumpPreviewGeneration(ref: string): number {
-  const next = (previewGenerations.get(ref) ?? 0) + 1;
-  previewGenerations.set(ref, next);
-  return next;
-}
-
 function dropCachedPreviewIfUnowned(ref: string): void {
   if (hasLiveThreadOwner(ref)) return;
   const model = threadsStore.getState().threads.get(ref);
@@ -708,17 +699,19 @@ function dropCachedPreviewIfUnowned(ref: string): void {
 }
 
 function dropCachedPreviews(refs?: readonly string[]): void {
-  const targets = refs === undefined ? [...previewRefCounts.keys()] : refs;
+  const targets = refs === undefined ? [...previewEntries.keys()] : refs;
   for (const ref of targets) {
-    if (previewGenerations.has(ref)) bumpPreviewGeneration(ref);
+    const entry = previewEntries.get(ref);
+    if (entry !== undefined) entry.token = undefined;
     dropCachedPreviewIfUnowned(ref);
   }
 }
 
 function canPreviewCachedThread(ref: string): boolean {
   const state = threadsStore.getState();
+  const existing = state.threads.get(ref);
   return (
-    !state.threads.has(ref) &&
+    (existing === undefined || hasPrunedIdentityRows(existing)) &&
     !state.deletedRefs.has(ref) &&
     !outlineWritesSuppressed(ref) &&
     !outlineReadsDisabled(ref)
@@ -726,32 +719,56 @@ function canPreviewCachedThread(ref: string): boolean {
 }
 
 export async function previewCachedThread(ref: string): Promise<void> {
-  const count = previewRefCounts.get(ref) ?? 0;
-  previewRefCounts.set(ref, count + 1);
-  if (count > 0 || !canPreviewCachedThread(ref)) return;
-  const generation = bumpPreviewGeneration(ref);
-  const stillValid = (): boolean =>
-    previewGenerations.get(ref) === generation && (previewRefCounts.get(ref) ?? 0) > 0 && canPreviewCachedThread(ref);
+  const existing = previewEntries.get(ref);
+  if (existing !== undefined) {
+    existing.count += 1;
+    return;
+  }
+  const entry: { count: number; token?: number } = { count: 1 };
+  previewEntries.set(ref, entry);
+  if (!canPreviewCachedThread(ref)) return;
   const openingToken = beginLocalOpening(ref);
+  entry.token = openingToken;
+  const stillValid = (): boolean =>
+    previewEntries.get(ref) === entry && entry.token === openingToken && canPreviewCachedThread(ref);
   try {
-    const opened = await openOfflineCachedOutline(ref, { stillValid });
+    if (hasPrunedIdentityRows(threadsStore.getState().threads.get(ref))) {
+      await settleOutlineWrites(5000);
+      if (!stillValid()) return;
+    }
+    const opened = await openCachedOutline(undefined, ref, { stillValid });
     if (opened?.model === undefined || !stillValid()) return;
-    putThreadModel(ref, opened.model);
-    hydrateOmittedAskUser(ref, opened.model);
+    const current = threadsStore.getState().threads.get(ref);
+    if (current === undefined) {
+      putThreadModel(ref, opened.model);
+      hydrateOmittedAskUser(ref, opened.model);
+      return;
+    }
+    const sameIncarnation =
+      current.history?.incarnation === undefined ||
+      opened.model.history?.incarnation === undefined ||
+      current.history.incarnation === opened.model.history.incarnation;
+    if (!sameIncarnation) return;
+    const restored = mergeCachedOutline(current, opened.model, undefined);
+    putThreadModel(ref, restored);
+    hydrateOmittedAskUser(ref, restored);
   } finally {
     settleLocalOpening(ref, openingToken);
   }
 }
 
 export function releaseCachedThreadPreview(ref: string): void {
-  const count = previewRefCounts.get(ref) ?? 0;
-  if (count <= 0) return;
-  if (count > 1) {
-    previewRefCounts.set(ref, count - 1);
+  const entry = previewEntries.get(ref);
+  if (entry === undefined) return;
+  if (entry.count > 1) {
+    entry.count -= 1;
     return;
   }
-  previewRefCounts.delete(ref);
-  bumpPreviewGeneration(ref);
+  previewEntries.delete(ref);
+  if (hasLiveThreadOwner(ref)) {
+    if (isEntryTranscriptBackgroundOnly(ref)) reclaimOutlineBodiesForBackground(ref);
+    return;
+  }
   dropCachedPreviewIfUnowned(ref);
 }
 
@@ -4204,6 +4221,15 @@ async function readThreadHydration(
       } else {
         putThreadModel(ref, failedModel);
       }
+      const pendingHydrations = tracked ? pendingThreadHydrations : pendingWatchedHydrations;
+      if (
+        pending.client === getWiredClient() &&
+        pending.epoch === getReadyEpoch() &&
+        pendingHydrations.get(ref) === pending &&
+        failedModel.history?.failed !== undefined
+      ) {
+        settleOwnedHydration(read.kind, ref, failedModel);
+      }
     } else {
       scheduleOwnedHydrationRetry(read.kind, ref, pending);
     }
@@ -7284,7 +7310,7 @@ async function refreshTrackedThreadNow(
     );
   });
   if (registerCompletion) registerHydrationSettlement(ref, hydration);
-  const hasPublishedModel = threadsStore.getState().threads.has(ref);
+  const hasPublishedModel = displayConfirmedLive(threadsStore.getState().threads.get(ref));
   // A failed targeted predecessor may already have removed `previous`.
   // Keep the newest targeted read adoptable by the still-active initial
   // caller until a sufficient model has actually published.
@@ -7398,7 +7424,9 @@ async function handleReady(
   );
   if (!targetRef) {
     for (const [ref, model] of threadsStore.getState().threads) {
-      if (displayConfirmedLive(model)) refs.add(ref);
+      if (displayConfirmedLive(model) || (canonicalThreadOwnerActive(ref) && model.history?.failed !== undefined)) {
+        refs.add(ref);
+      }
     }
   }
   // The count map is the watch-holder authority: it holds a ref whose first
@@ -8253,13 +8281,23 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
             inflight = inflightHydrates.get(ref) ?? startHydration(client, getReadyEpoch());
             continue;
           }
+          // A terminal history failure published onto a cached model keeps the
+          // mounted claim and readable cache on this ready epoch without
+          // auto-retrying; the next ready pass refreshes the still-owned model.
+          if (
+            isTranscriptHistoryFailedError(err) &&
+            threadsStore.getState().threads.get(ref)?.history?.failed !== undefined
+          ) {
+            return;
+          }
           // Same client, same ready epoch: the read failed in transport, not
           // because this pane lost the ref. The failed attempt owns one
           // scheduled retry for this owner generation, and every concurrent
           // owner waits on that one lifecycle rather than reading again here.
           const owned = ownedThreadHydrations.get(ref);
           if (owned?.generation !== hydrationOwnerGeneration("thread", ref)) throw err;
-          await owned.firstHydration;
+          const settled = await owned.firstHydration;
+          if (settled?.history?.failed !== undefined) return;
           // Fall through to the shared re-arm below: it returns when the claim
           // is gone or a model published, and otherwise rejoins the newest
           // attempt on the current client.
@@ -9249,6 +9287,7 @@ export function markCacheSessionsDeleted(refs: string[]): void {
 // Durable healing deletes every stored incarnation of each ref. Retirement of
 // the tab's in-memory claims is synchronous and already happened above.
 function deleteCachedRefs(refs: string[]): void {
+  dropCachedPreviews(refs);
   void deleteOutlineCacheRefs(refs).catch(() => {
     // Durable storage is best-effort; the outbox owns no cache obligation.
   });
@@ -9306,6 +9345,7 @@ export async function clearCachedSessions(): Promise<{ committed: boolean }> {
     }
   }
   residencyIfCreated?.retireClaims();
+  dropCachedPreviews();
   // The outline cache is the tab's only durable Clear boundary.
   const result = await clearOutlineCache();
   if (!result.committed) {
@@ -9588,8 +9628,7 @@ export function resetThreadsStoreForTests(): void {
   // A pre-reset ensure may still await the cache. Do not reuse its generation
   // when the next test claims the same ref, or that old client can re-enter.
   for (const [ref, generation] of ensureGenerations) ensureGenerations.set(ref, generation + 1);
-  previewRefCounts.clear();
-  for (const [ref, generation] of previewGenerations) previewGenerations.set(ref, generation + 1);
+  previewEntries.clear();
   goalUpdateGenerations.clear();
   notesUpdateGenerations.clear();
   inflightHydrates.clear();
@@ -9649,7 +9688,6 @@ export function resetThreadsStoreForTests(): void {
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader((ref) => outlineWritesSuppressed(ref));
-  setOutlineCacheInvalidatedHandler((refs) => dropCachedPreviews(refs));
   setOutlineRepairRequester((client, ref) => {
     void refreshTrackedThread(client, getReadyEpoch(), ref, true, { intent: "background" }).catch(() => {
       // The next authoritative read retries the repair.

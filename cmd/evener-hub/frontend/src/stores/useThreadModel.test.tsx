@@ -7,7 +7,8 @@ import type {
   ThreadReadResponse,
   Turn,
 } from "@evener/appwire-client";
-import { wireItemToModel } from "@evener/appwire-client";
+import { itemIsIdentityOnly, WireError, wireItemToModel } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, render, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -24,9 +25,11 @@ import {
   settleOutlineWritesForTests,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
-import { foregroundHolds } from "./threadOwners";
+import { backgroundHolds, foregroundHolds } from "./threadOwners";
 import {
+  acquireBackgroundThread,
   clearCachedSessions,
+  installHydrationRetrySchedulerForTests,
   markCacheSessionsDeleted,
   previewCachedThread,
   releaseCachedThreadPreview,
@@ -338,6 +341,37 @@ test("unmounting a pre-ready cache preview cleans up the preview model and outli
   expect(threadsStore.getState().threads.has(ref)).toBe(false);
   expect(outlineSessionForTests(ref)).toBeUndefined();
   expect(foregroundHolds(ref)).toBe(0);
+
+  // Closing a preview mid-lookup cancels it so a late resolution never paints,
+  // and an immediate re-open paints cleanly from its own lookup.
+  const midRef = "ref_preview_unmount_mid_lookup";
+  await seedCachedOutlineWithBody(cache, midRef, { cachedBodyText: "BODY_MID" });
+  const origGet = cache.getSessionByRef.bind(cache);
+  const gate = deferred<Awaited<ReturnType<typeof origGet>>>();
+  let calls = 0;
+  vi.spyOn(cache, "getSessionByRef").mockImplementation((...args) => {
+    calls += 1;
+    if (calls === 1) return gate.promise;
+    return origGet(...args);
+  });
+  const midView = render(<ClaimingSession ref={midRef} />);
+  await waitFor(() => expect(calls).toBe(1));
+  act(() => {
+    midView.unmount();
+  });
+  gate.resolve(await origGet(HUB, midRef));
+  await flushUntil(() => false, 10);
+  expect(threadsStore.getState().threads.has(midRef)).toBe(false);
+  expect(outlineSessionForTests(midRef)).toBeUndefined();
+
+  // Re-opening after the canceled lookup resolves normally.
+  const reopened = render(<ClaimingSession ref={midRef} />);
+  await waitFor(() => expect(threadsStore.getState().threads.get(midRef)?.name).toBe("Cached Preview"));
+  act(() => {
+    reopened.unmount();
+  });
+  expect(threadsStore.getState().threads.has(midRef)).toBe(false);
+  expect(outlineSessionForTests(midRef)).toBeUndefined();
 });
 
 test("transitioning from connecting to ready on an outline peer upgrades the hydrator, sends heldSnapshot, confirms deltaOnly, and commits under a valid fence", async () => {
@@ -513,6 +547,226 @@ test("transitioning from connecting to ready on a legacy peer replaces the cache
   });
 });
 
+test("confirming read returning transcriptHistoryFailed keeps the mounted claim and readable cache, settles retry waiters, and refreshes on the next ready pass", async () => {
+  const retries: Array<() => void> = [];
+  const restoreScheduler = installHydrationRetrySchedulerForTests((_attempt, run) => {
+    retries.push(run);
+    return () => {};
+  });
+  try {
+    // 1. Direct terminal transcriptHistoryFailed on a cached past session as its only reader.
+    const directRef = "ref_preview_history_failed_direct";
+    await seedCachedOutlineWithBody(cache, directRef, { cachedBodyText: "CACHED_DIRECT" });
+    let directMode: "fail" | "ok" = "fail";
+    const directClient = new FakeClient("connecting");
+    directClient.scriptHandshake(outlineInitialize());
+    directClient.on("thread/read", (params) => {
+      if (directMode === "fail") {
+        throw new WireError("history corrupt", -32000, { evenerErrorInfo: "transcriptHistoryFailed" });
+      }
+      const resp = readResponse(directRef, { name: "Recovered Direct" }, params.requestGeneration ?? 1);
+      resp.snapshot = { incarnation: INCARNATION, length: 40 };
+      resp.deltaOnly = true;
+      return resp;
+    });
+    directClient.on("thread/unsubscribe", () => ({}));
+    connectionStore.getState().connect(directClient);
+
+    const directView = render(<ClaimingSession ref={directRef} />);
+    await waitFor(() => expect(threadsStore.getState().threads.get(directRef)?.name).toBe("Cached Preview"));
+
+    act(() => {
+      directClient.emitReady(outlineInitialize());
+    });
+    await waitFor(() => expect(threadsStore.getState().threads.get(directRef)?.history?.failed).toBeDefined());
+    await flushUntil(() => false, 10);
+
+    expect(foregroundHolds(directRef)).toBe(1);
+    expect(
+      threadsStore
+        .getState()
+        .threads.get(directRef)
+        ?.turns[0]?.items.some((i) => i.transcriptKey === "tk_1"),
+    ).toBe(true);
+    expect(retries).toHaveLength(0);
+
+    // The next ready pass refreshes the still-owned model and clears the failure.
+    directMode = "ok";
+    act(() => {
+      directClient.emitStateChange("reconnecting");
+      directClient.emitReady(outlineInitialize());
+    });
+    await waitFor(() => expect(threadsStore.getState().threads.get(directRef)?.status.type).toBe("idle"));
+    expect(threadsStore.getState().threads.get(directRef)?.history?.failed).toBeUndefined();
+    act(() => {
+      directView.unmount();
+    });
+    expect(foregroundHolds(directRef)).toBe(0);
+
+    // 2. Transient failure arms automatic retry; retry returning transcriptHistoryFailed
+    // settles the waiting ensureThread cleanly without arming another retry.
+    const retryRef = "ref_preview_history_failed_after_retry";
+    await seedCachedOutlineWithBody(cache, retryRef, { cachedBodyText: "CACHED_RETRY" });
+    let retryMode: "rebuilding" | "terminal" | "ok" = "rebuilding";
+    directClient.on("thread/read", (params) => {
+      if (retryMode === "rebuilding") {
+        throw new WireError("rebuilding", -32000, { evenerErrorInfo: "transcriptIndexRebuilding" });
+      }
+      if (retryMode === "terminal") {
+        throw new WireError("history failed", -32000, { evenerErrorInfo: "transcriptHistoryFailed" });
+      }
+      const resp = readResponse(retryRef, { name: "Recovered Retry" }, params.requestGeneration ?? 1);
+      resp.snapshot = { incarnation: INCARNATION, length: 40 };
+      resp.deltaOnly = true;
+      return resp;
+    });
+
+    let ensureSettled = false;
+    let ensureRejected = false;
+    const ensuring = threadsStore
+      .getState()
+      .ensureThread(retryRef)
+      .then(
+        () => {
+          ensureSettled = true;
+        },
+        () => {
+          ensureSettled = true;
+          ensureRejected = true;
+        },
+      );
+    await waitFor(() => expect(retries).toHaveLength(1));
+    expect(ensureSettled).toBe(false);
+    expect(foregroundHolds(retryRef)).toBe(1);
+
+    retryMode = "terminal";
+    retries[0]?.();
+    await ensuring;
+    expect(ensureRejected).toBe(false);
+    expect(foregroundHolds(retryRef)).toBe(1);
+    expect(threadsStore.getState().threads.get(retryRef)?.history?.failed).toBeDefined();
+    expect(
+      threadsStore
+        .getState()
+        .threads.get(retryRef)
+        ?.turns[0]?.items.some((i) => i.transcriptKey === "tk_1"),
+    ).toBe(true);
+    expect(retries).toHaveLength(1);
+
+    // Next ready pass refreshes the still-owned model.
+    retryMode = "ok";
+    act(() => {
+      directClient.emitStateChange("reconnecting");
+      directClient.emitReady(outlineInitialize());
+    });
+    await waitFor(() => expect(threadsStore.getState().threads.get(retryRef)?.status.type).toBe("idle"));
+    expect(threadsStore.getState().threads.get(retryRef)?.history?.failed).toBeUndefined();
+    threadsStore.getState().releaseThread(retryRef);
+    expect(foregroundHolds(retryRef)).toBe(0);
+  } finally {
+    restoreScheduler();
+  }
+});
+
+test("opening a background-pruned cached Live session before reconnect completes restores cached rows while preserving live metadata and background ownership", async () => {
+  const ref = "ref_preview_background_pruned";
+  const skills = [
+    {
+      name: "bg-skill",
+      description: "preserved across offline restore",
+      disableModelInvocation: false,
+      userInvocable: true,
+      available: true,
+    },
+  ];
+  let readCount = 0;
+  const client = connectReadyFakeClient((fake) => {
+    fake.scriptHandshake(outlineInitialize());
+    fake.on("thread/read", (params) => {
+      readCount += 1;
+      const resp = readResponse(
+        ref,
+        {
+          name: "Live Background",
+          turns: [
+            {
+              id: "turn_bg",
+              status: "completed",
+              itemsView: "outline",
+              version: 1,
+              items: [
+                wireItem({
+                  id: "item_bg",
+                  turnId: "turn_bg",
+                  transcriptKey: "tk_bg",
+                  position: { entry: 1, item: 0 },
+                  version: 1,
+                  text: "BACKGROUND_CACHED_ROW",
+                }),
+              ],
+            } as Turn,
+          ],
+        },
+        params.requestGeneration ?? 1,
+      );
+      resp.snapshot = { incarnation: INCARNATION, length: 10 };
+      resp.olderCursor = "older-bg-1";
+      resp.thread.evener.diagnostics = { skills };
+      resp.thread.evener.capabilities.send = true;
+      return resp;
+    });
+    fake.on("thread/unsubscribe", () => ({}));
+  });
+
+  const bg = acquireBackgroundThread(ref);
+  try {
+    await bg.ready;
+    await settleOutlineWritesForTests();
+    expect(backgroundHolds(ref)).toBe(1);
+    expect(foregroundHolds(ref)).toBe(0);
+    const pruned = threadsStore.getState().threads.get(ref);
+    expect(pruned?.history?.turns[0]?.items[0] && itemIsIdentityOnly(pruned.history.turns[0].items[0])).toBe(true);
+    expect(pruned?.turns.flatMap((t) => t.items)).toHaveLength(0);
+
+    // Connection drops before the user opens the background-held session.
+    act(() => {
+      client.emitStateChange("reconnecting");
+    });
+    expect(connectionStore.getState().state).toBe("reconnecting");
+    const readsBeforeOpen = readCount;
+
+    const view = render(<ClaimingSession ref={ref} />);
+    await waitFor(() =>
+      expect(
+        threadsStore
+          .getState()
+          .threads.get(ref)
+          ?.turns.flatMap((t) => t.items)
+          .some((item) => item.transcriptKey === "tk_bg"),
+      ).toBe(true),
+    );
+
+    const restored = threadsStore.getState().threads.get(ref);
+    expect(restored?.turns.flatMap((t) => t.items)[0]?.text).toBe("BACKGROUND_CACHED_ROW");
+    expect(restored?.status.type).toBe("idle");
+    expect(restored?.skills).toEqual(skills);
+    expect(restored?.capabilities.send).toBe(true);
+    expect(restored?.olderCursor).toBe("older-bg-1");
+    expect(backgroundHolds(ref)).toBe(1);
+    expect(foregroundHolds(ref)).toBe(0);
+    expect(readCount).toBe(readsBeforeOpen);
+
+    // Unmounting before readiness leaves the background owner and live model intact.
+    act(() => {
+      view.unmount();
+    });
+    expect(backgroundHolds(ref)).toBe(1);
+    expect(threadsStore.getState().threads.has(ref)).toBe(true);
+  } finally {
+    await bg.release();
+  }
+});
+
 test("clearing cached sessions or deleting a ref drops active pre-ready previews and suppresses new ones", async () => {
   const clearRef = "ref_preview_clear";
   const deleteRef = "ref_preview_delete";
@@ -533,6 +787,24 @@ test("clearing cached sessions or deleting a ref drops active pre-ready previews
   expect(outlineSessionForTests(clearRef)).toBeUndefined();
   act(() => {
     clearView.unmount();
+  });
+
+  // An in-flight pre-Clear lookup that resolves after Clear never paints.
+  await seedCachedOutlineWithBody(cache, clearRef);
+  const origGet = cache.getSessionByRef.bind(cache);
+  const clearGate = deferred<Awaited<ReturnType<typeof origGet>>>();
+  const getSpy = vi.spyOn(cache, "getSessionByRef").mockImplementationOnce(() => clearGate.promise);
+  const inflightClearView = render(<ClaimingSession ref={clearRef} />);
+  await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
+  const staleResult = await origGet(HUB, clearRef);
+  expect(await clearCachedSessions()).toEqual({ committed: true });
+  clearGate.resolve(staleResult);
+  await flushUntil(() => false, 10);
+  expect(threadsStore.getState().threads.has(clearRef)).toBe(false);
+  expect(outlineSessionForTests(clearRef)).toBeUndefined();
+  getSpy.mockRestore();
+  act(() => {
+    inflightClearView.unmount();
   });
 
   // Re-seed for deletion tests after Clear.

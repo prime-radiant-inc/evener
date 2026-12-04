@@ -1927,9 +1927,12 @@ describe("outline review regressions", () => {
     }
   });
 
-  it("keeps openCachedOutline(undefined, ref) returning undefined while restoring live-confirmed pruned multi-page sessions with zero wire reads and live fields intact", async () => {
+  it("opens offline outlines when client is omitted, gates on outline capability when a client is supplied, and restores live-confirmed pruned multi-page sessions with zero wire reads and live fields intact", async () => {
     await seedCachedOutline(port, 40);
-    expect(await openCachedOutline(undefined, REF)).toBeUndefined();
+    const offlineOpen = await openCachedOutline(undefined, REF);
+    expect(offlineOpen?.model?.name).toBe("Cached");
+    expect(offlineOpen?.session?.client).toBeUndefined();
+    expect(await openCachedOutline({ initializeResult: { features: {} } } as never, REF)).toBeUndefined();
     await port.clear(HUB);
 
     const skills = [
