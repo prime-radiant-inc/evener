@@ -1041,6 +1041,102 @@ describe("outline live history", () => {
     expect(reopenedIds).toContain("item_resumed");
   });
 
+  it("repairs a watch-only include-turns outline session after an aborted live write and resumes caching", async () => {
+    resetThreadsStoreForTests();
+    const abortPort = new AbortOncePort();
+    setTranscriptCachePortForTests(abortPort);
+    await seedCachedOutline(abortPort, 40);
+
+    const itemAborted = itemFixture({
+      id: "item_watch_aborted",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_watch_aborted",
+      text: "watched aborted row",
+      version: 1,
+    });
+    const itemResumed = itemFixture({
+      id: "item_watch_resumed",
+      turnId: "turn_1",
+      position: { entry: 3, item: 0 },
+      transcriptKey: "key_watch_resumed",
+      text: "watched resumed row",
+      version: 1,
+    });
+    const serverLog: Array<{ readonly length: number; readonly item: ThreadItem }> = [];
+    const readHeldLengths: Array<number | undefined> = [];
+
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        const heldLen = params.heldSnapshot?.length;
+        readHeldLengths.push(heldLen);
+        const currentLength = serverLog.at(-1)?.length ?? 40;
+        const changedItems = serverLog.filter((entry) => entry.length > (heldLen ?? 0)).map((entry) => entry.item);
+        return responseFixture({
+          turns: [],
+          response: {
+            deltaOnly: true,
+            snapshot: { incarnation: INCARNATION, length: currentLength },
+            ...(changedItems.length > 0 ? { changes: { items: changedItems } } : {}),
+          },
+        });
+      });
+    });
+
+    await threadsStore.getState().watchThread(REF, { includeTurns: true });
+    expect(readHeldLengths).toEqual([40]);
+    const session = outlineSessionForTests(REF);
+    expect(session).toBeDefined();
+
+    serverLog.push({ length: 41, item: itemAborted });
+    abortPort.abortNext = true;
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [itemAborted],
+      },
+    });
+    expect(await flushLiveWrite(session as never)).toBe("skipped");
+    expect(
+      (threadsStore.getState().watchedThreads.get(REF)?.turns ?? []).flatMap((turn) =>
+        turn.items.map((item) => item.id),
+      ),
+    ).toContain("item_watch_aborted");
+
+    await flushUntil(
+      () => outlineSessionForTests(REF)?.paused === false && outlineSessionForTests(REF)?.cacheSnapshotLength === 41,
+      "watched outline cache repair to finish",
+    );
+    await settleOutlineWritesForTests();
+    expect(readHeldLengths).toEqual([40, 40]);
+
+    serverLog.push({ length: 42, item: itemResumed });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 42 },
+        items: [itemResumed],
+      },
+    });
+    await flushLiveWrite(session as never);
+    const stored = await abortPort.getSessionByRef(HUB, REF);
+    expect(stored.session?.meta.snapshotLength).toBe(42);
+    expect(stored.session?.items.map((row) => row.transcriptKey)).toEqual([
+      "key_cached",
+      "key_watch_aborted",
+      "key_watch_resumed",
+    ]);
+  });
+
   it("commits an accepted refresh read queued behind an in-flight write before a later live batch advances the durable snapshot", async () => {
     resetThreadsStoreForTests();
     const gatedPort = new GatedWritePort();

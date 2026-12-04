@@ -9719,7 +9719,13 @@ export function resetThreadsStoreForTests(): void {
 function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader((ref) => outlineWritesSuppressed(ref));
   setOutlineRepairRequester((client, ref) => {
-    void refreshTrackedThread(client, getReadyEpoch(), ref, true, { intent: "background" }).catch(() => {
+    const epoch = getReadyEpoch();
+    const repair = canonicalThreadOwnerActive(ref)
+      ? refreshTrackedThread(client, epoch, ref, true, { intent: "background" })
+      : (watchRefCounts.get(ref) ?? 0) > 0 && watchIncludeTurns.get(ref) === true
+        ? refreshWatchedThread(client, epoch, ref, true)
+        : undefined;
+    void repair?.catch(() => {
       // The next authoritative read retries the repair.
     });
   });
