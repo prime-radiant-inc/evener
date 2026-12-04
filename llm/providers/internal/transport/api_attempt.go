@@ -90,6 +90,16 @@ func (c *APIAttemptCapture) captureCompletionEvidence(result llm.APIAttemptResul
 		result.ResponseBodyInexact = !observation.exact
 		responseTimedOut = observation.timeout
 	}
+	if result.Response != nil {
+		// The queued append runs when the request body drain finalizes, on a
+		// goroutine nothing orders against the stream pipeline, which keeps
+		// rewriting the adapter's decoded response after Complete returns: the
+		// finish event carries this same object, and the provider stamp rewrites
+		// its Provider. Hand the queue a private copy so the append records the
+		// response as decoded, not as a later pipeline stage left it.
+		frozen := *result.Response
+		result.Response = &frozen
+	}
 	return result, freezeAPIAttemptContextOwnership(c.owner), responseTimedOut
 }
 

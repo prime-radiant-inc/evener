@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -343,6 +344,80 @@ func TestAPIAttemptCompleteDoesNotWaitForUnconsumedRequestBody(t *testing.T) {
 	}
 	if got, err := apilog.DecodeBody(recorded.Request.Body); err != nil || len(got) != 0 {
 		t.Fatalf("durable unconsumed request = %q, %v; want empty, nil", got, err)
+	}
+}
+
+// The adapter shares the decoded response with the stream pipeline: the
+// runner publishes the finish event carrying the same *Response the attempt
+// result holds, and the provider stamp rewrites that event's Provider on the
+// pipeline's goroutine after Complete returns. The queued append therefore
+// must read the response as frozen at Complete, never the live object the
+// pipeline still rewrites.
+func TestAPIAttemptQueuedCompletionFreezesDecodedResponseAgainstStreamPipeline(t *testing.T) {
+	t.Parallel()
+	var observedRequestBody io.ReadCloser
+	client := &http.Client{Transport: responseAssociationRoundTripper(func(request *http.Request) (*http.Response, error) {
+		observedRequestBody = request.Body
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       http.NoBody,
+		}, nil
+	})}
+	sink := &responseAssociationSink{}
+	request, err := http.NewRequestWithContext(
+		attemptContext("ag_shared_decoded_response", sink),
+		http.MethodPost,
+		"https://provider.test/v1",
+		io.NopCloser(strings.NewReader("request body the transport never consumed")),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, attempt, err := DoWithAPIAttempts(context.Background(), client, request, attemptMeta)
+	if err != nil {
+		t.Fatalf("DoWithAPIAttempts: %v", err)
+	}
+
+	decoded := llm.Response{
+		Model:    "decoded-model",
+		Provider: "adapter",
+		Finish:   llm.FinishReason{Reason: llm.FinishReasonStop},
+		Message:  llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "decoded text"}}},
+	}
+	shared := decoded
+	attempt.Complete(llm.APIAttemptResult{
+		StatusCode: response.StatusCode,
+		Response:   &shared,
+	}, llm.APITimeoutNone, nil, nil)
+
+	// The pipeline rewrites the finish event's response after Complete, on a
+	// goroutine no drain synchronization ever orders against the one that
+	// closes the request body and builds the record.
+	stamped := make(chan struct{})
+	go func() {
+		defer close(stamped)
+		shared.Provider = "instance-name"
+		shared.Model = "model-after-complete"
+	}()
+
+	if err := observedRequestBody.Close(); err != nil {
+		t.Fatalf("close unconsumed request body: %v", err)
+	}
+	<-stamped
+
+	recorded := onlyAttempt(t, sink)
+	if recorded.Response == nil {
+		t.Fatal("recorded response is nil")
+	}
+	if recorded.Response.Model != decoded.Model {
+		t.Fatalf("recorded response model = %q, want the model decoded at Complete %q", recorded.Response.Model, decoded.Model)
+	}
+	if recorded.Response.FinishReason != decoded.Finish.Reason {
+		t.Fatalf("recorded finish reason = %q, want %q", recorded.Response.FinishReason, decoded.Finish.Reason)
+	}
+	if recorded.Response.TextLength == nil || *recorded.Response.TextLength != len("decoded text") {
+		t.Fatalf("recorded text length = %v, want %d", recorded.Response.TextLength, len("decoded text"))
 	}
 }
 
