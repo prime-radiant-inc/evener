@@ -16,7 +16,7 @@ import {
   stableDelegateDisplayStatus,
   watchTriggerPhrases,
 } from "@evener/appwire-client";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import {
   useDelegateLookupDemand,
   useEntityOwnerRef,
@@ -310,5 +310,61 @@ export function EntityRef({ view, id, ownerRef, kind, display, triggerOnly, embe
         )}
       </HoverCard>
     </span>
+  );
+}
+
+/** Interactive entity wikilink anchor that shares EntityRef's HoverCard when
+ * the entity view is loaded in EntityViews and triggers delegate lookup demand
+ * when absent. */
+export function EntityHoverLink({
+  id,
+  kind,
+  href,
+  label,
+  fallbackSessionRef,
+  onActivate,
+}: {
+  id: string;
+  kind: EntityView["kind"];
+  href: string;
+  label: string;
+  fallbackSessionRef: string;
+  onActivate: (resolved: EntityView | undefined, openParentRef: string) => void;
+}) {
+  const entities = useEntityViews();
+  const contextRef = useEntityOwnerRef();
+  const routingRef = useEntityRoutingRef();
+  const owner = contextRef ?? fallbackSessionRef;
+  const resolved = entities && owner ? findEntityView(entities, kind, id, owner) : undefined;
+  useDelegateLookupDemand(kind === "delegate" && Boolean(entities && owner) && resolved === undefined);
+  const target = resolved ? entityOpenTarget(resolved) : undefined;
+  const openParentRef =
+    target && routingRef && contextRef && target.parentRef === contextRef
+      ? routingRef
+      : (target?.parentRef ?? routingRef ?? owner);
+
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onActivate(resolved, openParentRef);
+  };
+
+  if (!resolved) {
+    return (
+      <a href={href} onClick={handleClick}>
+        {label}
+      </a>
+    );
+  }
+
+  return (
+    <HoverCard label={<EntityCard view={resolved} />}>
+      {({ describedBy }) => (
+        <a href={href} aria-describedby={describedBy} onClick={handleClick}>
+          {label}
+        </a>
+      )}
+    </HoverCard>
   );
 }
