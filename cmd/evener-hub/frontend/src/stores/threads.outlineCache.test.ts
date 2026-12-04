@@ -253,6 +253,34 @@ class AbortOncePort extends RecordingPort {
   }
 }
 
+class GatedWritePort extends RecordingPort {
+  private gate: Promise<void> | undefined;
+  private releaseGate: (() => void) | undefined;
+  gateReached = false;
+
+  holdNextDelta(): void {
+    this.gateReached = false;
+    this.gate = new Promise((resolve) => {
+      this.releaseGate = resolve;
+    });
+  }
+
+  releaseDelta(): void {
+    this.releaseGate?.();
+    this.releaseGate = undefined;
+  }
+
+  override async putOutline(write: OutlineCacheWrite) {
+    if (this.gate !== undefined && write.mode === "delta") {
+      const gate = this.gate;
+      this.gate = undefined;
+      this.gateReached = true;
+      await gate;
+    }
+    return super.putOutline(write);
+  }
+}
+
 class ClearOnFencePort extends MemoryTranscriptCachePort {
   override async readFence(hubScope: string, refs: readonly string[]) {
     await super.clear(hubScope);
@@ -1011,6 +1039,123 @@ describe("outline live history", () => {
     expect(reopenedIds).toContain("item_aborted");
     expect(reopenedIds).toContain("item_later");
     expect(reopenedIds).toContain("item_resumed");
+  });
+
+  it("commits an accepted refresh read queued behind an in-flight write before a later live batch advances the durable snapshot", async () => {
+    resetThreadsStoreForTests();
+    const gatedPort = new GatedWritePort();
+    setTranscriptCachePortForTests(gatedPort);
+    await seedCachedOutline(gatedPort, 40);
+
+    const itemFirst = itemFixture({
+      id: "item_first",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_first",
+      text: "in-flight live row",
+      version: 1,
+    });
+    const itemQueued = itemFixture({
+      id: "item_queued",
+      turnId: "turn_1",
+      position: { entry: 3, item: 0 },
+      transcriptKey: "key_queued",
+      text: "follow-up from refresh",
+      version: 1,
+    });
+    const itemLater = itemFixture({
+      id: "item_later",
+      turnId: "turn_1",
+      position: { entry: 4, item: 0 },
+      transcriptKey: "key_later",
+      text: "later live row",
+      version: 1,
+    });
+    const serverLog: Array<{ readonly length: number; readonly item: ThreadItem }> = [];
+
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        const heldLen = params.heldSnapshot?.length ?? 0;
+        const currentLength = serverLog.at(-1)?.length ?? 40;
+        const changedItems = serverLog.filter((entry) => entry.length > heldLen).map((entry) => entry.item);
+        return responseFixture({
+          turns: [],
+          response: {
+            deltaOnly: true,
+            snapshot: { incarnation: INCARNATION, length: currentLength },
+            ...(changedItems.length > 0 ? { changes: { items: changedItems } } : {}),
+          },
+        });
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    const session = outlineSessionForTests(REF);
+    expect(session).toBeDefined();
+
+    // Start a live write at length 41 and hold it inside putOutline.
+    serverLog.push({ length: 41, item: itemFirst });
+    gatedPort.holdNextDelta();
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [itemFirst],
+      },
+    });
+    const firstFlush = flushLiveWrite(session as never);
+    await flushUntil(() => gatedPort.gateReached, "first live delta write to enter putOutline");
+
+    // While length 41 is still in flight, a refresh reads length 42 (item_queued),
+    // publishes it to threadsStore, and retires its pending hydration.
+    serverLog.push({ length: 42, item: itemQueued });
+    await threadsStore.getState().refreshThread(REF);
+    expect(
+      (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id)),
+    ).toContain("item_queued");
+
+    // A later live batch at length 43 compares against the displayed model (so it
+    // carries only item_later) and queues behind the refresh's cache write.
+    serverLog.push({ length: 43, item: itemLater });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 43 },
+        items: [itemLater],
+      },
+    });
+    const laterFlush = flushLiveWrite(session as never);
+
+    gatedPort.releaseDelta();
+    await Promise.all([firstFlush, laterFlush]);
+    await settleOutlineWritesForTests();
+
+    const stored = await gatedPort.getSessionByRef(HUB, REF);
+    expect(stored.session?.meta.snapshotLength).toBe(43);
+    expect(stored.session?.items.map((row) => row.transcriptKey)).toEqual([
+      "key_cached",
+      "key_first",
+      "key_queued",
+      "key_later",
+    ]);
+
+    // Reopening advertises 43 (server answers empty delta) and retains item_queued.
+    threadsStore.getState().releaseThread(REF);
+    await settleOutlineWritesForTests();
+    await threadsStore.getState().ensureThread(REF);
+    const reopenedIds = (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) =>
+      turn.items.map((item) => item.id),
+    );
+    expect(reopenedIds).toContain("item_queued");
+    expect(reopenedIds).toContain("item_later");
   });
 
   it("suppresses writes while keeping the hydrator readable and resumes later", async () => {

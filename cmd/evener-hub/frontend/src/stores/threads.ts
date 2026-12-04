@@ -4175,7 +4175,7 @@ async function readThreadHydration(
   // overlay slots or replaying their already-represented deltas.
   const fixtureNotifications = pending.notifications.slice();
   const cutModel = withoutResolvedEscalations(ref, pending, model);
-  if (outlineProtocolEnabled(client)) {
+  if (outlineProtocolEnabled(client) && !isDiscardedReadResult(pending, cutModel)) {
     const stillValid = () =>
       stillOwned() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref);
     void commitOutlineRead({
