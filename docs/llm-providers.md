@@ -1038,6 +1038,19 @@ default. An explicit `default = "github-copilot"` stays authoritative and
 reports the sign-in warning. The instance ranks after `openai-codex` and
 before `openai`.
 
+### Tool schemas on Gemini models
+
+Copilot serves its Gemini models over Chat Completions. That request validator
+rejects a tool schema carrying `anyOf` at the root or under a property with
+`invalid request body`; it accepts `oneOf` in both positions and accepts `anyOf`
+under `not`. The overlay row `[providers."github-copilot".models."gemini-*"]`
+sets `tool_schema_anyof_as_one_of`, so the Chat Completions builder sends each
+`anyOf` outside a `not` subschema as a `oneOf`. A node that already carries a
+`oneOf` keeps it: the converted list becomes the node's `oneOf` and the original
+moves into an `allOf`, preserving both "exactly one" constraints. The caller's
+schema is never mutated; the emitted copy is what the request carries and what
+the local tool-schema estimate prices.
+
 ### Sign-in and records
 
 Sign in on the execution host. Login is device-only and needs no client

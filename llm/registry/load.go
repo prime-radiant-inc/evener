@@ -701,6 +701,7 @@ func cloneCaps(c Caps) Caps {
 	out.CacheTTL = clonePointer(c.CacheTTL)
 	out.StrictTools = clonePointer(c.StrictTools)
 	out.ToolChoiceForcing = clonePointer(c.ToolChoiceForcing)
+	out.ToolSchemaAnyOfAsOneOf = clonePointer(c.ToolSchemaAnyOfAsOneOf)
 	out.MaxStopSequences = clonePointer(c.MaxStopSequences)
 	out.ImageDetail = clonePointer(c.ImageDetail)
 	out.ResponsesLite = clonePointer(c.ResponsesLite)
