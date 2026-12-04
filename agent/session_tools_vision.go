@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
@@ -41,6 +42,7 @@ const (
 	visionSideChannelParentCanceled
 	visionSideChannelProviderFailure
 	visionSideChannelUndeliverableDocument
+	visionSideChannelUnsupportedImage
 )
 
 type visionSideChannelResult struct {
@@ -289,6 +291,110 @@ func (s *Session) applyVisionRouteEffort(req *llm.Request, profile *provider.Pro
 	}
 }
 
+func (s *Session) isNativeImageUnsupported(profile *provider.Profile) bool {
+	if s == nil || profile == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isNativeImageUnsupportedForLocked(profile.ID(), profile.Model())
+}
+
+func (s *Session) isNativeImageUnsupportedLocked(profile *provider.Profile) bool {
+	return profile != nil && s.isNativeImageUnsupportedForLocked(profile.ID(), profile.Model())
+}
+
+func (s *Session) isNativeImageUnsupportedForLocked(providerName, modelID string) bool {
+	return s != nil && s.nativeImageUnsupported[nativeImageUnsupportedKey{
+		Provider: strings.TrimSpace(providerName), Model: strings.TrimSpace(modelID),
+	}]
+}
+
+func (s *Session) latchNativeImageUnsupported(providerName, modelID string) {
+	key := nativeImageUnsupportedKey{Provider: strings.TrimSpace(providerName), Model: strings.TrimSpace(modelID)}
+	if s == nil || key.Provider == "" || key.Model == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nativeImageUnsupported == nil {
+		s.nativeImageUnsupported = map[nativeImageUnsupportedKey]bool{}
+	}
+	if !s.nativeImageUnsupported[key] {
+		s.nativeImageUnsupported[key] = true
+		if s.profile != nil && strings.TrimSpace(s.profile.ID()) == key.Provider && strings.TrimSpace(s.profile.Model()) == key.Model {
+			s.rebuildToolDefsCache()
+		}
+	}
+}
+
+func (s *Session) markToolResultImageDescribed(callID string) {
+	if s == nil || callID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.describedToolResultImages == nil {
+		s.describedToolResultImages = map[string]struct{}{}
+	}
+	s.describedToolResultImages[callID] = struct{}{}
+}
+
+func (s *Session) isToolResultImageDescribed(callID string) bool {
+	if s == nil || callID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.describedToolResultImages[callID]
+	return ok
+}
+
+// runVisionSideChannelForResult executes describeImageCall for one media-bearing
+// tool result and queues the resulting description or unavailable steering.
+// Shared between persistToolResults and native-image rejection recovery.
+func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string, r tool.ExecResult) error {
+	vision := s.describeImageCall(ctx, r)
+	if vision.outcome == visionSideChannelOwnedTimeout || vision.outcome == visionSideChannelProviderFailure ||
+		vision.outcome == visionSideChannelUndeliverableDocument || vision.outcome == visionSideChannelUnsupportedImage {
+		s.markToolResultImageDescribed(r.CallID)
+		owner := &struct{ _ byte }{}
+		if abortErr := s.withResponseSideEffects(ctx, func() {
+			s.trySteerTurnOwnedMessage(steeringMessage{Text: visionFailureSteering(path, vision), Kind: events.SteeringKindImageDescription}, owner)
+		}); abortErr != nil {
+			return abortErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	} else if vision.outcome == visionSideChannelParentCanceled {
+		return ctx.Err()
+	} else if vision.description != "" {
+		s.markToolResultImageDescribed(r.CallID)
+		desc := vision.description + "\n" + formatVisionSideChannelStats(vision)
+		// Include the file path so the agent can correlate descriptions to
+		// specific files when multiple images/documents are read in one round.
+		label := "Image description (from vision)"
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.ImageMediaType)), "application/pdf") {
+			label = "Document description (from content analysis)"
+		}
+		if path != "" {
+			label += " for " + path
+		}
+		var steerErr error
+		if abortErr := s.withResponseSideEffects(ctx, func() {
+			steerErr = s.steerKind(label+": "+desc+"\n"+systemReminder(visionConsumerReminder),
+				events.SteeringKindImageDescription)
+		}); abortErr != nil {
+			return abortErr
+		}
+		if steerErr != nil {
+			return steerErr
+		}
+	}
+	return nil
+}
+
 func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visionSideChannelResult {
 	if len(r.ImageData) == 0 {
 		return visionSideChannelResult{outcome: visionSideChannelSuccess}
@@ -305,10 +411,12 @@ func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visi
 	s.mu.Lock()
 	profile := s.profile
 	visionSetting := s.cfg.VisionModel
+	sessionNativeImageUnsupported := s.isNativeImageUnsupportedLocked(profile)
+	routeProvider, routeModel, visionOff := resolveVisionRoute(profile, strings.TrimSpace(visionSetting))
+	routeNativeImageUnsupported := s.isNativeImageUnsupportedForLocked(routeProvider, routeModel)
 	s.mu.Unlock()
 	visionSetting = strings.TrimSpace(visionSetting)
 
-	routeProvider, routeModel, visionOff := resolveVisionRoute(profile, visionSetting)
 	if visionOff {
 		return visionSideChannelResult{outcome: visionSideChannelSuccess}
 	}
@@ -328,8 +436,16 @@ func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visi
 	// so other protocols keep describing PDFs out of band. An explicitly
 	// configured vision model is a deliberate instruction to describe with
 	// that model and stays honored.
-	if visionSetting == "" && profile.Registry() == s.client.Registry() && profile.SeesToolResultMedia(mt) {
+	if visionSetting == "" && profile.Registry() == s.client.Registry() &&
+		profile.SeesToolResultMedia(mt) && !(llm.IsImageMediaType(mt) && sessionNativeImageUnsupported) {
 		return visionSideChannelResult{outcome: visionSideChannelSuccess}
+	}
+
+	// Never loop a raster image back into a route whose provider already
+	// rejected native image input in this session; report vision unavailable
+	// cleanly instead of burning another 4xx round trip.
+	if llm.IsImageMediaType(mt) && routeNativeImageUnsupported {
+		return visionSideChannelResult{outcome: visionSideChannelUnsupportedImage}
 	}
 
 	// Use the caller's vision_prompt as the vision prompt. The calling LLM
@@ -405,7 +521,9 @@ func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visi
 
 	start := s.sclock().Now()
 	resp, ranSessionModel, err := s.cheap.CompleteRouted(visionCtx, profile, routeProvider, routeModel, req)
-	if err != nil && !ranSessionModel && visionCtx.Err() == nil && sessionModelTakesRequestMedia(mediaPart, profile) {
+	if err != nil && !ranSessionModel && visionCtx.Err() == nil &&
+		sessionModelTakesRequestMedia(mediaPart, profile) &&
+		!(mediaPart.Kind == llm.ContentImage && sessionNativeImageUnsupported) {
 		// The failed attempt never touched the session model — cheapmodel
 		// reroutes unservable routes and its own refusal fallback there, and
 		// both report it — the fixed deadline is not spent, and the session

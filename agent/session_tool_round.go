@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
@@ -373,7 +372,6 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 
 	for i, r := range results {
 		if len(r.ImageData) > 0 {
-			vision := s.describeImageCall(ctx, r)
 			path := ""
 			if i < len(calls) {
 				var args map[string]any
@@ -381,40 +379,8 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 					path, _ = args["file_path"].(string)
 				}
 			}
-			if vision.outcome == visionSideChannelOwnedTimeout || vision.outcome == visionSideChannelProviderFailure ||
-				vision.outcome == visionSideChannelUndeliverableDocument {
-				owner := &struct{ _ byte }{}
-				if abortErr := s.withResponseSideEffects(ctx, func() {
-					s.trySteerTurnOwnedMessage(steeringMessage{Text: visionFailureSteering(path, vision), Kind: events.SteeringKindImageDescription}, owner)
-				}); abortErr != nil {
-					return abortErr
-				}
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-			} else if vision.outcome == visionSideChannelParentCanceled {
-				return ctx.Err()
-			} else if vision.description != "" {
-				desc := vision.description + "\n" + formatVisionSideChannelStats(vision)
-				// Include the file path so the agent can correlate descriptions to
-				// specific files when multiple images/documents are read in one round.
-				label := "Image description (from vision)"
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.ImageMediaType)), "application/pdf") {
-					label = "Document description (from content analysis)"
-				}
-				if path != "" {
-					label += " for " + path
-				}
-				var steerErr error
-				if abortErr := s.withResponseSideEffects(ctx, func() {
-					steerErr = s.steerKind(label+": "+desc+"\n"+systemReminder(visionConsumerReminder),
-						events.SteeringKindImageDescription)
-				}); abortErr != nil {
-					return abortErr
-				}
-				if steerErr != nil {
-					return steerErr
-				}
+			if err := s.runVisionSideChannelForResult(ctx, path, r); err != nil {
+				return err
 			}
 		}
 	}

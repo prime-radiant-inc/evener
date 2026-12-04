@@ -318,8 +318,8 @@ func TestTargetProjectionsSkipUnchangedList(t *testing.T) {
 // retains the untrimmed list — so the laziness above must not remove it.
 func TestProjectToolResultMediaForCopiesWhenPayloadDrops(t *testing.T) {
 	t.Parallel()
-	// An OpenAI-chat row cannot see tool-result images.
-	profile := newOpenAICompatProfile("kimi", "kimi-k3", 0)
+	// A positively text-only OpenAI-chat row cannot see tool-result images.
+	profile := newOpenAICompatProfile("glm", "glm-4.6", 0)
 	if profile.SeesToolResultMedia("image/png") {
 		t.Fatal("test premise: the fixture target must not accept tool-result images")
 	}

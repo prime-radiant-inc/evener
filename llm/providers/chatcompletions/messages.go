@@ -49,7 +49,27 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 	}
 
 	out := make([]map[string]any, 0, len(messages))
+	var pendingToolImages []llm.ContentPart
+	flushToolImages := func() error {
+		if len(pendingToolImages) == 0 {
+			return nil
+		}
+		parts, err := buildMultimodalParts(pendingToolImages, caps)
+		pendingToolImages = pendingToolImages[:0]
+		if err != nil {
+			return err
+		}
+		if len(parts) > 0 {
+			out = append(out, map[string]any{"role": "user", "content": parts})
+		}
+		return nil
+	}
 	for _, m := range messages {
+		if m.Role != llm.RoleTool {
+			if err := flushToolImages(); err != nil {
+				return nil, err
+			}
+		}
 		content := m.Content
 		if registry.BoolValue(caps.StripEmptyContent) {
 			filtered := make([]llm.ContentPart, 0, len(content))
@@ -184,9 +204,18 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 						}
 					}
 					out = append(out, toolMsg)
+					if len(p.ToolResult.ImageData) > 0 && llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+						pendingToolImages = append(pendingToolImages, llm.ContentPart{Kind: llm.ContentImage, Image: &llm.ImageData{
+							Data:      p.ToolResult.ImageData,
+							MediaType: p.ToolResult.ImageMediaType,
+						}})
+					}
 				}
 			}
 		}
+	}
+	if err := flushToolImages(); err != nil {
+		return nil, err
 	}
 	if registry.BoolValue(caps.AssistantAfterToolResult) {
 		out = insertAssistantAfterToolResults(out)
@@ -400,10 +429,9 @@ func chatImageBytes(data []byte, claimedMediaType string) ([]byte, string, error
 }
 
 // requestWithoutToolResultImages returns a request whose tool-result image
-// fields have been removed from a private copy. Chat Completions has no
-// portable image-bearing tool-message representation, so buildBody uses this
-// whenever the row's MultimodalToolResults cap is off. The original request
-// remains suitable for a Responses attempt and for transcript/API logging.
+// fields have been removed from a private copy. buildBody uses this whenever
+// the row positively rules out image input. The original request remains
+// suitable for another protocol attempt and for transcript/API logging.
 func requestWithoutToolResultImages(req llm.Request) llm.Request {
 	needsCopy := false
 	for _, m := range req.Messages {

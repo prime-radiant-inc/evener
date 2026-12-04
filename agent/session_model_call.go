@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
@@ -455,7 +456,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// primary's wire before it is built and budgeted (#4563, #4217).
 	untrimmedHistory := history
 	history = projectThinkingForTarget(profile, history)
-	history = projectToolResultMediaFor(profile, history)
+	history = s.projectToolResultMediaFor(profile, history)
 	history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
 
 	req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
@@ -1034,7 +1035,7 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req.HistoryMode = llm.HistoryModeResponsesDelta
 		req.PreviousResponseID = strings.TrimSpace(candidate.Turn.ResponseID)
 		req.Messages = responsesContinuationDeltaMessages(req.Messages, candidate.Delta, func(mediaType string) bool {
-			return !llm.RowSeesToolResultMedia(profile.Resolved(), mediaType)
+			return s.dropsToolResultMediaFor(profile, mediaType)
 		})
 		req.Continuation = &llm.ContinuationMetadata{
 			PreviousResponseIDHash:  candidate.Turn.ResponseIDHash,
@@ -1176,11 +1177,25 @@ func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.
 // request, so it applies the fallback's own delivery decision before dispatch
 // and budgeting (#4217).
 func projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message) []llm.Message {
+	return projectToolResultMediaWith(profile, messages, false)
+}
+
+func (s *Session) dropsToolResultMediaFor(profile *provider.Profile, mediaType string) bool {
+	return profile != nil && (!llm.RowSeesToolResultMedia(profile.Resolved(), mediaType) ||
+		(llm.IsImageMediaType(mediaType) && s.isNativeImageUnsupported(profile)))
+}
+
+func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message) []llm.Message {
+	return projectToolResultMediaWith(profile, messages, s.isNativeImageUnsupported(profile))
+}
+
+func projectToolResultMediaWith(profile *provider.Profile, messages []llm.Message, dropImages bool) []llm.Message {
 	if profile == nil {
 		return messages
 	}
 	scope := replayScope{dropsToolResultMedia: func(mediaType string) bool {
-		return !llm.RowSeesToolResultMedia(profile.Resolved(), mediaType)
+		return !llm.RowSeesToolResultMedia(profile.Resolved(), mediaType) ||
+			(dropImages && llm.IsImageMediaType(mediaType))
 	}}
 	// Allocate the projected list only when a payload actually has to go: most
 	// turns carry no tool-result media at all, and this projection runs on every
@@ -1262,8 +1277,7 @@ func targetRulesOutImageHistory(profile *provider.Profile) bool {
 	if profile == nil {
 		return false
 	}
-	res := profile.Resolved()
-	return len(res.Caps.InputModalities) > 0 && !res.Caps.AcceptsModality("image")
+	return llm.RowRulesOutImages(profile.Resolved())
 }
 
 func messageHasUserImage(m llm.Message) bool {
@@ -1386,6 +1400,13 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	// A document-stripped retry that still fails did not resolve the error, so
 	// its speculative suppression must not outlive it (#4465).
 	s.rollbackSpeculativeToolResultDocuments()
+	if retry, cancelErr := s.recoverUnsupportedNativeImages(ctx, err, req); retry || cancelErr != nil {
+		if cancelErr != nil {
+			s.settleInterruptedRound()
+			return false, cancelErr
+		}
+		return true, nil
+	}
 	// A provider that rejects a tool-result document fails the whole request.
 	// Omit those bytes and retry the round once (#4465); the transcript keeps
 	// them, and the warning says what happened. Only a rejection that names a
@@ -1613,6 +1634,14 @@ func (s *Session) commitSpeculativeToolResultDocuments() {
 // Evener's configuration hint (which mentions the provider's documentation) or
 // the provider identity label.
 func documentRejectionEvidence(err error) bool {
+	text := sanitizedProviderErrorText(err)
+	return strings.Contains(text, "document") || strings.Contains(text, "pdf")
+}
+
+// sanitizedProviderErrorText returns the lowercased provider rejection text
+// and error code with Evener's hint and provider identity removed, so a
+// provider name or hint cannot match media-rejection keywords.
+func sanitizedProviderErrorText(err error) string {
 	text := err.Error()
 	if hint := llm.ErrorHint(err); hint != "" {
 		text = strings.Replace(text, " (hint: "+hint+")", "", 1)
@@ -1621,9 +1650,103 @@ func documentRejectionEvidence(err error) bool {
 		if name := providerErr.Provider(); name != "" {
 			text = strings.ReplaceAll(text, name, "")
 		}
+		if code := strings.TrimSpace(providerErr.ErrorCode()); code != "" {
+			text += " " + code
+		}
 	}
-	text = strings.ToLower(text)
-	return strings.Contains(text, "document") || strings.Contains(text, "pdf")
+	return strings.ToLower(text)
+}
+
+// isUnsupportedImageRejection reports a typed 4xx provider error saying the
+// model/endpoint does not support image or multimodal input. It excludes
+// 429/5xx/401/403/404/413, context-length and content-filter errors, image
+// normalization errors, and unrelated 400s.
+func isUnsupportedImageRejection(err error) bool {
+	if llm.Kind(err) != llm.KindInvalidRequest || llm.IsImageNormalizationError(err) {
+		return false
+	}
+	haystack := sanitizedProviderErrorText(err)
+	containsAny := func(needles []string) bool {
+		return slices.ContainsFunc(needles, func(s string) bool { return strings.Contains(haystack, s) })
+	}
+	return containsAny([]string{"image_url", "input_image", "image", "vision", "multimodal"}) && containsAny([]string{
+		"not support", "unsupported", "doesn't support", "does not support",
+		"only supported", "no endpoints", "no endpoint", "unknown variant",
+		"invalid content type", "invalid type", "unexpected type",
+		"cannot process", "can't process", "cannot accept", "can't accept",
+		"not a vision", "no vision", "without vision", "text-only", "text only",
+		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
+	})
+}
+
+type rejectedToolResultImage struct {
+	path string
+	res  tool.ExecResult
+}
+
+func toolResultImagesInRequest(req llm.Request) []rejectedToolResultImage {
+	callsByID := map[string][2]string{}
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			var args map[string]any
+			if p.Kind == llm.ContentToolCall && p.ToolCall != nil && p.ToolCall.ID != "" && json.Unmarshal(p.ToolCall.Arguments, &args) == nil {
+				path, _ := args["file_path"].(string)
+				vp, _ := args["vision_prompt"].(string)
+				callsByID[p.ToolCall.ID] = [2]string{path, vp}
+			}
+		}
+	}
+	var out []rejectedToolResultImage
+	seen := map[string]bool{}
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+				continue
+			}
+			id := p.ToolResult.ToolCallID
+			if id != "" && seen[id] {
+				continue
+			}
+			seen[id] = id != ""
+			meta := callsByID[id]
+			out = append(out, rejectedToolResultImage{path: meta[0], res: tool.ExecResult{
+				CallID: id, ToolName: p.ToolResult.Name, ImageData: p.ToolResult.ImageData,
+				ImageMediaType: p.ToolResult.ImageMediaType, ImagePrompt: meta[1],
+			}})
+		}
+	}
+	return out
+}
+
+func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error, req llm.Request) (retry bool, cancelErr error) {
+	if !isUnsupportedImageRejection(err) {
+		return false, nil
+	}
+	images := toolResultImagesInRequest(req)
+	if len(images) == 0 {
+		return false, nil
+	}
+	prov, model := strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
+	if prof := s.currentProfile(); prof != nil {
+		prov = cmp.Or(prov, strings.TrimSpace(prof.ID()))
+		model = cmp.Or(model, strings.TrimSpace(prof.Model()))
+	}
+	if prov == "" || model == "" {
+		return false, nil
+	}
+	s.latchNativeImageUnsupported(prov, model)
+	s.emit(bareWarningDataFromError(
+		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
+	for _, img := range images {
+		if s.isToolResultImageDescribed(img.res.CallID) {
+			continue
+		}
+		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res); sideErr != nil {
+			return false, sideErr
+		}
+	}
+	s.injectDrainedSteering()
+	return true, nil
 }
 
 // isDocumentPayloadSizeRejection reports a request-size rejection (HTTP 413 or
@@ -2436,7 +2559,7 @@ func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile
 		return llm.Request{}, roundRoute{}, false
 	}
 	fbReq.Messages = projectThinkingForTarget(profile, fbReq.Messages)
-	fbReq.Messages = projectToolResultMediaFor(profile, fbReq.Messages)
+	fbReq.Messages = s.projectToolResultMediaFor(profile, fbReq.Messages)
 	// The same effort rule as the primary path, against the FALLBACK model's own
 	// facts: profile was resolved from the fallback reference, so its ladder and
 	// stated default are the fallback model's, not the primary's.

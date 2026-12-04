@@ -236,3 +236,157 @@ func TestBuildBody_CacheControlMarksMultimodalContent(t *testing.T) {
 		t.Fatalf("image part = %v", content[1])
 	}
 }
+
+// TestToChatMessages_ToolResultImagesFollowUpUserMessage pins native raster
+// tool-result image delivery on Chat Completions: tool messages stay pure
+// role:"tool" and their raster images follow in one role:"user" image_url
+// message, respecting AssistantAfterToolResult, BMP->PNG normalization, and
+// keeping PDFs out of the image path.
+func TestToChatMessages_ToolResultImagesFollowUpUserMessage(t *testing.T) {
+	t.Parallel()
+	png := testPNG(t)
+	bmpBytes := testBMP(t)
+
+	t.Run("single tool result image", func(t *testing.T) {
+		t.Parallel()
+		msgs := []llm.Message{
+			{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"a.png"}`)}},
+			}},
+			{Role: llm.RoleTool, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "c1", Name: "read_file", Content: "[image: a.png]",
+					ImageData: png, ImageMediaType: "image/png",
+				}},
+			}},
+		}
+		out, err := toChatMessages(msgs, registry.Caps{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out) != 3 {
+			t.Fatalf("got %d messages, want 3 (assistant, tool, user): %#v", len(out), out)
+		}
+		if out[1]["role"] != "tool" || out[1]["tool_call_id"] != "c1" || out[1]["content"] != "[image: a.png]" {
+			t.Fatalf("tool msg = %#v", out[1])
+		}
+		if out[2]["role"] != "user" {
+			t.Fatalf("follow-up role = %v, want user", out[2]["role"])
+		}
+		parts, ok := out[2]["content"].([]map[string]any)
+		if !ok || len(parts) != 1 || parts[0]["type"] != "image_url" {
+			t.Fatalf("follow-up content = %#v, want one image_url part", out[2]["content"])
+		}
+		wantURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+		if gotURL := parts[0]["image_url"].(map[string]any)["url"]; gotURL != wantURL {
+			t.Fatalf("image_url = %v, want %v", gotURL, wantURL)
+		}
+	})
+
+	t.Run("multiple tool results in one turn and consecutive tool messages", func(t *testing.T) {
+		t.Parallel()
+		msgs := []llm.Message{
+			{Role: llm.RoleTool, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "c1", Name: "read_file", Content: "[image: a.png]",
+					ImageData: png, ImageMediaType: "image/png",
+				}},
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "c2", Name: "read_file", Content: "[image: b.bmp]",
+					ImageData: bmpBytes, ImageMediaType: "image/bmp",
+				}},
+			}},
+			{Role: llm.RoleTool, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "c3", Name: "read_file", Content: "[document: doc.pdf]",
+					ImageData: []byte("%PDF-1.4"), ImageMediaType: "application/pdf",
+				}},
+			}},
+			{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "follow up"}}},
+		}
+		out, err := toChatMessages(msgs, registry.Caps{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Expect: tool(c1), tool(c2), tool(c3), user([png, normalized-bmp-as-png]), user("follow up")
+		if len(out) != 5 {
+			t.Fatalf("got %d messages, want 5: %#v", len(out), out)
+		}
+		for i := range 3 {
+			if out[i]["role"] != "tool" {
+				t.Fatalf("out[%d] role = %v, want tool", i, out[i]["role"])
+			}
+		}
+		if out[3]["role"] != "user" {
+			t.Fatalf("out[3] role = %v, want user carrying images", out[3]["role"])
+		}
+		parts, ok := out[3]["content"].([]map[string]any)
+		if !ok || len(parts) != 2 {
+			t.Fatalf("image follow-up content = %#v, want 2 raster image_url parts (PDF excluded)", out[3]["content"])
+		}
+		for i, p := range parts {
+			url := p["image_url"].(map[string]any)["url"].(string)
+			if p["type"] != "image_url" || !strings.HasPrefix(url, "data:image/png;base64,") {
+				t.Fatalf("parts[%d] = %#v, want png data URI", i, p)
+			}
+		}
+		if out[4]["role"] != "user" || out[4]["content"] != "follow up" {
+			t.Fatalf("out[4] = %#v, want trailing user message", out[4])
+		}
+	})
+
+	t.Run("AssistantAfterToolResult inserts empty assistant before image user message", func(t *testing.T) {
+		t.Parallel()
+		msgs := []llm.Message{
+			{Role: llm.RoleTool, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "c1", Name: "read_file", Content: "[image: a.png]",
+					ImageData: png, ImageMediaType: "image/png",
+				}},
+			}},
+		}
+		out, err := toChatMessages(msgs, registry.Caps{AssistantAfterToolResult: new(true)}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out) != 3 {
+			t.Fatalf("got %d messages, want 3 (tool, assistant, user): %#v", len(out), out)
+		}
+		if out[0]["role"] != "tool" || out[1]["role"] != "assistant" || out[1]["content"] != "" || out[2]["role"] != "user" {
+			t.Fatalf("messages = %#v, want tool -> empty assistant -> user", out)
+		}
+	})
+
+	t.Run("buildBody strips tool-result images for text-only target and keeps for vision or unknown", func(t *testing.T) {
+		t.Parallel()
+		req := llm.Request{Model: "m", Messages: []llm.Message{
+			{Role: llm.RoleTool, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "c1", Name: "read_file", Content: "[image: a.png]",
+					ImageData: png, ImageMediaType: "image/png",
+				}},
+			}},
+		}}
+
+		textOnly := build(t, req, resolved(func(c *registry.Caps) { c.InputModalities = []string{"text"} }))
+		textMsgs := textOnly["messages"].([]map[string]any)
+		if len(textMsgs) != 1 || textMsgs[0]["role"] != "tool" {
+			t.Fatalf("text-only messages = %#v, want only the tool message", textMsgs)
+		}
+
+		vision := build(t, req, resolved(func(c *registry.Caps) { c.InputModalities = []string{"text", "image"} }))
+		visionMsgs := vision["messages"].([]map[string]any)
+		if len(visionMsgs) != 2 || visionMsgs[1]["role"] != "user" {
+			t.Fatalf("vision messages = %#v, want tool + user image_url message", visionMsgs)
+		}
+		if !finalBodyHasImagePart(vision) {
+			t.Fatal("vision body must be recognized by image recovery as carrying an image_url part")
+		}
+
+		unknown := build(t, req, resolved(nil))
+		unknownMsgs := unknown["messages"].([]map[string]any)
+		if len(unknownMsgs) != 2 || unknownMsgs[1]["role"] != "user" {
+			t.Fatalf("unknown-modality messages = %#v, want tool + user image_url message", unknownMsgs)
+		}
+	})
+}

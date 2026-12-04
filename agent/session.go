@@ -235,6 +235,11 @@ type Session struct {
 	// retry rolls them back, so an unrelated invalid request cannot suppress a
 	// document the provider accepted (#4465). Guarded by mu.
 	pendingToolResultDocuments map[string]struct{}
+	// nativeImageUnsupported latches (provider, model) pairs after a 4xx
+	// unsupported-image rejection; describedToolResultImages tracks tool-call
+	// IDs already steered by the vision side-channel. Both guarded by mu.
+	nativeImageUnsupported    map[nativeImageUnsupportedKey]bool
+	describedToolResultImages map[string]struct{}
 	// httpClient issues the web_fetch HTTP GET. Nil means the production default
 	// (http.DefaultClient); tests set it on their own session to serve a fabricated
 	// response through an injected transport without touching the network.
@@ -2975,6 +2980,11 @@ func (s *Session) SetVisionModel(ref string) error {
 	s.emit(events.VisionModelChangedData{OldVisionModel: oldCanonical, NewVisionModel: ref})
 	s.maybeAutoSave()
 	return nil
+}
+
+type nativeImageUnsupportedKey struct {
+	Provider string
+	Model    string
 }
 
 // canonicalVisionModelOff normalizes only the complete bare off sentinel.
