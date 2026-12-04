@@ -72,9 +72,9 @@ func answeringReplacementDaemon(t *testing.T, sessionID, workingDir string, pid 
 func TestBootResumeCandidatesSelectsCrashedStoredDaemonsOnly(t *testing.T) {
 	crashed, live, superseded, gone := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
 	listing := []hubcore.LiveEntry{
-		{Entry: rendezvous.Entry{PID: 10}, SessionID: crashed, Crashed: true},
-		{Entry: rendezvous.Entry{PID: 20}, SessionID: live},
-		{Entry: rendezvous.Entry{PID: 31}, SessionID: superseded, Crashed: true},
+		{PID: 10, SessionID: crashed, Crashed: true},
+		{PID: 20, SessionID: live},
+		{PID: 31, SessionID: superseded, Crashed: true},
 	}
 	got := bootResumeCandidates([]hubcore.LiveSessionRow{
 		{SessionID: crashed, PID: 10},

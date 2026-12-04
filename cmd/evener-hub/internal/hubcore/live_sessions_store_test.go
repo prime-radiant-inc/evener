@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
-	"primeradiant.com/evener/rendezvous"
 )
 
 func TestLiveSessionsStoreRoundtripsThroughReopen(t *testing.T) {
@@ -118,11 +117,11 @@ func TestLiveSessionRowsDerivesLiveRowsFromListing(t *testing.T) {
 	// One row per session, as the roster publishes: a live daemon for liveA,
 	// one for liveB, a crashed row, and rows no live daemon stands behind.
 	got := LiveSessionRows([]LiveEntry{
-		{Entry: rendezvous.Entry{PID: 3}, SessionID: crashed, Crashed: true},
-		{Entry: rendezvous.Entry{PID: 4}, SessionID: ""},
-		{Entry: rendezvous.Entry{PID: 0}, SessionID: hubtest.SessionID(t)},
-		{Entry: rendezvous.Entry{PID: 2}, SessionID: liveB},
-		{Entry: rendezvous.Entry{PID: 1}, SessionID: liveA},
+		{PID: 3, SessionID: crashed, Crashed: true},
+		{PID: 4, SessionID: ""},
+		{PID: 0, SessionID: hubtest.SessionID(t)},
+		{PID: 2, SessionID: liveB},
+		{PID: 1, SessionID: liveA},
 	})
 	want := []LiveSessionRow{{SessionID: liveA, PID: 1}, {SessionID: liveB, PID: 2}}
 	sort.Slice(want, func(i, j int) bool { return want[i].SessionID < want[j].SessionID })
