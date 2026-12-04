@@ -101,6 +101,9 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 	}
 	r, fresh, err := w.store.Begin(p.ClientMutationID, text, payload)
 	if err != nil {
+		if w.store.Fault() != nil {
+			w.retireLocked(p.ClientMutationID)
+		}
 		return out, acpAdmissionError(err)
 	}
 	out = appwire.TurnStartResponse{Turn: appwire.Turn{ID: r.TurnID, Status: acpWireTurnStatus(r.Status)}, Receipt: r.MutationReceipt(w.id, p.ClientMutationID, !fresh)}
@@ -144,7 +147,7 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	err := w.store.Finish(run.id, status, reason)
 	if err != nil {
 		status = acpbridge.StatusUncertain
-		w.srv.SetClientMutationStatusFunc(w.receiptsBefore(run.id))
+		w.srv.SetClientMutationStatusFunc(w.receiptsExcept(run.id, ""))
 	}
 	if status == acpbridge.StatusUncertain {
 		if !w.dead {
@@ -159,16 +162,29 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	w.srv.SetProcessing(false)
 }
 
-// The failed turn's journal rename may be visible without a successful sync.
-// Other turns were settled before it started and remain safe to acknowledge.
-func (w *acpWorker) receiptsBefore(failedTurn string) func([]string) []appwire.MutationReceipt {
+// A failed journal rename may be visible without a successful sync. Only the
+// turn or mutation that crossed the failed boundary is unsafe to acknowledge.
+func (w *acpWorker) receiptsExcept(failedTurn, failedMutation string) func([]string) []appwire.MutationReceipt {
 	return func(keys []string) []appwire.MutationReceipt {
 		receipts, err := acpbridge.ReadMutationStatus(w.stateDir, schema.SessionMeta{ID: w.id, ACPHarness: w.profile}, keys)
 		if err != nil {
 			return nil
 		}
-		return slices.DeleteFunc(receipts, func(r appwire.MutationReceipt) bool { return r.TurnID == failedTurn })
+		return slices.DeleteFunc(receipts, func(r appwire.MutationReceipt) bool {
+			return failedTurn != "" && r.TurnID == failedTurn || failedMutation != "" && r.ClientMutationID == failedMutation
+		})
 	}
+}
+
+// Admission cannot be proven once its journal or transcript write faults. The
+// prompt was never dispatched, but the owner must stop accepting work.
+func (w *acpWorker) retireLocked(failedMutation string) {
+	w.srv.SetClientMutationStatusFunc(w.receiptsExcept("", failedMutation))
+	if !w.dead {
+		w.wg.Go(func() { _ = w.child.Close() })
+	}
+	w.dead = true
+	w.srv.SetACPHarnessFailure("The harness could not record this turn. Saved history is available; start a new thread to continue.")
 }
 
 func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
