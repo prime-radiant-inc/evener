@@ -66,6 +66,7 @@ const CURRENT_TRANSCRIPT_FIELD_KEYS = [
   "defaultReasoningEffort",
   "visionModel",
   "askPending",
+  "awaitingAnswer",
   "pendingEscalations",
   "activeTurnId",
   "runningTurnId",
@@ -221,9 +222,9 @@ export function threadModelFromCurrentState(
   };
   const model: ThreadModel = {
     ...state.fields,
-    // The cached field set predates the awaited-answer wait, so a restore
-    // has none to replay; the next thread read carries the wire's value.
-    awaitingAnswer: false,
+    // A cache written before the awaited answer existed has no wait to
+    // replay; absent means not waiting, never "no update".
+    awaitingAnswer: state.fields.awaitingAnswer ?? false,
     turns: [],
     capabilities: { ...EMPTY_CAPABILITIES },
     // The cached field set does not carry the context-assumption flag, and an
