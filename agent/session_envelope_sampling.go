@@ -77,6 +77,9 @@ type EnvelopeSampling interface {
 	ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation)
 	ConversationProvenance() *appwire.ConversationProvenanceState
 	PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState)
+	// AwaitingAnswer reports a pause on a free-form human answer. It samples
+	// Session.mu only.
+	AwaitingAnswer() bool
 	TasksWithError() ([]task.Task, error)
 	GoalStatus() (status string, iterations int, ok bool)
 	WorkMillisSnapshot() int64

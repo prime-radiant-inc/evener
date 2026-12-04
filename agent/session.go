@@ -973,6 +973,16 @@ type Session struct {
 	askPendingRevision uint64
 	bootGeneration     string
 
+	// awaitingAnswer records that the turn accepted a
+	// communicate(next="send_and_await_answer") reply: the session rests in
+	// SessionAwaiting because its human partner owes a free-form answer or
+	// action, with no ask_user question pending. awaitingAnswerTurnID is the
+	// turn whose reply the answer answers (schema.Turn.AnswerToTurnIDs), kept
+	// while the pause lasts. Both are guarded by mu and rebuilt by the restore
+	// backward walk (deriveRestoredState).
+	awaitingAnswer       bool
+	awaitingAnswerTurnID string
+
 	// askPendingCallArgs holds each pending ask_user call's own arguments
 	// (already normalized, spec §5.1's shape), one entry per call, in call
 	// order — appended alongside askPending by registerAskTool's Exec and
@@ -2056,6 +2066,7 @@ const (
 type communicateResult struct {
 	phase             communicateBoundaryPhase
 	updated           bool // non-terminal communicate (next="send_and_continue") was invoked this turn
+	awaitAnswer       bool // the accepted reply ends the turn waiting on a free-form human answer
 	text              string
 	reply             string
 	output            string // canonical structured output (communicateOutput)
@@ -3237,6 +3248,38 @@ func (s *Session) quietlyYielded() bool {
 	return s.quietBoundaryLocked()
 }
 
+// AwaitingAnswer reports whether the session accepted a
+// communicate(next="send_and_await_answer") reply and still waits on its
+// human partner. It takes only mu, so an envelope sample can read it without
+// touching the execution frontier.
+func (s *Session) AwaitingAnswer() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.awaitingAnswer
+}
+
+// hasAwaitingAnswer samples the awaiting-answer marker under mu.
+func (s *Session) hasAwaitingAnswer() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.awaitingAnswer
+}
+
+// clearAwaitingAnswer drops the awaiting-answer pause and its paused turn
+// identity.
+func (s *Session) clearAwaitingAnswer() {
+	s.mu.Lock()
+	s.clearAwaitingAnswerLocked()
+	s.mu.Unlock()
+}
+
+// clearAwaitingAnswerLocked drops the awaiting-answer pause; the caller holds
+// mu.
+func (s *Session) clearAwaitingAnswerLocked() {
+	s.awaitingAnswer = false
+	s.awaitingAnswerTurnID = ""
+}
+
 func (s *Session) beginCommunicateRound() {
 	s.mu.Lock()
 	s.comm.roundQuiet = false
@@ -3310,13 +3353,42 @@ func (s *Session) discardBlockedForQuietLocked() {
 // accepted:false. The stable-delegate lease, when the context carries one, is
 // recorded after the lock is released.
 func (s *Session) acceptCommunicateTerminal(ctx context.Context, message, reply, output string, structured any) bool {
+	return s.acceptCommunicateTerminalAs(ctx, message, reply, output, structured, false)
+}
+
+// acceptCommunicateTerminalAs is acceptCommunicateTerminal carrying the call's
+// await-answer verdict: a send_and_await_answer reply is recorded as the
+// terminal capture that pauses the session on its human partner.
+func (s *Session) acceptCommunicateTerminalAs(ctx context.Context, message, reply, output string, structured any, awaitAnswer bool) bool {
 	s.mu.Lock()
+	// A Stop hook blocked an earlier send_and_end_turn this turn; the model then
+	// learned it must stop for its partner. The awaiting call replaces that
+	// blocked reply: a blocked terminal reply was never accepted, so it must not
+	// keep the session from flagging itself Needs you.
+	if s.comm.hasAccepted() && awaitAnswer && s.comm.phase == commBoundaryStopBlocked {
+		s.comm = communicateResult{
+			phase:        commBoundarySettled,
+			updated:      s.comm.updated,
+			awaitAnswer:  true,
+			text:         message,
+			reply:        reply,
+			output:       output,
+			structured:   structured,
+			roundVisible: true,
+		}
+		s.latestReport = s.comm
+		s.mu.Unlock()
+		s.recordDelegateTerminalSeen(ctx)
+		return true
+	}
 	if s.comm.hasAccepted() {
 		s.comm.roundVisible = true
 		s.mu.Unlock()
 		return false
 	}
-	stopPending := s.hasReplyStopHook()
+	// Waiting on a partner's answer bypasses Stop hooks: the turn has not
+	// finished its work, so there is no final reply for a hook to review.
+	stopPending := !awaitAnswer && s.hasReplyStopHook()
 	phase := commBoundarySettled
 	if stopPending {
 		phase = commBoundaryStopPending
@@ -3324,6 +3396,7 @@ func (s *Session) acceptCommunicateTerminal(ctx context.Context, message, reply,
 	s.comm = communicateResult{
 		phase:        phase,
 		updated:      s.comm.updated,
+		awaitAnswer:  awaitAnswer,
 		text:         message,
 		reply:        reply,
 		output:       output,
@@ -3478,6 +3551,10 @@ func (s *Session) communicateContractLine() string {
 	name := s.resultToolName()
 	if name == "" {
 		return ""
+	}
+	if s.canAwaitAnswer() {
+		return fmt.Sprintf(`%s uses required "message" and optional "next" (%q default, %q to stop and wait on your partner's answer, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
+			name, schema.CommunicateNextSendAndEndTurn, schema.CommunicateNextSendAndAwaitAnswer, schema.CommunicateNextSendAndContinue, schema.CommunicateNextLogQuietlyAndEndTurn)
 	}
 	return fmt.Sprintf(`%s uses required "message" and optional "next" (%q default, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
 		name, schema.CommunicateNextSendAndEndTurn, schema.CommunicateNextSendAndContinue, schema.CommunicateNextLogQuietlyAndEndTurn)

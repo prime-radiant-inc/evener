@@ -1646,3 +1646,50 @@ func TestDefToolSearch(t *testing.T) {
 		t.Fatalf("query prop = %#v, want string", queryProp)
 	}
 }
+
+// TestWithCommunicateAwaitAnswerExposesFourthNextValue verifies the
+// human-partner adaptation adds send_and_await_answer to the next enum while
+// leaving the caller's definition (and every other next value) untouched.
+func TestWithCommunicateAwaitAnswerExposesFourthNextValue(t *testing.T) {
+	base := DefCommunicateNamed("communicate")
+	origDesc := base.Description
+	origEnum := slices.Clone(base.Parameters["properties"].(map[string]any)["next"].(map[string]any)["enum"].([]string))
+
+	adapted := WithCommunicateAwaitAnswer(base)
+
+	if base.Description != origDesc {
+		t.Fatalf("WithCommunicateAwaitAnswer mutated caller description")
+	}
+	baseNext := base.Parameters["properties"].(map[string]any)["next"].(map[string]any)
+	if got := baseNext["enum"].([]string); !slices.Equal(got, origEnum) {
+		t.Fatalf("WithCommunicateAwaitAnswer mutated caller enum: %v", got)
+	}
+	if slices.Contains(baseNext["enum"].([]string), CommunicateNextSendAndAwaitAnswer) {
+		t.Fatalf("base definition already exposes %q", CommunicateNextSendAndAwaitAnswer)
+	}
+
+	adaptedNext := adapted.Parameters["properties"].(map[string]any)["next"].(map[string]any)
+	if got := adaptedNext["enum"].([]string); !slices.Equal(got, schema.CommunicateNextValuesWithAwaitAnswer) {
+		t.Errorf("adapted enum = %v, want %v", got, schema.CommunicateNextValuesWithAwaitAnswer)
+	}
+	if !slices.Contains(adaptedNext["enum"].([]string), CommunicateNextSendAndAwaitAnswer) {
+		t.Errorf("adapted enum missing %q", CommunicateNextSendAndAwaitAnswer)
+	}
+	if adaptedNext["default"] != CommunicateNextSendAndEndTurn {
+		t.Errorf("adapted next.default = %v, want %q", adaptedNext["default"], CommunicateNextSendAndEndTurn)
+	}
+	if adapted.Description == origDesc {
+		t.Errorf("adapted description did not change")
+	}
+	if got := adapted.Parameters["additionalProperties"]; got != false {
+		t.Errorf("adapted parameters additionalProperties = %v, want false", got)
+	}
+	if !reflect.DeepEqual(adapted.Parameters["properties"].(map[string]any)["output"], base.Parameters["properties"].(map[string]any)["output"]) {
+		t.Errorf("adapted output schema drifted from base")
+	}
+
+	delegate := WithCommunicateDelegateUpdates(base)
+	if slices.Contains(delegate.Parameters["properties"].(map[string]any)["next"].(map[string]any)["enum"].([]string), CommunicateNextSendAndAwaitAnswer) {
+		t.Errorf("delegate definition exposes %q", CommunicateNextSendAndAwaitAnswer)
+	}
+}

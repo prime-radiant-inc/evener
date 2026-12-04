@@ -1709,6 +1709,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// steering provenance to this session's own turns, never its inherited prefix.
 	steeringProvenance := s.clientMutations.steeringOrigins()
 	restoredState, restoredAskPending, isAskRound := deriveRestoredState(s.history, divergenceTurn, steeringProvenance)
+	// Only a turn that accepted send_and_await_answer (and no later reply)
+	// restores the answer pause; it shares SessionAwaiting with an ask round.
+	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(s.history, s.resultToolName())
+	if awaitingAnswer {
+		restoredState = SessionAwaiting
+	}
 	if isAskRound && len(restoredAskPending) == 0 {
 		s.emit(events.WarningData{Message: "restore: found a pending ask_user round but could not parse any of its questions; the pending-ask holds will not apply this session"})
 	}
@@ -1719,6 +1725,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// replacement of askPending routed through the one helper that
 	// maintains the invariant, restore included.
 	s.setAskPendingLocked(restoredAskPending)
+	if awaitingAnswer {
+		s.awaitingAnswer = true
+		s.awaitingAnswerTurnID = awaitingAnswerTurnID
+	} else {
+		s.clearAwaitingAnswerLocked()
+	}
 	s.mu.Unlock()
 	s.emitSessionStartEnvelope(events.SessionStartData{
 		Profile:           profile.ID(),

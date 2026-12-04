@@ -617,8 +617,8 @@ func retiredResultToolShapeError(toolName, resultToolName string, args map[strin
 	if _, supplied := args["end_turn"]; !supplied {
 		return ""
 	}
-	return fmt.Sprintf("invalid_request: %s no longer takes end_turn; the call was not applied. Pass next=%q (default) to deliver and finish, next=%q for an update while keeping working, or next=%q with a brief wait/ack note to yield quietly.",
-		toolName, tool.CommunicateNextSendAndEndTurn, tool.CommunicateNextSendAndContinue, tool.CommunicateNextLogQuietlyAndEndTurn)
+	return fmt.Sprintf("invalid_request: %s no longer takes end_turn; the call was not applied. Pass next=%q (default) to deliver and finish, next=%q to stop and wait on your partner's answer, next=%q for an update while keeping working, or next=%q with a brief wait/ack note to yield quietly.",
+		toolName, tool.CommunicateNextSendAndEndTurn, tool.CommunicateNextSendAndAwaitAnswer, tool.CommunicateNextSendAndContinue, tool.CommunicateNextLogQuietlyAndEndTurn)
 }
 
 // changeStrings encodes changes as "kind:field:detail" for the telemetry event.

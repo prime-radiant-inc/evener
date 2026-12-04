@@ -1124,7 +1124,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		if t.AskResolution != nil {
 			t.AnswerToTurnIDs = askResolutionTurnIDs(t.AskResolution, activeExecution)
 		} else {
-			t.AnswerToTurnIDs = s.pendingAskTurnIDs()
+			t.AnswerToTurnIDs = appendAnswerTurnIDs(s.pendingAnswerTurnIDs(), s.awaitingAnswerTurnIDValue())
 			if s.clientMutations != nil && msg.ClientMutationID != "" {
 				record := s.clientMutations.snapshot().Journal[msg.ClientMutationID]
 				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, record.AnswerToTurnIDs...)

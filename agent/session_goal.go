@@ -65,6 +65,17 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	inTurn := s.goalInTurn
 	kick := s.kickFunc
 	pendingAsk := len(s.askPending) > 0
+	// An explicit objective is the partner's direction: it answers a
+	// send_and_await_answer pause, so clear that marker and the state it
+	// published.
+	// A genuinely pending question keeps the pause; otherwise the objective
+	// answers it.
+	if !pendingAsk {
+		s.clearAwaitingAnswerLocked()
+		if s.state == SessionAwaiting {
+			s.setStateIfOpenLocked(SessionIdle)
+		}
+	}
 	// A fresh objective never waited on the old goal's dependents: void any
 	// pending hold so the settle cannot suppress this goal's kick with it.
 	s.goalDependentsHeld = false

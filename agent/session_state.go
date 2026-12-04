@@ -23,8 +23,10 @@ const (
 	SessionIdle = appwire.SessionStateIdle
 	// SessionProcessing indicates the session is actively processing.
 	SessionProcessing = appwire.SessionStateActive
-	// SessionAwaiting indicates the session is resting with an unanswered
-	// ask_user question. An ordinary reply or quiet yield rests idle.
+	// SessionAwaiting indicates the session is resting on its human partner:
+	// either an unanswered ask_user question, or a
+	// communicate(next="send_and_await_answer") reply waiting on a free-form
+	// answer or action. An ordinary reply or quiet yield rests idle.
 	// The string must stay byte-equal to appwire.ThreadStatusAwaiting
 	// ("awaiting"): every status pass-through switch on the wire journey
 	// defaults unrecognized strings to idle, so changing this string would
@@ -583,7 +585,7 @@ func (s *Session) finishProcessingAtBoundaryEvents(ctx context.Context, transiti
 // awaiting instead of reporting idle to the live client.
 func (s *Session) finishProcessingAtFailureBoundary(ctx context.Context) {
 	state := SessionIdle
-	if s.askPendingCount() > 0 {
+	if s.askPendingCount() > 0 || s.hasAwaitingAnswer() {
 		state = SessionAwaiting
 	}
 	s.finishProcessingAtBoundary(ctx, state)
@@ -647,7 +649,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
 		state := SessionIdle
-		if len(s.askPending) > 0 {
+		if len(s.askPending) > 0 || s.awaitingAnswer {
 			state = SessionAwaiting
 		}
 		transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
@@ -655,6 +657,10 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		return
 	}
 	state, pending, isAskRound := deriveRestoredState(restoredHistory, divergence, origins)
+	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(restoredHistory, s.resultToolName())
+	if awaitingAnswer {
+		state = SessionAwaiting
+	}
 	transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
 	if transitioned {
 		// The settlement is atomic with the state publication: a no-op
@@ -664,6 +670,12 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// is a re-derivation from the transcript, carrying no raw call
 		// arguments of its own to keep in step with it.
 		s.setAskPendingLocked(pending)
+		if awaitingAnswer {
+			s.awaitingAnswer = true
+			s.awaitingAnswerTurnID = awaitingAnswerTurnID
+		} else {
+			s.clearAwaitingAnswerLocked()
+		}
 	}
 	release(transitioned, turnMS)
 	if transitioned && isAskRound && len(pending) == 0 {
@@ -762,7 +774,7 @@ func (s *Session) isClosingOrClosed() bool {
 func (s *Session) armAwaitingAtSettle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.askPending) > 0 && s.state == SessionIdle && !s.closingOrClosedLocked() {
+	if (len(s.askPending) > 0 || s.awaitingAnswer) && s.state == SessionIdle && !s.closingOrClosedLocked() {
 		s.state = SessionAwaiting
 	}
 }

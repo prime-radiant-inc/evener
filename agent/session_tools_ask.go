@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -69,6 +70,15 @@ func (s *Session) isSubagentSession() bool {
 // interactive root. It gates ask_user.
 func (s *Session) hasHumanPartnerToAsk() bool {
 	return !s.cfg.noOneToAsk() && !s.isSubagentSession()
+}
+
+// canAwaitAnswer reports whether a communicate reply may pause the session for
+// a free-form human answer. Besides a human partner, the process must outlive
+// the turn: a one-shot turn ends the process, so nothing would ever resume on
+// the answer. Fixed for a session's lifetime, keeping the advertised tool list
+// KV-cache invariant.
+func (s *Session) canAwaitAnswer() bool {
+	return s.hasHumanPartnerToAsk() && !s.cfg.TurnEndsProcess
 }
 
 // reportsToParent reports whether this session's communicate messages go to
@@ -221,11 +231,40 @@ func (s *Session) appendAskPendingLocked(parsed []askQuestion, argsJSON []byte, 
 func (s *Session) pendingAskTurnIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.pendingAskTurnIDsLocked()
+}
+
+// pendingAskTurnIDsLocked is pendingAskTurnIDs under the caller's mu.
+func (s *Session) pendingAskTurnIDsLocked() []string {
 	var ids []string
 	for _, question := range s.askPending {
 		ids = appendAnswerTurnIDs(ids, question.TurnID)
 	}
 	return ids
+}
+
+// pendingAnswerTurnIDs lists every turn a user reply answers: the pending ask
+// questions plus the turn whose communicate(next="send_and_await_answer")
+// reply paused the session.
+func (s *Session) pendingAnswerTurnIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := s.pendingAskTurnIDsLocked()
+	return appendAnswerTurnIDs(ids, s.awaitingAnswerTurnID)
+}
+
+// pendingReplayTurnIDs is the identity set a replay or compaction must keep a
+// turn-identifying link for: an answer may resolve either kind of pause.
+func (s *Session) pendingReplayTurnIDs() []string {
+	return s.pendingAnswerTurnIDs()
+}
+
+// awaitingAnswerTurnIDValue samples the paused turn identity under mu, for
+// link builders that cannot hold the lock across their own work.
+func (s *Session) awaitingAnswerTurnIDValue() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.awaitingAnswerTurnID
 }
 
 func appendAnswerTurnIDs(ids []string, more ...string) []string {
@@ -246,6 +285,9 @@ func (s *Session) clearAskPending() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setAskPendingLocked(nil)
+	// The same user act that answers an ask answers a send_and_await_answer
+	// pause; both markers must clear together.
+	s.clearAwaitingAnswerLocked()
 }
 
 func (s *Session) clearAskPendingResolution(resolution *schema.AskResolution) {
@@ -257,6 +299,9 @@ func (s *Session) clearAskPendingResolution(resolution *schema.AskResolution) {
 // A nil resolution is deliberately unfenced. A nonnil empty resolution never
 // falls back to whole-set clearing, even if an invalid record supplied it.
 func (s *Session) clearAskPendingResolutionLocked(resolution *schema.AskResolution) {
+	// Any reply that resolves a pause clears the answer pause too: a fenced
+	// reply resolving newly appended asks must not leave awaitingAnswer set.
+	s.clearAwaitingAnswerLocked()
 	if resolution == nil {
 		s.setAskPendingLocked(nil)
 		return
@@ -706,6 +751,77 @@ func deriveRestoredState(history []schema.Turn, divergenceTurn int, origins map[
 		return SessionAwaiting, pending, true
 	}
 	return SessionIdle, nil, false
+}
+
+// deriveRestoredAwaitingAnswer rebuilds the awaiting-answer pause — and the
+// turn whose reply it answers — from a restored history's tail, so a restored
+// session publishes the same Needs-you state the live one did. It walks
+// backward to the newest decisive entry:
+//
+//   - A user reply, a resolving steer, or a resolving steering-carrier failure
+//     clears the pause (turnResolvesAskBoundary).
+//   - An accepted final reply (TurnAssistant with AcceptedReply, or a delivered
+//     TurnCommunicate that did not await an answer) clears it.
+//   - A completed communicate tool result decides it: the persisted
+//     CommunicateToolState says whether the call ended the turn and awaited a
+//     free-form answer. Its turn identity is the paused turn a later reply
+//     links back to.
+//   - Everything else, including a recorded turn failure, is bookkeeping: a
+//     failed wake leaves the session waiting on the partner, so the scan keeps
+//     going to the pause it rested on.
+func deriveRestoredAwaitingAnswer(history []schema.Turn, resultToolName string) (bool, string) {
+	for i := len(history) - 1; i >= 0; i-- {
+		turn := history[i]
+		if turnResolvesAskBoundary(turn, nil) {
+			return false, ""
+		}
+		switch turn.Kind {
+		case schema.TurnAssistant:
+			if turn.AcceptedReply {
+				return false, ""
+			}
+		case schema.TurnCommunicate:
+			if turn.Communicate == nil || !turn.Communicate.EndTurn {
+				continue
+			}
+			if turn.Communicate.AwaitAnswer {
+				return true, restoredAwaitingTurnID(history, i, turn.TurnID)
+			}
+			return false, ""
+		case schema.TurnToolResults:
+			for _, part := range turn.Message.Content {
+				if part.Kind != llm.ContentToolResult || part.ToolResult == nil || part.ToolResult.IsError {
+					continue
+				}
+				if !apptranscript.IsCommunicateTool(part.ToolResult.Name, resultToolName) {
+					continue
+				}
+				state, ok := schema.DecodeCommunicateToolState(part.ToolResult.ToolState)
+				if !ok || state.Accepted == nil || !*state.Accepted || state.EndTurn == nil || !*state.EndTurn || state.IsQuiet() {
+					continue
+				}
+				if state.IsAwaitAnswer() {
+					return true, restoredAwaitingTurnID(history, i, turn.TurnID)
+				}
+				return false, ""
+			}
+		}
+	}
+	return false, ""
+}
+
+// restoredAwaitingTurnID returns the pause's turn identity, falling back to the
+// nearest preceding assistant turn when a legacy entry recorded none.
+func restoredAwaitingTurnID(history []schema.Turn, i int, turnID string) string {
+	if turnID != "" {
+		return turnID
+	}
+	for j := i - 1; j >= 0; j-- {
+		if history[j].Kind == schema.TurnAssistant && history[j].TurnID != "" {
+			return history[j].TurnID
+		}
+	}
+	return ""
 }
 
 // deriveRestoredAskPending rebuilds the pending-ask SET from a restored

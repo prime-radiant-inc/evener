@@ -447,6 +447,9 @@ func communicateResultEndTurn(paired pairedToolResult) (endTurn *bool, recorded 
 		case schema.CommunicateNextSendAndEndTurn:
 			v := true
 			legacy.EndTurn = &v
+		case schema.CommunicateNextSendAndAwaitAnswer:
+			v := true
+			legacy.EndTurn = &v
 		case schema.CommunicateNextSendAndContinue:
 			v := false
 			legacy.EndTurn = &v

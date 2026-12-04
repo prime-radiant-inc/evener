@@ -1,0 +1,523 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
+)
+
+const awaitAnswerArgs = `{"message":"Which database should I use?","next":"send_and_await_answer"}`
+
+// awaitAnswerCall is the scripted step that stops the turn for a free-form
+// human answer.
+func awaitAnswerCall(id string) func(llm.Request) llm.Response {
+	return func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(rawCommunicateCall(id, awaitAnswerArgs))
+	}
+}
+
+// communicateNextEnum reads the advertised communicate next enum.
+func communicateNextEnum(t *testing.T, s *Session) []string {
+	t.Helper()
+	for _, def := range s.ToolDefinitions() {
+		if def.Name != "communicate" {
+			continue
+		}
+		props, _ := def.Parameters["properties"].(map[string]any)
+		next, _ := props["next"].(map[string]any)
+		enum, _ := next["enum"].([]string)
+		return enum
+	}
+	t.Fatal("communicate not advertised")
+	return nil
+}
+
+// requireAwaiting asserts the session rests in the awaiting state with the
+// awaiting-answer marker set and no pending ask_user question.
+func requireAwaiting(t *testing.T, s *Session) {
+	t.Helper()
+	if got := s.State(); got != SessionAwaiting {
+		t.Fatalf("state = %q, want %q", got, SessionAwaiting)
+	}
+	if !s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = false, want true")
+	}
+	if s.HasPendingAsk() {
+		t.Fatalf("HasPendingAsk() = true, want false")
+	}
+	if got, want := s.WireState(), string(appwire.SessionStateAwaiting); got != want {
+		t.Fatalf("WireState() = %q, want %q", got, want)
+	}
+}
+
+// requireAwaitAnswerToolState asserts the persisted tool verdict for call id.
+func requireAwaitAnswerToolState(t *testing.T, s *Session, id string) {
+	t.Helper()
+	res := communicateToolResult(t, s, id)
+	if res.IsError {
+		t.Fatalf("await-answer call recorded as error: %s", res.Content)
+	}
+	var state schema.CommunicateToolState
+	if err := json.Unmarshal(res.ToolState, &state); err != nil {
+		t.Fatalf("decode tool state: %v", err)
+	}
+	if state.Accepted == nil || !*state.Accepted || state.EndTurn == nil || !*state.EndTurn || !state.IsAwaitAnswer() {
+		t.Fatalf("tool state = %+v, want accepted+end_turn+await_answer", state)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(fmt.Sprint(res.Content)), &out); err != nil {
+		t.Fatalf("decode tool output: %v", err)
+	}
+	if out["next"] != schema.CommunicateNextSendAndAwaitAnswer || out["await_answer"] != true || out["accepted"] != true {
+		t.Fatalf("tool output = %v, want next=%q await_answer=true accepted=true", out, schema.CommunicateNextSendAndAwaitAnswer)
+	}
+}
+
+func TestAwaitAnswerRootTurnEntersAwaiting(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	var stops atomic.Int32
+	installCommunicateStopHook(s, func() string { stops.Add(1); return `{}` })
+
+	evs, mu, done := collectEvents(s)
+	ctx := tripwireCtx(t)
+	if _, err := s.ProcessInput(ctx, "find the connection string", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+	requireAwaitAnswerToolState(t, s, "await")
+	if got := stops.Load(); got != 0 {
+		t.Fatalf("Stop hook calls = %d, want 0 for a send_and_await_answer reply", got)
+	}
+	// The turn ends immediately: the model must not be asked to continue.
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider requests = %d, want 1", got)
+	}
+
+	s.Close()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	var communicates []events.CommunicateData
+	for _, ev := range *evs {
+		if d, ok := ev.Data.(events.CommunicateData); ok && ev.Kind == events.EventCommunicate {
+			communicates = append(communicates, d)
+		}
+	}
+	if len(communicates) != 1 {
+		t.Fatalf("EventCommunicate count = %d, want 1", len(communicates))
+	}
+	if got := communicates[0]; !got.EndTurn || !got.AwaitAnswer || strings.TrimSpace(got.Message) == "" {
+		t.Fatalf("CommunicateData = %+v, want end turn, await answer, non-empty message", got)
+	}
+}
+
+func TestAwaitAnswerExposureGatedOnHumanPartner(t *testing.T) {
+	t.Parallel()
+	child := SessionConfig{}
+	child.spawn.depth = 1
+	child.spawn.parentSessionID = "parent-session"
+	for _, tc := range []struct {
+		name  string
+		cfg   SessionConfig
+		allow bool
+	}{
+		{name: "interactive root", cfg: SessionConfig{}, allow: true},
+		{name: "non-interactive root", cfg: SessionConfig{NonInteractive: true}},
+		{name: "turn-ends-process root", cfg: SessionConfig{TurnEndsProcess: true}},
+		{name: "subagent", cfg: child},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newAskTestSession(t, tc.cfg)
+			enum := communicateNextEnum(t, s)
+			if got := slices.Contains(enum, schema.CommunicateNextSendAndAwaitAnswer); got != tc.allow {
+				t.Fatalf("communicate next enum = %v, want send_and_await_answer exposed=%v", enum, tc.allow)
+			}
+			if !slices.Contains(enum, schema.CommunicateNextSendAndEndTurn) || !slices.Contains(enum, schema.CommunicateNextLogQuietlyAndEndTurn) {
+				t.Fatalf("communicate next enum = %v, lost an existing value", enum)
+			}
+			// The advertised tool list is KV-cache invariant: it must not
+			// change between turns of the same session.
+			if again := communicateNextEnum(t, s); !slices.Equal(enum, again) {
+				t.Fatalf("communicate next enum changed between samples: %v then %v", enum, again)
+			}
+			if tc.allow {
+				return
+			}
+			res := s.reg.ExecuteCall(tripwireCtx(t), execenv.NewLocalExecutionEnvironment(t.TempDir()), rawCommunicateCall("await", awaitAnswerArgs))
+			if !res.IsError {
+				t.Fatalf("direct send_and_await_answer on a session without a human partner succeeded: %+v", res)
+			}
+			if got := s.State(); got == SessionAwaiting || s.AwaitingAnswer() {
+				t.Fatalf("rejected call left state=%q awaiting=%v", got, s.AwaitingAnswer())
+			}
+		})
+	}
+}
+
+func TestAwaitAnswerArgumentValidation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{name: "empty message", args: `{"next":"send_and_await_answer"}`},
+		{name: "blank message", args: `{"message":"   ","next":"send_and_await_answer"}`},
+		{name: "meaningful output", args: `{"message":"Which db?","next":"send_and_await_answer","output":{"data":{"answer":1}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := newFakeAdapter("openai",
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(rawCommunicateCall("await", tc.args))
+				},
+				func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
+			)
+			s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+			if _, err := s.ProcessInput(tripwireCtx(t), "ask", nil); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+			if res := communicateToolResult(t, s, "await"); !res.IsError {
+				t.Fatalf("invalid send_and_await_answer accepted: %s", res.Content)
+			}
+			if s.AwaitingAnswer() || s.State() == SessionAwaiting {
+				t.Fatalf("rejected call left awaiting=%v state=%q", s.AwaitingAnswer(), s.State())
+			}
+		})
+	}
+}
+
+func TestAwaitAnswerBypassesStopHooks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		args     string
+		wantStop int32
+	}{
+		{name: "await answer", args: awaitAnswerArgs, wantStop: 0},
+		{name: "end turn", args: `{"message":"done","next":"send_and_end_turn"}`, wantStop: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(rawCommunicateCall("probe", tc.args))
+			})
+			s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+			var stops atomic.Int32
+			installCommunicateStopHook(s, func() string { stops.Add(1); return `{}` })
+			if _, err := s.ProcessInput(tripwireCtx(t), "go", nil); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+			if got := stops.Load(); got != tc.wantStop {
+				t.Fatalf("Stop hook calls = %d, want %d", got, tc.wantStop)
+			}
+			if tc.wantStop == 0 {
+				requireAwaiting(t, s)
+			}
+		})
+	}
+}
+
+func TestAwaitAnswerSupersedesStopBlockedEndTurn(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(rawCommunicateCall("blocked", `{"message":"first reply","next":"send_and_end_turn"}`))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(rawCommunicateCall("supersede", awaitAnswerArgs))
+		},
+	)
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	var stops atomic.Int32
+	installCommunicateStopHook(s, func() string {
+		if stops.Add(1) == 1 {
+			return `{"decision":"block","reason":"keep working"}`
+		}
+		return `{}`
+	})
+	if _, err := s.ProcessInput(tripwireCtx(t), "go", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+	requireAwaitAnswerToolState(t, s, "supersede")
+	if got := stops.Load(); got != 1 {
+		t.Fatalf("Stop hook calls = %d, want 1 (bypassed on the superseding await-answer)", got)
+	}
+	if got := len(adapter.Requests()); got != 2 {
+		t.Fatalf("provider requests = %d, want 2", got)
+	}
+}
+
+func TestAwaitAnswerNotificationWakeQuietPreserves(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		awaitAnswerCall("await"),
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("quiet", `{"message":"checked the build","next":"log_quietly_and_end_turn"}`)
+		},
+	)
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	enqueueCompletedJobNotification(t, s, "job-1")
+	if _, err := s.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+		t.Fatalf("notification wake: %v", err)
+	}
+	requireAwaiting(t, s)
+}
+
+func TestAwaitAnswerNotificationWakeEndTurnClears(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		awaitAnswerCall("await"),
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("finished after the wake") },
+	)
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	enqueueCompletedJobNotification(t, s, "job-1")
+	if _, err := s.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+		t.Fatalf("notification wake: %v", err)
+	}
+	if s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = true after a terminal reply, want cleared")
+	}
+	if got := s.State(); got != SessionIdle {
+		t.Fatalf("state = %q, want %q", got, SessionIdle)
+	}
+}
+
+func TestAwaitAnswerWokenFailurePublishesSystemError(t *testing.T) {
+	t.Parallel()
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "openai",
+		Responder: func(llm.Request) llm.Response {
+			if calls.Add(1) == 1 {
+				return agenttest.ToolCallResponse(rawCommunicateCall("await", awaitAnswerArgs))
+			}
+			return agenttest.FinalResponse("unexpected")
+		},
+		FaultResponder: func(llm.Request) error {
+			if calls.Load() >= 1 {
+				return errors.New("provider unavailable")
+			}
+			return nil
+		},
+	}
+	c := llm.NewClient()
+	c.Register(adapter)
+	s := newSession(t, withClient(c), withStateDir(t.TempDir()), withConfig(SessionConfig{LLMRetryPolicy: &policy}))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	enqueueCompletedJobNotification(t, s, "job-1")
+	if _, err := s.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err == nil {
+		t.Fatal("woken turn did not fail")
+	}
+	if !s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = false after a failed woken turn, want preserved")
+	}
+	if got := s.WireState(); got != appwire.ThreadStatusSystemError {
+		t.Fatalf("WireState() = %q, want %q", got, appwire.ThreadStatusSystemError)
+	}
+
+	meta, dir := s.Meta(), s.stateDir
+	s.Close()
+	restored := restoreAskSession(t, meta, dir)
+	if !restored.AwaitingAnswer() {
+		t.Fatalf("restored AwaitingAnswer() = false, want preserved across a failed turn")
+	}
+	if got := restored.WireState(); got != appwire.ThreadStatusSystemError {
+		t.Fatalf("restored WireState() = %q, want %q", got, appwire.ThreadStatusSystemError)
+	}
+}
+
+func TestAwaitAnswerRestoreBackwardWalk(t *testing.T) {
+	t.Parallel()
+	s, dir := newAskStateSession(t, awaitAnswerCall("await"))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	meta := s.Meta()
+	s.Close()
+	restored := restoreAskSession(t, meta, dir)
+	requireAwaiting(t, restored)
+
+	// A second restore walks the same transcript again; the backward walk must
+	// stay deterministic and keep the paused turn identity.
+	meta2, dir2 := restored.Meta(), restored.stateDir
+	restored.Close()
+	restored2 := restoreAskSession(t, meta2, dir2)
+	requireAwaiting(t, restored2)
+	if got, want := restored2.pendingAnswerTurnIDs(), restored2.pendingReplayTurnIDs(); !slices.Equal(got, want) || len(got) == 0 {
+		t.Fatalf("pendingAnswerTurnIDs = %v, pendingReplayTurnIDs = %v; want a non-empty shared paused turn", got, want)
+	}
+}
+
+func TestAwaitAnswerCompactionPreserves(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	if err := s.Compact(tripwireCtx(t)); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	requireAwaiting(t, s)
+	if len(s.pendingReplayTurnIDs()) == 0 {
+		t.Fatalf("compaction dropped the paused turn identity")
+	}
+}
+
+func TestAwaitAnswerClearedByUserInputAndAnsweredTurnLink(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider requests after the awaiting turn = %d, want 1", got)
+	}
+
+	awaitTurnID := ""
+	for _, turn := range transcriptTurnsOf(t, s) {
+		if turn.Kind == schema.TurnCommunicate {
+			awaitTurnID = turn.TurnID
+		}
+	}
+	if awaitTurnID == "" {
+		t.Fatal("no TurnCommunicate recorded for the await-answer reply")
+	}
+
+	adapter.script.Reset([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("using postgres") },
+	})
+	if _, err := s.ProcessInput(tripwireCtx(t), "use postgres", nil); err != nil {
+		for _, turn := range transcriptTurnsOf(t, s) {
+			for _, part := range turn.Message.Content {
+				if part.ToolResult != nil && part.ToolResult.IsError {
+					t.Logf("failed tool result %q: %v", part.ToolResult.Name, part.ToolResult.Content)
+				}
+			}
+		}
+		t.Fatalf("answer input: %v", err)
+	}
+	if s.AwaitingAnswer() || s.State() != SessionIdle {
+		t.Fatalf("awaiting=%v state=%q after user input, want cleared and idle", s.AwaitingAnswer(), s.State())
+	}
+	var answerTurn schema.Turn
+	for _, turn := range transcriptTurnsOf(t, s) {
+		if turn.Kind == schema.TurnUserInput && strings.Contains(turn.Message.Text(), "use postgres") {
+			answerTurn = turn
+		}
+	}
+	if answerTurn.TurnID == "" {
+		t.Fatal("no user-input turn recorded for the answer")
+	}
+	if !slices.Contains(answerTurn.AnswerToTurnIDs, awaitTurnID) {
+		t.Fatalf("AnswerToTurnIDs = %v, want the paused turn %q", answerTurn.AnswerToTurnIDs, awaitTurnID)
+	}
+}
+
+func TestAwaitAnswerSetGoalClearsAwaiting(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	if _, err := s.SetGoal(tripwireCtx(t), "keep working on the migration"); err != nil {
+		t.Fatalf("SetGoal: %v", err)
+	}
+	if s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = true after SetGoal, want cleared")
+	}
+	if got := s.State(); got == SessionAwaiting {
+		t.Fatalf("state = %q after SetGoal, want not awaiting", got)
+	}
+}
+
+func TestAwaitAnswerHumanNotePreservesAndAskClearClears(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	if _, err := s.SetHumanNote("note-1", "watch the ingest path"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	if !s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = false after a human-note steer, want preserved")
+	}
+
+	// A human-note steer does not resolve the pause.
+	s.clearAskPendingForResolvingSteer(schema.Turn{SteeringSource: events.SteeringSourceUser, SteeringKind: events.SteeringKindHumanNote})
+	if !s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = false after a human-note steer, want preserved")
+	}
+
+	// A resolving steer goes through the ask-clearing helper; clearing
+	// askPending must clear the awaiting-answer marker with it.
+	s.clearAskPendingForResolvingSteer(schema.Turn{SteeringSource: events.SteeringSourceUser})
+	if s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = true after resolving-steer clearing, want cleared")
+	}
+}
+
+func TestAwaitAnswerConcurrentSampling(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() { defer wg.Done(); s.AwaitingAnswer() }()
+		go func() { defer wg.Done(); s.Meta() }()
+	}
+	wg.Wait()
+	if !s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = false after concurrent sampling")
+	}
+}

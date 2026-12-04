@@ -373,6 +373,11 @@ type drainInputs struct {
 	QueuedCommands       int
 	NotificationsPending bool
 	Awaiting             bool
+	// AwaitingAnswer reports the communicate send_and_await_answer pause. It
+	// skips autonomous work (goal continuation, deferred continuation) but,
+	// unlike an ask pause, leaves external wakes and queued user work live: the
+	// session still needs to hear that the work it is waiting on finished.
+	AwaitingAnswer bool
 	// QueuedCarrier reports that the queued entry is the steering carrier
 	// claimSteeringCarrierInput synthesized for user steering the turn that
 	// just ran left undelivered -- a queue drained as steering after the
@@ -442,7 +447,7 @@ const (
 // notification preempts, so the resulting turn depends on the (side-effectful)
 // fold result.
 func selectDrainNextAction(in drainInputs) (action drainAction, skipGoalGate bool) {
-	skipGoalGate = in.RanKind == EntryNotification || in.HaveDeferredCont || in.Awaiting || in.SteeringParked
+	skipGoalGate = in.RanKind == EntryNotification || in.HaveDeferredCont || in.Awaiting || in.AwaitingAnswer || in.SteeringParked
 	queued := strings.TrimSpace(in.QueuedText) != "" || in.QueuedImages > 0 || in.QueuedFiles > 0 || in.QueuedSkills > 0 || in.QueuedCommands > 0 || in.QueuedCarrier
 	if in.Awaiting {
 		if queued {
@@ -465,7 +470,7 @@ func selectDrainNextAction(in drainInputs) (action drainAction, skipGoalGate boo
 		return runNotification, skipGoalGate
 	case !skipGoalGate:
 		return armGoalGate, skipGoalGate
-	case in.HaveDeferredCont:
+	case in.HaveDeferredCont && !in.AwaitingAnswer:
 		return runDeferredContInline, skipGoalGate
 	default:
 		return goIdle, skipGoalGate
@@ -960,6 +965,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			QueuedCommands:       len(queued.CommandNames),
 			NotificationsPending: notificationsPending,
 			Awaiting:             awaiting,
+			AwaitingAnswer:       s.hasAwaitingAnswer(),
 			QueuedCarrier:        queued.SteeringCarrier,
 			SteeringParked:       s.steeringParkedNow(),
 			HookStoppedInput:     hookStoppedInput,
@@ -1034,7 +1040,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// the continuation's acceptance drains steering, and the parked steer
 		// belongs to the carrier the next external wake runs; the goal is
 		// untouched in the store and the settle after that carrier kicks it.
-		if !awaiting && haveDeferredCont && !hookStoppedInput && !s.steeringParkedNow() {
+		if !awaiting && !s.hasAwaitingAnswer() && haveDeferredCont && !hookStoppedInput && !s.steeringParkedNow() {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the
@@ -2246,7 +2252,7 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 // failed once still accepts the next record, and whether that is right for
 // every producer is the audit in #1181, not this path's rule to settle.
 func (s *Session) appendUserInputTurnRefusingPoison(turn schema.Turn) error {
-	turn.AnswerToTurnIDs = s.pendingAskTurnIDs()
+	turn.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
 	err := s.appendTurnAfterTranscriptWrite(
 		turn,
 		func() error { return s.writeTranscriptSyncedLocked(turn) },

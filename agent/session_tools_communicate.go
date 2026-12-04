@@ -83,6 +83,12 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 		resultToolDef = existing.Definition
 		resultToolDef.Name = resultToolName
 	}
+	if deps.canAwaitAnswer != nil && deps.canAwaitAnswer() {
+		// The registry's copy validates the model's arguments, so it must
+		// advertise send_and_await_answer too; the tool-definition rebuild
+		// adapts the same value idempotently.
+		resultToolDef = tool.WithCommunicateAwaitAnswer(resultToolDef)
+	}
 	_, defaultEnvelope := unboundDefaultCommunicateEnvelope(resultToolDef, deps.communicateOutputBound)
 	structuredRequired := !defaultEnvelope
 	if err := reg.Register(tool.RegisteredTool{
@@ -96,7 +102,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				return nil, err
 			}
 			if _, hasLegacy := args["end_turn"]; hasLegacy {
-				return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_continue", or "log_quietly_and_end_turn")`)
+				return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_await_answer", "send_and_continue", or "log_quietly_and_end_turn")`)
 			}
 			next := tool.CommunicateNextSendAndEndTurn
 			if rawNext, ok := args["next"]; ok && rawNext != nil {
@@ -109,7 +115,11 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 					next = s
 				}
 			}
-			if !slices.Contains(schema.CommunicateNextValues, next) {
+			canAwaitAnswer := deps.canAwaitAnswer != nil && deps.canAwaitAnswer()
+			if next == tool.CommunicateNextSendAndAwaitAnswer && !canAwaitAnswer {
+				return nil, errors.New(`communicate with next="send_and_await_answer" needs a human partner to answer; this session has none`)
+			}
+			if !slices.Contains(schema.CommunicateNextValuesWithAwaitAnswer, next) {
 				return nil, fmt.Errorf("unknown communicate next value %q", next)
 			}
 			message := ""
@@ -162,8 +172,12 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			if message == "" {
 				return nil, fmt.Errorf("communicate with next=%q requires a non-empty message", next)
 			}
-			endTurn := next == tool.CommunicateNextSendAndEndTurn
-			if endTurn && structuredRequired && !outputPresent {
+			awaitAnswer := next == tool.CommunicateNextSendAndAwaitAnswer
+			if awaitAnswer && meaningfulOutput {
+				return nil, errors.New(`communicate with next="send_and_await_answer" does not accept output`)
+			}
+			endTurn := next == tool.CommunicateNextSendAndEndTurn || awaitAnswer
+			if next == tool.CommunicateNextSendAndEndTurn && structuredRequired && !outputPresent {
 				return nil, errors.New("communicate requires output on a final reply with a result schema or allowed decisions")
 			}
 			effectiveOutput := originalOutput
@@ -180,9 +194,10 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			}
 
 			if err := deps.deliverCommunicate(events.CommunicateData{
-				CallID:  callIDFromContext(ctx),
-				EndTurn: endTurn,
-				Message: message,
+				CallID:      callIDFromContext(ctx),
+				EndTurn:     endTurn,
+				AwaitAnswer: awaitAnswer,
+				Message:     message,
 			}); err != nil {
 				// The transcript refused the entry (a poisoned or closed
 				// writer, or a served session failing closed): nothing
@@ -221,7 +236,15 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 						capturedOutput = json.RawMessage(`null`)
 					}
 				}
-				accepted = deps.setCommunicateTerminal(ctx, message, resultText, structuredText, capturedOutput)
+				if awaitAnswer {
+					if deps.setCommunicateTerminalAwaitAnswer != nil {
+						accepted = deps.setCommunicateTerminalAwaitAnswer(ctx, message, resultText, structuredText, capturedOutput, true)
+					} else if deps.setCommunicateTerminal != nil {
+						accepted = deps.setCommunicateTerminal(ctx, message, resultText, structuredText, capturedOutput)
+					}
+				} else if deps.setCommunicateTerminal != nil {
+					accepted = deps.setCommunicateTerminal(ctx, message, resultText, structuredText, capturedOutput)
+				}
 			}
 
 			resp := map[string]any{
@@ -235,6 +258,9 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 					resp["reason"] = update.Reason
 				}
 			}
+			if awaitAnswer {
+				resp["await_answer"] = true
+			}
 			if endTurn && deps.runningJobIDs != nil {
 				if ids := deps.runningJobIDs(); len(ids) > 0 {
 					resp["warning"] = runningJobsEndTurnWarning(ids, deps.turnEndsProcess)
@@ -244,10 +270,14 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			// Durable acceptance evidence belongs in typed state, not display
 			// output: the registry may truncate the latter before transcript
 			// persistence. The result remains linked to this call by ToolCallID.
-			return tool.StateResult{Output: string(b), State: communicateEndState{
+			state := communicateEndState{
 				Accepted: &accepted, EndTurn: &endTurn,
-				BoundaryPending: accepted && endTurn && deps.communicateStopPending != nil && deps.communicateStopPending(),
-			}}, nil
+				BoundaryPending: accepted && endTurn && !awaitAnswer && deps.communicateStopPending != nil && deps.communicateStopPending(),
+			}
+			if awaitAnswer {
+				state.AwaitAnswer = &accepted
+			}
+			return tool.StateResult{Output: string(b), State: state}, nil
 		},
 	}); err != nil {
 		if resultToolName != tool.DefaultResultToolName {

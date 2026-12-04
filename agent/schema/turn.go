@@ -14,6 +14,7 @@ import (
 // CommunicateNext values select what happens after a communicate call.
 const (
 	CommunicateNextSendAndEndTurn       = "send_and_end_turn"
+	CommunicateNextSendAndAwaitAnswer   = "send_and_await_answer"
 	CommunicateNextSendAndContinue      = "send_and_continue"
 	CommunicateNextLogQuietlyAndEndTurn = "log_quietly_and_end_turn"
 )
@@ -27,6 +28,16 @@ func NormalizeQuietNote(text string) string {
 // CommunicateNextValues lists all valid values of the communicate next enum.
 var CommunicateNextValues = []string{
 	CommunicateNextSendAndEndTurn,
+	CommunicateNextSendAndContinue,
+	CommunicateNextLogQuietlyAndEndTurn,
+}
+
+// CommunicateNextValuesWithAwaitAnswer lists every valid next value for a
+// session with a human partner to ask: the base values plus
+// send_and_await_answer, which ends the turn flagged for their answer.
+var CommunicateNextValuesWithAwaitAnswer = []string{
+	CommunicateNextSendAndEndTurn,
+	CommunicateNextSendAndAwaitAnswer,
 	CommunicateNextSendAndContinue,
 	CommunicateNextLogQuietlyAndEndTurn,
 }
@@ -48,6 +59,8 @@ func CommunicateArgsOutcome(raw json.RawMessage) (endTurn, quiet, ok bool) {
 	switch strings.TrimSpace(args.Next) {
 	case CommunicateNextLogQuietlyAndEndTurn:
 		return false, true, true
+	case CommunicateNextSendAndAwaitAnswer:
+		return true, false, true
 	case CommunicateNextSendAndContinue:
 		return false, false, true
 	case CommunicateNextSendAndEndTurn:
@@ -62,9 +75,25 @@ func CommunicateArgsOutcome(raw json.RawMessage) (endTurn, quiet, ok bool) {
 	}
 }
 
+// CommunicateArgsAwaitAnswer reports whether a communicate tool call's
+// arguments asked the session to wait for a free-form human answer.
+func CommunicateArgsAwaitAnswer(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var args struct {
+		Next string `json:"next"`
+	}
+	if json.Unmarshal(raw, &args) != nil {
+		return false
+	}
+	return strings.TrimSpace(args.Next) == CommunicateNextSendAndAwaitAnswer
+}
+
 // CommunicateToolState records the tool verdict independently of display output.
 type CommunicateToolState struct {
 	Accepted        *bool  `json:"communicate_accepted,omitempty"`
+	AwaitAnswer     *bool  `json:"communicate_await_answer,omitempty"`
 	EndTurn         *bool  `json:"communicate_end_turn,omitempty"`
 	Quiet           *bool  `json:"communicate_quiet,omitempty"`
 	QuietNote       string `json:"communicate_quiet_note,omitempty"`
@@ -82,6 +111,12 @@ func DecodeCommunicateToolState(raw json.RawMessage) (CommunicateToolState, bool
 // IsQuiet reports whether the tool yielded without replying.
 func (s CommunicateToolState) IsQuiet() bool {
 	return s.Quiet != nil && *s.Quiet
+}
+
+// IsAwaitAnswer reports whether the tool call ended the turn waiting on a
+// free-form human answer.
+func (s CommunicateToolState) IsAwaitAnswer() bool {
+	return s.AwaitAnswer != nil && *s.AwaitAnswer
 }
 
 // IsQuietCommunicateState reports typed evidence of a quiet yield.
@@ -297,9 +332,10 @@ type TurnCompletionInfo struct {
 // It mirrors events.CommunicateData deliberately rather than reusing it: this
 // shape is persisted transcript data and must stay stable on its own.
 type CommunicateInfo struct {
-	CallID  string `json:"call_id,omitempty"`
-	EndTurn bool   `json:"end_turn"`
-	Message string `json:"message"`
+	CallID      string `json:"call_id,omitempty"`
+	EndTurn     bool   `json:"end_turn"`
+	AwaitAnswer bool   `json:"await_answer,omitempty"`
+	Message     string `json:"message"`
 	// EndReason is retained for replay of historical communicate entries.
 	EndReason string `json:"end_reason,omitempty"`
 }

@@ -146,6 +146,7 @@ func TestCommunicateArgsOutcome(t *testing.T) {
 		{name: "omitted_defaults_send_and_end_turn", raw: `{"message":"hi"}`, wantEndTurn: true, wantOK: true},
 		{name: "explicit_send_and_end_turn", raw: `{"message":"hi","next":"send_and_end_turn"}`, wantEndTurn: true, wantOK: true},
 		{name: "send_and_continue", raw: `{"message":"hi","next":"send_and_continue"}`, wantOK: true},
+		{name: "send_and_await_answer", raw: `{"message":"hi","next":"send_and_await_answer"}`, wantEndTurn: true, wantOK: true},
 		{name: "log_quietly_and_end_turn", raw: `{"message":"waiting","next":"log_quietly_and_end_turn"}`, wantQuiet: true, wantOK: true},
 		{name: "legacy_end_turn_true", raw: `{"end_turn":true}`, wantEndTurn: true, wantOK: true},
 		{name: "legacy_end_turn_false", raw: `{"end_turn":false}`, wantOK: true},
@@ -155,6 +156,46 @@ func TestCommunicateArgsOutcome(t *testing.T) {
 			t.Errorf("%s: got (endTurn=%v quiet=%v ok=%v), want (%v, %v, %v)",
 				tc.name, endTurn, quiet, ok, tc.wantEndTurn, tc.wantQuiet, tc.wantOK)
 		}
+	}
+}
+
+func TestCommunicateArgsAwaitAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "empty", raw: ``, want: false},
+		{name: "malformed", raw: `{not json`, want: false},
+		{name: "omitted", raw: `{"message":"hi"}`, want: false},
+		{name: "send_and_end_turn", raw: `{"message":"hi","next":"send_and_end_turn"}`, want: false},
+		{name: "send_and_continue", raw: `{"message":"hi","next":"send_and_continue"}`, want: false},
+		{name: "log_quietly_and_end_turn", raw: `{"message":"waiting","next":"log_quietly_and_end_turn"}`, want: false},
+		{name: "send_and_await_answer", raw: `{"message":"Which db?","next":"send_and_await_answer"}`, want: true},
+		{name: "padded_send_and_await_answer", raw: `{"message":"Which db?","next":" send_and_await_answer "}`, want: true},
+	} {
+		if got := CommunicateArgsAwaitAnswer(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("%s: CommunicateArgsAwaitAnswer = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCommunicateToolStateIsAwaitAnswer(t *testing.T) {
+	t.Parallel()
+	tr := true
+	fa := false
+	if got := (CommunicateToolState{}).IsAwaitAnswer(); got {
+		t.Errorf("zero state IsAwaitAnswer = true, want false")
+	}
+	if got := (CommunicateToolState{Quiet: &tr}).IsAwaitAnswer(); got {
+		t.Errorf("quiet-only state IsAwaitAnswer = true, want false")
+	}
+	if got := (CommunicateToolState{AwaitAnswer: &fa}).IsAwaitAnswer(); got {
+		t.Errorf("explicit false IsAwaitAnswer = true, want false")
+	}
+	if got := (CommunicateToolState{AwaitAnswer: &tr}).IsAwaitAnswer(); !got {
+		t.Errorf("explicit true IsAwaitAnswer = false, want true")
 	}
 }
 
