@@ -200,3 +200,65 @@ func daemonThreadNices(t *testing.T, pid int) []int {
 	}
 	return nices
 }
+
+// spawnNiceInitialThreadMarkerEnv hands the re-executed probe its marker path.
+// Not EVENER_*: hubtestenv.Redirect clears product variables, and a probe that
+// lost its marker would assert nothing.
+const spawnNiceInitialThreadMarkerEnv = "HUB_PROBE_SPAWN_NICE_INITIAL_THREAD"
+
+// TestStartDaemonWithNiceLeavesTheInitialThreadUntouched pins the scheduling
+// race that puts the daemon-launch goroutine on the process's initial thread,
+// the one whose tid equals the pid. Raising and retiring that thread would
+// wedge the runtime's unexitable main thread at the daemon's niceness and
+// report the hub process itself as lowered, so the launch must leave the
+// initial thread untouched. The parent re-executes this test as the child's
+// only test with GOMAXPROCS=1, so the blocked launcher hands its thread to
+// the probe goroutine and no other machine can steal it; the probe then
+// drives the real launch from the initial thread and asserts the raised
+// launcher is never that thread, the hub process keeps its own niceness, and
+// the daemon still inherits the configured one.
+func TestStartDaemonWithNiceLeavesTheInitialThreadUntouched(t *testing.T) {
+	if marker := os.Getenv(spawnNiceInitialThreadMarkerEnv); marker == "" {
+		probe := filepath.Join(t.TempDir(), "initial-thread")
+		out, err := reexecSelf(t, "^TestStartDaemonWithNiceLeavesTheInitialThreadUntouched$",
+			spawnNiceInitialThreadMarkerEnv+"="+probe,
+			"GOMAXPROCS=1",
+		)
+		if err != nil {
+			t.Fatalf("launch from the initial thread failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(probe); err != nil {
+			t.Fatalf("the re-executed probe never reached its body: %v\n%s", err, out)
+		}
+		return
+	} else if err := os.WriteFile(marker, []byte("ran\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if tid := syscall.Gettid(); tid != os.Getpid() {
+		t.Fatalf("the probe could not run on the initial thread (tid %d)", tid)
+	}
+	target := raisableNice(t, 5)
+	hubNice := processNice(t, os.Getpid())
+	var hubLog bytes.Buffer
+	var raisedTid int
+	daemon, err := startDaemonWithNice(target, &hubLog, func() (int, int, error) {
+		raisedTid = syscall.Gettid()
+		return startDaemonNiceChildProcess()
+	})
+	if err != nil {
+		t.Fatalf("start daemon: %v", err)
+	}
+	reapFakeDaemon(t, daemon)
+	if raisedTid == os.Getpid() {
+		t.Fatalf("the raised launcher is the initial thread (tid %d)", raisedTid)
+	}
+	if got := processNice(t, os.Getpid()); got != hubNice {
+		t.Fatalf("launching raised the hub process from %d to %d", hubNice, got)
+	}
+	if got := processNice(t, daemon); got != target {
+		t.Fatalf("daemon nice = %d, want the applied %d (hub log: %q)", got, target, hubLog.String())
+	}
+	if hubLog.Len() != 0 {
+		t.Fatalf("startDaemonWithNice logged on success: %q", hubLog.String())
+	}
+}
