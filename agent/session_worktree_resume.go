@@ -84,16 +84,25 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	// the restore root... with a notice").
 	notice := func(reason string) {
 		if restoreRoot != "" {
-			next, err := reroot(restoreRoot)
-			// A refused re-root hands back no environment: the session stays on
-			// its prior, confined env rather than landing at the restore root
-			// unconfined, and the notice must not claim it landed there.
-			if next != nil {
-				s.env = next
-				reason += "; resuming at " + restoreRoot
-			}
-			if err != nil {
-				s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
+			// A restore root that is gone cannot host the session: re-rooting there
+			// would leave every shell command with a working directory that does
+			// not exist. Keep the caller's launch environment, which the resume
+			// deliberately built, and say where the session stayed.
+			if info, err := os.Stat(restoreRoot); err != nil || !info.IsDir() {
+				reason += fmt.Sprintf("; staying in %s because the recorded restore root %s is gone",
+					local.WorkingDirectory(), restoreRoot)
+			} else {
+				next, err := reroot(restoreRoot)
+				// A refused re-root hands back no environment: the session stays on
+				// its prior, confined env rather than landing at the restore root
+				// unconfined, and the notice must not claim it landed there.
+				if next != nil {
+					s.env = next
+					reason += "; resuming at " + restoreRoot
+				}
+				if err != nil {
+					s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
+				}
 			}
 		}
 		// Buffered, not emitted directly: this runs before initSessionState

@@ -49,6 +49,26 @@ func Locate(stateBase, selector string) (Paths, error) {
 	return locateAcrossBuckets(buckets, stateRoot, sel)
 }
 
+// LocateAll returns every project bucket directory that can restore the bare
+// session ID, in bucket order. It shares Locate's enumeration and symlink
+// policy, and matches the session metadata instead of the transcript: restore
+// recreates a missing transcript, so metadata is the durable marker of a
+// resumable session. A caller that must render its own ambiguity message uses
+// it instead of parsing Locate's error, whose proj:<project-id>:<sid> hint does
+// not fit a bare-ID caller.
+func LocateAll(stateBase, sessionID string) ([]string, error) {
+	buckets, _, err := resolveBuckets(stateBase)
+	if err != nil {
+		return nil, err
+	}
+	found := bucketsHolding(buckets, sessionID, sessionResumableInBucket)
+	dirs := make([]string, 0, len(found))
+	for _, b := range found {
+		dirs = append(dirs, b.dir)
+	}
+	return dirs, nil
+}
+
 // locateInBucket resolves a proj:<project-id>:<sid> selector to its named
 // bucket. A project id that names no enumerated bucket is an explicit
 // not-found error carrying the state root and the scan breadth — never a
@@ -77,12 +97,7 @@ func bucketByProjectID(buckets []bucket, projectID string) (bucket, bool) {
 // locateAcrossBuckets resolves a bare <sid> (or local:<sid>) by searching every
 // bucket; a sid present in more than one bucket is reported as ambiguous.
 func locateAcrossBuckets(buckets []bucket, stateRoot string, sel selector) (Paths, error) {
-	var found []bucket
-	for _, b := range buckets {
-		if sessionInBucket(b, sel.sid) {
-			found = append(found, b)
-		}
-	}
+	found := bucketsHolding(buckets, sel.sid, sessionInBucket)
 	switch len(found) {
 	case 0:
 		return Paths{}, fmt.Errorf("session %s not found %s", sel.sid, scannedUnder(stateRoot, len(buckets)))
@@ -97,6 +112,18 @@ func locateAcrossBuckets(buckets []bucket, stateRoot string, sel selector) (Path
 		return Paths{}, fmt.Errorf("session %s is ambiguous across %d buckets: %s (disambiguate with proj:<project-id>:%s)",
 			sel.sid, len(found), strings.Join(projectIDs, ", "), sel.sid)
 	}
+}
+
+// bucketsHolding returns the buckets whose session marker satisfies holds, in
+// bucket order.
+func bucketsHolding(buckets []bucket, sid string, holds func(bucket, string) bool) []bucket {
+	var found []bucket
+	for _, b := range buckets {
+		if holds(b, sid) {
+			found = append(found, b)
+		}
+	}
+	return found
 }
 
 // resolveBuckets returns the project buckets a selector can resolve into, plus
@@ -216,6 +243,16 @@ func sessionInBucket(b bucket, sid string) bool {
 		return false
 	}
 	return fileExists(schema.SessionTranscriptPath(b.dir, sid))
+}
+
+// sessionResumableInBucket reports whether the bucket holds the metadata a
+// restore needs. A session whose transcript is gone still restores from this
+// metadata into empty history, so a resume sweep must find it.
+func sessionResumableInBucket(b bucket, sid string) bool {
+	if identifier.ValidateSessionID(sid) != nil {
+		return false
+	}
+	return fileExists(schema.SessionMetaPath(b.dir, sid))
 }
 
 func isDir(path string) bool {

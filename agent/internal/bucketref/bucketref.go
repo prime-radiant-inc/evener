@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"primeradiant.com/evener/identifier"
 )
@@ -81,7 +82,7 @@ func EnumerateBuckets(projects string, opts ...func(*Options)) ([]Bucket, error)
 	for _, opt := range opts {
 		opt(&o)
 	}
-	matches, err := o.glob(filepath.Join(projects, "*"))
+	matches, err := o.glob(filepath.Join(escapeGlobPath(projects), "*"))
 	if err != nil {
 		return nil, fmt.Errorf("glob project buckets: %w", err)
 	}
@@ -113,6 +114,23 @@ func EnumerateBuckets(projects string, opts ...func(*Options)) ([]Bucket, error)
 		buckets = append(buckets, Bucket{Dir: m, ProjectID: filepath.Base(m)})
 	}
 	return buckets, nil
+}
+
+// escapeGlobPath escapes the glob metacharacters in a literal directory path,
+// so a state home named like a pattern (for example "Evener [local]") is
+// listed as itself instead of matched as one. Backslash escaping is the glob
+// syntax on every platform Evener ships: Linux and Darwin.
+func escapeGlobPath(path string) string {
+	var b strings.Builder
+	b.Grow(len(path))
+	for i := 0; i < len(path); i++ {
+		switch path[i] {
+		case '\\', '*', '?', '[', ']':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(path[i])
+	}
+	return b.String()
 }
 
 // RefFor builds the transcript ref: proj:<project-id>:<sid> for a project

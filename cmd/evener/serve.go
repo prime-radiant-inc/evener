@@ -515,9 +515,23 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if err != nil {
 			return fmt.Errorf("cannot determine working directory: %w", err)
 		}
+	} else if !filepath.IsAbs(wd) {
+		// The environment's directory is snapshotted as the session's home, so a
+		// relative --dir would be saved verbatim and no later resume could adopt
+		// it. Anchor it to the directory the command was launched from.
+		launchDir, err := deps.getwd()
+		if err != nil {
+			return fmt.Errorf("cannot determine working directory: %w", err)
+		}
+		wd = filepath.Join(launchDir, wd)
 	}
-	if deps.reclaimScratch != nil {
-		deps.reclaimScratch(wd)
+	// The caller's directory is only the fallback: a resume that selects a
+	// different workspace must sweep that one alone, once.
+	callerWd := wd
+	reclaimScratch := func(dir string) {
+		if deps.reclaimScratch != nil {
+			deps.reclaimScratch(dir)
+		}
 	}
 	seedMarketplaces := deps.seedMarketplaces
 	if seedMarketplaces == nil {
@@ -540,6 +554,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if sd == "" {
 		sd = envvars.EVENERStateDir.Getenv()
 	}
+	stateDirExplicit := sd != ""
 	if sd == "" {
 		var err error
 		project, sd, err = cmdutil.DefaultProjectStateDir(wd)
@@ -557,10 +572,17 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	resuming := *lf.resume != "" || *lf.resumeLast
 	var resumedMeta schema.SessionMeta
 	if resuming {
-		var metaErr error
-		resumedMeta, metaErr = deps.resolveMeta(sd, *lf.resume, *lf.resumeLast)
+		resolution, metaErr := resolveResumeBucketAndMeta(deps.resolveMeta, sd, *lf.resume, *lf.resumeLast,
+			*lf.resume != "" && !*lf.resumeLast && !stateDirExplicit)
 		if metaErr != nil {
+			reclaimScratch(callerWd)
 			return metaErr
+		}
+		resumedMeta, sd = resolution.meta, resolution.stateDir
+		wd, project, err = adoptResumedWorkingDir(resolution, *lf.workDir, wd, project)
+		if err != nil {
+			reclaimScratch(callerWd)
+			return err
 		}
 		// An implicit --resume-last that lands on a delegate resolves to the
 		// newest resumable root, so a recently-touched delegate does not make it
@@ -573,9 +595,11 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		// Refuse a bare delegate resume before any session is reserved (#4442);
 		// refuseBareDelegateResume carries the rationale.
 		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
+			reclaimScratch(callerWd)
 			return err
 		}
 	}
+	reclaimScratch(wd)
 	var modelRef cmdutil.ModelRef
 	if resuming {
 		modelRef, err = cmdutil.ResolveResumeModelRef(*lf.model, envvars.EVENERModel.Getenv(), resumedMeta.ProfileID, resumedMeta.Model)

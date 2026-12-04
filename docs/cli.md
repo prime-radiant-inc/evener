@@ -59,6 +59,8 @@ evener --resume-with SESSION_ID --timeout 2m 'Review the earlier findings indepe
 
 Replace `SESSION_ID` with an ID from the listing; `--list-sessions` prints each session's saved `provider/model`. `--resume` continues the saved session and reuses its saved `provider/model` when `--model` is omitted; `--resume-with` creates a new session using the old context. `--resume-last` selects the most recent session. Use explicit IDs in scripts to avoid resuming unrelated work. Plugin selection cannot be changed with `--resume` or `--resume-last`; `--ask-responder` cannot be combined with any resume mode.
 
+When neither `--state-dir` nor `EVENER_STATE_DIR` is set, `--resume SESSION_ID` looks in the current directory's project bucket first, then searches sibling project buckets under the state home. A single match continues in the session's recorded home directory, which is its pre-worktree root for a worktree session; pass `--dir` to run in a different directory, which leaves the session's saved state in the bucket it was resumed from and makes the hub label it by the directory it runs in. A session whose worktree still exists re-enters that worktree at startup, and tools run there whichever directory the resume started from. A session saved in more than one bucket is refused, and `--state-dir` chooses one. `--resume-last` and `--resume-with` never leave the current project bucket.
+
 ## Commands
 
 Each command owns its flags. Run `evener COMMAND --help` before scripting a subcommand; one-shot options are not universal options.
@@ -203,7 +205,7 @@ runtime meaning across flags.
 | `--system-prompt` | `""` | path to a custom system prompt file, replacing only the persona block of the system prompt; tool documentation, global AGENTS.md guidance and the skill catalog are still appended after it |
 | `--state-dir` | `""` | override runtime state directory (default: XDG-computed) |
 | `--disable-memory` | `false` | disable native memory for this session, including on resume |
-| `--resume` | `""` | resume a previous session by id |
+| `--resume` | `""` | resume a previous session by id, searching sibling project buckets when no explicit state directory is set |
 | `--resume-with` | `""` | start a new prompt using a previous session's id as context |
 | `--resume-last` | `false` | resume the most recent session |
 | `--list-sessions` | `false` | list saved sessions and exit |
