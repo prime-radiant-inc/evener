@@ -646,3 +646,11 @@ test("a file link beside an entity link still opens the document pane", () => {
   fireEvent.click(screen.getByRole("link", { name: "shootout" }));
   expect(transcriptPanes()).toHaveLength(1);
 });
+
+test("an entity link preserves markdown title and data-long-token attributes", () => {
+  const longLabel = "benchmark_cross_model_decision_grade_shootout";
+  render(agentMessage(`[${longLabel}](job:${JOB} "Run log")`));
+  const link = screen.getByRole("link", { name: longLabel });
+  expect(link.getAttribute("title")).toBe("Run log");
+  expect(link.getAttribute("data-long-token")).toBe("");
+});

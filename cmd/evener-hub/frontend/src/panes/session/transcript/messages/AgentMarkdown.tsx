@@ -4,11 +4,10 @@ import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "reac
 import { createPortal } from "react-dom";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { Markdown, OpenButton } from "../../../../widgets";
-import { MERMAID_DIAGRAM_ATTR } from "../../../../widgets/mermaid/markers";
 import { openDocBeside } from "../../../doc/openDoc";
 import { enhanceEntityText } from "../EntityText";
 import { type AnalysisCache, createAnalysisCache } from "./analysisCache";
-import { enhanceEntityLinks } from "./entityLinkDOM";
+import { EXCLUDED_ANCHOR_SELECTOR, enhanceEntityLinks } from "./entityLinkDOM";
 import { enhanceFileReferences, resolveAnchorReference } from "./fileReferenceDOM";
 
 // A bare relative href the shared resolver accepts as a file link is the only
@@ -80,7 +79,7 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
     const qualifiedRef = sessionRef?.includes(":") ? sessionRef : `local:${sessionRef ?? ""}`;
     const validSessionRef = sessionRef && isValidTranscriptRef(qualifiedRef) ? sessionRef : undefined;
     const entityLinksResult = enhanceEntityLinks(element, { ownerRef: validSessionRef, sourcePaneId });
-    const ownerRef = sessionRef && sourcePaneId && isValidTranscriptRef(qualifiedRef) ? sessionRef : undefined;
+    const ownerRef = sourcePaneId ? validSessionRef : undefined;
     const paneID = ownerRef === undefined ? undefined : sourcePaneId;
     const context =
       ownerRef && paneID && cwd
@@ -92,7 +91,7 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
         if (event.defaultPrevented) return;
         const target = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
         if (!target || !element.contains(target)) return;
-        if (target.closest(`pre, [data-entity-host], [${MERMAID_DIAGRAM_ATTR}]`)) return;
+        if (target.closest(EXCLUDED_ANCHOR_SELECTOR)) return;
         const href = target.getAttribute("href") ?? "";
         if (!deferrableFileHref(href)) return;
         event.preventDefault();
@@ -123,7 +122,7 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
       // Only authored eligible anchors get the existing OpenButton. Capture
       // destinations before the DOM adapter rewrites hrefs or generates links.
       for (const link of element.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-        if (link.closest(`pre, [data-entity-host], [${MERMAID_DIAGRAM_ATTR}]`)) continue;
+        if (link.closest(EXCLUDED_ANCHOR_SELECTOR)) continue;
         const reference = resolveAnchorReference(link.getAttribute("href") ?? "", context.cwd, refOptions);
         if (!reference) continue;
         const request = { session: context.sessionRef, reference, sourcePaneId: context.sourcePaneId };

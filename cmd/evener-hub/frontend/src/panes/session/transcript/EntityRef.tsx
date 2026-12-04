@@ -30,7 +30,7 @@ import { Eyebrow, HoverCard, OpenButton, PropertyList, type PropertyListRow } fr
 import { setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
-import { taskDisclosureId } from "../chrome/TasksPanel";
+import { taskDisclosureId, taskSettledGroupId } from "../chrome/TasksPanel";
 import styles from "./entityref.module.css";
 import { openTranscript } from "./openTranscript";
 import { classifyJobStatus } from "./tools/subagentModuleStore";
@@ -279,7 +279,17 @@ export interface EntityLinkProps {
   href: string;
   ownerRef: string;
   sourcePaneId?: string;
+  title?: string;
+  longToken?: boolean;
   children: ReactNode;
+}
+
+function routeParentRef(
+  routingRef: string | undefined,
+  contextRef: string | undefined,
+  parentRef: string | undefined,
+): string | undefined {
+  return routingRef && contextRef && parentRef === contextRef ? routingRef : parentRef;
 }
 
 function resolveEntityLink(
@@ -296,7 +306,7 @@ function resolveEntityLink(
 
 /** A Markdown link that navigates in-app on a plain primary click and never
  * lets the browser follow its scheme. */
-export function EntityLink({ target, href, ownerRef, sourcePaneId, children }: EntityLinkProps) {
+export function EntityLink({ target, href, ownerRef, sourcePaneId, title, longToken, children }: EntityLinkProps) {
   const entities = useEntityViews();
   const contextRef = useEntityOwnerRef();
   const routingRef = useEntityRoutingRef();
@@ -304,10 +314,6 @@ export function EntityLink({ target, href, ownerRef, sourcePaneId, children }: E
   const scopeRef = routingRef ?? ownerRef;
   const resolved = resolveEntityLink(entities, target, effectiveOwner);
   useDelegateLookupDemand(target.kind === "agent" && Boolean(entities && effectiveOwner) && resolved === undefined);
-  // The opened entity may name the routed pane's context as its parent; keep
-  // Back on the pane the reader came from.
-  const routeParent = (parentRef: string | undefined) =>
-    routingRef && contextRef && parentRef === contextRef ? routingRef : parentRef;
   const openTarget = resolved ? entityOpenTarget(resolved) : undefined;
   const activate = (event: ReactMouseEvent<HTMLAnchorElement>) => {
     if (target.kind === "task") {
@@ -318,7 +324,7 @@ export function EntityLink({ target, href, ownerRef, sourcePaneId, children }: E
         ?.rows?.find((row) => row.id === target.id);
       setDisclosureOpen(disclosureId, true);
       if (task?.status === "done" || task?.status === "cancelled") {
-        setDisclosureOpen(`${scopeRef}\0settled-group`, true);
+        setDisclosureOpen(taskSettledGroupId(scopeRef), true);
       }
       activitySidebarStore.getState().setCategoryView(scopeRef, "tasks", { anchor: { id: disclosureId, offset: 0 } });
       activitySidebarStore.getState().openFor(scopeRef, "tasks", event.currentTarget, sourcePaneId);
@@ -329,13 +335,15 @@ export function EntityLink({ target, href, ownerRef, sourcePaneId, children }: E
       activitySidebarStore.getState().openFor(scopeRef, category, event.currentTarget, sourcePaneId);
     } else {
       const entity = openTarget ?? { ref: `job:${target.id}`, parentRef: effectiveOwner };
-      openTranscript(entity.ref, routeParent(entity.parentRef));
+      openTranscript(entity.ref, routeParentRef(routingRef, contextRef, entity.parentRef));
     }
   };
   const anchor = (describedBy?: string) => (
     <a
       href={href}
+      title={title}
       data-entity-link={target.kind}
+      data-long-token={longToken ? "" : undefined}
       aria-describedby={describedBy}
       onClick={(event) => {
         event.preventDefault();
@@ -375,8 +383,7 @@ export function EntityRef({ view, id, ownerRef, kind, display, triggerOnly, embe
   if (!resolved) return <span>{text}</span>;
 
   const target = entityOpenTarget(resolved);
-  const openParentRef =
-    target && routingRef && contextRef && target.parentRef === contextRef ? routingRef : target?.parentRef;
+  const openParentRef = routeParentRef(routingRef, contextRef, target?.parentRef);
   return (
     <span className={CLASS.group}>
       <HoverCard label={<EntityCard view={resolved} />}>

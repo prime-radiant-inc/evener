@@ -6,38 +6,27 @@ import { EntityLink } from "../EntityRef";
 
 // A render installs a new epoch so an older cleanup leaves its DOM alone.
 const epochs = new WeakMap<HTMLElement, object>();
-const EXCLUDED = `pre, [data-entity-host], [${MERMAID_DIAGRAM_ATTR}]`;
+export const EXCLUDED_ANCHOR_SELECTOR = `pre, [data-entity-host], [${MERMAID_DIAGRAM_ATTR}]`;
 const LABEL_TAGS = new Set(["STRONG", "EM", "DEL", "CODE", "SPAN", "B", "I"]);
-// A key names the original node, never its position, so React reuses elements.
-const labelKeys = new WeakMap<Node, string>();
-let labelKeySequence = 0;
-function labelKey(node: Node): string {
-  let key = labelKeys.get(node);
-  if (!key) {
-    key = `entity-label-${++labelKeySequence}`;
-    labelKeys.set(node, key);
-  }
-  return key;
-}
 
-function labelChildren(node: Node): ReactNode[] {
+function labelChildren(node: Node, nextKey = { count: 0 }): ReactNode[] {
   const children: ReactNode[] = [];
   for (const child of node.childNodes) {
     if (child.nodeType === Node.TEXT_NODE) children.push(child.textContent);
     else if (child.nodeType === Node.ELEMENT_NODE) {
       const element = child as HTMLElement;
-      if (element.tagName === "BR") children.push(<br key={labelKey(child)} />);
+      if (element.tagName === "BR") children.push(<br key={`el-${++nextKey.count}`} />);
       else if (!LABEL_TAGS.has(element.tagName)) children.push(element.textContent);
       else
         children.push(
           createElement(
             element.tagName.toLowerCase(),
             {
-              key: labelKey(child),
+              key: `el-${++nextKey.count}`,
               className: element.className || undefined,
               "data-long-token": element.getAttribute("data-long-token") ?? undefined,
             },
-            labelChildren(element),
+            labelChildren(element, nextKey),
           ),
         );
     }
@@ -71,7 +60,7 @@ export function enhanceEntityLinks(
   };
 
   for (const link of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-    if (link.closest(EXCLUDED)) continue;
+    if (link.closest(EXCLUDED_ANCHOR_SELECTOR)) continue;
     const rawHref = link.getAttribute("href") ?? "";
     const parsed = parseEntityLink(rawHref);
     if ((!parsed && isEntityLinkScheme(rawHref)) || (parsed && !context.ownerRef)) {
@@ -79,13 +68,22 @@ export function enhanceEntityLinks(
       continue;
     }
     if (!parsed || !context.ownerRef) continue;
+    const title = link.getAttribute("title") ?? undefined;
+    const longToken = link.hasAttribute("data-long-token");
     const host = doc.createElement("span");
     host.setAttribute("data-entity-host", "");
     link.before(host);
     link.remove();
     portals.push(
       createPortal(
-        <EntityLink target={parsed} href={rawHref} ownerRef={context.ownerRef} sourcePaneId={context.sourcePaneId}>
+        <EntityLink
+          target={parsed}
+          href={rawHref}
+          ownerRef={context.ownerRef}
+          sourcePaneId={context.sourcePaneId}
+          title={title}
+          longToken={longToken}
+        >
           {labelChildren(link)}
         </EntityLink>,
         host,

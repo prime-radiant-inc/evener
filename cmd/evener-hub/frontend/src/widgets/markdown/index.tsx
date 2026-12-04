@@ -1,4 +1,4 @@
-import { fenceLanguage, isEntityLinkScheme } from "@evener/appwire-client";
+import { ENTITY_LINK_SCHEMES, fenceLanguage, isEntityLinkScheme } from "@evener/appwire-client";
 import DOMPurify from "dompurify";
 import type { RendererObject, Token, Tokens } from "marked";
 import { memo, type Ref, useMemo, useRef } from "react";
@@ -230,8 +230,10 @@ const SANITIZE_CONFIG = {
   // which the transcript's anchor pass turns into in-app navigation. The href
   // must survive sanitization for that pass to see it; everything absent here
   // stays refused exactly as before.
-  ALLOWED_URI_REGEXP:
-    /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|file|job|task|agent|session):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+  ALLOWED_URI_REGEXP: new RegExp(
+    `^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|file|${ENTITY_LINK_SCHEMES.join("|")}):|[^a-z]|[a-z+.-]+(?:[^a-z+.\\-:]|$))`,
+    "i",
+  ),
 };
 
 // One prose slice of a segmented message: the same parse+sanitize pipeline as
