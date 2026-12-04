@@ -42,6 +42,7 @@ func startDaemonWithNice[T any](nice int, hubLog io.Writer, start func() (T, int
 			value, _, err := start()
 			return outcome{value: value, err: err}
 		}
+		var result outcome
 		if syscall.Gettid() == os.Getpid() {
 			// The initial thread cannot be retired: exiting it while locked
 			// parks it forever, wedged at the niceness it just set, and the
@@ -53,12 +54,12 @@ func startDaemonWithNice[T any](nice int, hubLog io.Writer, start func() (T, int
 				runtime.LockOSThread()
 				inner <- launch()
 			}()
-			result := <-inner
+			result = <-inner
 			runtime.UnlockOSThread()
-			done <- result
-			return
+		} else {
+			result = launch()
 		}
-		done <- launch()
+		done <- result
 	}()
 	result := <-done
 	return result.value, result.err
