@@ -4,7 +4,7 @@
 // with evidence opens it under its line (StepEvidence). A run held open while
 // it is live (the last run of the turn in progress, at the levels that show
 // tool calls) has no fold control until it finishes.
-import { composeStepWords, isExitOnly } from "@evener/appwire-client";
+import { composeStepWords, isExitOnly, statedIntentOf } from "@evener/appwire-client";
 import { SymbolView } from "expo-symbols";
 import { Fragment } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -35,7 +35,7 @@ function StepLine({ step, hubId, sessionRef, evidenceOpenByDefault }: { step: Ru
 	// package's toolStepWords), which name what it acted on. Either way the
 	// thing it acted on is its words' target, set in Menlo (spec § Activity
 	// run): on its own line under an intent, or inside the words' sentence.
-	const ownIntent = step.detail.description;
+	const ownIntent = statedIntentOf(step.detail);
 	const { words } = step.detail;
 	const target = words?.target;
 	const machine = { ...scaledType(typeRoles.machine, scale), color: palette.inkMid };
