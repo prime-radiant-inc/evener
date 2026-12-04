@@ -99,12 +99,14 @@ func readSupervisorSurvey() supervisorSurvey {
 	return surveySupervisorKillMode(readProcSelfCgroup, systemctlShowKillMode)
 }
 
-// parseCgroupUnit resolves the systemd unit whose cgroup contains this
-// process: the deepest path segment that names a unit processes live in (a
-// service or a scope). ok is false when the cgroup names no such unit — the
-// root cgroup, a container runtime's paths, or a host without systemd.
-// A user@<uid>.service anywhere in the path marks a user service, whose
-// KillMode the user manager owns.
+// parseCgroupUnit resolves the systemd service unit whose cgroup contains
+// this process: the deepest path segment that names a service. A hub held
+// only by a scope (a manual run from a login session, a systemd-run scope)
+// names no unit an operator configures, so it is not under a supervising
+// service: ok is false for the root cgroup, a container runtime's paths, a
+// host without systemd, and those scopes alike. A user@<uid>.service
+// anywhere in the path marks a user service, whose KillMode the user
+// manager owns.
 func parseCgroupUnit(text string) (unit string, userSession bool, ok bool) {
 	path := ""
 	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' }) {
@@ -113,8 +115,14 @@ func parseCgroupUnit(text string) (unit string, userSession bool, ok bool) {
 			path = rest
 			break
 		}
-		if rest, is := strings.CutPrefix(line, "1:name=systemd:"); is && path == "" {
-			path = rest
+		if path != "" {
+			continue
+		}
+		// cgroup v1: the systemd controller rides a hierarchy number the
+		// kernel assigns at mount order, so match the controller name, not
+		// any particular number.
+		if idx := strings.Index(line, "name=systemd:"); idx >= 0 {
+			path = line[idx+len("name=systemd:"):]
 		}
 	}
 	if path == "" {
@@ -127,9 +135,9 @@ func parseCgroupUnit(text string) (unit string, userSession bool, ok bool) {
 			userSession = true
 			continue
 		}
-		if strings.HasSuffix(segment, ".service") || strings.HasSuffix(segment, ".scope") {
-			// Forward iteration keeps the deepest unit: the last service or
-			// scope segment in the path is the one this process lives in.
+		if strings.HasSuffix(segment, ".service") {
+			// Forward iteration keeps the deepest unit: the last service
+			// segment in the path is the one this process lives in.
 			unit = segment
 		}
 	}
@@ -161,28 +169,29 @@ func killModeEndangersDaemons(killMode string) bool {
 	return killMode == "control-group" || killMode == "mixed"
 }
 
-// killModeWarningDecision applies the warn-once rule. An unreadable survey
+// decideKillModeWarning applies the warn-once rule. An unreadable survey
 // decides nothing and never touches the marker: a transient survey failure
 // must not erase the warning's memory, and must not warn from a guess.
-func decideKillModeWarning(survey supervisorSurvey, warnedUnit string) killModeWarningDecision {
+func decideKillModeWarning(survey supervisorSurvey, warned supervisorWarningMarker) killModeWarningDecision {
 	if !survey.UnderSystemd || !survey.KillModeKnown {
 		return killModeWarningDecision{}
 	}
 	if killModeEndangersDaemons(survey.KillMode) {
-		if warnedUnit == survey.Unit {
+		if warned.Unit == survey.Unit && warned.KillMode == survey.KillMode {
 			return killModeWarningDecision{}
 		}
 		return killModeWarningDecision{Warn: true, RecordMarker: true}
 	}
-	if warnedUnit != "" {
+	if warned.Unit != "" {
 		return killModeWarningDecision{ClearMarker: true}
 	}
 	return killModeWarningDecision{}
 }
 
 type supervisorWarningMarker struct {
-	Version int    `json:"version"`
-	Unit    string `json:"unit"`
+	Version  int    `json:"version"`
+	Unit     string `json:"unit"`
+	KillMode string `json:"kill_mode"`
 }
 
 func supervisorWarningMarkerPath(stateRoot string) string {
@@ -204,11 +213,11 @@ func readSupervisorWarningMarker(stateRoot string) supervisorWarningMarker {
 	return marker
 }
 
-func writeSupervisorWarningMarker(stateRoot, unit string) error {
+func writeSupervisorWarningMarker(stateRoot, unit, killMode string) error {
 	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(supervisorWarningMarker{Version: supervisorWarningMarkerVersion, Unit: unit})
+	data, err := json.Marshal(supervisorWarningMarker{Version: supervisorWarningMarkerVersion, Unit: unit, KillMode: killMode})
 	if err != nil {
 		return err
 	}
@@ -231,13 +240,13 @@ func clearSupervisorWarningMarker(stateRoot string) error {
 func warnOnceAboutSupervisorKillMode(stderr io.Writer, stateRoot string, survey supervisorSurvey) {
 	log := componentlog.NewWriter("hub", stderr)
 	warned := readSupervisorWarningMarker(stateRoot)
-	decision := decideKillModeWarning(survey, warned.Unit)
+	decision := decideKillModeWarning(survey, warned)
 	switch {
 	case decision.Warn:
 		log.Info(fmt.Sprintf(
 			"systemd unit %s runs with KillMode=%s, so a systemctl restart kills every session daemon mid-turn; set KillMode=process in the unit's [Service] section, or restart with `evener hub restart` (docs/evener-hub.md, \"Restarting the hub\"). This warning appears once per unit and mode.",
 			survey.Unit, survey.KillMode))
-		if err := writeSupervisorWarningMarker(stateRoot, survey.Unit); err != nil {
+		if err := writeSupervisorWarningMarker(stateRoot, survey.Unit, survey.KillMode); err != nil {
 			log.Info(fmt.Sprintf("record the supervisor KillMode warning marker: %v", err))
 		}
 	case decision.ClearMarker:

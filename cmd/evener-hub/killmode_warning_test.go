@@ -35,9 +35,14 @@ func TestParseCgroupUnitResolvesSystemdUnits(t *testing.T) {
 			ok:   true,
 		},
 		{
-			name: "transient scope",
+			name: "transient login scope is not a supervised unit",
 			text: "0::/system.slice/session-12345.scope",
-			unit: "session-12345.scope",
+			ok:   false,
+		},
+		{
+			name: "name=systemd at another hierarchy number",
+			text: "12:name=systemd:/system.slice/evener.service\n",
+			unit: "evener.service",
 			ok:   true,
 		},
 		{name: "root cgroup", text: "0::/", ok: false},
@@ -107,7 +112,7 @@ func TestKillModeWarningDecisionWarnsOncePerCondition(t *testing.T) {
 	cases := []struct {
 		name     string
 		survey   supervisorSurvey
-		warned   string
+		warned   supervisorWarningMarker
 		decision killModeWarningDecision
 	}{
 		{
@@ -116,15 +121,21 @@ func TestKillModeWarningDecisionWarnsOncePerCondition(t *testing.T) {
 			decision: killModeWarningDecision{Warn: true, RecordMarker: true},
 		},
 		{
-			name:     "later boots under the same unit stay silent",
+			name:     "later boots under the same unit and mode stay silent",
 			survey:   controlGroup,
-			warned:   "evener.service",
+			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
 			decision: killModeWarningDecision{},
 		},
 		{
 			name:     "a renamed unit warns again",
 			survey:   controlGroup,
-			warned:   "evener-old.service",
+			warned:   supervisorWarningMarker{Unit: "evener-old.service", KillMode: "control-group"},
+			decision: killModeWarningDecision{Warn: true, RecordMarker: true},
+		},
+		{
+			name:     "a changed mode on the same unit warns again",
+			survey:   controlGroup,
+			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "mixed"},
 			decision: killModeWarningDecision{Warn: true, RecordMarker: true},
 		},
 		{
@@ -135,7 +146,7 @@ func TestKillModeWarningDecisionWarnsOncePerCondition(t *testing.T) {
 		{
 			name:     "a safe mode clears the marker so a regression re-warns",
 			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "process", KillModeKnown: true},
-			warned:   "evener.service",
+			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
 			decision: killModeWarningDecision{ClearMarker: true},
 		},
 		{
@@ -146,13 +157,13 @@ func TestKillModeWarningDecisionWarnsOncePerCondition(t *testing.T) {
 		{
 			name:     "an unknown survey never touches the marker",
 			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service"},
-			warned:   "evener.service",
+			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
 			decision: killModeWarningDecision{},
 		},
 		{
 			name:     "outside systemd there is nothing to warn about",
 			survey:   supervisorSurvey{},
-			warned:   "evener.service",
+			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
 			decision: killModeWarningDecision{},
 		},
 	}
@@ -170,21 +181,29 @@ func TestWarnOnceAboutSupervisorKillModeRecordsClearsAndKeepsMarker(t *testing.T
 	unknown := supervisorSurvey{UnderSystemd: true, Unit: "evener.service"}
 
 	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unsafe)
-	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" {
-		t.Fatalf("marker after the warning = %+v, want the warned unit recorded", marker)
+	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "control-group" {
+		t.Fatalf("marker after the warning = %+v, want the warned unit and mode recorded", marker)
 	}
 
 	// A repeated boot with the same condition stays silent: the marker is
 	// the proof it already warned, and it is left exactly as it was.
 	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unsafe)
-	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" {
+	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "control-group" {
 		t.Fatalf("marker after a repeated warning = %+v, want it kept", marker)
+	}
+
+	// The same unit switching to the other daemon-endangering mode warns
+	// once more, and records the new condition.
+	mixed := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "mixed", KillModeKnown: true}
+	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, mixed)
+	if marker := readSupervisorWarningMarker(stateRoot); marker.KillMode != "mixed" {
+		t.Fatalf("marker after a mode change = %+v, want the new mode recorded", marker)
 	}
 
 	// A survey that cannot say leaves the marker alone: a transient failure
 	// must not erase the warn-once memory.
 	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unknown)
-	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" {
+	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "mixed" {
 		t.Fatalf("marker after an unknown survey = %+v, want it kept", marker)
 	}
 
