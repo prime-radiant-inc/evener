@@ -57,6 +57,12 @@ type LiveSessionsStore struct {
 	// roster's change hook does not pay two fsyncs for every status
 	// transition that leaves the live set itself alone.
 	lastWritten []LiveSessionRow
+	// lastWrittenHeld marks lastWritten as this instance's own recording. A
+	// reopened store starts without it, so its first Replace — even of an
+	// empty roster — persists: without the mark, that write would compare
+	// equal to the zero lastWritten and skip, leaving the previous hub
+	// instance's rows on disk for a later boot to resume.
+	lastWrittenHeld bool
 }
 
 // NewLiveSessionsStore returns a store persisting under stateRoot. An empty
@@ -117,7 +123,7 @@ func (s *LiveSessionsStore) Replace(rows []LiveSessionRow) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if slices.Equal(normalized, s.lastWritten) {
+	if s.lastWrittenHeld && slices.Equal(normalized, s.lastWritten) {
 		return nil
 	}
 	data, err := json.Marshal(state)
@@ -127,7 +133,7 @@ func (s *LiveSessionsStore) Replace(rows []LiveSessionRow) error {
 	if _, err := writeStateFileAtomic(s.fs, liveSessionsStatePath(s.root), "live-sessions", data, nil, nil); err != nil {
 		return err
 	}
-	s.lastWritten = normalized
+	s.lastWritten, s.lastWrittenHeld = normalized, true
 	return nil
 }
 
@@ -144,7 +150,7 @@ func (s *LiveSessionsStore) Discard() error {
 	if err := s.fs.Remove(liveSessionsStatePath(s.root)); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("discard live-sessions state: %w", err)
 	}
-	s.lastWritten = nil
+	s.lastWritten, s.lastWrittenHeld = nil, false
 	return nil
 }
 

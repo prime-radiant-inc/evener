@@ -40,6 +40,31 @@ func TestLiveSessionsStoreSnapshotWithoutStateFileIsEmpty(t *testing.T) {
 	}
 }
 
+// A reopened store starts with no recorded baseline of its own, so its first
+// Replace — even of an empty roster — must persist: skipping it as a no-op
+// would leave the previous hub instance's rows on disk, and a later boot
+// would resume sessions the intervening hub watched stay dead.
+func TestLiveSessionsStoreReopenPersistsAnEmptyRoster(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	session := hubtest.SessionID(t)
+	first := newLiveSessionsStoreFS(fs, "/state")
+	if err := first.Replace([]LiveSessionRow{{SessionID: session, PID: 42}}); err != nil {
+		t.Fatalf("seed the store: %v", err)
+	}
+
+	reopened := newLiveSessionsStoreFS(fs, "/state")
+	if err := reopened.Replace(nil); err != nil {
+		t.Fatalf("Replace an empty roster: %v", err)
+	}
+	rows, err := reopened.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot after the empty replace: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("rows after persisting an empty roster = %+v, want the stale snapshot gone", rows)
+	}
+}
+
 func TestLiveSessionsStoreSnapshotRefusesUnreadableState(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	store := newLiveSessionsStoreFS(fs, "/state")
