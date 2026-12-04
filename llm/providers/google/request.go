@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -864,6 +865,10 @@ func sanitizeInteractionResponseSchema(v any) any {
 // accepts. The pricing pass and the dispatch pass both call it and must agree
 // byte for byte, so its output may not depend on map iteration order.
 func sanitizeGeminiSchema(v any) any {
+	return sanitizeGeminiSchemaNode(v, nil, true)
+}
+
+func sanitizeGeminiSchemaNode(v any, inheritedProps map[string]any, reconcileRequired bool) any {
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
@@ -877,47 +882,174 @@ func sanitizeGeminiSchema(v any) any {
 				out["nullable"] = true
 			}
 		}
-		for k, vv := range x {
-			if k == "additionalProperties" || geminiSchemaMetaKeys[k] {
-				continue
+
+		// Sanitize this object's own properties first so required reconciliation
+		// and nested combinator branches (anyOf/oneOf/allOf) share one resolved
+		// view of in-scope properties without leaking into child value schemas.
+		var ownProps map[string]any
+		propsEditable := true
+		if rawProps, hasProps := x["properties"]; hasProps {
+			if pm, ok := rawProps.(map[string]any); ok {
+				ownProps = sanitizeGeminiNamedSchemas(pm)
+			} else {
+				out["properties"] = sanitizeGeminiSchemaNode(rawProps, nil, true)
+				propsEditable = false
 			}
-			if k == "properties" {
-				out[k] = sanitizeGeminiNamedSchemas(vv)
+		}
+
+		var combinatorScope map[string]any
+		if rawReq, hasReq := x["required"]; hasReq {
+			if reconcileRequired && propsEditable {
+				if reqOut, keep := reconcileGeminiRequired(rawReq, &ownProps, inheritedProps); keep {
+					out["required"] = reqOut
+				}
+			} else {
+				out["required"] = sanitizeGeminiSchemaNode(rawReq, nil, reconcileRequired)
+			}
+		}
+		if ownProps != nil {
+			out["properties"] = ownProps
+		}
+
+		for k, vv := range x {
+			if k == "additionalProperties" || geminiSchemaMetaKeys[k] || k == "properties" || k == "required" {
 				continue
 			}
 			if k == "type" && union {
 				continue
 			}
-			if k == "enum" {
-				if union {
-					out[k] = geminiEnumWithoutNull(vv)
-					continue
-				}
+			if k == "enum" && union {
+				out[k] = geminiEnumWithoutNull(vv)
+				continue
 			}
-			out[k] = sanitizeGeminiSchema(vv)
+			switch k {
+			case "anyOf", "oneOf", "allOf":
+				if reconcileRequired && combinatorScope == nil {
+					combinatorScope = mergeGeminiPropertyScope(inheritedProps, ownProps)
+				}
+				out[k] = sanitizeGeminiCombinatorList(vv, combinatorScope, reconcileRequired)
+			case "not":
+				// Negated schemas use required to forbid keys; Gemini ignores
+				// not, and stripping required inside not would invert it.
+				out[k] = sanitizeGeminiSchemaNode(vv, nil, false)
+			default:
+				out[k] = sanitizeGeminiSchemaNode(vv, nil, true)
+			}
 		}
 		return out
 	case []any:
 		out := make([]any, len(x))
 		for i := range x {
-			out[i] = sanitizeGeminiSchema(x[i])
+			out[i] = sanitizeGeminiSchemaNode(x[i], nil, reconcileRequired)
 		}
 		return out
+	case []string:
+		return slices.Clone(x)
 	default:
 		return v
 	}
 }
 
-func sanitizeGeminiNamedSchemas(v any) any {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return sanitizeGeminiSchema(v)
-	}
+func sanitizeGeminiNamedSchemas(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for name, schema := range m {
-		out[name] = sanitizeGeminiSchema(schema)
+		out[name] = sanitizeGeminiSchemaNode(schema, nil, true)
 	}
 	return out
+}
+
+func mergeGeminiPropertyScope(inherited, own map[string]any) map[string]any {
+	if len(inherited) == 0 {
+		return own
+	}
+	if len(own) == 0 {
+		return inherited
+	}
+	merged := make(map[string]any, len(inherited)+len(own))
+	maps.Copy(merged, inherited)
+	maps.Copy(merged, own)
+	return merged
+}
+
+func sanitizeGeminiCombinatorList(v any, scope map[string]any, reconcileRequired bool) any {
+	switch list := v.(type) {
+	case []any:
+		out := make([]any, len(list))
+		for i := range list {
+			out[i] = sanitizeGeminiSchemaNode(list[i], scope, reconcileRequired)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(list))
+		for i := range list {
+			out[i] = sanitizeGeminiSchemaNode(list[i], scope, reconcileRequired)
+		}
+		return out
+	default:
+		return sanitizeGeminiSchemaNode(v, nil, reconcileRequired)
+	}
+}
+
+// reconcileGeminiRequired enforces Gemini's requirement that every field listed
+// in a schema node's required array be declared in that same node's properties
+// map. When a combinator branch requires a property defined on an enclosing
+// object, the sanitized property schema is cloned onto the branch; fields
+// undefined anywhere in scope are dropped so Gemini does not reject the tool.
+func reconcileGeminiRequired(rawReq any, ownProps *map[string]any, inheritedProps map[string]any) (any, bool) {
+	var fields []string
+	var asAny bool
+	switch req := rawReq.(type) {
+	case []string:
+		if len(req) == 0 {
+			return slices.Clone(req), true
+		}
+		fields = req
+	case []any:
+		if len(req) == 0 {
+			return []any{}, true
+		}
+		asAny = true
+		fields = make([]string, 0, len(req))
+		for _, item := range req {
+			if s, ok := item.(string); ok {
+				fields = append(fields, s)
+			}
+		}
+	default:
+		return sanitizeGeminiSchemaNode(rawReq, nil, true), true
+	}
+
+	seen := make(map[string]bool, len(fields))
+	kept := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if seen[field] {
+			continue
+		}
+		if prop, ok := (*ownProps)[field]; ok && prop != nil {
+			seen[field] = true
+			kept = append(kept, field)
+			continue
+		}
+		if propSchema, ok := inheritedProps[field]; ok && propSchema != nil {
+			if *ownProps == nil {
+				*ownProps = make(map[string]any, len(fields))
+			}
+			(*ownProps)[field] = sanitizeGeminiSchemaNode(propSchema, nil, true)
+			seen[field] = true
+			kept = append(kept, field)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, false
+	}
+	if asAny {
+		out := make([]any, len(kept))
+		for i, f := range kept {
+			out[i] = f
+		}
+		return out, true
+	}
+	return kept, true
 }
 
 func geminiEnumWithoutNull(v any) any {
