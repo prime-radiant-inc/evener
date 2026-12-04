@@ -391,20 +391,15 @@ func TestAPIAttemptQueuedCompletionFreezesDecodedResponseAgainstStreamPipeline(t
 		Response:   &shared,
 	}, llm.APITimeoutNone, nil, nil)
 
-	// The pipeline rewrites the finish event's response after Complete, on a
-	// goroutine no drain synchronization ever orders against the one that
-	// closes the request body and builds the record.
-	stamped := make(chan struct{})
-	go func() {
-		defer close(stamped)
-		shared.Provider = "instance-name"
-		shared.Model = "model-after-complete"
-	}()
+	// The pipeline rewrites the finish event's response after Complete
+	// returns; the drain-side record build is not ordered against those
+	// rewrites, so the queue must hold a response frozen at Complete.
+	shared.Provider = "instance-name"
+	shared.Model = "model-after-complete"
 
 	if err := observedRequestBody.Close(); err != nil {
 		t.Fatalf("close unconsumed request body: %v", err)
 	}
-	<-stamped
 
 	recorded := onlyAttempt(t, sink)
 	if recorded.Response == nil {

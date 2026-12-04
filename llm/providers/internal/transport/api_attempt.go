@@ -91,12 +91,12 @@ func (c *APIAttemptCapture) captureCompletionEvidence(result llm.APIAttemptResul
 		responseTimedOut = observation.timeout
 	}
 	if result.Response != nil {
-		// The queued append runs when the request body drain finalizes, on a
-		// goroutine nothing orders against the stream pipeline, which keeps
-		// rewriting the adapter's decoded response after Complete returns: the
-		// finish event carries this same object, and the provider stamp rewrites
-		// its Provider. Hand the queue a private copy so the append records the
-		// response as decoded, not as a later pipeline stage left it.
+		// The queued append runs on the drain goroutine, which nothing orders
+		// against the stream pipeline rewriting this same response after
+		// Complete returns — the finish event carries it, and the provider
+		// stamp rewrites its Provider. A shallow copy freezes the fields the
+		// record reads; the slices it shares stay unwritten because pipeline
+		// rewrites touch only value fields.
 		frozen := *result.Response
 		result.Response = &frozen
 	}
