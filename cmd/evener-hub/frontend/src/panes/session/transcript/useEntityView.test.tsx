@@ -340,3 +340,131 @@ test("stops advancing delegate pages when a continuation fails", async () => {
   await waitFor(() => expect(sessionActivitySnapshot(client, SESSION_REF, "session")?.delegates.error).not.toBeNull());
   expect(cursors).toEqual([undefined, "page-2"]);
 });
+
+const VALID_DELEGATE_ID = "dlg_02wMz5TxvEMoJEDTDGOTil";
+const VALID_SHELL_JOB_ID = "job_02wMz5TxvEMoJEDTDGOTil_000000000123";
+
+test.each<[string, ItemModel]>([
+  [
+    "hydrated job_status call",
+    {
+      id: "js-1",
+      turnId: "turn-1",
+      type: "commandExecution",
+      toolName: "job_status",
+      text: "",
+      argumentsJSON: JSON.stringify({ target: VALID_DELEGATE_ID }),
+      output: JSON.stringify({ id: VALID_DELEGATE_ID, type: "delegate", status: "completed" }),
+      raw: { id: VALID_DELEGATE_ID, type: "delegate", status: "completed" },
+      status: "completed",
+    },
+  ],
+  [
+    "outlined job_status call",
+    {
+      id: "js-outline",
+      turnId: "turn-1",
+      type: "commandExecution",
+      toolName: "job_status",
+      text: "",
+      bodyOmitted: true,
+      outlineMeta: { summaryTarget: VALID_DELEGATE_ID, jobSummary: `${VALID_DELEGATE_ID} · completed` },
+      status: "completed",
+    },
+  ],
+  [
+    "job_stop call",
+    {
+      id: "jstop-1",
+      turnId: "turn-1",
+      type: "commandExecution",
+      toolName: "job_stop",
+      text: "",
+      argumentsJSON: JSON.stringify({ target: VALID_DELEGATE_ID }),
+      status: "completed",
+    },
+  ],
+  [
+    "job_list structured row",
+    {
+      id: "jlist-1",
+      turnId: "turn-1",
+      type: "commandExecution",
+      toolName: "job_list",
+      text: "",
+      raw: { items: [{ id: VALID_DELEGATE_ID, type: "delegate", status: "completed" }], total: 1 },
+      status: "completed",
+    },
+  ],
+  ["agent message mentioning delegate id", prose(`See ${VALID_DELEGATE_ID} for the finished audit.`)],
+])("advances delegate activity pages when %s references a delegate beyond page 1", async (_label, item) => {
+  const client = activityClient();
+  const cursors: Array<string | undefined> = [];
+  client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
+    cursors.push(cursor);
+    const context = activityContext(ref);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "session",
+        delegates: [activityDelegate({ delegateId: "dlg_newest", ownerRef: ref, rootRef: ref, childRef: "local:c1" })],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "session",
+      delegates: [
+        activityDelegate({
+          delegateId: VALID_DELEGATE_ID,
+          ownerRef: ref,
+          rootRef: ref,
+          childRef: "local:c-older",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.getState().connect(client);
+
+  const { result } = renderHook(() => useEntityView(SESSION_REF, thread([turn([item])])));
+  await waitFor(() =>
+    expect(findEntityView(result.current, "delegate", VALID_DELEGATE_ID, SESSION_REF)?.kind).toBe("delegate"),
+  );
+  expect(cursors).toEqual([undefined, "page-2"]);
+});
+
+test("shell job_status target does not advance delegate activity pages", async () => {
+  const client = activityClient();
+  const cursors: Array<string | undefined> = [];
+  client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
+    cursors.push(cursor);
+    return {
+      context: activityContext(ref),
+      scope: scope ?? "session",
+      delegates: [activityDelegate({ delegateId: "dlg_newest", ownerRef: ref, rootRef: ref, childRef: "local:c1" })],
+      page: { complete: false, nextCursor: "page-2", issues: [] },
+    };
+  });
+  connectionStore.getState().connect(client);
+
+  const shellStatus: ItemModel = {
+    id: "js-shell",
+    turnId: "turn-1",
+    type: "commandExecution",
+    toolName: "job_status",
+    text: "",
+    argumentsJSON: JSON.stringify({ target: VALID_SHELL_JOB_ID }),
+    output: JSON.stringify({ id: VALID_SHELL_JOB_ID, type: "shell", status: "completed" }),
+    raw: { id: VALID_SHELL_JOB_ID, type: "shell", status: "completed" },
+    status: "completed",
+  };
+  const { result } = renderHook(() => useEntityView(SESSION_REF, thread([turn([shellStatus])])));
+  await waitFor(() =>
+    expect(findEntityView(result.current, "delegate", "dlg_newest", SESSION_REF)?.kind).toBe("delegate"),
+  );
+  expect(cursors).toEqual([undefined]);
+});

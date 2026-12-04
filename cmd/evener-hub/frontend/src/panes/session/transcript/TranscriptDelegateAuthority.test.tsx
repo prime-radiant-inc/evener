@@ -4,7 +4,8 @@ import {
   subagentWireStep,
 } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, beforeAll, expect, test } from "vitest";
+import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import {
@@ -25,12 +26,16 @@ function SelectedSnapshot({ model }: { model: ThreadModel }) {
   const selected = currentDelegate("dlg_reported", model.ref, model, entities, "local:child-dlg_reported");
   return <output data-testid="selected-snapshot">{JSON.stringify(selected)}</output>;
 }
+beforeAll(async () => {
+  await import("../");
+});
 afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
   resetSubagentModuleStoreForTests();
   resetThreadsStoreForTests();
   resetDisclosureStoreForTests();
+  resetWorkspaceStoreForTests();
 });
 
 test.each([
@@ -245,4 +250,114 @@ test("older finished delegate cards recover settled status from later activity p
   if (!toggle) throw new Error("outlined delegate disclosure missing");
   fireEvent.click(toggle);
   expect(screen.getByTestId("delegate-lifecycle").getAttribute("data-kind")).toBe("failed");
+});
+
+test("job_status row resolves inline delegate control from later activity pages when launch and report are outside window", async () => {
+  const sessionRef = "local:owner-status-paged";
+  const olderDelegateId = "dlg_02wMz5TxvEMoJEDTDGOTil";
+  const context = { ...activityContext(sessionRef), availability: "retained" as const };
+  const cursors: Array<string | undefined> = [];
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "session",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_newest",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-newest",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    return {
+      context,
+      scope: scope ?? "session",
+      delegates: [
+        activityDelegate({
+          delegateId: olderDelegateId,
+          ownerRef: sessionRef,
+          rootRef: sessionRef,
+          childRef: "local:child-status-older",
+          status: "completed",
+          outcome: "done",
+          terminal: true,
+        }),
+      ],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.setState({ client, state: "ready" });
+
+  const model = seedCurrentDelegate(sessionRef, "dlg_newest", "done");
+  model.delegates = undefined;
+  model.turns = [
+    {
+      id: "turn-status-only",
+      status: "completed",
+      items: [
+        {
+          id: "item-job-status",
+          turnId: "turn-status-only",
+          type: "commandExecution",
+          toolName: "job_status",
+          text: "",
+          callId: "call-job-status",
+          argumentsJSON: JSON.stringify({ target: olderDelegateId }),
+          output: JSON.stringify({
+            id: olderDelegateId,
+            type: "delegate",
+            status: "completed",
+            transcript_ref: "local:child-status-older",
+          }),
+          raw: {
+            id: olderDelegateId,
+            type: "delegate",
+            status: "completed",
+            transcript_ref: "local:child-status-older",
+          },
+          status: "completed",
+        },
+      ],
+    },
+  ];
+
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="preview"
+      sessionRef={sessionRef}
+      disclosureScope="review:paged-job-status"
+    />,
+  );
+
+  const trigger = await screen.findByTestId("entity-trigger");
+  expect(trigger.textContent).toBe(olderDelegateId);
+  const openButton = trigger.parentElement?.querySelector("button");
+  if (!openButton) throw new Error("expected inline open control for resolved delegate");
+  fireEvent.click(openButton);
+  expect(
+    workspaceStore
+      .getState()
+      .panes.some(
+        (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:child-status-older",
+      ),
+  ).toBe(true);
+  expect(cursors).toEqual([undefined, "page-2"]);
 });
