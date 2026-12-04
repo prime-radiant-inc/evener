@@ -93,6 +93,24 @@ describe("a command's output", () => {
 		expect(viewer.findAll((node) => node.props.accessibilityLabel === "line 41").length).toBeGreaterThan(0);
 	});
 
+	// A whitespace-only description is not a stated intent (the shared
+	// statedIntentOf rule), so the full log's head falls back to the step's words.
+	it("heads the full log with the step's words when its description is whitespace only", () => {
+		const blank = step("shell", {
+			arguments: '{"command":"go test"}',
+			description: "  ",
+			summary: "Ran go test",
+			output,
+		});
+		const tree = render(<StepEvidence step={blank} evidence={stepEvidence(blank)} hubId="hub-1" />);
+		const showAll = tree.root.findAll(
+			(node) => String(node.type) === "Pressable" && node.props.accessibilityLabel === "Show all 41 lines",
+		)[0];
+		act(() => showAll.props.onPress());
+		const viewer = tree.root.findAll((node) => String(node.type) === "Modal")[0];
+		expect(byText(viewer, "Ran go test")).toBeDefined();
+	});
+
 	it("offers no full log when every line already shows", () => {
 		const short = step("shell", { output: "ok" });
 		const tree = render(<StepEvidence step={short} evidence={stepEvidence(short)} hubId="hub-1" />);
