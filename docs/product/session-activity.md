@@ -1266,16 +1266,22 @@ cause an `evener/thread/*` activity read for every session in the navigation
 rail; the rail's open title card makes only its own one-ref pulse read, as
 described under [Navigation session status](#navigation-session-status).
 
-Interactive sessions write entity references as Markdown links with
-human-readable labels and structured targets: `job:<id>` for a shell job,
-`task:<id>` for a task, `agent:<id>` for a delegate, `session:<ref>` for a
-session, a relative or `file:` path for a file, and a raw `job_`, `dlg_`, or
-`watch_` id. The browser transcript resolves each link in place: a job or
-delegate opens beside with its hover card, a task or watch opens the matching
-Overview tab, a session opens its transcript beside, and a file opens the
-document pane beside. The iPhone's `HubWebView` renders that same hub
-transcript, so both viewports link identically, and stored transcripts keep
-the Markdown verbatim.
+Interactive root sessions write entity references as Markdown links with
+human-readable labels: `job:<id>` for a shell job, `task:<id>` for a task,
+`agent:<id>` for a delegate, `session:<ref>` for a session, and a relative path
+or `file:///abs/path` inside the session's served roots for a file. The
+transcript link parser also accepts raw scheme-less `job_`, `dlg_`, and
+`watch_` link targets alongside existing bare-id prose auto-linking. The
+browser transcript resolves each link in place (including quiet-yield notices):
+a job opens its log beside (with its hover card when loaded), a delegate opens
+its conversation beside with its hover card when loaded (or the Overview Agents
+tab while unresolved), a task opens the Overview Tasks tab and reveals the
+linked task once loaded, a watch opens the Overview Watches tab (with its hover
+card when loaded), a session opens its conversation beside (preserving mobile
+Back), and a served file opens the document pane beside. Standalone Markdown
+outside the transcript keeps explicit entity destinations inert. The iPhone's
+`HubWebView` renders that same hub transcript, so both viewports link
+identically, and stored transcripts keep the Markdown verbatim.
 
 The desktop session header carries Find in session alone, as the same icon-only
 secondary square as the closed Overview's Show chip. Below 900px the session
