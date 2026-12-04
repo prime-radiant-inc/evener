@@ -37,6 +37,9 @@ func TestServeACPWirePeer(t *testing.T) {
 	if !resumable && mode != "acp-wire-peer" {
 		return
 	}
+	if os.WriteFile("peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600) != nil {
+		os.Exit(14)
+	}
 	scan := bufio.NewScanner(os.Stdin)
 	scan.Buffer(nil, 2<<20)
 	send := func(message map[string]any) {
@@ -141,12 +144,19 @@ func TestServeACPWirePeer(t *testing.T) {
 	os.Exit(0)
 }
 
+const (
+	wirePeerExit = iota
+	wireFinalWriteFailure
+	wirePreDispatchWriteFailure
+)
+
 func TestServeACPWireConversation(t *testing.T) {
-	t.Run("peer exit", func(t *testing.T) { testServeACPWireConversation(t, false) })
-	t.Run("final write failure", func(t *testing.T) { testServeACPWireConversation(t, true) })
+	t.Run("peer exit", func(t *testing.T) { testServeACPWireConversation(t, wirePeerExit) })
+	t.Run("final write failure", func(t *testing.T) { testServeACPWireConversation(t, wireFinalWriteFailure) })
+	t.Run("journal write failure before dispatch", func(t *testing.T) { testServeACPWireConversation(t, wirePreDispatchWriteFailure) })
 }
 
-func testServeACPWireConversation(t *testing.T, failFinalWrite bool) {
+func testServeACPWireConversation(t *testing.T, mode int) {
 	xdg := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -287,6 +297,74 @@ func testServeACPWireConversation(t *testing.T, failFinalWrite bool) {
 	if _, err := prompt("start-a", "different"); err == nil {
 		t.Fatal("same key admitted different input")
 	}
+	if mode == wirePreDispatchWriteFailure {
+		testwait.Until(t, "first turn settled and idle", func() bool { return read().Evener.Capabilities.Send })
+		pidBytes, err := os.ReadFile(filepath.Join(wd, "peer-pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(string(pidBytes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer, err := os.FindProcess(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Release()
+		if err := peer.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("peer not running before admission: %v", err)
+		}
+		// Begin's first journal write is the admission boundary. An empty
+		// directory at its destination rejects the rename without disk growth.
+		dir, err := schema.SessionDir(state, entry.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		journal := filepath.Join(dir, "acp.json")
+		if err := os.Rename(journal, journal+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(journal, 0700); err != nil {
+			t.Fatal(err)
+		}
+		_, startErr := prompt("start-lost", "lost")
+		wire, ok := errors.AsType[appwire.WireError](startErr)
+		data, dataOK := appwire.DecodedErrorData(wire.Data)
+		if !ok || !dataOK || data.MutationOutcome != appwire.MutationOutcomeUnknown || data.RetryDisposition != appwire.RetryDispositionBlocked {
+			t.Fatalf("failed admission = %v, want blocked unknown outcome", startErr)
+		}
+		row := read()
+		if row.Evener.Capabilities.Send || row.Evener.Failure == nil || row.Status.Type != appwire.ThreadStatusSystemError {
+			t.Errorf("owner still advertises a live harness after failed admission: status=%s controls=%+v failure=%+v", row.Status.Type, row.Evener.Capabilities, row.Evener.Failure)
+		}
+		if err := os.Remove(journal); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(journal+".saved", journal); err != nil {
+			t.Fatal(err)
+		}
+		if !savedFirstTurn() {
+			t.Error("completed turn and assistant text unavailable after admission failure")
+		}
+		var receipts appwire.MutationStatusResponse
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"start-a", "start-lost"}}, &receipts); err != nil || !reflect.DeepEqual(receipts.Receipts, []appwire.MutationReceipt{again.Receipt}) {
+			t.Errorf("receipts after failed admission = %+v, want %+v: %v", receipts.Receipts, again.Receipt, err)
+		}
+		if _, err := prompt("start-lost", "lost"); err == nil {
+			t.Error("uncertain prompt was redelivered")
+		} else if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeUnavailable {
+			t.Errorf("retry after failed admission = %v, want CodeUnavailable", err)
+		}
+		if b, err := os.ReadFile(filepath.Join(wd, "prompt-count")); err != nil || string(b) != "sample\n" {
+			t.Errorf("vendor prompts after failed admission: %q %v", b, err)
+		}
+		testwait.UntilSeen(t, "ACP child to be reaped after failed admission", func() (bool, string) {
+			err := peer.Signal(syscall.Signal(0))
+			return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH), fmt.Sprintf("pid %d, signal 0: %v", pid, err)
+		})
+		return
+	}
 	if _, err := prompt("run-tool", "permission"); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +386,7 @@ func testServeACPWireConversation(t *testing.T, failFinalWrite bool) {
 	if _, err := os.Stat(filepath.Join(wd, "tool-marker")); !os.IsNotExist(err) {
 		t.Fatal("tool ran before permission")
 	}
-	if failFinalWrite {
+	if mode == wireFinalWriteFailure {
 		defer closeOwner()
 		pidBytes, err := os.ReadFile(filepath.Join(wd, "permission-peer-pid"))
 		if err != nil {

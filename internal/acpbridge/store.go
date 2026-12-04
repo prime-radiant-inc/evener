@@ -330,6 +330,13 @@ func (s *Store) MutationStatus(keys []string) []appwire.MutationReceipt {
 	return s.disk.mutationStatus(keys)
 }
 
+// Fault reports the latched persistence failure that disabled this store.
+func (s *Store) Fault() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fault
+}
+
 func (j *journal) mutationStatus(keys []string) []appwire.MutationReceipt {
 	out := make([]appwire.MutationReceipt, 0, len(keys))
 	for _, key := range keys {
