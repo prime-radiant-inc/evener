@@ -303,3 +303,83 @@ func fuzzScenarioBuildTree_EveryRowCarriesEveryLiveFact(t *testing.T) {
 		t.Errorf("NeedsYou row dropped a live fact: %+v", fullNeeds)
 	}
 }
+
+// A send_and_await_answer raise reaches the NeedsYou, Live and project rows
+// alike, without inventing a question: the row says awaitingAnswer, and the
+// shared classification puts it in the tier the way a pending ask does.
+func fuzzScenarioBuildTree_EveryRowCarriesAwaitingAnswer(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{{
+		ID: "01AWAITING", CreatedAt: now, UpdatedAt: now,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"},
+	}}
+	live := []LiveEntry{{
+		PID: 1, SessionID: "01AWAITING", Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true,
+	}}
+	tree := buildTreeAtResolved(metas, live, map[ArchiveKey]bool{}, now)
+	liveRow, inLive, projectRow, inProject := liveAndProjectRowsFor(tree, "01AWAITING")
+	if !inLive || !inProject {
+		t.Fatalf("session missing: live=%v project=%v", inLive, inProject)
+	}
+	if !liveRow.AwaitingAnswer || liveRow.AwaitingAnswer != projectRow.AwaitingAnswer {
+		t.Errorf("rows disagree on awaitingAnswer: live=%v project=%v", liveRow.AwaitingAnswer, projectRow.AwaitingAnswer)
+	}
+	var needsYou *TreeNode
+	for i := range tree.NeedsYou {
+		if tree.NeedsYou[i].ID == "01AWAITING" {
+			needsYou = &tree.NeedsYou[i]
+		}
+	}
+	if needsYou == nil {
+		t.Fatalf("NeedsYou = %+v, want the awaiting-answer session in the tier", tree.NeedsYou)
+	}
+	if !needsYou.AwaitingAnswer || needsYou.AskPending {
+		t.Errorf("NeedsYou row = %+v, want awaitingAnswer with no pending question", needsYou)
+	}
+}
+
+// A session that still runs carries the flag without entering the tier: the
+// flag alone does not make an active turn blocked on a person.
+func fuzzScenarioBuildTree_ActiveAwaitingAnswerStaysWorking(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{{
+		ID: "01ACTIVE", CreatedAt: now, UpdatedAt: now,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"},
+	}}
+	live := []LiveEntry{{
+		PID: 1, SessionID: "01ACTIVE", Status: appwire.ThreadStatusActive, AwaitingAnswer: true,
+	}}
+	tree := buildTreeAtResolved(metas, live, map[ArchiveKey]bool{}, now)
+	liveRow, inLive, _, _ := liveAndProjectRowsFor(tree, "01ACTIVE")
+	if !inLive || !liveRow.AwaitingAnswer || liveRow.State != "active" {
+		t.Fatalf("live row = %+v, want an active row carrying awaitingAnswer", liveRow)
+	}
+	for _, row := range tree.NeedsYou {
+		if row.ID == "01ACTIVE" {
+			t.Fatalf("active awaiting-answer row entered NeedsYou: %+v", row)
+		}
+	}
+}
+
+// The project's dot must not collapse an awaiting-answer session to idle, and
+// a running descendant can only raise the tree to active: it must not erase
+// the human-blocked state. The legacy bare-awaiting rest still collapses.
+func TestRollupKeepsAwaitingAnswerAcrossRunningDescendants(t *testing.T) {
+	if got := reportedRollupState("awaiting", false, false, true); got != "awaiting" {
+		t.Fatalf("reportedRollupState(awaiting answer) = %q, want awaiting", got)
+	}
+	if got := reportedRollupState("awaiting", false, false, false); got != "idle" {
+		t.Fatalf("reportedRollupState(legacy rest) = %q, want idle", got)
+	}
+	sessions := []TreeNode{{
+		ID: "01AWAITING", State: "awaiting", AwaitingAnswer: true,
+		Children: []TreeNode{
+			{ID: "01AWAITING-running", State: "active"},
+			{ID: "01AWAITING-job", State: "idle", RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_1", JobType: "shell", Status: "running"}}},
+		},
+	}}
+	rollup, live, attn := rollupSessions(sessions, nil)
+	if rollup != "awaiting" || live != 0 || attn != 1 {
+		t.Fatalf("rollup = %q live=%d attn=%d, want awaiting/0/1", rollup, live, attn)
+	}
+}

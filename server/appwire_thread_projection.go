@@ -159,6 +159,7 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			ActiveTurnStartedAt:    activeTurnStartedAt,
 			FailedToolCalls:        failedToolCalls,
 			AskPending:             askPending,
+			AwaitingAnswer:         envelope.AwaitingAnswer,
 			PendingQuestion:        pendingQuestion,
 			Failure:                failure,
 			PendingEscalations:     pendingEscalations,

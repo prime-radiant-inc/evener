@@ -325,6 +325,7 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 			AskPending      bool   `json:"askPending"`              //nolint:tagliatelle // The model-visible roster contract uses askPending.
 			ApprovalPending bool   `json:"approvalPending"`         //nolint:tagliatelle // The model-visible roster contract uses approvalPending.
 			NeedsResponse   bool   `json:"needsResponse"`           //nolint:tagliatelle // The model-visible roster contract uses needsResponse.
+			AwaitingAnswer  bool   `json:"awaitingAnswer"`          //nolint:tagliatelle // The model-visible roster contract uses awaitingAnswer.
 			TruncatedList   bool   `json:"truncatedList,omitempty"` //nolint:tagliatelle // Model-visible roster field.
 			ListReason      string `json:"listReason,omitempty"`    //nolint:tagliatelle // Model-visible roster field.
 		}
@@ -341,7 +342,7 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 					reason = "pageable"
 				}
 			}
-			encoded, err := json.Marshal(rosterChange{AttentionEntry: entry, Kind: event.Kind, AskPending: event.AskPending, ApprovalPending: event.ApprovalPending, NeedsResponse: event.NeedsResponse, TruncatedList: truncated, ListReason: reason})
+			encoded, err := json.Marshal(rosterChange{AttentionEntry: entry, Kind: event.Kind, AskPending: event.AskPending, ApprovalPending: event.ApprovalPending, NeedsResponse: event.NeedsResponse, AwaitingAnswer: event.AwaitingAnswer, TruncatedList: truncated, ListReason: reason})
 			if err != nil {
 				jm.mu.Unlock()
 				return err

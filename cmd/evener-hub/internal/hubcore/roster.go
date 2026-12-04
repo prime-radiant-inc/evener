@@ -37,6 +37,7 @@ type LiveEntry struct {
 	ProbeState          appwire.ThreadProbeState
 	Crashed             bool // true only for a retained record whose daemon PID is confirmed gone
 	PendingAsk          bool // true while the daemon reports an unanswered ask_user question
+	AwaitingAnswer      bool // true while the daemon reports send_and_await_answer still awaiting the human's reply
 	PendingEscalation   bool // true while the daemon reports a blocked sandbox-exemption escalation (M7)
 	// Manager is the session's own start-time Manager property, as its daemon
 	// projects it. It is fixed for the session's life, so one probe answer
@@ -158,6 +159,7 @@ type ProbeResult struct {
 	ActiveTurnID        string
 	ActiveTurnStartedAt int64
 	PendingAsk          bool
+	AwaitingAnswer      bool
 	PendingEscalation   bool
 	// Manager mirrors LiveEntry.Manager: the session's own start-time Manager
 	// property, as its daemon projects it on the root row.

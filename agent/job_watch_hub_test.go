@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
@@ -446,6 +448,103 @@ func TestManagerWatchCompletionAfterEarlierSameEntryObservation(t *testing.T) {
 	}
 	if completions != 1 {
 		t.Fatalf("terminal evidence delivered %d completions, want exactly one", completions)
+	}
+}
+
+// send_and_await_answer ends its execution without being the reply the
+// Manager's completion watch is waiting for. The recorded observation says
+// await_answer, which keeps the watch live; the later reply's execution links
+// back through AnswerToTurnIDs and its accepted send settles the watch exactly
+// once.
+func TestManagerWatchAwaitAnswerPausesCompletion(t *testing.T) {
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	jm := root.jobManager
+	const ref, instance, generation = "local:worker", "instance", "7@worker"
+	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
+	if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Metadata: scope, Snapshot: &appwire.ThreadReadResponse{
+		BootGeneration: generation,
+		Thread:         appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: "A"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "worker.jsonl")
+	w, err := transcript.NewWriter(path, transcript.Header{SessionID: "worker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendEntry := func(e schema.Turn) {
+		t.Helper()
+		e.Format = schema.TurnFormatIdentity
+		if _, err := w.Record(e, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendAccepted := func(id string, awaitAnswer bool) {
+		appendEntry(schema.Turn{TurnID: id, TurnKind: schema.TurnSpanExecution, Kind: schema.TurnCommunicate, CausalKnown: true,
+			Communicate: &schema.CommunicateInfo{CallID: id, Message: id, EndTurn: true, AwaitAnswer: awaitAnswer}})
+		appendEntry(schema.Turn{TurnID: id, Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
+			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: id, Name: "communicate", Content: `{"accepted":true,"end_turn":true}`}},
+		}}})
+	}
+	appendAccepted("A", true)
+	appendEntry(schema.Turn{TurnID: "B", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("B"), AnswerToTurnIDs: []string{"A"}})
+	appendEntry(schema.Turn{TurnID: "C", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("C"), AnswerToTurnIDs: []string{"B"}})
+	appendAccepted("C", false)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	index, err := transcriptindex.Open(path, filepath.Join(t.TempDir(), "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	lookup := func(_, _, _, ancestor, candidate string) (bool, error) {
+		matches, _, err := index.AnswerContinuation(context.Background(), ancestor, candidate, nil)
+		return matches, err
+	}
+	window, err := index.Latest(40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered := map[string]bool{}
+	for _, candidate := range window.Candidates {
+		obs := candidate.Item.Observation
+		if obs == nil || obs.TerminalAccepted == nil || !*obs.TerminalAccepted || !obs.EndTurn {
+			continue
+		}
+		metadata := *obs
+		metadata.Ref, metadata.InstanceID, metadata.GenerationID, metadata.EntryID = ref, instance, generation, candidate.Item.TranscriptKey
+		if err := jm.onHubObservationLookup(watch.WatchID, appwire.SessionWatchUpdate{Event: "communicate", Metadata: metadata}, false, lookup); err != nil {
+			t.Fatal(err)
+		}
+		switch candidate.TurnID {
+		case "A":
+			delivered["A"] = true
+			if !managerWatchActive(jm, watch.WatchID) {
+				t.Fatal("send_and_await_answer settled the completion watch instead of pausing it")
+			}
+		case "C":
+			delivered["C"] = true
+			if managerWatchActive(jm, watch.WatchID) {
+				t.Fatal("the later reply's terminal evidence did not settle the watch")
+			}
+		}
+	}
+	if !delivered["A"] || !delivered["C"] {
+		t.Fatalf("projection delivered turns %v, want both the wait and the reply", delivered)
+	}
+	completions := 0
+	for _, event := range loadJobStoreEvents(t, jm) {
+		if event.WatchSend != nil && event.WatchSend.Key.WatchID == watch.WatchID && !event.WatchSend.EndNotice {
+			completions++
+		}
+	}
+	if completions != 1 {
+		t.Fatalf("completion deliveries=%d, want exactly one", completions)
 	}
 }
 

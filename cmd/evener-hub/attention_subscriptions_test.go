@@ -74,6 +74,24 @@ func TestRosterGlobalInitialAndDeltas(t *testing.T) {
 	if len(delta.Events) != 1 || delta.Events[0].Kind != "needs_you" || !delta.Events[0].AskPending {
 		t.Fatalf("same-level flag delta = %+v", delta)
 	}
+	// The row settles off the ask and onto the awaited answer without the level
+	// moving; the broker must publish that flip too.
+	entries["worker-000"] = appwire.AttentionEntry{ID: "worker-000", Level: "needs_you", NeedsResponse: true}
+	b.Publish(entries, identity)
+	delta = <-sub.Updates
+	if len(delta.Events) != 1 || delta.Events[0].Kind != "needs_you" || !delta.Events[0].NeedsResponse {
+		t.Fatalf("needsResponse delta = %+v", delta)
+	}
+	entries["worker-000"] = appwire.AttentionEntry{ID: "worker-000", Level: "needs_you", NeedsResponse: true, AwaitingAnswer: true}
+	b.Publish(entries, identity)
+	select {
+	case delta = <-sub.Updates:
+	case <-time.After(2 * time.Second):
+		t.Fatal("publishing an awaitingAnswer-only flip sent no delta")
+	}
+	if len(delta.Events) != 1 || delta.Events[0].Kind != "needs_you" || !delta.Events[0].AwaitingAnswer {
+		t.Fatalf("awaitingAnswer delta = %+v", delta)
+	}
 }
 
 func TestRosterSelfAfterClear(t *testing.T) {

@@ -73,7 +73,7 @@ func TestHubRosterWatchSnapshot(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		t.Fatal(err)
 	}
-	for _, flag := range []string{"askPending", "approvalPending", "needsResponse"} {
+	for _, flag := range []string{"askPending", "awaitingAnswer", "approvalPending", "needsResponse"} {
 		if string(raw[0][flag]) != "false" {
 			t.Fatalf("snapshot omitted explicit false %s: %s", flag, line)
 		}
@@ -119,6 +119,35 @@ func TestHubRosterWatchDeliveredFrame(t *testing.T) {
 	}
 	if block := formatJobNotificationBlock(n, notificationExcerpt{}, false); len(rosterFrameEntries(t, block)) != 1 || !equalRosterEvent(rosterFrameEntries(t, block)[0], want) {
 		t.Fatalf("model-visible frame=%s", block)
+	}
+}
+
+// A session paused in send_and_await_answer needs a person without holding an
+// ask_user question or a legacy needs_response rest. The roster frame says so
+// with awaitingAnswer, and keeps the other two flags explicitly false so a
+// Manager cannot read overlap where there is none.
+func TestHubRosterWatchCarriesAwaitingAnswer(t *testing.T) {
+	t.Parallel()
+	jm, id := rosterTestWatch(t)
+	want := appwire.RosterEvent{Ref: "local:worker", Title: "A worker", Level: "needs_you", AwaitingAnswer: true, Kind: "needs_you"}
+	if err := jm.onHubRoster(id, rosterUpdate(1, true, want)); err != nil {
+		t.Fatal(err)
+	}
+	got := rosterTestEvents(t, jm, id)
+	if len(got) != 1 || len(rosterFrameEntries(t, got[0].Frame)) != 1 {
+		t.Fatalf("roster deliveries=%+v", got)
+	}
+	const marker = "roster_events: "
+	line, _, _ := strings.Cut(got[0].Frame[strings.Index(got[0].Frame, marker)+len(marker):], "\n")
+	var raw []map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if string(raw[0]["awaitingAnswer"]) != "true" {
+		t.Fatalf("awaitingAnswer = %s, want an explicit true", raw[0]["awaitingAnswer"])
+	}
+	if string(raw[0]["askPending"]) != "false" || string(raw[0]["needsResponse"]) != "false" {
+		t.Fatalf("frame = %s, want askPending and needsResponse explicitly false", line)
 	}
 }
 

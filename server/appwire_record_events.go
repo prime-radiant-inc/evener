@@ -261,6 +261,7 @@ func (s *Server) recordAppNotifications(rootThreadID string, pending []pendingAp
 			params = s.stampFailureCountOnStatusChange(item.method, params)
 			params = s.stampCapabilitiesOnStatusChange(item.method, params)
 			params = s.stampAskPendingOnStatusChange(item.method, params)
+			params = s.stampAwaitingAnswerOnStatusChange(item.method, params)
 			params = s.stampActiveTurnOnStatusChange(item.method, params)
 			notificationTarget = rootNotificationTarget
 		}

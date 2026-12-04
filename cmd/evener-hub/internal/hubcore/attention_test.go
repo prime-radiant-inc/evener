@@ -144,6 +144,7 @@ func fuzzScenarioDeriveAttention_CarriesNeedsResponse(t *testing.T) {
 	}{
 		{"needs_response rest", LiveEntry{SessionID: "01A", Status: appwire.ThreadStatusAwaiting}, true},
 		{"pending question", LiveEntry{SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}, false},
+		{"awaiting answer", LiveEntry{SessionID: "01A", Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true}, false},
 		{"plain reply", LiveEntry{SessionID: "01A", Status: appwire.ThreadStatusIdle}, false},
 		{"pending approval", LiveEntry{SessionID: "01A", Status: appwire.ThreadStatusActive, PendingEscalation: true}, false},
 		{"approval over a needs_response rest", LiveEntry{SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingEscalation: true}, true},
@@ -155,6 +156,21 @@ func fuzzScenarioDeriveAttention_CarriesNeedsResponse(t *testing.T) {
 		if got := entries["01A"].NeedsResponse; got != tc.want {
 			t.Fatalf("%s: NeedsResponse = %v, want %v (entry %+v)", tc.name, got, tc.want, entries["01A"])
 		}
+	}
+}
+
+// fuzzScenarioDeriveAttention_CarriesAwaitingAnswer: a send_and_await_answer
+// raise needs a person without a pending ask_user question. The attention
+// entry says so, is needs_you, and is not the legacy needs_response rest.
+func fuzzScenarioDeriveAttention_CarriesAwaitingAnswer(t *testing.T) {
+	metas := []schema.SessionMeta{{ID: "01A", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
+	entries, sum := DeriveAttention(metas, []LiveEntry{{SessionID: "01A", Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true}}, nil)
+	e := entries["01A"]
+	if e.Level != "needs_you" || !e.AwaitingAnswer || e.NeedsResponse || e.AskPending {
+		t.Fatalf("entry = %+v, want needs_you carrying AwaitingAnswer alone", e)
+	}
+	if sum.NeedsYou != 1 {
+		t.Fatalf("summary = %+v, want one needs-you session", sum)
 	}
 }
 
@@ -254,6 +270,23 @@ func fuzzScenarioAttentionWatcher_TicksOnNeedsResponseOnlyFlip(t *testing.T) {
 	w.Tick(map[string]appwire.AttentionEntry{}, appwire.AttentionSummary{})
 	if len(got) != 2 || got[1].Changed[0].NeedsResponse {
 		t.Fatalf("payloads = %+v, want the gone entry with NeedsResponse cleared", got)
+	}
+}
+
+// fuzzScenarioAttentionWatcher_TicksOnAwaitingAnswerOnlyFlip: level and the
+// other pending flags can hold still while awaitingAnswer moves, so the hub
+// reports that flip too, and a session that goes away clears it.
+func fuzzScenarioAttentionWatcher_TicksOnAwaitingAnswerOnlyFlip(t *testing.T) {
+	var got []appwire.AttentionChangedPayload
+	w := NewAttentionWatcher(func(p appwire.AttentionChangedPayload) { got = append(got, p) })
+	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you"}}, appwire.AttentionSummary{})
+	w.Tick(map[string]appwire.AttentionEntry{"01A": {ID: "01A", Level: "needs_you", AwaitingAnswer: true}}, appwire.AttentionSummary{})
+	if len(got) != 1 || !got[0].Changed[0].AwaitingAnswer {
+		t.Fatalf("payloads = %+v, want one change carrying AwaitingAnswer", got)
+	}
+	w.Tick(map[string]appwire.AttentionEntry{}, appwire.AttentionSummary{})
+	if len(got) != 2 || got[1].Changed[0].AwaitingAnswer {
+		t.Fatalf("payloads = %+v, want the gone entry with AwaitingAnswer cleared", got)
 	}
 }
 

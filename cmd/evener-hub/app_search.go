@@ -214,6 +214,7 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 		Age:             "now",
 		Ref:             hubRefFromTreeNodeID(le.SessionID).String(),
 		AskPending:      le.PendingAsk,
+		AwaitingAnswer:  le.AwaitingAnswer,
 		ApprovalPending: le.PendingEscalation,
 		Archived:        hubcore.LiveSessionArchived(decisions, archiveEntry, lastActivity, now),
 	}

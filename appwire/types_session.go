@@ -465,6 +465,10 @@ type SearchResult struct {
 	// neither. Additive: an older hub omits both, decoding as false.
 	AskPending      bool `json:"askPending,omitempty"`
 	ApprovalPending bool `json:"approvalPending,omitempty"`
+	// AwaitingAnswer carries the navigation row's awaited-answer wait: the
+	// agent ended its turn on send_and_await_answer and the human has not
+	// replied. Additive: an older hub omits it, decoding as false.
+	AwaitingAnswer bool `json:"awaitingAnswer,omitempty"`
 	// Archived says the rail files the session as archived: its own archive
 	// decision, its project's, or two weeks without activity (S14). Absent
 	// when it is not, and from an older hub.

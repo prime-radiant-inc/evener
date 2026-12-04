@@ -13,8 +13,8 @@ import (
 // pending question or approval, a warning, or a restart. A resting session
 // reporting awaiting with no pending question is finished and rests idle
 // (#2629).
-func attentionLevel(normalized string, askPending, approvalPending bool) string {
-	if hubapi.NeedsAction(normalized, askPending, approvalPending) {
+func attentionLevel(normalized string, askPending, approvalPending, awaitingAnswer bool) string {
+	if hubapi.NeedsAction(normalized, askPending, approvalPending, awaitingAnswer) {
 		return "needs_you"
 	}
 	switch normalized {
@@ -37,8 +37,8 @@ func attentionLevel(normalized string, askPending, approvalPending bool) string 
 // below and BuildTree's needs-you tier (tree.go) both call this single
 // function for their inclusion decision, so a live session can never light
 // one without the other; see AttentionSummary's doc.
-func promotedAttentionLevel(normalized string, askPending, pendingEscalation bool) string {
-	return attentionLevel(normalized, askPending, pendingEscalation)
+func promotedAttentionLevel(normalized string, askPending, pendingEscalation, awaitingAnswer bool) string {
+	return attentionLevel(normalized, askPending, pendingEscalation, awaitingAnswer)
 }
 
 // tierEligible reports whether a session belongs to the tier-eligible
@@ -119,13 +119,14 @@ func DeriveAttentionFromRoots(roots *RootIndex, meta func(id string) (schema.Ses
 			continue
 		}
 		state := NormalizeState(le.Status)
-		level := promotedAttentionLevel(state, le.PendingAsk, le.PendingEscalation)
+		level := promotedAttentionLevel(state, le.PendingAsk, le.PendingEscalation, le.AwaitingAnswer)
 		e := appwire.AttentionEntry{
 			ID:              le.SessionID,
 			Level:           level,
 			AskPending:      le.PendingAsk,
 			ApprovalPending: le.PendingEscalation,
-			NeedsResponse:   hubapi.NeedsResponse(state, le.PendingAsk),
+			AwaitingAnswer:  le.AwaitingAnswer,
+			NeedsResponse:   hubapi.NeedsResponse(state, le.PendingAsk, le.AwaitingAnswer),
 			PublishedAt:     publishedAt,
 		}
 		if le.PendingAsk {
@@ -182,7 +183,8 @@ func (w *AttentionWatcher) Tick(cur map[string]appwire.AttentionEntry, sum appwi
 	var changed []appwire.AttentionChanged
 	for id, e := range cur {
 		prev, had := w.prev[id]
-		if !had || prev.Level != e.Level || prev.AskPending != e.AskPending || prev.ApprovalPending != e.ApprovalPending || prev.NeedsResponse != e.NeedsResponse {
+		if !had || prev.Level != e.Level || prev.AskPending != e.AskPending || prev.ApprovalPending != e.ApprovalPending ||
+			prev.NeedsResponse != e.NeedsResponse || prev.AwaitingAnswer != e.AwaitingAnswer {
 			pl := "idle"
 			if had {
 				pl = prev.Level
