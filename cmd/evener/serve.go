@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -30,6 +31,7 @@ import (
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/commitprovenance"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
@@ -464,19 +466,49 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err := deps.ensureConfigDirs(); err != nil {
 		return err
 	}
-	wd, sd, project, err := serveWorkspace(deps, lf)
+	explicitWorkDir := *lf.workDir
+	launch := *lf
+	if explicitWorkDir != "" && !filepath.IsAbs(explicitWorkDir) {
+		// The environment's directory is snapshotted as the session's home, so a
+		// relative --dir would be saved verbatim and no later resume could adopt
+		// it. Anchor it to the directory the command was launched from.
+		launchDir, err := deps.getwd()
+		if err != nil {
+			return fmt.Errorf("cannot determine working directory: %w", err)
+		}
+		anchored := filepath.Join(launchDir, explicitWorkDir)
+		launch.workDir = &anchored
+	}
+	wd, sd, project, err := serveWorkspace(deps, &launch)
 	if err != nil {
 		return err
+	}
+	// The caller's directory is only the fallback: a resume that selects a
+	// different workspace must sweep that one alone, once.
+	callerWd := wd
+	reclaimScratch := func(dir string) {
+		if deps.reclaimScratch != nil {
+			deps.reclaimScratch(dir)
+		}
 	}
 	runDir, err := serveRunDirectory(*runDirFlag)
 	if err != nil {
 		return err
 	}
+	stateDirExplicit := *lf.stateDir != "" || envvars.EVENERStateDir.Getenv() != ""
 	resuming := *lf.resume != "" || *lf.resumeLast
 	var resumedMeta schema.SessionMeta
 	if resuming {
-		resumedMeta, err = deps.resolveMeta(sd, *lf.resume, *lf.resumeLast)
+		resolution, metaErr := resolveResumeBucketAndMeta(deps.resolveMeta, sd, *lf.resume, *lf.resumeLast,
+			*lf.resume != "" && !*lf.resumeLast && !stateDirExplicit)
+		if metaErr != nil {
+			reclaimScratch(callerWd)
+			return metaErr
+		}
+		resumedMeta, sd = resolution.meta, resolution.stateDir
+		wd, project, err = adoptResumedWorkingDir(resolution, explicitWorkDir, wd, project)
 		if err != nil {
+			reclaimScratch(callerWd)
 			return err
 		}
 		if *lf.resume == "" && *lf.resumeLast && resumedMeta.IsSubagent {
@@ -485,13 +517,16 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			}
 		}
 		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
+			reclaimScratch(callerWd)
 			return err
 		}
 		profile, err := acpbridge.ProfileForSession(sd, resumedMeta)
 		if err != nil {
+			reclaimScratch(callerWd)
 			return err
 		}
 		if *acpHarness != "" && *acpHarness != profile {
+			reclaimScratch(callerWd)
 			return errors.New("cannot change harness when resuming a thread")
 		}
 		*acpHarness = profile
@@ -547,9 +582,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 	defer stopPprof()
 
-	if deps.reclaimScratch != nil {
-		deps.reclaimScratch(wd)
-	}
+	reclaimScratch(wd)
 	seedMarketplaces := deps.seedMarketplaces
 	if seedMarketplaces == nil {
 		seedMarketplaces = func(ctx context.Context) error {
@@ -564,15 +597,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		return err
 	}
 
-	resumeProvider := ""
-	resumeModel := ""
-	if resuming {
-		resumeProvider = resumedMeta.ProfileID
-		resumeModel = resumedMeta.Model
-	}
 	var modelRef cmdutil.ModelRef
 	if resuming {
-		modelRef, err = cmdutil.ResolveResumeModelRef(*lf.model, envvars.EVENERModel.Getenv(), resumeProvider, resumeModel)
+		modelRef, err = cmdutil.ResolveResumeModelRef(*lf.model, envvars.EVENERModel.Getenv(), resumedMeta.ProfileID, resumedMeta.Model)
 	} else {
 		modelRef, err = cmdutil.ResolveModelRef(*lf.model, envvars.EVENERModel.Getenv(), "", "")
 	}
@@ -606,8 +633,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		profileCtx = llm.WithAPILogContext(ctx, resumedMeta.ID)
 	}
 	profile, startupListing, err := deps.buildProfile(profileCtx, client, modelRef, *lf.outputSchema, profileLaunch{
-		resuming:      resuming,
-		selectedModel: strings.TrimSpace(*lf.model) != "",
+		resuming:       resuming,
+		selectedModel:  strings.TrimSpace(*lf.model) != "",
+		resumeProvider: resumedMeta.ProfileID,
+		resumeModel:    resumedMeta.Model,
 	})
 	if err != nil {
 		return err
@@ -749,7 +778,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			// after that with no session built to own it. The scratch still
 			// belongs to the session, so only its lease is released.
 			_ = env.EndSessionScratch()
-			return fmt.Errorf("restore session: %w", err)
+			return withSavedModelHint(client, fmt.Errorf("restore session: %w", err),
+				strings.TrimSpace(*lf.model) != "",
+				cmdutil.ModelRef{Provider: resumedMeta.ProfileID, Model: resumedMeta.Model})
 		}
 		if effort.Set {
 			if err := sess.SetReasoningEffort(effort.Value); err != nil {
@@ -757,7 +788,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				return fmt.Errorf("set reasoning effort: %w", err)
 			}
 		}
-		reportServeResume(diagOut, resumedMeta, modelRef, resumeProvider, resumeModel, strings.TrimSpace(*lf.model) != "")
+		reportServeResume(diagOut, resumedMeta, modelRef, resumedMeta.ProfileID, resumedMeta.Model, strings.TrimSpace(*lf.model) != "")
 	} else {
 		sess, err = deps.newSession(client, profile, env, sessionCfg)
 		if err != nil {
@@ -1031,6 +1062,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err := deps.register(rvRegistration, runDir, rvEntry); err != nil {
 		serveLogf(diagOut, live.session().ID(), "rendezvous write failed: %v", err)
 	} else {
+		reclaimStaleSessionEntries(runDir, rvEntry, diagOut)
 		defer func() {
 			removeRendezvousAtShutdown(rvRegistration.Remove, deps.rendezvousRetryPause, func(err error) {
 				serveLogf(diagOut, live.session().ID(), "rendezvous removal failed after %d attempts, entry may be stale: %v", rendezvousRemovalAttempts, err)
@@ -1192,6 +1224,34 @@ func printServeSandboxLine(w io.Writer, line string) {
 	}
 }
 
+// reclaimStaleSessionEntries removes rendezvous files this session's earlier
+// daemons left behind after an unclean exit. It only unlinks an entry whose
+// process is positively not the daemon that wrote it, and always through the
+// exact-ownership guard, so a replacement that reused the PID is untouched. A
+// failure never fails the launch.
+func reclaimStaleSessionEntries(runDir string, own rendezvous.Entry, diagOut io.Writer) {
+	entries, err := rendezvous.List(runDir)
+	if err != nil {
+		serveLogf(diagOut, own.SessionID, "stale rendezvous scan failed: %v", err)
+		return
+	}
+	var errs []error
+	for _, other := range entries {
+		if !daemonprocess.Supersedes(own.SessionID, own.PID, own.StateDir, other) {
+			continue
+		}
+		if daemonprocess.IdentifyEntry(other) != daemonprocess.IdentityNotOwner {
+			continue
+		}
+		if err := rendezvous.RemoveIfOwned(runDir, other); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		serveLogf(diagOut, own.SessionID, "stale rendezvous reclaim incomplete: %v", err)
+	}
+}
+
 // holdServeStateForAwaitingWake reports whether the input loop should skip
 // marking processing for this message: the session-level entry gate
 // (agent/session_lifecycle.go's processInputKindWithProvenance, spec §5.3)
@@ -1236,6 +1296,10 @@ type profileLaunch struct {
 	// selectedModel marks a model the caller chose rather than one the saved
 	// session already owned, so the fetched roster still gates it.
 	selectedModel bool
+	// resumeProvider and resumeModel are the saved session's model, reused when
+	// an explicit selection is refused.
+	resumeProvider string
+	resumeModel    string
 }
 
 // strictRoster reports whether the fetched roster gates this launch. A fresh
@@ -1243,6 +1307,47 @@ type profileLaunch struct {
 // because the restore path reopens the session so the user can switch models.
 func (l profileLaunch) strictRoster() bool {
 	return !l.resuming || l.selectedModel
+}
+
+// withResumeModelHint appends the saved provider/model an omitted --model
+// reuses when an explicit selection is refused as unavailable.
+func (l profileLaunch) withResumeModelHint(client *llm.Client, err error) error {
+	if !l.resuming {
+		return err
+	}
+	return withSavedModelHint(client, err, l.selectedModel, cmdutil.ModelRef{Provider: l.resumeProvider, Model: l.resumeModel})
+}
+
+// withSavedModelHint appends the saved model a resumed session already owns
+// when an explicit selection was refused as unavailable, including a refusal
+// raised while the session restores.
+func withSavedModelHint(client *llm.Client, err error, selectedModel bool, saved cmdutil.ModelRef) error {
+	if err == nil || !selectedModel || saved.Provider == "" {
+		return err
+	}
+	var notAvailable *llm.ModelNotAvailableError
+	if !errors.As(err, &notAvailable) &&
+		!errors.Is(err, registry.ErrCodexModelNotListed) && !errors.Is(err, registry.ErrModelDisabled) {
+		return err
+	}
+	if savedModelUnusable(client, saved) {
+		return err
+	}
+	return fmt.Errorf("%w; omit --model to reuse the session's saved %s", err, saved.Qualified())
+}
+
+// savedModelUnusable reports whether the saved reference already fails to
+// resolve, so omitting --model could not recover the session. A Codex roster
+// miss stays usable: an ordinary resume reads the provider's live listing.
+func savedModelUnusable(client *llm.Client, saved cmdutil.ModelRef) bool {
+	if client == nil || client.Registry() == nil {
+		return false
+	}
+	res, err := client.Registry().ResolveInstanceModelFacts(saved.Provider, saved.Model)
+	if err != nil {
+		return !errors.Is(err, registry.ErrCodexModelNotListed)
+	}
+	return registry.BoolValue(res.Model.Disabled)
 }
 
 // buildInitialProfile constructs the session's initial *Profile by resolving
@@ -1254,7 +1359,7 @@ func (l profileLaunch) strictRoster() bool {
 func buildInitialProfile(ctx context.Context, client *llm.Client, modelRef cmdutil.ModelRef, outputSchemaJSON string, launch profileLaunch) (*provider.Profile, *agent.StartupModelListing, error) {
 	raw, startupListing, err := resolveInitialProfile(ctx, client, modelRef, launch)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, launch.withResumeModelHint(client, err)
 	}
 	var outputSchema map[string]any
 	if trimmed := strings.TrimSpace(outputSchemaJSON); trimmed != "" {
@@ -1317,6 +1422,7 @@ func resolveInitialProfile(ctx context.Context, client *llm.Client, modelRef cmd
 		if launch.strictRoster() && (!listing.Usable || !listingHasModel(listing.Models, profile.Model())) {
 			return nil, nil, &llm.ModelNotAvailableError{
 				Instance: instance, Model: profile.Model(), Available: listedModelIDs(listing.Models),
+				Alternatives: client.AlternativeInstancesForModel(profile.Model(), instance),
 			}
 		}
 		return profile, &agent.StartupModelListing{Instance: instance, Listing: listing}, nil
@@ -1329,11 +1435,12 @@ func resolveInitialProfile(ctx context.Context, client *llm.Client, modelRef cmd
 	defer cancel()
 	listing, listErr := client.Models(listCtx, modelRef.Provider)
 	if listErr != nil {
-		return nil, nil, fmt.Errorf("%w; the provider's live model list could not be read: %w", err, listErr)
+		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model,
+			fmt.Errorf("%w; the provider's live model list could not be read: %w", err, listErr))
 	}
 	profile, err := cmdutil.ResolveProfile(client, modelRef.Qualified())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, client.CodexRosterRefusal(modelRef.Provider, modelRef.Model, err)
 	}
 	if !listing.Usable {
 		return profile, nil, nil

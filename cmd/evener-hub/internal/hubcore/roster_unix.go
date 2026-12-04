@@ -5,10 +5,9 @@ package hubcore
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"syscall"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -26,7 +25,7 @@ func processAlive(pid int) bool {
 
 // processIdentity is ProcessIdentity's unix reading (see that type for why the
 // roster asks): a dead process is NotOwner; a live one is judged by
-// daemonprocess.Identify. The hub is never a daemon, so a file naming the hub's
+// daemonprocess.IdentifyEntry. The hub is never a daemon, so a file naming the hub's
 // own PID is a stale one whose PID the hub reused. An entry without the fields
 // verification needs answers Unknown.
 func processIdentity(entry rendezvous.Entry) ProcessIdentity {
@@ -37,11 +36,7 @@ func processIdentity(entry rendezvous.Entry) ProcessIdentity {
 	if entry.PID == os.Getpid() || !processAlive(entry.PID) {
 		return ProcessNotOwner
 	}
-	target := DaemonTarget(entry)
-	if target.SessionID == "" || !filepath.IsAbs(target.StateDir) || target.StartedAt.IsZero() {
-		return ProcessIdentityUnknown
-	}
-	switch identity, _ := daemonprocess.Identify(target); identity {
+	switch identity := daemonprocess.IdentifyEntry(entry); identity {
 	case daemonprocess.IdentityOwner:
 		return ProcessOwnsEntry
 	case daemonprocess.IdentityNotOwner:

@@ -179,6 +179,7 @@ import { type ModelHost, modelHosts } from "./session/ModelSheet";
 import { type CommandsHost, commandHosts, insertInvocation } from "./session/CommandsSheet";
 import { FindBar } from "./session/FindBar";
 import { useFindInSession } from "./session/useFindInSession";
+import { findMatchHighlight } from "./session/findMatchHighlight";
 import { historyForSession } from "./session/historyMemory";
 import { useOlderHistory } from "./session/useOlderHistory";
 import { type FindState, newFind, matchLabel, matchPosition } from "./session/findInSession";
@@ -1780,33 +1781,45 @@ function ConversationScreenView({
 		setFind,
 		binding: bindingInstance,
 	});
-	const { findHits, findKey, findCurrent, stepFind, findJumping, findAttempts, findRetryFrame, retryFindMatch } =
-		useFindInSession({
-			hubId: route.params.hubId,
-			sessionRef: route.params.ref,
-			find,
-			setFind,
-			timelineRows,
-			answersByRow,
-			answerStandIns,
-			conversation,
-			focused,
-			status: snapshot.status,
-			loadingOlder: snapshot.loadingOlder,
-			olderPage,
-			service,
-			connected,
-			olderHistory,
-			isCurrentReader,
-			findOlder,
-			follow,
-			timeline,
-			listOffset,
-			readerContentHeight,
-			readerViewportHeight,
-			listUnderBar,
-			captureSuppressed,
-		});
+	const {
+		findHits,
+		findKey,
+		findRowKey,
+		findCurrent,
+		stepFind,
+		findJumping,
+		findAttempts,
+		findRetryFrame,
+		retryFindMatch,
+		noteEntryOffset,
+		findLandingUnseen,
+	} = useFindInSession({
+		hubId: route.params.hubId,
+		sessionRef: route.params.ref,
+		find,
+		setFind,
+		timelineRows,
+		answersByRow,
+		answerStandIns,
+		conversation,
+		focused,
+		status: snapshot.status,
+		loadingOlder: snapshot.loadingOlder,
+		olderPage,
+		service,
+		connected,
+		olderHistory,
+		isCurrentReader,
+		findOlder,
+		follow,
+		timeline,
+		readerMeasurements,
+		listOffset,
+		readerContentHeight,
+		readerViewportHeight,
+		listUnderBar,
+		captureSuppressed,
+	});
 	// Moves the list to the reading position once what it needs has laid out.
 	// It runs when what it reads changes: the effect below for the screen's
 	// state, and after the cells' layouts and the list's content size, which it
@@ -1837,6 +1850,9 @@ function ConversationScreenView({
 			loadOlderPage();
 			return;
 		}
+		// A landed entry jump owns the place until the list reports its scroll;
+		// a restore to the reader's old anchor would pull off the match.
+		if (findLandingUnseen.current) return;
 		const command = restoreReaderCommand(
 			anchor,
 			timelineRows,
@@ -3494,6 +3510,17 @@ function ConversationScreenView({
 		},
 		onMore: openQueue,
 	};
+	// The cell renderer keeps one identity for the list's lifetime, so it reads
+	// the row Find is on and the jump through refs.
+	const findEntryGroupNow = useRef<string | null>(null);
+	const retryFindMatchNow = useRef(retryFindMatch);
+	useLayoutEffect(() => {
+		// Only a match inside a group needs the cell's layout to finish its
+		// jump; an ordinary row's selection already scrolled, and re-scrolling
+		// on its re-layout would drag the list back from the reader.
+		findEntryGroupNow.current = findKey !== null && findRowKey !== null && findKey !== findRowKey ? findRowKey : null;
+		retryFindMatchNow.current = retryFindMatch;
+	});
 	const readerCellRenderer = useMemo(
 		() =>
 			createReaderCell({
@@ -3505,6 +3532,9 @@ function ConversationScreenView({
 						pinOpeningToEnd();
 					}
 					restoreAfterLayout();
+					// A group cell's layout can arrive after its entries': the
+					// jump then landed on the group, and now it reaches the entry.
+					if (key === findEntryGroupNow.current) retryFindMatchNow.current();
 				},
 			}),
 		[],
@@ -3534,18 +3564,15 @@ function ConversationScreenView({
 					<View
 						style={
 							findKey !== null && readerKey(item) === findKey
-								? {
-										// The current match (ruling 29): blue means selected.
-										backgroundColor: colors.palette.accentBg,
-										borderRadius: 12,
-										marginHorizontal: -8,
-										paddingHorizontal: 8,
-									}
+								? // The current match (ruling 29): blue means selected.
+									findMatchHighlight(colors.palette.accentBg)
 								: undefined
 						}
 					>
 						<TimelineItem
 							item={item}
+							findEntryKey={findKey}
+							onEntryOffset={noteEntryOffset}
 							hubId={route.params.hubId}
 							sessionRef={route.params.ref}
 							sourceTurns={conversation?.turns}
@@ -3595,6 +3622,7 @@ function ConversationScreenView({
 		},
 		[
 			findKey,
+			noteEntryOffset,
 			colors.palette.accentBg,
 			listRows,
 			route.params.hubId,
@@ -3707,6 +3735,7 @@ function ConversationScreenView({
 								onScroll={(event) => {
 									const y = event.nativeEvent.contentOffset.y;
 									listOffset.current = y;
+									findLandingUnseen.current = false;
 									headerHiding.onScroll(y, follow.state.current.touch !== "none");
 									if (!focused) return;
 									const end = atEnd(event.nativeEvent);
@@ -4047,6 +4076,7 @@ function ConversationScreenView({
 									}}
 									error={answerError}
 									composerFocus={composerFocus}
+									fileContext={fileContext}
 								/>
 							) : null}
 						</View>

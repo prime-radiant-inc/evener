@@ -1,6 +1,6 @@
 import type { NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
-import { keyID, LIVE_BAND_ORDER } from "@evener/appwire-client/state/navigation";
+import { LIVE_BAND_ORDER, type ProjectSortKey } from "@evener/appwire-client/state/navigation";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -21,10 +21,16 @@ import {
   refreshArchivedList,
   useArchivedLists,
 } from "../../stores/archivedList";
-import { selectDisplaySources } from "../../stores/navigation/selectors";
+import { useConnectionStore } from "../../stores/connection";
+import { selectDisplaySources, selectProjectResource } from "../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
-import { defaultSessionListStyle, type SidebarGroupingPref, usePrefsStore } from "../../stores/prefs";
+import {
+  defaultSessionListStyle,
+  type ProjectSessionOrderPref,
+  type SidebarGroupingPref,
+  usePrefsStore,
+} from "../../stores/prefs";
 import { sessionReadProgress, useSessionSeen } from "../../stores/readProgress";
 import { threadsStore } from "../../stores/threads";
 import {
@@ -67,7 +73,7 @@ import {
   setFavorite,
   unpinSession,
 } from "./actions";
-import { holdLiveBands, liveBandNodes, railLiveBands } from "./liveBands";
+import { holdLiveBands, liveBandNodes, railLiveBands, railUnreadClassifier } from "./liveBands";
 import { comparePinSections } from "./PinSectionPicker";
 import styles from "./Rail.module.css";
 import { RailCreateButton } from "./RailCreateButton";
@@ -98,6 +104,7 @@ import {
   type RailPinSection,
   type RailProject,
   type RailSession,
+  type RailUnreadOf,
   sectionOverflowNode,
   sessionNodes,
 } from "./railNodes";
@@ -105,7 +112,13 @@ import { RailTickProvider } from "./railNow";
 import { applyPending, buildPinSourceIndex, type PendingOp } from "./railPending";
 import {
   allRailProjects,
+  holdProjectRows,
   nonEmpty,
+  projectContinuationOffset,
+  projectRootKey,
+  projectRootKeyID,
+  projectRootOrder,
+  projectWireSortKey,
   railResources,
   resourceData,
   resourceState,
@@ -235,6 +248,15 @@ interface NavigationRailRowProps {
   actions: RailRowActions;
   projectRetryCallback: (key: string) => () => void;
 }
+/** The reader's project session order, and the order a project read may name
+ * on the wire: the opt-in recent-activity sort only when the connected hub
+ * advertises it. An older hub refuses an unknown sortKey, so the rail there
+ * keeps the default read and orders the rows it has. */
+function useProjectSessionOrder(): { order: ProjectSessionOrderPref; wireSortKey: ProjectSortKey | "" } {
+  const order = usePrefsStore((state) => state.projectSessionOrder);
+  const hubSupportsProjectSort = useConnectionStore((state) => state.features?.navigationProjectSort === true);
+  return { order, wireSortKey: projectWireSortKey(order, hubSupportsProjectSort) };
+}
 function ProjectNavigationRailRow({
   node,
   info,
@@ -244,8 +266,9 @@ function ProjectNavigationRailRow({
   node: Extract<RailNode, { kind: "project" }>;
 }) {
   const projectKey = node.project.key;
+  const { wireSortKey: projectWireOrder } = useProjectSessionOrder();
   const resourceError = useNavigationStore((state) => {
-    const error = state.resources.get(keyID({ kind: "project", projectKey }))?.error;
+    const error = selectProjectResource(projectKey, projectWireOrder || undefined)(state)?.error;
     return error ? errorText(error) : undefined;
   });
   return (
@@ -364,19 +387,20 @@ function projectsTierFor(
   projects: readonly RailProject[],
   sources: readonly Source[],
   isExpanded: IsExpanded,
+  unreadOf: RailUnreadOf,
 ): { title: string; nodes: RailNode[] } {
   switch (mode) {
     case "host-project":
-      return { title: "Hosts", nodes: hostProjectNodes(projects, sources, isExpanded) };
+      return { title: "Hosts", nodes: hostProjectNodes(projects, sources, isExpanded, unreadOf) };
     case "project-host":
-      return { title: "Projects", nodes: projectNodesWithHostBranches(projects, sources, isExpanded) };
+      return { title: "Projects", nodes: projectNodesWithHostBranches(projects, sources, isExpanded, unreadOf) };
     default:
       // Flat rows name their launch host too: the display sources resolve
       // it (a local project to this hub, a remote-owned one to its host),
       // so a stale spawn draft cannot redirect the click and a host the
       // manifest has not named cannot fall back to this hub with the
       // remote working_dir.
-      return { title: "Projects", nodes: projectNodes(projects, isExpanded, sources) };
+      return { title: "Projects", nodes: projectNodes(projects, isExpanded, sources, unreadOf) };
   }
 }
 
@@ -399,12 +423,13 @@ function RailSection({ title, nodes, open, onToggleOpen, ...rest }: RailSectionP
 interface PinnedRailSectionProps extends Omit<RailSectionProps, "title" | "nodes"> {
   section: RailPinSection;
   nodes?: RailNode[];
+  unreadOf: RailUnreadOf;
   onRename: () => void;
   onDelete: () => void;
   projectRetryCallback: (key: string) => () => void;
 }
 function PinnedRailSection(props: PinnedRailSectionProps) {
-  const { section, nodes, open, onToggleOpen, onRename, onDelete, ...tree } = props;
+  const { section, nodes, unreadOf, open, onToggleOpen, onRename, onDelete, ...tree } = props;
   return (
     <RailSectionShell
       label={section.name}
@@ -422,7 +447,7 @@ function PinnedRailSection(props: PinnedRailSectionProps) {
       nodes={
         open
           ? (nodes ?? [
-              ...sessionNodes(section.sessions ?? []),
+              ...sessionNodes(section.sessions ?? [], unreadOf),
               ...pinSectionOverflowNode(
                 `pinsection:${section.id}`,
                 section.id,
@@ -524,6 +549,7 @@ function NavigationRail({
   // read). A hub with no configured hosts keeps today's rail exactly.
   const grouping = usePrefsStore((state) => state.sidebarGrouping);
   const setGrouping = usePrefsStore((state) => state.setSidebarGrouping);
+  const { order: projectSessionOrder, wireSortKey: projectWireOrder } = useProjectSessionOrder();
   const displaySources = useNavigationStore(selectDisplaySources);
   const hostGrouping = displaySources.some((source) => source.id !== LOCAL_HOST);
   const groupingMode: RailGroupingMode = hostGrouping ? grouping : "flat";
@@ -562,8 +588,12 @@ function NavigationRail({
   const state = { ...navigationStore.getState(), resources: resourcesState, expanded };
   const archivedLists = useArchivedLists();
   const navigationBase = useMemo(
-    () => railResources({ ...navigationStore.getState(), resources: resourcesState }),
-    [resourcesState],
+    () =>
+      railResources(
+        { ...navigationStore.getState(), resources: resourcesState },
+        { order: projectSessionOrder, wireSortKey: projectWireOrder },
+      ),
+    [resourcesState, projectSessionOrder, projectWireOrder],
   );
   const base = useMemo(() => withArchivedLists(navigationBase, archivedLists), [navigationBase, archivedLists]);
   const resources = useMemo(
@@ -588,6 +618,7 @@ function NavigationRail({
     navigationMode,
     isExpanded,
     groupingMode,
+    projectWireOrder,
   );
   // A hydrated project with archived sessions loads its archived list. A
   // loaded list refetches when the navigation count moves to a total the list
@@ -625,6 +656,13 @@ function NavigationRail({
     () => railLiveBands(resources.live, resources.needsYou, seen.isSeen),
     [resources.live, resources.needsYou, seen],
   );
+  // Every section reads unread through this one classifier, the same rule
+  // Live's bands are stamped with, so a session bolds under a project or pin
+  // exactly as it does in a band.
+  const unreadOf = useMemo(() => {
+    const classify = railUnreadClassifier(resources.needsYou, seen.isSeen);
+    return (row: NavigationSessionSummary) => classify(row).unseen === true;
+  }, [resources.needsYou, seen]);
   // A row that changes band is unmounted and mounted again under its new
   // fold, which would close a dialog opened from its menu and discard what
   // the reader typed there. While a row's own dialog is open the bands hold
@@ -641,6 +679,24 @@ function NavigationRail({
     shownLiveBands.current = shown;
     return shown;
   }, [currentLiveBands, dialogOpen]);
+  // A project's rows leave the loaded root when a refresh re-ranks them (a
+  // quiet session past the cutoff, a session that just finished work).
+  // Unmounting the row that owns an open dialog would close it under the
+  // reader, so the project lists hold their last rows the same way the bands do.
+  const shownProjects = useRef(resources);
+  const heldResources = useMemo(() => {
+    if (!dialogOpen) {
+      shownProjects.current = resources;
+      return resources;
+    }
+    const shown = shownProjects.current;
+    return {
+      ...resources,
+      projects: holdProjectRows(shown.projects, resources.projects),
+      testRuns: holdProjectRows(shown.testRuns, resources.testRuns),
+      archivedProjects: holdProjectRows(shown.archivedProjects, resources.archivedProjects),
+    };
+  }, [resources, dialogOpen]);
   useRailReveal({
     revealTarget,
     onRevealConsumed,
@@ -652,6 +708,7 @@ function NavigationRail({
     setRowExpanded,
     groupingMode,
     bodyRef,
+    projectSortKey: projectWireOrder,
   });
 
   const filterCtx = useMemo(
@@ -679,7 +736,12 @@ function NavigationRail({
     const value = !node.expanded;
     if (filtering) setFilterExpanded((current) => new Map(current).set(node.id, value));
     else setRowExpanded(node.id, value);
-    if (!value && node.kind === "project") {
+    if (node.kind !== "project") return;
+    // The in-flight guard and the loaded-row lookups both address the project
+    // root this reader's order reads, so the key is derived once.
+    const rootKey = projectRootKey(node.project.key, projectWireOrder);
+    const rootKeyID = projectRootKeyID(node.project.key, projectWireOrder);
+    if (!value) {
       // The in-flight guard is project-wide but one project renders several
       // nodes (host-first copies): clear it only when no other copy stays
       // expanded, or the load effect re-fires a duplicate concurrent load.
@@ -690,14 +752,13 @@ function NavigationRail({
           id !== node.id &&
           (filtering ? filterExpanded.get(id) === true : isExpanded(id, node.project.default_expanded ?? false)),
       );
-      if (!stillExpanded) rootLoadsInFlight.current.delete(node.project.key);
+      if (!stillExpanded) rootLoadsInFlight.current.delete(rootKeyID);
+      return;
     }
     if (
-      value &&
-      node.kind === "project" &&
-      resourceState(state, { kind: "project", projectKey: node.project.key })?.normalized?.presence !== "gone" &&
-      !resourceData(state, { kind: "project", projectKey: node.project.key }) &&
-      !rootLoadsInFlight.current.has(node.project.key)
+      resourceState(state, rootKey)?.normalized?.presence !== "gone" &&
+      !resourceData(state, rootKey) &&
+      !rootLoadsInFlight.current.has(rootKeyID)
     ) {
       loadProjectRoot(node.project.key);
     }
@@ -733,7 +794,32 @@ function NavigationRail({
       return;
     }
     if (page.projectKey && page.tier) {
-      await navigationStore.getState().loadProjectPage(page.projectKey, page.tier, page.offset, page.limit);
+      const load = navigationStore.getState();
+      // The page continues the reader's order once its root has answered.
+      // Until then the rail renders the other order's root, which a page under
+      // the reader's order would not join, so the root is read first: the sort
+      // change effect already re-read the pages it could see.
+      let order = projectRootOrder(load, page.projectKey, projectWireOrder);
+      if (order !== projectWireOrder) {
+        await Promise.resolve(
+          projectWireOrder ? load.loadProject(page.projectKey, projectWireOrder) : load.loadProject(page.projectKey),
+        ).catch(() => undefined);
+        // A read that failed leaves the other order's root on screen, and the
+        // page continues that one rather than vanishing.
+        order = projectRootOrder(navigationStore.getState(), page.projectKey, projectWireOrder);
+      }
+      // A root that holds no rows to continue leaves the page at the offset the
+      // overflow row carried.
+      const offset = projectContinuationOffset(
+        navigationStore.getState(),
+        page.projectKey,
+        page.tier,
+        order,
+        page.offset,
+      );
+      await (order
+        ? load.loadProjectPage(page.projectKey, page.tier, offset, page.limit, order)
+        : load.loadProjectPage(page.projectKey, page.tier, offset, page.limit));
       return;
     }
     if (page.section) {
@@ -992,13 +1078,13 @@ function NavigationRail({
   }
 
   const pinSections = [...resources.pinSections].sort(comparePinSections);
-  const unarchived = [...resources.projects, ...resources.testRuns];
+  const unarchived = [...heldResources.projects, ...heldResources.testRuns];
   const archivedNodes: RailNode[] = [
     ...archivedProjectNodes(
-      resources.archivedProjects,
+      heldResources.archivedProjects,
       new Map(
-        resources.archivedProjects
-          .filter((p) => resourceData(state, { kind: "project", projectKey: p.key }))
+        heldResources.archivedProjects
+          .filter((p) => resourceData(state, projectRootKey(p.key, projectWireOrder)))
           .map((p) => [p.key, p]),
       ),
       isExpanded,
@@ -1012,7 +1098,7 @@ function NavigationRail({
       ...catalogOverflowNode("catalog:archived_projects", "archived_projects", ov.remaining, ov.offset, ov.limit),
     );
   }
-  const projectsTier = projectsTierFor(groupingMode, resources.projects, displaySources, isExpanded);
+  const projectsTier = projectsTierFor(groupingMode, heldResources.projects, displaySources, isExpanded, unreadOf);
   const projectsSectionNodes = withCatalogOverflow(
     projectsTier.nodes,
     resources.catalogOverflow?.projects,
@@ -1099,14 +1185,14 @@ function NavigationRail({
   const visibleLiveNodes = filterNodes(liveNodes);
   const visiblePinSections = filterCtx
     ? pinSections.flatMap((section) => {
-        const nodes = filterRailNodes(sessionNodes(section.sessions ?? []), filterCtx);
+        const nodes = filterRailNodes(sessionNodes(section.sessions ?? [], unreadOf), filterCtx);
         return nodes.length > 0 ? [{ section, nodes }] : [];
       })
     : pinSections.map((section) => ({ section, nodes: undefined as RailNode[] | undefined }));
   const visibleProjectsNodes = filterNodes(projectsSectionNodes);
   const visibleTestRunNodes = filterNodes(
     withCatalogOverflow(
-      projectNodes(resources.testRuns, isExpanded, displaySources),
+      projectNodes(heldResources.testRuns, isExpanded, displaySources, unreadOf),
       resources.catalogOverflow?.test_runs,
       "catalog:test_runs",
       "test_runs",
@@ -1207,9 +1293,9 @@ function NavigationRail({
         </div>
       )}
       {/* The rail's clock (railNow.tsx): rows derive their relative stamps from
-          it. It wraps the tree only - the header and the dialogs render no
-          clock-derived value - so clock-derived chrome added later has to move
-          inside this boundary to tick. */}
+        it. It wraps the tree only - the header and the dialogs render no
+        clock-derived value - so clock-derived chrome added later has to move
+        inside this boundary to tick. */}
       <RailTickProvider>
         <div className={parentOwnsScroll ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body} ref={bodyRef}>
           {loading && !displayed && <Skeleton lines={6} />}
@@ -1260,6 +1346,7 @@ function NavigationRail({
                   key={section.id}
                   section={section}
                   nodes={nodes}
+                  unreadOf={unreadOf}
                   open={sectionOpen(pinSectionDisclosureID(section.id), true)}
                   onToggleOpen={() => toggleSection(pinSectionDisclosureID(section.id), true)}
                   onRename={() => pinSectionDialogs.openRename(section)}
@@ -1315,9 +1402,9 @@ function NavigationRail({
             </>
           )}
           {/* The session list's floating New-session action. Last child of the
-              scroll body across desktop, tablet, and mobile so its sticky row
-              pins to whichever box owns scrolling while rows scroll beneath it
-              and clear it at maximum scroll. */}
+            scroll body across desktop, tablet, and mobile so its sticky row
+            pins to whichever box owns scrolling while rows scroll beneath it
+            and clear it at maximum scroll. */}
           {!hideCreateAction && (
             <div className={CLASS.newSessionRow}>
               <RailCreateButton

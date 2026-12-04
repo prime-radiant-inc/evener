@@ -223,6 +223,32 @@ func requestIDObserverFrom(ctx context.Context) func(ID) {
 	return observe
 }
 
+type responseTimeoutKey struct{}
+
+type responseTimeoutState struct {
+	timeout time.Duration
+	expired atomic.Bool
+}
+
+// WithResponseTimeout derives a context that bounds how long Client.Request
+// waits for a peer's reply AFTER transport.Send has finished writing the
+// request frame. During the upload itself, the transport's own write-progress
+// timeout guards against a stalled link while allowing a slow-but-progressing
+// large upload to finish before the reply clock starts. The returned function
+// reports whether that post-send reply timeout fired.
+func WithResponseTimeout(ctx context.Context, timeout time.Duration) (context.Context, func() bool) {
+	if timeout <= 0 {
+		return ctx, func() bool { return false }
+	}
+	state := &responseTimeoutState{timeout: timeout}
+	return context.WithValue(ctx, responseTimeoutKey{}, state), state.expired.Load
+}
+
+func responseTimeoutFrom(ctx context.Context) *responseTimeoutState {
+	state, _ := ctx.Value(responseTimeoutKey{}).(*responseTimeoutState)
+	return state
+}
+
 // runClientKeepalive pings the peer every interval and closes the transport if
 // a ping goes unanswered within timeout. Closing unblocks the read loop's Recv,
 // which fails pending requests and closes the notifications channel — so a
@@ -430,12 +456,27 @@ func (c *Client) request(ctx context.Context, method string, params any, out any
 	}
 	c.releaseSendSlot()
 
+	// The reply clock starts only now: transport.Send has finished writing the
+	// whole request frame. Bounding the upload with this deadline would abort a
+	// slow-but-progressing large frame; the transport's own write-progress
+	// timeout is what guards the upload.
+	waitCtx := ctx
+	rt := responseTimeoutFrom(ctx)
+	if rt != nil {
+		var waitCancel context.CancelFunc
+		waitCtx, waitCancel = context.WithTimeout(ctx, rt.timeout)
+		defer waitCancel()
+	}
+
 	var res pendingResult
 	select {
 	case res = <-ch:
-	case <-ctx.Done():
+	case <-waitCtx.Done():
 		c.removePending(id)
-		return ctx.Err()
+		if rt != nil && ctx.Err() == nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+			rt.expired.Store(true)
+		}
+		return waitCtx.Err()
 	case <-c.closed:
 		// The read loop is gone. A response or failPending error that raced in
 		// before the exit still wins; otherwise synthesize the same error frame

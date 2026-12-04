@@ -10,12 +10,23 @@
 //
 // The transcript's scroll owner moves the reader (jumpToRow); Find only names
 // the row and then settles the entry into view inside it.
-import { ACTIONS, findNeedle, scopedDisclosureId, type TranscriptDisplayConfigV1 } from "@evener/appwire-client";
+import {
+  ACTIONS,
+  findNeedle,
+  type ItemModel,
+  scopedDisclosureId,
+  type ThreadHistoryItemsFetchResponse,
+  type ThreadItemPosition,
+  type TranscriptDisplayConfigV1,
+  wireItemToModel,
+} from "@evener/appwire-client";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { createKeybindingDispatcher } from "../../../keybindings/dispatcher";
 import { installKeybindings } from "../../../shell/installKeybindings";
 import { paletteStore } from "../../../shell/palette/paletteController";
+import { BODY_HYDRATOR_MAX_BATCH, type BodyHydrator } from "../../../stores/bodyHydrator";
+import { positionKey, type TranscriptCachePort } from "../../../stores/transcriptCachePort";
 import type { VirtualListHandle } from "../../../widgets";
 import {
   isDisclosureOpenExplicitly,
@@ -24,9 +35,19 @@ import {
 } from "../../../widgets/disclosure/disclosureStore";
 import { mermaidRenderVersion, subscribeMermaidRender } from "../../../widgets/mermaid/renderState";
 import { requestComposerFocus } from "../composer/composerFocus";
+import { useBodyHydratorRevision } from "../transcript/bodyHydration";
 import type { TranscriptBodyRow } from "../transcript/TranscriptBody";
 import { itemScopeKey } from "../transcript/tools/subagentModuleStore";
-import { type FindHit, findHits, indexOfMatch, isOverlay } from "./findHits";
+import {
+  bodyAnswersFor,
+  entrySearchOrder,
+  type FindHit,
+  findHits,
+  indexOfMatch,
+  isOverlay,
+  type UnsearchedBodyItem,
+  unsearchedBodyItems,
+} from "./findHits";
 import { landingScrollTop, markTranscript } from "./findMarks";
 import { consumeFindRequest, useFindRequest } from "./findRequest";
 import { revealForFind } from "./findReveal";
@@ -93,6 +114,15 @@ interface FindInSessionOptions {
    * an empty-state surface in its place, so rows can exist with no scroll port
    * to mark or observe; the port appears when this turns true. */
   transcriptMounted: boolean;
+  /** The session's resident bodies, layered over outline rows. */
+  hydrator?: BodyHydrator;
+  /** The shared transcript cache, read before the items endpoint. */
+  cachePort?: TranscriptCachePort;
+  hubScope?: string;
+  cacheKey?: string;
+  incarnation?: string;
+  /** A bounded items read for bodies no layer holds. */
+  itemsFetch?: (positions: readonly ThreadItemPosition[]) => Promise<ThreadHistoryItemsFetchResponse>;
 }
 
 interface FindState {
@@ -106,7 +136,10 @@ interface FindState {
   /** What older history is being read for, if anything: the next match
    * older than the current one, or the current match itself after a refresh
    * or resync dropped the page that held it. */
-  seek: null | "older" | "restore";
+  seek: null | "older" | "newer" | "restore";
+  /** A sweep stopped on a body no layer could produce: the search has an
+   * unread body it cannot answer for. */
+  incomplete?: boolean;
 }
 
 // How long after a step Find may still settle the entry into view. A fold
@@ -115,7 +148,6 @@ interface FindState {
 const SETTLE_WINDOW_MS = 1500;
 // How long a row jump gets to render its row before Find asks again.
 const JUMP_RETRY_MS = 150;
-
 // By node type, not class: a popped-out session's elements belong to another
 // window and are not instances of this window's classes.
 function isElement(target: unknown): target is Element {
@@ -192,6 +224,12 @@ export function useFindInSession({
   ownsKeyboard,
   itemLoaded,
   transcriptMounted,
+  hydrator,
+  cachePort,
+  hubScope,
+  cacheKey,
+  incarnation,
+  itemsFetch,
 }: FindInSessionOptions): {
   view: FindView | null;
   open(): void;
@@ -211,6 +249,32 @@ export function useFindInSession({
 
   const query = find?.query ?? "";
   const needle = findNeedle(query);
+  // A body arriving in the hydrator changes what the loaded rows can match,
+  // so the search re-runs on the same signal the transcript re-renders on.
+  const hydratorRevision = useBodyHydratorRevision(hydrator);
+  // Bodies this search read transiently. They are searchable while the words
+  // stay the same, but only a landed match is adopted into the hydrator.
+  const swept = useRef(new Map<string, ItemModel>());
+  // The version at which a scanned body answered no match. The outline's
+  // stripped text cannot answer for the body it left out, so a row whose scan
+  // found nothing is skipped until a newer version or another transcript key
+  // makes it a different recording.
+  const scannedNoMatch = useRef(new Map<string, { version?: number; transcriptKey?: string }>());
+  const [sweptVersion, setSweptVersion] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sweptVersion and hydratorRevision invalidate the lookup when a body arrives; the bodies themselves are read imperatively
+  const bodyFor = useCallback(
+    (item: ItemModel): ItemModel | undefined => hydrator?.bodyFor(item) ?? swept.current.get(item.id),
+    [hydrator, hydratorRevision, sweptVersion],
+  );
+  const scannedFor = useCallback((item: ItemModel): boolean => {
+    const scanned = scannedNoMatch.current.get(item.id);
+    if (scanned === undefined || scanned.version !== item.version) return false;
+    return (
+      scanned.transcriptKey === undefined ||
+      item.transcriptKey === undefined ||
+      scanned.transcriptKey === item.transcriptKey
+    );
+  }, []);
   // A diagram renders asynchronously: one can fail while Find is open, which
   // puts its source on screen and must add matches without the query or the
   // rows changing. The counter re-runs the search below when that happens.
@@ -221,7 +285,16 @@ export function useFindInSession({
   // being redone for nothing.
   const lastHits = useRef<FindHit[]>([]);
   const hits = useMemo(() => {
-    const next = isOpen ? findHits(rows, query, { config, version: renderVersion, sessionRef: ref, cwd }) : [];
+    const next = isOpen
+      ? findHits(rows, query, {
+          config,
+          version: renderVersion,
+          sessionRef: ref,
+          cwd,
+          bodyFor,
+          scannedFor,
+        })
+      : [];
     const previous = lastHits.current;
     const same =
       next.length === previous.length &&
@@ -239,13 +312,65 @@ export function useFindInSession({
       });
     if (!same) lastHits.current = next;
     return lastHits.current;
-  }, [isOpen, rows, query, renderVersion, config, ref, cwd]);
+  }, [isOpen, rows, query, renderVersion, config, ref, cwd, bodyFor, scannedFor]);
   const currentIndex =
     find == null || find.key === null || find.item === null
       ? -1
       : indexOfMatch(hits, { key: find.key, itemId: find.item, roundId: find.round });
   const current = currentIndex < 0 ? null : (hits[currentIndex] ?? null);
   const historyEnded = olderPageKey === null;
+  // The bodies the loaded outline still holds unread. Nothing here is fetched
+  // while the reader types: this only says how much of the answer is unread.
+  const pendingBodies = useMemo(
+    () => (isOpen && needle !== "" ? unsearchedBodyItems(rows, config, bodyFor, scannedFor) : []),
+    [isOpen, needle, rows, config, bodyFor, scannedFor],
+  );
+  const searchOrder = useMemo(() => entrySearchOrder(rows), [rows]);
+  const currentOrder = current === null ? undefined : searchOrder.get(current.itemId);
+  // Bumped whenever the search's causes change: a late read from the previous
+  // words or a closed bar is discarded instead of landing.
+  const sweepEpoch = useRef(0);
+  const sweeping = useRef(false);
+  /** Set while the sweep waits for older history, so the page's arrival
+   * restarts the sweep before any hit on it can be landed on. */
+  const sweepWaiting = useRef<"older" | null>(null);
+  const findPin = useRef<{ hydrator: BodyHydrator; key: string } | null>(null);
+
+  const unpinFindBody = useCallback(() => {
+    const previous = findPin.current;
+    findPin.current = null;
+    previous?.hydrator.unpin("find", previous.key);
+  }, []);
+
+  const pinFindBody = useCallback(
+    (body: ItemModel) => {
+      if (hydrator === undefined || body.transcriptKey === undefined) return;
+      const previous = findPin.current;
+      if (previous !== null && previous.hydrator === hydrator && previous.key !== body.transcriptKey) {
+        previous.hydrator.unpin("find", previous.key);
+      }
+      hydrator.remember([body]);
+      hydrator.pin("find", body.transcriptKey);
+      findPin.current = { hydrator, key: body.transcriptKey };
+    },
+    [hydrator],
+  );
+
+  // The demand is read through a ref so a cancel does not depend on the
+  // paging callback's identity, which changes as pages commit.
+  const cancelFindOlderRef = useRef(cancelFindOlder);
+  cancelFindOlderRef.current = cancelFindOlder;
+
+  const cancelSweep = useCallback(() => {
+    sweepEpoch.current += 1;
+    sweeping.current = false;
+    sweepWaiting.current = null;
+    unpinFindBody();
+    cancelFindOlderRef.current();
+    swept.current.clear();
+    scannedNoMatch.current.clear();
+    setSweptVersion((version) => version + 1);
+  }, [unpinFindBody]);
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -257,16 +382,27 @@ export function useFindInSession({
       const active = (listRef.current?.getScrollElement()?.ownerDocument ?? ownerDocument).activeElement;
       if (active !== null && active.closest("[data-find-bar]") === null) returnFocus.current = active;
       setFocusEpoch((epoch) => epoch + 1);
-      if (request?.query !== undefined) setJumpEpoch((epoch) => epoch + 1);
+      if (request?.query !== undefined) {
+        // A handoff for different words owns the selection: the sweep for the
+        // previous words must not land after it.
+        cancelSweep();
+        setJumpEpoch((epoch) => epoch + 1);
+      }
       setState((previous) => {
         const kept = previous?.ref === ref ? previous : null;
         if (request?.query === undefined) return kept ?? { ref, query: "", ...NO_MATCH, seek: null };
-        const found = findHits(rowsRef.current, request.query, { config, sessionRef: ref, cwd });
+        const found = findHits(rowsRef.current, request.query, {
+          config,
+          sessionRef: ref,
+          cwd,
+          bodyFor,
+          scannedFor,
+        });
         const picked = found.find((hit) => hit.itemId === request.itemId) ?? found.at(-1);
         return { ref, query: request.query, ...matchOf(picked), seek: null };
       });
     },
-    [ref, listRef, ownerDocument, config, cwd],
+    [ref, listRef, ownerDocument, config, cwd, bodyFor, scannedFor, cancelSweep],
   );
   const open = useCallback(() => openWith(), [openWith]);
 
@@ -278,6 +414,8 @@ export function useFindInSession({
   }, [request, openWith, ref]);
 
   const close = useCallback(() => {
+    cancelSweep();
+    hydrator?.releaseFetchHold();
     setState(null);
     const target = returnFocus.current;
     returnFocus.current = null;
@@ -287,29 +425,424 @@ export function useFindInSession({
     // the window the reader is in.
     if (isFocusable(target) && target.isConnected && target.ownerDocument === ownerDocument) target.focus();
     else requestComposerFocus(ref, paneId);
-  }, [ref, paneId, ownerDocument]);
+  }, [ref, paneId, ownerDocument, cancelSweep, hydrator]);
 
   const setQuery = useCallback(
     (next: string) => {
+      // New words make the old sweep's answer meaningless: its reads stop and
+      // the bodies it scanned are released.
+      cancelSweep();
       // Typing lands on the newest loaded match, as the reader is usually at
       // the end. It never reads older history by itself: each keystroke of a
       // longer word would otherwise page the whole session for a prefix.
-      const newest = findHits(rowsRef.current, next, { config, sessionRef: ref, cwd }).at(-1);
+      const found = findHits(rowsRef.current, next, { config, sessionRef: ref, cwd, bodyFor, scannedFor });
+      const newest = found.at(-1);
+      // Typing is never a reader demand for a body, including words that match
+      // nothing loaded: the hold stays until an explicit step, a transcript
+      // gesture, or closing Find releases it.
+      hydrator?.holdFetches();
       setState({ ref, query: next, ...matchOf(newest), seek: null });
     },
-    [ref, config, cwd],
+    [ref, config, cwd, bodyFor, scannedFor, cancelSweep, hydrator],
   );
+
+  // --- Phase 2: reading outline bodies on an explicit step ---
+  //
+  // Typing never reads a body. A step (-1 older, +1 newer) sweeps the unread
+  // bodies between the reader's match and the next one that holds the words,
+  // in reading order, and lands on the first body that matches. A body is read
+  // through the cache first and the items endpoint second, in reading order,
+  // and is kept only for this search: the transcript's resident bodies are the
+  // reader's, and the one match Find lands on is the only body it adopts.
+  const configRef = useRef(config);
+  configRef.current = config;
+  const cwdRef = useRef(cwd);
+  cwdRef.current = cwd;
+  const renderVersionRef = useRef(renderVersion);
+  renderVersionRef.current = renderVersion;
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const stateRef = useRef<FindState | null>(find);
+  stateRef.current = find;
+
+  interface BodyRead {
+    readonly bodies: Map<string, ItemModel>;
+    /** The candidates no layer could produce, in reading order. A body Find
+     * could not read stops the sweep rather than being skipped over. */
+    readonly unreadable: Set<string>;
+  }
+
+  // Reads candidate bodies in reading order: the cache first for the whole
+  // batch, then one items read whose continuation is followed in the order
+  // the endpoint names.
+  const readBodies = useCallback(
+    async (candidates: readonly UnsearchedBodyItem[]): Promise<BodyRead | null> => {
+      const run = sweepEpoch.current;
+      const bodies = new Map<string, ItemModel>();
+      const unreadable = new Set<string>();
+      const byKey = new Map<string, ItemModel>();
+      const byPosition = new Map<string, ItemModel>();
+      const wanted = candidates.filter((candidate) => candidate.item.position !== undefined);
+      for (const candidate of candidates) {
+        if (candidate.item.position === undefined) unreadable.add(candidate.itemId);
+      }
+      if (wanted.length === 0) return { bodies, unreadable };
+      if (cachePort !== undefined && hubScope !== undefined && cacheKey !== undefined) {
+        const keys = wanted.flatMap((candidate) =>
+          candidate.item.transcriptKey === undefined ? [] : [candidate.item.transcriptKey],
+        );
+        if (keys.length > 0) {
+          try {
+            const found = await cachePort.getBodies(hubScope, cacheKey, keys);
+            for (const [key, cached] of found) {
+              if (cached.item.bodyOmitted === true) continue;
+              byKey.set(key, cached.item);
+            }
+          } catch {
+            // A cache fault leaves every body to the authoritative read.
+          }
+          if (run !== sweepEpoch.current) return null;
+        }
+      }
+      const resolve = (candidate: UnsearchedBodyItem): ItemModel | undefined => {
+        const key = candidate.item.transcriptKey;
+        const position = candidate.item.position;
+        const body =
+          (key === undefined ? undefined : byKey.get(key)) ??
+          (position === undefined ? undefined : byPosition.get(positionKey(position)));
+        return body !== undefined && bodyAnswersFor(candidate.item, body) ? body : undefined;
+      };
+      const missing: UnsearchedBodyItem[] = [];
+      for (const candidate of wanted) {
+        const body = resolve(candidate);
+        if (body === undefined) missing.push(candidate);
+        else bodies.set(candidate.itemId, body);
+      }
+      if (missing.length > 0) {
+        if (itemsFetch === undefined) {
+          for (const candidate of missing) unreadable.add(candidate.itemId);
+          return { bodies, unreadable };
+        }
+        // Ask at most one bounded batch at a time. A response that resolves
+        // some requested positions makes progress: the unresolved remainder,
+        // including a position deferred by the byte budget, is asked again in
+        // scan order.
+        while (true) {
+          const unresolved = missing.filter(
+            (candidate) => resolve(candidate) === undefined && !unreadable.has(candidate.itemId),
+          );
+          if (unresolved.length === 0) break;
+          const batch = unresolved.slice(0, BODY_HYDRATOR_MAX_BATCH);
+          let response: ThreadHistoryItemsFetchResponse;
+          try {
+            response = await itemsFetch(batch.map((candidate) => candidate.item.position as ThreadItemPosition));
+          } catch {
+            for (const candidate of unresolved) unreadable.add(candidate.itemId);
+            break;
+          }
+          if (run !== sweepEpoch.current) return null;
+          const fetched: ItemModel[] = [];
+          for (const wire of response.items ?? []) {
+            const item = wireItemToModel(wire);
+            fetched.push(item);
+            if (item.transcriptKey !== undefined) byKey.set(item.transcriptKey, item);
+            if (item.position !== undefined) byPosition.set(positionKey(item.position), item);
+          }
+          if (fetched.length > 0) hydrator?.offerToCache(fetched);
+          if (!batch.some((candidate) => resolve(candidate) !== undefined)) {
+            // The hub answered none of this batch, so asking again would not
+            // progress. Advancing would skip a readable body, so the sweep
+            // stops here.
+            for (const candidate of batch) unreadable.add(candidate.itemId);
+            break;
+          }
+        }
+        for (const candidate of missing) {
+          const body = resolve(candidate);
+          if (body === undefined) unreadable.add(candidate.itemId);
+          else bodies.set(candidate.itemId, body);
+        }
+      }
+      return { bodies, unreadable };
+    },
+    [cachePort, hubScope, cacheKey, itemsFetch, hydrator],
+  );
+
+  const canSweep =
+    itemsFetch !== undefined || (cachePort !== undefined && hubScope !== undefined && cacheKey !== undefined);
+
+  /** Runs one sweep. The latest closure is kept in startSweep so the effect
+   * that restarts a sweep after a page can call the current one. */
+  const startSweep = useRef<(direction: "older" | "newer", resumed?: boolean) => void>(() => {});
+  startSweep.current = (direction, resumed = false) => {
+    if (sweeping.current) return;
+    const start = stateRef.current;
+    if (start === null || start.seek === "restore" || findNeedle(start.query) === "") return;
+    const run = sweepEpoch.current;
+    const anchorOrder = currentOrder;
+    // The reader can select a preview whose body the outline still holds
+    // unread; that row sits at the anchor's own order and is the next body an
+    // Older step must read, so it stays a candidate.
+    const anchorUnread = anchorOrder !== undefined && pendingBodies.some((pending) => pending.order === anchorOrder);
+    // A hit whose body is already searchable bounds the sweep: the reader
+    // lands on it before any unread body beyond it is considered.
+    const unreadIds = new Set(pendingBodies.map((pending) => pending.itemId));
+    const knownHitOrder = (index: number): number | undefined => {
+      const hit = hits[index];
+      return hit === undefined || unreadIds.has(hit.itemId) ? undefined : searchOrder.get(hit.itemId);
+    };
+    let nextKnownOrder: number | undefined;
+    if (currentIndex >= 0) {
+      if (direction === "older") {
+        for (let index = currentIndex - 1; index >= 0 && nextKnownOrder === undefined; index -= 1) {
+          nextKnownOrder = knownHitOrder(index);
+        }
+      } else {
+        for (let index = currentIndex + 1; index < hits.length && nextKnownOrder === undefined; index += 1) {
+          nextKnownOrder = knownHitOrder(index);
+        }
+      }
+    } else if (direction === "older" && resumed) {
+      // A sweep waiting for older history has no anchor: the page it just
+      // received is searched for a match, so the newest loaded hit bounds it.
+      // Only unread bodies newer than that hit are read, and it lands when
+      // none of them match. A body older than it waits for the next step.
+      for (let index = hits.length - 1; index >= 0 && nextKnownOrder === undefined; index -= 1) {
+        nextKnownOrder = knownHitOrder(index);
+      }
+    }
+    const candidates = pendingBodies
+      .filter((pending) => {
+        if (direction === "older") {
+          if (anchorOrder !== undefined) {
+            if (pending.order > anchorOrder) return false;
+            if (pending.order === anchorOrder && !anchorUnread) return false;
+          }
+          return nextKnownOrder === undefined || pending.order > nextKnownOrder;
+        }
+        if (anchorOrder === undefined || pending.order <= anchorOrder) return false;
+        return nextKnownOrder === undefined || pending.order < nextKnownOrder;
+      })
+      .sort((left, right) => (direction === "older" ? right.order - left.order : left.order - right.order));
+    const fresh = () =>
+      findHits(rowsRef.current, queryRef.current, {
+        config: configRef.current,
+        version: renderVersionRef.current,
+        sessionRef: ref,
+        cwd: cwdRef.current,
+        bodyFor,
+        scannedFor,
+      });
+    // A batch answers per item: keep each matching body so its hit stays on
+    // the list, and record a no-match answer at the item's version so the
+    // outline's stripped text is not searched as if it were the body.
+    const keepScanned = (
+      read: ReadonlyMap<string, ItemModel>,
+      matched: readonly FindHit[],
+      batch: readonly UnsearchedBodyItem[],
+    ) => {
+      const matchedIds = new Set(matched.map((hit) => hit.itemId));
+      const scannedById = new Map(batch.map((candidate) => [candidate.itemId, candidate.item]));
+      const next = new Map<string, ItemModel>();
+      for (const [itemId, item] of swept.current) {
+        if (!read.has(itemId)) next.set(itemId, item);
+      }
+      for (const [itemId, body] of read) {
+        if (matchedIds.has(itemId)) next.set(itemId, body);
+        else {
+          const scanned = scannedById.get(itemId);
+          if (scanned !== undefined)
+            scannedNoMatch.current.set(scanned.id, {
+              version: scanned.version,
+              transcriptKey: scanned.transcriptKey,
+            });
+        }
+      }
+      swept.current.clear();
+      for (const [itemId, item] of next) swept.current.set(itemId, item);
+      setSweptVersion((version) => version + 1);
+    };
+    const stop = (clearSeek: boolean, incomplete = false) => {
+      if (run !== sweepEpoch.current) return;
+      sweeping.current = false;
+      sweepWaiting.current = null;
+      if (clearSeek) {
+        setState((previous) => (previous === null ? previous : { ...previous, seek: null, incomplete }));
+      }
+    };
+    const land = (hit: FindHit, body: ItemModel | undefined) => {
+      if (run !== sweepEpoch.current) return;
+      // The in-memory body is handed over before the match is named, so the
+      // landing never depends on the disk write and the settle window opens
+      // with the body already resident.
+      if (body !== undefined) pinFindBody(body);
+      // A match on a row the outline carries whole releases the body the
+      // previous match pinned; only a landing that read a body keeps one.
+      else unpinFindBody();
+      sweeping.current = false;
+      sweepWaiting.current = null;
+      setState((previous) =>
+        previous === null ? previous : { ...previous, ...matchOf(hit), seek: null, incomplete: false },
+      );
+    };
+    const fallback = (): FindHit | undefined => {
+      const live = stateRef.current;
+      if (live === null) return undefined;
+      const refreshed = fresh();
+      const index =
+        live.key === null || live.item === null
+          ? -1
+          : indexOfMatch(refreshed, { key: live.key, itemId: live.item, roundId: live.round });
+      if (direction === "older") return index < 0 ? refreshed.at(-1) : refreshed[index - 1];
+      return index < 0 ? undefined : refreshed[index + 1];
+    };
+    const waitForOlder = () => {
+      if (run !== sweepEpoch.current) return;
+      sweeping.current = false;
+      sweepWaiting.current = "older";
+      if (historyEnded) {
+        stop(true);
+        return;
+      }
+      // A permanent read failure keeps the search waiting for the history it
+      // cannot read, which is the bar's "incomplete" state.
+      if (olderPermanent) return;
+      setState((previous) => (previous === null ? previous : { ...previous, seek: "older" }));
+      findOlder();
+    };
+
+    if (candidates.length === 0) {
+      const hit = fallback();
+      if (hit !== undefined) {
+        land(hit, swept.current.get(hit.itemId));
+        return;
+      }
+      if (direction === "older") waitForOlder();
+      else stop(true);
+      return;
+    }
+
+    sweeping.current = true;
+    sweepWaiting.current = null;
+    // The reader is told the search is out of band while the bodies read.
+    setState((previous) =>
+      previous === null || previous.seek === direction ? previous : { ...previous, seek: direction },
+    );
+    void (async () => {
+      try {
+        // Read and evaluate one bounded batch at a time. A match in an earlier
+        // batch lands before a later batch is requested, so one sweep never
+        // holds more than a batch of decoded bodies outside the hydrator.
+        for (let start = 0; start < candidates.length; start += BODY_HYDRATOR_MAX_BATCH) {
+          const batch = candidates.slice(start, start + BODY_HYDRATOR_MAX_BATCH);
+          const read = await readBodies(batch);
+          if (read === null || run !== sweepEpoch.current) return;
+          for (const [itemId, body] of read.bodies) swept.current.set(itemId, body);
+          if (read.bodies.size > 0) setSweptVersion((version) => version + 1);
+          const refreshed = fresh();
+          keepScanned(read.bodies, refreshed, batch);
+          for (const candidate of batch) {
+            // A body Find could not read may hold an earlier match, so the
+            // sweep stops there instead of stepping past it.
+            if (read.unreadable.has(candidate.itemId)) {
+              stop(true, true);
+              return;
+            }
+            const body = read.bodies.get(candidate.itemId);
+            if (body === undefined) {
+              stop(true, true);
+              return;
+            }
+            const hit = refreshed.find((candidateHit) => candidateHit.itemId === candidate.itemId);
+            if (hit !== undefined) {
+              land(hit, body);
+              return;
+            }
+          }
+        }
+        const hit = fallback();
+        if (hit !== undefined) {
+          land(hit, swept.current.get(hit.itemId));
+          return;
+        }
+        if (direction === "older") waitForOlder();
+        else stop(true);
+      } finally {
+        if (run === sweepEpoch.current && sweeping.current) sweeping.current = false;
+      }
+    })();
+  };
 
   const step = useCallback(
     (direction: 1 | -1) => {
       if (find === null || needle === "") return;
+      // An explicit step is the reader asking for the next match, so any
+      // typing-landing hold is over before its body may hydrate.
+      hydrator?.releaseFetchHold();
+      if (canSweep) {
+        // Unread bodies may hold a nearer match: the sweep decides where to
+        // land, in reading order, before any loaded hit beyond them.
+        if (direction === -1) {
+          startSweep.current("older");
+          return;
+        }
+        if (currentIndex < 0) {
+          const newest = hits.at(-1);
+          if (newest) {
+            unpinFindBody();
+            setState({ ...find, ...matchOf(newest), seek: null });
+          }
+          return;
+        }
+        const newerPending =
+          currentOrder !== undefined && pendingBodies.some((pending) => pending.order > currentOrder);
+        if (newerPending) {
+          startSweep.current("newer");
+          return;
+        }
+        const next = hits[currentIndex + 1];
+        if (next) {
+          unpinFindBody();
+          setState({ ...find, ...matchOf(next), seek: null });
+        }
+        return;
+      }
       // With no match current, either direction starts at the newest.
       const next = currentIndex < 0 ? hits.at(-1) : hits[currentIndex + direction];
-      if (next) setState({ ...find, ...matchOf(next), seek: null });
+      if (next) {
+        unpinFindBody();
+        setState({ ...find, ...matchOf(next), seek: null });
+      }
       // Nothing older is loaded: look in older history.
       else if (direction === -1 && !historyEnded) setState({ ...find, seek: "older" });
     },
-    [find, needle, currentIndex, hits, historyEnded],
+    [find, needle, currentIndex, hits, historyEnded, canSweep, currentOrder, pendingBodies, hydrator, unpinFindBody],
+  );
+
+  // A sweep waiting on older history restarts when the page's rows or its
+  // load state change, so the new page's unread bodies are searched before
+  // any hit on it is landed on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the restart's causes are the row set and the page's load state; the sweep reads the current rows through its own closure
+  useEffect(() => {
+    if (sweepWaiting.current === null || sweeping.current) return;
+    startSweep.current(sweepWaiting.current, true);
+  }, [rows, olderPageKey, olderLoading, olderError, olderPermanent]);
+
+  // A new history line owns new bodies: a read from the previous line must not
+  // answer for it, and a sweep for the old line's words stops.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: ref and incarnation are the reset's triggers; the bodies they own are cleared imperatively
+  useEffect(() => {
+    swept.current.clear();
+    setSweptVersion((version) => version + 1);
+    cancelSweep();
+  }, [ref, incarnation, cancelSweep]);
+
+  useEffect(
+    () => () => {
+      cancelSweep();
+      hydrator?.releaseFetchHold();
+    },
+    [cancelSweep, hydrator],
   );
 
   // A refresh or a resync after reconnecting replaces the loaded window with
@@ -322,6 +855,9 @@ export function useFindInSession({
   const lost = find !== null && find.key !== null && current === null;
   useEffect(() => {
     if (find === null) return;
+    // A sweep owns the reader's place while it reads; its result either lands
+    // or steps, and the preview hit it removed is not a lost match.
+    if (sweeping.current || sweepWaiting.current !== null) return;
     if (current !== null && (current.key !== find.key || current.itemId !== find.item)) {
       // Renamed or recorded: follow the message to what it goes by now. It is
       // the same match, so no landing is owed for it.
@@ -348,6 +884,9 @@ export function useFindInSession({
   // exhausted; useOlderSearchDemand keeps Find's paging demand standing until then.
   useEffect(() => {
     if (!seeking || !seekSettled) return;
+    // A sweep owns its seek: it lands from the bodies it read, or waits for
+    // the page those bodies came from, rather than settling on loaded hits.
+    if (find.seek === "newer" || sweeping.current || sweepWaiting.current !== null) return;
     if (find.seek === "restore") {
       if (current !== null) setState({ ...find, seek: null });
       else if (historyEnded) setState({ ...find, ...NO_MATCH, seek: null });
@@ -359,7 +898,7 @@ export function useFindInSession({
   }, [seeking, seekSettled, find, current, lost, olderMatch, historyEnded]);
 
   useOlderSearchDemand({
-    active: seeking,
+    active: seeking && find?.seek !== "newer" && !sweeping.current && sweepWaiting.current === null,
     settled: seekSettled,
     olderPageKey,
     olderLoading,
@@ -509,6 +1048,9 @@ export function useFindInSession({
     observer.observe(port, { childList: true, subtree: true, characterData: true });
     const readerMoved = () => {
       settle.current = null;
+      // An explicit input is the reader acting on a row, including the one
+      // the typing landing holds: their disclosure may hydrate now.
+      hydrator?.releaseFetchHold();
     };
     const readerScrolled = () => {
       const previous = lastFindGeometry.current;
@@ -526,7 +1068,8 @@ export function useFindInSession({
     };
     const readerPressed = (event: KeyboardEvent) => {
       if (!port.contains(event.target as Node) && event.target !== port) return;
-      if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)) readerMoved();
+      if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", "Enter", " "].includes(event.key))
+        readerMoved();
     };
     // Explicit input can cancel before its scroll event; an otherwise bare
     // scroll must pass the scroll owner's stable-geometry reader check above.
@@ -548,7 +1091,7 @@ export function useFindInSession({
       settle.current = null;
       markTranscript(port, [], null, "");
     };
-  }, [isOpen, listRef, transcriptMounted, ownerDocument]);
+  }, [isOpen, listRef, transcriptMounted, ownerDocument, hydrator]);
   // Marking is safe inside a commit; only the scroll waits for a frame.
   // biome-ignore lint/correctness/useExhaustiveDependencies: moving the port changes its highlight registry even when hits do not change
   useLayoutEffect(() => {
@@ -584,6 +1127,7 @@ export function useFindInSession({
 
   const leaveHistory = useCallback(() => {
     settle.current = null;
+    cancelSweep();
     setState((previous) => {
       if (previous?.ref !== ref || (previous.key === null && previous.seek === null)) return previous;
       // The reader left the match for the live end. Keeping it current would
@@ -591,15 +1135,27 @@ export function useFindInSession({
       // again; the words stay, and stepping starts over from the newest.
       return { ...previous, ...NO_MATCH, seek: null };
     });
-  }, [ref]);
+  }, [ref, cancelSweep]);
 
   if (find === null) return { view: null, open, leaveHistory };
 
   let status: FindStatus;
   if (needle === "") status = "idle";
   else if (seeking) status = olderPermanent ? "incomplete" : "searching";
+  else if (find.incomplete === true) status = "incomplete";
   else if (hits.length > 0) status = "matches";
-  else status = historyEnded ? "none" : "unsearched";
+  else status = historyEnded && pendingBodies.length === 0 ? "none" : "unsearched";
+
+  // An unread body inside the loaded outline is history this search has not
+  // answered for, exactly as an unloaded older page is.
+  const moreHistory = !historyEnded || pendingBodies.length > 0;
+  const olderUnread =
+    currentOrder === undefined
+      ? pendingBodies.length > 0
+      : pendingBodies.some((pending) => pending.order <= currentOrder);
+  const newerUnread = currentOrder !== undefined && pendingBodies.some((pending) => pending.order > currentOrder);
+  const olderHitExists = currentIndex < 0 ? hits.length > 0 : currentIndex > 0;
+  const newerHitExists = currentIndex < 0 ? hits.length > 0 : currentIndex < hits.length - 1;
 
   return {
     open,
@@ -609,10 +1165,10 @@ export function useFindInSession({
       status,
       position: currentIndex < 0 ? 0 : hits.length - currentIndex,
       count: hits.length,
-      moreHistory: !historyEnded,
+      moreHistory,
       error: status === "incomplete" ? olderError : null,
-      canStepOlder: needle !== "" && !seeking && (historyEnded ? hits.length > 0 && currentIndex !== 0 : true),
-      canStepNewer: needle !== "" && hits.length > 0 && (currentIndex < 0 || currentIndex < hits.length - 1),
+      canStepOlder: needle !== "" && !seeking && (olderHitExists || olderUnread || !historyEnded),
+      canStepNewer: needle !== "" && !seeking && (newerHitExists || newerUnread),
       focusEpoch,
       setQuery,
       step,

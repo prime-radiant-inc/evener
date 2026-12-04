@@ -14,6 +14,7 @@ import {
   testHydrateV6,
   testThread,
 } from "./testing/reducerTestKit";
+import { currentTranscriptState, decodeCurrentTranscriptState } from "./transcriptCache";
 import {
   applyHistoryReadFailure,
   applyReadModel,
@@ -2962,6 +2963,66 @@ test("an admitted delta skips changes before the loaded range", () => {
   expect(next.olderCursor).toBe("before-2");
 });
 
+// A delta names what changed since the held snapshot. The tab may have missed
+// the live frame for a row created after that snapshot, so the client does
+// not hold it yet; the delta is the only copy that will ever deliver it.
+test("an admitted delta adds a changes item the held model does not have", () => {
+  const held = outlineDeltaModel();
+  const response = {
+    ...historyRead(),
+    epoch: 2,
+    snapshot: { incarnation: "inc-1", length: 3 },
+    thread: testThread(),
+    deltaOnly: true,
+    changes: {
+      turns: [],
+      items: [
+        {
+          id: "arrived",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "created after the held snapshot",
+          position: { entry: 3, item: 0 },
+          version: 3,
+        },
+      ],
+    },
+  } as ThreadReadResponse;
+  const next = applyReadResponse(held, response, 2000);
+  expect(itemIds(next)).toEqual(["kept", "arrived"]);
+  expect(itemById(next, "arrived").text).toBe("created after the held snapshot");
+});
+
+test("applyReadModel adds a delta changes item the held model does not have", () => {
+  const held = outlineDeltaModel();
+  const changes: ThreadReadResponse["changes"] = {
+    items: [
+      {
+        id: "arrived",
+        turnId: "turn_1",
+        type: "agentMessage",
+        text: "created after the held snapshot",
+        position: { entry: 3, item: 0 },
+        version: 3,
+      },
+    ],
+  };
+  const fresh = hydrateThread(
+    {
+      ...historyRead(),
+      epoch: 2,
+      snapshot: { incarnation: "inc-1", length: 3 },
+      thread: testThread(),
+      deltaOnly: true,
+      changes,
+    } as ThreadReadResponse,
+    "ref_t",
+    2000,
+  );
+  const after = applyReadModel(held, fresh, changes, undefined, { deltaOnly: true });
+  expect(after.turns[0]?.items.map((item) => item.id)).toEqual(["kept", "arrived"]);
+});
+
 test("a restarted daemon's newer boot applies even when its epoch restarts", () => {
   const boot7 = hydrateThread(
     {
@@ -3281,4 +3342,303 @@ test("history serving decoding accepts the delta and replacement flags", () => {
     replacedHeldHistory: true,
   };
   expect(decodeHistoryServingResponse(response, false)).toBe(response);
+});
+
+// A held model with one older page and a known continuation cursor: the
+// content a delta must preserve and a replacement must drop.
+function heldWithOlderPage(): ThreadModel {
+  return hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("older-turn", [["older-page", 5]])] }),
+      bootGeneration: "",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 10 },
+      olderCursor: "older-cursor",
+    },
+    "ref_t",
+    1000,
+  );
+}
+
+function deltaRead(overrides: Partial<ThreadReadResponse> = {}): ThreadReadResponse {
+  return {
+    thread: testThread(),
+    bootGeneration: "",
+    epoch: 1,
+    snapshot: { incarnation: "inc-1", length: 12 },
+    deltaOnly: true,
+    ...overrides,
+  } as ThreadReadResponse;
+}
+
+test("applyReadModel discards a delta whose snapshot no longer matches the held incarnation", () => {
+  const held = heldWithOlderPage();
+  const fresh = hydrateThread(
+    deltaRead({
+      snapshot: { incarnation: "inc-2", length: 12 },
+      changes: {
+        items: [{ id: "older-page", turnId: "older-turn", type: "agentMessage", text: "changed" }],
+      },
+    }),
+    "ref_t",
+    2000,
+  );
+  const after = applyReadModel(held, fresh, undefined, undefined, { deltaOnly: true });
+  expect(after).toBe(held);
+  expect(after.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["older-page"]);
+  expect(after.history?.incarnation).toBe("inc-1");
+  expect(after.history?.length).toBe(10);
+});
+
+test("applyReadModel replaces held history when the read reports replacedHeldHistory", () => {
+  const held = heldWithOlderPage();
+  const fresh = hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("replacement-turn", [["replacement-page", 1]])] }),
+      bootGeneration: "",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 2 },
+      replacedHeldHistory: true,
+    },
+    "ref_t",
+    2000,
+  );
+  const after = applyReadModel(held, fresh, undefined, undefined, { replacedHeldHistory: true });
+  expect(after.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["replacement-page"]);
+  expect(after.history?.length).toBe(2);
+  const stale = hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("replacement-turn", [["replacement-page", 1]])] }),
+      bootGeneration: "",
+      epoch: 0,
+      snapshot: { incarnation: "inc-1", length: 2 },
+      replacedHeldHistory: true,
+    },
+    "ref_t",
+    3000,
+  );
+  expect(applyReadModel(held, stale, undefined, undefined, { replacedHeldHistory: true })).toBe(held);
+});
+
+test("applyReadModel preserves held turns and older cursor through an empty delta", () => {
+  const held = heldWithOlderPage();
+  const fresh = hydrateThread(deltaRead(), "ref_t", 2000);
+  const after = applyReadModel(held, fresh, undefined, undefined, { deltaOnly: true });
+  expect(after.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["older-page"]);
+  expect(after.olderCursor).toBe("older-cursor");
+  expect(after.history?.length).toBe(12);
+  expect(after.history?.incarnation).toBe("inc-1");
+});
+
+test("applyReadModel merges delta changes into held rows without dropping earlier turns", () => {
+  const held = heldWithOlderPage();
+  const changes: ThreadReadResponse["changes"] = {
+    items: [
+      {
+        id: "older-page",
+        turnId: "older-turn",
+        type: "agentMessage",
+        text: "changed",
+        version: 2,
+        position: { entry: 5, item: 0 },
+      },
+    ],
+  };
+  const fresh = hydrateThread(deltaRead({ changes }), "ref_t", 2000);
+  const after = applyReadModel(held, fresh, changes, undefined, { deltaOnly: true });
+  expect(after.turns).toHaveLength(1);
+  expect(after.turns[0]?.items.map((item) => [item.id, item.text])).toEqual([["older-page", "changed"]]);
+  expect(after.olderCursor).toBe("older-cursor");
+});
+
+test("applyNotification history/updated advances history.length monotonically", () => {
+  const initial = hydrateThread(
+    {
+      ...historyRead(),
+      thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["item_1", 1]], { version: 1 })] }),
+      snapshot: { incarnation: "inc-1", length: 10 },
+    },
+    "ref_t",
+    1000,
+  );
+  expect(initial.history?.length).toBe(10);
+
+  const withNewItem = applyHistory(
+    initial,
+    {
+      snapshot: { incarnation: "inc-1", length: 25 },
+      items: [
+        {
+          id: "item_2",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "next",
+          position: { entry: 2, item: 0 },
+          version: 2,
+        },
+      ],
+    },
+    1001,
+  );
+  expect(withNewItem.history?.length).toBe(25);
+  expect(withNewItem.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["item_1", "item_2"]);
+
+  const lengthOnly = applyHistory(withNewItem, { snapshot: { incarnation: "inc-1", length: 30 }, items: [] }, 1002);
+  expect(lengthOnly.history?.length).toBe(30);
+  expect(lengthOnly.history?.turns).toBe(withNewItem.history?.turns);
+  expect(lengthOnly.turns).toBe(withNewItem.turns);
+
+  const shorterNoOp = applyHistory(lengthOnly, { snapshot: { incarnation: "inc-1", length: 20 }, items: [] }, 1003);
+  expect(shorterNoOp.history?.length).toBe(30);
+  expect(shorterNoOp.history).toBe(lengthOnly.history);
+
+  const shorterWithItem = applyHistory(
+    lengthOnly,
+    {
+      snapshot: { incarnation: "inc-1", length: 20 },
+      items: [
+        {
+          id: "item_late",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "late",
+          position: { entry: 3, item: 0 },
+          version: 3,
+        },
+      ],
+    },
+    1004,
+  );
+  expect(shorterWithItem.history?.length).toBe(30);
+  expect(shorterWithItem.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual([
+    "item_1",
+    "item_2",
+    "item_late",
+  ]);
+});
+
+test("live history/updated preserves the latest-window readLength watermark for older backfill pages", () => {
+  const initial = hydrateThread(
+    {
+      ...historyRead("cursor-initial"),
+      thread: testThread({ turns: [positionedFragmentTurn("turn_latest", [["latest", 90]], { version: 90 })] }),
+      snapshot: { incarnation: "inc-1", length: 500 },
+    },
+    "ref_t",
+    1000,
+  );
+  expect(initial.history?.length).toBe(500);
+  expect(initial.history?.readLength).toBeUndefined();
+
+  const live = applyHistory(
+    initial,
+    {
+      snapshot: { incarnation: "inc-1", length: 600 },
+      items: [
+        {
+          id: "live_item",
+          turnId: "turn_latest",
+          type: "agentMessage",
+          text: "live",
+          position: { entry: 91, item: 0 },
+          version: 91,
+        },
+      ],
+    },
+    1001,
+  );
+  expect(live.history?.length).toBe(600);
+  expect(live.history?.readLength).toBe(500);
+
+  // Current-state checkpoint round-trips a live model carrying readLength.
+  const checkpoint = currentTranscriptState(live);
+  expect(checkpoint).toBeDefined();
+  const encoded = JSON.parse(JSON.stringify(checkpoint));
+  expect(decodeCurrentTranscriptState(encoded)?.history.readLength).toBe(500);
+  expect(
+    decodeCurrentTranscriptState({ ...encoded, history: { ...encoded.history, readLength: 601 } }),
+  ).toBeUndefined();
+
+  // (a) A prefetched or in-flight page cut at the earlier read length (500)
+  // merges instead of being discarded, preserves history.length 600, prepends
+  // its older turn, and advances olderCursor.
+  const withPrefetchedPage = mergeOlderItemPage(live, {
+    ...normalHistoryPage(500, [positionedFragmentTurn("turn_older", [["older_500", 50]], { version: 50 })]),
+    nextCursor: "cursor-older",
+  });
+  expect(withPrefetchedPage.history?.length).toBe(600);
+  expect(withPrefetchedPage.history?.readLength).toBe(500);
+  expect(withPrefetchedPage.olderCursor).toBe("cursor-older");
+  expect(withPrefetchedPage.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual([
+    "older_500",
+    "latest",
+    "live_item",
+  ]);
+
+  // (b) A genuinely older page from before the latest-window read (400 < 500)
+  // is still discarded.
+  const staleBeforeRead = mergeOlderItemPage(withPrefetchedPage, {
+    ...normalHistoryPage(400, [positionedFragmentTurn("turn_stale", [["stale_400", 40]], { version: 40 })]),
+    nextCursor: "cursor-stale",
+  });
+  expect(staleBeforeRead).toBe(withPrefetchedPage);
+  expect(staleBeforeRead.olderCursor).toBe("cursor-older");
+
+  // A saved-index fallback read retains readLength so prefetched pages at 500
+  // still merge after fallback recovery.
+  const fallbackRead = {
+    ...historyRead(),
+    thread: testThread({ turns: [positionedFragmentTurn("turn_latest", [["latest", 90]], { version: 90 })] }),
+    snapshot: { incarnation: "saved-inc", length: 450 },
+    servedFrom: "saved-index",
+    fallbackReason: "live-read-failed",
+    asOf: "2026-11-08T00:00:01Z",
+  };
+  const fallbackIssued = issueLatestWindowRead(withPrefetchedPage);
+  const afterFallback = applyReadResponse(
+    fallbackIssued.model,
+    { ...fallbackRead, requestGeneration: fallbackIssued.requestGeneration },
+    1002,
+  );
+  expect(afterFallback.history?.length).toBe(600);
+  expect(afterFallback.history?.readLength).toBe(500);
+
+  const afterFallbackModel = applyReadModel(withPrefetchedPage, hydrateThread(fallbackRead, "ref_t", 1002));
+  expect(afterFallbackModel.history?.length).toBe(600);
+  expect(afterFallbackModel.history?.readLength).toBe(500);
+  const afterFreshModel = applyReadModel(
+    afterFallbackModel,
+    hydrateThread({ ...historyRead("cursor-700"), snapshot: { incarnation: "inc-1", length: 700 } }, "ref_t", 1003),
+  );
+  expect(afterFreshModel.history?.length).toBe(700);
+  expect(afterFreshModel.history?.readLength).toBeUndefined();
+
+  // (c) After a fresh latest-window read at length 700, readLength resets so a
+  // stale page at length 500 is discarded while a page at length 700 merges.
+  const freshIssued = issueLatestWindowRead(afterFallback);
+  const afterFreshRead = applyReadResponse(
+    freshIssued.model,
+    {
+      ...historyRead("cursor-700"),
+      thread: testThread({ turns: [positionedFragmentTurn("turn_latest", [["latest", 90]], { version: 90 })] }),
+      snapshot: { incarnation: "inc-1", length: 700 },
+      requestGeneration: freshIssued.requestGeneration,
+    },
+    1003,
+  );
+  expect(afterFreshRead.history?.length).toBe(700);
+  expect(afterFreshRead.history?.readLength).toBeUndefined();
+
+  const staleAfterFresh = mergeOlderItemPage(afterFreshRead, {
+    ...normalHistoryPage(500, [positionedFragmentTurn("turn_stale_500", [["stale_500", 30]], { version: 30 })]),
+    nextCursor: "cursor-stale-500",
+  });
+  expect(staleAfterFresh).toBe(afterFreshRead);
+
+  const mergedAt700 = mergeOlderItemPage(afterFreshRead, {
+    ...normalHistoryPage(700, [positionedFragmentTurn("turn_700", [["older_700", 20]], { version: 20 })]),
+    nextCursor: "cursor-after-700",
+  });
+  expect(mergedAt700.olderCursor).toBe("cursor-after-700");
+  expect(mergedAt700.turns.flatMap((turn) => turn.items).map((item) => item.id)).toContain("older_700");
 });

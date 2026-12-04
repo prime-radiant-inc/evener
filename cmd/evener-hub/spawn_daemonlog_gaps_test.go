@@ -4,11 +4,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 // TestOpenDaemonLogReplacementCreateTempError covers the CreateTemp error path.
 func TestOpenDaemonLogReplacementCreateTempError(t *testing.T) {
 	// Use a read-only directory to make CreateTemp fail.
+	testperm.RequireUnwritableDirEnforced(t)
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "run", "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

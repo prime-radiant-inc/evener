@@ -54,7 +54,20 @@ export type PendingMessageState =
 export interface PendingMessageImage {
   src: string;
   name?: string;
+  // The attachment the served preview came from. A row promoted from another
+  // client's queue names it instead of carrying bytes inline, so the promoted
+  // row resolves the same preview the queue row already resolved.
+  attachmentRefId?: string;
+  contentSha?: string;
 }
+
+// What a preview resolves through: an attachment's identity, plus whatever
+// byte carrier the host stages beside it (the web's `blob`). The identity
+// alone is enough for a host to answer with a URL it already resolved, so the
+// descriptive fields stay optional rather than invented for a caller that
+// only has an identity to spend.
+export type PendingPreviewAttachment = Pick<MutationAttachmentRef, "presentationId"> &
+  Partial<Omit<MutationAttachmentRef, "presentationId">> & { blob?: unknown };
 
 export interface PendingMessageFile {
   name: string;
@@ -144,7 +157,7 @@ export interface PendingMessagesInput<A extends MutationAttachmentRef = Mutation
   // Turns a dehydrated attachment into a display URL. The package names no
   // browser global, so the host's preview cache supplies this; an unresolved
   // attachment keeps its count but has no `images` entry.
-  resolveAttachmentPreviewUrl?: (attachment: A) => string | undefined;
+  resolveAttachmentPreviewUrl?: (attachment: PendingPreviewAttachment) => string | undefined;
 }
 
 export interface ConsumedQueueEntry {
@@ -184,7 +197,7 @@ const NO_INPUT: readonly InputItem[] = [];
 
 interface InputContentContext<A extends MutationAttachmentRef> {
   attachments: readonly A[] | undefined;
-  resolveAttachmentPreviewUrl: ((attachment: A) => string | undefined) | undefined;
+  resolveAttachmentPreviewUrl: ((attachment: PendingPreviewAttachment) => string | undefined) | undefined;
   cache: Map<readonly InputItem[], InputContent>;
 }
 
@@ -212,6 +225,24 @@ function attachmentForItem<A extends MutationAttachmentRef>(
     if (matched) return matched;
   }
   return attachments?.filter((attachment) => (attachment.kind ?? "image") === kind)[ordinal];
+}
+
+// A promoted row may name the attachment its preview came from without holding
+// an attachment table for it (a queue row staged on another client). The
+// identity is enough to ask the host for the URL it already resolved.
+function previewAttachmentFromItem(item: InputItem): PendingPreviewAttachment | undefined {
+  const presentationId = item.metadata?.attachmentRefId;
+  if (presentationId === undefined || presentationId === "") return undefined;
+  const marker = metadataNumber(item.metadata?.marker);
+  const name = item.name?.trim();
+  const contentSha = item.metadata?.contentSha;
+  return {
+    presentationId,
+    ...(marker === undefined ? {} : { marker }),
+    ...(name === undefined || name === "" ? {} : { name }),
+    ...(item.mediaType === undefined ? {} : { mediaType: item.mediaType }),
+    ...(contentSha === undefined || contentSha === "" ? {} : { contentSha }),
+  };
 }
 
 function pendingMessageFile<A extends MutationAttachmentRef>(
@@ -253,8 +284,16 @@ function inputContent<A extends MutationAttachmentRef>(
           ...(name ? { name } : {}),
         });
       } else {
-        const src = attachment ? context.resolveAttachmentPreviewUrl?.(attachment) : undefined;
-        if (src) images.push({ src, ...(name ? { name } : {}) });
+        const source = attachment ?? previewAttachmentFromItem(item);
+        const src = source ? context.resolveAttachmentPreviewUrl?.(source) : undefined;
+        if (source !== undefined && src !== undefined) {
+          images.push({
+            src,
+            ...(name ? { name } : {}),
+            attachmentRefId: source.presentationId,
+            ...(source.contentSha === undefined ? {} : { contentSha: source.contentSha }),
+          });
+        }
       }
     } else if (item.type === "file") {
       files.push(pendingMessageFile(item, attachmentForItem(item, "file", fileIndex, context.attachments)));
@@ -347,8 +386,9 @@ function familyInput<A extends MutationAttachmentRef>(family: LocalFamily<A> | u
 }
 
 // The durable attachments a dehydrated input item is enriched from. A wire
-// projection that strips bytes (and, for files, size) still names enough to
-// pair the item back to the record the client stored.
+// projection that strips bytes still names enough to pair the item back to
+// the record the client stored; a daemon that predates the pending file size
+// names no size here, and the item keeps its own.
 function familyAttachments<A extends MutationAttachmentRef>(
   family: LocalFamily<A> | undefined,
 ): readonly A[] | undefined {
@@ -445,7 +485,7 @@ function rowFromBase<A extends MutationAttachmentRef>(
   families: Map<string, LocalFamily<A>>,
   pendingById: Map<string, PendingMutation>,
   inputCache: Map<readonly InputItem[], InputContent>,
-  resolveAttachmentPreviewUrl: ((attachment: A) => string | undefined) | undefined,
+  resolveAttachmentPreviewUrl: ((attachment: PendingPreviewAttachment) => string | undefined) | undefined,
 ): PendingMessage<A> {
   const family = families.get(entry.id);
   const baseFamily = withoutEditedRecovery(family);
@@ -512,7 +552,7 @@ function mergeQueueContent<A extends MutationAttachmentRef>(
   family: LocalFamily<A> | undefined,
   pending: PendingMutation | undefined,
   inputCache: Map<readonly InputItem[], InputContent>,
-  resolveAttachmentPreviewUrl: ((attachment: A) => string | undefined) | undefined,
+  resolveAttachmentPreviewUrl: ((attachment: PendingPreviewAttachment) => string | undefined) | undefined,
 ): PendingMessage<A> {
   const baseFamily = withoutEditedRecovery(family);
   const input = pending?.input ?? familyInput(baseFamily);

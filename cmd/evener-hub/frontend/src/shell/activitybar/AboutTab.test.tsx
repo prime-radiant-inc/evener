@@ -17,7 +17,7 @@ import {
 } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { ClientProvider } from "../clientContext";
-import { installFocusedScope } from "../statusbar/scopeTestUtils";
+import { installFocusedScope, summaryOf } from "../statusbar/scopeTestUtils";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import { ActivitySidebar } from "./ActivitySidebar";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitySidebarStore";
@@ -65,7 +65,15 @@ afterEach(() => {
 });
 
 test("About renders the explicit remote session's hydrated accounting", async () => {
+  const current = "Review the release notes";
+  const updated = "2026-11-30T20:15:00.000Z";
   const client = activityClient();
+  client.on("evener/thread/activity/read", (params) => {
+    const summary = answerActivityRead(params);
+    if (params.scope === "subtree")
+      summary.delegates = { known: true, active: 5, failed: 3, completed: 113, total: 121 };
+    return summary;
+  });
   client.on("thread/read", ({ ref }) => {
     const response = activityDetailsThread(ref);
     if (response.thread.evener) {
@@ -85,7 +93,16 @@ test("About renders the explicit remote session's hydrated accounting", async ()
     return response;
   });
   connectionStore.getState().connect(client);
-  installFocusedScope(ref);
+  installFocusedScope(
+    ref,
+    summaryOf({
+      ref,
+      title: "Release",
+      updated_at: updated,
+      subagents: { running: 1, done: 2, failed: 0 },
+      tasks: { total: 7, done: 3, cancelled: 1, current_id: 5, current },
+    }),
+  );
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
   await screen.findByText("about-owner");
@@ -99,11 +116,19 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↓20K");
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
   expect(screen.getByTestId("session-details-work-time").textContent).toContain("4s");
+  const agents = await screen.findByTestId("session-progress-subagents");
+  expect(agents.textContent?.match(/\d+/g)).toEqual(["5", "116"]);
+  const progress = within(agents.closest("section") as HTMLElement);
+  expect(progress.getByTestId("rail-context-tasks").textContent?.match(/\d+/g)).toEqual(["4", "7"]);
+  expect(progress.getByTestId("rail-context-current-task").textContent).toContain(current);
+  expect(
+    agents.compareDocumentPosition(screen.getByTestId("session-details-context")) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   expect(screen.getByTestId("session-details-cwd").textContent).toContain("/work/session");
   expect(screen.getByTestId("session-details-project").textContent).toContain("/work");
   expect(screen.getByTestId("session-details-branch").textContent).toContain("feature/overview");
   expect(screen.getByTestId("session-details-created")).toBeTruthy();
-  expect(screen.getByTestId("session-details-updated")).toBeTruthy();
+  expect(screen.getByTestId("session-details-updated").querySelector("time")?.dateTime).toBe(updated);
   expect(screen.getAllByRole("tab").map((el) => el.firstElementChild?.firstElementChild?.textContent)).toEqual([
     "About",
     "Links",
@@ -165,6 +190,7 @@ test.each(["ended", "closed"] as const)("About preserves %s accounting without l
   await screen.findByText("about-owner");
   expect(screen.getByText(status)).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
+  expect(screen.getByTestId("session-details-work-time").textContent?.match(/\d+/g)).toEqual(["4"]);
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↑100K");
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↓20K");
@@ -183,6 +209,7 @@ test("About omits unavailable accounting and empty sections", async () => {
   mountSidebar(client);
   await screen.findByText("owner");
   expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
+  expect(screen.queryByTestId("session-progress-subagents")).toBeNull();
   expect(screen.queryByTestId("about-link-u-web")).toBeNull();
   // This session runs on another host, which its ref alone establishes, so
   // Location keeps that one row; the directory the read left out stays absent.
@@ -238,7 +265,9 @@ test.each(["close", "switch-tab"] as const)(
     });
     if (leave === "close") await waitFor(() => expect(sidebar.isConnected).toBe(false));
     await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(false));
-    if (leave === "switch-tab") await screen.findByText("No jobs at this level.");
+    if (leave === "switch-tab") {
+      await waitFor(() => expect(screen.getByRole("tab", { name: /Jobs/ }).getAttribute("aria-selected")).toBe("true"));
+    }
     act(() => activitySidebarStore.getState().openWith("about"));
     await waitFor(() => expect(richReads).toBe(2));
     await act(async () => newRead.resolve(activityDetailsThread(ref, { id: "accepted-new" })));
@@ -473,30 +502,29 @@ test("About keeps accepted accounting during disconnection and refreshes on read
   await waitFor(() => expect(screen.getByTestId("session-details-cost").textContent).toContain("~$2.00"));
 });
 
-// A local session's About is the phone's only branch surface: the footer's
-// RepoLocation line is a desktop line (Session.tsx folds the phone's bottom
-// chrome into the composer), and the hub's local read paths never populate
-// the wire's thread.gitInfo, so the model alone cannot answer "what branch is
-// this on". About resolves the branch at view time from the session's cwd on
-// this hub — the same evener/git/head lookup the Spawn pane's branch chip
-// uses — and only for local refs: a source-backed session's cwd belongs to
-// another host, whose repositories this hub cannot speak for (RepoLocation's
-// own locality rule).
+// About is the phone's Git surface. Only a local ref can fill a gap in the
+// recorded identity by looking at a checkout on this hub.
 const localRef = "local:about-owner";
 
-test("About resolves a local session's branch from its cwd when the wire carries none", async () => {
+test("About resolves a local session's repo and branch together when the wire carries neither", async () => {
   const client = mountAbout(localRef, {
     thread: (threadRef) => activityDetailsThread(threadRef, { gitInfo: undefined }),
-    gitHead: () => ({ head: "trunk" }),
+    gitHead: ({ includeOrigin }) => ({
+      head: "trunk",
+      originUrl: includeOrigin ? "git@gitlab.com:forge/team/repo.git" : undefined,
+    }),
   });
   await screen.findByText("about-owner");
-  await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
-  // Branch-only caller: the request carries the cwd and never asks for the
-  // origin remote the panel cannot render.
+  const branch = await screen.findByTestId("session-details-branch");
+  expect(branch.textContent).toBe("trunk");
+  const repo = screen.getByTestId("session-details-repo");
+  expect(repo.textContent).toBe("forge/team/repo");
+  expect(repo.closest("dl")?.querySelector("dd")).toBe(repo.closest("dd"));
+  expect(repo.closest("dd")?.parentElement?.nextElementSibling).toBe(branch.closest("dd")?.parentElement);
   expect(client.calls.find((call) => call.method === "evener/git/head")?.params).toEqual({
     cwd: "/work/session",
+    includeOrigin: true,
   });
-  expect((await screen.findByTestId("session-details-branch")).textContent).toContain("trunk");
 });
 
 test("About resolves no branch for a source-backed session's cwd", async () => {
@@ -506,13 +534,58 @@ test("About resolves no branch for a source-backed session's cwd", async () => {
   await screen.findByText("about-owner");
   expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
   expect(screen.queryByTestId("session-details-branch")).toBeNull();
+  const branch = "release/navigation-only";
+  act(() => installFocusedScope(ref, summaryOf({ ref, title: "Release", branch })));
+  expect((await screen.findByTestId("session-details-branch")).textContent).toBe(branch);
+  expect(screen.getByTestId("session-details-repo").textContent?.trim()).toBeTruthy();
+  expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
 });
 
-test("About keeps the wire's branch and skips the local lookup", async () => {
-  const client = mountAbout(localRef);
+test.each([
+  [localRef, "active", "github.com", "current"],
+  [localRef, "idle", "gitlab.com", "unverified"],
+  [localRef, "idle", "", "unverified"],
+  [localRef, "notLoaded", "github.com", "unprobed"],
+  [localRef, "restartRequired", "github.com", "unprobed"],
+  [localRef, "resumeRequired", "github.com", "unprobed"],
+  [ref, "idle", "github.com", "unprobed"],
+] as const)("About reconciles %s (%s) with checkout origin %s", async (target, state, host, result) => {
+  const repo = `org/${"repository-".repeat(14)}source`;
+  const branch = `feature/${"branch-".repeat(22)}tip`;
+  const current = "release/current";
+  const checkout = deferred<GitHeadResponse>();
+  const client = mountAbout(target, {
+    thread: (threadRef) => {
+      const read = activityDetailsThread(threadRef, {
+        status: { type: state === "resumeRequired" ? "idle" : state },
+        gitInfo: { branch, originUrl: `https://github.com/${repo}.git` },
+      });
+      if (state === "resumeRequired" && read.thread.evener) read.thread.evener.resumeRequired = true;
+      return read;
+    },
+    gitHead: () => checkout.promise,
+  });
   await screen.findByText("about-owner");
-  expect(screen.getByTestId("session-details-branch").textContent).toContain("feature/overview");
-  expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
+  expect(screen.getByTestId("session-details-branch").textContent).toBe(branch);
+  await act(async () => checkout.resolve({ head: current, originUrl: host ? `git@${host}:${repo}.git` : undefined }));
+  expect(screen.getByTestId("session-details-branch").textContent).toBe(result === "current" ? current : branch);
+  expect(screen.getByTestId("session-details-repo").textContent).toBe(repo);
+  expect(client.calls.filter((call) => call.method === "evener/git/head").map((call) => call.params)).toEqual(
+    result === "unprobed" ? [] : [{ cwd: "/work/session", includeOrigin: true }],
+  );
+});
+
+test("About does not pair a wire branch with the origin of a different local HEAD", async () => {
+  const client = mountAbout(localRef, {
+    gitHead: () => ({ head: "different-head", originUrl: "git@github.com:other/checkout.git" }),
+  });
+  await screen.findByText("about-owner");
+  await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
+  expect(screen.getByTestId("session-details-branch").textContent).toBe("feature/overview");
+  const value = screen.getByTestId("session-details-repo").textContent;
+  expect(value?.trim()).toBeTruthy();
+  expect(value).not.toBe("other/checkout");
+  expect(value).not.toContain("work");
 });
 
 test("About omits the branch when the local lookup finds no repository", async () => {
@@ -523,6 +596,7 @@ test("About omits the branch when the local lookup finds no repository", async (
   await screen.findByText("about-owner");
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
   expect(screen.queryByTestId("session-details-branch")).toBeNull();
+  expect(screen.queryByTestId("session-details-repo")).toBeNull();
 });
 
 // A lookup attempted while the hub is away fails soft to "" — and neither

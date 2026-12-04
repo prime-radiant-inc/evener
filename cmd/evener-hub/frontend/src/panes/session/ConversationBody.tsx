@@ -5,6 +5,8 @@ import {
   needsHarnessReconnect,
   resolveEffectiveConfig,
   sessionActionError,
+  type ThreadHistoryItemsFetchResponse,
+  type ThreadItemPosition,
 } from "@evener/appwire-client";
 import {
   type CSSProperties,
@@ -26,11 +28,17 @@ import { cadenceStateFor } from "../../shell/sessionStatus";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
 import { controlsFor, recoveryFence } from "../../stores/liveControls";
+import {
+  currentTranscriptCachePort,
+  outlineCacheKey,
+  transcriptCacheHubScope,
+} from "../../stores/outlineTranscriptSync";
 import { usePrefsStore } from "../../stores/prefs";
 import { ownerRetainedRef } from "../../stores/recoveryFence";
-import { threadsStore, useThreadsStore } from "../../stores/threads";
+import { threadsStore, useOutlineHydrator, useThreadsStore } from "../../stores/threads";
 import { transcriptDisplayStore, useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
 import { useThreadClaim } from "../../stores/useThreadModel";
+import { getWiredClient } from "../../stores/wiredClient";
 import {
   Button,
   Cadence,
@@ -68,6 +76,7 @@ import { useMarkSessionSeenOnOpen } from "./markSeen";
 import { NextNeedsYou, useNextNeedsYouMount } from "./NextNeedsYou";
 import { withoutActiveRecoveries } from "./pending/pendingMessageLiveEdge";
 import styles from "./session.module.css";
+import { useBodyHydratorRevision, useHydratedThreadModel } from "./transcript/bodyHydration";
 import { LivenessLine } from "./transcript/flow/LivenessLine";
 import { LoadOlderRow } from "./transcript/flow/LoadOlderRow";
 import { NewContentPill, newContentPillVisible } from "./transcript/flow/NewContentPill";
@@ -459,14 +468,17 @@ function LiveConversationBody({
     () => resolveEffectiveConfig({ local: displayLocal, hub: displayHub, layout: displayViewport }),
     [displayHub, displayLocal, displayViewport],
   );
+  const hydrator = useOutlineHydrator(ref);
+  const hydrationRevision = useBodyHydratorRevision(hydrator);
+  const hydratedModel = useHydratedThreadModel(model, hydrator);
   // One projector per mounted conversation, so a streamed delta reuses the
   // derivation it already paid for: only the streaming turn is re-projected
   // (see createTranscriptProjector). A projector holds its last model, so it
   // must not be shared across conversations.
   const projector = useMemo(() => createTranscriptProjector(), []);
   const projection = useMemo(
-    () => (model ? projector.project(model, displayConfig) : undefined),
-    [projector, model, displayConfig],
+    () => (hydratedModel ? projector.project(hydratedModel, displayConfig) : undefined),
+    [projector, hydratedModel, displayConfig],
   );
   // The seen divider is its own row (transcriptRows.ts), so the boundary has
   // to be known before the row list is built - and the same boundary the body
@@ -501,9 +513,10 @@ function LiveConversationBody({
             seenDividerTurnId: dividerTurnId,
             settlement,
             settlementMigrations,
+            hydrationRevision,
           }
         : undefined,
-    [projection, renderRows, anchorEntries, dividerTurnId, settlement, settlementMigrations],
+    [projection, renderRows, anchorEntries, dividerTurnId, settlement, settlementMigrations, hydrationRevision],
   );
 
   const openAtUnreadReplies = usePrefsStore((state) => state.openAtUnreadReplies);
@@ -574,6 +587,33 @@ function LiveConversationBody({
     (itemId: string) => model?.turns.some((turn) => turn.items.some((item) => item.id === itemId)) ?? false,
     [model],
   );
+  // The body hydrator a session renders with also feeds Find and the command
+  // palette: a body already in memory is searched without any read.
+  const incarnation = model?.history?.incarnation;
+  const hubScope = transcriptCacheHubScope();
+  const cachePort = useMemo(() => {
+    if (incarnation === undefined) return undefined;
+    try {
+      return currentTranscriptCachePort();
+    } catch {
+      return undefined;
+    }
+  }, [incarnation]);
+  const cacheKey = incarnation === undefined ? undefined : outlineCacheKey(hubScope, ref, incarnation);
+  const threadId = model?.threadId;
+  const itemsFetch = useCallback(
+    async (positions: readonly ThreadItemPosition[]): Promise<ThreadHistoryItemsFetchResponse> => {
+      const client = getWiredClient();
+      if (client === null || incarnation === undefined) return { items: [] };
+      return client.threadHistoryItemsFetch({
+        ...(threadId === undefined ? {} : { threadId }),
+        ref,
+        incarnation,
+        positions: [...positions],
+      });
+    },
+    [ref, incarnation, threadId],
+  );
   const find = useFindInSession({
     ref,
     paneId: seat.viewFallbackId,
@@ -598,6 +638,12 @@ function LiveConversationBody({
     // A dormant conversation shows its empty-state surface instead of the
     // transcript, so the scroll port Find marks and observes is not mounted.
     transcriptMounted: model !== undefined && (!isDormantTranscript(model.turns) || pendingRowsVisible),
+    hydrator,
+    cachePort,
+    hubScope,
+    cacheKey,
+    incarnation,
+    itemsFetch,
   });
   const pinHeader = useContext(ReaderHeaderPinContext);
   const hasInlineControls = !deletedRef && !!model && keyboardPaneId !== null && (!!find.view || approvalPending);
@@ -705,7 +751,8 @@ function LiveConversationBody({
         ]}
       />
       <TranscriptBody
-        model={model}
+        model={hydratedModel ?? model}
+        hydrator={hydrator}
         config={displayConfig}
         preparedView={preparedView}
         surface="live"

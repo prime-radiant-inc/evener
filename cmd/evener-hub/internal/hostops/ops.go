@@ -259,7 +259,7 @@ func validateDedupQuery(q OperationDedupQuery) error {
 		return fmt.Errorf("%w: a dedup lookup needs a host name", ErrInvalidRecord)
 	}
 	if !q.Kind.Valid() {
-		return fmt.Errorf("%w: a dedup lookup needs a deploy or restart kind", ErrInvalidRecord)
+		return fmt.Errorf("%w: a dedup lookup needs a deploy, restart, or provision kind", ErrInvalidRecord)
 	}
 	if q.Current.Generation == 0 || q.Current.IncarnationID == "" {
 		return fmt.Errorf("%w: a dedup lookup needs the registry's current pair for the name", ErrInvalidRecord)
@@ -301,8 +301,9 @@ func (s *Store) EffectiveNow() time.Time {
 
 // OperationCreateRequest is the caller-supplied half of a fresh operation. For
 // a deploy, TokenValue is the presented confirmation token, which the write
-// consumes; for a restart there is no token — the request carries the intended
-// pair and the controller boot id its record's fencing epoch is minted under.
+// consumes; for a restart or a provision run there is no token — the request
+// carries the intended pair and the controller boot id its record's fencing
+// epoch is minted under.
 type OperationCreateRequest struct {
 	ClientOperationID string
 	Host              string
@@ -421,8 +422,8 @@ func (s *Store) ConsumeTokenAndCreateOperation(req OperationCreateRequest) (Oper
 	return OperationCreateOutcome{Record: cloneRecord(record), Token: cloneToken(token)}, err
 }
 
-// Create is the tokenless paths' atomic record creation (§6): a
-// restart (no install step, no target, no plan to re-verify) and an
+// Create is the tokenless paths' atomic record creation (§6): a restart or a
+// provision run (no install step, no target, no plan to re-verify) and an
 // Ensure-triggered deploy (the Ensure ladder owns its own facts and decision).
 // The one write mints the record's fencing epoch from the host's durable
 // per-host op-sequence counter and lands the `pending` record, so the record
@@ -438,8 +439,8 @@ func (s *Store) Create(req OperationCreateRequest) (OperationCreateOutcome, erro
 	if s == nil {
 		return OperationCreateOutcome{}, errors.New("hostops: store is not configured")
 	}
-	if req.Kind != KindRestart && req.Kind != KindDeploy {
-		return OperationCreateOutcome{}, fmt.Errorf("%w: an atomic record creation without a token records a restart or an Ensure-triggered deploy", ErrInvalidRecord)
+	if !req.Kind.Valid() {
+		return OperationCreateOutcome{}, fmt.Errorf("%w: an atomic record creation without a token records a deploy, restart, or provision", ErrInvalidRecord)
 	}
 	if err := validateOperationCreateRequest(req); err != nil {
 		return OperationCreateOutcome{}, err
@@ -560,7 +561,7 @@ func validateOperationCreateRequest(req OperationCreateRequest) error {
 		return fmt.Errorf("%w: an operation needs a host name", ErrInvalidRecord)
 	}
 	if !req.Kind.Valid() {
-		return fmt.Errorf("%w: an operation needs a deploy or restart kind", ErrInvalidRecord)
+		return fmt.Errorf("%w: an operation needs a deploy, restart, or provision kind", ErrInvalidRecord)
 	}
 	if req.Pair.Generation == 0 || req.Pair.IncarnationID == "" {
 		return fmt.Errorf("%w: an operation needs its pinned (generation, incarnation id) pair", ErrInvalidRecord)
@@ -582,6 +583,16 @@ func (r Record) FencingEpochValue() (GuardEpoch, bool) {
 		return GuardEpoch{}, false
 	}
 	return epoch, epoch.BootID != "" && epoch.OpSeq != 0
+}
+
+// appendProgressEntry appends one timestamped progress line and drops the
+// oldest entries past MaxProgressEntries, so every record's progress list stays
+// bounded however long the operation runs.
+func appendProgressEntry(record *Record, ts time.Time, message string) {
+	record.Progress = append(record.Progress, ProgressEntry{TS: ts, Message: message})
+	if len(record.Progress) > MaxProgressEntries {
+		record.Progress = record.Progress[len(record.Progress)-MaxProgressEntries:]
+	}
 }
 
 // AppendProgress appends one timestamped progress entry to the record and
@@ -609,10 +620,7 @@ func (s *Store) AppendProgress(id, message string) (Record, error) {
 	if record.State.Terminal() {
 		return Record{}, fmt.Errorf("%w: record %q is already %q", ErrRecordTerminal, id, record.State)
 	}
-	record.Progress = append(record.Progress, ProgressEntry{TS: nowUTC(), Message: message})
-	if len(record.Progress) > MaxProgressEntries {
-		record.Progress = record.Progress[len(record.Progress)-MaxProgressEntries:]
-	}
+	appendProgressEntry(&record, nowUTC(), message)
 	record.UpdatedAt = nowUTC()
 	if err := validateRecord(record); err != nil {
 		return Record{}, err
@@ -631,10 +639,7 @@ func (s *Store) AppendProgress(id, message string) (Record, error) {
 func (s *Store) TransitionToState(id string, to State, result *Result, progress string) (Record, error) {
 	return s.Transition(id, to, func(r *Record) {
 		if progress != "" {
-			r.Progress = append(r.Progress, ProgressEntry{TS: nowUTC(), Message: progress})
-			if len(r.Progress) > MaxProgressEntries {
-				r.Progress = r.Progress[len(r.Progress)-MaxProgressEntries:]
-			}
+			appendProgressEntry(r, nowUTC(), progress)
 		}
 		if result != nil {
 			r.Result = result

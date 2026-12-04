@@ -13,8 +13,11 @@ import { fileURLToPath } from "node:url";
 import {
   type HostOperationsResponse,
   type HostPlan,
+  type HostProvisionPlanResponse,
+  type HostProvisionRunParams,
   type HostRow,
   type OperationRecord,
+  type ProvisionReport,
   type RemovedRow,
   RequestTimeoutError,
   WireError,
@@ -204,6 +207,7 @@ describe("refusal recovery actions", () => {
     expect(planNoTokenAction("refresh-failed", false)).toBe("replan");
     expect(planNoTokenAction("probe-failed", false)).toBe("replan");
     expect(planNoTokenAction("handler-absent", false)).toBe("replan");
+    expect(planNoTokenAction("target-path-mismatch", false)).toBe("replan");
     expect(planNoTokenAction("endpoint-migration", false, true)).toBe("replan");
     expect(planNoTokenAction("endpoint-migration", false, false)).toBe("connect");
     // remnant-open never re-plans and never connects: a re-plan mints nothing
@@ -1071,7 +1075,6 @@ describe("operations polling (S15)", () => {
       code: "ssh-host-key",
       summary: diagnostic.summary,
       detail: diagnostic.detail,
-      heal: null,
     });
   });
 
@@ -1090,7 +1093,6 @@ describe("operations polling (S15)", () => {
       code: "unknown",
       summary: "Host key verification failed.",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -1207,6 +1209,231 @@ describe("operations polling (S15)", () => {
     // Nothing left to read: the outcome is unshowable, so the loop stops.
     expect(operationNeedsRead(ref)).toBe(false);
     expect(hostOperationView(ref).unavailable).toContain("no longer retains this operation's record");
+  });
+
+  test("an empty latest page after journal retention clears a settled cached failure", async () => {
+    const fake = connectReadyFakeClient();
+    const failed = operationRecord({
+      state: "failed",
+      result: {
+        ok: false,
+        message: "deploy failed",
+        diagnostic: { code: "deploy-failed", summary: "deploy failed", detail: "raw stderr" },
+      },
+    });
+    // `retained` is the hub's journal: while the record (or its tombstone) sits
+    // there, the poll's detail read and any later read answer it; once retention
+    // has passed the tombstone's own bound, every read answers nothing.
+    let retained = true;
+    fake.on("evener/host/operations", () => ({ operations: retained ? [failed] : [] }));
+    fake.on("evener/host/plan", () => ({ outcome: "planned", plan: plan(), token: "tok-1" }));
+    let submissions = 0;
+    fake.on("evener/host/deploy", () => {
+      submissions += 1;
+      return submissions === 1
+        ? { id: "op-1", clientOperationId: "client-op-1", state: "pending" }
+        : { id: "op-2", clientOperationId: "client-op-2", state: "pending" };
+    });
+
+    await hostOpsStore.getState().plan("beta");
+    await hostOpsStore.getState().deploy("beta");
+    await hostOpsStore.getState().pollOperation("beta");
+    const settled = hostOpsStore.getState().operations.beta;
+    if (settled === undefined) throw new Error("unreachable");
+    expect(settled.state).toBe("failed");
+    // The failure is the rendered outcome while the hub still answers it.
+    expect(hostOperationView(settled).line).toBe("deploy failed");
+    // A settled ref owes no read, so nothing else would ever notice retention.
+    expect(operationNeedsRead(settled)).toBe(false);
+
+    // Retention drops the record and its tombstone; the sheet reopens against
+    // the empty listing it answers.
+    retained = false;
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const cleared = hostOpsStore.getState().operations.beta;
+    if (cleared === undefined) throw new Error("unreachable");
+    expect(cleared.gone).toBe(true);
+    // The cached outcome no longer renders as the host's current fact.
+    const view = hostOperationView(cleared);
+    expect(view.line).toBeNull();
+    expect(view.diagnostic).toBeNull();
+    expect(view.unavailable).not.toBeNull();
+    // The hydrate starts no tracked read of its own, so the next poll is not skipped.
+    expect(operationReadPending("beta", "op-1")).toBe(false);
+
+    // Locally tracked work survives: the same name's next request publishes.
+    hostOpsStore.getState().discardPlan("beta");
+    await hostOpsStore.getState().plan("beta");
+    await hostOpsStore.getState().deploy("beta");
+    expect(hostOpsStore.getState().operations.beta?.id).toBe("op-2");
+  });
+
+  test("an empty latest page replays a retained compacted outcome instead of calling it gone", async () => {
+    const fake = connectReadyFakeClient();
+    const failed = operationRecord({
+      state: "failed",
+      result: {
+        ok: false,
+        message: "deploy failed",
+        diagnostic: { code: "deploy-failed", summary: "deploy failed", detail: "raw stderr" },
+      },
+    });
+    // After compaction the record leaves the listed set but its tombstone still
+    // answers the id detail lookup, exactly as the hub does (operations.go:229-266).
+    const tombstone = { ...failed, compacted: true } as OperationRecord;
+    let compacted = false;
+    fake.on("evener/host/operations", (params) => {
+      if (!compacted) return { operations: [failed] };
+      return (params as { id?: string }).id === undefined ? { operations: [] } : { operations: [tombstone] };
+    });
+
+    fake.on("evener/host/plan", () => ({ outcome: "planned", plan: plan(), token: "tok-1" }));
+    fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
+    await hostOpsStore.getState().plan("beta");
+    await hostOpsStore.getState().deploy("beta");
+    await hostOpsStore.getState().pollOperation("beta");
+    compacted = true;
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const replayed = hostOpsStore.getState().operations.beta;
+    if (replayed === undefined) throw new Error("unreachable");
+    expect(replayed.compacted).toBe(true);
+    expect(replayed.gone).toBeUndefined();
+    // The hub's retained outcome is a current fact, marked as a replay.
+    const view = hostOperationView(replayed);
+    expect(view.replay).not.toBeNull();
+    expect(view.line).toBe("deploy failed");
+    expect(view.unavailable).toBeNull();
+  });
+
+  test("an empty latest page replays the tombstone an unread terminal seed owes", async () => {
+    const fake = connectReadyFakeClient();
+    const tombstone = {
+      ...operationRecord({ state: "complete", result: { ok: true, message: "deploy complete" } }),
+      compacted: true,
+    } as OperationRecord;
+    fake.on("evener/host/operations", (params) =>
+      (params as { id?: string }).id === undefined ? { operations: [] } : { operations: [tombstone] },
+    );
+    // A deduplicated deploy answers a seed carrying only the terminal state, so
+    // the owed read is the only way to learn the retained outcome. The sheet's
+    // hydrate opens before the poll tick does.
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-1",
+          clientOperationId: "client-op-1",
+          kind: "deploy",
+          state: "complete",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+        },
+      },
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const replayed = hostOpsStore.getState().operations.beta;
+    if (replayed === undefined) throw new Error("unreachable");
+    expect(replayed.compacted).toBe(true);
+    expect(replayed.gone).toBeUndefined();
+    expect(replayed.result?.message).toBe("deploy complete");
+    expect(operationNeedsRead(replayed)).toBe(false);
+  });
+
+  test("an empty latest page re-reads a replayed ref so an evicted tombstone clears it", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/operations", () => ({ operations: [] }));
+    // The sheet replayed this outcome earlier; the per-host tombstone bound has
+    // since dropped the tombstone, so the id lookup answers nothing either.
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-1",
+          clientOperationId: "client-op-1",
+          kind: "deploy",
+          state: "complete",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+          fetched: true,
+          compacted: true,
+          result: { ok: true, message: "deploy complete" },
+        },
+      },
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const kept = hostOpsStore.getState().operations.beta;
+    if (kept === undefined) throw new Error("unreachable");
+    expect(kept.gone).toBe(true);
+    expect(kept.result).toBeUndefined();
+    // The listing, then the detail lookup that would have replayed it.
+    const readIds = fake.calls
+      .filter((call) => call.method === "evener/host/operations")
+      .map((call) => (call.params as { id?: string }).id);
+    expect(readIds).toEqual([undefined, "op-1"]);
+  });
+
+  test("an empty latest page does not re-read a ref already marked gone", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/operations", () => ({ operations: [] }));
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-1",
+          clientOperationId: "client-op-1",
+          kind: "deploy",
+          state: "failed",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+          fetched: true,
+          gone: true,
+        },
+      },
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const kept = hostOpsStore.getState().operations.beta;
+    if (kept === undefined) throw new Error("unreachable");
+    expect(kept.gone).toBe(true);
+    // Nothing left to learn: only the listing was asked for.
+    const readIds = fake.calls
+      .filter((call) => call.method === "evener/host/operations")
+      .map((call) => (call.params as { id?: string }).id);
+    expect(readIds).toEqual([undefined]);
+  });
+
+  test("an empty latest page leaves an in-flight tracked operation alone", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/operations", () => ({ operations: [] }));
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-running",
+          clientOperationId: "client-op-running",
+          kind: "deploy",
+          state: "running",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+          fetched: true,
+        },
+      },
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const kept = hostOpsStore.getState().operations.beta;
+    if (kept === undefined) throw new Error("unreachable");
+    expect(kept.state).toBe("running");
+    expect(kept.gone).toBeUndefined();
   });
 
   test("a repeated identical read failure is published once, not every tick", async () => {
@@ -2268,115 +2495,372 @@ describe("the refusal vocabulary is bound to appwire/errors.go", () => {
   });
 });
 
-describe("healing actions and plan diagnostics", () => {
-  test("plan retains noToken diagnostic and preserves allowLegacyUpgrade across re-plans until cleared", async () => {
+describe("plan diagnostics", () => {
+  test("plan retains structured noToken diagnostic for endpoint-migration", async () => {
     const fake = connectReadyFakeClient();
-    const seenParams: Array<{ name: string; allowLegacyUpgrade?: boolean }> = [];
+    const seenParams: Array<{ name: string }> = [];
     fake.on("evener/host/plan", (params) => {
       seenParams.push(params);
-      if (params.allowLegacyUpgrade) {
-        return {
-          outcome: "planned",
-          token: "tok-legacy-1",
-          plan: plan({ host: "beta", strategy: "legacy-ssh-upgrade" }),
-        };
-      }
       return {
         outcome: "no-token",
         terminal: false,
-        staleFacts: { reason: "endpoint-migration", attached: true, message: "legacy binary" },
+        staleFacts: { reason: "endpoint-migration", attached: true, message: "upgrade binary" },
         diagnostic: {
           code: "old-remote-binary",
-          summary: "legacy binary",
-          heal: { kind: "upgrade-legacy-binary" },
+          summary: "upgrade binary",
+          detail: "raw migration error",
         },
       };
     });
 
     await hostOpsStore.getState().plan("beta");
+    expect(seenParams).toEqual([{ name: "beta" }]);
     const first = hostOpsStore.getState().plans.beta;
     expect(first?.phase).toBe("no-token");
     if (first?.phase === "no-token") {
       expect(first.diagnostic?.code).toBe("old-remote-binary");
-      expect(first.diagnostic?.heal?.kind).toBe("upgrade-legacy-binary");
+      expect(first.diagnostic?.detail).toBe("raw migration error");
     }
+  });
+});
 
-    await hostOpsStore.getState().plan("beta", { allowLegacyUpgrade: true });
-    await hostOpsStore.getState().plan("beta");
-    expect(seenParams[1]?.allowLegacyUpgrade).toBe(true);
-    expect(seenParams[2]?.allowLegacyUpgrade).toBe(true);
+// --- provision planning and durable execution --------------------------------
 
-    hostOpsStore.getState().clearLegacyUpgrade("beta");
-    await hostOpsStore.getState().plan("beta");
-    expect(seenParams[3]?.allowLegacyUpgrade).toBeUndefined();
+function provisionPlan(overrides: Partial<HostProvisionPlanResponse> = {}): HostProvisionPlanResponse {
+  return {
+    host: "beta",
+    generation: 3,
+    incarnationId: "inc-3",
+    attached: true,
+    remoteSupportsBundle: true,
+    remoteHubVersion: "1.5.0",
+    items: [
+      {
+        id: "provider:lunaroute",
+        category: "providers",
+        label: "lunaroute provider",
+        action: "add",
+        defaultSelected: true,
+        canSelect: true,
+      },
+      {
+        id: "cred:lunaroute",
+        category: "credentials",
+        label: "lunaroute credential",
+        action: "add",
+        defaultSelected: true,
+        canSelect: true,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function provisionReport(overrides: Partial<ProvisionReport> = {}): ProvisionReport {
+  return { added: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0, actionNeeded: 0, ...overrides };
+}
+
+describe("provision planning", () => {
+  test("planProvision publishes the inspected plan with its selectable items", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/provision/plan", () => provisionPlan());
+
+    await hostOpsStore.getState().planProvision("beta");
+
+    expect(fake.calls.find((call) => call.method === "evener/host/provision/plan")?.params).toEqual({
+      name: "beta",
+    });
+    const state = hostOpsStore.getState().provisionPlans.beta;
+    if (state?.phase !== "planned") throw new Error("unreachable");
+    expect(state.plan.items.map((item) => item.id)).toEqual(["provider:lunaroute", "cred:lunaroute"]);
+    expect(state.plan.attached).toBe(true);
+    expect(state.submitting).toBe(false);
+    expect(state.runRefusal).toBeNull();
   });
 
-  test("adoptRunningPath updates only evenerPath, connects, and re-plans when requested", async () => {
+  test("an offline host keeps its plan previewable with attached false", async () => {
     const fake = connectReadyFakeClient();
-    const hostRow = {
-      ...row("beta"),
-      address: "beta.example",
-      user: "ops",
-      keyPath: "/keys/id_ed25519",
-      evenerPath: "/old/evener",
-      configPath: "/etc/evener/hub.toml",
-      addr: "127.0.0.1:9180",
-      roots: ["/srv/a"],
-      generation: 4,
-      incarnationId: "inc-4",
-    };
-    const updateCalls: Array<{
-      name: string;
-      entry: unknown;
-      expectedGeneration: number;
-      expectedIncarnationId: string;
-    }> = [];
-    const callOrder: string[] = [];
-    fake.on("evener/host/list", () => ({ hosts: [hostRow] }));
-    fake.on("evener/host/update", (params) => {
-      callOrder.push("update");
-      updateCalls.push({
-        name: params.name,
-        entry: params.entry,
-        expectedGeneration: params.expectedGeneration,
-        expectedIncarnationId: params.expectedIncarnationId,
-      });
-      return {
-        outcome: "committed",
-        host: { ...hostRow, evenerPath: params.entry.evenerPath, generation: 5 },
-      };
+    fake.on("evener/host/provision/plan", () => provisionPlan({ attached: false }));
+
+    await hostOpsStore.getState().planProvision("beta");
+
+    const state = hostOpsStore.getState().provisionPlans.beta;
+    if (state?.phase !== "planned") throw new Error("unreachable");
+    expect(state.plan.attached).toBe(false);
+  });
+
+  test("an envelope refusal publishes the classified error arm", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/provision/plan", () => {
+      throw new WireError("busy", -32013, { evenerErrorInfo: "host-busy-operation", operationId: "op-running" });
     });
+
+    await hostOpsStore.getState().planProvision("beta");
+
+    const state = hostOpsStore.getState().provisionPlans.beta;
+    expect(state?.phase).toBe("error");
+    if (state?.phase !== "error") throw new Error("unreachable");
+    expect(state.refusal.kind).toBe("host-busy-operation");
+  });
+
+  test("a discarded plan cannot be resurrected by its late response", async () => {
+    const fake = connectReadyFakeClient();
+    const settlements = gateSettlements(fake, "evener/host/provision/plan");
+    const pending = hostOpsStore.getState().planProvision("beta");
+    await vi.waitFor(() => expect(settlements).toHaveLength(1));
+
+    hostOpsStore.getState().discardProvisionPlan("beta");
+    settlements[0]!.resolve(provisionPlan());
+    await pending;
+
+    expect(hostOpsStore.getState().provisionPlans.beta).toBeUndefined();
+  });
+});
+
+describe("connectAndPlanProvision", () => {
+  test("attaches the host before planning against its live configuration", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/list", () => ({ hosts: [row("beta")] }));
+    fake.on("evener/host/attach", () => ({ attached: true, host: "beta" }));
+    fake.on("evener/host/provision/plan", () => provisionPlan());
+
+    await hostOpsStore.getState().connectAndPlanProvision("beta");
+
+    const methods = fake.calls.map((call) => call.method);
+    expect(methods.indexOf("evener/host/provision/plan")).toBeGreaterThan(methods.indexOf("evener/host/attach"));
+    expect(hostOpsStore.getState().provisionPlans.beta?.phase).toBe("planned");
+  });
+
+  test("a failed attach records the connect refusal and issues no plan", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/list", () => ({ hosts: [row("beta")] }));
     fake.on("evener/host/attach", () => {
-      callOrder.push("attach");
-      return { attached: true, host: "beta" };
-    });
-    fake.on("evener/host/plan", () => {
-      callOrder.push("plan");
-      return {
-        outcome: "planned",
-        token: "tok-after-adopt",
-        plan: plan({ host: "beta", targetPath: "/Users/jesse/.local/bin/evener" }),
-      };
+      throw new Error("dial tcp: connection refused");
     });
 
-    await hostOpsStore.getState().adoptRunningPath(hostRow, "/Users/jesse/.local/bin/evener", true);
+    await hostOpsStore.getState().connectAndPlanProvision("beta");
 
-    expect(callOrder).toEqual(["update", "attach", "plan"]);
-    expect(updateCalls).toEqual([
-      {
-        name: "beta",
-        expectedGeneration: 4,
-        expectedIncarnationId: "inc-4",
-        entry: {
-          address: "beta.example",
-          user: "ops",
-          keyPath: "/keys/id_ed25519",
-          evenerPath: "/Users/jesse/.local/bin/evener",
-          configPath: "/etc/evener/hub.toml",
-          addr: "127.0.0.1:9180",
-          roots: ["/srv/a"],
+    const state = hostOpsStore.getState().provisionPlans.beta;
+    expect(state?.phase).toBe("error");
+    if (state?.phase !== "error") throw new Error("unreachable");
+    expect(state.refusal).not.toBeNull();
+    expect(fake.calls.filter((call) => call.method === "evener/host/provision/plan")).toHaveLength(0);
+  });
+});
+
+describe("runProvision", () => {
+  test("submits the plan's pinned pair and tracks the durable operation", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/provision/plan", () => provisionPlan());
+    fake.on("evener/host/provision/run", (params: HostProvisionRunParams) => ({
+      id: "op-p1",
+      clientOperationId: params.operationId,
+      state: "pending",
+    }));
+    await hostOpsStore.getState().planProvision("beta");
+
+    await hostOpsStore.getState().runProvision("beta", [{ id: "provider:lunaroute" }]);
+
+    const params = fake.calls.find((call) => call.method === "evener/host/provision/run")
+      ?.params as HostProvisionRunParams;
+    expect(params).toMatchObject({
+      name: "beta",
+      generation: 3,
+      incarnationId: "inc-3",
+      selections: [{ id: "provider:lunaroute" }],
+    });
+    expect(params.operationId).not.toBe("");
+    // An admitted run stays on the displayed plan, carrying the exact client
+    // operation ID the tracked operation was seeded under.
+    const planState = hostOpsStore.getState().provisionPlans.beta;
+    if (planState?.phase !== "planned") throw new Error("unreachable");
+    expect(planState.submitting).toBe(false);
+    expect(planState.pendingOperationId).toBe(params.operationId);
+    expect(planState.runRefusal).toBeNull();
+    expect(hostOpsStore.getState().operations.beta?.clientOperationId).toBe(params.operationId);
+    expect(hostOpsStore.getState().operations.beta).toEqual({
+      id: "op-p1",
+      clientOperationId: params.operationId,
+      kind: "provision",
+      state: "pending",
+      host: "beta",
+      generation: 3,
+      incarnationId: "inc-3",
+      progress: [],
+    });
+  });
+
+  test("a lost-response retry reuses its operation ID, and a new selection list rotates it", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/provision/plan", () => provisionPlan());
+    let runs = 0;
+    fake.on("evener/host/provision/run", () => {
+      runs += 1;
+      if (runs === 1 || runs === 2) throw new RequestTimeoutError("no response");
+      return { id: "op-p1", clientOperationId: "client-op-p1", state: "pending" };
+    });
+    await hostOpsStore.getState().planProvision("beta");
+
+    await hostOpsStore.getState().runProvision("beta", [{ id: "provider:lunaroute" }]);
+    const afterFirst = hostOpsStore.getState().provisionPlans.beta;
+    if (afterFirst?.phase !== "planned") throw new Error("unreachable");
+    expect(afterFirst.runRefusal?.kind).toBe("unknown");
+    expect(afterFirst.pendingOperationId).toBeDefined();
+
+    // The operator retries the SAME selection list: the persisted operation ID
+    // is reused, so the hub's dedup answers the operation already started.
+    await hostOpsStore.getState().runProvision("beta", [{ id: "provider:lunaroute" }]);
+    const calls = fake.calls.filter((call) => call.method === "evener/host/provision/run");
+    expect(calls).toHaveLength(2);
+    expect((calls[0]!.params as HostProvisionRunParams).operationId).toBe(
+      (calls[1]!.params as HostProvisionRunParams).operationId,
+    );
+
+    // A DIFFERENT selection list is a different operation: a fresh ID is minted.
+    await hostOpsStore.getState().runProvision("beta", [{ id: "cred:lunaroute" }]);
+    const rotated = fake.calls.filter((call) => call.method === "evener/host/provision/run");
+    expect(rotated).toHaveLength(3);
+    expect((rotated[2]!.params as HostProvisionRunParams).operationId).not.toBe(
+      (rotated[1]!.params as HostProvisionRunParams).operationId,
+    );
+  });
+
+  test("an offline plan refuses the run without sending a request", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/provision/plan", () => provisionPlan({ attached: false }));
+    await hostOpsStore.getState().planProvision("beta");
+
+    await hostOpsStore.getState().runProvision("beta", [{ id: "provider:lunaroute" }]);
+
+    expect(fake.calls.filter((call) => call.method === "evener/host/provision/run")).toHaveLength(0);
+    const state = hostOpsStore.getState().provisionPlans.beta;
+    if (state?.phase !== "planned") throw new Error("unreachable");
+    expect(state.runRefusal?.kind).toBe("host-detached");
+  });
+});
+
+describe("provision operation reporting", () => {
+  test("polling keeps the durable report through running -> complete across a client replacement", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/provision/plan", () => provisionPlan());
+    fake.on("evener/host/provision/run", () => ({ id: "op-p1", clientOperationId: "client-op-p1", state: "pending" }));
+    const runningReport = provisionReport({
+      added: 2,
+      items: [{ id: "provider:lunaroute", category: "providers", label: "lunaroute provider", action: "added" }],
+    });
+    const completeReport = provisionReport({ added: 2, updated: 1 });
+    fake.on("evener/host/operations", () => ({
+      operations: [
+        operationRecord({
+          id: "op-p1",
+          clientOperationId: "client-op-p1",
+          kind: "provision",
+          state: "running",
+          provision: runningReport,
+        }),
+      ],
+    }));
+    await hostOpsStore.getState().planProvision("beta");
+    await hostOpsStore.getState().runProvision("beta", [{ id: "provider:lunaroute" }]);
+
+    await hostOpsStore.getState().pollOperation("beta");
+    let ref = hostOpsStore.getState().operations.beta;
+    if (ref === undefined) throw new Error("unreachable");
+    expect(ref.provision).toEqual(runningReport);
+    expect(hostOperationView(ref).label).toBe("Provisioning…");
+
+    // The browser socket is replaced while the controller-side worker runs on.
+    const replacement = new FakeClient("ready");
+    connectionStore.getState().connect(replacement);
+    ref = hostOpsStore.getState().operations.beta;
+    if (ref === undefined) throw new Error("unreachable");
+    expect(ref.provision).toEqual(runningReport);
+
+    replacement.on("evener/host/operations", () => ({
+      operations: [
+        operationRecord({
+          id: "op-p1",
+          clientOperationId: "client-op-p1",
+          kind: "provision",
+          state: "complete",
+          result: { ok: true, message: "Provisioned beta" },
+          provision: completeReport,
+        }),
+      ],
+    }));
+    await hostOpsStore.getState().pollOperation("beta");
+    ref = hostOpsStore.getState().operations.beta;
+    if (ref === undefined) throw new Error("unreachable");
+    expect(ref.state).toBe("complete");
+    expect(ref.provision).toEqual(completeReport);
+    expect(hostOperationView(ref).label).toBe("Provision complete");
+  });
+
+  test("hostOperationView renders the provision labels", () => {
+    const base: HostOperationRef = {
+      id: "op-p1",
+      clientOperationId: "client-op-p1",
+      kind: "provision",
+      state: "running",
+      progress: [],
+    };
+    expect(hostOperationView(base).label).toBe("Provisioning…");
+    expect(hostOperationView({ ...base, state: "complete" }).label).toBe("Provision complete");
+    expect(hostOperationView({ ...base, state: "failed" }).label).toBe("Provision failed");
+  });
+
+  test("loadLatestOperation adopts a durable report onto an already-read terminal ref", async () => {
+    const fake = connectReadyFakeClient();
+    const report = provisionReport({ added: 3 });
+    fake.on("evener/host/operations", () => ({
+      operations: [
+        operationRecord({
+          id: "op-p1",
+          clientOperationId: "client-op-p1",
+          kind: "provision",
+          state: "complete",
+          result: { ok: true, message: "Provisioned beta" },
+          provision: report,
+        }),
+      ],
+    }));
+    hostOpsStore.setState({
+      operations: {
+        beta: {
+          id: "op-p1",
+          clientOperationId: "client-op-p1",
+          kind: "provision",
+          state: "complete",
+          generation: 3,
+          incarnationId: "inc-3",
+          progress: [],
+          fetched: true,
+          result: { ok: true, message: "Provisioned beta" },
         },
       },
-    ]);
+    });
+
+    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 3, incarnationId: "inc-3" });
+
+    const ref = hostOpsStore.getState().operations.beta;
+    if (ref === undefined) throw new Error("unreachable");
+    expect(ref.provision).toEqual(report);
+  });
+});
+
+describe("pendingProvisionHost", () => {
+  test("hands the host to the Hosts section exactly once", () => {
+    expect(hostOpsStore.getState().pendingProvisionHost).toBeNull();
+    hostOpsStore.getState().requestProvisionHost("m4");
+    expect(hostOpsStore.getState().pendingProvisionHost).toBe("m4");
+    expect(hostOpsStore.getState().consumeProvisionHost()).toBe("m4");
+    expect(hostOpsStore.getState().pendingProvisionHost).toBeNull();
+    expect(hostOpsStore.getState().consumeProvisionHost()).toBeNull();
+  });
+
+  test("resetForTests clears the pending handoff", () => {
+    hostOpsStore.getState().requestProvisionHost("m4");
+    hostOpsStore.getState().resetForTests();
+    expect(hostOpsStore.getState().pendingProvisionHost).toBeNull();
   });
 });

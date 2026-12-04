@@ -677,6 +677,7 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
     supportsReasoning: thread.evener.supportsReasoning ?? false,
     cwd: thread.cwd,
     gitBranch: thread.gitInfo?.branch,
+    gitOriginUrl: thread.gitInfo?.originUrl,
     projectPath: thread.projectPath,
     createdAt: epochSecondsToISO(thread.createdAt),
     updatedAt: epochSecondsToISO(thread.updatedAt),

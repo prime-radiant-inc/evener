@@ -342,6 +342,13 @@ func (l *daemonLog) close() {
 	_ = l.file.Close()
 }
 
+// daemonLaunchBanner announces a newly started daemon PID immediately after
+// process start, before rendezvous completes, so harnesses and operators can
+// observe or reap an in-flight launch even if the hub is interrupted first.
+func daemonLaunchBanner(pid int) string {
+	return hubLogLine("daemon launch pid=%d", pid)
+}
+
 // daemonSpawnBanner is the one line the hub log keeps about a launched daemon.
 // It has to say where that daemon's own words went, because they no longer
 // arrive here.

@@ -50,7 +50,9 @@ One new tool-renderer descriptor in the web frontend:
   3. Any other argument keys — one mono `CodeBlock` of the leftover JSON, so a
      recorded transcript's unexpected or wrong-typed field is never silently
      dropped. Arguments that decode to no fields at all (malformed JSON, or
-     not an object) render their raw text instead.
+     not an object) render their raw text instead, and so do a call's
+     arguments when its note is unknown and nothing else renders (a failed
+     call's `note`, which the failure kept from being the note it left).
   4. `item.output`, as plain text: the tool's confirmation only when the note
      is not known from either source (a rendered note already is the update,
      and a cleared note is already its own summary line). When the note is

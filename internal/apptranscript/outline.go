@@ -100,8 +100,13 @@ func outlineMetaEmpty(meta *appwire.ThreadItemOutlineMeta) bool {
 
 func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire.ThreadItem) {
 	args := parseArguments(item.ArgumentsJSON)
+	// namesFile tools carry a workspace path in SummaryTarget, so a call whose
+	// arguments named no file leaves it empty rather than falling back to the
+	// tool name, which a client would read as a path to open.
+	namesFile := false
 	switch item.ToolName {
 	case "read_file", "write_file", "edit_file":
+		namesFile = true
 		meta.SummaryTarget = filePathArg(args)
 		if meta.SummaryTarget == "" {
 			meta.SummaryTarget = patchTargets(args) // edit_file's patch form
@@ -188,7 +193,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 	if len(meta.OutputImagePaths) == 0 && ProducesOutputImages(item.ToolName) {
 		meta.OutputImagePaths = ScanOutputImagePaths(item.Output, outlineOutputImagePathLimit)
 	}
-	if meta.SummaryTarget == "" {
+	if meta.SummaryTarget == "" && !namesFile {
 		meta.SummaryTarget = item.ToolName
 	}
 }
@@ -451,7 +456,13 @@ func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool
 		kind := elementKind
 		attrs := parseQuotedAttrs(text[match[4]:match[5]])
 		status := strings.ToLower(strings.TrimSpace(envvars.FirstNonEmpty(attrs["status"], attrs["event"])))
-		if status == "watch" || kind == "watch" || kind == "watch-send" {
+		// A watch delivery is a watch whether it names itself by element, by the
+		// watch event, or only by the watch_id the producer stamps on a
+		// job-targeted fire that carries the watched job's own identity.
+		watchDelivery := status == "watch" || status == "watch_send" || status == "watch-send" ||
+			kind == "watch" || kind == "watch-send" ||
+			strings.TrimSpace(attrs["watch_id"]) != ""
+		if watchDelivery {
 			kind = "watch"
 		}
 		switch delegateTerminalOutcome(elementKind, attrs, notificationPayload(text, elementKind, match[1])) {
@@ -508,6 +519,19 @@ func delegateTerminalOutcome(elementKind string, attrs map[string]string, body s
 }
 
 func notificationTone(kind string, attrs map[string]string, status string) string {
+	if kind == "watch" {
+		// A failed watch delivery is an attention row: the watcher missed
+		// something, so it warns rather than folding into a routine neutral
+		// header. The notification card applies the same reason rule ahead of
+		// its watch short-circuit.
+		if watchDeliveryFailure(attrs["reason"]) {
+			return "warning"
+		}
+		// A firing watch is the expected outcome even when its frame carries
+		// the watched job's own nonzero exit: the watch delivered, and the
+		// job's ending is what it observed.
+		return "neutral"
+	}
 	switch {
 	case status == "command_exited_nonzero",
 		status == "command_killed",
@@ -527,6 +551,23 @@ func notificationTone(kind string, attrs map[string]string, status string) strin
 		return "error"
 	}
 	return "neutral"
+}
+
+// watchDeliveryFailure reports whether a watch frame's reason names a failed
+// delivery rather than a trigger. It mirrors the clients'
+// isWatchDeliveryFailure, which the notification card checks before its watch
+// short-circuit: the whole send-rail family ("watch send " — failed, dropped,
+// pending, evicted, and any later send diagnostic), the runaway guard's
+// dropped notification, the feed guard, the attach-scan skip, and the runtime
+// fallback drop. A missed delivery may never present as a trigger on either
+// surface.
+func watchDeliveryFailure(reason string) bool {
+	reason = strings.TrimSpace(reason)
+	return strings.HasPrefix(reason, "watch send ") ||
+		strings.HasPrefix(reason, "watch notification dropped:") ||
+		strings.HasPrefix(reason, "output dropped:") ||
+		strings.HasPrefix(reason, "output_match attach scan skipped:") ||
+		strings.HasPrefix(reason, "child unreachable:")
 }
 
 func parseQuotedAttrs(src string) map[string]string {
@@ -843,7 +884,22 @@ func webFetchByteCount(output string) int {
 func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
 	rawQuestions, ok := args["questions"].([]any)
 	if !ok || len(rawQuestions) == 0 {
-		return nil
+		// The tool also accepts a one-question shorthand with question and
+		// options at the top level (NormalizeAskUserArgs); wrap it the same
+		// way so an oversized shorthand call still reaches the dock.
+		question, hasQuestion := args["question"].(string)
+		options, hasOptions := args["options"].([]any)
+		if !hasQuestion || !hasOptions {
+			return nil
+		}
+		rawQuestions = []any{map[string]any{
+			"header":        args["header"],
+			"question":      question,
+			"multi_select":  args["multi_select"],
+			"why":           args["why"],
+			"if_unanswered": args["if_unanswered"],
+			"options":       options,
+		}}
 	}
 	questions := make([]appwire.OutlineAskUserQuestion, 0, len(rawQuestions))
 	for _, raw := range rawQuestions {
@@ -852,14 +908,20 @@ func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
 			continue
 		}
 		entry := appwire.OutlineAskUserQuestion{
-			Header:   stringArg(question, "header"),
-			Question: stringArg(question, "question"),
+			Header:       stringArg(question, "header"),
+			Question:     stringArg(question, "question"),
+			Why:          stringArg(question, "why"),
+			IfUnanswered: stringArg(question, "if_unanswered"),
+		}
+		if multiSelect, ok := question["multi_select"].(bool); ok {
+			entry.MultiSelect = multiSelect
 		}
 		if options, ok := question["options"].([]any); ok {
 			for _, rawOption := range options {
 				if option, ok := rawOption.(map[string]any); ok {
 					if label := stringArg(option, "label"); label != "" {
 						entry.OptionLabels = append(entry.OptionLabels, label)
+						entry.OptionDetails = append(entry.OptionDetails, stringArg(option, "detail"))
 					}
 				}
 			}

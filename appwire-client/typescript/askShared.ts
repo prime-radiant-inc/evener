@@ -203,7 +203,7 @@ function composedReplyCoversCall(
 // full: a one-line free-prose answer does, a multi-line one does not (the
 // recap shows its first line only), and the composed form does (its lines
 // ARE the answers the suffix restates).
-function answerFor(
+function answerForUngated(
   model: Pick<ThreadModel, "turns">,
   item: ItemModel,
 ): { reply: ItemModel; suffix: string; carriesWholeReply: boolean } | undefined {
@@ -246,6 +246,17 @@ function answerFor(
   const more = rest.some((line) => line.trim() !== "");
   if (first === "") return undefined;
   return { reply, suffix: ` — answered: ${first}${more ? " …" : ""}`, carriesWholeReply: !more };
+}
+
+// An outlined reply carries a preview, not its own words, so a recap built
+// from it must never certify text the client has not actually read.
+function answerFor(
+  model: Pick<ThreadModel, "turns">,
+  item: ItemModel,
+): { reply: ItemModel; suffix: string; carriesWholeReply: boolean } | undefined {
+  const answer = answerForUngated(model, item);
+  if (answer === undefined || answer.reply.bodyOmitted !== true) return answer;
+  return { ...answer, carriesWholeReply: false };
 }
 
 // answeredAskUserReply names the reply item whose answer the recap for the

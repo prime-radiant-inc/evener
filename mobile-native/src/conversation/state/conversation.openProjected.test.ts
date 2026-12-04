@@ -770,6 +770,184 @@ describe("ConversationStore", () => {
 			expect(rows).toEqual([...positionedRows(150, 200).map((row) => row.id), "row-final"]);
 		});
 
+		it.each([false, true])(
+			"admits a reconnect catch-up read when a newer live history/updated lands mid-read (deltaOnly=%s)",
+			async (deltaOnly) => {
+				const service = new FakeConversationService();
+				const initial = makeConversation(
+					{
+						status: { type: "active" },
+						items: [{ kind: "user", id: "row-10", text: "before outage", position: { entry: 10, item: 0 } }],
+					},
+					true,
+				);
+				service.openConv = {
+					...initial,
+					history: initial.history && { ...initial.history, length: 10 },
+				};
+				const store = createConversationStore();
+				await store.getState().openProjected(service, "ref-1");
+				expect(store.getState().latestReadState).toBe("ready");
+
+				// Drop and reconnect: the reconnect read carries missed rows 11-12 at snapshot length 12.
+				store.getState().suspendProjected();
+				expect(store.getState().latestReadState).toBe("unknown");
+				let releaseRead!: (projection: ConversationReadProjection) => void;
+				service.readProjectionBlock = new Promise((resolve) => {
+					releaseRead = resolve;
+				});
+				const resuming = store.getState().resumeProjected(service, "ref-1");
+
+				// A newer live frame at length 13 lands before the read publishes (e.g. while awaiting mutation reconciliation).
+				service.notificationHandler?.(
+					historyUpdated({
+						snapshot: { incarnation: "inc-1", length: 13 },
+						items: [
+							{
+								id: "row-13",
+								transcriptKey: "row-13",
+								type: "userMessage",
+								text: "live after reconnect",
+								status: "completed",
+								turnId: "t-13",
+								position: { entry: 13, item: 0 },
+								version: 13,
+							},
+						],
+					}),
+				);
+				service.notificationHandler?.(statusChanged({ type: "idle" }));
+				expect(store.getState().conversation?.history?.length).toBe(13);
+
+				const missedItems = [
+					{
+						id: "row-11",
+						transcriptKey: "row-11",
+						type: "userMessage" as const,
+						text: "missed 11",
+						status: "completed" as const,
+						turnId: "t-11",
+						position: { entry: 11, item: 0 },
+						version: 11,
+					},
+					{
+						id: "row-12",
+						transcriptKey: "row-12",
+						type: "userMessage" as const,
+						text: "missed 12",
+						status: "completed" as const,
+						turnId: "t-12",
+						position: { entry: 12, item: 0 },
+						version: 12,
+					},
+				];
+				const catchupConv = deltaOnly
+					? makeConversation({ status: { type: "active" }, items: [] }, true)
+					: makeConversation(
+							{
+								status: { type: "active" },
+								items: [
+									{ kind: "user", id: "row-10", text: "before outage", position: { entry: 10, item: 0 } },
+									{ kind: "user", id: "row-11", text: "missed 11", position: { entry: 11, item: 0 } },
+									{ kind: "user", id: "row-12", text: "missed 12", position: { entry: 12, item: 0 } },
+								],
+							},
+							true,
+						);
+				releaseRead({
+					conversation: {
+						...catchupConv,
+						history: catchupConv.history && { ...catchupConv.history, length: 12 },
+					},
+					olderCursor: null,
+					...(deltaOnly ? { deltaOnly: true, changes: { items: missedItems } } : {}),
+				});
+				await resuming;
+
+				expect(store.getState().latestReadState).toBe("ready");
+				expect(store.getState().conversation?.items.map((row) => row.id)).toEqual([
+					"row-10",
+					"row-11",
+					"row-12",
+					"row-13",
+				]);
+				expect(store.getState().conversation?.status.type).toBe("idle");
+				expect(store.getState().conversation?.history?.length).toBe(13);
+				expect(store.getState().conversation?.history?.readLength).toBe(12);
+			},
+		);
+
+		it("still discards a reconnect read whose snapshot predates entry history or an obsolete epoch", async () => {
+			// Case 1: read length 9 predates entry length 10 even though a live frame advanced length to 13.
+			const serviceA = new FakeConversationService();
+			const initialA = makeConversation(
+				{ items: [{ kind: "user", id: "row-10", text: "entry", position: { entry: 10, item: 0 } }] },
+				true,
+			);
+			serviceA.openConv = { ...initialA, history: initialA.history && { ...initialA.history, length: 10 } };
+			const storeA = createConversationStore();
+			await storeA.getState().openProjected(serviceA, "ref-1");
+			storeA.getState().suspendProjected();
+			let releaseA!: (projection: ConversationReadProjection) => void;
+			serviceA.readProjectionBlock = new Promise((resolve) => {
+				releaseA = resolve;
+			});
+			const resumingA = storeA.getState().resumeProjected(serviceA, "ref-1");
+			serviceA.notificationHandler?.(
+				historyUpdated({
+					snapshot: { incarnation: "inc-1", length: 13 },
+					items: [
+						{
+							id: "row-13",
+							transcriptKey: "row-13",
+							type: "userMessage",
+							text: "live 13",
+							status: "completed",
+							turnId: "t-13",
+							position: { entry: 13, item: 0 },
+							version: 13,
+						},
+					],
+				}),
+			);
+			const staleConv = makeConversation(
+				{ items: [{ kind: "user", id: "row-9", text: "stale 9", position: { entry: 9, item: 0 } }] },
+				true,
+			);
+			releaseA({
+				conversation: { ...staleConv, history: staleConv.history && { ...staleConv.history, length: 9 } },
+				olderCursor: null,
+			});
+			await resumingA;
+			expect(storeA.getState().latestReadState).toBe("unknown");
+			expect(storeA.getState().conversation?.items.map((row) => row.id)).not.toContain("row-9");
+
+			// Case 2: mid-read resync to epoch 2 rejects an epoch 1 read response.
+			const serviceB = new FakeConversationService();
+			serviceB.openConv = { ...initialA, history: initialA.history && { ...initialA.history, length: 10 } };
+			const storeB = createConversationStore();
+			await storeB.getState().openProjected(serviceB, "ref-1");
+			storeB.getState().suspendProjected();
+			let releaseB!: (projection: ConversationReadProjection) => void;
+			serviceB.readProjectionBlock = new Promise((resolve) => {
+				releaseB = resolve;
+			});
+			const resumingB = storeB.getState().resumeProjected(serviceB, "ref-1");
+			serviceB.notificationHandler?.(historyUpdated({ epoch: 2, snapshot: { incarnation: "inc-1", length: 13 } }));
+			const oldEpochConv = makeConversation(
+				{ items: [{ kind: "user", id: "row-12", text: "old epoch", position: { entry: 12, item: 0 } }] },
+				true,
+			);
+			releaseB({
+				conversation: { ...oldEpochConv, history: oldEpochConv.history && { ...oldEpochConv.history, length: 12 } },
+				olderCursor: null,
+			});
+			await resumingB;
+			expect(storeB.getState().latestReadState).not.toBe("ready");
+			expect(storeB.getState().canonicalSession()).toBeNull();
+			expect(storeB.getState().conversation?.items.map((row) => row.id)).not.toContain("row-12");
+		});
+
 		// Overlapping rehydrates resolve by token: the newer read publishes,
 		// the superseded one bails. Both finishing orders must leave the
 		// newer read's window standing — a superseded read's frame log is

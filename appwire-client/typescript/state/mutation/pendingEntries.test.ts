@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { loneSurrogateUnits } from "@evener/appwire-client/testing/loneSurrogates";
 import { expect, test } from "vitest";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import type { PendingTurnEntry } from "./pendingEntries";
@@ -84,6 +85,29 @@ test("truncateForDisplay caps text over 140 chars to 140 chars plus a trailing e
 test("truncateForDisplay accepts a custom max length", () => {
   expect(truncateForDisplay("abcdef", 4)).toBe("abcd…");
   expect(truncateForDisplay("abcd", 4)).toBe("abcd");
+});
+
+test("truncateForDisplay drops a surrogate pair whole when the cut would split it", () => {
+  // U+1F600 (😀) is D83D DE00, and the default cap's 140th unit is the pair's
+  // high half: slicing at 140 alone would end on D83D before the ellipsis.
+  const truncated = truncateForDisplay(`${"a".repeat(139)}😀`);
+  expect(loneSurrogateUnits(truncated)).toEqual([]);
+  // The retreat leaves 139 units before the ellipsis, so the last kept unit is
+  // the plain 'a', not D83D.
+  const body = truncated.slice(0, -1);
+  expect(body).toHaveLength(139);
+  expect(body.charCodeAt(body.length - 1)).toBe(0x61);
+});
+
+test("truncateForDisplay keeps a pair that ends exactly at the cap whole", () => {
+  // U+20000 is D840 DC00: a non-BMP character whose pair ends exactly at the
+  // 140th unit, so the cut needs no retreat and nothing is orphaned.
+  const pair = String.fromCodePoint(0x20000);
+  const truncated = truncateForDisplay(`${"a".repeat(138)}${pair}b`);
+  expect(loneSurrogateUnits(truncated)).toEqual([]);
+  const body = truncated.slice(0, -1);
+  expect(body).toHaveLength(140);
+  expect(body.codePointAt(body.length - 2)).toBe(0x20000);
 });
 
 test("pendingEntryPreview preserves the entry's own line structure", () => {

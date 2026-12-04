@@ -17,7 +17,12 @@ import {
   watchTriggerPhrases,
 } from "@evener/appwire-client";
 import type { ReactNode } from "react";
-import { useEntityOwnerRef, useEntityViews } from "../../../transcriptDisplay/entityViews";
+import {
+  useDelegateLookupDemand,
+  useEntityOwnerRef,
+  useEntityRoutingRef,
+  useEntityViews,
+} from "../../../transcriptDisplay/entityViews";
 import { Eyebrow, HoverCard, OpenButton, PropertyList, type PropertyListRow } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
@@ -267,14 +272,20 @@ function EntityCard({ view }: { view: EntityView }) {
 export function EntityRef({ view, id, ownerRef, kind, display, triggerOnly, embedded }: EntityRefProps) {
   const entities = useEntityViews();
   const contextRef = useEntityOwnerRef();
+  const routingRef = useEntityRoutingRef();
   const entityKind = kind ?? entityKindOf(id);
   const owner = ownerRef ?? contextRef;
   const resolved =
     view ?? (entities && owner && entityKind ? findEntityView(entities, entityKind, id, owner) : undefined);
+  useDelegateLookupDemand(
+    view === undefined && entityKind === "delegate" && Boolean(entities && owner) && resolved === undefined,
+  );
   const text = display ?? id;
   if (!resolved) return <span>{text}</span>;
 
   const target = entityOpenTarget(resolved);
+  const openParentRef =
+    target && routingRef && contextRef && target.parentRef === contextRef ? routingRef : target?.parentRef;
   return (
     <span className={CLASS.group}>
       <HoverCard label={<EntityCard view={resolved} />}>
@@ -292,7 +303,7 @@ export function EntityRef({ view, id, ownerRef, kind, display, triggerOnly, embe
               <OpenButton
                 label={resolved.kind === "job" ? "Open job log" : "Open delegate transcript"}
                 describedBy={describedBy}
-                onClick={() => openTranscript(target.ref, target.parentRef)}
+                onClick={() => openTranscript(target.ref, openParentRef)}
               />
             ) : null}
           </>

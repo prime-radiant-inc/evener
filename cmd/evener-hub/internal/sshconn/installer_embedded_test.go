@@ -138,7 +138,7 @@ func TestPreflightDiscoveredTargetReachesTheAttachArgv(t *testing.T) {
 		},
 		startFn: goodStartFn(t),
 	}
-	modelSelectedProcess(t, fr, "/home/dev/.local/bin/evener", "newsha", "newsha")
+	modelEndpoint(t, fr, "newsha", "")
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		BuildBinary:               writeStageBinary,
@@ -240,8 +240,15 @@ func TestFreshHostWithoutLsofIsProvisioned(t *testing.T) {
 		},
 		startFn: goodStartFn(t),
 	}
-	selected := modelSelectedProcess(t, fr, "/home/dev/.local/bin/evener", "newsha", "newsha")
-	selected.stopped, selected.adhoc = true, true
+	ep := modelEndpoint(t, fr, "newsha", "")
+	ep.stopped = true
+	innerRun := fr.runFn
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		if classifyRemote(argv) == opRelaunch {
+			launched = true
+		}
+		return innerRun(ctx, argv, stdin)
+	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },

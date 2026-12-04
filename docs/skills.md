@@ -212,6 +212,14 @@ These are advertisement views, not the runtime catalog: lookup retains every
 known winner for runtime validation and authorization. Neither hiding nor
 advertising a skill grants permissions or establishes activation history.
 
+A skill with `disable-model-invocation: true` never appears in
+`<skill-catalog>`, so post-install verification cannot rely on the catalog or
+on in-session model invocation: `use_skill` refuses a fresh model-route
+activation of it, and only a server-created user slash or selection grants
+ordinary authorization, so an agent session cannot slash-test the skill on its
+own. Verify the installed source by reading its `SKILL.md` frontmatter on disk
+or through full metadata inspection.
+
 ### Activation identity and persistence
 
 Lifecycle metadata records future ordinary activations only. Existing sessions
@@ -540,9 +548,10 @@ records — never tool-call names or history text — and the runtime presents
 that inventory (names and descriptions) when asking.
 
 - **Explicit:** `compact_context` accepts an optional `reload_skills` array of
-  strings. `note_to_self` remains required, and array elements validate as
-  strings; a schema-invalid call is rejected by normal argument validation and
-  schedules nothing.
+  strings (`null` or omitted makes no selection) and an optional
+  `note_to_self` (omitted or `null` is the empty note); array elements validate
+  as strings, and a schema-invalid call is rejected by normal argument
+  validation and schedules nothing.
 - **Automatic:** note elicitation asks for the same selection in exactly one
   `<skill-reload-selection>` block containing a JSON object with a
   `reload_skills` field, alongside its free-text note. Only a valid block is

@@ -1083,8 +1083,8 @@ export interface EvenerThread {
   sessionUrls?: SessionURL[];
   /**
    * ArtifactsDir is the session's retained artifacts directory on the hub
-   * that serves it, empty when no local path names one (a remote thread, an
-   * unknown ref, or a hub serving no state directory). Agent reports filed
+   * that serves it. A controller forwards the owner's path. An unknown ref
+   * or an owner serving no state directory leaves it empty. Agent reports filed
    * there are linked by file:// URL in assistant prose; the transcript turns
    * such a link into a document-pane request, and this is the directory the
    * hub's doc route serves that request out of. Clients compare a link
@@ -1093,8 +1093,8 @@ export interface EvenerThread {
   artifactsDir?: string;
   /**
    * ScratchDir is the session's named scratch directory on the hub that
-   * serves it, empty when no local path names one (a remote thread, an
-   * unknown ref, a session with no scratch directory on disk). Tools write
+   * serves it. A controller forwards the owner's path. An unknown ref or a
+   * session with no scratch directory on disk leaves it empty. Tools write
    * screenshots and other session-local output there and name those files by
    * absolute path in messages and tool results; the transcript turns such a
    * path into a document-pane request, and this is the directory the hub's
@@ -1407,6 +1407,18 @@ export interface FeatureSet {
    * outline item pages, and evener/thread/history/items/fetch.
    */
   historyOutlineV1?: boolean;
+  /**
+   * HostProvisionV1 marks a hub that serves the bridge-only
+   * evener/host/provision/inspect and evener/host/provision/applyConfig
+   * methods, so a controller can provision providers.toml and user files on
+   * it.
+   */
+  hostProvisionV1?: boolean;
+  /**
+   * NavigationProjectSort marks a hub that accepts NavigationReadParams
+   * SortKey on project and project_page reads.
+   */
+  navigationProjectSort?: boolean;
 }
 
 export interface FencingEpoch {
@@ -1594,7 +1606,6 @@ export interface HostDiagnostic {
   code: string;
   summary: string;
   detail?: string;
-  heal?: HostHealAction;
 }
 
 export interface HostEntry {
@@ -1609,11 +1620,6 @@ export interface HostEntry {
 }
 
 export interface HostForwardedResult {
-}
-
-export interface HostHealAction {
-  kind: string;
-  targetPath?: string;
 }
 
 export interface HostListResponse {
@@ -1730,13 +1736,6 @@ export interface HostPlanNoToken {
 
 export interface HostPlanParams {
   name: string;
-  /**
-   * AllowLegacyUpgrade admits the pre-endpoint upgrade path: a detached host
-   * whose sshconn.ErrEndpointMigration prevented attach, or an attached host
-   * whose hub predates evener/host/running, may plan a legacy SSH upgrade.
-   * Absent means the standard attached-channel plan.
-   */
-  allowLegacyUpgrade?: boolean;
 }
 
 export interface HostPlanPlanned {
@@ -1749,6 +1748,72 @@ export interface HostPlanStaleFacts {
   message: string;
   attached: boolean;
   reason: string;
+}
+
+export interface HostProvisionApplyConfigParams {
+  providersToml?: string;
+  providersOverwrite?: Record<string, boolean>;
+  overwriteDefault?: boolean;
+  overwriteGlobs?: boolean;
+  mcpServers?: ProvisionMCPServerPayload[];
+  skills?: ProvisionSkillPayload[];
+  commands?: ProvisionCommandPayload[];
+}
+
+export interface HostProvisionApplyConfigResponse {
+  results: ProvisionItemResult[];
+}
+
+export interface HostProvisionInspectResponse {
+  configRootAvailable: boolean;
+  providersWritesRefused: boolean;
+  providersDiagnostics?: string[];
+  providersDefault?: string;
+  providers: ProvisionProviderDigest[];
+  providerGlobsSha256?: string;
+  auth: ProvisionAuthSummary[];
+  marketplaces: MarketplaceEntry[];
+  plugins: PluginEntry[];
+  agentsDocExists: boolean;
+  agentsDocSha256?: string;
+  launchGlobal?: LaunchConfigLayer;
+  mcpServers: ProvisionDigestEntry[];
+  skills: ProvisionDigestEntry[];
+  commands: ProvisionDigestEntry[];
+  /**
+   * Warnings reports items the host could not read or describe while still
+   * serving every healthy sibling.
+   */
+  warnings?: string[];
+}
+
+export interface HostProvisionPlanParams {
+  name: string;
+}
+
+export interface HostProvisionPlanResponse {
+  host: string;
+  generation: number;
+  incarnationId: string;
+  attached: boolean;
+  remoteSupportsBundle: boolean;
+  remoteHubVersion?: string;
+  items: ProvisionPlanItem[];
+  warnings?: string[];
+}
+
+export interface HostProvisionRunParams {
+  name: string;
+  operationId: string;
+  generation: number;
+  incarnationId: string;
+  selections: ProvisionSelection[];
+}
+
+export interface HostProvisionRunResponse {
+  id: string;
+  clientOperationId: string;
+  state: OperationState;
 }
 
 export interface HostPushCredentialsParams {
@@ -3045,6 +3110,14 @@ export interface NavigationReadParams {
   ref?: string;
   offset?: number;
   limit?: number;
+  /**
+   * SortKey names the order a project or project_page read serves its
+   * sessions in: "" (or "createdAt") is the default newest-created order,
+   * and "lastActivity" orders by the most recent activity. A hub that
+   * predates the feature refuses it, so a client sends it only when the
+   * hub advertises NavigationProjectSort.
+   */
+  sortKey?: string;
   base?: NavigationReadBase;
 }
 
@@ -3104,6 +3177,12 @@ export interface NavigationSessionSummary {
   project: string;
   state: string;
   kind: string;
+  /**
+   * Manager marks a session started as a Manager: an immutable start-time
+   * property, so a client can mark the role on the row without a metadata
+   * read. Absent on an ordinary session and from an older hub.
+   */
+  manager?: boolean;
   branch?: string;
   favorite?: boolean;
   rename?: boolean;
@@ -3317,6 +3396,7 @@ export interface OperationRecord {
   updatedAt: string;
   hostRemoved: boolean;
   compacted?: boolean;
+  provision?: ProvisionReport;
 }
 
 export interface OperationResult {
@@ -3333,6 +3413,10 @@ export interface OutlineAskUserQuestion {
   header?: string;
   question?: string;
   optionLabels?: string[];
+  optionDetails?: string[];
+  multiSelect?: boolean;
+  why?: string;
+  ifUnanswered?: string;
 }
 
 export interface OutlineDelegateMeta {
@@ -3616,6 +3700,12 @@ export interface PluginLaunchCandidate {
   commandCount: number;
   hookCount: number;
   mcpCount: number;
+  /**
+   * Components is the candidate's loaded inventory, carried with the preview
+   * so the launcher renders names and warnings without a second read. An
+   * older hub omits it; an empty object is a loadable plugin with none.
+   */
+  components?: PluginComponents;
 }
 
 export interface PluginListResponse {
@@ -3704,6 +3794,92 @@ export interface ProviderDescriptor {
    * configured; nil means the ID is not yet addressable as an instance.
    */
   setup?: InstanceEntry;
+}
+
+export interface ProvisionAuthSummary {
+  instance: string;
+  implicit?: boolean;
+  authScheme?: string;
+  activeSource: string;
+  hasStoredFile?: boolean;
+  hasStoredOAuth?: boolean;
+  configRevision?: string;
+}
+
+export interface ProvisionCommandPayload {
+  name: string;
+  content: string;
+  overwrite?: boolean;
+}
+
+export interface ProvisionDigestEntry {
+  name: string;
+  sha256: string;
+}
+
+export interface ProvisionItemResult {
+  id: string;
+  category: string;
+  label: string;
+  action: string;
+  reason?: string;
+  instanceName?: string;
+}
+
+export interface ProvisionMCPServerPayload {
+  name: string;
+  rawJson: unknown;
+  overwrite?: boolean;
+}
+
+export interface ProvisionPlanItem {
+  id: string;
+  category: string;
+  label: string;
+  kind?: string;
+  action: string;
+  defaultSelected: boolean;
+  canSelect: boolean;
+  canOverwrite?: boolean;
+  defaultOverwrite?: boolean;
+  dependsOn?: string[];
+  reason?: string;
+  advisory?: string;
+  instanceName?: string;
+}
+
+export interface ProvisionProviderDigest {
+  name: string;
+  sha256: string;
+  hasAuthoredCredential?: boolean;
+}
+
+export interface ProvisionReport {
+  added: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  failed: number;
+  actionNeeded: number;
+  items?: ProvisionItemResult[];
+  itemsTruncated?: boolean;
+}
+
+export interface ProvisionSelection {
+  id: string;
+  overwrite?: boolean;
+}
+
+export interface ProvisionSkillFile {
+  relPath: string;
+  contentBase64: string;
+  executable?: boolean;
+}
+
+export interface ProvisionSkillPayload {
+  name: string;
+  files: ProvisionSkillFile[];
+  overwrite?: boolean;
 }
 
 export interface QueueState {
@@ -4335,6 +4511,21 @@ export interface SessionDiscovery {
   threads: ThreadListResponse;
   sources: SessionSource[];
   builtAt: number;
+}
+
+export interface SessionDocumentChunkParams {
+  sessionId: string;
+  path: string;
+  offset?: number;
+  length?: number;
+}
+
+export interface SessionDocumentChunkResponse {
+  offset: number;
+  totalSize: number;
+  version: string;
+  modifiedAt?: number;
+  data?: string;
 }
 
 export interface SessionDocumentParams {
@@ -5536,10 +5727,16 @@ export interface ThreadListParams {
   sourceIds?: string[];
   includeSubagents?: boolean;
   /**
-   * StatusOnly asks a daemon for the diagnostics a liveness probe reads and
-   * nothing else: each row's Diagnostics carries only Jobs, Watches, and
-   * Delegates reduced to delegateId, childSessionId and lifecycle. A daemon
-   * that predates the field, and a hub, ignore it and return the full answer.
+   * StatusOnly asks a daemon or a hub for the diagnostics a liveness probe
+   * reads and nothing else: each row's Diagnostics carries only Jobs,
+   * Watches, and Delegates reduced to runGeneration, delegateId,
+   * childSessionId and lifecycle. A hub's discovery also drops each row's
+   * preview and name. A daemon that predates the field ignores it and
+   * returns the full answer.
+   *
+   * Hub discovery answers newest-created first, then by source-qualified ref,
+   * and names the row after a page's last one in NextCursor so successive
+   * pages resume there instead of restarting at the top.
    */
   statusOnly?: boolean;
 }
@@ -6582,8 +6779,13 @@ export const METHOD_NAMES = [
   "evener/host/operations",
   "evener/host/running",
   "evener/host/pushCredentials",
+  "evener/host/provision/plan",
+  "evener/host/provision/inspect",
+  "evener/host/provision/applyConfig",
+  "evener/host/provision/run",
   "evener/session/image",
   "evener/session/document",
+  "evener/session/documentDownloadChunk",
 ] as const;
 
 export type MethodName = (typeof METHOD_NAMES)[number];
@@ -7275,8 +7477,13 @@ export interface MethodTypes {
   "evener/host/operations": { params: HostOperationsParams; result: HostOperationsResponse };
   "evener/host/running": { params: HostRunningParams; result: HostRunningResponse };
   "evener/host/pushCredentials": { params: HostPushCredentialsParams; result: HostPushCredentialsResponse };
+  "evener/host/provision/plan": { params: HostProvisionPlanParams; result: HostProvisionPlanResponse };
+  "evener/host/provision/inspect": { params: EmptyParams; result: HostProvisionInspectResponse };
+  "evener/host/provision/applyConfig": { params: HostProvisionApplyConfigParams; result: HostProvisionApplyConfigResponse };
+  "evener/host/provision/run": { params: HostProvisionRunParams; result: HostProvisionRunResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };
   "evener/session/document": { params: SessionDocumentParams; result: SessionDocumentResponse };
+  "evener/session/documentDownloadChunk": { params: SessionDocumentChunkParams; result: SessionDocumentChunkResponse };
 }
 
 export interface NotificationTypes {

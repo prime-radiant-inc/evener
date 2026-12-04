@@ -15,15 +15,13 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { clip, noteLeft, parseArgs, prettyJSON, str } from "@evener/appwire-client";
+import { agentNoteBody, clip, paintedJSONText, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { hasNoteText } from "../../chrome/NotesPanel";
 import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS } from "./bodies";
 import styles from "./notestools.module.css";
-import { Field, intentTextOf, leftoverArgs, rawArgsText, weakMemo } from "./toolFields";
+import { Field, weakMemo } from "./toolFields";
 
 const CLASS = {
   note: requireClass(styles.note, "notestools.module.css", "note"),
@@ -37,10 +35,13 @@ interface NotesParts {
   // clearing request and renders nothing.
   noteText: string | undefined;
   intentText: string | undefined;
-  leftovers: Record<string, unknown>;
-  // Untouched argument text when it decoded to no fields at all (malformed
-  // JSON, or not an object - parseArgs degrades both to an empty map), so the
-  // body never hides evidence the generic renderer would show.
+  // The arguments neither the note nor the intent consumes; absent when there
+  // are none.
+  leftovers: Record<string, unknown> | undefined;
+  // Untouched argument text the body paints when it would otherwise show
+  // nothing (a failed call's arguments), or that decoded to no fields at all
+  // (malformed JSON, or not an object), so the body never hides evidence the
+  // generic renderer would show.
   rawArgs: string | undefined;
   // The tool's confirmation, only when no note was known: a rendered note is
   // the update, and a cleared note is already its own row summary.
@@ -49,56 +50,27 @@ interface NotesParts {
 }
 
 function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "error" | "raw">): NotesParts {
-  const args = parseArgs(item.argumentsJSON);
-  const argNote = str(args, "note");
-  // The note the call left, by the same rule the row's words use (the shared
-  // noteLeft), so body and summary cannot tell different stories.
-  const leftNote = noteLeft(item);
-  const noteKnown = leftNote !== undefined;
-  const note = leftNote ?? "";
-  const intent = str(args, "intent");
-
-  const consumed = new Set<string>();
-  if (argNote !== undefined) consumed.add("note");
-  // The intent key is consumed whether its value rendered here or already
-  // rides the row's intent line - either way it must not also land in the
-  // additional-arguments block. A wrong-typed (non-string) intent stays
-  // unconsumed and surfaces there.
-  if (intent !== undefined) consumed.add("intent");
-
-  // The server normalizes a whitespace-only note to the empty (clearing)
-  // value, and the Notes panel judges emptiness with the same predicate.
-  const noteText = hasNoteText(note) ? note : undefined;
-  const intentText = intentTextOf(item, intent);
-  const leftovers = leftoverArgs(args, consumed);
-  const rawArgs = rawArgsText(item.argumentsJSON, args);
-  const output = outputToPaint(item.output, noteKnown);
+  // The note the body shows, the call's intent when the row's line does not
+  // already say it, and the arguments neither consumes: one decision the
+  // row's words and the phone's evidence read too (the shared agentNoteBody),
+  // so no surface can tell another story.
+  const noteBody = agentNoteBody(item);
+  const rawArgs = noteBody.rawArguments;
+  const leftovers = noteBody.leftovers;
 
   return {
-    noteText,
-    intentText,
+    noteText: noteBody.note,
+    intentText: noteBody.intent,
     leftovers,
     rawArgs,
-    output,
+    output: noteBody.output,
     hasBody:
-      noteText !== undefined ||
-      intentText !== undefined ||
+      noteBody.note !== undefined ||
+      noteBody.intent !== undefined ||
       rawArgs !== undefined ||
-      Object.keys(leftovers).length > 0 ||
-      output !== undefined,
+      leftovers !== undefined ||
+      noteBody.output !== undefined,
   };
-}
-
-// The routine confirmation repeats what the note already says, so a known
-// note hides it. The registry appends its repetition nudge after a blank line
-// when the agent makes the same call again (agent/internal/tool/breaker.go's
-// appendIntervention), and that diagnostic stays painted.
-function outputToPaint(output: string | undefined, noteKnown: boolean): string | undefined {
-  if (output === undefined || output === "") return undefined;
-  if (!noteKnown) return output;
-  const cut = output.indexOf("\n\n");
-  if (cut < 0) return undefined;
-  return output.slice(cut + 2).trim() || undefined;
 }
 
 const notesParts = weakMemo(computeParts);
@@ -112,10 +84,10 @@ function notesBodyTexts(
 ): readonly string[] {
   const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
   const texts: string[] = [];
-  if (rawArgs !== undefined) texts.push(prettyJSON(rawArgs) ?? rawArgs);
+  if (rawArgs !== undefined) texts.push(paintedJSONText(rawArgs));
   if (intentText !== undefined) texts.push(clip(intentText, TOOL_BODY_MAX_CHARS));
   if (noteText !== undefined) texts.push(clip(noteText, TOOL_BODY_MAX_CHARS));
-  if (Object.keys(leftovers).length > 0) texts.push(JSON.stringify(leftovers, null, 2));
+  if (leftovers !== undefined) texts.push(JSON.stringify(leftovers, null, 2));
   if (output !== undefined) texts.push(output);
   return texts;
 }
@@ -137,7 +109,7 @@ function NotesAgentSetBody({ item, live }: ToolRenderProps) {
           </p>
         </section>
       )}
-      {Object.keys(leftovers).length > 0 && (
+      {leftovers !== undefined && (
         <section aria-label="Additional arguments">
           <CodeBlock text={JSON.stringify(leftovers, null, 2)} copyLabel="Copy arguments" fold={false} />
         </section>

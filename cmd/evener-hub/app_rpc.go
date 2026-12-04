@@ -1049,8 +1049,9 @@ var navigationStatsLogFor = hubLogFor
 // pool); forwardedThreadMetadataRead admits non-subscribing metadata previews
 // per ref host so a stalled peer fills only its own pool and fails fast with
 // Unavailable; forwardedDaemonControl admits a daemon retire forwarded to the
-// local daemon (#4080, #3921). Each predicate keeps malformed or invalid params
-// inline so error order stays deterministic.
+// local daemon (#4080, #3921); forwardedProvisionPlan admits a plan whose
+// remote inventory reply can stall. Each predicate keeps malformed or invalid
+// params inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
 	if pool, ok := forwardedHostRead(method, params); ok {
 		return pool, true
@@ -1061,10 +1062,32 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 	if pool, ok := forwardedMutationStatus(method, params); ok {
 		return pool, true
 	}
+	if pool, ok := forwardedProvisionPlan(method, params); ok {
+		return pool, true
+	}
 	if pool, ok := forwardedThreadMetadataRead(method, params); ok {
 		return pool, true
 	}
 	return forwardedDaemonControl(method, params)
+}
+
+// forwardedProvisionPlan admits a provisioning plan for a named host into that
+// host's pool: its cost is the remote inventory reply, which must not
+// serialize behind the browser's other requests. Malformed or host-less
+// params stay inline so validation error ordering stays deterministic.
+func forwardedProvisionPlan(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerHostProvisionPlan {
+		return "", false
+	}
+	var plan appwire.HostProvisionPlanParams
+	if json.Unmarshal(params, &plan) != nil {
+		return "", false
+	}
+	host := strings.TrimSpace(plan.Name)
+	if host == "" {
+		return "", false
+	}
+	return host, true
 }
 
 // forwardedMutationStatus admits a reconnect status query into its target's
@@ -1222,7 +1245,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 				}
 				if threadRead && params.Subscribe {
 					if past, ok := pastEntryForRead(cfg, params); ok && past.ID != "" {
-						return appserver.SubscriptionAdmissionResolution{Key: "local:" + past.ID, Intent: appserver.SubscriptionAdmissionResolved}
+						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 				}
 				return appserver.SubscriptionAdmissionResolution{Intent: appserver.SubscriptionAdmissionUnresolved}
@@ -1237,7 +1260,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 				ref, err := daemon.ResolveSubscriptionAdmission(params)
 				if err != nil && threadRead && params.Subscribe {
 					if past, pastOK := pastEntryForRead(cfg, params); pastOK && past.ID != "" {
-						return appserver.SubscriptionAdmissionResolution{Key: "local:" + past.ID, Intent: appserver.SubscriptionAdmissionResolved}
+						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 					if cfg.Roster != nil {
 						if key, ok := cfg.Roster.RestartRequiredRootRef(normalizedAdmissionRef(params)); ok {
@@ -1297,6 +1320,8 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 			FileInput:                  true,
 			MutationStatusV1:           true,
 			HistoryOutlineV1:           true,
+			HostProvisionV1:            cfg.Registry != nil,
+			NavigationProjectSort:      true,
 		},
 	})
 	// One credentials store for every credential surface this server builds.
@@ -1415,7 +1440,20 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	registerPluginAutoUpgradeHandlers(server, pluginsController.mgr)
 	registerTranscriptDisplayHandlers(server, cfg.TranscriptDisplayStore)
 	registerKeybindingsHandlers(server, cfg.KeybindingsStore)
-	registerAgentsDocHandlers(server, hubAgentsDocPath(cfg))
+	agentsDocStore := registerAgentsDocHandlers(server, hubAgentsDocPath(cfg))
+	// Bridge-only: the host provisioning inventory and apply surface is served
+	// by the agent's own hub for peers that hold the host bridge origin, never
+	// forwarded from a browser. It reads and writes the hub's own providers.toml
+	// through the instance controller, so a hub that builds no registry serves
+	// no provisioning surface.
+	if instancesController != nil {
+		registerHostProvisionRemoteHandlers(server, hostProvisionRemoteDeps{
+			configRoot: hubLaunchConfigRoot(cfg),
+			instances:  instancesController,
+			plugins:    pluginsController,
+			agentsDoc:  agentsDocStore,
+		})
+	}
 	registerSkillDirsHandlers(server, hubLaunchConfigRoot(cfg))
 	// Component 07a: the remote-admin proxy and its host-tagged config
 	// notification fan-out. Nothing here reads or writes a credential.
@@ -1446,6 +1484,21 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	// push) instead of a nil store one of them dereferences.
 	credsStore, credsErr := authController.credentialStore()
 	hostAdmin := registerHostAdminHandlers(server.Lifetime(), server, cfg.RemoteHostRegistry, sources, credsStore, credsErr)
+	// The controller-side planner: it reads this hub's own authored state and
+	// requests the host's secret-free inventory through the admin controller's
+	// per-host dispatch seam. It is not bridge-only — a browser asks its own
+	// hub what a named host would need — so it registers through the
+	// host-management origin guard instead.
+	registerHostProvisionHandlers(server, &hubHostProvisioner{
+		hosts:      hostManage,
+		admin:      hostAdmin,
+		instances:  instancesController,
+		plugins:    pluginsController,
+		agentsDoc:  agentsDocStore,
+		creds:      credsStore,
+		credsErr:   credsErr,
+		configRoot: hubLaunchConfigRoot(cfg),
+	})
 	return server, hostAdmin, hostManage, notices, authController, pairings
 }
 
@@ -1487,6 +1540,10 @@ func registerThreadHandlers(
 	// read, for the controller's /doc/file proxy (S7).
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionDocument, func(ctx context.Context, params appwire.SessionDocumentParams) (appwire.SessionDocumentResponse, error) {
 		return sessionDocumentFromHub(ctx, cfg, sources, params)
+	})
+	// evener/session/documentDownloadChunk answers one bounded window per request.
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionDocumentChunk, func(ctx context.Context, params appwire.SessionDocumentChunkParams) (appwire.SessionDocumentChunkResponse, error) {
+		return sessionDocumentChunkFromHub(ctx, cfg, sources, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerMutationStatus, func(ctx context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
 		return hubMutationStatus(ctx, cfg, sources, params)

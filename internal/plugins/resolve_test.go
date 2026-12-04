@@ -274,7 +274,14 @@ func TestResolveForLaunch_Contract(t *testing.T) {
 					t.Fatalf("candidates = %+v", got.Candidates)
 				}
 				c := got.Candidates[0]
-				want := LaunchPluginCandidate{Name: "counted", Version: "2.3.4", Description: "description", Source: LaunchPluginSourceDirectory, Path: dir, Selected: true, SkillCount: 1, AgentCount: 1, CommandCount: 1, HookCount: 2, MCPCount: 1}
+				want := LaunchPluginCandidate{
+					Name: "counted", Version: "2.3.4", Description: "description", Source: LaunchPluginSourceDirectory, Path: dir, Selected: true,
+					SkillCount: 1, AgentCount: 1, CommandCount: 1, HookCount: 2, MCPCount: 1,
+					Components: PluginComponents{
+						Skills: []string{"one"}, Agents: []string{"one"}, Commands: []string{"one"},
+						Hooks: []PluginHookEvent{{Event: "PreToolUse", Count: 2}}, MCPServers: []string{"one"},
+					},
+				}
 				if !reflect.DeepEqual(c, want) {
 					t.Fatalf("candidate = %+v, want %+v", c, want)
 				}
@@ -315,6 +322,70 @@ func TestResolveForLaunch_SelectionValidationSortsErrors(t *testing.T) {
 	r := LaunchPluginResolution{SelectionErrors: []PluginSelectionError{{Name: "z", Reason: "z-reason"}, {Name: "a", Reason: "a-reason"}}}
 	if got, want := r.ValidateSelection().Error(), "enabled plugin selection is unavailable: a: a-reason; z: z-reason"; got != want {
 		t.Fatalf("error = %q, want %q", got, want)
+	}
+}
+
+// Every loadable candidate carries its loaded inventory: bare sorted names,
+// one hook-count row per declared event, and load warnings. A manifest-only
+// plugin carries the zero inventory.
+func TestResolveForLaunch_DescribesCandidateComponents(t *testing.T) {
+	m := NewManager(filepath.Join(t.TempDir(), "store"))
+	countedDir := filepath.Join(t.TempDir(), "counted")
+	writeCountedPlugin(t, countedDir)
+	manifestOnlyDir := filepath.Join(t.TempDir(), "bare")
+	writePlugin(t, manifestOnlyDir, "bare", nil)
+	warnedDir := filepath.Join(t.TempDir(), "warned")
+	writePlugin(t, warnedDir, "warned", map[string]string{
+		"hooks/hooks.json": `{"hooks":{"Setup":[{"hooks":[{"type":"command","command":"c"}]}]}}`,
+	})
+	res, err := m.ResolveForLaunch(context.Background(), []string{countedDir, manifestOnlyDir, warnedDir}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string]LaunchPluginCandidate, len(res.Candidates))
+	for _, candidate := range res.Candidates {
+		byName[candidate.Name] = candidate
+	}
+	wantCounted := PluginComponents{
+		Skills: []string{"one"}, Agents: []string{"one"}, Commands: []string{"one"},
+		Hooks: []PluginHookEvent{{Event: "PreToolUse", Count: 2}}, MCPServers: []string{"one"},
+	}
+	if got := byName["counted"].Components; !reflect.DeepEqual(got, wantCounted) {
+		t.Errorf("counted components = %+v, want %+v", got, wantCounted)
+	}
+	if got := byName["bare"].Components; !reflect.DeepEqual(got, PluginComponents{}) {
+		t.Errorf("manifest-only components = %+v, want the zero inventory", got)
+	}
+	if got := byName["warned"].Components; len(got.Warnings) == 0 || len(got.Skills)+len(got.Agents)+len(got.Commands)+len(got.Hooks)+len(got.MCPServers) != 0 {
+		t.Errorf("warned components = %+v, want only its load warnings", got)
+	}
+
+	saveTestRegistry(t, m, map[string][]InstallEntry{
+		"counted@market": {{InstallPath: countedDir, Version: "9.9.9", Enabled: true}},
+	})
+	installed, err := m.ResolveForLaunch(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(installed.Candidates) != 1 || installed.Candidates[0].Source != LaunchPluginSourceInstalled {
+		t.Fatalf("installed candidates = %+v, want the registered plugin", installed.Candidates)
+	}
+	if got := installed.Candidates[0].Components; !reflect.DeepEqual(got, wantCounted) {
+		t.Errorf("installed components = %+v, want %+v", got, wantCounted)
+	}
+
+	bundled, err := m.PreviewForLaunch(context.Background(), nil, &[]string{"coordinator-workflow"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bundledCandidate *LaunchPluginCandidate
+	for i := range bundled.Candidates {
+		if bundled.Candidates[i].Source == LaunchPluginSourceBundled {
+			bundledCandidate = &bundled.Candidates[i]
+		}
+	}
+	if bundledCandidate == nil || len(bundledCandidate.Components.Agents) == 0 {
+		t.Errorf("bundled components = %+v, want the workflow roster described", bundled.Candidates)
 	}
 }
 

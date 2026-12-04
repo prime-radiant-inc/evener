@@ -51,6 +51,9 @@ export type EntityView = JobEntityView | DelegateEntityView | WatchEntityView;
 
 interface EntityViewSources {
   sessionRef: string;
+  /** Activity context's delegate ID when the viewed session is a subagent,
+   * allowing its direct children to fall back to sessionRef. */
+  sessionDelegateId?: string;
   tree?: ActivityTree;
   delegates?: EvenerDelegateInfo[];
   turns: TurnModel[];
@@ -136,15 +139,39 @@ export function buildEntityView(sources: EntityViewSources): Map<string, EntityV
     );
   }
 
-  // A thread's list holds its whole subtree. A nested row belongs to its
-  // parent delegate's session. A row whose parent the list does not hold
-  // belongs to the viewed session: on a subagent's thread, that parent is the
-  // subagent's own delegate.
+  // A thread's list holds its whole subtree. A nested row belongs to its parent
+  // delegate's session. When a settled parent is omitted from the live roster,
+  // resolve its session ref from the loaded subtree activity tree before
+  // falling back to the viewed session (on a subagent's thread, the omitted
+  // parent is the subagent's own delegate).
   const childRefs = new Map((sources.delegates ?? []).map((stable) => [stable.delegateId, stable.transcriptRef]));
+  const activityChildRefs = new Map<string, string | null>();
+  for (const entity of entities.values()) {
+    if (entity.kind !== "delegate") continue;
+    const prev = activityChildRefs.get(entity.logicalId);
+    activityChildRefs.set(entity.logicalId, prev === undefined || prev === entity.open.ref ? entity.open.ref : null);
+  }
   for (const stable of sources.delegates ?? []) {
-    const ownerRef = (stable.parentDelegateId && childRefs.get(stable.parentDelegateId)) || sources.sessionRef;
     const id = activityNodeID({ kind: "delegate", delegateId: stable.delegateId, childRef: stable.transcriptRef });
     const existing = entities.get(id);
+    const parentRef = stable.parentDelegateId
+      ? (childRefs.get(stable.parentDelegateId) ??
+        activityChildRefs.get(stable.parentDelegateId) ??
+        (existing?.kind === "delegate" &&
+        existing.row !== undefined &&
+        existing.logicalId === stable.delegateId &&
+        existing.open.ref === stable.transcriptRef &&
+        (!existing.row.delegate.parentDelegateId || existing.row.delegate.parentDelegateId === stable.parentDelegateId)
+          ? existing.ownerRef
+          : undefined))
+      : undefined;
+    // A nested row whose parent is absent from both roster and activity belongs
+    // to the viewed session only when activity identifies that session as its
+    // parent subagent; otherwise leave it absent until activity resolves ancestry.
+    if (stable.parentDelegateId && !parentRef && stable.parentDelegateId !== sources.sessionDelegateId) {
+      continue;
+    }
+    const ownerRef = parentRef || sources.sessionRef;
     const sameIdentity =
       existing?.kind === "delegate" &&
       existing.ownerRef === ownerRef &&
@@ -245,7 +272,9 @@ export function watchFoldKey(turns: TurnModel[]): string {
         item.output ?? null,
         item.error ?? null,
         item.status ?? null,
+        item.version ?? null,
         item.raw === undefined ? null : JSON.stringify(item.raw),
+        item.outlineMeta?.watchRecords === undefined ? null : JSON.stringify(item.outlineMeta.watchRecords),
       ]),
   );
 }

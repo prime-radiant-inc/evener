@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
 
 // TestSkillReloadSelection_Presence is the exact selection presence table:
@@ -281,8 +280,9 @@ func TestSkillReloadSelection_CompactToolDoubleCallKeepsFirstSelection(t *testin
 }
 
 // TestSkillReloadSelection_CompactToolSchemaShape pins the wire contract of
-// the compact_context parameters: note_to_self stays required and reload_skills
-// is an optional array whose elements validate as strings.
+// the compact_context parameters: note_to_self is optional because an omitted
+// or null one is the empty note the tool reads, and reload_skills is an
+// optional array-or-null whose elements validate as strings.
 func TestSkillReloadSelection_CompactToolSchemaShape(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
@@ -292,37 +292,34 @@ func TestSkillReloadSelection_CompactToolSchemaShape(t *testing.T) {
 	}
 	props, _ := rt.Definition.Parameters["properties"].(map[string]any)
 	sel, _ := props["reload_skills"].(map[string]any)
-	if sel["type"] != "array" {
-		t.Fatalf("reload_skills schema = %v, want an array property", sel)
+	types, _ := sel["type"].([]string)
+	if !slices.Contains(types, "array") || !slices.Contains(types, "null") {
+		t.Fatalf("reload_skills schema type = %v, want an array-or-null property", sel["type"])
 	}
 	items, _ := sel["items"].(map[string]any)
 	if items["type"] != "string" {
 		t.Fatalf("reload_skills items schema = %v, want string elements", items)
 	}
 	required, _ := rt.Definition.Parameters["required"].([]string)
-	if !reflect.DeepEqual(required, []string{"note_to_self"}) {
-		t.Fatalf("required = %v, want exactly [note_to_self]", required)
+	if slices.Contains(required, "note_to_self") {
+		t.Fatalf("required = %v, want note_to_self optional", required)
 	}
 }
 
 // TestSkillReloadSelection_CompactToolSchemaInvalidSchedulesNothing drives the
-// real registry dispatch: reload_skills with a non-string element (or a missing
-// required note_to_self) fails schema validation, so the handler never runs and
-// no compaction is scheduled.
+// real registry dispatch: reload_skills with a non-string element, or a value
+// that is not an array (or null), fails schema validation, so the handler never
+// runs and no compaction is scheduled.
 func TestSkillReloadSelection_CompactToolSchemaInvalidSchedulesNothing(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	for _, tc := range []struct{ name, args string }{
 		{"non-string element", `{"note_to_self":"keep","reload_skills":[42]}`},
-		{"missing note_to_self", `{"reload_skills":[]}`},
 		{"selection not an array", `{"note_to_self":"keep","reload_skills":"scope:probe"}`},
+		{"selection an object", `{"note_to_self":"keep","reload_skills":{}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := s.reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{
-				ID:        "call-" + tc.name,
-				Name:      "compact_context",
-				Arguments: json.RawMessage(tc.args),
-			})
+			res := s.reg.ExecuteCall(context.Background(), nil, compactWireCall("call-"+tc.name, tc.args))
 			if !res.IsError {
 				t.Fatalf("schema-invalid call was not rejected: %q", res.Output)
 			}

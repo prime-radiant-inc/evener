@@ -767,6 +767,16 @@ func (s *RemoteHubSource) FetchSessionDocument(ctx context.Context, params appwi
 	return out, nil
 }
 
+// FetchSessionDocumentChunk reads one bounded window of a document from the
+// owning host's session folder.
+func (s *RemoteHubSource) FetchSessionDocumentChunk(ctx context.Context, params appwire.SessionDocumentChunkParams) (appwire.SessionDocumentChunkResponse, error) {
+	var out appwire.SessionDocumentChunkResponse
+	if err := s.call(ctx, appwire.MethodEvenerSessionDocumentChunk, params, &out); err != nil {
+		return appwire.SessionDocumentChunkResponse{}, err
+	}
+	return out, nil
+}
+
 // SearchFiles forwards one session-scoped evener/files/search request to the
 // owning remote host's hub using the attached-only RPC channel.
 func (s *RemoteHubSource) SearchFiles(ctx context.Context, params appwire.FilesSearchParams) (appwire.FilesSearchResponse, error) {
@@ -1119,9 +1129,14 @@ func (s *RemoteHubSource) FetchHistoryItems(ctx context.Context, params appwire.
 // read path. The controller's fetch cursor never crosses the remote boundary:
 // its source identity and addressed position are resolved here, after actor,
 // authorship, ref, and image routes have their controller-visible spellings.
+// journal names the peer session that answered the read which minted the
+// cursor; the cursor binds the requested ref, and that ref can outlive the
+// session it was minted for, so the reread names the journal instead of
+// letting the ref alone pick one.
 func (s *RemoteHubSource) FetchTranscriptItem(
 	ctx context.Context,
 	ref string,
+	journal string,
 	identity appitempaging.CursorIdentity,
 	cursor appitempaging.FetchCursor,
 ) (appwire.SessionFetchResponse, error) {
@@ -1129,7 +1144,7 @@ func (s *RemoteHubSource) FetchTranscriptItem(
 	if !ok {
 		return appwire.SessionFetchResponse{}, appwire.TranscriptItemCursorStale()
 	}
-	readParams := appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFragment), ItemLimit: appwire.TranscriptItemPageLimit}
+	readParams := appwire.ThreadReadParams{Ref: ref, ThreadID: journal, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFragment), ItemLimit: appwire.TranscriptItemPageLimit}
 	response, err := s.ReadThread(ctx, readParams)
 	if err != nil {
 		return appwire.SessionFetchResponse{}, err

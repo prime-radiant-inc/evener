@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -631,5 +633,76 @@ func TestHostAttachInvalidatesNavigationSources(t *testing.T) {
 	publications := navigation.DrainPublications()
 	if len(publications) != 1 || !hasNavigationTarget(publications[0].Targets, appwire.NavigationTargetManifest, "") {
 		t.Fatalf("attach publications = %+v, want one manifest target", publications)
+	}
+}
+
+type hostKeySpyRunner struct {
+	runs [][]string
+}
+
+func (r *hostKeySpyRunner) Run(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+	r.runs = append(r.runs, append([]string(nil), argv...))
+	if slices.Contains(argv, "-G") {
+		return []byte("stricthostkeychecking ask\n"), nil
+	}
+	return nil, errors.New("stop after first contact")
+}
+
+func (r *hostKeySpyRunner) Start(context.Context, []string, io.Writer) (sshconn.Stdio, error) {
+	return nil, errors.New("unexpected start")
+}
+
+// evener/host/attach (explicit Connect) marks its dial context so a brand-new
+// host with default ssh_config can accept its first host key, while discovery
+// callers (like thread/list) using dialRemoteHost keep strict verification.
+func TestHostAttachMarksAcceptNewHostKeyUnlikeDiscovery(t *testing.T) {
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+	runProbe := func(t *testing.T, invoke func(context.Context, hubcore.WebConfig, *hostreg.Registry)) [][]string {
+		t.Helper()
+		reg, err := hostreg.New([]hostreg.Host{host})
+		if err != nil {
+			t.Fatalf("hostreg.New: %v", err)
+		}
+		spy := &hostKeySpyRunner{}
+		mgr := sshconn.New(reg, sshconn.Options{Runner: spy, Stderr: io.Discard})
+		t.Cleanup(func() { _ = mgr.Close() })
+		cfg := hubcore.WebConfig{
+			RemoteHosts:          []hostreg.Host{host},
+			RemoteHostSSHManager: mgr,
+			RemoteHostClient: func(ctx context.Context, name string) (*appwire.Client, error) {
+				ch, err := mgr.Ensure(ctx, name)
+				if err != nil {
+					return nil, err
+				}
+				return ch.Client(), nil
+			},
+		}
+		invoke(t.Context(), cfg, reg)
+		return spy.runs
+	}
+
+	attachRuns := runProbe(t, func(ctx context.Context, cfg hubcore.WebConfig, reg *hostreg.Registry) {
+		_, _ = hubHostAttach(ctx, cfg, appsource.NewRegistry(), reg, appwire.HostAttachParams{Host: "alpha"})
+	})
+	var sawAttachAcceptNew bool
+	for _, argv := range attachRuns {
+		if argv[len(argv)-1] == "uname -s" && slices.Contains(argv, "StrictHostKeyChecking=accept-new") {
+			sawAttachAcceptNew = true
+		}
+	}
+	if !sawAttachAcceptNew {
+		t.Fatalf("hubHostAttach did not pass StrictHostKeyChecking=accept-new on first contact: %v", attachRuns)
+	}
+
+	discoveryRuns := runProbe(t, func(ctx context.Context, cfg hubcore.WebConfig, _ *hostreg.Registry) {
+		_, _ = dialRemoteHost(ctx, cfg, "alpha")
+	})
+	if len(discoveryRuns) == 0 {
+		t.Fatal("discovery dialRemoteHost issued no ssh command")
+	}
+	for _, argv := range discoveryRuns {
+		if slices.Contains(argv, "StrictHostKeyChecking=accept-new") || slices.Contains(argv, "-G") {
+			t.Fatalf("discovery dialRemoteHost unexpectedly enabled accept-new host key: %v", argv)
+		}
 	}
 }

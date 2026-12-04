@@ -1004,10 +1004,25 @@ func TestTokenStrategyFieldsRoundTripLegacyDecodeAndValidation(t *testing.T) {
 	}
 
 	legacyReq := mintDefaults("legacy-box", clock.now())
-	legacyReq.Strategy = appwire.HostDeployStrategyLegacySSHUpgrade
-	legacyTok := mustMint(t, legacyStore, legacyReq)
-	validatedLegacy, err := legacyStore.ValidateToken(legacyReq.Host, legacyTok.Value)
-	if err != nil || validatedLegacy.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade {
-		t.Fatalf("ValidateToken legacy strategy = (%q, %v), want (%q, nil)", validatedLegacy.Strategy, err, appwire.HostDeployStrategyLegacySSHUpgrade)
+	legacyReq.Strategy = "legacy-ssh-upgrade"
+	if _, err := legacyStore.MintToken(legacyReq); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("retired legacy-ssh-upgrade MintToken = %v, want ErrInvalidToken", err)
+	}
+
+	// Persisted token rows written by older builds with string strategy
+	// "legacy-ssh-upgrade" still decode cleanly as plain strings on reload.
+	row["strategy"] = "legacy-ssh-upgrade"
+	rewrittenLegacy, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal legacy strategy row: %v", err)
+	}
+	if err := os.WriteFile(path, rewrittenLegacy, 0o600); err != nil {
+		t.Fatalf("WriteFile legacy strategy row: %v", err)
+	}
+	clock.advance(time.Second)
+	legacyStrategyStore := reopenClockStore(t, path, clock)
+	validatedLegacy, err := legacyStrategyStore.ValidateToken(req.Host, minted.Value)
+	if err != nil || validatedLegacy.Strategy != "legacy-ssh-upgrade" {
+		t.Fatalf("ValidateToken persisted legacy strategy = (%q, %v), want (%q, nil)", validatedLegacy.Strategy, err, "legacy-ssh-upgrade")
 	}
 }

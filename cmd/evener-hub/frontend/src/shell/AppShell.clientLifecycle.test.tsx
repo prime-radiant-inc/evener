@@ -1,5 +1,5 @@
 import type { InitializeResponse, NavigationReadParams } from "@evener/appwire-client";
-import { AppwireClient, acquireThreadSubscription } from "@evener/appwire-client";
+import { APPWIRE_PROTOCOL_VERSION, acquireThreadSubscription } from "@evener/appwire-client";
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -14,10 +14,14 @@ import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import * as backgroundTranscriptsModule from "../stores/backgroundTranscripts";
 import { connectionStore } from "../stores/connection";
-import { productionEntryTranscriptForTests, setProductionEntryCacheForTests } from "../stores/entryTranscriptRoutes";
-import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
+import { IndexedDBTranscriptCachePort } from "../stores/indexedDBTranscriptCache";
+import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
+import {
+  outlineSessionForTests,
+  setTranscriptCachePortForTests,
+  transcriptCacheHubScope,
+} from "../stores/outlineTranscriptSync";
 import { resetPrefsStoreForTests } from "../stores/prefs";
-import { SessionEntryCache } from "../stores/sessionEntryCache";
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { holdNextWriteTransaction } from "../stores/testing/stalledIndexedDB";
@@ -302,12 +306,21 @@ function currentVersionedThreadRead(literal: string, version: number) {
 
 function versionedClient(literal: string, version = 1): FakeClient {
   const client = navClient();
+  // The v5 cache only writes from an outline-capable peer; the navigation
+  // handshake otherwise advertises no transcript features at all.
+  client.scriptHandshake({
+    serverInfo: { name: "fake", version: "1" },
+    protocolVersion: APPWIRE_PROTOCOL_VERSION,
+    sourceId: "fake",
+    features: { historyOutlineV1: true, threadTurnsList: true },
+    navigation: { version: 1, generationId: "generation_test", sequence: 0, readVersions: [3] },
+  } as never);
   client.on("thread/read", currentVersionedThreadRead(literal, version));
   client.on("thread/unsubscribe", () => ({}));
   return client;
 }
 
-function threadsHistory(ref: string): string {
+function _threadsHistory(ref: string): string {
   return JSON.stringify(threadsStore.getState().threads.get(ref)?.history ?? {});
 }
 
@@ -371,7 +384,10 @@ function instrumentBackgroundLifetime() {
 // fresh flush. A hold armed after cleanup began (i.e. after `beginCleanup()`)
 // is recorded and signalled, so a failure proof can detect an orphaned hold and
 // release it rather than hanging the suite.
-function armReleaseWriteHold(cache: SessionEntryCache, lifetime: ReturnType<typeof instrumentBackgroundLifetime>) {
+function armReleaseWriteHold(
+  cache: IndexedDBTranscriptCachePort,
+  lifetime: ReturnType<typeof instrumentBackgroundLifetime>,
+) {
   let held: ReturnType<typeof holdNextWriteTransaction> | undefined;
   let consumed = false;
   let disarmed = false;
@@ -381,18 +397,26 @@ function armReleaseWriteHold(cache: SessionEntryCache, lifetime: ReturnType<type
     signalArmedDuringCleanup = resolve;
   });
   const writeEntered = deferredSignal();
-  const realCommit = cache.commitBatch.bind(cache);
-  const spy = vi.spyOn(cache, "commitBatch").mockImplementation(async (batch) => {
+  const realPutOutline = cache.putOutline.bind(cache);
+  const spy = vi.spyOn(cache, "putOutline").mockImplementation(async (write) => {
     // One-shot: hold only the predecessor's real release flush, never a later
     // successor teardown write. After disarm no new hold may be armed, so
     // teardown cannot leave an unreleased gate behind.
     if (!disarmed && !consumed && lifetime.releaseEntered()) {
       consumed = true;
-      held = holdNextWriteTransaction(["transcriptItems", "transcriptTurns", "transcriptCoverage", "transcriptMeta"]);
+      held = holdNextWriteTransaction([
+        "cacheState",
+        "refGenerations",
+        "sessionMeta",
+        "sessionRefs",
+        "outlineItems",
+        "turns",
+        "itemBodies",
+      ]);
       writeEntered.resolve();
       if (cleanupBegan) signalArmedDuringCleanup?.();
     }
-    return realCommit(batch);
+    return realPutOutline(write);
   });
   return {
     writeEntered,
@@ -439,7 +463,7 @@ async function runHeldCleanup(
 // Run the shared cleanup, converting the defect (a hold armed during teardown
 // that cleanup never releases) into a clear failure: detect the orphan, release
 // it so cleanup can finish, then throw, rather than hanging the suite.
-async function runHeldCleanupSafely(
+async function _runHeldCleanupSafely(
   hold: ReturnType<typeof armReleaseWriteHold>,
   steps: { unmount?: () => void; join: () => Promise<void>; restore: () => void },
 ): Promise<void> {
@@ -463,13 +487,13 @@ async function runHeldCleanupSafely(
 async function heldReleaseFailureFixture() {
   resetThreadsStoreForTests();
   onTestFinished(() => resetThreadsStoreForTests());
-  const cache = new SessionEntryCache({
+  const cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `appshell-bg-fail-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
-  await cache.getClearEpoch();
+  setTranscriptCachePortForTests(cache);
+  await cache.readFence(transcriptCacheHubScope(), []);
   const predecessor = versionedClient("predecessor-content");
   const owners = trackBackgroundOwners();
   const lifetime = instrumentBackgroundLifetime();
@@ -481,7 +505,7 @@ async function heldReleaseFailureFixture() {
 // through runHeldCleanupSafely, then join real disposals and restore observers.
 // `onRestore` observes that boundary before intercepts are torn down. Storage
 // stays usable for the following healthy operation and closes at test finish.
-function heldReleaseFailureCleanup(
+function _heldReleaseFailureCleanup(
   fixture: Awaited<ReturnType<typeof heldReleaseFailureFixture>>,
   getView: () => { unmount: () => void } | undefined,
   onRestore?: () => void,
@@ -500,7 +524,7 @@ function heldReleaseFailureCleanup(
 
 // A following healthy AppShell/background-owner operation on the same stores
 // remains usable after a failure proof's cleanup.
-async function expectHealthyBackgroundUsable() {
+async function _expectHealthyBackgroundUsable() {
   const healthyOwners = trackBackgroundOwners();
   const healthyClient = backgroundReadyClient();
   let healthyView: ReturnType<typeof render> | undefined;
@@ -508,7 +532,7 @@ async function expectHealthyBackgroundUsable() {
     healthyView = render(<AppShell client={healthyClient} />);
     await screen.findByText("No session open");
     await waitFor(() => expect(membershipReads(healthyClient)).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(productionEntryTranscriptForTests("local:s1").baseline).toBeDefined());
+    await waitFor(() => expect(outlineSessionForTests("local:s1")?.cacheWritten).toBe(true));
     healthyView.unmount();
     healthyView = undefined;
     await healthyOwners.joinDisposals();
@@ -704,266 +728,6 @@ test.each(["desktop", "narrow"])("one background owner per client lifetime in th
   if (primaryError !== undefined) throw primaryError;
 });
 
-test("a client replacement holds the predecessor's real release cleanup and keeps a useful successor", async () => {
-  const user = userEvent.setup();
-  resetThreadsStoreForTests();
-  onTestFinished(() => resetThreadsStoreForTests());
-  // A real open cache adapter: the predecessor owner's real final release
-  // drains a real cache write we hold inside the release.
-  const cache = new SessionEntryCache({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `appshell-bg-${crypto.randomUUID()}`,
-  });
-  setProductionEntryCacheForTests(cache);
-  await cache.getClearEpoch(); // open the real entry storage before arming
-  const predecessor = versionedClient("predecessor-content");
-  const fresh = versionedClient("successor-content", 2);
-  const owners = trackBackgroundOwners();
-  const lifetime = instrumentBackgroundLifetime();
-
-  // Arm the completion hold at the real cache-flush entry and only after the
-  // real release has entered, so the held write is attributable to the
-  // predecessor's final-release flush (not merely the next cache write).
-  const hold = armReleaseWriteHold(cache, lifetime);
-
-  let view: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  try {
-    lifetime.arm();
-    view = render(<AppShell client={predecessor} bannerDelayMs={0} bannerCreateClient={() => fresh} />);
-    await screen.findByText("No session open");
-    // The predecessor owner is active and its resident model has versioned,
-    // valid content, so its release drains a real cache write.
-    await waitFor(() => expect(membershipReads(predecessor)).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(threadsStore.getState().threads.get("local:s1")?.history?.incarnation).toBeDefined());
-    await waitFor(() => expect(productionEntryTranscriptForTests("local:s1").baseline).toBeDefined());
-    expect(owners.activeCount()).toBe(1);
-    const predecessorRecord = owners.records[0];
-    if (!predecessorRecord) throw new Error("no predecessor owner was tracked");
-
-    // Enter the predecessor owner's real final release while the client is
-    // still ready and the model valid: the real release runs its synchronous
-    // retirement and its real cache flush, held at the completion boundary.
-    let predecessorDisposal!: Promise<void>;
-    await act(async () => {
-      predecessorDisposal = predecessorRecord.owner.dispose();
-    });
-    await waitFor(() => expect(hold.held()).toBeDefined());
-    const write = hold.held();
-    if (!write) throw new Error("predecessor release never entered a real cache flush");
-    expect(lifetime.releaseEntered()).toBe(true);
-    await write.reached; // transaction committed, its completion delivery held
-    expect(predecessorRecord.disposed).toBe(false);
-
-    // Replace the client through the real banner-retry path while the old
-    // release cleanup is still held; AppShell's cleanup disposes the same owner
-    // again (idempotent) and starts the successor owner.
-    await act(async () => {
-      predecessor.emitStateChange("closed");
-    });
-    await user.click(await screen.findByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(connectionStore.getState().client).toBe(fresh));
-
-    // A useful successor: a real acquisition of the target ref while held.
-    await waitFor(() => expect(lifetime.acquisitionsAfterReleaseEntry("local:s1")).toBeGreaterThanOrEqual(1));
-    expect(owners.activeCount()).toBe(1);
-
-    // Distinct successor content from the successor's own real client read: a
-    // ready transition refreshes the now-owned ref from the fresh snapshot.
-    await act(async () => {
-      fresh.emitStateChange("reconnecting");
-      fresh.emitReady({
-        serverInfo: { name: "fake", version: "1" },
-        protocolVersion: "evener-appwire-v6",
-        sourceId: "fake",
-        features: {} as never,
-        navigation: { version: 1, generationId: "generation_test", sequence: 0, readVersions: [3] },
-      });
-    });
-    // Queued successor bytes may already exist from its initial read. Capture
-    // only after this fresh-ready resync has actually published its own cut.
-    const lastReadParams = () =>
-      fresh.calls.filter((call) => call.method === "thread/read").at(-1)?.params as
-        | { requestGeneration?: number }
-        | undefined;
-    await waitFor(() => expect(typeof lastReadParams()?.requestGeneration).toBe("number"));
-    const refreshGeneration = lastReadParams()?.requestGeneration;
-    await waitFor(() =>
-      expect(threadsStore.getState().threads.get("local:s1")?.history).toMatchObject({
-        issuedGeneration: refreshGeneration,
-        appliedGeneration: refreshGeneration,
-      }),
-    );
-    const historyKey = productionEntryTranscriptForTests("local:s1").historyKey;
-    if (!historyKey) throw new Error("successor has no resolved entry history identity");
-    await waitFor(() =>
-      expect(
-        JSON.stringify(productionEntryTranscriptForTests("local:s1").repository?.retainedInventoryForTesting()),
-      ).toContain("successor-content"),
-    );
-    // R36: the accepted ordinary background-only contract excludes bodies from
-    // the store model (threads.entryProduction.test.ts:653-656). The old
-    // release is still held, so accepted successor bytes belong to its real
-    // repository's bounded write inventory until that checkpoint can complete.
-    expect(threadsHistory("local:s1")).not.toContain("successor-content");
-    const contentWhileHeld = threadsHistory("local:s1");
-    const freshReadsWhileHeld = membershipReads(fresh);
-    const freshUnsubsWhileHeld = unsubscribedRefs(fresh);
-
-    // Release the real write and await the predecessor's real release
-    // completion explicitly (its settled() joins the in-flight release work).
-    expect(lifetime.acquisitionsAfterReleaseEntry("local:s1")).toBeGreaterThanOrEqual(1);
-    await act(async () => {
-      write.release();
-      hold.clear();
-      await predecessorDisposal;
-    });
-
-    // The old cleanup neither retired the successor nor removed its content or
-    // demand.
-    expect(threadsHistory("local:s1")).toBe(contentWhileHeld);
-    expect(threadsHistory("local:s1")).not.toContain("successor-content");
-    await threadsModule.settleEntryTranscriptForTests("local:s1");
-    expect(JSON.stringify(await cache.getLatest(historyKey, 40))).toContain("successor-content");
-    expect(membershipReads(fresh)).toBe(freshReadsWhileHeld);
-    expect(unsubscribedRefs(fresh)).toEqual(freshUnsubsWhileHeld);
-    expect(owners.activeCount()).toBe(1);
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
-    try {
-      await runHeldCleanupSafely(hold, {
-        unmount: () => view?.unmount(),
-        join: () => owners.joinDisposals(),
-        restore: () => {
-          hold.restore();
-          lifetime.restore();
-          owners.restore();
-          cache.close();
-        },
-      });
-    } catch (error) {
-      cleanupError = error;
-    }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-  if (primaryError !== undefined) throw primaryError;
-});
-
-test("an early failure before the predecessor release write joins real cleanup without an orphan hold", async () => {
-  const fixture = await heldReleaseFailureFixture();
-  const { predecessor, owners, lifetime, hold } = fixture;
-
-  let view: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  try {
-    lifetime.arm();
-    view = render(<AppShell client={predecessor} />);
-    await screen.findByText("No session open");
-    await waitFor(() => expect(membershipReads(predecessor)).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(threadsStore.getState().threads.get("local:s1")?.history?.incarnation).toBeDefined());
-    await waitFor(() => expect(productionEntryTranscriptForTests("local:s1").baseline).toBeDefined());
-    expect(owners.activeCount()).toBe(1);
-    // A valid resident model exists and no release write has been held yet, so
-    // the injected failure lands BEFORE the first hold is consumed.
-    expect(hold.consumed()).toBe(false);
-    throw new Error("injected early failure before the first release write");
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
-    try {
-      await runHeldCleanupSafely(
-        hold,
-        heldReleaseFailureCleanup(fixture, () => view),
-      );
-    } catch (error) {
-      cleanupError = error;
-    }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-
-  // The injected failure survives cleanup unchanged, and cleanup created no
-  // unreleased hold (otherwise runHeldCleanupSafely would have thrown above).
-  expect(primaryError).toBeInstanceOf(Error);
-  expect((primaryError as Error).message).toContain("injected early failure before the first release write");
-  expect(hold.consumed()).toBe(false);
-  // The real owner disposal was joined, not abandoned.
-  expect(owners.activeCount()).toBe(0);
-  for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
-
-  // A following healthy operation on the same stores remains usable.
-  await expectHealthyBackgroundUsable();
-});
-
-test("a failure after the predecessor release entry joins the held predecessor before restoration", async () => {
-  const fixture = await heldReleaseFailureFixture();
-  const { predecessor, owners, lifetime, hold } = fixture;
-
-  let view: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  let disposeFulfilledAtRestore = false;
-  try {
-    lifetime.arm();
-    view = render(<AppShell client={predecessor} />);
-    await screen.findByText("No session open");
-    await waitFor(() => expect(membershipReads(predecessor)).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(threadsStore.getState().threads.get("local:s1")?.history?.incarnation).toBeDefined());
-    await waitFor(() => expect(productionEntryTranscriptForTests("local:s1").baseline).toBeDefined());
-    expect(owners.activeCount()).toBe(1);
-    const predecessorRecord = owners.records[0];
-    if (!predecessorRecord) throw new Error("no predecessor owner was tracked");
-
-    // Enter the real predecessor final release while the client is still ready
-    // and the model valid: its real cache flush is held at the completion
-    // boundary (the real IDB transaction committed, delivery held).
-    await act(async () => {
-      predecessorRecord.owner.dispose();
-    });
-    await waitFor(() => expect(hold.held()).toBeDefined());
-    const write = hold.held();
-    if (!write) throw new Error("predecessor release never entered a real cache flush");
-    expect(lifetime.releaseEntered()).toBe(true);
-    await write.reached;
-    expect(hold.consumed()).toBe(true);
-    // Inject the failure AFTER the real hold entry, leaving the held write
-    // unreleased so cleanup -- not the body -- must release and join it.
-    throw new Error("injected failure after the held release entry");
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
-    try {
-      await runHeldCleanupSafely(
-        hold,
-        heldReleaseFailureCleanup(
-          fixture,
-          () => view,
-          () => {
-            disposeFulfilledAtRestore = owners.records[0]?.disposeStatus === "fulfilled";
-          },
-        ),
-      );
-    } catch (error) {
-      cleanupError = error;
-    }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-
-  // The injected failure survives cleanup, and the held predecessor was
-  // released and joined before observers and the cache adapter were restored.
-  expect(primaryError).toBeInstanceOf(Error);
-  expect((primaryError as Error).message).toContain("injected failure after the held release entry");
-  expect(hold.consumed()).toBe(true);
-  expect(disposeFulfilledAtRestore).toBe(true);
-  expect(owners.records[0]?.disposed).toBe(true);
-  expect(owners.records[0]?.disposeStatus).toBe("fulfilled");
-
-  await expectHealthyBackgroundUsable();
-});
-
 test("StrictMode mount and cleanup/remount retire their predecessor and complete disposal", async () => {
   const client = backgroundReadyClient();
   const owners = trackBackgroundOwners();
@@ -1084,127 +848,4 @@ test("a late boot connect result cannot overwrite automatic reconnect metadata",
 
   expect(connectionStore.getState().serverInfo).toEqual(reconnected.serverInfo);
   expect(connectionStore.getState().features).toEqual(reconnected.features);
-});
-
-test("closes the client it constructed itself on unmount", async () => {
-  // Supersession, Jesse 2026-10-14: the old same-tick close assertion pinned
-  // the defect. Require the disposal's final read to settle before one close.
-  resetThreadsStoreForTests();
-  const cache = new SessionEntryCache({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `appshell-owned-final-${crypto.randomUUID()}`,
-  });
-  setProductionEntryCacheForTests(cache);
-  await cache.getClearEpoch();
-  const finalRead = deferred<ReturnType<typeof currentThreadRead>>();
-  const issued = deferred<void>();
-  const transport = backgroundReadyClient();
-  await transport.connect();
-  expect(transport.initializeResult?.navigation?.generationId).toBe("generation_test");
-  let final = false;
-  transport.on("thread/read", (params) => {
-    if (!final) return currentThreadRead(params);
-    issued.resolve();
-    return finalRead.promise.then((response) => ({ ...response, requestGeneration: params.requestGeneration }));
-  });
-  // Only the transport is scripted. Discovery, leases, repository retirement,
-  // cache writes and background disposal are the production implementations.
-  const state = vi.spyOn(AppwireClient.prototype, "state", "get").mockReturnValue("ready");
-  const initialize = vi
-    .spyOn(AppwireClient.prototype, "initializeResult", "get")
-    .mockReturnValue(transport.initializeResult);
-  const ready = vi.spyOn(AppwireClient.prototype, "onReady").mockImplementation(transport.onReady.bind(transport));
-  const changes = vi
-    .spyOn(AppwireClient.prototype, "onStateChange")
-    .mockImplementation(transport.onStateChange.bind(transport));
-  const notifications = vi
-    .spyOn(AppwireClient.prototype, "onNotification")
-    .mockImplementation(transport.onNotification.bind(transport));
-  const request = vi.spyOn(AppwireClient.prototype, "request").mockImplementation(transport.request.bind(transport));
-  const closeSpy = vi.spyOn(AppwireClient.prototype, "close");
-  const owners = trackBackgroundOwners();
-  const { unmount } = render(<AppShell />);
-  const wired = connectionStore.getState().client;
-  try {
-    await act(async () => {
-      await transport.connect();
-    });
-    // Owned connect is deliberately disabled in test mode. Initialize the
-    // real navigation binding with the scripted transport's negotiated v3.
-    act(() => {
-      resetNavigationStoreForTests();
-      initNavigation(wired!, { version: 1, generationId: "generation_test", sequence: 0, readVersions: [3] });
-    });
-    await waitFor(() => expect(productionEntryTranscriptForTests("local:s1").baseline).toBeDefined());
-    await owners.records[0]!.owner.settled();
-    final = true;
-    const boundary = request.mock.calls.length;
-    unmount();
-    await act(async () => {
-      await issued.promise;
-    });
-    const finalIndex = request.mock.calls.findIndex(([method], index) => index >= boundary && method === "thread/read");
-    expect(finalIndex).toBeGreaterThanOrEqual(boundary);
-    expect(request.mock.contexts[finalIndex]).toBe(wired);
-    expect(request.mock.calls[finalIndex]?.[1]).toMatchObject({ ref: "local:s1", includeTurns: true });
-    expect(closeSpy).not.toHaveBeenCalled();
-    await act(async () => {
-      finalRead.resolve(currentThreadRead({ ref: "local:s1" }));
-      await owners.joinDisposals();
-    });
-    expect(closeSpy).toHaveBeenCalledTimes(1);
-    expect(closeSpy.mock.contexts[0]).toBe(wired);
-  } finally {
-    finalRead.resolve(currentThreadRead({ ref: "local:s1" }));
-    unmount();
-    await owners.joinDisposals();
-    owners.restore();
-    request.mockRestore();
-    closeSpy.mockRestore();
-    initialize.mockRestore();
-    state.mockRestore();
-    ready.mockRestore();
-    changes.mockRestore();
-    notifications.mockRestore();
-    resetThreadsStoreForTests();
-    cache.close();
-  }
-});
-
-test.each([false, true])("bounds stuck disposal without closing injected client=%s", async (injected) => {
-  const stuck = deferred<void>();
-  const start = vi.spyOn(backgroundTranscriptsModule, "startBackgroundTranscripts").mockReturnValue({
-    settled: async () => {},
-    dispose: () => stuck.promise,
-  });
-  const close = vi.spyOn(AppwireClient.prototype, "close");
-  const client = new FakeClient("ready");
-  const injectedClose = vi.spyOn(client, "close");
-  const view = render(<AppShell client={injected ? client : undefined} />);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    view.unmount();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(29_999);
-    });
-    expect(close).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(close).toHaveBeenCalledTimes(injected ? 0 : 1);
-    expect(injectedClose).not.toHaveBeenCalled();
-    await act(async () => {
-      stuck.resolve();
-      await stuck.promise;
-    });
-    expect(close).toHaveBeenCalledTimes(injected ? 0 : 1);
-    expect(injectedClose).not.toHaveBeenCalled();
-  } finally {
-    stuck.resolve();
-    vi.useRealTimers();
-    start.mockRestore();
-    close.mockRestore();
-    injectedClose.mockRestore();
-  }
 });

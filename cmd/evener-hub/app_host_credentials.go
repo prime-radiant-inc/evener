@@ -254,50 +254,51 @@ func credentialPushActionKnown(action string) bool {
 	return false
 }
 
-// credentialPushValueIsKey reports whether a credentials-store entry may be sent
-// as a Value. The store holds two kinds of secret under one namespace of
-// instance names: API keys (evener/auth/apiKey/set) and Google credential JSON
-// (evener/auth/credentialJson/set), and only the first is this push's unit.
-//
-// Two rules, both fail-closed (an unproven value is not sent):
-//
-//   - A value the registry's own gate accepts as a Google credential JSON is
-//     not a key. That gate is registry.CheckCredentialJSON, the predicate the
-//     gcp-adc resolution path runs over a store entry, so the two agree on what
-//     a credential document is.
-//   - A trimmed value whose first character is "{" or "[" is not a key either,
-//     whether or not its body parses. The SHAPE is the guard rather than
-//     json.Valid: a TRUNCATED document - {"type":"service_account", - fails
-//     the gate above and json.Valid alike, so a validity test answers "this is a
-//     key" for exactly the pasted-credential case this rule exists to catch, and
-//     the push would hand a service-account key to another host as an API key.
-//     No api key begins with either character - they are opaque tokens - while
-//     every JSON document does, so the shape alone decides, and an unparseable
-//     body is still a pasted credential whose private material must not be
-//     copied to another host.
+// storedCredentialKind names the shape of a credentials-store entry. The store
+// holds API keys and Google credential JSON under one namespace of instance
+// names; the third kind is a value whose brace or bracket prefix makes it
+// indistinguishable from a credential document.
+type storedCredentialKind string
+
+const (
+	credKindAPIKey       storedCredentialKind = "api-key"
+	credKindGoogleJSON   storedCredentialKind = "credential-json"
+	credKindUnrecognized storedCredentialKind = "unrecognized-json"
+)
+
+// classifyStoredCredential names the store entry's shape, so the plan and the
+// push can never disagree about what may leave this controller. The registry's
+// own credential-JSON gate decides the document case, byte for byte the
+// predicate the host's resolution runs; a trimmed brace/bracket prefix that
+// fails the gate is still document-shaped. No API key begins with either
+// character - they are opaque tokens - while every JSON document does, so the
+// shape alone decides, and an unparseable body is still a pasted credential
+// whose private material must not be copied to another host.
 //
 // The shape rule is a heuristic, and it is deliberately kept one. A legitimate
-// key whose first character happens to be "{" or "[" is refused along with a
+// key whose first character happens to be "{" or "[" is classified with a
 // credential document, because nothing available here can tell the two apart:
-// this function receives only the stored value, credentials.Store carries no
-// kind or provenance (Get returns a bare string), and the registry's own gate
-// parses content rather than knowing a type. The report's reason says what was
-// observed - the value's shape - rather than claiming the entry holds a
-// document, which the controller cannot prove for such a key. Preserving the
-// credential kind in the store (a field, or a sibling record written by
-// evener/auth/credentialJson/set) is the change that would lift the limitation;
-// until then the rule fails closed, because the two mistakes are not
-// symmetric - refusing a key costs an operator a visible skip they can redo,
-// while sending credential material to another host cannot be taken back.
-func credentialPushValueIsKey(value string) bool {
+// credentials.Store carries no kind or provenance (Get returns a bare string),
+// and the registry's own gate parses content rather than knowing a type.
+// Preserving the credential kind in the store would lift the limitation; until
+// then the rule fails closed, because the two mistakes are not symmetric -
+// refusing a key costs an operator a visible skip they can redo, while sending
+// credential material to another host cannot be taken back.
+func classifyStoredCredential(value string) storedCredentialKind {
 	trimmed := strings.TrimSpace(value)
 	if registry.CheckCredentialJSON([]byte(trimmed)) == nil {
-		return false
+		return credKindGoogleJSON
 	}
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		return false
+		return credKindUnrecognized
 	}
-	return true
+	return credKindAPIKey
+}
+
+// credentialPushValueIsKey reports whether a credentials-store entry may be
+// sent as a Value: only an API key may leave this controller.
+func credentialPushValueIsKey(value string) bool {
+	return classifyStoredCredential(value) == credKindAPIKey
 }
 
 // pushOne pushes one local entry to the host's entry for it: name is the local

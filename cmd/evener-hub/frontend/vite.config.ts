@@ -198,7 +198,9 @@ export default defineConfig({
       // (agent/testdata/toolwire), its subagent calls
       // (agent/testdata/subagentwire) and its automatic memory refreshes
       // (agent/testdata/memorycontextwire) reach the same suites the same way,
-      // through the package's testing/*WireFixtures.ts loaders.
+      // through the package's testing/*WireFixtures.ts loaders. The outline
+      // parity rows the daemon writes to testdata/outlineparity let the
+      // transcript suites assert on real stripped rows too.
       allow: [
         searchForWorkspaceRoot(__dirname),
         fs.realpathSync(path.join(__dirname, "node_modules")),
@@ -210,6 +212,7 @@ export default defineConfig({
         path.join(__dirname, "..", "..", "..", "agent", "testdata", "toolwire"),
         path.join(__dirname, "..", "..", "..", "agent", "testdata", "subagentwire"),
         path.join(__dirname, "..", "..", "..", "agent", "testdata", "memorycontextwire"),
+        path.join(__dirname, "..", "..", "..", "testdata", "outlineparity"),
       ],
     },
     proxy: {
@@ -244,7 +247,7 @@ export default defineConfig({
     // runs with `node --test`. Vitest finds no suite in them, but loading one
     // still starts its node:test run, and the worker teardown that follows skips
     // its after hooks, so a bare `vitest run` leaked the processes they start.
-    exclude: [...configDefaults.exclude, "scripts/*.test.mjs"],
+    exclude: [...configDefaults.exclude, "scripts/*.test.mjs", "e2e/**"],
     // Node 26's experimental Web Storage global shadows jsdom's working
     // localStorage unless it is disabled in each Vitest worker.
     execArgv: ["--no-experimental-webstorage"],

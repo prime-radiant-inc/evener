@@ -6,7 +6,7 @@ import {
   type Turn,
   WireError,
 } from "@evener/appwire-client";
-import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useMemo, useRef } from "react";
@@ -17,10 +17,17 @@ import { useFindInSession } from "../../panes/session/find/useFindInSession";
 import { transcriptRowsForProjection } from "../../panes/session/transcript/TranscriptBody";
 import { resetTranscriptPagingForTests, useTranscript } from "../../panes/session/transcript/useTranscript";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { BODY_HYDRATOR_BATCH_MS } from "../../stores/bodyHydrator";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
+import {
+  outlineHydratorFor,
+  resetOutlineTranscriptSyncForTests,
+  setTranscriptCachePortForTests,
+} from "../../stores/outlineTranscriptSync";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
+import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import { testThread } from "../../threadTestUtils";
@@ -95,6 +102,15 @@ async function hydrateFocusedSession(): Promise<void> {
   expect(threadsStore.getState().threads.get(REF)).toBeDefined();
 }
 
+// The hydrator batches ordinary requests for BODY_HYDRATOR_BATCH_MS, so a
+// request queued by a keystroke reaches the wire after that window: let it
+// pass before counting reads.
+async function drainHydrationWindow(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, BODY_HYDRATOR_BATCH_MS * 4));
+  });
+}
+
 function FindHarness() {
   const port = useRef<HTMLDivElement>(null);
   const list = useRef<VirtualListHandle>({
@@ -148,6 +164,7 @@ beforeEach(() => {
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
   resetToastStoreForTests();
   resetThreadsStoreForTests();
+  resetOutlineTranscriptSyncForTests();
   resetWorkspaceStoreForTests();
   resetNavigationStoreForTests();
   resetTranscriptDisplayStoreForTests();
@@ -160,7 +177,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  threadsStore.getState().releaseThread(REF);
+  act(() => threadsStore.getState().releaseThread(REF));
   cleanup();
   resetTranscriptPagingForTests();
   resetTranscriptDisplayStoreForTests();
@@ -782,4 +799,99 @@ test("keeps an arrow-picked row highlighted when older-history search settles wi
   expect(screen.getByRole("option", { selected: true }).getAttribute("data-kind")).toBe("insession");
   await user.keyboard("{Enter}");
   expect(request.result.current).toMatchObject({ query: "frobnitz", itemId: "recent-previous-item" });
+});
+
+test("Command Palette In session finds text beyond an outline preview once hydrated", async () => {
+  setTranscriptCachePortForTests(new MemoryTranscriptCachePort());
+  const user = userEvent.setup();
+  const fullText = `Outline preview opening. ${"padding ".repeat(80)}palettehydratedneedle`;
+  const client = connectReadyFakeClient((fake) => {
+    fake.scriptHandshake({
+      serverInfo: { name: "outline-fake", version: "0.0.0" },
+      protocolVersion: 1,
+      sourceId: "outline-test",
+      features: { historyOutlineV1: true },
+    } as never);
+  });
+  client.on("evener/search", () => ({ live: [], past: [] }));
+  client.on("evener/thread/history/items/fetch", () => ({ items: [] }));
+  client.on("thread/read", () => ({
+    thread: makeThread([
+      {
+        id: "turn_1",
+        status: "completed",
+        itemsView: "outline",
+        items: [
+          {
+            id: "hydrated-msg",
+            turnId: "turn_1",
+            type: "agentMessage",
+            text: "Outline preview opening.",
+            bodyOmitted: true,
+            transcriptKey: "key_pal_1",
+            position: { entry: 1, item: 0 },
+            version: 1,
+            status: "completed",
+          },
+        ],
+      },
+    ]),
+    bootGeneration: "1",
+    epoch: 1,
+    snapshot: { incarnation: "inc-1", length: 1 },
+  }));
+  await hydrateFocusedSession();
+  const request = renderHook(() => useFindRequest(REF, PANE_ID));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "palettehydratedneedle");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  // Typing never reads a body or a page: the outline already loaded is all
+  // the search scans.
+  await drainHydrationWindow();
+  expect(callsTo(client, "evener/thread/history/items/fetch")).toBe(0);
+
+  // Hydrate the body into the session's BodyHydrator while the palette is open.
+  act(() => {
+    outlineHydratorFor(REF)?.remember([
+      {
+        id: "hydrated-msg",
+        turnId: "turn_1",
+        type: "agentMessage",
+        text: fullText,
+        transcriptKey: "key_pal_1",
+        position: { entry: 1, item: 0 },
+        version: 1,
+        status: "completed",
+      },
+    ]);
+  });
+
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  expect(paletteRowsOfKind("insession")[0]?.textContent).toContain("palettehydratedneedle");
+  // A keystroke after hydration recomputes from the resident body: the
+  // extended query lists nothing, and neither keystroke reads the wire.
+  await user.type(screen.getByRole("combobox"), "x");
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(0));
+  await drainHydrationWindow();
+  expect(callsTo(client, "evener/thread/history/items/fetch")).toBe(0);
+  await user.keyboard("{Backspace}");
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  await drainHydrationWindow();
+  expect(callsTo(client, "evener/thread/history/items/fetch")).toBe(0);
+
+  // Selecting the hydrated In-session match hands off to Find on that item.
+  await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({
+    query: "palettehydratedneedle",
+    target: PANE_ID,
+    itemId: "hydrated-msg",
+  });
 });

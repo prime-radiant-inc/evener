@@ -20,6 +20,7 @@ import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { writeDraft } from "../../composer/draft";
+import { useBodyHydration } from "../bodyHydration";
 import { FileAttachmentList } from "../flow/FileAttachmentList";
 import { ImageGallery } from "../flow/ImageGallery";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
@@ -62,15 +63,22 @@ export interface ForkFromHereButtonProps {
   // ItemKey), which the hub resolves back to this entry - see
   // UserMessageItem's own comment for why a turn id cannot substitute.
   transcriptKey: string;
+  /** The outlined prompt this message stands for, when its body was stripped. */
+  item?: ItemModel;
 }
 
-function ForkFromHereButton({ sessionRef, transcriptKey }: ForkFromHereButtonProps) {
+function ForkFromHereButton({ sessionRef, transcriptKey, item }: ForkFromHereButtonProps) {
+  const hydrator = useBodyHydration();
   const toasts = useToasts();
   const [busy, setBusy] = useState(false);
 
   async function handleFork() {
     setBusy(true);
     try {
+      // Forking reads the transcript key, not the prompt text, so an omitted
+      // body never corrupts the fork. Ask for the body anyway so the prompt
+      // is resident for the new pane and any later read.
+      if (item?.bodyOmitted === true) hydrator?.requestItems([item], "disclosure", true);
       const resp = await threadsStore
         .getState()
         .forkFromTurn(sessionRef, { sourceItemKey: transcriptKey, deferInput: true });
@@ -158,7 +166,11 @@ export function UserMessageView({
           {body}
           {provisional !== undefined && <span className={CLASS.railmark} aria-hidden="true" />}
           <ImageGallery images={item.images} />
-          <FileAttachmentList files={item.files} sessionRef={sessionRef} />
+          <FileAttachmentList
+            files={item.files}
+            sessionRef={sessionRef}
+            inherited={item.authorship?.inherited === true}
+          />
         </div>
         {footer !== undefined && <div className={CLASS.footer}>{footer}</div>}
       </div>
@@ -184,7 +196,7 @@ export const UserMessageItem = memo(function UserMessageItem({ item, sessionRef 
   const transcriptKey = item.transcriptKey;
   const actions =
     sessionRef && transcriptKey ? (
-      <ForkFromHereButton sessionRef={sessionRef} transcriptKey={transcriptKey} />
+      <ForkFromHereButton sessionRef={sessionRef} transcriptKey={transcriptKey} item={item} />
     ) : undefined;
   return <UserMessageView item={item} actions={actions} sessionRef={sessionRef} />;
 }, ignoringTurn);

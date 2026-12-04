@@ -9,9 +9,12 @@
 // canonical ref.
 import type { AskQuestionRef, AskResolution } from "@evener/appwire-client";
 import { SymbolView } from "expo-symbols";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { AccessibilityInfo, Keyboard, Pressable, Text, View } from "react-native";
+import { MarkdownResponse } from "../MarkdownResponse";
+import { cappedRoles } from "../markdownStyle";
 import { boundQuestion } from "../projectedRows";
+import type { NativeFileOpenContext } from "../reader/markdownFileReferences";
 import {
 	boundQuestionText,
 	composeQuestionAnswers,
@@ -51,6 +54,8 @@ export interface QuestionDockProps {
 	 * While you type in it, the dock shows only its header and the question:
 	 * the room is short, and the composer's Send is the answer. */
 	composerFocus: ComposerFocus;
+	/** Where the session's files are, so a file link in a question opens. */
+	fileContext?: NativeFileOpenContext;
 }
 
 export function QuestionDock({
@@ -65,6 +70,7 @@ export function QuestionDock({
 	onSend,
 	error = null,
 	composerFocus,
+	fileContext,
 }: QuestionDockProps) {
 	const typing = useComposerTyping(composerFocus);
 	useOptionsReturnAnnounced(typing, folded);
@@ -73,6 +79,12 @@ export function QuestionDock({
 	const face = useReadingFace();
 	const { selections, activeIndex } = draft;
 	const card = dockCard(palette);
+	// The markdown view scales the glyph for Dynamic Type itself but draws the
+	// role's line height as given, so the leading carries the text scale.
+	const questionRoles = useMemo(
+		() => cappedRoles({ ...face.semibold, fontSize: 17, lineHeight: 24 * scale }),
+		[face, scale],
+	);
 	const caption = { fontSize: 13 * scale, lineHeight: 18 * scale, color: palette.inkMid };
 	if (folded) {
 		const unanswered = questions.filter((question) => !selections[question.key]?.resolution).length;
@@ -198,17 +210,12 @@ export function QuestionDock({
 				key={question.key}
 			>
 				<View style={{ paddingHorizontal: 16, gap: 4 }}>
-					<Text
-						allowFontScaling={allowFontScaling}
-						style={{
-							...face.semibold,
-							fontSize: 17 * scale,
-							lineHeight: 24 * scale,
-							color: palette.prose,
-						}}
-					>
-						{display.question}
-					</Text>
+					<MarkdownResponse
+						markdown={display.question}
+						roles={questionRoles}
+						selectable={false}
+						fileContext={fileContext}
+					/>
 					{display.why ? (
 						<Text
 							allowFontScaling={allowFontScaling}

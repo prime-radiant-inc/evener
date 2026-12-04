@@ -47,6 +47,22 @@ const CLASS = {
 // text into ~2-3 character strips. Narrower tables (<= 4 columns) stay tabular.
 const REFLOW_MIN_COLUMNS = 5;
 
+// An unbroken run this long is a repo path or URL, which must wrap inside a
+// table cell instead of widening its column. Shorter runs (ids, statuses, commit
+// revisions, the words of a multiword label) keep their word-level min-content
+// so their column stays content-sized.
+const LONG_TOKEN_MIN_CHARS = 24;
+
+const LONG_TOKEN_ATTR = "data-long-token";
+
+function longestRunLength(text: string): number {
+  return text.split(/\s+/).reduce((longest, run) => Math.max(longest, run.length), 0);
+}
+
+function longTokenAttr(text: string): string {
+  return longestRunLength(text) >= LONG_TOKEN_MIN_CHARS ? ` ${LONG_TOKEN_ATTR}=""` : "";
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -74,14 +90,15 @@ const renderer: RendererObject = {
   // CodeBlock's block-level classes (which are sized/bordered for a
   // multi-line block, not a word inline in a sentence).
   codespan({ text }: Tokens.Codespan) {
-    return `<code class="${CLASS.inlineCode}">${escapeHtml(text)}</code>`;
+    return `<code class="${CLASS.inlineCode}"${longTokenAttr(text)}>${escapeHtml(text)}</code>`;
   },
   // Every markdown-syntax link (including GFM autolinks) opens in a new
   // tab without granting it `window.opener` access.
   link({ href, title, tokens }: Tokens.Link) {
     const label = this.parser.parseInline(tokens);
+    const labelText = plainTextFromTokens(tokens, href);
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-    return `<a href="${escapeHtml(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
+    return `<a href="${escapeHtml(href)}"${longTokenAttr(labelText)}${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
   },
   // Wraps GFM tables in a container and, for wide tables (5+ columns with body
   // rows), enables inline-size reflow with per-column plain-text data-label
@@ -201,8 +218,11 @@ const SANITIZE_CONFIG = {
   // `start` is the numeric first-item marker emitted for ordered lists.
   // `data-label` is the column's plain-text header emitted on `<td>` by
   // `renderer.table` for narrow-container list-style reflow.
+  // `data-long-token` marks inline code and link labels long enough to need
+  // `overflow-wrap: anywhere` inside a table cell (also code-written, never
+  // author-supplied).
   // Authored HTML remains escaped by html(), not passed through here.
-  ALLOWED_ATTR: ["href", "title", "target", "rel", "class", "align", "start", "data-label"],
+  ALLOWED_ATTR: ["href", "title", "target", "rel", "class", "align", "start", "data-label", "data-long-token"],
   // DOMPurify's default scheme allowlist plus `file`. A file:// link is how an
   // agent names a report it filed beside the session, and dropping the href
   // leaves a bare anchor that looks like a link and goes nowhere. Keeping the

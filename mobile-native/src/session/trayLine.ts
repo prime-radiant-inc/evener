@@ -13,6 +13,7 @@ import {
 	isStuck,
 	parseTimestampMs,
 	pendingTextJoined,
+	statedIntentOf,
 	toolFamily,
 	toolStepProgress,
 	type ItemModel,
@@ -124,7 +125,7 @@ function latestToolIntent(session: TraySource): string | null {
 		const item = turn.items[index];
 		if (item?.type !== "commandExecution") continue;
 		const intent = item.description;
-		if (intent?.trim()) return intent;
+		if (statedIntentOf(item) !== undefined) return intent ?? null;
 	}
 	return null;
 }
@@ -158,10 +159,10 @@ function stepFor(item: ItemModel, cwd: string | undefined): Step | null {
 	if (item.type === "agentMessage") return { text: "Writing…", waitsOnSubagents: false };
 	if (item.type !== "commandExecution") return null;
 	const progress = toolStepProgress(item, { cwd });
-	const intent = item.description?.trim();
+	const intent = statedIntentOf(item);
 	const namesCommand = toolFamily(item.toolName ?? "") === "shell" && progress !== RUNNING_A_COMMAND;
 	return {
-		text: namesCommand ? progress : intent || progress,
+		text: namesCommand ? progress : (intent ?? progress),
 		startedAt: parseTimestampMs(item.startedAt),
 		waitsOnSubagents: WAITING_TOOLS.has(item.toolName ?? ""),
 	};

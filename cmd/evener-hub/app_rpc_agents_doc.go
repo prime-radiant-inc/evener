@@ -221,7 +221,7 @@ func (s *agentsDocStore) Set(content string) (appwire.AgentsDocResponse, error) 
 // not hold. There is no revision check by design (spec 2026-09-07 §1) - the
 // last write wins, and every client hears about it. An empty path is a hub
 // with no user config root to edit under, and both methods refuse.
-func registerAgentsDocHandlers(server *appserver.Server, path string) {
+func registerAgentsDocHandlers(server *appserver.Server, path string) *agentsDocStore {
 	store := newAgentsDocStore(path)
 	// The store owns the post-commit announcement (#6224): a save that applied
 	// broadcasts the canonical response exactly once, and the handler below
@@ -237,4 +237,5 @@ func registerAgentsDocHandlers(server *appserver.Server, path string) {
 		func(_ context.Context, params appwire.AgentsDocSetParams) (appwire.AgentsDocResponse, error) {
 			return store.Set(params.Content)
 		})
+	return store
 }

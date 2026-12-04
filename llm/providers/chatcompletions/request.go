@@ -67,6 +67,7 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		}
 		tools := openaichat.ToChatTools(req.Tools)
 		strictTools := registry.BoolValue(caps.StrictTools)
+		anyOfAsOneOf := registry.BoolValue(caps.ToolSchemaAnyOfAsOneOf)
 		for i, t := range tools {
 			fn, ok := t["function"].(map[string]any)
 			if !ok {
@@ -74,7 +75,7 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 			}
 			// One decision per tool: the schema it is sent with, whether it
 			// rides strict enforcement, and whether the key is omitted.
-			params, toolStrict, omit, _ := toolSchema(req.Tools[i], strictTools)
+			params, toolStrict, omit, _ := toolSchema(req.Tools[i], strictTools, anyOfAsOneOf)
 			if !omit {
 				fn["parameters"] = params
 			}

@@ -19,6 +19,31 @@
   border-radius: var(--radius-control);
 }
 
+/* A folded run's hover/open wash is the same rail-spanning band: above 700px
+ * the paint bleeds one --speaker-gutter left with the same amount restored as
+ * start padding, so the painted edge reaches the icon rail while the chevron,
+ * the label and the expanded body keep their base x. The rail-side corners
+ * are squared to match the failed slab at that edge - the band is grounded on
+ * the rail, not floating as a pill inside the column. Physical-left, gated on
+ * the breakpoint where the gutter collapses. */
+@media (min-width: 700px) {
+  .summary {
+    margin-left: calc(-1 * var(--speaker-gutter));
+    padding-left: var(--speaker-gutter);
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  /* The base .summary:focus-visible shorthand re-rounds all four corners at
+   * (0,2,0), outranking the bare .summary above, so the focused band squares
+   * its two rail-side corners again and keeps the focus radius on the other
+   * two. */
+  .summary:focus-visible {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+}
+
 /* Phone tap floor (2026-07-30-mobile-session-layout-design.md, decision 4):
  * the summary is the one control that opens a folded run. Disclosure's summary
  * states the same floor, but this row keeps its own declaration because

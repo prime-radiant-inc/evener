@@ -8,7 +8,6 @@ import (
 	"math"
 	"math/rand"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,6 +148,14 @@ type Options struct {
 	// controller, allowing Plan to judge the staged artifact independently of
 	// symlink-repointed launch entrypoints.
 	OwnExecutableDrifted func() bool
+
+	// CheckChannelTip resolves a published channel's current tip commit on this
+	// controller. Ensure's installer fallback uses it on a mutable published
+	// channel (the snapshot channel) so the commit install.sh fetched is
+	// verified against the channel's published metadata instead of being
+	// refused as unverifiable when the tip has moved past this controller.
+	// Nil leaves a moved tip unverified, keeping the strict refusal.
+	CheckChannelTip func(ctx context.Context, channel string) (string, error)
 
 	// DeployArtifactTarget reads the current GOOS/GOARCH of a fixed artifact
 	// supplied through BuildBinary (an operator's -deploy-binary) at plan time,
@@ -462,7 +469,6 @@ type Manager struct {
 	// listener, or that left the old process serving, leaves this set, and the
 	// next Ensure retries it.
 	pendingRestarts map[string]pendingRestartState
-	ownerWitnesses  map[string]selectedOwner
 }
 
 // hubIdentity identifies a running hub from its /api/health body: the version it
@@ -490,43 +496,32 @@ func (h hubIdentity) differentProcessFrom(other hubIdentity) bool {
 	return !h.startedAt.IsZero() && !other.startedAt.IsZero() && !h.startedAt.Equal(other.startedAt)
 }
 
-// pendingRestartState retains a deployment or restart before its first remote
-// write, together with the requested build and the process it must replace.
-// A deployment may not yet have resolved its restart command.
+// pendingRestartState retains a deployment or start before its first remote
+// write or launch, together with the requested build and the process it must
+// replace.
 type pendingRestartState struct {
-	command  string
-	selected *selectedOwner
-	// relaunchTarget pins the executable destination across an ad-hoc drain
-	// and subsequent stopped retries, separately from a deployment write target.
-	relaunchTarget string
-	// nextEnv is the validated replacement environment, separate from the live
-	// predecessor's selected.env. Nil retains legacy predecessor-env semantics.
-	nextEnv         []string
 	replaced        hubIdentity
 	expectedVersion string
 	expectedGitSHA  string
+	channel         string
+	allowChannelTip bool
 	binding         *effectBinding
 	// deployment retains a write whose installed build has not yet been
-	// reconciled, including the interval before a restart command is known.
+	// reconciled.
 	deployment        bool
 	writeAcknowledged bool
-	// installTarget is the canonical destination recorded before the write,
-	// distinct from selected.host.EvenerPath, which may be a launch symlink.
+	// installTarget is the canonical destination recorded before the write.
 	installTarget string
 	restart       bool
 	// inPlaceDispatched records that the remote hub's own restart RPC was
 	// dispatched for this intent. Until verification settles it, ensureOnce may
 	// attach to the restarted hub without running a second SSH restart leg.
 	inPlaceDispatched bool
-	// skipOwnerProbe records that this deployment intentionally skipped SSH
-	// owner-process scraping because the serving hub's launch path matched the
-	// install target, so later repair uses the recorded target directly.
-	skipOwnerProbe bool
-	// start records that this command STARTS a hub where none was serving (the
-	// bootstrap path, which refuses to run while a listener holds the address)
-	// rather than replacing a process. A recovered start has no predecessor to
-	// exclude, so its health verification accepts the expected version alone; a
-	// recovered replacement must still prove it replaced the process it recorded.
+	// start records a pending hub start (the bootstrap path, which refuses to
+	// run while a listener holds the address) rather than replacing a running
+	// process. A recovered start has no predecessor to exclude, so its health
+	// verification accepts the expected version alone; a recovered replacement
+	// must still prove it replaced the process it recorded.
 	start bool
 }
 
@@ -1324,7 +1319,6 @@ func (m *Manager) clearHostCaches(name string) {
 	defer m.mu.Unlock()
 	delete(m.resolvedTargets, name)
 	delete(m.pendingRestarts, name)
-	delete(m.ownerWitnesses, name)
 }
 
 func (m *Manager) currentChannel(name string) *Channel {
@@ -1621,20 +1615,11 @@ func (m *Manager) publishDiscoveredTarget(host hostreg.Host, target string) stri
 func (m *Manager) pendingRestart(name string) pendingRestartState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	pending := m.pendingRestarts[name]
-	pending.nextEnv = slices.Clone(pending.nextEnv)
-	if pending.selected != nil {
-		owner := pending.selected.clone()
-		pending.selected = &owner
-	}
-	return pending
+	return m.pendingRestarts[name]
 }
 
 func (p pendingRestartState) active() bool {
-	// start is retained on its own by RetainStartupRecoveryForOperation: an
-	// ad-hoc hub that crashed after an in-place restart has no selected owner
-	// or command left to record, but the next reconnect must still recover it.
-	return p.selected != nil || p.command != "" || p.deployment || p.start
+	return p.deployment || p.start
 }
 
 // Equal build labels do not prove an interrupted write installed its bytes.
@@ -1658,7 +1643,7 @@ func (p pendingRestartState) completedBy(running hubIdentity, facts Preflight) b
 		(p.start || running.differentProcessFrom(p.replaced))
 }
 
-// A saved command has no authority to install its target or adopt different
+// A pending start has no authority to install its target or adopt different
 // bytes. Check fresh disk facts only after a completed effect could settle.
 func (p pendingRestartState) validateExecutable(name string, facts Preflight) error {
 	if p.active() && !p.deployment && facts.LaunchCheckKnown && facts.Version != "" &&
@@ -1669,13 +1654,19 @@ func (p pendingRestartState) validateExecutable(name string, facts Preflight) er
 	return nil
 }
 
-// Before the first restart command, a fresh probe may fill an unknown predecessor.
-// After a command could have run, only the original identity can prove replacement.
-func (p pendingRestartState) restartPredecessor(running hubIdentity) hubIdentity {
-	if p.command == "" && p.replaced.startedAt.IsZero() {
-		return running
+func (p pendingRestartState) recoveryDeploySpec(checkTip func(context.Context, string) (string, error)) DeployTargetSpec {
+	spec := DeployTargetSpec{
+		ExpectedVersion: p.expectedVersion,
+		ExpectedGitSHA:  p.expectedGitSHA,
+		Channel:         p.channel,
+		AllowChannelTip: p.allowChannelTip,
+		CheckChannelTip: checkTip,
 	}
-	return p.replaced
+	if !p.replaced.startedAt.IsZero() {
+		started := p.replaced.startedAt
+		spec.PredecessorStartedAt = &started
+	}
+	return spec
 }
 
 func (m *Manager) deploymentIntent(restart bool, replaced hubIdentity) pendingRestartState {
@@ -1686,15 +1677,11 @@ func (m *Manager) deploymentIntent(restart bool, replaced hubIdentity) pendingRe
 // Record only once source validation has reached a remote write. Source refusal
 // cannot leave a compatible host waiting for an operation that never began.
 func (m *Manager) deploymentRecorder(name string, intent pendingRestartState) func(string) error {
-	return m.deploymentRecorderWithSpec(name, intent, false)
-}
-
-func (m *Manager) deploymentRecorderWithSpec(name string, intent pendingRestartState, skipOwnerProbe bool) func(string) error {
 	return func(target string) error {
 		if err := m.checkEffectBinding(intent.binding); err != nil {
 			return err
 		}
-		m.recordDeploymentWithSpec(name, intent, target, skipOwnerProbe)
+		m.recordDeployment(name, intent, target)
 		return nil
 	}
 }
@@ -1725,37 +1712,13 @@ func (m *Manager) HasExplicitDeploySource() bool {
 	return m != nil && (strings.TrimSpace(m.opts.BuildSource) != "" || (m.opts.BuildBinary != nil && !m.opts.OwnExecutable))
 }
 
-// recordDeploymentWithSpec records a write at the boundary. A skipOwnerProbe
-// intent carries no selected owner: an in-place restart was requested from the
-// live hub, so inheriting an earlier Ensure owner would make a fallback SSH
-// restart replay stale ownership instead of resolving the running hub afresh.
-func (m *Manager) recordDeploymentWithSpec(name string, intent pendingRestartState, target string, skipOwnerProbe bool) {
+// recordDeployment records a write at the boundary.
+func (m *Manager) recordDeployment(name string, intent pendingRestartState, target string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	previous := m.pendingRestarts[name]
-	if skipOwnerProbe {
-		intent.selected = nil
-		intent.command = ""
-		intent.skipOwnerProbe = true
-	} else {
-		intent.selected = previous.selected
-		if intent.replaced.startedAt.IsZero() && previous.selected != nil && previous.command != "" {
-			intent.replaced, _ = identityFromReport(previous.selected.report)
-		}
-		if intent.restart && previous.selected != nil {
-			intent.command = previous.command
-			intent.start = previous.start
-		}
-	}
 	intent.writeAcknowledged = false
 	intent.installTarget = target
-	// The canonical write destination can differ from the discovered launch
-	// spelling. Recovery must keep addressing the retained selected owner.
-	launch := target
-	if intent.selected != nil {
-		launch = intent.selected.host.EvenerPath
-	}
-	m.resolvedTargets[name] = launch
+	m.resolvedTargets[name] = target
 	m.pendingRestarts[name] = intent
 }
 

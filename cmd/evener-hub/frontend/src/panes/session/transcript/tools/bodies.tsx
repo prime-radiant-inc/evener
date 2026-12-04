@@ -17,23 +17,23 @@ import {
   editBatchDiffText,
   editOperationsOf,
   filePathOf,
+  hasItemFailure,
+  type ItemModel,
+  isInProgressStatus,
   parseArgs,
+  str,
+  TOOL_BODY_MAX_CHARS,
   tailFold,
   tailSlice,
 } from "@evener/appwire-client";
 import { CodeBlock, DiffBlock } from "../../../../widgets";
+import { clipCodePoints } from "../clipCodePoints";
 import type { ToolRenderProps } from "../toolRenderers";
 
 interface OutputBodyProps {
   item: { output?: string };
   live: boolean;
 }
-
-// The one budget for a tool call's expanded body text (issue #4015). The
-// shared bodies here and the descriptors that clip their own body text all
-// read it, so a retune moves the head clip, the tail fold and the shell tail
-// together.
-export const TOOL_BODY_MAX_CHARS = 8000;
 
 // HeadClippedOutputBody mirrors renderer-tools.js's generic cheapToolBody/
 // cheapToolBodyDelta/cheapToolBodyEnd shape (grep/ls/glob): a plain head clip
@@ -81,4 +81,46 @@ export function WriteFileBody({ item }: ToolRenderProps) {
   const output = item.output ?? "";
   if (output === "") return null;
   return <div>{output}</div>;
+}
+
+/** The literal source a settled, successful write_file paints, clipped at the
+ * shared body budget, with the full submitted text kept for Copy. Null where
+ * the body shows only its receipt: still live or running, failed, or no
+ * content argument. An empty source is a real source with no code block. */
+export interface WrittenSource {
+  readonly preview: string;
+  readonly full: string;
+}
+
+export function writtenSource(item: ItemModel, live: boolean): WrittenSource | null {
+  if (live || isInProgressStatus(item.status) || hasItemFailure(item)) {
+    return null;
+  }
+  const content = str(parseArgs(item.argumentsJSON), "content");
+  if (content === undefined) return null;
+  // N code points span at most 2N UTF-16 units, so one unit past that bound
+  // already proves overflow; clipping the whole source would walk every code
+  // point of a huge write to show only the first N.
+  return {
+    preview: clipCodePoints(content.slice(0, 2 * TOOL_BODY_MAX_CHARS + 1), TOOL_BODY_MAX_CHARS),
+    full: content,
+  };
+}
+
+// WriteFileSourceBody renders a settled success's literal args.content, never
+// disk, with the recorded result beneath it. Missing or unsettled input keeps
+// the receipt body; empty source is marked; over-budget source clips visibly.
+export function WriteFileSourceBody({ item, live }: ToolRenderProps) {
+  const source = writtenSource(item, live);
+  if (source === null) return <WriteFileBody item={item} live={live} />;
+  return (
+    <>
+      {source.full === "" ? (
+        <div data-empty-source="">Empty file</div>
+      ) : (
+        <CodeBlock text={source.preview} copyText={source.full} copyLabel="Copy source" fold={false} />
+      )}
+      <WriteFileBody item={item} live={live} />
+    </>
+  );
 }

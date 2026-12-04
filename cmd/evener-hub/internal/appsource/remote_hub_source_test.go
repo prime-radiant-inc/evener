@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/appitempaging"
 )
 
 type remoteCall struct {
@@ -424,6 +425,68 @@ func TestRemoteHubSourceListTurns(t *testing.T) {
 	if resp.NextCursor != "next" {
 		t.Fatalf("NextCursor = %q, want next", resp.NextCursor)
 	}
+}
+
+// A peer's window cursors bind the ref the window request named — the ref it
+// was forwarded, which for a cleared thread is the workspace ref the client
+// keeps. The controller translates them to and from its own ref for that same
+// thread, so a continuation survives the hop even though the peer serves the
+// replacement's journal.
+func TestRemoteHubSourceListTurnsTranslatesReplacementCursors(t *testing.T) {
+	const preClearThreadID = "02wMz5Txv1C3Hut0M8GCeB"
+	const replacementThreadID = "02wMz5Txv1C3Hut0M8GCeC"
+	controllerRef := appwire.Ref{SourceID: "host", ThreadID: preClearThreadID}.String()
+	peerRef := appwire.Ref{SourceID: "local", ThreadID: preClearThreadID}.String()
+	window := &appwire.ThreadTurnWindow{Latest: 5}
+	source, _ := newScriptedRemote(t, "host", func(_ string, raw json.RawMessage) scriptedReply {
+		var remote appwire.ThreadTurnsListParams
+		if err := json.Unmarshal(raw, &remote); err != nil {
+			t.Fatalf("decode remote params: %v", err)
+		}
+		if remote.Cursor != "" {
+			if _, _, _, err := appitempaging.DecodeWindowCursorForRef(remote.Cursor, peerRef); err != nil {
+				t.Errorf("forwarded cursor = %q, want the forwarded workspace ref %q: %v", remote.Cursor, peerRef, err)
+			}
+		}
+		return scriptedReply{result: appwire.ThreadTurnsListResponse{Window: &appwire.ThreadWindowResult{
+			ContinuationCursor: replacementWindowCursor(t, peerRef),
+		}}}
+	})
+
+	first, err := source.ListTurns(context.Background(), appwire.ThreadTurnsListParams{
+		Ref: "host:" + preClearThreadID, ThreadID: replacementThreadID, TurnWindow: window,
+	})
+	if err != nil {
+		t.Fatalf("ListTurns: %v", err)
+	}
+	if first.Window == nil || first.Window.ContinuationCursor == "" {
+		t.Fatalf("first page window = %+v, want a continuation", first.Window)
+	}
+	if _, _, _, err := appitempaging.DecodeWindowCursorForRef(first.Window.ContinuationCursor, controllerRef); err != nil {
+		t.Fatalf("controller cursor = %q, want the controller's own ref %q: %v", first.Window.ContinuationCursor, controllerRef, err)
+	}
+	if _, err := source.ListTurns(context.Background(), appwire.ThreadTurnsListParams{
+		Ref: "host:" + preClearThreadID, ThreadID: replacementThreadID, TurnWindow: window,
+		Cursor: first.Window.ContinuationCursor,
+	}); err != nil {
+		t.Fatalf("ListTurns continuation: %v", err)
+	}
+}
+
+func replacementWindowCursor(t *testing.T, threadRef string) string {
+	t.Helper()
+	cursor, err := appitempaging.EncodeWindowCursor(
+		appitempaging.CursorIdentity{ThreadRef: threadRef, Incarnation: "peer-incarnation", ProjectionVersion: appitempaging.TranscriptItemProjectionVersion},
+		appitempaging.WindowCursorDirectionBackward,
+		appitempaging.WindowCursor{
+			AnchorTurnID: "turn_2", Position: appwire.ThreadItemPosition{Entry: 2}, ItemVersion: 1,
+			ResumeWindow: &appwire.ThreadTurnWindow{Before: &appwire.ThreadTurnBoundary{TurnID: "turn_2", Limit: 18}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("encode cursor: %v", err)
+	}
+	return cursor
 }
 
 func TestRemoteHubSourceListModels(t *testing.T) {

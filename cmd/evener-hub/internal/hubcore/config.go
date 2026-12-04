@@ -10,14 +10,13 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
-	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -356,17 +355,4 @@ type ResumeRequest struct {
 	// context too, and a deliberate stop must still reap the child. Nil when the
 	// launcher has no caller context to offer.
 	Caller context.Context
-}
-
-// DaemonTarget is the daemon a rendezvous entry names, as the process verifier
-// wants it: the session id (the thread id for an entry that carries none),
-// the state directory whose API log the daemon holds, and the start the
-// process must not postdate.
-func DaemonTarget(entry rendezvous.Entry) daemonprocess.Target {
-	return daemonprocess.Target{
-		PID:       entry.PID,
-		SessionID: envvars.FirstNonEmpty(entry.SessionID, entry.ThreadID),
-		StateDir:  entry.StateDir,
-		StartedAt: entry.StartedAt,
-	}
 }

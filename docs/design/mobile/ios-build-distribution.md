@@ -61,8 +61,9 @@ against their actual services separately from custom-scheme launch checks.
 ### iPhone Duo layout
 
 The hosted workspace adapts its Board and reading column to the available
-space. On Duo, the native stack places actions in the system edge bar when the
-status area moves to the side. See the [Duo layout guide](iphone-duo.md).
+space. On Duo, the native edge rail anchors the workspace actions in the
+reserved side gutter when the status area moves to the side. See the
+[Duo layout guide](iphone-duo.md).
 
 Simulator qualification uses the `iPhone Duo` device type on the iOS 27.1
 runtime, captures the outer display, the empty split and an open conversation,

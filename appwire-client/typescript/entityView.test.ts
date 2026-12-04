@@ -208,13 +208,21 @@ test("a delegate lookup follows the parent chain down any depth and stops at a g
   expect(findEntityView(gapped, "delegate", "dlg_orphan", "local:child-a")).toBeUndefined();
 });
 
-test("a nested delegate whose parent is not listed belongs to the viewed session", () => {
+test("a nested delegate whose parent is not listed belongs to the viewed session only when activity identifies that subagent", () => {
   // A subagent's thread lists its subtree; its top rows name its own delegate,
   // which its list does not hold, as their parent.
   const top = { ...liveDelegate("dlg_b", 2, "local:child-b"), parentDelegateId: "dlg_self" };
-  const view = liveView([top]);
+  const view = buildEntityView({
+    sessionRef: "local:s",
+    sessionDelegateId: "dlg_self",
+    delegates: [top],
+    turns: [],
+    stale: false,
+    ended: false,
+  });
 
   expect(findEntityView(view, "delegate", "dlg_b", "local:s")).toMatchObject({ ownerRef: "local:s" });
+  expect(findEntityView(liveView([top]), "delegate", "dlg_b", "local:s")).toBeUndefined();
 });
 
 test("a nested tree row keeps its name when the stable row for it is older", () => {
@@ -228,6 +236,96 @@ test("a nested tree row keeps its name when the stable row for it is older", () 
   const entity = findEntityView(view, "delegate", "dlg_b", "local:child-a");
   expect(entity).toMatchObject({ kind: "delegate", name: "named nested", ownerRef: "local:child-a" });
   expect(delegateSource(entity as DelegateEntityView)).toBe("tree");
+});
+
+test("a running nested diagnostics row keeps its activity parent when its settled parent is omitted from delegates[]", () => {
+  const settledParent = { ...delegate("dlg_a", 2), childRef: "local:child-a", terminal: true };
+  const retainedNested = {
+    ...delegate("dlg_b", 5),
+    ownerRef: "local:child-a",
+    parentDelegateId: "dlg_a",
+    name: "named nested",
+    runGeneration: 2,
+    terminal: false,
+  };
+  const olderLive = { ...liveDelegate("dlg_b", 4, "local:tree-dlg_b"), parentDelegateId: "dlg_a", runGeneration: 2 };
+  const newerLive = { ...liveDelegate("dlg_b", 6, "local:tree-dlg_b"), parentDelegateId: "dlg_a", runGeneration: 2 };
+  const tree = treeWithEntries([
+    { kind: "delegate", delegate: settledParent },
+    { kind: "delegate", delegate: retainedNested },
+  ]);
+
+  // Older diagnostics row must still lose preferActivityDelegate and keep the tree row + owner.
+  const olderView = liveView([olderLive], tree);
+  const fromTree = findEntityView(olderView, "delegate", "dlg_b", "local:s");
+  expect(fromTree).toMatchObject({ kind: "delegate", name: "named nested", ownerRef: "local:child-a" });
+  expect(delegateSource(fromTree as DelegateEntityView)).toBe("tree");
+  expect(entityOpenTarget(fromTree!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+
+  // Newer diagnostics row must carry the parent owner and immutable name instead of falling back to local:s.
+  const newerView = liveView([newerLive], tree);
+  const fromLive = findEntityView(newerView, "delegate", "dlg_b", "local:s");
+  expect(fromLive).toMatchObject({
+    kind: "delegate",
+    name: "named nested",
+    ownerRef: "local:child-a",
+    stable: newerLive,
+  });
+  expect(delegateSource(fromLive as DelegateEntityView)).toBe("live");
+  expect(entityOpenTarget(fromLive!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+
+  // Even before the settled parent page loads, the nested activity row's own ownerRef is preserved.
+  const partialTree = treeWithEntries([{ kind: "delegate", delegate: retainedNested }]);
+  const partialView = liveView([newerLive], partialTree);
+  const partialEntity = partialView.get(
+    activityNodeID({ kind: "delegate", delegateId: "dlg_b", childRef: "local:tree-dlg_b" }),
+  );
+  expect(partialEntity).toMatchObject({ kind: "delegate", name: "named nested", ownerRef: "local:child-a" });
+  expect(entityOpenTarget(partialEntity!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+
+  // A newly woken nested delegate whose settled parent is already in the tree also resolves under that parent.
+  const parentOnlyTree = treeWithEntries([{ kind: "delegate", delegate: settledParent }]);
+  const parentOnlyView = liveView([newerLive], parentOnlyTree);
+  const wokenEntity = findEntityView(parentOnlyView, "delegate", "dlg_b", "local:s");
+  expect(wokenEntity).toMatchObject({ kind: "delegate", ownerRef: "local:child-a", stable: newerLive });
+  expect(entityOpenTarget(wokenEntity!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+
+  // When no activity context or root session has loaded the settled parent or
+  // nested child yet, leave the nested row unresolved rather than attaching it
+  // to the workspace root.
+  const unloadedRootView = buildEntityView({
+    sessionRef: "local:s",
+    tree: treeWithEntries([]),
+    delegates: [newerLive],
+    turns: [],
+    stale: false,
+    ended: false,
+  });
+  expect(findEntityView(unloadedRootView, "delegate", "dlg_b", "local:s")).toBeUndefined();
+
+  // When activity context identifies a viewed subagent, its own direct children
+  // fall back to the viewed session while deeper unresolved delegates stay omitted.
+  const directUnderSubagent = {
+    ...liveDelegate("dlg_direct", 2, "local:child-direct"),
+    parentDelegateId: "dlg_self",
+  };
+  const deeperUnderSubagent = {
+    ...liveDelegate("dlg_deeper", 2, "local:child-deeper"),
+    parentDelegateId: "dlg_settled_child",
+  };
+  const subagentView = buildEntityView({
+    sessionRef: "local:subagent",
+    sessionDelegateId: "dlg_self",
+    tree: treeWithEntries([]),
+    delegates: [directUnderSubagent, deeperUnderSubagent],
+    turns: [],
+    stale: false,
+    ended: false,
+  });
+  expect(findEntityView(subagentView, "delegate", "dlg_direct", "local:subagent")).toMatchObject({
+    ownerRef: "local:subagent",
+  });
+  expect(findEntityView(subagentView, "delegate", "dlg_deeper", "local:subagent")).toBeUndefined();
 });
 
 test("live update and retained row reconcile by qualified identity with one action target", () => {
@@ -533,3 +631,19 @@ test.each([
     }
   },
 );
+
+test("watchFoldKey rotates on a body version bump behind an unchanged outline summary", () => {
+  const before = item({ version: 2, output: "", raw: undefined });
+  const bumped = item({ version: 3, output: "", raw: undefined });
+
+  expect(watchFoldKey([turn([bumped])])).not.toBe(watchFoldKey([turn([before])]));
+});
+
+test("watchFoldKey rotates when outlineMeta.watchRecords changes", () => {
+  const record = { id: "watch_x", state: "watching", deliveries: 1 };
+  const before = item({ raw: undefined, output: "", outlineMeta: { watchRecords: [record] } });
+  const changed = item({ raw: undefined, output: "", outlineMeta: { watchRecords: [{ ...record, deliveries: 2 }] } });
+
+  expect(watchFoldKey([turn([changed])])).not.toBe(watchFoldKey([turn([before])]));
+  expect(watchFoldKey([turn([{ ...changed }])])).toBe(watchFoldKey([turn([changed])]));
+});

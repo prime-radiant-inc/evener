@@ -40,7 +40,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/appserver"
-	"primeradiant.com/evener/internal/hubendpoint"
 )
 
 // errPlanHandlerAbsent marks a running-state probe refused because the remote
@@ -76,6 +75,7 @@ var planNoTokenTerminal = map[string]bool{
 	appwire.HostPlanReasonHandlerAbsent:             false,
 	appwire.HostPlanReasonEndpointMigration:         false,
 	appwire.HostPlanReasonRemnantOpen:               false,
+	appwire.HostPlanReasonTargetPathMismatch:        false,
 	appwire.HostPlanReasonControllerRestartRequired: false,
 	appwire.HostPlanReasonControllerDirty:           true,
 	appwire.HostPlanReasonDeployDisabled:            true,
@@ -86,12 +86,12 @@ var planNoTokenTerminal = map[string]bool{
 }
 
 func planNoToken(reason, message string, attached bool, remnantID string) (appwire.HostPlanResult, error) {
-	return planNoTokenWithDiagnostic(reason, message, "", attached, remnantID, nil)
+	return planNoTokenWithDiagnostic(reason, message, "", attached, remnantID)
 }
 
 // planNoTokenWithDiagnostic builds §10's no-token arm alongside its structured
 // classification when reason belongs to the closed diagnostic vocabulary.
-func planNoTokenWithDiagnostic(reason, message, detail string, attached bool, remnantID string, heal *appwire.HostHealAction) (appwire.HostPlanResult, error) {
+func planNoTokenWithDiagnostic(reason, message, detail string, attached bool, remnantID string) (appwire.HostPlanResult, error) {
 	terminal, known := planNoTokenTerminal[reason]
 	if !known {
 		return appwire.HostPlanResult{}, fmt.Errorf("hub: %q is not a plan no-token reason", reason)
@@ -112,16 +112,17 @@ func planNoTokenWithDiagnostic(reason, message, detail string, attached bool, re
 		},
 		Terminal:   terminal,
 		RemnantID:  remnantID,
-		Diagnostic: hostPlanDiagnostic(reason, message, detail, heal),
+		Diagnostic: hostPlanDiagnostic(reason, message, detail),
 	}}, nil
 }
 
 // hostPlanDiagnostic maps a no-token reason onto the closed diagnostic
-// vocabulary. Reasons outside that set carry no diagnostic unless an explicit
-// target-missing-prereq edit-host heal was attached.
-func hostPlanDiagnostic(reason, summary, detail string, heal *appwire.HostHealAction) *appwire.HostDiagnostic {
+// vocabulary. Reasons outside that set carry no diagnostic.
+func hostPlanDiagnostic(reason, summary, detail string) *appwire.HostDiagnostic {
 	code := ""
 	switch reason {
+	case appwire.HostPlanReasonTargetPathMismatch:
+		code = appwire.HostDiagnosticCodeEvenerPathMismatch
 	case appwire.HostPlanReasonControllerRestartRequired:
 		code = appwire.HostDiagnosticCodeControllerRestartRequired
 	case appwire.HostPlanReasonEndpointMigration, appwire.HostPlanReasonHandlerAbsent:
@@ -133,9 +134,6 @@ func hostPlanDiagnostic(reason, summary, detail string, heal *appwire.HostHealAc
 	case appwire.HostPlanReasonControllerDirty:
 		code = appwire.HostDiagnosticCodeControllerDirty
 	case appwire.HostPlanReasonTargetMissingPrereq:
-		if heal == nil {
-			return nil
-		}
 		code = appwire.HostDiagnosticCodeInvalidHostConfig
 	default:
 		return nil
@@ -143,7 +141,7 @@ func hostPlanDiagnostic(reason, summary, detail string, heal *appwire.HostHealAc
 	if detail == "" {
 		detail = summary
 	}
-	return &appwire.HostDiagnostic{Code: code, Summary: summary, Detail: detail, Heal: heal}
+	return &appwire.HostDiagnostic{Code: code, Summary: summary, Detail: detail}
 }
 
 // hostEntryFingerprint is §3's host-own-entry fingerprint for one effective
@@ -317,19 +315,13 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 
 	// §6 step 1: refresh the facts with no gate held, on the attached channel.
 	if !attached {
-		if !params.AllowLegacyUpgrade {
-			if diagnostic := m.retainedAttachDiagnostic(entry); diagnostic != nil && diagnostic.Code == appwire.HostDiagnosticCodeOldRemoteBinary {
-				return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
-					fmt.Sprintf("host %q's last attach failed because its binary predates managed endpoints; plan a legacy SSH upgrade to migrate it", name),
-					diagnostic.Detail, false, "", &appwire.HostHealAction{Kind: appwire.HostHealKindUpgradeLegacyBinary})
-			}
-			return planNoToken(appwire.HostPlanReasonUnattached,
-				fmt.Sprintf("host %q is not attached; connect it and plan again", name), false, "")
+		if diagnostic := m.retainedAttachDiagnostic(entry); diagnostic != nil && diagnostic.Code == appwire.HostDiagnosticCodeOldRemoteBinary {
+			return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
+				fmt.Sprintf("host %q's last attach failed because its binary predates managed endpoints; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host, then connect and plan again", name),
+				diagnostic.Detail, false, "")
 		}
-		// Legacy upgrade gate: a detached pre-endpoint host may be healed only
-		// when the caller explicitly opted in. The channel-free SSH preflight
-		// runs under the held gate, matching the execution path.
-		return m.planLegacySSHUpgrade(ctx, name, entry, sequenceBefore, false)
+		return planNoToken(appwire.HostPlanReasonUnattached,
+			fmt.Sprintf("host %q is not attached; connect it and plan again", name), false, "")
 	}
 	if m.cfg.planFacts == nil {
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
@@ -338,12 +330,17 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 	facts, err := m.cfg.planFacts(ctx, entry)
 	if err != nil {
 		if errors.Is(err, sshconn.ErrEndpointMigration) {
-			if params.AllowLegacyUpgrade {
-				return m.planLegacySSHUpgrade(ctx, name, entry, sequenceBefore, true)
+			// A dangling or stale configured evener_path symlink can fail
+			// preflight with ErrEndpointMigration while the attached hub itself
+			// is modern and running from an intact installation (or from that
+			// now-dangling launcher). Check the live running probe before
+			// reporting an old remote binary.
+			if driftRes, drifted, driftErr := m.probeAttachedPathMismatch(ctx, name, entry, true); driftErr != nil || drifted {
+				return driftRes, driftErr
 			}
 			return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
-				fmt.Sprintf("host %q runs an older binary that predates managed endpoints; plan a legacy SSH upgrade to migrate it", name),
-				err.Error(), attached, "", &appwire.HostHealAction{Kind: appwire.HostHealKindUpgradeLegacyBinary})
+				fmt.Sprintf("host %q runs an older binary that predates managed endpoints; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host, then plan again", name),
+				err.Error(), attached, "")
 		}
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
 			fmt.Sprintf("refreshing host %q's preflight facts failed: %v", name, err), attached, "")
@@ -353,12 +350,13 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 	}
 	target, err := sshconn.DeployRunTargetFor(entry, facts.Home)
 	if err != nil {
-		var heal *appwire.HostHealAction
 		if errors.Is(err, sshconn.ErrRunTargetUnservable) {
-			heal = &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
+			if driftRes, drifted, driftErr := m.probeAttachedPathMismatch(ctx, name, entry, false); driftErr != nil || drifted {
+				return driftRes, driftErr
+			}
 		}
 		return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetMissingPrereq,
-			fmt.Sprintf("host %q: %v", name, err), err.Error(), attached, "", heal)
+			fmt.Sprintf("host %q: %v", name, err), err.Error(), attached, "")
 	}
 
 	// §6 step 2's gate acquisition, after the ungated refresh. The hold spans
@@ -409,7 +407,6 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 		target:         target,
 		epoch:          epoch,
 		sequenceBefore: sequenceBefore,
-		allowLegacy:    params.AllowLegacyUpgrade,
 		// The attachment state the gate resolved, never the pre-gate read: the
 		// planned response and every under-gate refusal report what holds at the
 		// fence. (The early `!attachedNow` return below means this is always a
@@ -434,23 +431,33 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planMintInputs) (appwire.HostPlanResult, error) {
 	if m.cfg.planProbe == nil {
 		return planNoTokenWithDiagnostic(appwire.HostPlanReasonHandlerAbsent,
-			fmt.Sprintf("host %q's hub does not serve the deploy pipeline's running probe yet, so nothing could be probed; upgrade the host's build before planning", name),
-			"", in.attached, "", nil)
+			fmt.Sprintf("host %q's hub does not serve the deploy pipeline's running probe yet; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host before planning", name),
+			"", in.attached, "")
 	}
 	probe, err := m.cfg.planProbe(ctx, in.entry, in.client, appwire.FencingEpoch{BootID: in.epoch.BootID, OpSeq: in.epoch.OpSeq})
 	if err != nil {
 		if errors.Is(err, errPlanHandlerAbsent) {
-			return m.planLegacyOrHandlerAbsent(ctx, name, in,
-				fmt.Sprintf("host %q's hub predates the deploy pipeline's running probe: %v", name, err), err.Error())
+			return planNoTokenWithDiagnostic(appwire.HostPlanReasonHandlerAbsent,
+				fmt.Sprintf("host %q's hub predates the deploy pipeline's running probe; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host before planning", name),
+				err.Error(), in.attached, "")
 		}
 		return planNoToken(appwire.HostPlanReasonProbeFailed,
 			fmt.Sprintf("probing host %q's running state failed: %v", name, err), in.attached, "")
 	}
+	if mismatchRes, mismatched, mismatchErr := m.checkProbePathMismatch(ctx, name, in.entry, probe, in.attached); mismatchErr != nil || mismatched {
+		return mismatchRes, mismatchErr
+	}
 	in.probe = probe
 	canPush := m.willPushTarget(in.facts.OS, in.facts.Arch)
-	if target, err := resolvedDeployTarget(in.entry, in.facts.Home, launchPathForDeployTarget(canPush, runningLaunchPath(probe))); err == nil {
-		in.target = target
+	target, targetErr := m.resolveDeployTargetForHost(ctx, in.entry, in.facts.Home, probe, canPush)
+	if targetErr != nil {
+		if errors.Is(targetErr, errTargetPathMismatch) {
+			return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch, targetErr.Error(), "", in.attached, "")
+		}
+		return planNoToken(appwire.HostPlanReasonRefreshFailed,
+			fmt.Sprintf("resolving host %q's deploy target failed: %v", name, targetErr), in.attached, "")
 	}
+	in.target = target
 	strategy, refusal, err := m.chooseAttachedStrategy(ctx, in, canPush)
 	if err != nil {
 		return appwire.HostPlanResult{}, err
@@ -458,19 +465,144 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 	if refusal != nil {
 		return *refusal, nil
 	}
+	if strategy.restartFollows && !probeSupportsInPlaceRestart(probe) {
+		return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
+			fmt.Sprintf("host %q runs an older hub build that does not support in-place restart; upgrade the selected remote installation (for example with install.sh) and restart any running hub on that host, then plan again", name),
+			"", in.attached, "")
+	}
+	if strategy.restartFollows && !m.deployTargetMatchesRunning(ctx, in.entry, in.target, probe) {
+		return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch,
+			fmt.Sprintf("host %q is running a hub from %q, which deploy target %q cannot update in place; update evener_path in Host Settings or stop the running hub before deploying",
+				name, runningLaunchPath(probe), in.target),
+			"", in.attached, "")
+	}
 	in.strategy = strategy
 	return m.mintPlannedToken(name, in)
 }
 
-// planLegacyOrHandlerAbsent handles a remote that cannot serve the running
-// probe: mint the legacy upgrade when explicitly admitted, or refuse with the
-// upgrade-legacy-binary heal.
-func (m *hubHostManager) planLegacyOrHandlerAbsent(ctx context.Context, name string, in planMintInputs, summary, detail string) (appwire.HostPlanResult, error) {
-	if in.allowLegacy {
-		return m.mintLegacyUpgrade(ctx, name, in)
+func targetPathMismatchResult(name string, entry hostreg.Host, running string, attached bool) (appwire.HostPlanResult, error) {
+	message := fmt.Sprintf("host %q is running a hub from %q, but its configured evener_path is %q; update evener_path in Host Settings or stop the running hub before deploying",
+		name, running, entry.EvenerPath)
+	return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch,
+		message, "", attached, "")
+}
+
+// probeAttachedRuntime runs a best-effort gated running probe on an attached
+// host before Plan returns an earlier refusal (such as ErrEndpointMigration or
+// ErrRunTargetUnservable). Any probe absence, busy gate, or probe failure
+// reports ok=false so the caller's primary refusal remains intact.
+func (m *hubHostManager) probeAttachedRuntime(ctx context.Context, name string, entry hostreg.Host) (hubcore.HostRuntimeProbe, bool) {
+	if strings.TrimSpace(entry.EvenerPath) == "" || m.cfg.planProbe == nil {
+		return hubcore.HostRuntimeProbe{}, false
 	}
-	return planNoTokenWithDiagnostic(appwire.HostPlanReasonHandlerAbsent, summary, detail, in.attached, "",
-		&appwire.HostHealAction{Kind: appwire.HostHealKindUpgradeLegacyBinary})
+	release, err := m.acquireHostGate(name, hostops.Holder{Kind: hostops.HolderPlan})
+	if err != nil {
+		return hubcore.HostRuntimeProbe{}, false
+	}
+	defer release()
+	if !m.cfg.hosts.SameRegistration(name, entry) {
+		return hubcore.HostRuntimeProbe{}, false
+	}
+	client, attachedNow := m.attachedClient(entry)
+	if !attachedNow {
+		return hubcore.HostRuntimeProbe{}, false
+	}
+	epoch, epochErr := m.persistProbeEpoch(entry)
+	if epochErr != nil && !hostops.RenameLanded(epochErr) {
+		return hubcore.HostRuntimeProbe{}, false
+	}
+	defer m.dropProbeEpoch(name, epoch)
+	probe, probeErr := m.cfg.planProbe(ctx, entry, client, appwire.FencingEpoch{BootID: epoch.BootID, OpSeq: epoch.OpSeq})
+	if probeErr != nil {
+		return hubcore.HostRuntimeProbe{}, false
+	}
+	return probe, true
+}
+
+// probeAttachedPathMismatch checks whether an attached host whose preflight or
+// configured target failed early is actually running a probe-capable hub from
+// another path (for example a dangling symlink or custom-named evener_path).
+// When checkDanglingLauncher is true (before returning ErrEndpointMigration),
+// it also confirms whether a modern hub's own configured launchPath became a
+// dangling symlink (leaving resolvedLaunchPath empty) so Plan surfaces an
+// evener_path mismatch instead of reporting an old remote binary.
+func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name string, entry hostreg.Host, checkDanglingLauncher bool) (appwire.HostPlanResult, bool, error) {
+	probe, ok := m.probeAttachedRuntime(ctx, name, entry)
+	if !ok {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	if res, mismatched, err := m.checkProbePathMismatch(ctx, name, entry, probe, true); err != nil || mismatched {
+		return res, mismatched, err
+	}
+	if checkDanglingLauncher && strings.TrimSpace(probe.ResolvedLaunchPath) == "" && m.cfg.resolveRemotePath != nil {
+		configured := strings.TrimSpace(entry.EvenerPath)
+		if configured != "" && strings.TrimSpace(probe.LaunchPath) != "" {
+			if _, resolveErr := m.resolveRemotePathWithTimeout(ctx, entry, configured); errors.Is(resolveErr, sshconn.ErrRemotePathMissing) {
+				res, err := planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch,
+					fmt.Sprintf("host %q's configured launcher %q is dangling while the hub is still running; restore the launcher target or update evener_path in Host Settings",
+						name, entry.EvenerPath),
+					"", true, "")
+				return res, true, err
+			}
+		}
+	}
+	return appwire.HostPlanResult{}, false, nil
+}
+
+// checkProbePathMismatch compares entry.EvenerPath against the running hub's
+// reported resolvedLaunchPath and returns a target-path-mismatch refusal when
+// they point to different installations.
+func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string, entry hostreg.Host, probe hubcore.HostRuntimeProbe, attached bool) (appwire.HostPlanResult, bool, error) {
+	resolved := strings.TrimSpace(probe.ResolvedLaunchPath)
+	if strings.TrimSpace(entry.EvenerPath) == "" || resolved == "" {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	if !m.runningPathMismatch(ctx, entry, resolved) {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	running := runningLaunchPath(probe)
+	if running == "" || sameCleanPath(running, strings.TrimSpace(entry.EvenerPath)) {
+		running = resolved
+	}
+	res, err := targetPathMismatchResult(name, entry, running, attached)
+	return res, true, err
+}
+
+func sameCleanPath(a, b string) bool {
+	return path.Clean(a) == path.Clean(b)
+}
+
+func (m *hubHostManager) resolveRemotePathWithTimeout(ctx context.Context, entry hostreg.Host, p string) (string, error) {
+	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+	defer cancel()
+	return m.cfg.resolveRemotePath(resolveCtx, entry, p)
+}
+
+// runningPathMismatch reports whether entry.EvenerPath points to a different
+// installation than the running hub's canonical executable.
+// Transport or parse errors from path canonicalization prove nothing about the
+// filesystem and skip the comparison; ErrRemotePathMissing proves the
+// configured path does not exist while a real hub binary is running.
+func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.Host, resolved string) bool {
+	configured := strings.TrimSpace(entry.EvenerPath)
+	resolved = strings.TrimSpace(resolved)
+	if configured == "" || resolved == "" {
+		return false
+	}
+	canonical := configured
+	missing := false
+	if m.cfg.resolveRemotePath != nil {
+		got, err := m.resolveRemotePathWithTimeout(ctx, entry, entry.EvenerPath)
+		if err == nil && strings.TrimSpace(got) != "" {
+			canonical = strings.TrimSpace(got)
+		} else if err != nil {
+			if !errors.Is(err, sshconn.ErrRemotePathMissing) {
+				return false
+			}
+			missing = true
+		}
+	}
+	return missing || !sameCleanPath(canonical, resolved)
 }
 
 func (m *hubHostManager) deployDisabledNow() bool {
@@ -512,7 +644,7 @@ func (m *hubHostManager) planExplicitSourceRefusal(name, goos, goarch string, at
 func planControllerRestartRequired(attached bool) (appwire.HostPlanResult, error) {
 	return planNoTokenWithDiagnostic(appwire.HostPlanReasonControllerRestartRequired,
 		"this controller's executable changed on disk since it started, so it cannot vouch for the build it would deploy; restart the controller and plan again",
-		"", attached, "", &appwire.HostHealAction{Kind: appwire.HostHealKindRestartController})
+		"", attached, "")
 }
 
 func (m *hubHostManager) retainedAttachDiagnostic(entry hostreg.Host) *appwire.HostDiagnostic {
@@ -539,10 +671,19 @@ func launchPathForDeployTarget(canPush bool, launchPath string) string {
 	if lp == "" {
 		return ""
 	}
-	if !canPush && strings.HasSuffix(path.Clean(lp), "/share/evener/bin/evener") {
-		return ""
+	if !canPush {
+		if _, isManagedBacking := sshconn.ManagedBackingLauncher(lp); isManagedBacking {
+			return ""
+		}
 	}
 	return lp
+}
+
+// probeSupportsInPlaceRestart reports whether the attached running hub probe
+// carries both restart capability and launch-path evidence required to invoke
+// in-place evener/hub/restart over AppWire after deploying.
+func probeSupportsInPlaceRestart(probe hubcore.HostRuntimeProbe) bool {
+	return probe.RestartSupported && runningLaunchPath(probe) != ""
 }
 
 // runningLaunchPath is the remote hub's observed invocation path, preferring
@@ -571,13 +712,82 @@ func resolvedDeployTarget(entry hostreg.Host, home, runningLaunchPath string) (s
 	return sshconn.DeployRunTargetFor(entry, home)
 }
 
-// inPlaceTargetMatches reports whether an in-place operation (or pre-write
-// owner-probe skip) acts on the same executable that targetPath selects. It
-// requires both a positively identified target and positive evidence from the
-// serving hub's reported launch path: when either is absent (for example an
-// older hub omitting launch paths, or an unset evener_path whose serving
-// launch basename is not installable), it returns false so deploy and restart
-// preserve SSH PATH discovery and ownership checks.
+// resolveManagedBackingLauncher verifies the sibling managed launcher symlink
+// (<prefix>/bin/evener) when an unset-evener_path cross-platform host is
+// running directly from its managed backing binary
+// (<prefix>/share/evener/bin/evener). Returning (launcher, true, nil) lets Plan
+// bind that launcher and Deploy pass it explicitly to install.sh so SSH PATH
+// discovery never overwrites a different binary; a missing or diverged launcher
+// returns errTargetPathMismatch before any write runs.
+func (m *hubHostManager) resolveManagedBackingLauncher(ctx context.Context, entry hostreg.Host, probe hubcore.HostRuntimeProbe) (string, bool, error) {
+	if strings.TrimSpace(entry.EvenerPath) != "" || m.cfg.resolveRemotePath == nil {
+		return "", false, nil
+	}
+	lp := runningLaunchPath(probe)
+	if lp == "" {
+		return "", false, nil
+	}
+	launcher, isManagedBacking := sshconn.ManagedBackingLauncher(lp)
+	if !isManagedBacking {
+		return "", false, nil
+	}
+	servingCanonical := strings.TrimSpace(probe.ResolvedLaunchPath)
+	if servingCanonical == "" {
+		got, err := m.resolveRemotePathWithTimeout(ctx, entry, lp)
+		if errors.Is(err, sshconn.ErrRemotePathMissing) {
+			return "", false, fmt.Errorf("%w: host %q's running backing binary %q could not be resolved on disk; update evener_path in Host Settings or stop the running hub before deploying",
+				errTargetPathMismatch, entry.Name, lp)
+		}
+		if err != nil {
+			return "", false, err
+		}
+		servingCanonical = strings.TrimSpace(got)
+	}
+	launcherCanonical, err := m.resolveRemotePathWithTimeout(ctx, entry, launcher)
+	if errors.Is(err, sshconn.ErrRemotePathMissing) {
+		return "", false, fmt.Errorf("%w: host %q is running from %q, and managed launcher %q does not exist; update evener_path in Host Settings or stop the running hub before deploying",
+			errTargetPathMismatch, entry.Name, lp, launcher)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	launcherCanonical = strings.TrimSpace(launcherCanonical)
+	if launcherCanonical == "" || servingCanonical == "" || !sameCleanPath(launcherCanonical, servingCanonical) {
+		return "", false, fmt.Errorf("%w: host %q is running from %q, but managed launcher %q resolves to %q; update evener_path in Host Settings or stop the running hub before deploying",
+			errTargetPathMismatch, entry.Name, servingCanonical, launcher, launcherCanonical)
+	}
+	return launcher, true, nil
+}
+
+// resolveDeployTargetForHost resolves the install target consistently across
+// Plan and Deploy admission, verifying the managed launcher symlink when a
+// cross-platform host with unset evener_path runs from a managed backing binary.
+func (m *hubHostManager) resolveDeployTargetForHost(ctx context.Context, entry hostreg.Host, home string, probe hubcore.HostRuntimeProbe, canPush bool) (string, error) {
+	if !canPush && strings.TrimSpace(entry.EvenerPath) == "" {
+		launcher, verified, err := m.resolveManagedBackingLauncher(ctx, entry, probe)
+		if err != nil {
+			return "", err
+		}
+		if verified {
+			return launcher, nil
+		}
+	}
+	return resolvedDeployTarget(entry, home, launchPathForDeployTarget(canPush, runningLaunchPath(probe)))
+}
+
+// deployTargetMatchesRunning reports whether updating targetPath updates the
+// executable currently serving the attached remote hub so in-place
+// evener/hub/restart will exec the newly installed build.
+func (m *hubHostManager) deployTargetMatchesRunning(ctx context.Context, entry hostreg.Host, targetPath string, probe hubcore.HostRuntimeProbe) bool {
+	return m.inPlaceTargetMatches(ctx, entry, targetPath, probe.LaunchPath, probe.ResolvedLaunchPath)
+}
+
+// inPlaceTargetMatches reports whether an in-place evener/hub/restart acts on
+// the same executable that targetPath selects. It requires both a positively
+// identified target and positive evidence from the serving hub's reported
+// launch path: when either is absent (for example an older hub omitting launch
+// paths, or an unset evener_path whose serving launch basename is not
+// installable), it returns false.
 func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg.Host, targetPath, launchPath, resolvedLaunchPath string) bool {
 	launch := strings.TrimSpace(launchPath)
 	resolved := strings.TrimSpace(resolvedLaunchPath)
@@ -615,6 +825,42 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 	return wantCanonical == servingCanonical
 }
 
+// inPlaceInstalledTargetMatches reports whether an in-place evener/hub/restart
+// after installation will exec the verified installed binary. Direct pushes
+// reuse inPlaceTargetMatches; published-channel installer deploys resolve both
+// the installed target and the serving hub's launchPath on disk after
+// installation so distinct symlink aliases sharing a backing binary still take
+// the AppWire restart path while a diverged symlink does not.
+func (m *hubHostManager) inPlaceInstalledTargetMatches(ctx context.Context, entry hostreg.Host, targetPath, launchPath, resolvedLaunchPath string, directPush bool) bool {
+	if directPush {
+		return m.inPlaceTargetMatches(ctx, entry, targetPath, launchPath, resolvedLaunchPath)
+	}
+	want := strings.TrimSpace(targetPath)
+	launch := strings.TrimSpace(launchPath)
+	if launch == "" {
+		launch = strings.TrimSpace(resolvedLaunchPath)
+	}
+	if want == "" || launch == "" {
+		return false
+	}
+	if want == launch {
+		return true
+	}
+	if m.cfg.resolveRemotePath == nil {
+		return false
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+	defer cancel()
+	wantCanonical, err := m.cfg.resolveRemotePath(resolveCtx, entry, want)
+	wantCanonical = strings.TrimSpace(wantCanonical)
+	if err != nil || wantCanonical == "" {
+		return false
+	}
+	launchCanonical, err := m.cfg.resolveRemotePath(resolveCtx, entry, launch)
+	launchCanonical = strings.TrimSpace(launchCanonical)
+	return err == nil && launchCanonical != "" && wantCanonical == launchCanonical
+}
+
 // planMintInputs is everything the fenced final block needs: the resolution,
 // the probe epoch, and the probe the plan was built from, plus the state the
 // re-checks compare against.
@@ -627,13 +873,6 @@ type planMintInputs struct {
 	probe          hubcore.HostRuntimeProbe
 	sequenceBefore uint64
 	attached       bool
-	// allowLegacy records the caller's explicit legacy-upgrade consent, so a
-	// handler-absent remote may mint the channel-free upgrade token.
-	allowLegacy bool
-	// legacyDetached marks a legacy plan for a host with no attached channel:
-	// the mint's attached re-check is replaced by the channel-free preflight
-	// this plan already ran.
-	legacyDetached bool
 	strategy       *planStrategy
 }
 
@@ -655,7 +894,7 @@ func publishedChannel(channel string) bool {
 // channelAllowsTipMove reports whether channel publishes mutable tips that may
 // advance between Plan and post-install verification.
 func channelAllowsTipMove(channel string) bool {
-	return channel == "snapshot"
+	return buildinfo.ChannelAllowsTipMove(channel)
 }
 
 func noCrossPlatformSourceMessage(name, goos, goarch string) string {
@@ -759,204 +998,6 @@ func (m *hubHostManager) installerRevision(ctx context.Context, channel string) 
 	return shortCommit(strings.TrimSpace(tip)), nil
 }
 
-// planLegacySSHUpgrade plans the explicit legacy upgrade for a pre-endpoint
-// host (detached or attached): the channel-free SSH preflight stands in for the
-// facts and probe, and the target comes from the entry's path or running/PATH
-// discovery.
-func (m *hubHostManager) planLegacySSHUpgrade(ctx context.Context, name string, entry hostreg.Host, sequenceBefore uint64, attached bool) (appwire.HostPlanResult, error) {
-	release, err := m.acquireHostGate(name, hostops.Holder{Kind: hostops.HolderPlan})
-	if err != nil {
-		return appwire.HostPlanResult{}, err
-	}
-	defer release()
-	if !m.cfg.hosts.SameRegistration(name, entry) {
-		return appwire.HostPlanResult{}, appwire.StaleEntry(appwire.StaleEntryBindingGeneration,
-			fmt.Sprintf("host %q's registration moved while this plan was being built; plan again", name))
-	}
-	if m.cfg.legacyPreflight == nil {
-		return planNoToken(appwire.HostPlanReasonRefreshFailed,
-			fmt.Sprintf("no channel-free SSH preflight is wired for host %q", name), attached, "")
-	}
-	probe := m.probeLegacyTarget(ctx, entry)
-	if refusal, refused := checkDetachedLegacyProbe(name, probe, true); refused {
-		return planNoToken(refusal.planReason, refusal.message, attached, "")
-	}
-	return m.mintLegacyUpgrade(ctx, name, planMintInputs{
-		entry:          entry,
-		facts:          hostPlanFactsFromPreflight(entry, probe.facts, time.Now().UTC()),
-		target:         probe.target,
-		sequenceBefore: sequenceBefore,
-		attached:       attached,
-		legacyDetached: true,
-		allowLegacy:    true,
-	})
-}
-
-type legacyTargetProbe struct {
-	target       string
-	facts        sshconn.Preflight
-	preflightErr error
-	targetErr    error
-}
-
-type detachedLegacyRefusal struct {
-	planReason string
-	message    string
-}
-
-// probeLegacyTarget resolves the host's legacy deploy target before judging
-// endpoint-schema eligibility: when evener_path is unset and a default binary
-// already speaks the current schema while an older hub runs from another
-// prefix, running-process discovery finds that target and re-probes its launch
-// contract so eligibility reflects the executable that would be upgraded.
-func (m *hubHostManager) probeLegacyTarget(ctx context.Context, entry hostreg.Host) legacyTargetProbe {
-	facts, preflightErr := m.cfg.legacyPreflight(ctx, entry)
-	if preflightErr != nil && !legacyPreflightUsable(facts, preflightErr) {
-		return legacyTargetProbe{facts: facts, preflightErr: preflightErr}
-	}
-	target, targetErr := m.legacyTargetFor(ctx, entry, facts)
-	if targetErr != nil || target == "" {
-		return legacyTargetProbe{facts: facts, preflightErr: preflightErr, targetErr: targetErr}
-	}
-	if strings.TrimSpace(entry.EvenerPath) == "" && target != strings.TrimSpace(facts.EvenerPath) {
-		targetEntry := entry
-		targetEntry.EvenerPath = target
-		facts, preflightErr = m.cfg.legacyPreflight(ctx, targetEntry)
-	}
-	return legacyTargetProbe{target: target, facts: facts, preflightErr: preflightErr}
-}
-
-// checkDetachedLegacyProbe applies the single eligibility policy shared by
-// legacy Plan and legacy Deploy revalidation. checkDetachedEligibility gates
-// the detached-only missing-executable and already-endpoint-capable refusals.
-func checkDetachedLegacyProbe(name string, probe legacyTargetProbe, checkDetachedEligibility bool) (detachedLegacyRefusal, bool) {
-	if probe.targetErr != nil {
-		return detachedLegacyRefusal{
-			planReason: appwire.HostPlanReasonTargetMissingPrereq,
-			message:    fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, probe.targetErr),
-		}, true
-	}
-	if probe.preflightErr != nil && !legacyPreflightUsable(probe.facts, probe.preflightErr) {
-		return detachedLegacyRefusal{
-			planReason: appwire.HostPlanReasonRefreshFailed,
-			message:    fmt.Sprintf("refreshing host %q's legacy preflight facts failed: %v", name, probe.preflightErr),
-		}, true
-	}
-	if probe.facts.HubEndpointSchema > hubendpoint.SchemaVersion {
-		return detachedLegacyRefusal{
-			planReason: appwire.HostPlanReasonRefreshFailed,
-			message:    fmt.Sprintf("host %q's installed executable reports hub endpoint schema %d, newer than this controller's schema %d; update this controller instead of downgrading the host", name, probe.facts.HubEndpointSchema, hubendpoint.SchemaVersion),
-		}, true
-	}
-	if probe.facts.LaunchCheckKnown && appwire.NewerProtocolVersion(probe.facts.Protocol) {
-		return detachedLegacyRefusal{
-			planReason: appwire.HostPlanReasonRefreshFailed,
-			message:    fmt.Sprintf("host %q's installed executable speaks %q, newer than this controller's %q; update this controller instead of downgrading the host", name, probe.facts.Protocol, appwire.ProtocolVersion),
-		}, true
-	}
-	if checkDetachedEligibility && !errors.Is(probe.preflightErr, sshconn.ErrEndpointMigration) {
-		if probe.facts.ExecutableMissing {
-			return detachedLegacyRefusal{
-				planReason: appwire.HostPlanReasonUnattached,
-				message:    fmt.Sprintf("host %q has no installed evener binary; connect it to provision it first", name),
-			}, true
-		}
-		if probe.facts.HubEndpointSchema >= hubendpoint.SchemaVersion {
-			return detachedLegacyRefusal{
-				planReason: appwire.HostPlanReasonUnattached,
-				message:    fmt.Sprintf("host %q already supports managed endpoints (schema %d); connect it and run ordinary Deploy", name, probe.facts.HubEndpointSchema),
-			}, true
-		}
-	}
-	if probe.target == "" {
-		return detachedLegacyRefusal{
-			planReason: appwire.HostPlanReasonTargetMissingPrereq,
-			message:    fmt.Sprintf("host %q's legacy deploy target is unusable", name),
-		}, true
-	}
-	return detachedLegacyRefusal{}, false
-}
-
-// legacyPreflightUsable accepts the pre-endpoint refusal when it still carried
-// the OS and architecture facts the deploy source choice needs.
-func legacyPreflightUsable(facts sshconn.Preflight, err error) bool {
-	return errors.Is(err, sshconn.ErrEndpointMigration) && facts.OS != "" && facts.Arch != ""
-}
-
-// legacyTargetFor resolves and validates the pre-endpoint host's target path:
-// configured evener_path first (validated against DeployRunTargetFor), then
-// running/PATH executable discovery, then the path the channel-free preflight
-// resolved, and finally the home installer default.
-func (m *hubHostManager) legacyTargetFor(ctx context.Context, entry hostreg.Host, facts sshconn.Preflight) (string, error) {
-	if strings.TrimSpace(entry.EvenerPath) != "" {
-		return sshconn.DeployRunTargetFor(entry, facts.Home)
-	}
-	var discovered string
-	if m.cfg.discoverLegacyTarget != nil {
-		discovered = m.cfg.discoverLegacyTarget(ctx, entry, facts)
-	}
-	for _, raw := range []string{discovered, facts.EvenerPath} {
-		candidate := strings.TrimSpace(raw)
-		if candidate == "" || !path.IsAbs(candidate) {
-			continue
-		}
-		if target, err := sshconn.DeployRunTargetFor(hostreg.Host{Name: entry.Name, EvenerPath: candidate}, facts.Home); err == nil {
-			return target, nil
-		}
-	}
-	return sshconn.DeployRunTargetFor(entry, facts.Home)
-}
-
-// mintLegacyUpgrade chooses the legacy strategy's source and mints its token:
-// same-platform upgrades install the controller's build, cross-platform ones
-// follow a published channel tip, and a controller that can serve neither
-// refuses the terminal no-source arm.
-func (m *hubHostManager) mintLegacyUpgrade(ctx context.Context, name string, in planMintInputs) (appwire.HostPlanResult, error) {
-	if !in.legacyDetached {
-		facts := sshconn.Preflight{Home: in.facts.Home}
-		if attached, ok := m.attachedFactsFor(name); ok {
-			facts = attached
-		}
-		target, err := m.legacyTargetFor(ctx, in.entry, facts)
-		if err != nil || target == "" {
-			return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
-				fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, err),
-				in.attached, "")
-		}
-		in.target = target
-	}
-	strategy := &planStrategy{
-		strategy:       appwire.HostDeployStrategyLegacySSHUpgrade,
-		targetRevision: buildinfo.Version(),
-		restartFollows: true,
-	}
-	if refusal, blocked, driftErr := m.planControllerDriftRefusal(in.facts.OS, in.facts.Arch, in.attached); blocked {
-		return refusal, driftErr
-	}
-	if !m.willPushTarget(in.facts.OS, in.facts.Arch) {
-		if refusal, err := m.planExplicitSourceRefusal(name, in.facts.OS, in.facts.Arch, in.attached); err != nil || refusal != nil {
-			if err != nil {
-				return appwire.HostPlanResult{}, err
-			}
-			return *refusal, nil
-		}
-		channel := buildinfo.BuildChannel()
-		revision, refusal := m.resolvePublishedChannelRevision(ctx, name, channel, in.facts.OS, in.facts.Arch, in.attached)
-		if refusal != nil {
-			return *refusal, nil
-		}
-		strategy.channel = channel
-		strategy.targetRevision = revision
-	}
-	if in.target == "" {
-		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
-			fmt.Sprintf("host %q names no evener_path and its running executable could not be discovered", name),
-			in.attached, "")
-	}
-	in.strategy = strategy
-	return m.mintPlannedToken(name, in)
-}
-
 // acquireHostGate try-acquires the per-host gate for one holder and answers
 // §5's typed busy refusal when it is held. Nothing waits: a held gate is a
 // fail-fast refusal, rendered by holder class — an operation-held gate names
@@ -1057,14 +1098,10 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 	}
 	// §6 step 2's attachment re-check, from the fence rather than from the
 	// pre-refresh read: a host that dropped its channel while the refresh and the
-	// probe ran must not reach the mint with a stale attached answer. Detached
-	// legacy upgrade plans explicitly waive this check after validating their
-	// channel-free SSH preflight under the same held gate.
-	if !in.legacyDetached {
-		if _, attachedNow := m.attachedClient(in.entry); !attachedNow {
-			return planNoToken(appwire.HostPlanReasonUnattached,
-				fmt.Sprintf("host %q detached while this plan was being built; connect it and plan again", name), false, "")
-		}
+	// probe ran must not reach the mint with a stale attached answer.
+	if _, attachedNow := m.attachedClient(in.entry); !attachedNow {
+		return planNoToken(appwire.HostPlanReasonUnattached,
+			fmt.Sprintf("host %q detached while this plan was being built; connect it and plan again", name), false, "")
 	}
 
 	fingerprint, ok := m.hostTOMLFingerprint(name)
@@ -1358,5 +1395,6 @@ func operationRecordWire(record hostops.Record) (appwire.OperationRecord, error)
 			Diagnostic: cloneHostDiagnostic(record.Result.Diagnostic),
 		}
 	}
+	wire.Provision = record.Provision
 	return wire, nil
 }

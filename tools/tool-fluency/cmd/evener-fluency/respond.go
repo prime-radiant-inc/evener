@@ -38,27 +38,25 @@ type askExchange struct {
 // runRespond implements the "respond" subcommand: it reads the pending
 // ask_user questions as JSON from stdin (the same shape evener run's
 // --ask-responder writes: {"questions": [schema.AskUserQuestion, ...]}),
-// answers them with one model call playing the person described by
-// --brief-file, prints the answers numbered, and — when --log is given — appends one
+// answers them with one model call playing the person described by --brief,
+// prints the answers numbered, and — when --log is given — appends one
 // JSON line per question, pairing it with the answer, so the harness can
-// record every question/answer pair in the run's result.json.
+// record every question/answer pair in the run's result.json. The brief comes
+// in on the command line so no file the sandboxed probe can read ever holds it
+// (#8001).
 func runRespond(args []string) error {
 	fs := flag.NewFlagSet("respond", flag.ContinueOnError)
-	briefFile := fs.String("brief-file", "", "path to the person's brief")
+	brief := fs.String("brief", "", "the person's brief")
 	model := fs.String("model", "", "provider/model that plays the person")
 	logFile := fs.String("log", "", "path to append question/answer JSON lines (optional)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if strings.TrimSpace(*briefFile) == "" {
-		return errors.New("respond: --brief-file is required")
+	if strings.TrimSpace(*brief) == "" {
+		return errors.New("respond: --brief is required")
 	}
 	if strings.TrimSpace(*model) == "" {
 		return errors.New("respond: --model is required")
-	}
-	brief, err := os.ReadFile(*briefFile)
-	if err != nil {
-		return fmt.Errorf("respond: read brief file: %w", err)
 	}
 	stdinJSON, err := io.ReadAll(os.Stdin)
 	if err != nil {
@@ -74,7 +72,7 @@ func runRespond(args []string) error {
 		return errors.New("respond: no questions on stdin")
 	}
 
-	system := fmt.Sprintf(respondSystemPromptTemplate, strings.TrimSpace(string(brief)))
+	system := fmt.Sprintf(respondSystemPromptTemplate, strings.TrimSpace(*brief))
 	user := renderQuestionsForRespond(payload.Questions)
 	answers, err := respondModelCall(context.Background(), *model, system, user)
 	if err != nil {

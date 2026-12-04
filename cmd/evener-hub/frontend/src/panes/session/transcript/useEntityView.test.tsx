@@ -8,6 +8,7 @@ import { sessionActivitySnapshot, useSessionActivity } from "../../../stores/ses
 import {
   activityClient,
   activityContext,
+  activityDelegate,
   activityJob,
   activitySummary,
 } from "../../../stores/sessionActivityTestUtils";
@@ -45,8 +46,8 @@ function turn(items: ItemModel[]): TurnModel {
   return { id: "turn-1", status: "completed", items };
 }
 
-function thread(turns: TurnModel[]): ThreadModel {
-  return { ref: SESSION_REF, turns } as unknown as ThreadModel;
+function thread(turns: TurnModel[], overrides: Partial<ThreadModel> = {}): ThreadModel {
+  return { ref: SESSION_REF, turns, ...overrides } as unknown as ThreadModel;
 }
 
 beforeEach(() => resetConnectionStoreForTests());
@@ -61,12 +62,12 @@ test("prose-only turn replacement preserves the derived map identity", () => {
   const { result, rerender } = renderHook(({ model }) => useEntityView(SESSION_REF, model), {
     initialProps: { model: firstModel },
   });
-  const firstView = result.current;
+  const firstView = result.current.entities;
 
   rerender({ model: thread([turn([prose("replacement prose"), { ...watch }])]) });
 
-  expect(result.current).toBe(firstView);
-  expect(findEntityView(result.current, "watch", "watch_x", SESSION_REF)?.kind).toBe("watch");
+  expect(result.current.entities).toBe(firstView);
+  expect(findEntityView(result.current.entities, "watch", "watch_x", SESSION_REF)?.kind).toBe("watch");
 });
 
 test("completed watch output enrichment rebuilds the derived map", () => {
@@ -74,7 +75,7 @@ test("completed watch output enrichment rebuilds the derived map", () => {
   const { result, rerender } = renderHook(({ model }) => useEntityView(SESSION_REF, model), {
     initialProps: { model: thread([turn([firstItem])]) },
   });
-  const firstView = result.current;
+  const firstView = result.current.entities;
 
   rerender({
     model: thread([
@@ -88,8 +89,8 @@ test("completed watch output enrichment rebuilds the derived map", () => {
     ]),
   });
 
-  expect(result.current).not.toBe(firstView);
-  const entity = findEntityView(result.current, "watch", "watch_x", SESSION_REF);
+  expect(result.current.entities).not.toBe(firstView);
+  const entity = findEntityView(result.current.entities, "watch", "watch_x", SESSION_REF);
   if (entity?.kind !== "watch") throw new Error("expected watch entity");
   expect(entity.watch.deliveries).toBe(2);
 });
@@ -99,7 +100,7 @@ test("raw-only watch summary enrichment rebuilds the derived map", () => {
   const { result, rerender } = renderHook(({ model }) => useEntityView(SESSION_REF, model), {
     initialProps: { model: thread([turn([firstItem])]) },
   });
-  const firstView = result.current;
+  const firstView = result.current.entities;
 
   rerender({
     model: thread([
@@ -112,8 +113,8 @@ test("raw-only watch summary enrichment rebuilds the derived map", () => {
     ]),
   });
 
-  expect(result.current).not.toBe(firstView);
-  const entity = findEntityView(result.current, "watch", "watch_x", SESSION_REF);
+  expect(result.current.entities).not.toBe(firstView);
+  const entity = findEntityView(result.current.entities, "watch", "watch_x", SESSION_REF);
   if (entity?.kind !== "watch") throw new Error("expected watch entity");
   expect(entity.watch.deliveries).toBe(2);
 });
@@ -132,7 +133,7 @@ test("transcript retains its shared collection demand after tab disposal and pub
   const transcript = renderHook(() => useEntityView(SESSION_REF, thread([])));
   const tab = renderHook(() => useSessionActivity(SESSION_REF, "session", "jobs"));
   await waitFor(() =>
-    expect(findEntityView(transcript.result.current, "job", "job_raw", SESSION_REF)).toMatchObject({
+    expect(findEntityView(transcript.result.current.entities, "job", "job_raw", SESSION_REF)).toMatchObject({
       stale: false,
       ended: true,
     }),
@@ -146,7 +147,7 @@ test("transcript retains its shared collection demand after tab disposal and pub
   });
   act(() => client.emitNotification(activityChangedNotification({ ref: SESSION_REF, threadId: "owner" }, ["jobs"])));
   await waitFor(() =>
-    expect(findEntityView(transcript.result.current, "job", "job_raw", SESSION_REF)).toMatchObject({
+    expect(findEntityView(transcript.result.current.entities, "job", "job_raw", SESSION_REF)).toMatchObject({
       stale: true,
       ended: true,
     }),
@@ -159,14 +160,189 @@ test("transcript retains its shared collection demand after tab disposal and pub
   }));
   act(() => client.emitNotification(activityChangedNotification({ ref: SESSION_REF, threadId: "owner" }, ["jobs"])));
   await waitFor(() =>
-    expect(findEntityView(transcript.result.current, "job", "job_raw", SESSION_REF)).toMatchObject({
+    expect(findEntityView(transcript.result.current.entities, "job", "job_raw", SESSION_REF)).toMatchObject({
       stale: false,
       ended: true,
     }),
   );
   transcript.unmount();
   expect(sessionActivitySnapshot(client, SESSION_REF, "session")).toBeNull();
+  expect(sessionActivitySnapshot(client, SESSION_REF, "subtree")).toBeNull();
   const calls = client.calls.length;
   act(() => client.emitNotification(activityChangedNotification({ ref: SESSION_REF, threadId: "owner" }, ["jobs"])));
   expect(client.calls).toHaveLength(calls);
 });
+
+test("exposes a rotating requestMoreDelegates callback per incomplete page and clears it when complete", async () => {
+  const client = activityClient();
+  const cursors: Array<string | undefined> = [];
+  client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
+    cursors.push(cursor);
+    const context = activityContext(ref);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [activityDelegate({ delegateId: "dlg_newest", ownerRef: ref, rootRef: ref, childRef: "local:c1" })],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    if (cursor === "page-2") {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_older",
+            ownerRef: ref,
+            rootRef: ref,
+            childRef: "local:c2",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-3", issues: [] },
+      };
+    }
+    if (cursor === "page-3") {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_page3",
+            ownerRef: ref,
+            rootRef: ref,
+            childRef: "local:c4",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: true, issues: [] },
+      };
+    }
+    throw new Error(`unexpected cursor ${cursor}`);
+  });
+  connectionStore.getState().connect(client);
+
+  const { result } = renderHook(() => useEntityView(SESSION_REF, thread([])));
+  await waitFor(() => expect(result.current.requestMoreDelegates).toBeTypeOf("function"));
+  expect(cursors).toEqual([undefined]);
+  const page1Demand = result.current.requestMoreDelegates;
+
+  act(() => page1Demand?.());
+  await waitFor(() =>
+    expect(findEntityView(result.current.entities, "delegate", "dlg_older", SESSION_REF)?.kind).toBe("delegate"),
+  );
+  await waitFor(() => expect(result.current.requestMoreDelegates).toBeTypeOf("function"));
+  expect(result.current.requestMoreDelegates).not.toBe(page1Demand);
+  expect(cursors).toEqual([undefined, "page-2"]);
+
+  act(() => result.current.requestMoreDelegates?.());
+  await waitFor(() =>
+    expect(findEntityView(result.current.entities, "delegate", "dlg_page3", SESSION_REF)?.kind).toBe("delegate"),
+  );
+  expect(result.current.requestMoreDelegates).toBeUndefined();
+  expect(cursors).toEqual([undefined, "page-2", "page-3"]);
+});
+
+test("clears requestMoreDelegates when a continuation fails", async () => {
+  const client = activityClient();
+  const cursors: Array<string | undefined> = [];
+  client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context: activityContext(ref),
+        scope: scope ?? "subtree",
+        delegates: [activityDelegate({ delegateId: "dlg_newest", ownerRef: ref, rootRef: ref, childRef: "local:c1" })],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
+    throw new Error("permanent failure");
+  });
+  connectionStore.getState().connect(client);
+  const { result } = renderHook(() => useEntityView(SESSION_REF, thread([])));
+  await waitFor(() => expect(result.current.requestMoreDelegates).toBeTypeOf("function"));
+  act(() => result.current.requestMoreDelegates?.());
+  await waitFor(() => expect(cursors).toEqual([undefined, "page-2"]));
+  await waitFor(() => expect(sessionActivitySnapshot(client, SESSION_REF, "subtree")?.delegates.error).not.toBeNull());
+  expect(result.current.requestMoreDelegates).toBeUndefined();
+  expect(cursors).toEqual([undefined, "page-2"]);
+});
+
+test("adopts resolved activity context.ref as ownerRef only when context.sessionId matches the rendered thread", async () => {
+  const workspaceRef = "local:ws_alias";
+  const replacementRef = "local:sess_replacement";
+  const client = activityClient();
+  const context = {
+    ...activityContext(replacementRef),
+    sessionId: "sess_replacement",
+    rootRef: replacementRef,
+  };
+  client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(replacementRef, scope), context }));
+  client.on("evener/thread/jobs/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    jobs: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/delegates/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "subtree",
+    delegates: [
+      activityDelegate({
+        delegateId: "dlg_cleared",
+        ownerRef: replacementRef,
+        rootRef: replacementRef,
+        childRef: "local:c_cleared",
+        status: "completed",
+        outcome: "done",
+        terminal: true,
+      }),
+    ],
+    page: { complete: true, issues: [] },
+  }));
+  connectionStore.getState().connect(client);
+
+  // Stale thread sessionId does not adopt another session's resolved ref.
+  const mismatched = renderHook(({ model }) => useEntityView(workspaceRef, model), {
+    initialProps: {
+      model: thread([turn([delegateLaunchItem("d1", "dlg_cleared", "local:c_cleared")])], {
+        ref: workspaceRef,
+        threadId: "sess_old",
+        imageSessionId: "sess_old",
+      }),
+    },
+  });
+  await waitFor(() => expect(sessionActivitySnapshot(client, workspaceRef, "subtree")?.delegates.complete).toBe(true));
+  expect(mismatched.result.current.ownerRef).toBe(workspaceRef);
+  expect(findEntityView(mismatched.result.current.entities, "delegate", "dlg_cleared", workspaceRef)).toBeUndefined();
+
+  // Once the rendered thread matches context.sessionId, ownerRef adopts context.ref.
+  mismatched.rerender({
+    model: thread([turn([delegateLaunchItem("d1", "dlg_cleared", "local:c_cleared")])], {
+      ref: workspaceRef,
+      threadId: "sess_replacement",
+      imageSessionId: "sess_replacement",
+    }),
+  });
+  expect(mismatched.result.current.ownerRef).toBe(replacementRef);
+  expect(findEntityView(mismatched.result.current.entities, "delegate", "dlg_cleared", replacementRef)?.kind).toBe(
+    "delegate",
+  );
+});
+
+function delegateLaunchItem(id: string, delegateId: string, childRef: string): ItemModel {
+  return {
+    id,
+    turnId: "turn-1",
+    type: "commandExecution",
+    toolName: "delegate",
+    text: "",
+    output: JSON.stringify({ delegate_id: delegateId, status: "running", transcript_ref: childRef }),
+    status: "completed",
+  };
+}

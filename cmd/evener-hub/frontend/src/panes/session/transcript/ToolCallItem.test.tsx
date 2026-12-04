@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 
 import type { ThreadItem } from "@evener/appwire-client";
-import { hydrateThread, makeTranscriptDisplayConfig, type TranscriptDisplayConfigV1 } from "@evener/appwire-client";
+import {
+  hydrateThread,
+  makeTranscriptDisplayConfig,
+  type TranscriptDisplayConfigV1,
+  wireItemToModel,
+} from "@evener/appwire-client";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
+import { outlineParityCase } from "@evener/appwire-client/testing/outlineParityFixtures";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -21,6 +27,7 @@ import { registerToolRenderer, type ToolRenderProps } from "./toolRenderers";
 import { ignoringTurn, itemRendererFor } from "./types";
 import "./tools/shellTool"; // registers the real "shell" descriptor (its exitCode() feeds the inline exit mark)
 import "./tools/fsTools"; // registers the real "read_file" (openBesidePath) + grep/list_dir/glob (opt-out)
+import "./tools/editTools"; // registers the real "write_file" (openBesidePath)
 import "./tools/jobTools"; // registers the real "delegate_send" (openTranscriptRef/openTranscriptInline)
 import "./tools/jobWatch"; // registers the real "job_watch" (hasBody predicate)
 import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
@@ -45,6 +52,12 @@ const turn: TurnModel = { id: "turn_1", status: "inProgress", items: [] };
 
 function item(overrides: Partial<ItemModel> = {}): ItemModel {
   return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
+}
+
+// An outline row exactly as the daemon strips it, so the open-beside
+// assertions read the same metadata the client decodes in production.
+function outlinedItem(prefix: string): ItemModel {
+  return wireItemToModel(outlineParityCase(prefix).outlined);
 }
 
 test.each(["memory_read", "memory_search"])(
@@ -1188,28 +1201,47 @@ test("live -> settled transition applies autoExpand exactly once", () => {
   expect(autoExpand).toHaveBeenCalledTimes(1);
 });
 
-// --- file "open beside" affordance (floor §3.7 / PIN-A): a file-referencing
-// tool card (read_file/edit_file/write_file) exposes descriptor.openBesidePath,
-// which ToolCallItem turns into an "Open beside" control that routes through
-// openDocBeside with the cwd-relativized path. Non-file tools (grep/ls/glob)
-// opt out; out-of-cwd paths and a missing ref get no control. -------------
+// --- file "open beside" affordance: a file-referencing tool card exposes
+// descriptor.openBesidePath, bound to cwd, retained artifacts, or scratch.
+// Non-file tools opt out; unserved paths and a missing ref get no control. ---
 
-function seedThreadCwd(ref: string, cwd: string): ThreadModel {
-  const thread = { ref, cwd, turns: [] } as unknown as ThreadModel;
+function seedThreadCwd(
+  ref: string,
+  cwd: string,
+  served: { artifactsDir?: string; scratchDir?: string } = {},
+): ThreadModel {
+  const thread = { ref, cwd, ...served, turns: [] } as unknown as ThreadModel;
   threadsStore.setState({ threads: new Map([[ref, thread]]) });
   return thread;
 }
 
-function seedSourceThread(ref: string, cwd: string): SourceFixture {
-  const thread = seedThreadCwd(ref, cwd);
+function seedSourceThread(
+  ref: string,
+  cwd: string,
+  served: { artifactsDir?: string; scratchDir?: string } = {},
+): SourceFixture {
+  const thread = seedThreadCwd(ref, cwd, served);
   const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref });
   return { thread, sourcePaneId };
 }
 
 function expectOpenedDocument(
   sourcePaneId: string,
-  params: { session: string; path: string; kind: "file" | "image" },
-  reference: { path: string; cwd: string; readTarget: string; provenance: "absolute" },
+  params: {
+    session: string;
+    path: string;
+    kind: "file" | "image";
+    root?: "artifacts" | "scratch";
+    artifactTarget?: string;
+    scratchTarget?: string;
+  },
+  reference: {
+    path: string;
+    cwd: string;
+    readTarget: string;
+    provenance: "absolute" | "relative";
+    root?: "artifacts" | "scratch";
+  },
 ): void {
   const panes = workspaceStore.getState().panes;
   const source = panes.find((pane) => pane.id === sourcePaneId);
@@ -1264,6 +1296,118 @@ test("a read_file card OUTSIDE the session cwd shows no Open beside control", ()
     source,
   );
   expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+});
+
+test.each(["write_file truncated arguments", "write_file stripped truncated arguments"])(
+  "an outlined %s row whose arguments name no file shows no Open beside control",
+  (prefix) => {
+    resetThreadsStoreForTests();
+    const source = seedSourceThread("ref_a", "/home/proj");
+    renderAtLevel(
+      makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+      `test:open-beside-outlined-no-path:${prefix}`,
+      <ToolCallItem item={outlinedItem(prefix)} turn={turn} live={false} sessionRef="ref_a" />,
+      source,
+    );
+    expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+    expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
+  },
+);
+
+test("an outlined write_file whose stripped path is the tool name opens that file", () => {
+  resetThreadsStoreForTests();
+  const source = seedSourceThread("ref_a", "/home/proj");
+  renderAtLevel(
+    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+    "test:open-beside-outlined-tool-named-file",
+    <ToolCallItem
+      item={outlinedItem("write_file stripped named write_file")}
+      turn={turn}
+      live={false}
+      sessionRef="ref_a"
+    />,
+    source,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  expectOpenedDocument(
+    source.sourcePaneId,
+    { session: "ref_a", path: "write_file", kind: "file" },
+    {
+      path: "write_file",
+      cwd: "/home/proj",
+      readTarget: "/home/proj/write_file",
+      provenance: "relative",
+    },
+  );
+});
+
+test("a write_file card outside the cwd opens its scratch file beside, not a workspace twin", () => {
+  resetThreadsStoreForTests();
+  const scratchDir = "/private/var/folders/evener-scratch-sess/sess";
+  const source = seedSourceThread("ref_a", "/home/proj", { scratchDir });
+  renderAtLevel(
+    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+    "test:open-beside-write-scratch",
+    <ToolCallItem
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({
+          file_path: `${scratchDir}/report.md`,
+          content: "# Written in scratch\n",
+        }),
+        output: `wrote 21 bytes to ${scratchDir}/report.md`,
+        status: "completed",
+      })}
+      turn={turn}
+      live={false}
+      sessionRef="ref_a"
+    />,
+    source,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  expectOpenedDocument(
+    source.sourcePaneId,
+    {
+      session: "ref_a",
+      path: "report.md",
+      root: "scratch",
+      scratchTarget: `${scratchDir}/report.md`,
+      kind: "file",
+    },
+    {
+      path: "report.md",
+      cwd: scratchDir,
+      readTarget: `${scratchDir}/report.md`,
+      provenance: "absolute",
+      root: "scratch",
+    },
+  );
+});
+
+test("a write_file card outside every served root shows no Open beside control", () => {
+  resetThreadsStoreForTests();
+  const source = seedSourceThread("ref_a", "/home/proj", {
+    artifactsDir: "/state/p/sessions/s1/artifacts",
+    scratchDir: "/tmp/evener-scratch-s1/s1",
+  });
+  renderAtLevel(
+    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+    "test:open-beside-write-unserved",
+    <ToolCallItem
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "/etc/passwd", content: "no" }),
+        output: "wrote 2 bytes to /etc/passwd",
+        status: "completed",
+      })}
+      turn={turn}
+      live={false}
+      sessionRef="ref_a"
+    />,
+    source,
+  );
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+  expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
 });
 
 test("a read_file card outside the session cwd renders no trailing-anchor wrapper", () => {

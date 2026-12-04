@@ -434,21 +434,21 @@ func TestEnsureProtocolMismatchReachesTheDeployPath(t *testing.T) {
 
 	t.Run("deploy upgrades a protocol-incompatible host", func(t *testing.T) {
 		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-		fr := deployRunner(t,
+		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(call int) ([]byte, error) {
 				if call == 0 {
 					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
 			},
-			func(int) ([]byte, error) {
-				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-			},
+			nil,
 		)
-		requireProtocolUpgrade(t, fr)
+		ep.stopped = true
+		ep.version = "newsha"
 		m := newTestManager(t, testRegistry(t, host), fr, Options{
 			controllerVersionOverride: "newsha",
 			BuildBinary:               writeStageBinary,
+			sleep:                     func(context.Context, time.Duration) error { return nil },
 		})
 		testDeployRecorder(t, m)
 		testRestartRecorder(t, m)
@@ -496,21 +496,21 @@ func TestEnsureUnfilteredOlderProtocolReachesDeployPath(t *testing.T) {
 
 	t.Run("deploy upgrades a host whose binary refused the protocol", func(t *testing.T) {
 		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-		fr := deployRunner(t,
+		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(call int) ([]byte, error) {
 				if call == 0 {
 					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
 			},
-			func(int) ([]byte, error) {
-				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-			},
+			nil,
 		)
-		requireProtocolUpgrade(t, fr)
+		ep.stopped = true
+		ep.version = "newsha"
 		m := newTestManager(t, testRegistry(t, host), fr, Options{
 			controllerVersionOverride: "newsha",
 			BuildBinary:               writeStageBinary,
+			sleep:                     func(context.Context, time.Duration) error { return nil },
 		})
 		testDeployRecorder(t, m)
 		testRestartRecorder(t, m)
@@ -533,20 +533,13 @@ func TestEnsureMissingAPILogFlagIsDeployable(t *testing.T) {
 	t.Run("still missing after the deploy is a terminal refusal", func(t *testing.T) {
 		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 		built := false
-		fr := deployRunner(t,
+		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(int) ([]byte, error) {
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"dev","launch_flags":[]}`), nil
 			},
-			func(call int) ([]byte, error) {
-				// A real hub always reports started_at (cmd/evener-hub/web_api.go
-				// handleAPIHealth). The pre-restart probe (call 0) and the answers
-				// after the restart carry different start times, which is what lets
-				// a "dev" restart be verified as a replacement (round thirteen).
-				return []byte(fmt.Sprintf(`{"version":"dev","started_at":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`,
-					time.Date(2026, 1, 1, 0, call, 0, 0, time.UTC).Format(time.RFC3339))), nil
-			},
+			nil,
 		)
-		requireProtocolUpgrade(t, fr)
+		ep.stopped = true
 		m := newTestManager(t, testRegistry(t, host), fr, Options{
 			controllerVersionOverride: "dev",
 			BuildBinary: func(_ context.Context, _, _, out string) error {
@@ -564,31 +557,28 @@ func TestEnsureMissingAPILogFlagIsDeployable(t *testing.T) {
 		if !built {
 			t.Fatal("the deploy path was never offered before the refusal")
 		}
-		if got := len(fr.recordedStarts()); got != 1 {
-			t.Fatalf("Start calls = %d, want 1 (the incompatible live probe)", got)
+		if got := len(fr.recordedStarts()); got != 0 {
+			t.Fatalf("Start calls = %d, want 0 (stopped host refused before attach)", got)
 		}
 	})
 
 	t.Run("deploy that advertises the flag lets the host attach", func(t *testing.T) {
 		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-		fr := deployRunner(t,
+		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(call int) ([]byte, error) {
 				if call == 0 {
 					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"dev","launch_flags":[]}`), nil
 				}
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"dev","launch_flags":["api-log"]}`), nil
 			},
-			func(call int) ([]byte, error) {
-				// As above: the hub reports a start time, and the restarted process
-				// reports a different one.
-				return []byte(fmt.Sprintf(`{"version":"dev","started_at":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`,
-					time.Date(2026, 1, 1, 0, call, 0, 0, time.UTC).Format(time.RFC3339))), nil
-			},
+			nil,
 		)
-		requireProtocolUpgrade(t, fr)
+		ep.stopped = true
+		ep.version = "dev"
 		m := newTestManager(t, testRegistry(t, host), fr, Options{
 			controllerVersionOverride: "dev",
 			BuildBinary:               writeStageBinary,
+			sleep:                     func(context.Context, time.Duration) error { return nil },
 		})
 		testDeployRecorder(t, m)
 		testRestartRecorder(t, m)

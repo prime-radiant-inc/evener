@@ -189,6 +189,114 @@ func (c *Client) CanServe(provider, model string) bool {
 	return err == nil
 }
 
+// AlternativeInstancesForModel names other configured, credentialed instances
+// whose catalog or cached live rows list model, sorted by name. A row the
+// registry would only synthesize from the request is not evidence that the
+// instance serves the id, so it never appears here. It reads the registry's
+// cached metadata only: no listing is fetched and no credential command runs.
+func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []string {
+	model = strings.TrimSpace(model)
+	if c == nil || model == "" {
+		return nil
+	}
+	reg := c.Registry()
+	if reg == nil {
+		return nil
+	}
+	exclude := normalizeProviderName(excludeInstance)
+	var out []string
+	for _, ref := range reg.FindModel(model) {
+		if strings.EqualFold(ref.Instance, exclude) {
+			continue
+		}
+		inst, ok := reg.Instance(ref.Instance)
+		if !ok || inst.Hidden {
+			continue
+		}
+		row, err := reg.ResolveListing(ref.String())
+		// The candidate's own row decides whether the instance offers it: a
+		// catalog row the provider hides, or one the live layer says has no
+		// tools, is not a route the caller could launch.
+		if err != nil || row.Model.Hidden || LiveSaysNoTools(row) {
+			continue
+		}
+		if reg.LiveListingAuthoritative(ref.Instance) && !c.liveRosterLists(ref.Instance, model) {
+			continue
+		}
+		// A single-region Vertex endpoint addresses one region and answers
+		// Gemini Interactions requests with 404, so naming it would repeat the
+		// failure the caller just hit.
+		if row.Protocol == registry.ProtocolGoogle {
+			if loc, derived := registry.VertexLocationDerived(row.Transport, row.HostDerivedByRule); derived && loc != "global" && loc != "us" && loc != "eu" {
+				continue
+			}
+		}
+		// The named model's own route decides whether the instance can send
+		// the request; the instance's default route can carry credentials the
+		// model override does not.
+		res, err := reg.ResolveGateCredential(ref.Instance, ref.String())
+		if err != nil || !resolvedHoldsCredential(res) {
+			continue
+		}
+		out = append(out, ref.Instance)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// liveRosterLists reports whether the instance's cached account roster shows
+// model among the rows its own listing would offer. That roster is the whole
+// catalog, so an id it leaves out is not evidence that the account serves it,
+// and a roster row the §5 visibility rule hides is not offered either. An
+// account whose roster was never fetched lists nothing here.
+func (c *Client) liveRosterLists(instance, model string) bool {
+	roster, ok := c.Registry().LiveListingFor(instance)
+	if !ok || !rosterHasModel(roster.Rows, model) {
+		return false
+	}
+	listing, err := c.resolveListing(instance)
+	if err != nil {
+		return false
+	}
+	for _, row := range listing.Models {
+		if strings.EqualFold(row.ModelID, model) {
+			return true
+		}
+	}
+	return false
+}
+
+func rosterHasModel(rows []registry.Model, model string) bool {
+	for _, row := range rows {
+		if strings.EqualFold(row.ID, model) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvedHoldsCredential reports whether presence-depth resolution found
+// sign-in material for the resolved route, or the route needs none.
+func resolvedHoldsCredential(res registry.Resolved) bool {
+	return res.Credential.Source != "none" || res.Transport.Auth == registry.AuthNone || res.Transport.Auth == registry.AuthOptionalBearer
+}
+
+// CodexRosterRefusal annotates a refusal the Codex transport's roster caused
+// with the other configured instances that serve model, so a resumed or
+// switched-to id names a route the way a listing refusal does. Errors that are
+// not a Codex roster miss are returned unchanged.
+func (c *Client) CodexRosterRefusal(instance, model string, cause error) error {
+	if !errors.Is(cause, registry.ErrCodexModelNotListed) {
+		return cause
+	}
+	return &ModelNotAvailableError{
+		Instance:     instance,
+		Model:        model,
+		Alternatives: c.AlternativeInstancesForModel(model, instance),
+		Cause:        cause,
+	}
+}
+
 // ContinuationHasher returns the hasher for the client's state directory,
 // creating the secret on first use; ErrContinuationSecretUnavailable when
 // the client has no state directory.
@@ -506,20 +614,47 @@ type ModelListing struct {
 	Models []registry.Resolved
 }
 
-// ModelNotAvailableError reports a launch naming a model the instance's
-// authoritative roster does not list. Available names every model the roster
-// offers, so the caller can tell the user what to choose instead.
+// ModelNotAvailableError reports a model an instance does not serve. Available
+// names every model the instance's listing offers, so the caller can tell the
+// user what to choose instead.
 type ModelNotAvailableError struct {
 	Instance  string
 	Model     string
 	Available []string
+	// Alternatives names other configured, credentialed instances that serve
+	// Model, so the error can suggest a requalified ref.
+	Alternatives []string
+	// Cause is the refusal this error annotates when it is not a listing
+	// membership failure, such as a Codex allowlist miss. It keeps the
+	// original text and sentinel reachable.
+	Cause error
 }
 
 func (e *ModelNotAvailableError) Error() string {
-	if len(e.Available) == 0 {
-		return fmt.Sprintf("%s does not list %q and offers no models", e.Instance, e.Model)
+	if e.Cause != nil {
+		return e.Cause.Error() + ModelAlternativesHint(e.Alternatives, e.Model)
 	}
-	return fmt.Sprintf("%s does not list %q; available models: %s", e.Instance, e.Model, strings.Join(e.Available, ", "))
+	msg := fmt.Sprintf("%s does not list %q and offers no models", e.Instance, e.Model)
+	if len(e.Available) > 0 {
+		msg = fmt.Sprintf("%s does not list %q; available models: %s", e.Instance, e.Model, strings.Join(e.Available, ", "))
+	}
+	return msg + ModelAlternativesHint(e.Alternatives, e.Model)
+}
+
+func (e *ModelNotAvailableError) Unwrap() error { return e.Cause }
+
+// ModelAlternativesHint renders the alternatives clause appended to a
+// not-available error: "; try another configured instance such as a/model".
+// It returns "" when there are no alternatives.
+func ModelAlternativesHint(alternatives []string, model string) string {
+	if len(alternatives) == 0 {
+		return ""
+	}
+	refs := make([]string, len(alternatives))
+	for i, alt := range alternatives {
+		refs[i] = registry.Ref{Instance: alt, Model: model}.String()
+	}
+	return "; try another configured instance such as " + strings.Join(refs, ", ")
 }
 
 // LiveModelLister is the optional override interface for adapters that serve

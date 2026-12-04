@@ -131,8 +131,12 @@ export function threadFingerprintForItem(
   // starts consuming later cannot silently go stale. NeedsAttention and the
   // resumability fields no longer render (see delegateLifecycleLabel), so
   // they carry no entry.
+  // cwd and both served roots are what the row's file actions bind against;
+  // a read that starts or withdraws a root refreshes them in place.
   return JSON.stringify({
     cwd: thread.cwd,
+    artifactsDir: thread.artifactsDir,
+    scratchDir: thread.scratchDir,
     delegates: thread.delegates?.map((delegate) => [
       delegate.delegateId,
       delegate.projectionRevision,

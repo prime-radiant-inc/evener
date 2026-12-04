@@ -189,7 +189,7 @@ func (a *fakeUnenumerableAdapter) LiveModels(ctx context.Context) ([]registry.Mo
 // TestSetModel_UnknownModelOnEnumerableInstance_Rejected verifies (a): a
 // switch to a model absent from an enumerable instance's live model set is
 // rejected, the error names the instance, and it names a live alternative
-// model ID drawn from the enumerated list (Task 3: formatModelAlternatives).
+// model ID drawn from the enumerated list.
 func TestSetModel_UnknownModelOnEnumerableInstance_Rejected(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t,

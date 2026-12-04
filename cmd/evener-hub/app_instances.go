@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -271,6 +272,65 @@ func (c *hubInstancesController) List() appwire.InstanceListResponse {
 		defer c.auth.credMu.RUnlock()
 	}
 	return c.listLocked(key, keyErr)
+}
+
+// inspectProvisionSnapshot returns the listing, the authored providers.toml
+// layer, and whether this hub has a user layer to read from one locked
+// generation: the provisioning inventory must not pair one generation's
+// provider membership with another's digests. It resolves the fingerprint key
+// before taking the locks and then takes them in List's order. Without a user
+// layer there is no file to read and the layer is nil.
+func (c *hubInstancesController) inspectProvisionSnapshot() (appwire.InstanceListResponse, *registry.Layer, bool, error) {
+	key, keyErr := resolveEndpointFingerprintKey(c.authStateDir())
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.auth != nil {
+		c.auth.credMu.RLock()
+		defer c.auth.credMu.RUnlock()
+	}
+	userLayer := c.userLayerEnabled()
+	var layer *registry.Layer
+	var err error
+	if userLayer {
+		layer, _, err = c.read()
+	}
+	return c.listLocked(key, keyErr), layer, userLayer, err
+}
+
+// activeImplicitSourcesLocked names every live instance the host resolves
+// without an authored providers.toml entry and whose credential source is live.
+// An authored entry for the same name can silently shift that resolution, so the
+// merge treats these as conflicts unless the caller opts into overwrite.
+//
+// The caller holds mu and auth.credMu, so the live registry snapshot and the
+// per-instance status describe one view. No key is resolved here: the endpoint
+// fingerprint key can repair its file, and doing that under credMu would stall
+// every credential writer.
+func (c *hubInstancesController) activeImplicitSourcesLocked(remote *registry.Layer) map[string]string {
+	if c.auth == nil || c.reg == nil {
+		return nil
+	}
+	reg := c.reg.Get()
+	if reg == nil {
+		return nil
+	}
+	authored := map[string]registry.Provider(nil)
+	if remote != nil {
+		authored = remote.Providers
+	}
+	active := map[string]string{}
+	for _, inst := range reg.Instances() {
+		if _, ok := authored[inst.Name]; ok {
+			continue
+		}
+		status := c.auth.instanceStatusKeyed(nil, inst)
+		if status.ActiveSource != "none" {
+			active[inst.Name] = status.ActiveSource
+		} else if (inst.Auth == registry.AuthNone || inst.Auth == registry.AuthOptionalBearer) && inst.BaseURL != "" {
+			active[inst.Name] = "none"
+		}
+	}
+	return active
 }
 
 // listLocked builds the listing from state the caller has ALREADY locked, using
@@ -3149,6 +3209,114 @@ func (c *hubInstancesController) writeAndReload(before, l *registry.Layer, name,
 		return appwire.InvalidParams(fmt.Sprintf("this %s would leave %q unable to load: %v", verb, name, err))
 	}
 	return nil
+}
+
+// writeAndReloadPreservingRaw persists a merged layer and reloads the registry,
+// restoring the file exactly as it was on disk when the reload or validate
+// rejects it: the same bytes, the same mode, and the same symlink, including a
+// dotfiles link whose target does not exist yet. A provision merge edits a file
+// the user hand-maintains, so re-marshaling the parsed layer on rollback would
+// silently strip their comments and reset their mode. A path that held no file
+// before the write ends with no file, rather than an empty layer the registry
+// would then read.
+func (c *hubInstancesController) writeAndReloadPreservingRaw(merged *registry.Layer, validate func(*registry.Registry) error) error {
+	origBytes, err := os.ReadFile(c.providersConfigPath)
+	existed := err == nil
+	danglingTarget := ""
+	origPerm := os.FileMode(0o644)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// A dangling symlink reads as absent but is still an entry on disk:
+		// remember its target so the rollback puts the link back. Any other
+		// lstat failure is a path this call cannot reason about.
+		info, lstatErr := os.Lstat(c.providersConfigPath)
+		if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			target, readlinkErr := os.Readlink(c.providersConfigPath)
+			if readlinkErr != nil {
+				return readlinkErr
+			}
+			danglingTarget = target
+		} else if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
+			return lstatErr
+		}
+	case err != nil:
+		return err
+	default:
+		info, statErr := os.Stat(c.providersConfigPath)
+		if statErr != nil {
+			return statErr
+		}
+		if perm := info.Mode().Perm(); perm != 0 {
+			origPerm = perm
+		}
+	}
+
+	if err := c.writeLoadable(merged); err != nil {
+		return err
+	}
+	err = c.reg.Reload()
+	if err == nil && validate != nil {
+		err = validate(c.reg.Get())
+	}
+	if err == nil {
+		return nil
+	}
+	if restoreErr := c.restoreProvidersFile(origBytes, origPerm, existed, danglingTarget); restoreErr != nil {
+		// Like writeAndReload's failed rollback: the merged layer is still in
+		// the file, so the applied mark stands and the commit port broadcasts
+		// the change this call made.
+		return fmt.Errorf("%w (and %w: %w)", err, errConfigRestoreFailed, restoreErr)
+	}
+	c.applied.resetApplied()
+	_ = c.reg.Reload() // best-effort: put the last-good registry view back
+	return appwire.InvalidParams(fmt.Sprintf("providers.toml could not load after provision: %v", err))
+}
+
+// restoreProvidersFile puts providers.toml back the way
+// writeAndReloadPreservingRaw found it. A file that was there keeps its bytes,
+// mode, and symlink; a dangling symlink is recreated pointing at its original
+// target; a path that held nothing keeps nothing.
+func (c *hubInstancesController) restoreProvidersFile(origBytes []byte, origPerm os.FileMode, existed bool, danglingTarget string) error {
+	switch {
+	case existed:
+		target := c.providersConfigPath
+		resolved, err := filepath.EvalSymlinks(c.providersConfigPath)
+		switch {
+		case err == nil:
+			target = resolved
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("providers.toml: resolve: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return fmt.Errorf("providers.toml: mkdir: %w", err)
+		}
+		if err := fsatomic.Write(target, origBytes, origPerm); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+			return fmt.Errorf("providers.toml: write: %w", err)
+		}
+		c.providerFileSignature = providerConfigSignature(origBytes)
+		return nil
+	case danglingTarget != "":
+		// The write replaced the dangling link: recreate the managed one.
+		if err := fsatomic.Remove(c.providersConfigPath); err != nil {
+			return err
+		}
+		if err := os.Symlink(danglingTarget, c.providersConfigPath); err != nil {
+			return fmt.Errorf("providers.toml: restore symlink: %w", err)
+		}
+		if err := fsatomic.SyncDir(filepath.Dir(c.providersConfigPath)); err != nil {
+			return fmt.Errorf("providers.toml: restore symlink: %w", err)
+		}
+		c.providerFileSignature = ""
+		return nil
+	default:
+		// Nothing stood where the file now is: there was no content to put
+		// back, so remove the merged file rather than leave it behind.
+		if err := fsatomic.Remove(c.providersConfigPath); err != nil {
+			return err
+		}
+		c.providerFileSignature = ""
+		return nil
+	}
 }
 
 // SetModelDisabled flips one model row's disabled flag, writing through

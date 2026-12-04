@@ -25,11 +25,10 @@ working procedure.
   shapes, iOS equivalents, touch sizes and centering rules are in the
   [action icon guide](../web-ui/design-system.md#action-icons).
 - **Shared surface recipes:** `src/styles/surface.module.css` owns the grouped
-  surface and its hairline-divided rows, the [transcript tool-row spacing](../web-ui/design-system.md#inline-tools-and-delegates),
-  and the field seat behind a glyph. `src/styles/railseat.module.css` owns the
+  surface and its hairline-divided rows and the [transcript tool-row spacing](../web-ui/design-system.md#inline-tools-and-delegates).
+  `src/styles/railseat.module.css` owns the
   transcript's icon-rail seat. A stylesheet `composes:` these, one class per
-  `composes` line, instead of restating the declarations; a layoutguard case
-  that loads a composing stylesheet lists the shared module in its `cssFiles`.
+  `composes` line, instead of restating the declarations.
 - **Motion:** [docs/web-ui/motion.md](../web-ui/motion.md) is the reference for any
   animation or transition. Compose a recipe from `src/styles/motion.module.css`, take
   durations and easings from the tokens, and gate movement behind reduced motion;

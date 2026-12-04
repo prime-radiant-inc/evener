@@ -47,6 +47,10 @@ export interface AskQuestionRef {
   multiSelect: boolean;
   why?: string;
   ifUnanswered?: string;
+  // True when the questions came from an outline row whose arguments were
+  // stripped: the call is answerable, but its full body still needs a fetch
+  // before a caller can treat the arguments as read.
+  bodyOmitted?: boolean;
 }
 
 // An ask_user call is answerable only if it settled WITHOUT error. Status is
@@ -119,13 +123,13 @@ function refsForItem(item: ItemModel): AskQuestionRef[] {
   const cached = refsByItem.get(item);
   if (cached !== undefined) return cached;
   const refs: AskQuestionRef[] = [];
+  const callId = item.callId ?? item.id;
   const questions = parseAskUserQuestions(item);
   if (questions) {
     // callId should always be present for a real ask_user call (set at
     // TOOL_CALL_START); item.id is a defensive fallback so a malformed/
     // synthetic item still gets a stable, non-colliding-with-nothing key
     // rather than the parser throwing or the key going missing.
-    const callId = item.callId ?? item.id;
     questions.forEach((q, idx) => {
       refs.push({
         key: `${callId}:${idx}`,
@@ -136,6 +140,29 @@ function refsForItem(item: ItemModel): AskQuestionRef[] {
         multiSelect: q.multiSelect === true,
         why: q.why,
         ifUnanswered: q.ifUnanswered,
+      });
+    });
+  } else if (item.bodyOmitted === true && item.toolName === "ask_user") {
+    // The outline keeps the pre-extracted question metadata beside the
+    // stripped arguments, so an answerable call still reaches the dock.
+    const outlined = item.outlineMeta?.askUser?.questions ?? [];
+    outlined.forEach((q, idx) => {
+      const header = q.header ?? "";
+      const question = q.question ?? "";
+      if (header === "" && question === "") return;
+      refs.push({
+        key: `${callId}:${idx}`,
+        callId,
+        header,
+        question,
+        options: (q.optionLabels ?? []).map((label, index) => ({
+          label,
+          detail: q.optionDetails?.[index] ?? "",
+        })),
+        multiSelect: q.multiSelect === true,
+        why: q.why,
+        ifUnanswered: q.ifUnanswered,
+        bodyOmitted: true,
       });
     });
   }

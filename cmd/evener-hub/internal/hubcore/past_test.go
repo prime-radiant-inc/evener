@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 func writeMeta(t *testing.T, dir string, meta schema.SessionMeta) {
@@ -310,9 +311,7 @@ func fuzzScenarioPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("running as root bypasses filesystem permission checks")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -622,9 +621,7 @@ func fuzzScenarioPastIndex_UnreadableGlobRootIsIndeterminate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("running as root bypasses filesystem permission checks")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	if err := os.MkdirAll(projects, 0o755); err != nil {
@@ -1682,9 +1679,7 @@ func fuzzScenarioPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("running as root bypasses filesystem permission checks")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	sessions := filepath.Join(proj, "sessions")

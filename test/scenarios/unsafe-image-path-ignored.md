@@ -132,11 +132,12 @@ untouched.
   `markUnloadable`, `ImageGallery.tsx:73-77,140`), which is a *second* reason a
   browser-only run can read as a pass. Step 2's wire assertion is the load
   bearing one: no descriptor may exist, regardless of whether it would render.
-- **`/doc/image` is LOCAL-session only** (`isLocalRouteID`,
-  `doc_serve.go:132-135`) and needs a resolvable cwd; an unknown or remote
-  session 404s before any path check runs, which can mask a boundary bug behind
-  a plausible-looking 404. Confirm the same session id serves a *valid* in-cwd
-  image 200 before trusting the 403/404s above.
+- **`/doc/image` needs a resolvable local cwd** (`resolveLocalDocTarget`,
+  `doc_serve.go:129-142`); an unknown local session 404s before any path check
+  runs, which can mask a boundary bug behind a plausible-looking 404. A
+  host-qualified ref is proxied to its owning host (`doc_serve.go:536-539`), so
+  its 404 is the host's answer, never this boundary's. Confirm the same session
+  id serves a *valid* in-cwd image 200 before trusting the 403/404s above.
 - The gates are unit-tested individually —
   `TestShellOutputImageCandidatesRejectsEmbeddedURLs`,
   `TestOutputImagesForToolCallRejectsUnsafeAbsoluteOutsidePath`,

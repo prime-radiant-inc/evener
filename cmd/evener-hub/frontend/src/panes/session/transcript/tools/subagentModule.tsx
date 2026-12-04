@@ -7,6 +7,7 @@ import {
   delegateEndingText,
   delegateSummary,
   delegateTiming,
+  findEntityView,
   formatElapsed,
   type ItemModel,
   parseJSONObject,
@@ -16,7 +17,7 @@ import {
 } from "@evener/appwire-client";
 import { useEffect } from "react";
 import { threadsStore, useThreadsStore } from "../../../../stores/threads";
-import { useEntityViews } from "../../../../transcriptDisplay/entityViews";
+import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import {
   Chevron,
@@ -120,14 +121,16 @@ export function delegateOutputHasCard(parsed: Record<string, unknown> | undefine
 // - intent-less tool calls: a whitespace-only description is ABSENCE, not a
 //   step - the same statedIntentOf rule the main transcript's tool row
 //   applies, so a line is a quote on one surface iff it is on the other.
-function deriveQuotes(items: ItemModel[]): Quote[] {
+export function deriveQuotes(items: ItemModel[]): Quote[] {
   const out: Quote[] = [];
   for (const it of items) {
     if (it.eventKind === "round_timings") continue;
     if (it.type === "agentMessage") {
       // Messages quote as plain text: a final report's markdown structure
       // ("## Summary", "**Fixed**") is noise on a one-line glance.
-      const text = plainQuoteLine(it.text);
+      // An outlined message carries its one-line digest beside the stripped
+      // body, so the quote survives until the full body is fetched.
+      const text = plainQuoteLine(it.text) || plainQuoteLine(it.outlineMeta?.firstSubstantiveLine ?? "");
       if (text !== "") out.push({ id: it.id, text, msg: true, startedAt: it.startedAt, completedAt: it.completedAt });
       continue;
     }
@@ -170,6 +173,7 @@ function SubagentCard({
   const scopeKey = turnScopeKey(sessionRef, turnId);
   const context = useTranscriptRenderContext();
   const entities = useEntityViews();
+  const entityOwner = useEntityOwnerRef() ?? sessionRef;
   // Captured once so the effect closures below reference this narrowed local,
   // not row.transcriptRef re-read through a closure TS can't narrow.
   const transcriptRef = row.transcriptRef;
@@ -190,8 +194,18 @@ function SubagentCard({
     return currentDelegate(row.delegateId, sessionRef, owner, undefined, transcriptRef);
   });
   const stable =
-    currentDelegate(row.delegateId, sessionRef ?? context.thread?.ref, context.thread, entities, transcriptRef) ??
+    currentDelegate(row.delegateId, entityOwner ?? context.thread?.ref, context.thread, entities, transcriptRef) ??
     (entities === undefined && context.thread === undefined ? storedStable : undefined);
+  const lookupOwner = entityOwner ?? context.thread?.ref;
+  useDelegateLookupDemand(
+    Boolean(
+      row.delegateId &&
+        entities &&
+        lookupOwner &&
+        stable === undefined &&
+        findEntityView(entities, "delegate", row.delegateId, lookupOwner) === undefined,
+    ),
+  );
   const displayKind = effectiveRowKind(row, stable);
   const childRunning = displayKind === "running";
 
@@ -378,20 +392,23 @@ export function rowFromDelegateItem(
   row: Omit<SubagentRow, "rowKey">;
 } | null {
   const parsed = parseJSONObject(item.output);
-  const status = parsed ? str(parsed, "status") : undefined;
-  const delegateId = parsed ? str(parsed, "delegate_id") : undefined;
+  const outlined = item.outlineMeta?.delegate;
+  const status = (parsed ? str(parsed, "status") : undefined) ?? outlined?.status;
+  const delegateId = (parsed ? str(parsed, "delegate_id") : undefined) ?? outlined?.delegateId;
   // A settled activation-only result is historical data, not a stable
   // delegate control identity. Keep an in-flight call-keyed placeholder, but
   // never turn job_id into a delegate row.
-  if (!delegateOutputHasCard(parsed)) return null;
-  const transcriptRef = parsed ? str(parsed, "transcript_ref") : undefined;
+  if (!delegateOutputHasCard(parsed) && outlined?.delegateId === undefined) return null;
+  const transcriptRef = (parsed ? str(parsed, "transcript_ref") : undefined) ?? outlined?.transcriptRef;
   // The tool output's reason is a code; the card and its receipt say it in
   // words (#3327).
   const ending = parsed
     ? delegateEndingText({ outcome: status, reason: str(parsed, "reason"), error: str(parsed, "error") })
-    : undefined;
-  const exhaustionBudget = parsed ? str(parsed, "exhaustion_budget") : undefined;
-  const exhaustionLimit = parsed && typeof parsed.exhaustion_limit === "number" ? parsed.exhaustion_limit : undefined;
+    : delegateEndingText({ outcome: outlined?.status, reason: outlined?.reason, error: outlined?.error });
+  const exhaustionBudget = (parsed ? str(parsed, "exhaustion_budget") : undefined) ?? outlined?.exhaustionBudget;
+  const exhaustionLimit =
+    (parsed && typeof parsed.exhaustion_limit === "number" ? parsed.exhaustion_limit : undefined) ??
+    outlined?.exhaustionLimit;
   const fallbackRowKey = resolveRowKey(undefined, item.callId ?? item.id);
   const rowKey = resolveRowKey(delegateId, item.callId ?? item.id);
   return {
@@ -433,12 +450,25 @@ function DelegateBody({ item, live, sessionRef }: ToolRenderProps) {
 // data-status-line identity.
 function DelegateStatusLine({ item, live, sessionRef, thread, expanded }: ToolStatusLineProps) {
   const entities = useEntityViews();
-  const { parsed, stable, kind } = delegateStableState(item, live, sessionRef, thread, entities);
+  const entityOwner = useEntityOwnerRef() ?? sessionRef;
+  const { parsed, stable, kind } = delegateStableState(item, live, entityOwner, thread, entities);
+  const hidden = expanded && delegateOutputHasCard(parsed);
+  const delegateId = (parsed ? str(parsed, "delegate_id") : undefined) || item.outlineMeta?.delegate?.delegateId;
+  useDelegateLookupDemand(
+    !hidden &&
+      Boolean(
+        delegateId &&
+          entities &&
+          entityOwner &&
+          stable === undefined &&
+          findEntityView(entities, "delegate", delegateId, entityOwner) === undefined,
+      ),
+  );
   // While the expanded card renders, its own first line carries the lifecycle
   // word; a standalone div here would duplicate it on back-to-back lines.
   // Collapsed - or for an activation-only receipt whose card renders nothing -
   // this line is the row's only status surface.
-  if (expanded && delegateOutputHasCard(parsed)) return null;
+  if (hidden) return null;
   return (
     <div className={CLASS.lifecycle} data-testid="delegate-lifecycle" data-status-line="delegate" data-kind={kind}>
       <DelegateStatusWord kind={kind} stable={stable} />
@@ -457,7 +487,9 @@ registerToolRenderer({
     const parsed = parseJSONObject(item.output);
     // Same stable-identity gate as rowFromDelegateItem: an activation-only
     // job_id result has no child transcript worth opening from here.
-    if (!parsed || !str(parsed, "delegate_id")) return undefined;
+    if (!parsed || !str(parsed, "delegate_id")) {
+      return item.outlineMeta?.delegate?.delegateId === undefined ? undefined : item.outlineMeta.delegate.transcriptRef;
+    }
     return str(parsed, "transcript_ref");
   },
   body: DelegateBody,

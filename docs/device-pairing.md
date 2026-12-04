@@ -260,9 +260,14 @@ The Playdate implementation lives in
 [evener-client-playdate](https://github.com/prime-radiant-inc/evener-client-playdate).
 For the optional acoustic C/browser check and the full isolated-Hub pairing
 check, set `EVENER_PLAYDATE_CLIENT` to that checkout's absolute path and
-`PLAYDATE_SDK_PATH` to the SDK directory:
+`PLAYDATE_SDK_PATH` to the SDK directory, and install Playwright's Chromium
+once for the frontend:
 
 ```sh
+# Install frontend dependencies and pinned Playwright Chromium once from the repository root:
+make web-preflight
+(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
+
 # From cmd/evener-hub/frontend:
 node scripts/check-playdate-pairing.mjs
 

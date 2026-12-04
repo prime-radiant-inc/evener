@@ -27,6 +27,7 @@ import {
   type TranscriptDisplayConfigV1,
   type TurnModel,
 } from "@evener/appwire-client";
+import { layerBodyOverOutline } from "../../../stores/bodyHydrator";
 import { mermaidRenderVersion } from "../../../widgets/mermaid/renderState";
 import {
   notificationDisclosureId,
@@ -88,6 +89,13 @@ export interface FindView {
   readonly sessionRef?: string;
   /** The session's working directory, which a tool call's summary reads at. */
   readonly cwd?: string;
+  /** A full body for an item whose outline row omitted it, or undefined while
+   * it has not been read. The caller supplies its resident and scanned
+   * layers; Find never fetches from here. */
+  readonly bodyFor?: (item: ItemModel) => ItemModel | undefined;
+  /** Whether a body scan at the item's current version already found no
+   * match, so the outline row's stripped text is not searched again. */
+  readonly scannedFor?: (item: ItemModel) => boolean;
 }
 
 // A reply still arriving is an overlay item until it is recorded: a streamed
@@ -255,7 +263,7 @@ function intentText(entry: Extract<ProjectedEntry, { kind: "intent" }>): string 
 // A tool call's own lines, as its row paints them: the intent line, the
 // descriptor's summary, and what only the body holds. The intent is the same
 // rule ToolCallItem paints (a delegate's clipped brief included).
-function toolCall(entry: Extract<ProjectedEntry, { kind: "item" }>, cwd: string | undefined) {
+function toolCall(entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>, cwd: string | undefined) {
   return toolCallTexts(entry.item, { intent: displayedIntentOf(entry.item), cwd });
 }
 
@@ -264,7 +272,7 @@ function toolCall(entry: Extract<ProjectedEntry, { kind: "item" }>, cwd: string 
  * opens the body, and the row shows an excerpt of it where the body's own fold
  * or clip keeps the words off screen. */
 function toolCallOpens(
-  entry: Extract<ProjectedEntry, { kind: "item" }>,
+  entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>,
   needle: string,
   view: FindView,
 ): readonly string[] | null {
@@ -301,7 +309,7 @@ function shownTexts(
   if (entry.item.type === "systemMessage") {
     return config === undefined ? [] : systemMessageTexts(entry.item, turn, config, version);
   }
-  if (entry.kind === "item" && entry.item.type === "commandExecution") {
+  if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
     const texts = toolCall(entry, cwd);
     return texts === null ? [] : [texts.intent, texts.summary, ...texts.body].filter((text) => text !== "");
   }
@@ -324,23 +332,194 @@ function shownTexts(
   return text === null ? [] : [text];
 }
 
-function rowShownEntries(
-  row: TranscriptBodyRow,
-): readonly { readonly entry: ProjectedEntry; readonly turn: TurnModel | undefined }[] {
-  switch (row.kind) {
-    case "quietYieldGroup":
-      return row.entries.map((entry, idx) => ({ entry, turn: row.turns[idx]?.source }));
-    case "intentGroup":
-      return row.entries.map((entry) => ({ entry, turn: undefined }));
-    case "toolRun":
-      return row.run.entries.map((entry) => ({ entry, turn: row.turn }));
-    case "systemGroup":
-      return row.entries.map((entry) => ({ entry, turn: row.turn }));
-    case "item":
-      return [{ entry: row.entry, turn: row.turn }];
-    default:
-      return [];
+/** One searchable entry and the row it paints on. The traversal order is the
+ * transcript's reading order: oldest first. */
+interface SearchEntry {
+  readonly entry: ProjectedEntry;
+  readonly turn: TurnModel | undefined;
+  readonly rowIndex: number;
+  readonly groupId: string | undefined;
+  readonly ignoreGroupBaseline: boolean;
+  readonly keyOverride: string | undefined;
+}
+
+function* searchEntries(rows: readonly TranscriptBodyRow[]): Generator<SearchEntry> {
+  for (const [rowIndex, row] of rows.entries()) {
+    switch (row.kind) {
+      case "intentGroup":
+        for (const entry of row.entries) {
+          yield {
+            entry,
+            turn: undefined,
+            rowIndex,
+            groupId: row.id,
+            ignoreGroupBaseline: false,
+            keyOverride: undefined,
+          };
+        }
+        break;
+      case "quietYieldGroup":
+        for (const [idx, entry] of row.entries.entries()) {
+          yield {
+            entry,
+            turn: row.turns[idx]?.source,
+            rowIndex,
+            groupId: row.id,
+            ignoreGroupBaseline: true,
+            keyOverride: undefined,
+          };
+        }
+        break;
+      case "toolRun":
+        for (const entry of row.run.entries) {
+          yield {
+            entry,
+            turn: row.turn,
+            rowIndex,
+            groupId: row.id,
+            ignoreGroupBaseline: false,
+            keyOverride: undefined,
+          };
+        }
+        break;
+      case "systemGroup": {
+        // Every absorbed notice shares the group's row and disclosure; the
+        // group's stable leader key is what Full's baseline and Find open.
+        if (row.entries[0] === undefined) break;
+        for (const entry of row.entries) {
+          yield {
+            entry,
+            turn: row.turn,
+            rowIndex,
+            groupId: row.disclosureKey,
+            ignoreGroupBaseline: false,
+            keyOverride: row.disclosureKey,
+          };
+        }
+        break;
+      }
+      case "item":
+        yield {
+          entry: row.entry,
+          turn: row.turn,
+          rowIndex,
+          groupId: undefined,
+          ignoreGroupBaseline: false,
+          keyOverride: undefined,
+        };
+        break;
+      default:
+        break;
+    }
   }
+}
+
+/** The reading order of every searchable entry, by the item id Find names it
+ * with. A sweep uses it to tell which bodies sit between two hits. */
+export function entrySearchOrder(rows: readonly TranscriptBodyRow[]): Map<string, number> {
+  const order = new Map<string, number>();
+  let index = 0;
+  for (const { entry } of searchEntries(rows)) {
+    const itemId = entry.kind === "intent" ? entry.sourceItemId : entry.item.id;
+    order.set(itemId, index);
+    index += 1;
+  }
+  return order;
+}
+
+/** Whether an outline body the hub left out holds words `config` shows. A row
+ * whose renderer paints none of its item - a suppressed steer or action - is
+ * not a body a match could land on, so reading it would claim nothing. */
+function bodyIsSearchable(item: ItemModel, config: TranscriptDisplayConfigV1): boolean {
+  switch (item.type) {
+    case "agentMessage":
+    case "userMessage":
+      return true;
+    case "steering":
+      return !isSuppressedSteeringKind(item.steeringKind);
+    case "systemMessage":
+      return true;
+    case "commandExecution": {
+      const descriptor = toolRendererFor(item.toolName ?? "");
+      return descriptor.suppress?.(item) !== true;
+    }
+    case "reasoning":
+      return !hidesThinkingTraces(config.content);
+    default:
+      return false;
+  }
+}
+
+/** One outline body the reader could land on but no layer has read yet. */
+export interface UnsearchedBodyItem {
+  readonly itemId: string;
+  readonly key: string;
+  readonly rowIndex: number;
+  /** The entry's reading-order index, oldest at the low end. */
+  readonly order: number;
+  readonly item: ItemModel;
+}
+
+/** Whether `body` speaks for `item` at the row's current version. A body read
+ * at an older version, or under a different transcript key, cannot answer for
+ * the row any more. */
+export function bodyAnswersFor(item: ItemModel, body: ItemModel): boolean {
+  if (body.version !== undefined && item.version !== undefined && body.version < item.version) return false;
+  if (
+    body.transcriptKey !== undefined &&
+    item.transcriptKey !== undefined &&
+    body.transcriptKey !== item.transcriptKey
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** Whether the outline entry's current version was already scanned and
+ * answered no match. A body that answers for the item still wins: a newer
+ * recording is searched even when an older scan found nothing there. */
+function scanSkips(entry: ProjectedEntry, view: FindView): boolean {
+  if (view.scannedFor?.(entry.item) !== true) return false;
+  const body = view.bodyFor?.(entry.item);
+  return body === undefined || body === entry.item || !bodyAnswersFor(entry.item, body);
+}
+
+/** The items whose bodies the outline left out and no supplied layer holds:
+ * the bodies a Phase 1 scan has not searched. Only items the view actually
+ * shows count, so a hidden thought or a suppressed row is never "unsearched". */
+export function unsearchedBodyItems(
+  rows: readonly TranscriptBodyRow[],
+  config: TranscriptDisplayConfigV1,
+  bodyFor?: (item: ItemModel) => ItemModel | undefined,
+  scannedFor?: (item: ItemModel) => boolean,
+): UnsearchedBodyItem[] {
+  const pending: UnsearchedBodyItem[] = [];
+  let order = 0;
+  for (const { entry, keyOverride, rowIndex } of searchEntries(rows)) {
+    const item = entry.item;
+    // An intent row searches only the description the outline preserves, so a
+    // stripped output body adds no words to Find. A delegate's brief lives in
+    // omitted arguments, so that row still reads its body.
+    const needsBodyForIntent = entry.kind !== "intent" || item.toolName === "delegate";
+    const held = bodyFor?.(item);
+    const unread =
+      needsBodyForIntent &&
+      item.bodyOmitted === true &&
+      bodyIsSearchable(item, config) &&
+      scannedFor?.(item) !== true &&
+      (held === undefined || !bodyAnswersFor(item, held));
+    if (unread) {
+      pending.push({
+        itemId: entry.kind === "intent" ? entry.sourceItemId : item.id,
+        key: keyOverride ?? stableEntryKey(entry),
+        rowIndex,
+        order,
+        item,
+      });
+    }
+    order += 1;
+  }
+  return pending;
 }
 
 /** What `config` shows, per source item: the texts Find searches there. The
@@ -351,11 +530,9 @@ export function projectedSearchTexts(
 ): Map<string, readonly string[]> {
   const version = mermaidRenderVersion();
   const shown = new Map<string, readonly string[]>();
-  for (const row of transcriptRowsForProjection(projectThread(model, config))) {
-    for (const { entry, turn } of rowShownEntries(row)) {
-      const texts = shownTexts(entry, turn, config, version, model.cwd);
-      if (texts.length > 0) shown.set(entry.item.id, texts);
-    }
+  for (const { entry, turn } of searchEntries(transcriptRowsForProjection(projectThread(model, config)))) {
+    const texts = shownTexts(entry, turn, config, version, model.cwd);
+    if (texts.length > 0) shown.set(entry.item.id, texts);
   }
   return shown;
 }
@@ -368,6 +545,20 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
   if (needle === "") return [];
   const version = view.version ?? mermaidRenderVersion();
   const hits: FindHit[] = [];
+  const withBody = (entry: ProjectedEntry): ProjectedEntry => {
+    if (view.bodyFor === undefined) return entry;
+    // A row the outline already carries whole is the current recording: a
+    // body read earlier must not put its older text back on the row.
+    if (entry.item.bodyOmitted !== true) return entry;
+    const body = view.bodyFor(entry.item);
+    if (body === undefined || body === entry.item) return entry;
+    // A scanned body speaks only for the version it was read at. A newer row
+    // version, or a different transcript key, means the body cannot answer
+    // for this row any more.
+    if (!bodyAnswersFor(entry.item, body)) return entry;
+    const layered = layerBodyOverOutline(entry.item, body);
+    return { ...entry, item: layered } as ProjectedEntry;
+  };
   const add = (
     entry: ProjectedEntry,
     rowIndex: number,
@@ -380,7 +571,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     // disclosure carry, so a hit opens the row it names and `markTranscript`
     // finds the mounted anchor.
     const key = keyOverride ?? stableEntryKey(entry);
-    if (entry.kind === "item" && entry.item.type === "commandExecution") {
+    if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
       // A tool call's own lines are classified by where they sit (its intent
       // line, its summary line, its body).
       const own = toolCallOpens(entry, needle, view);
@@ -469,34 +660,11 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
   // The rows ARE the rendered transcript, so a hit's rowIndex is the virtual
   // row that will paint it - including every member absorbed into a
   // systemGroup or a folded tool run.
-  rows.forEach((row, rowIndex) => {
-    switch (row.kind) {
-      case "intentGroup":
-        for (const entry of row.entries) add(entry, rowIndex, undefined, row.id);
-        return;
-      case "quietYieldGroup":
-        for (const [idx, entry] of row.entries.entries()) {
-          add(entry, rowIndex, row.turns[idx]?.source, row.id, true);
-        }
-        return;
-      case "toolRun":
-        for (const member of row.run.entries) add(member, rowIndex, row.turn, row.id);
-        return;
-      case "systemGroup": {
-        // Every absorbed notice shares the group's row and disclosure; the
-        // group's stable leader key is what Full's baseline and Find open.
-        const leader = row.entries[0];
-        if (leader === undefined) return;
-        for (const entry of row.entries) add(entry, rowIndex, row.turn, row.disclosureKey, false, row.disclosureKey);
-        return;
-      }
-      case "item":
-        add(row.entry, rowIndex, row.turn);
-        return;
-      default:
-        return;
-    }
-  });
+  for (const entry of searchEntries(rows)) {
+    const projected = withBody(entry.entry);
+    if (!scanSkips(projected, view))
+      add(projected, entry.rowIndex, entry.turn, entry.groupId, entry.ignoreGroupBaseline, entry.keyOverride);
+  }
   return hits;
 }
 

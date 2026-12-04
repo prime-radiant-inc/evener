@@ -49,6 +49,30 @@ func TestInbandError_ResourceExhausted_TypedRateLimit(t *testing.T) {
 	}
 }
 
+// The same in-band shape, but the payload carries a zero-quota QuotaFailure
+// detail: the error must fail fast instead of asking for a retry.
+func TestInbandError_ResourceExhausted_ZeroQuota(t *testing.T) {
+	t.Parallel()
+	body := "event: error\ndata: {\"event_type\":\"error\",\"error\":{\"code\":\"resource_exhausted\",\"message\":\"Resource has been exhausted (e.g. check quota).\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaValue\":\"0\"}]}]}}\n\n"
+	_, streamErr := collectStream(t, body)
+	if streamErr == nil {
+		t.Fatal("expected a terminal stream error, got none")
+	}
+	var le llm.Error
+	if !errors.As(streamErr, &le) {
+		t.Fatalf("terminal error is not a typed llm.Error: %T %v", streamErr, streamErr)
+	}
+	if got := llm.Kind(streamErr); got != llm.KindQuotaExceeded {
+		t.Fatalf("Kind = %v, want KindQuotaExceeded: %v", got, streamErr)
+	}
+	if le.Retryable() {
+		t.Fatalf("Retryable = true, want false: %v", streamErr)
+	}
+	if reset, ok := llm.UsageLimitResetAt(streamErr); ok {
+		t.Fatalf("UsageLimitResetAt = %v, want none", reset)
+	}
+}
+
 func TestInbandError_GatewayTimeout_TypedTimeout(t *testing.T) {
 	t.Parallel()
 	body := "event: error\ndata: {\"event_type\":\"error\",\"error\":{\"code\":\"gateway_timeout\",\"message\":\"deadline exceeded\"}}\n\n"

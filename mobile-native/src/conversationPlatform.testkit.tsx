@@ -34,9 +34,9 @@ vi.mock("react-native-safe-area-context", () => ({
 	SafeAreaProvider: (props: { children?: ReactNode }) => props.children ?? null,
 	useSafeAreaInsets: () => ({ top: 47, bottom: 34, left: 0, right: 0 }),
 }));
-vi.mock("react-native-enriched-markdown", () => ({
-	EnrichedMarkdownText: "EnrichedMarkdownText",
-}));
+vi.mock("react-native-enriched-markdown", async () =>
+	(await import("./renderNative.testkit")).enrichedMarkdownModuleMock(),
+);
 vi.mock("expo-web-browser", () => ({ openBrowserAsync: vi.fn(async () => ({ type: "dismiss" })) }));
 vi.mock("react-native-gesture-handler", async () =>
 	(await import("./renderNative.testkit")).gestureDetectorModuleMock(),

@@ -28,11 +28,13 @@ func wireFunctionParameters(t llm.ToolDefinition) map[string]any {
 //
 // The builder reaches its per-tool parameters through wireFunctionParameters,
 // and this maps the same list through the same function, so the local estimate
-// prices the request the builder emits rather than the one it received. Both
-// differences point the same way: the open empty object the builder supplies for
-// a tool that declares no parameters is larger than the nil it replaces, and the
-// fields sanitizeGeminiSchema drops — additionalProperties, the $-prefixed
-// document metadata, a nullable type list — make the emitted schema smaller.
+// prices the request the builder emits rather than the one it received. The
+// differences go both ways: the open empty object the builder supplies for a
+// tool that declares no parameters and any enclosing properties cloned onto a
+// combinator branch to satisfy Gemini's required-in-properties check make the
+// emitted schema larger, while the fields sanitizeGeminiSchema drops —
+// additionalProperties, the $-prefixed document metadata, a nullable type list,
+// and undefined required names — make it smaller.
 //
 // The sanitizer rebuilds every schema, so this route always reports a change and
 // the caller measures the emitted list with the encoder the wire uses. A

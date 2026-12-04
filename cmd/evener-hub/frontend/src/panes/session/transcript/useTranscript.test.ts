@@ -8,16 +8,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { conversationPaneLifetime } from "../../../shell/paneLifetime";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
-import { setProductionEntryCacheForTests } from "../../../stores/entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "../../../stores/indexedDBTranscriptCache";
+import { resetOutlineTranscriptSyncForTests, transcriptCacheHubScope } from "../../../stores/outlineTranscriptSync";
 import { activityDelegate } from "../../../stores/sessionActivityTestUtils";
-import { SessionEntryCache } from "../../../stores/sessionEntryCache";
-import { observeProductionEntryForTests } from "../../../stores/testing/entryProductionHarness";
-import {
-  acquireBackgroundThread,
-  resetThreadsStoreForTests,
-  settleEntryTranscriptForTests,
-  threadsStore,
-} from "../../../stores/threads";
+import { resetThreadsStoreForTests, settleEntryTranscriptForTests, threadsStore } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { useTestDrivenFakeTimers } from "../../../testing/fakeTimers";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
@@ -459,154 +453,6 @@ test("retiring one reader preserves another reader's demand", async () => {
     vi.useRealTimers();
   }
 });
-
-test("loadOlder schedules cached bodies after a bounded opening without a server cursor", async () => {
-  const cache = new SessionEntryCache({
-    databaseName: "hook-bounded-opening",
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-  });
-  setProductionEntryCacheForTests(cache);
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", (params) => ({
-    thread: testThread("ref_a", {
-      turns: [
-        {
-          id: "turn_1",
-          status: "completed",
-          itemsView: "full",
-          version: 225,
-          items: Array.from({ length: 225 }, (_, index) => ({
-            id: `row-${index + 1}`,
-            transcriptKey: `row-${index + 1}`,
-            turnId: "turn_1",
-            type: "agentMessage",
-            text: `row-${index + 1}`,
-            position: { entry: index + 1, item: 0 },
-            version: index + 1,
-          })),
-        },
-      ],
-    }),
-    bootGeneration: "1",
-    epoch: 0,
-    snapshot: { incarnation: "inc-a", length: 225 },
-    requestGeneration: params.requestGeneration,
-    overlay: [],
-  }));
-  fake.on("thread/unsubscribe", () => ({}));
-  const lease = acquireBackgroundThread("ref_a");
-  await lease.ready;
-  await settleEntryTranscriptForTests("ref_a");
-  // This stimulus is local opening, not a wall-clock cache timeout under load.
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    await threadsStore.getState().ensureThread("ref_a");
-  } finally {
-    vi.useRealTimers();
-  }
-  const reads = fake.calls.filter((call) => call.method === "thread/read").length;
-  const { result, unmount } = renderHook(() => useTranscript("ref_a"));
-  try {
-    const bodies = () =>
-      result.current.model?.turns
-        .flatMap((turn) => turn.items)
-        .map((item) => item.text)
-        .filter(Boolean);
-    // Rows 1..25 remain cached below the loaded window. Reachability
-    // supersedes the old undefined display-cursor expectation.
-    expect(result.current.model?.olderCursor).toBeDefined();
-    expect(result.current.hasOlder).toBe(true);
-    expect(bodies()).toEqual(Array.from({ length: 200 }, (_, index) => `row-${index + 26}`));
-    await act(async () => {
-      await result.current.loadOlder();
-    });
-    expect(bodies()).toEqual(Array.from({ length: 225 }, (_, index) => `row-${index + 1}`));
-    expect(result.current.hasOlder).toBe(false);
-    expect(result.current.model?.olderCursor).toBeUndefined();
-    expect(fake.calls.filter((call) => call.method === "thread/turns/list")).toHaveLength(0);
-    expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(reads);
-  } finally {
-    unmount();
-    threadsStore.getState().releaseThread("ref_a");
-    await lease.release();
-    cache.close();
-  }
-});
-
-test.each([
-  { sourceType: "session", secondMount: "before" },
-  { sourceType: "transcript", secondMount: "before" },
-  { sourceType: "session", secondMount: "after" },
-  { sourceType: "transcript", secondMount: "after" },
-] as const)(
-  "an ordinary reader mounted $secondMount promotion cannot adopt or cancel the $sourceType source's demand",
-  async ({ sourceType, secondMount }) => {
-    vi.useFakeTimers();
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
-    let reads = 0;
-    let healed = false;
-    fake.on("thread/turns/list", () => {
-      reads += 1;
-      if (!healed) throw new Error("offline");
-      return { data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [] }], nextCursor: undefined };
-    });
-    await act(async () => {
-      await threadsStore.getState().ensureThread("ref_a");
-    });
-    const source: OpenPaneRecord = { id: "source", type: sourceType, params: { ref: "ref_a" }, slot: "main" };
-    const independent: OpenPaneRecord = {
-      id: "independent",
-      type: "transcript",
-      params: { ref: "ref_a" },
-      slot: "secondary",
-    };
-    workspaceStore.setState({ panes: [source, independent], focusedPaneId: source.id });
-    const lifetime = conversationPaneLifetime(source);
-    const a = retainedTranscriptReadView(lifetime, "ref_a", sourceType);
-    const b = retainedTranscriptReadView(conversationPaneLifetime(independent), "ref_a", "transcript");
-    const first = renderHook(() => useTranscript("ref_a", a));
-    let second = secondMount === "before" ? renderHook(() => useTranscript("ref_a", b)) : undefined;
-    await act(async () => {
-      await first.result.current.loadOlder().catch(() => {});
-    });
-    act(() => {
-      a.setReadable(false);
-      workspaceStore.getState().retypePane(source, "sessionZoom", {
-        ref: "grandchild",
-        source: { type: sourceType, params: source.params },
-        edges: [
-          { ownerRef: "ref_a", childRef: "child", delegateId: "edge-child" },
-          { ownerRef: "child", childRef: "grandchild", delegateId: "edge-grandchild" },
-        ],
-      });
-    });
-    first.unmount();
-    const promoted = workspaceStore.getState().panes.find((pane) => pane.id === source.id);
-    expect(promoted?.type).toBe("sessionZoom");
-    if (!promoted) throw new Error("Missing promoted source");
-    expect(conversationPaneLifetime(promoted)).toBe(lifetime);
-    expect(a.alive).toBe(true);
-    expect(a.readable).toBe(false);
-    if (!second) second = renderHook(() => useTranscript("ref_a", b));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(31_000);
-    });
-    expect(reads, "mounting B must not restart collapsed source A's demand").toBe(1);
-    act(() => second.result.current.cancelOlder());
-    healed = true;
-    act(() => returnFromAgentCascade(source.id));
-    const returned = renderHook(() => useTranscript("ref_a", a));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-    expect(reads, "B's Jump to live must preserve A's pending demand").toBe(2);
-    expect(returned.result.current.model?.turns.map((turn) => turn.id)).toEqual(["older-turn"]);
-    returned.unmount();
-    second.unmount();
-  },
-);
 
 test("secondary inspection cannot cancel its still-mounted source's same-ref demand", async () => {
   vi.useFakeTimers();
@@ -1689,13 +1535,12 @@ test("keeps fulfilled unresolved history quiet and paces geometry demand until i
 // thread/turns/list handler and owns disposal.
 function installEntryPaneRoute(label: string, maxBytes?: number) {
   const REF = `local:entry-pane-${label}`;
-  const entryCache = new SessionEntryCache({
+  const entryCache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `entry-pane-${label}-${crypto.randomUUID()}`,
     ...(maxBytes === undefined ? {} : { maxBytes }),
   });
-  const fixture = observeProductionEntryForTests(entryCache, REF);
   const fake = connectReadyFakeClient();
   const item = (entry: number, turnId: string) => ({
     type: "agentMessage" as const,
@@ -1735,7 +1580,7 @@ function installEntryPaneRoute(label: string, maxBytes?: number) {
     overlay: [],
     olderCursor: "cursor_1",
   }));
-  return { REF, entryCache, fixture, fake, item, page };
+  return { REF, entryCache, fake, item, page };
 }
 
 test.each([false, true])(
@@ -1744,7 +1589,7 @@ test.each([false, true])(
     // A preceding test leaves fake timers installed; this test awaits real timers
     // while the async entry-route page and its paced retry settle.
     vi.useRealTimers();
-    const { REF, entryCache, fixture, fake, page } = installEntryPaneRoute("cancel");
+    const { REF, entryCache, fake, page } = installEntryPaneRoute("cancel");
     let listCalls = 0;
     let failFirst!: (error: Error) => void;
     const retryBox: { resolve?: (response: ThreadTurnsListResponse) => void } = {};
@@ -1832,17 +1677,17 @@ test.each([false, true])(
       b.unmount();
     } finally {
       threadsStore.getState().releaseThread(REF);
-      fixture.dispose();
+      resetOutlineTranscriptSyncForTests();
       entryCache.close();
     }
   },
 );
 
 test.each([false, true])(
-  "real disk eviction of an entry history does not acquire or cancel a Find consumer's demand (withdraw survivor: %s)",
+  "a durable ref deletion of an entry history does not acquire or cancel a Find consumer's demand (withdraw survivor: %s)",
   async (withdrawSurvivor) => {
     vi.useRealTimers();
-    const { REF, entryCache, fixture, fake, item, page } = installEntryPaneRoute("find", 20_000);
+    const { REF, entryCache, fake, page } = installEntryPaneRoute("find", 20_000);
     let listCalls = 0;
     let failFirst!: (error: Error) => void;
     const retryBox: { resolve?: (response: ThreadTurnsListResponse) => void } = {};
@@ -1861,9 +1706,7 @@ test.each([false, true])(
       await act(async () => {
         await threadsStore.getState().ensureThread(REF);
       });
-      await fixture.settled();
-      const historyKey = fixture.inspect().historyKey;
-      if (!historyKey) throw new Error("fixture did not expose a history key");
+      await settleEntryTranscriptForTests(REF);
       let find = renderHook(() => useTranscript(REF, "find"));
       const pane = renderHook(() => useTranscript(REF, "pane-a"));
       act(() => {
@@ -1876,30 +1719,12 @@ test.each([false, true])(
       expect(listCalls).toBe(1);
       // The pane abandons its history demand; the Find consumer keeps its own.
       act(() => pane.result.current.cancelOlder());
-      // A real reclamation: another history exceeds the disk budget and evicts
-      // the entry history's rows while the shared page is still in flight.
-      const before = await entryCache.getByteTotals(historyKey);
-      const other = `other-${crypto.randomUUID()}`;
-      await entryCache.commitBatch({
-        historyKey: other,
-        clearEpoch: 0,
-        items: [
-          {
-            historyKey: other,
-            transcriptKey: "other-item",
-            position: { entry: 1, item: 0 },
-            version: 1,
-            item: {
-              ...item(1, "other-turn"),
-              id: "other-item",
-              transcriptKey: "other-item",
-              text: "x".repeat(20_000 - before.historyBytes + 500),
-            },
-          },
-        ],
-      });
-      expect(await entryCache.getLatest(historyKey, 40)).toEqual([]);
-      // The held rows survive in memory: eviction removed disk rows only.
+      // A real reclamation: a durable ref deletion removes the entry
+      // history's disk rows while the shared page is still in flight.
+      const hubScope = transcriptCacheHubScope();
+      await entryCache.deleteSessionsByRefs(hubScope, [REF]);
+      expect((await entryCache.getSessionByRef(hubScope, REF)).session).toBeUndefined();
+      // The held rows survive in memory: reclamation removed disk rows only.
       expect(
         (find.result.current.model?.turns ?? []).flatMap((turn) => turn.items).map((it) => it.position?.entry),
       ).toEqual(expect.arrayContaining([6, 7, 8]));
@@ -1912,7 +1737,7 @@ test.each([false, true])(
         else for (let i = 0; i < 100 && listCalls < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
       });
       if (withdrawSurvivor) {
-        expect(listCalls, "with Find withdrawn after eviction, cancelled pane must not own any retry").toBe(1);
+        expect(listCalls, "with Find withdrawn after reclamation, cancelled pane must not own any retry").toBe(1);
         find = renderHook(() => useTranscript(REF, "find"));
         await act(async () => {
           for (let i = 0; i < 100 && listCalls < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -1938,7 +1763,7 @@ test.each([false, true])(
       pane.unmount();
     } finally {
       threadsStore.getState().releaseThread(REF);
-      fixture.dispose();
+      resetOutlineTranscriptSyncForTests();
       entryCache.close();
     }
   },

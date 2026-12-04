@@ -2395,8 +2395,8 @@ func TestHubAssistedPushRestartCompletesWithoutSSHProbes(t *testing.T) {
 	if record.Result == nil || !record.Result.OK {
 		t.Fatalf("completed record carries result %+v", record.Result)
 	}
-	if !spec.SkipOwnerProbe || spec.TargetPath != token.TargetPath || spec.ExpectedVersion != "v1.2.3" || spec.PredecessorStartedAt == nil || !spec.PredecessorStartedAt.Equal(before) {
-		t.Fatalf("deploy spec = %+v, want confirmed target, version, SkipOwnerProbe=true, and predecessor start", spec)
+	if spec.TargetPath != token.TargetPath || spec.ExpectedVersion != "v1.2.3" || spec.PredecessorStartedAt == nil || !spec.PredecessorStartedAt.Equal(before) {
+		t.Fatalf("deploy spec = %+v, want confirmed target, version, and predecessor start", spec)
 	}
 	if !script.called(appwire.MethodEvenerHubRestart) {
 		t.Fatal("the worker did not call evener/hub/restart")
@@ -2624,19 +2624,17 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 		t.Fatalf("Deploy: %v", err)
 	}
 	waitOperationState(t, store, response.ID, hostops.StateComplete)
-	if gotSpec.TargetPath != observedLaunch || !gotSpec.SkipOwnerProbe {
-		t.Fatalf("deploy spec = %+v, want TargetPath=%q SkipOwnerProbe=true", gotSpec, observedLaunch)
+	if gotSpec.TargetPath != observedLaunch {
+		t.Fatalf("deploy spec = %+v, want TargetPath=%q", gotSpec, observedLaunch)
 	}
 
-	t.Run("non-installable launch basename preserves SSH PATH discovery", func(t *testing.T) {
+	t.Run("non-installable launch basename refuses Plan before writing with EvenerPathMismatch", func(t *testing.T) {
 		entry := deployTestHost()
 		entry.EvenerPath = ""
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-		after := before.Add(time.Minute)
 		const nonInstallableLaunch = "/opt/evener/current/evener-hub"
-		var gotSpec sshconn.DeployTargetSpec
-		var probes atomic.Int32
+		var deploys atomic.Int32
 		counters := &deployCounters{}
 		script := &hubRPCScript{
 			lost: make(chan struct{}),
@@ -2645,16 +2643,10 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 			},
 		}
 		client := newScriptedHubClient(t, script)
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
-				if probes.Add(1) <= 2 {
-					return hubcore.HostRuntimeProbe{
-						Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before,
-						LaunchPath: nonInstallableLaunch, RestartSupported: true,
-					}, nil
-				}
 				return hubcore.HostRuntimeProbe{
-					Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after,
+					Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before,
 					LaunchPath: nonInstallableLaunch, RestartSupported: true,
 				}, nil
 			},
@@ -2664,33 +2656,23 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
 		m.cfg.restartHub = hubRestartWireRequest
 		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-			gotSpec = spec
+			deploys.Add(1)
 			facts.Version = buildinfo.Version()
 			return "/usr/local/bin/evener", facts, nil
 		}
 		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
-		if err != nil || planned.HostPlanPlanned == nil {
-			t.Fatalf("Plan = %+v/%v, want planned", planned, err)
+		if err != nil || planned.HostPlanNoToken == nil || planned.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan = %+v/%v, want target-path-mismatch no-token", planned, err)
 		}
-		if planned.Plan.TargetPath == nonInstallableLaunch {
-			t.Fatalf("Plan accepted non-installable basename %q as TargetPath", nonInstallableLaunch)
+		if planned.Diagnostic == nil || planned.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
+			t.Fatalf("diagnostic = %+v, want %q", planned.Diagnostic, appwire.HostDiagnosticCodeEvenerPathMismatch)
 		}
-		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: planned.Token, OperationID: "op-noninstallable-launch-path",
-		})
-		if err != nil {
-			t.Fatalf("Deploy: %v", err)
-		}
-		waitOperationState(t, store, response.ID, hostops.StateComplete)
-		if gotSpec.TargetPath != "" || gotSpec.SkipOwnerProbe {
-			t.Fatalf("deploy spec = (TargetPath=%q, SkipOwnerProbe=%t), want empty TargetPath and SkipOwnerProbe=false so SSH PATH lookup and ownership checks run", gotSpec.TargetPath, gotSpec.SkipOwnerProbe)
-		}
-		if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 1 {
-			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 (no in-place restart without a positively matched deploy target)", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		if deploys.Load() != 0 || script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+			t.Fatalf("deploys=%d hub/restart=%t sshRestarts=%d, want 0/false/0", deploys.Load(), script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
 		}
 	})
 
-	t.Run("cross-platform installer fallback keeps implicit SSH target instead of binding share/evener/bin launch path", func(t *testing.T) {
+	t.Run("cross-platform installer fallback binds verified managed launcher instead of share/evener/bin launch path", func(t *testing.T) {
 		origChannel, origTag := buildinfo.Channel, buildinfo.ReleaseTag
 		t.Cleanup(func() { buildinfo.Channel, buildinfo.ReleaseTag = origChannel, origTag })
 		buildinfo.Channel, buildinfo.ReleaseTag = "release", "v1.0.0"
@@ -2700,6 +2682,7 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 		after := before.Add(time.Minute)
+		const managedLauncher = "/home/ops/.local/bin/evener"
 		const managedShareLaunch = "/home/ops/.local/share/evener/bin/evener"
 		var gotSpec sshconn.DeployTargetSpec
 		var probes atomic.Int32
@@ -2708,28 +2691,34 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 				if probes.Add(1) <= 2 {
 					return hubcore.HostRuntimeProbe{
 						Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before,
-						LaunchPath: managedShareLaunch, RestartSupported: true,
+						LaunchPath: managedShareLaunch, ResolvedLaunchPath: managedShareLaunch, RestartSupported: true,
 					}, nil
 				}
 				return hubcore.HostRuntimeProbe{
 					Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after,
-					LaunchPath: managedShareLaunch, RestartSupported: true,
+					LaunchPath: managedShareLaunch, ResolvedLaunchPath: managedShareLaunch, RestartSupported: true,
 				}, nil
 			},
 			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
 		})
 		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+		m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == managedLauncher || p == managedShareLaunch {
+				return managedShareLaunch, nil
+			}
+			return p, nil
+		}
 		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 			gotSpec = spec
 			facts.Version = buildinfo.Version()
-			return "/home/ops/.local/bin/evener", facts, nil
+			return managedLauncher, facts, nil
 		}
 		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
 		if err != nil || planned.HostPlanPlanned == nil {
 			t.Fatalf("Plan = %+v/%v, want planned", planned, err)
 		}
-		if planned.Plan.TargetPath == managedShareLaunch {
-			t.Fatalf("installer fallback Plan bound managed share launch path %q instead of standard installer target", managedShareLaunch)
+		if planned.Plan.TargetPath != managedLauncher {
+			t.Fatalf("installer fallback Plan bound %q, want verified managed launcher %q", planned.Plan.TargetPath, managedLauncher)
 		}
 		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
 			Name: entry.Name, Token: planned.Token, OperationID: "op-installer-implicit-target",
@@ -2738,13 +2727,13 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 			t.Fatalf("Deploy: %v", err)
 		}
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
-		if gotSpec.TargetPath != "" || gotSpec.SkipOwnerProbe {
-			t.Fatalf("installer fallback deploy spec = (TargetPath=%q, SkipOwnerProbe=%t), want empty TargetPath and SkipOwnerProbe=false", gotSpec.TargetPath, gotSpec.SkipOwnerProbe)
+		if gotSpec.TargetPath != managedLauncher {
+			t.Fatalf("installer fallback deploy spec = (TargetPath=%q), want verified managed launcher %q", gotSpec.TargetPath, managedLauncher)
 		}
 	})
 }
 
-func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testing.T) {
+func TestDeployInPlaceRestartMatchesTargetPath(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		configuredPath     string
@@ -2752,39 +2741,42 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 		resolvedLaunchPath string
 		canonicalTarget    string
 		installerFallback  bool
-		wantSkipOwnerProbe bool
+		wantInPlace        bool
+		wantPreWriteCode   string
 	}{
 		{
-			name:               "distinct configured installation preserves pre-write owner probe",
+			name:               "distinct configured installation refuses before writing",
 			configuredPath:     "/srv/other/evener",
 			launchPath:         "/opt/evener/bin/evener",
 			resolvedLaunchPath: "/opt/evener/bin/evener",
 			canonicalTarget:    "/srv/other/evener",
-			wantSkipOwnerProbe: false,
+			wantInPlace:        false,
+			wantPreWriteCode:   appwire.HostDiagnosticCodeEvenerPathMismatch,
 		},
 		{
-			name:               "unset evener_path with omitted launch path preserves pre-write owner probe",
+			name:               "unset evener_path with omitted launch path refuses before writing",
 			configuredPath:     "",
 			launchPath:         "",
 			resolvedLaunchPath: "",
-			wantSkipOwnerProbe: false,
+			wantInPlace:        false,
+			wantPreWriteCode:   appwire.HostDiagnosticCodeOldRemoteBinary,
 		},
 		{
-			name:               "symlink alias to same file keeps fast owner-probe skip",
+			name:               "symlink alias to same file uses in-place restart",
 			configuredPath:     "/usr/local/bin/evener",
 			launchPath:         "/Users/jesse/.local/bin/evener",
 			resolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
 			canonicalTarget:    "/Users/jesse/.local/share/evener/bin/evener",
-			wantSkipOwnerProbe: true,
+			wantInPlace:        true,
 		},
 		{
-			name:               "cross-platform installer fallback on symlink alias preserves owner probe and SSH restart",
+			name:               "cross-platform installer fallback on symlink alias skips in-place restart",
 			configuredPath:     "/usr/local/bin/evener",
 			launchPath:         "/Users/jesse/.local/bin/evener",
 			resolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
 			canonicalTarget:    "/Users/jesse/.local/share/evener/bin/evener",
 			installerFallback:  true,
-			wantSkipOwnerProbe: false,
+			wantInPlace:        false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2800,7 +2792,7 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 				},
 			}
 			client := newScriptedHubClient(t, script)
-			var gotSpec sshconn.DeployTargetSpec
+			counters := &deployCounters{}
 			m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 				restartVersion: buildinfo.Version(),
 				probe: probeScript(t,
@@ -2808,6 +2800,7 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 					hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after, LaunchPath: tc.launchPath, ResolvedLaunchPath: tc.resolvedLaunchPath, RestartSupported: true},
 				),
 				clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+				counters:       counters,
 			})
 			m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
 			m.cfg.restartHub = hubRestartWireRequest
@@ -2820,8 +2813,9 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 				}
 				return p, nil
 			}
-			m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-				gotSpec = spec
+			var deploys atomic.Int32
+			m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+				deploys.Add(1)
 				facts.Version = buildinfo.Version()
 				return buildinfo.Version(), facts, nil
 			}
@@ -2832,9 +2826,29 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			if err != nil {
 				t.Fatalf("Deploy: %v", err)
 			}
+			if tc.wantPreWriteCode != "" {
+				record := waitOperationState(t, store, response.ID, hostops.StateFailed)
+				if record.Result == nil || record.Result.Diagnostic == nil || record.Result.Diagnostic.Code != tc.wantPreWriteCode {
+					t.Fatalf("record.Result = %+v, want diagnostic %q", record.Result, tc.wantPreWriteCode)
+				}
+				if deploys.Load() != 0 {
+					t.Fatalf("deploys = %d, want 0 (must refuse before writing)", deploys.Load())
+				}
+				if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+					t.Fatalf("restarts = (inPlace=%v ssh=%d), want false and 0", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+				}
+				return
+			}
 			waitOperationState(t, store, response.ID, hostops.StateComplete)
-			if gotSpec.SkipOwnerProbe != tc.wantSkipOwnerProbe {
-				t.Fatalf("SkipOwnerProbe = %v, want %v", gotSpec.SkipOwnerProbe, tc.wantSkipOwnerProbe)
+			if script.called(appwire.MethodEvenerHubRestart) != tc.wantInPlace {
+				t.Fatalf("evener/hub/restart called = %v, want %v", script.called(appwire.MethodEvenerHubRestart), tc.wantInPlace)
+			}
+			wantSSH := int64(0)
+			if !tc.wantInPlace {
+				wantSSH = 1
+			}
+			if counters.restarts.Load() != wantSSH {
+				t.Fatalf("SSH restarts = %d, want %d", counters.restarts.Load(), wantSSH)
 			}
 		})
 	}
@@ -2929,7 +2943,7 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		}
 	})
 
-	t.Run("falls back to SSH restart when live probe omits launch path or restartSupported is false", func(t *testing.T) {
+	t.Run("falls back to SSH restart when modern probe advertises restartSupported=false", func(t *testing.T) {
 		entry := deployTestHost()
 		entry.EvenerPath = ""
 		configPath := deployTestConfigPath(t, entry)
@@ -2939,6 +2953,47 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			lost: make(chan struct{}),
 			respond: func(string, json.RawMessage) (any, error) {
 				return appwire.HubRestartResponse{Restarting: true}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		counters := &deployCounters{}
+		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			restartVersion: "v1.0.0",
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: "/opt/evener/bin/evener", RestartSupported: false},
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: "/opt/evener/bin/evener", RestartSupported: false},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
+		})
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+		live, _ := registry.Get(entry.Name)
+		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+			Name: entry.Name, OperationID: "op-no-launch", Generation: live.Generation, IncarnationID: live.IncarnationID,
+		})
+		if err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		waitOperationState(t, store, response.ID, hostops.StateComplete)
+		if script.called(appwire.MethodEvenerHubRestart) {
+			t.Fatal("evener/hub/restart ran when modern probe reported restartSupported=false")
+		}
+		if counters.restarts.Load() != 1 {
+			t.Fatalf("SSH restarts = %d, want 1", counters.restarts.Load())
+		}
+	})
+
+	t.Run("falls back to SSH restart when probe omits metadata and evener/hub/restart is absent", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.EvenerPath = ""
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(method string, _ json.RawMessage) (any, error) {
+				return nil, appwire.MethodNotFound(method)
 			},
 		}
 		client := newScriptedHubClient(t, script)
@@ -2956,14 +3011,14 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		m.cfg.restartHub = hubRestartWireRequest
 		live, _ := registry.Get(entry.Name)
 		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-no-launch", Generation: live.Generation, IncarnationID: live.IncarnationID,
+			Name: entry.Name, OperationID: "op-no-launch-method-not-found", Generation: live.Generation, IncarnationID: live.IncarnationID,
 		})
 		if err != nil {
 			t.Fatalf("Restart: %v", err)
 		}
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
-		if script.called(appwire.MethodEvenerHubRestart) {
-			t.Fatal("evener/hub/restart ran when live probe omitted launch path")
+		if !script.called(appwire.MethodEvenerHubRestart) {
+			t.Fatal("evener/hub/restart was not attempted when probe omitted metadata on unset evener_path")
 		}
 		if counters.restarts.Load() != 1 {
 			t.Fatalf("SSH restarts = %d, want 1", counters.restarts.Load())
@@ -3094,7 +3149,7 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		}
 	})
 
-	t.Run("service-managed host routes standalone restart through supervisor-aware SSH path", func(t *testing.T) {
+	t.Run("attach-first standalone restart uses in-place evener/hub/restart when supported", func(t *testing.T) {
 		entry := deployTestHost()
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
@@ -3107,30 +3162,37 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		}
 		client := newScriptedHubClient(t, script)
 		counters := &deployCounters{}
+		var attached atomic.Bool
 		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 			restartVersion: "v1.0.0",
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			clientAttached: func(string) (*appwire.Client, bool) {
+				if attached.Load() {
+					return client, true
+				}
+				return nil, false
+			},
+			counters: counters,
 		})
+		m.cfg.attachUnderGate = func(context.Context, hostreg.Host, hostops.Holder, bool) (func() bool, error) {
+			attached.Store(true)
+			return func() bool { return true }, nil
+		}
 		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
 		m.cfg.restartHub = hubRestartWireRequest
-		m.cfg.isServiceManaged = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) (bool, error) {
-			return true, nil
-		}
 		live, _ := registry.Get(entry.Name)
 		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-service-managed", Generation: live.Generation, IncarnationID: live.IncarnationID,
+			Name: entry.Name, OperationID: "op-attach-first-inplace", Generation: live.Generation, IncarnationID: live.IncarnationID,
 		})
 		if err != nil {
 			t.Fatalf("Restart: %v", err)
 		}
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
-		if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 1 {
-			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 for service-managed standalone restart", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want true and 0 for attach-first standalone restart", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
 		}
 	})
 }
@@ -3289,8 +3351,8 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		if record.Result == nil || !record.Result.OK {
 			t.Fatalf("completed record carries result %+v", record.Result)
 		}
-		if !gotSpec.AllowChannelTip || gotSpec.Channel != "snapshot" || gotSpec.ExpectedVersion != "abcdef1" || !gotSpec.SkipOwnerProbe {
-			t.Fatalf("deploy spec = %+v, want AllowChannelTip/snapshot/abcdef1/SkipOwnerProbe", gotSpec)
+		if !gotSpec.AllowChannelTip || gotSpec.Channel != "snapshot" || gotSpec.ExpectedVersion != "abcdef1" {
+			t.Fatalf("deploy spec = %+v, want AllowChannelTip/snapshot/abcdef1", gotSpec)
 		}
 		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
 			t.Fatalf("hub/restart called=%v sshRestarts=%d, want true and 0", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
@@ -3375,7 +3437,7 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		}
 	})
 
-	t.Run("cross-prefix symlink alias on remote-installer preserves owner probe and SSH restart", func(t *testing.T) {
+	t.Run("cross-prefix symlink alias resolving to shared backing binary on remote-installer uses in-place restart", func(t *testing.T) {
 		origChannel := buildinfo.Channel
 		t.Cleanup(func() { buildinfo.Channel = origChannel })
 		buildinfo.Channel = "snapshot"
@@ -3407,9 +3469,15 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return "abcdef1234567890", nil }
 		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
 		m.cfg.restartHub = hubRestartWireRequest
-		var gotSpec sshconn.DeployTargetSpec
-		m.cfg.deployHostWithSpec = func(_ context.Context, host hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-			gotSpec = spec
+		m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case "/usr/local/bin/evener", "/Users/jesse/.local/bin/evener", "/Users/jesse/.local/share/evener/bin/evener":
+				return "/Users/jesse/.local/share/evener/bin/evener", nil
+			default:
+				return p, nil
+			}
+		}
+		m.cfg.deployHostWithSpec = func(_ context.Context, host hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 			afterFacts := facts
 			afterFacts.Version = "abcdef1"
 			return deployTestTarget(t, host), afterFacts, nil
@@ -3425,11 +3493,8 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 			t.Fatalf("Deploy: %v", err)
 		}
 		waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
-		if gotSpec.SkipOwnerProbe {
-			t.Fatal("cross-prefix symlink alias on remote-installer set SkipOwnerProbe=true, want false")
-		}
-		if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 1 {
-			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 for cross-prefix alias installer deploy", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want true and 0 when post-install aliases resolve to the same binary", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
 		}
 	})
 
@@ -3487,8 +3552,8 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 			t.Fatalf("Deploy: %v", err)
 		}
 		waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
-		if gotSpec.TargetPath != customServing || !gotSpec.SkipOwnerProbe {
-			t.Fatalf("deploy spec = (TargetPath=%q, SkipOwnerProbe=%t), want %q and true", gotSpec.TargetPath, gotSpec.SkipOwnerProbe, customServing)
+		if gotSpec.TargetPath != customServing {
+			t.Fatalf("deploy spec = (TargetPath=%q), want %q", gotSpec.TargetPath, customServing)
 		}
 		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
 			t.Fatalf("hub/restart called=%t sshRestarts=%d, want true and 0", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
@@ -3503,577 +3568,40 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 	})
 }
 
-func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
-	t.Run("detached pre-endpoint host plans and executes legacy-ssh-upgrade with discovered target", func(t *testing.T) {
+func TestPlanOldRemoteBinaryDiagnostics(t *testing.T) {
+	t.Run("attached pre-endpoint host surfaces endpoint-migration and old-remote-binary", func(t *testing.T) {
 		entry := deployTestHost()
-		entry.EvenerPath = ""
 		configPath := deployTestConfigPath(t, entry)
-		after := time.Date(2026, 9, 27, 12, 1, 0, 0, time.UTC)
-		const discoveredPath = "/opt/legacy/bin/evener"
-		var isAttached atomic.Bool
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			probe: probeScript(t,
-				hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after},
-			),
-			clientAttached: func(string) (*appwire.Client, bool) {
-				if isAttached.Load() {
-					return &appwire.Client{}, true
-				}
-				return nil, false
-			},
+		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
 		})
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, sshconn.ErrEndpointMigration
+		m.cfg.planFacts = func(_ context.Context, _ hostreg.Host) (hubcore.HostPlanFacts, error) {
+			return hubcore.HostPlanFacts{}, sshconn.ErrEndpointMigration
 		}
-		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string { return discoveredPath }
-		var gotSpec sshconn.DeployTargetSpec
-		var legacyRestarts atomic.Int64
-		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-			gotSpec = spec
-			afterFacts := facts
-			afterFacts.Version = buildinfo.Version()
-			afterFacts.HubEndpointSchema = 1
-			return discoveredPath, afterFacts, nil
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration || !res.StaleFacts.Attached {
+			t.Fatalf("Plan = (%+v, %v), want attached endpoint-migration no-token", res, err)
 		}
-		m.cfg.restartLegacyHostWithResult = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, _ func() error) (sshconn.RestartResult, error) {
-			legacyRestarts.Add(1)
-			return sshconn.RestartResult{TargetVersion: buildinfo.Version(), StartedAt: after}, nil
-		}
-		m.cfg.attachUnderGate = func(_ context.Context, _ hostreg.Host, _ hostops.Holder, _ bool) (func() bool, error) {
-			isAttached.Store(true)
-			return func() bool { return true }, nil
-		}
-
-		// Without AllowLegacyUpgrade, detached host returns unattached.
-		plainPlan, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
-		if err != nil || plainPlan.HostPlanNoToken == nil || plainPlan.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
-			t.Fatalf("plain detached Plan = (%+v, %v), want unattached", plainPlan, err)
-		}
-
-		// With AllowLegacyUpgrade, detached pre-endpoint host plans legacy-ssh-upgrade.
-		legacyPlan, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || legacyPlan.HostPlanPlanned == nil {
-			t.Fatalf("legacy detached Plan = (%+v, %v), want planned", legacyPlan, err)
-		}
-		if legacyPlan.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade || legacyPlan.Plan.TargetPath != discoveredPath || !legacyPlan.Plan.RestartFollows {
-			t.Fatalf("legacy plan = %+v, want legacy-ssh-upgrade/%q/restartFollows=true", legacyPlan.Plan, discoveredPath)
-		}
-		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: legacyPlan.Token, OperationID: "op-detached-legacy",
-		})
-		if err != nil {
-			t.Fatalf("Deploy legacy: %v", err)
-		}
-		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
-		if record.Result == nil || !record.Result.OK {
-			t.Fatalf("legacy record result = %+v, want OK", record.Result)
-		}
-		if gotSpec.TargetPath != discoveredPath || !gotSpec.SkipOwnerProbe || legacyRestarts.Load() != 1 {
-			t.Fatalf("spec=%+v legacyRestarts=%d, want target=%q SkipOwnerProbe=true restarts=1", gotSpec, legacyRestarts.Load(), discoveredPath)
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want old-remote-binary diagnostic", res.Diagnostic)
 		}
 	})
 
-	t.Run("attached handler-absent host without evener_path binds discovered target and refuses newer endpoint schema", func(t *testing.T) {
+	t.Run("attached handler-absent host surfaces handler-absent and old-remote-binary", func(t *testing.T) {
 		entry := deployTestHost()
-		entry.EvenerPath = ""
 		configPath := deployTestConfigPath(t, entry)
-		const discoveredPath = "/usr/local/bin/evener"
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 				return hubcore.HostRuntimeProbe{}, PlanHandlerAbsentError{}
 			},
 			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
 		})
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, nil
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonHandlerAbsent || !res.StaleFacts.Attached {
+			t.Fatalf("Plan = (%+v, %v), want attached handler-absent no-token", res, err)
 		}
-		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string { return discoveredPath }
-		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-			return "", facts, fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema 99, newer than this controller's schema 1", sshconn.ErrHostProtocolNewer, entry.Name)
-		}
-
-		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || planned.HostPlanPlanned == nil || planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade || planned.Plan.TargetPath != discoveredPath {
-			t.Fatalf("attached handler-absent legacy Plan = (%+v, %v), want legacy-ssh-upgrade/%q", planned, err, discoveredPath)
-		}
-		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: planned.Token, OperationID: "op-legacy-newer-schema",
-		})
-		if err != nil {
-			t.Fatalf("Deploy legacy newer schema: %v", err)
-		}
-		record := waitOperationState(t, store, deployResp.ID, hostops.StateFailed)
-		if code := operationDiagnosticCode(t, record); code != appwire.HostDiagnosticCodeProtocolNewer {
-			t.Fatalf("diagnostic code = %q, want %q", code, appwire.HostDiagnosticCodeProtocolNewer)
-		}
-	})
-
-	t.Run("detached legacy plan refuses host that already supports managed endpoints", func(t *testing.T) {
-		entry := deployTestHost()
-		configPath := deployTestConfigPath(t, entry)
-		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
-		})
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", HubEndpointSchema: 1}, nil
-		}
-		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
-			t.Fatalf("managed-schema detached legacy Plan = (%+v, %v), want unattached refusal", res, err)
-		}
-	})
-
-	t.Run("detached legacy deploy refuses host upgraded to managed endpoints between plan and deploy", func(t *testing.T) {
-		entry := deployTestHost()
-		configPath := deployTestConfigPath(t, entry)
-		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
-		})
-		var call atomic.Int32
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			if call.Add(1) == 1 {
-				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, sshconn.ErrEndpointMigration
-			}
-			// Host was upgraded to schema 1 by another actor before Deploy ran.
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", HubEndpointSchema: 1}, nil
-		}
-		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || planned.HostPlanPlanned == nil {
-			t.Fatalf("legacy Plan = (%+v, %v), want planned", planned, err)
-		}
-		_, err = m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: planned.Token, OperationID: "op-upgraded-in-window",
-		})
-		if err == nil {
-			t.Fatal("Deploy accepted legacy token after detached host upgraded to managed endpoint schema")
-		}
-	})
-
-	t.Run("unwired controller planProbe never mints legacy upgrade and non-evener basename is refused at plan time", func(t *testing.T) {
-		entry := deployTestHost()
-		entry.EvenerPath = "/opt/custom/evener-custom"
-		configPath := deployTestConfigPath(t, entry)
-		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
-		})
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, sshconn.ErrEndpointMigration
-		}
-		badTargetPlan, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || badTargetPlan.HostPlanNoToken == nil || badTargetPlan.StaleFacts.Reason != appwire.HostPlanReasonTargetMissingPrereq {
-			t.Fatalf("non-evener basename legacy Plan = (%+v, %v), want target-missing-prereq refusal", badTargetPlan, err)
-		}
-
-		entry2 := deployTestHost()
-		configPath2 := deployTestConfigPath(t, entry2)
-		m2, _, _ := deployTestHub(t, configPath2, []hostreg.Host{entry2}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
-		})
-		m2.cfg.planProbe = nil
-		unwiredPlan, err := m2.Plan(context.Background(), appwire.HostPlanParams{Name: entry2.Name, AllowLegacyUpgrade: true})
-		if err != nil || unwiredPlan.HostPlanNoToken == nil || unwiredPlan.StaleFacts.Reason != appwire.HostPlanReasonHandlerAbsent {
-			t.Fatalf("unwired planProbe legacy Plan = (%+v, %v), want handler-absent no-token refusal", unwiredPlan, err)
-		}
-	})
-
-	t.Run("cross-platform legacy-ssh-upgrade selects published channel and allows channel tip", func(t *testing.T) {
-		entry := deployTestHost()
-		configPath := deployTestConfigPath(t, entry)
-		after := time.Date(2026, 9, 27, 12, 5, 0, 0, time.UTC)
-		var isAttached atomic.Bool
-		var gotSpec sshconn.DeployTargetSpec
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
-				return hubcore.HostRuntimeProbe{Version: "v2.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true}, nil
-			},
-			clientAttached: func(string) (*appwire.Client, bool) {
-				if !isAttached.Load() {
-					return nil, false
-				}
-				return &appwire.Client{}, true
-			},
-		})
-		origChannel := buildinfo.Channel
-		t.Cleanup(func() { buildinfo.Channel = origChannel })
-		buildinfo.Channel = "snapshot"
-		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
-		m.cfg.checkChannelTip = func(_ context.Context, channel string) (string, error) {
-			if channel != "snapshot" {
-				return "", fmt.Errorf("unexpected channel %q", channel)
-			}
-			return "v2.0.0", nil
-		}
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			return sshconn.Preflight{Host: host.Name, OS: "darwin", Arch: "arm64", Home: "/Users/ops"}, sshconn.ErrEndpointMigration
-		}
-		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-			gotSpec = spec
-			afterFacts := facts
-			afterFacts.Version = "v2.0.0"
-			afterFacts.HubEndpointSchema = 1
-			return entry.EvenerPath, afterFacts, nil
-		}
-		m.cfg.restartLegacyHostWithResult = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, _ func() error) (sshconn.RestartResult, error) {
-			return sshconn.RestartResult{TargetVersion: "v2.0.0", StartedAt: after}, nil
-		}
-		m.cfg.attachUnderGate = func(_ context.Context, _ hostreg.Host, _ hostops.Holder, _ bool) (func() bool, error) {
-			isAttached.Store(true)
-			return func() bool { return true }, nil
-		}
-		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || planned.HostPlanPlanned == nil || planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade {
-			t.Fatalf("cross-platform legacy Plan = (%+v, %v), want planned legacy-ssh-upgrade", planned, err)
-		}
-		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: planned.Token, OperationID: "op-cross-legacy",
-		})
-		if err != nil {
-			t.Fatalf("Deploy cross-platform legacy: %v", err)
-		}
-		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
-		if record.Result == nil || !record.Result.OK {
-			t.Fatalf("cross-platform legacy record = %+v, want OK", record.Result)
-		}
-		if gotSpec.Channel != "snapshot" || !gotSpec.AllowChannelTip || !gotSpec.SkipOwnerProbe {
-			t.Fatalf("cross-platform legacy spec = %+v, want Channel=snapshot AllowChannelTip=true SkipOwnerProbe=true", gotSpec)
-		}
-	})
-
-	t.Run("resolves custom PREFIX legacy target before checking endpoint schema eligibility", func(t *testing.T) {
-		const customTarget = "/opt/custom/bin/evener"
-		entry := deployTestHost()
-		entry.EvenerPath = "" // unset; Connect already installed schema-1 at ~/.local/bin/evener
-		configPath := deployTestConfigPath(t, entry)
-		after := time.Date(2026, 9, 27, 12, 10, 0, 0, time.UTC)
-		var isAttached atomic.Bool
-		var gotTarget string
-		customUpgraded := false
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
-				return hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after, LaunchPath: customTarget, RestartSupported: true}, nil
-			},
-			clientAttached: func(string) (*appwire.Client, bool) {
-				if !isAttached.Load() {
-					return nil, false
-				}
-				return &appwire.Client{}, true
-			},
-		})
-		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string {
-			return customTarget
-		}
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			if host.EvenerPath == customTarget {
-				if customUpgraded {
-					return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: customTarget, HubEndpointSchema: 1, LaunchCheckKnown: true, Version: buildinfo.Version()}, nil
-				}
-				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: customTarget, HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha"}, sshconn.ErrEndpointMigration
-			}
-			// Default ~/.local/bin/evener already speaks schema 1 from an earlier Connect.
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: "/home/ops/.local/bin/evener", HubEndpointSchema: 1, LaunchCheckKnown: true, Version: buildinfo.Version()}, nil
-		}
-		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-			gotTarget = spec.TargetPath
-			afterFacts := facts
-			afterFacts.Version = buildinfo.Version()
-			afterFacts.HubEndpointSchema = 1
-			return spec.TargetPath, afterFacts, nil
-		}
-		m.cfg.restartLegacyHostWithResult = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, _ func() error) (sshconn.RestartResult, error) {
-			return sshconn.RestartResult{TargetVersion: buildinfo.Version(), StartedAt: after}, nil
-		}
-		m.cfg.attachUnderGate = func(_ context.Context, _ hostreg.Host, _ hostops.Holder, _ bool) (func() bool, error) {
-			isAttached.Store(true)
-			return func() bool { return true }, nil
-		}
-
-		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || planned.HostPlanPlanned == nil || planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade || planned.Plan.TargetPath != customTarget {
-			t.Fatalf("custom PREFIX legacy Plan = (%+v, %v), want planned legacy-ssh-upgrade targeting %q", planned, err, customTarget)
-		}
-		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: planned.Token, OperationID: "op-custom-prefix-legacy",
-		})
-		if err != nil {
-			t.Fatalf("Deploy custom PREFIX legacy: %v", err)
-		}
-		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
-		if record.Result == nil || !record.Result.OK || gotTarget != customTarget {
-			t.Fatalf("custom PREFIX legacy record = (%+v, target=%q), want OK targeting %q", record.Result, gotTarget, customTarget)
-		}
-
-		// When the discovered custom PREFIX target itself already speaks schema 1,
-		// legacy planning must still refuse in favor of ordinary Deploy.
-		m.cfg.opsWG.Wait()
-		isAttached.Store(false)
-		customUpgraded = true
-		refused, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || refused.HostPlanNoToken == nil || refused.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
-			t.Fatalf("upgraded custom PREFIX legacy Plan = (%+v, %v), want host-unattached refusal", refused, err)
-		}
-	})
-
-	t.Run("fresh host with missing executable is refused by legacy plan and deploy revalidation while custom PREFIX remains discoverable", func(t *testing.T) {
-		// (a) Genuinely fresh host (ExecutableMissing, no discovered legacy binary): Plan refuses to Connect provisioning.
-		freshEntry := deployTestHost()
-		freshEntry.EvenerPath = ""
-		freshCfg := deployTestConfigPath(t, freshEntry)
-		mFresh, _, _ := deployTestHub(t, freshCfg, []hostreg.Host{freshEntry}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
-		})
-		mFresh.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string { return "" }
-		mFresh.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", ExecutableMissing: true}, nil
-		}
-		freshPlan, err := mFresh.Plan(context.Background(), appwire.HostPlanParams{Name: freshEntry.Name, AllowLegacyUpgrade: true})
-		if err != nil || freshPlan.HostPlanNoToken == nil || freshPlan.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
-			t.Fatalf("fresh host legacy Plan = (%+v, %v), want host-unattached refusal", freshPlan, err)
-		}
-
-		// (b) Executable disappears between legacy Plan and Confirm Deploy: Deploy revalidation refuses.
-		vanishEntry := deployTestHost()
-		vanishCfg := deployTestConfigPath(t, vanishEntry)
-		mVanish, _, _ := deployTestHub(t, vanishCfg, []hostreg.Host{vanishEntry}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
-		})
-		vanished := false
-		mVanish.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			if vanished {
-				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", ExecutableMissing: true}, nil
-			}
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: host.EvenerPath, HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha"}, sshconn.ErrEndpointMigration
-		}
-		vanishPlan, err := mVanish.Plan(context.Background(), appwire.HostPlanParams{Name: vanishEntry.Name, AllowLegacyUpgrade: true})
-		if err != nil || vanishPlan.HostPlanPlanned == nil {
-			t.Fatalf("vanish legacy Plan = (%+v, %v), want planned", vanishPlan, err)
-		}
-		vanished = true
-		if _, err := mVanish.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: vanishEntry.Name, Token: vanishPlan.Token, OperationID: "op-vanished-legacy",
-		}); err == nil {
-			t.Fatal("Deploy accepted legacy token after executable disappeared on detached host")
-		}
-
-		// (c) Default preflight returns ExecutableMissing, but running custom PREFIX legacy binary is discovered.
-		const customTarget = "/opt/custom/bin/evener"
-		customEntry := deployTestHost()
-		customEntry.EvenerPath = ""
-		customCfg := deployTestConfigPath(t, customEntry)
-		mCustom, _, _ := deployTestHub(t, customCfg, []hostreg.Host{customEntry}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
-		})
-		mCustom.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string {
-			return customTarget
-		}
-		mCustom.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			if host.EvenerPath == customTarget {
-				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: customTarget, HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha"}, sshconn.ErrEndpointMigration
-			}
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", ExecutableMissing: true}, nil
-		}
-		customPlan, err := mCustom.Plan(context.Background(), appwire.HostPlanParams{Name: customEntry.Name, AllowLegacyUpgrade: true})
-		if err != nil || customPlan.HostPlanPlanned == nil || customPlan.Plan.TargetPath != customTarget {
-			t.Fatalf("custom PREFIX with missing default legacy Plan = (%+v, %v), want planned targeting %q", customPlan, err, customTarget)
-		}
-	})
-
-	t.Run("refuses detached host with newer hub_endpoint_schema on same AppWire protocol before admitting or writing", func(t *testing.T) {
-		entry := deployTestHost()
-		cfg := deployTestConfigPath(t, entry)
-		m, _, _ := deployTestHub(t, cfg, []hostreg.Host{entry}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
-		})
-		newerSchema := false
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			if newerSchema {
-				return sshconn.Preflight{
-					Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops",
-					EvenerPath: host.EvenerPath, Protocol: appwire.ProtocolVersion,
-					HubEndpointSchema: 99, LaunchCheckKnown: true, Version: "future-build",
-				}, sshconn.ErrEndpointMigration
-			}
-			return sshconn.Preflight{
-				Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops",
-				EvenerPath: host.EvenerPath, Protocol: appwire.ProtocolVersion,
-				HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha",
-			}, sshconn.ErrEndpointMigration
-		}
-
-		// Plan must refuse when target reports a newer endpoint schema alongside ErrEndpointMigration.
-		newerSchema = true
-		refused, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || refused.HostPlanNoToken == nil || refused.StaleFacts.Reason != appwire.HostPlanReasonRefreshFailed {
-			t.Fatalf("newer-schema legacy Plan = (%+v, %v), want refresh-failed no-token refusal", refused, err)
-		}
-
-		// Deploy revalidation must also refuse if the target upgrades to a newer schema between Plan and Deploy.
-		newerSchema = false
-		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || planned.HostPlanPlanned == nil {
-			t.Fatalf("pre-endpoint legacy Plan = (%+v, %v), want planned", planned, err)
-		}
-		newerSchema = true
-		if _, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: planned.Token, OperationID: "op-newer-schema-window",
-		}); err == nil {
-			t.Fatal("Deploy accepted legacy token after target upgraded to a newer hub_endpoint_schema")
-		}
-	})
-
-	t.Run("end-to-end detached legacy upgrade through real sshconn.Manager replaces predecessor and verifies reattached successor", func(t *testing.T) {
-		sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = "legacye2e1", "", ""
-
-		host := deployTestHost()
-		host.EvenerPath = "" // let real DiscoverLegacyRunningTarget resolve /opt/evener/bin/evener from systemd
-		registry, err := hostreg.New([]hostreg.Host{host})
-		if err != nil {
-			t.Fatal(err)
-		}
-		store, err := hostops.Open(hostops.StorePath(t.TempDir()), hostops.RetentionPolicy{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		runner := &restartRecoveryRunner{
-			diskVersion:           "oldlegacy0",
-			runningVersion:        "oldlegacy0",
-			startedAt:             restartStartA,
-			acknowledgeFirstWrite: true,
-			legacyPredecessor:     true,
-		}
-		manager := sshconn.New(registry, sshconn.Options{
-			Runner: runner,
-			Stderr: io.Discard,
-			BuildBinary: func(_ context.Context, _, _, outPath string) error {
-				return os.WriteFile(outPath, []byte(buildinfo.Version()), 0o755)
-			},
-		})
-		t.Cleanup(func() { _ = manager.Close() })
-		m := newHubHostManager(nil, manager, hubcore.WebConfig{
-			RemoteHostOpsStore: store,
-			HubBootID:          "legacy-e2e-boot",
-		}, deployTestConfigPath(t, host), registry, testLogger(t))
-		t.Cleanup(func() { m.ShutdownHostOperations(operationsShutdownTimeout) })
-
-		// Step 1: Plan through real sshconn.Manager preflight + running-process discovery.
-		planned, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name, AllowLegacyUpgrade: true})
-		if err != nil || planned.HostPlanPlanned == nil {
-			t.Fatalf("real legacy Plan = (%+v, %v), want planned", planned, err)
-		}
-		if planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade || planned.Plan.TargetPath != "/opt/evener/bin/evener" {
-			t.Fatalf("real legacy Plan fields = %+v, want legacy-ssh-upgrade targeting /opt/evener/bin/evener", planned.Plan)
-		}
-
-		// Step 2: Confirm Deploy through real DeployForOperationWithSpec + RestartLegacyWithResultForOperation + AttachUnderGate + probeBridge.
-		deployResp, err := m.Deploy(t.Context(), appwire.HostDeployParams{
-			Name: host.Name, Token: planned.Token, OperationID: "op-real-legacy-e2e",
-		})
-		if err != nil {
-			t.Fatalf("real legacy Deploy admission: %v", err)
-		}
-		m.cfg.opsWG.Wait()
-		assertRestartRecoveryRecord(t, store, deployResp.ID, hostops.StateComplete)
-
-		runner.mu.Lock()
-		writes, restarts, afterProbes := runner.writes, runner.restarts, runner.afterProbes
-		gotVersion, gotStart := runner.runningVersion, runner.startedAt
-		epochs := len(runner.probeEpochs)
-		runner.mu.Unlock()
-
-		if writes != 1 || restarts != 1 || afterProbes < 1 || epochs < 1 {
-			t.Fatalf("real legacy effects: writes=%d restarts=%d afterProbes=%d epochs=%d, want 1/1/>=1/>=1", writes, restarts, afterProbes, epochs)
-		}
-		if gotVersion != buildinfo.Version() || gotStart == restartStartA || gotStart == "" {
-			t.Fatalf("reattached successor identity: version=%q startedAt=%q, want version=%q and fresh start time", gotVersion, gotStart, buildinfo.Version())
-		}
-		if !manager.Attached(host.Name) {
-			t.Fatal("host is not attached after real legacy SSH upgrade")
-		}
-	})
-
-	t.Run("attached v0.3.15 host supporting running probe but omitting hub_endpoint_schema surfaces endpoint-migration and completes legacy upgrade", func(t *testing.T) {
-		entry := deployTestHost()
-		configPath := deployTestConfigPath(t, entry)
-		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-		after := time.Date(2026, 9, 27, 12, 10, 0, 0, time.UTC)
-		upgraded := false
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
-				if upgraded {
-					return hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true}, nil
-				}
-				// v0.3.15 serves evener/host/running while omitting hub_endpoint_schema.
-				return hubcore.HostRuntimeProbe{Version: "oldsha", RunningHealthy: true, ProcessStartTime: &before}, nil
-			},
-			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
-		})
-		m.cfg.planFacts = func(_ context.Context, host hostreg.Host) (hubcore.HostPlanFacts, error) {
-			if upgraded {
-				return hostPlanFactsFromPreflight(host, sshconn.Preflight{
-					Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops",
-					EvenerPath: host.EvenerPath, HubEndpointSchema: 1, LaunchCheckKnown: true, Version: buildinfo.Version(),
-				}, after), nil
-			}
-			return hubcore.HostPlanFacts{}, sshconn.ErrEndpointMigration
-		}
-		targetUpgradedOnDisk := false
-		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
-			if targetUpgradedOnDisk {
-				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: host.EvenerPath, HubEndpointSchema: 1, LaunchCheckKnown: true, Version: buildinfo.Version()}, nil
-			}
-			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: host.EvenerPath, HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha"}, sshconn.ErrEndpointMigration
-		}
-		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-			afterFacts := facts
-			afterFacts.Version = buildinfo.Version()
-			afterFacts.HubEndpointSchema = 1
-			return entry.EvenerPath, afterFacts, nil
-		}
-		m.cfg.restartLegacyHostWithResult = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, _ func() error) (sshconn.RestartResult, error) {
-			upgraded = true
-			return sshconn.RestartResult{TargetVersion: buildinfo.Version(), StartedAt: after}, nil
-		}
-		m.cfg.attachUnderGate = func(_ context.Context, _ hostreg.Host, _ hostops.Holder, _ bool) (func() bool, error) {
-			return func() bool { return true }, nil
-		}
-
-		// Standard Plan without opt-in surfaces typed endpoint-migration arm.
-		ordinary, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
-		if err != nil || ordinary.HostPlanNoToken == nil || ordinary.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration || !ordinary.StaleFacts.Attached {
-			t.Fatalf("attached v0.3.15 ordinary Plan = (%+v, %v), want attached endpoint-migration no-token", ordinary, err)
-		}
-
-		// Explicit legacy Plan mints token even while attached.
-		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || planned.HostPlanPlanned == nil || planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade {
-			t.Fatalf("attached v0.3.15 legacy Plan = (%+v, %v), want planned legacy-ssh-upgrade", planned, err)
-		}
-
-		// Confirm Deploy revalidates target schema under gate (accepting working running probe when disk is still schema 0).
-		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: planned.Token, OperationID: "op-attached-v0315",
-		})
-		if err != nil {
-			t.Fatalf("attached v0.3.15 legacy Deploy admission: %v", err)
-		}
-		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
-		if record.Result == nil || !record.Result.OK {
-			t.Fatalf("attached v0.3.15 legacy record = %+v, want OK", record.Result)
-		}
-
-		// If disk upgrades to schema 1 before Confirm Deploy while running probe works, Deploy must refuse in favor of ordinary Deploy.
-		m.cfg.opsWG.Wait()
-		upgraded = false
-		planned2, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
-		if err != nil || planned2.HostPlanPlanned == nil {
-			t.Fatalf("second attached v0.3.15 legacy Plan = (%+v, %v), want planned", planned2, err)
-		}
-		targetUpgradedOnDisk = true
-		if _, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: planned2.Token, OperationID: "op-attached-already-schema1",
-		}); err == nil {
-			t.Fatal("Deploy accepted legacy token for attached host after disk already carried schema 1 alongside working running probe")
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary || res.Diagnostic.Summary == "" {
+			t.Fatalf("diagnostic = %+v, want old-remote-binary diagnostic", res.Diagnostic)
 		}
 	})
 }

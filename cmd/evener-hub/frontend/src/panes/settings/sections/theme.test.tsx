@@ -108,6 +108,22 @@ describe("Transcript width", () => {
   });
 });
 
+describe("Project session order", () => {
+  test("defaults to Newest created and switching to Recent activity persists it without a toast", async () => {
+    const user = userEvent.setup();
+    renderWithToasts();
+    const group = screen.getByRole("radiogroup", { name: "Project session order" });
+    expect(within(group).getByRole("radio", { name: "Newest created" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(group).getByRole("radio", { name: "Recent activity" }).getAttribute("aria-checked")).toBe("false");
+
+    await user.click(within(group).getByRole("radio", { name: "Recent activity" }));
+
+    expect(prefsStore.getState().projectSessionOrder).toBe("lastActivity");
+    expect(localStorage.getItem("evener.prefs.projectSessionOrder")).toBe("lastActivity");
+    expect(getToasts()).toEqual([]);
+  });
+});
+
 test("the session list remembers only the choice made for the active layout", async () => {
   const user = userEvent.setup();
   const narrow = Object.assign(new EventTarget(), { matches: true });

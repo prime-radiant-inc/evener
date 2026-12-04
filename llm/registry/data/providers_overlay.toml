@@ -359,6 +359,12 @@ cheap_model = "claude-haiku-5.5"
 surface = "anthropic"
 family = "claude-haiku"
 
+# Copilot serves Gemini models over Chat Completions, whose request validator
+# rejects anyOf in a tool schema at the root or under a property. The Chat
+# Completions builder sends each anyOf as oneOf for these rows.
+[providers."github-copilot".models."gemini-*"]
+tool_schema_anyof_as_one_of = true
+
 # ---------------------------------------------------------------------------
 # Azure (§9.2)
 # ---------------------------------------------------------------------------

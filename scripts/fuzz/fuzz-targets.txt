@@ -41,6 +41,7 @@ native:execsupport:./valueexpr:FuzzValueexprTokenExpiry
 native:.:./cmd/evener-migrate:FuzzConvertProvidersConfig
 native:agent:.:FuzzToolArgsValidate:./internal/tool,.
 native:agent:./activitybound:FuzzReportPreview
+native:agent:./argrepair:FuzzNormalizeWriteArguments
 native:agent:./schema:FuzzSessionMetaRoundTrip
 native:agent:./memorypages:FuzzParsePage
 native:agent:./schema:FuzzSessionDisplayName
@@ -564,3 +565,5 @@ native:.:./cmd/evener:FuzzUpgradeErrorSeedCoverage
 
 native:agent:./internal/modelavailability:FuzzCursorDecode
 native:agent:./doctor:FuzzInspectAssistantFabrication
+native:.:./cmd/evener-hub/internal/hostprovision:FuzzValidateSkillPayload
+native:.:./cmd/evener-hub/internal/hostprovision:FuzzMergeGlobalMCPServers

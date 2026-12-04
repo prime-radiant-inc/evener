@@ -453,6 +453,12 @@ func TestHostManageNotForwarded(t *testing.T) {
 		appwire.MethodEvenerHostStatus,
 		appwire.MethodEvenerHostRemove,
 		appwire.MethodEvenerHostUpdate,
+		// Provisioning reads and writes this hub's own config root, so a peer
+		// hub must never reach it by forwarding.
+		appwire.MethodEvenerHostProvisionPlan,
+		appwire.MethodEvenerHostProvisionInspect,
+		appwire.MethodEvenerHostProvisionApplyConfig,
+		appwire.MethodEvenerHostProvisionRun,
 	} {
 		if appwire.IsHostRequestMethod(name) {
 			t.Errorf("controller-local %q is on the remote forward allow-list", name)
@@ -625,6 +631,18 @@ func TestHostManageRefusesRemoteOrigin(t *testing.T) {
 	}
 	if _, err := m.Update(ctx, updateRequestFor("m4", 1, "bridge-incarnation", appwire.HostEntry{Address: "edited.example"})); err == nil {
 		t.Fatal("bridge-originated Update accepted, want refusal")
+	} else {
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+	}
+	// The planner runs on this controller's own authored state, so a bridge
+	// origin must not read it back.
+	if _, err := (&hubHostProvisioner{hosts: m}).Plan(ctx, appwire.HostProvisionPlanParams{Name: "m4"}); err == nil {
+		t.Fatal("bridge-originated Plan accepted, want refusal")
+	} else {
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+	}
+	if _, err := (&hubHostProvisioner{hosts: m}).Run(ctx, provisionRunParams("op-bridge")); err == nil {
+		t.Fatal("bridge-originated Run accepted, want refusal")
 	} else {
 		assertWireCode(t, err, appwire.CodeInvalidParams)
 	}

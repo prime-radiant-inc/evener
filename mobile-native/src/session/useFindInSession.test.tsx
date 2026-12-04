@@ -58,13 +58,26 @@ function isRowOpen(row: TimelineRow): boolean {
 	return isDisclosureOpenIn(nativeDisclosureStore.getState(), id, false);
 }
 
-function Harness({ rows, initialFind }: { rows: readonly TimelineRow[]; initialFind: FindState | null }) {
+interface HarnessJumps {
+	retry?: () => void;
+	calls: unknown[];
+}
+
+function Harness({
+	rows,
+	initialFind,
+	jumps,
+}: {
+	rows: readonly TimelineRow[];
+	initialFind: FindState | null;
+	jumps?: HarnessJumps;
+}) {
 	const conversation = {
 		ref: SESSION_REF,
 		turns: [],
 		items: [],
 	} as unknown as MobileConversation;
-	useFindInSession({
+	const find = useFindInSession({
 		hubId: HUB_ID,
 		sessionRef: SESSION_REF,
 		find: initialFind,
@@ -83,13 +96,20 @@ function Harness({ rows, initialFind }: { rows: readonly TimelineRow[]; initialF
 		isCurrentReader: () => true,
 		findOlder: () => {},
 		follow: { state: { current: { following: true } }, dispatch: () => {} } as never,
-		timeline: { current: { scrollToIndex: () => {} } } as never,
+		timeline: {
+			current: {
+				scrollToIndex: (args: unknown) => jumps?.calls.push(args),
+				scrollToOffset: (args: unknown) => jumps?.calls.push(args),
+			},
+		} as never,
+		readerMeasurements: { current: new Map() },
 		listOffset: { current: 0 },
 		readerContentHeight: { current: 0 },
 		readerViewportHeight: { current: 0 },
 		listUnderBar: {},
 		captureSuppressed: { current: false },
 	});
+	if (jumps) jumps.retry = find.retryFindMatch;
 	return (
 		<>
 			{rows.map((row) => (
@@ -484,6 +504,7 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 				findOlder: findOlderSpy,
 				follow: { state: { current: { following: false } }, dispatch: () => {} } as never,
 				timeline: { current: { scrollToIndex: () => {} } } as never,
+				readerMeasurements: { current: new Map() },
 				listOffset: { current: 0 },
 				readerContentHeight: { current: 0 },
 				readerViewportHeight: { current: 0 },
@@ -505,6 +526,8 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 		});
 		expect(latestResult.findHits).toHaveLength(2);
 		expect(latestResult.findCurrent).toBe(1);
+		// The selection names the wake, not the group holding it.
+		expect(latestResult.findKey).toBe(w3.id);
 		expect(findOlderSpy).not.toHaveBeenCalled();
 
 		// Previous inside the group moves from w3 (2 of 2) to w2 (1 of 2) without paging.
@@ -530,5 +553,36 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 		expect(isRowOpen(extendedGroup)).toBe(true);
 		expect(isRowOpen(w1)).toBe(true);
 		expect(hasRenderedProse(tree, "quokka-repeat first")).toBe(true);
+	});
+});
+
+describe("useFindInSession jumping to a match", () => {
+	afterEach(() => {
+		unmountMountedTrees();
+		nativeDisclosureStore.setState(nativeDisclosureStore.getInitialState());
+	});
+
+	it("resolves a queued retry against the rows as they are, not as they were", () => {
+		const older: TimelineRow = { kind: "user", id: "u-older", text: "older turn" };
+		const match: TimelineRow = { kind: "user", id: "u-match", text: "quokka-needle here" };
+		const latest: TimelineRow = { kind: "user", id: "u-latest", text: "latest turn" };
+		const find: FindState = { query: "quokka-needle", key: "u-match", seeking: false, exhausted: false };
+		const jumps: HarnessJumps = { calls: [] };
+		let tree!: ReactTestRenderer;
+		act(() => {
+			tree = render(<Harness rows={[match, latest]} initialFind={find} jumps={jumps} />);
+		});
+		const queued = jumps.retry;
+		if (!queued) throw new Error("the hook exposed no retry");
+
+		// An older page prepends before the queued retry runs; the match it
+		// names now sits one row further down.
+		act(() => {
+			tree.update(<Harness rows={[older, match, latest]} initialFind={find} jumps={jumps} />);
+		});
+		jumps.calls.length = 0;
+		act(() => queued());
+
+		expect(jumps.calls).toEqual([{ index: 1, viewPosition: 0.3, animated: true }]);
 	});
 });

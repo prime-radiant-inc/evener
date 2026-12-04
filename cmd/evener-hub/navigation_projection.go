@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -73,8 +74,11 @@ type navigationResourceKey struct {
 	ProjectKey string
 	// Catalog narrows a project or project page read to one catalog's
 	// project; empty reads the first catalog holding the key.
-	Catalog    navigationResourceKind
-	Tier       string
+	Catalog navigationResourceKind
+	Tier    string
+	// SortKey orders a project or project page's sessions: "" is the default
+	// newest-created order, and "lastActivity" orders by recent activity.
+	SortKey    string
 	Offset     uint32
 	Limit      uint32
 	Generation string
@@ -873,23 +877,26 @@ func (p navigationProjection) projectIn(catalog navigationResourceKind, key stri
 }
 
 // Project is the project resource for key in catalog, or in the first
-// catalog holding it when catalog is empty.
-func (p navigationProjection) Project(catalog navigationResourceKind, key string) (hubapi.NavigationProjectResource, bool) {
+// catalog holding it when catalog is empty, under the named session order:
+// "lastActivity" orders the rows by recent activity, and the empty key keeps
+// the default newest-created order.
+func (p navigationProjection) Project(catalog navigationResourceKind, key, sortKey string) (hubapi.NavigationProjectResource, bool) {
 	project, ok := p.projectIn(catalog, key)
 	if !ok {
 		return hubapi.NavigationProjectResource{}, false
 	}
 	projector := navigationProjector{projection: p}
-	current, currentRemaining := projector.projectTier(project, "current", 0, maxNavigationSectionRows)
-	recent, recentRemaining := projector.projectTier(project, "recent", 0, maxNavigationSectionRows)
+	current, currentRemaining := projector.projectTier(project, "current", 0, maxNavigationSectionRows, sortKey)
+	recent, recentRemaining := projector.projectTier(project, "recent", 0, maxNavigationSectionRows, sortKey)
 	resource := hubapi.NavigationProjectResource{GenerationID: p.inputs.GenerationID, Revision: p.inputs.Revision, Key: key, Current: hubapi.NavigationTier{Sessions: current, Remaining: currentRemaining}, Recent: hubapi.NavigationTier{Sessions: recent, Remaining: recentRemaining}, Archived: hubapi.NavigationTier{Sessions: hubapi.NavigationArray[hubapi.NavigationSessionSummary]{}}, Truncated: projector.truncated}
 	fitNavigationProject(&resource)
 	return resource, true
 }
 
-// ProjectPage is one tier page of key's project in catalog, or in the
-// first catalog holding it when catalog is empty.
-func (p navigationProjection) ProjectPage(catalog navigationResourceKind, key, tier string, offset uint32, limit int) (hubapi.NavigationProjectPage, error) {
+// ProjectPage is one tier page of key's project in catalog, or in the first
+// catalog holding it when catalog is empty, under the same session order, so a
+// large project's overflow pages continue the order its root started.
+func (p navigationProjection) ProjectPage(catalog navigationResourceKind, key, tier string, offset uint32, limit int, sortKey string) (hubapi.NavigationProjectPage, error) {
 	project, ok := p.projectIn(catalog, key)
 	if !ok {
 		return hubapi.NavigationProjectPage{}, fmt.Errorf("navigation project %q not found", key)
@@ -903,7 +910,7 @@ func (p navigationProjection) ProjectPage(catalog navigationResourceKind, key, t
 		return hubapi.NavigationProjectPage{GenerationID: p.inputs.GenerationID, Revision: p.inputs.Revision, Key: key, Tier: tier, Offset: offset, Sessions: hubapi.NavigationArray[hubapi.NavigationSessionSummary]{}}, nil
 	}
 	projector := navigationProjector{projection: p}
-	sessions, remaining := projector.projectTier(project, tier, offset, limit)
+	sessions, remaining := projector.projectTier(project, tier, offset, limit, sortKey)
 	resource := hubapi.NavigationProjectPage{GenerationID: p.inputs.GenerationID, Revision: p.inputs.Revision, Key: key, Tier: tier, Offset: offset, Sessions: sessions, Remaining: remaining, Truncated: projector.truncated}
 	fitNavigationProjectPage(&resource)
 	return resource, nil
@@ -1287,12 +1294,12 @@ func (p navigationProjection) Resource(key navigationResourceKey) (any, navigati
 		resource, err = p.CatalogPage(key.Kind, key.Offset, int(key.Limit))
 	case navigationResourceProject:
 		var ok bool
-		resource, ok = p.Project(key.Catalog, key.ProjectKey)
+		resource, ok = p.Project(key.Catalog, key.ProjectKey, key.SortKey)
 		if !ok {
 			err = fmt.Errorf("navigation project %q not found", key.ProjectKey)
 		}
 	case navigationResourceProjectPage:
-		resource, err = p.ProjectPage(key.Catalog, key.ProjectKey, key.Tier, key.Offset, int(key.Limit))
+		resource, err = p.ProjectPage(key.Catalog, key.ProjectKey, key.Tier, key.Offset, int(key.Limit), key.SortKey)
 	case navigationResourceLocation:
 		var ok bool
 		resource, ok = p.Location(key.ID)
@@ -1541,10 +1548,18 @@ func (p *navigationProjector) projectNodes(rows []hubcore.TreeNode, limit int) h
 	return out
 }
 
-func (p *navigationProjector) projectTier(project hubcore.TreeProject, tier string, offset uint32, limit int) (hubapi.NavigationArray[hubapi.NavigationSessionSummary], int) {
+func (p *navigationProjector) projectTier(project hubcore.TreeProject, tier string, offset uint32, limit int, sortKey string) (hubapi.NavigationArray[hubapi.NavigationSessionSummary], int) {
 	rows, ok := project.TierRows(tier)
 	if !ok {
 		return hubapi.NavigationArray[hubapi.NavigationSessionSummary]{}, 0
+	}
+	// The tier slice is shared with the tree every read draws from, so an
+	// alternate order works on a copy. hubcore.TreeNodeLess orders by the most
+	// recent activity - unlike the tree's own created-order comparator - so a
+	// recent-activity page continues exactly where the previous one stopped.
+	if sortKey == "lastActivity" {
+		rows = slices.Clone(rows)
+		sort.SliceStable(rows, func(i, j int) bool { return hubcore.TreeNodeLess(rows[i], rows[j]) })
 	}
 	page, sourceRemaining := navigationPage(rows, offset, limit, maxNavigationSectionRows)
 	sessions := p.projectNodes(page, maxNavigationSectionRows)
@@ -1636,6 +1651,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		Project:           truncateNavigationBytes(node.Project, maxNavigationIdentityBytes),
 		State:             node.State,
 		Kind:              node.Kind,
+		Manager:           node.Manager,
 		Branch:            truncateNavigationRunes(node.Branch, maxNavigationLabelRunes),
 		Favorite:          !pinned && p.projection.sessionFavorite(node.ID, ref.String()),
 		Rename:            p.projection.renameable(node.ID, ref.String()),

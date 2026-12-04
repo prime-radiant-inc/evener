@@ -143,6 +143,11 @@ const (
 	liveStackProbeDepthEnv  = "HUB_PROBE_WARM_DEPTH"
 )
 
+// spawnNiceInitialThreadMarkerEnv hands the daemon-nice initial-thread probe
+// child its marker path. Not EVENER_*: hubtestenv.Redirect clears product
+// variables, and a probe that lost its marker would assert nothing.
+const spawnNiceInitialThreadMarkerEnv = "HUB_PROBE_SPAWN_NICE_INITIAL_THREAD"
+
 func markLiveStackProbe(t *testing.T) {
 	t.Helper()
 	path := os.Getenv(liveStackProbeMarkerEnv)
@@ -402,6 +407,14 @@ func TestTestMainBindsTheExportedLiveStackDirectory(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	// The daemon-nice initial-thread probe must run before any of the setup
+	// below can park the main goroutine onto another thread: the runtime
+	// hands a just-spawned goroutine to the blocked caller's thread, so the
+	// launch it drives inherits the initial thread only while its caller is
+	// still on it. The probe child exits here; it never runs the suite.
+	if os.Getenv(spawnNiceInitialThreadMarkerEnv) != "" {
+		runSpawnNiceInitialThreadProbe()
+	}
 	if os.Getenv(managerCleanupServeHelperEnv) == "1" {
 		runManagerCleanupServeHelper()
 		os.Exit(0)

@@ -188,6 +188,7 @@ export function decodeCurrentTranscriptState(value: unknown): CurrentTranscriptS
     "epoch",
     "incarnation",
     "length",
+    "readLength",
     "appliedGeneration",
     "issuedGeneration",
     "invalidatedAtGeneration",
@@ -250,7 +251,11 @@ const EMPTY_CAPABILITIES: ThreadCapabilities = {
   rename: false,
 };
 
-export function threadModelFromCache(record: CachedSessionRecord, now: number): ThreadModel {
+export function threadModelFromCache(
+  record: CachedSessionRecord,
+  now: number,
+  overlay: Record<string, OverlayItem> = {},
+): ThreadModel {
   const history: HistoryState = {
     bootGeneration: record.history.bootGeneration,
     epoch: record.history.epoch,
@@ -300,7 +305,7 @@ export function threadModelFromCache(record: CachedSessionRecord, now: number): 
     ...(record.imageSessionId === undefined ? {} : { imageSessionId: record.imageSessionId }),
     history,
   };
-  return withDisplay(base, history, {});
+  return withDisplay(base, history, overlay);
 }
 
 export function cachedSessionRecord(model: ThreadModel, now: number): CachedSessionRecord | undefined {

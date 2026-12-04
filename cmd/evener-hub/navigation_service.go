@@ -1687,8 +1687,10 @@ func (key navigationResourceKey) Semantic() navigationResourceKey {
 		key.Offset, key.Limit = 0, 0
 	case navigationResourceProject:
 		key.Catalog = ""
+		key.SortKey = ""
 	case navigationResourceProjectPage:
 		key.Kind, key.Catalog, key.Tier, key.Offset, key.Limit = navigationResourceProject, "", "", 0, 0
+		key.SortKey = ""
 	}
 	return key
 }

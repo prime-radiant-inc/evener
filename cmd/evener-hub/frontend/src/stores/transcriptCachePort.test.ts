@@ -2,6 +2,7 @@ import type {
   CachedItemBody,
   CachedOutlineItem,
   CachedSessionMeta,
+  CachedSessionOutline,
   CachedTurnScalars,
   CacheFence,
   CacheSourceAuthority,
@@ -11,13 +12,13 @@ import type {
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IndexedDBTranscriptCachePort, TRANSCRIPT_CACHE_DATABASE_VERSION } from "./indexedDBTranscriptCache";
+import { SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import {
-  ENTRY_COVERAGE_STORE,
-  ENTRY_ITEM_STORE,
-  SESSION_CACHE_DATABASE_VERSION,
-  upgradeSessionCache,
-} from "./sessionCacheSchema";
-import { holdNextTransaction, neverSettlingFactory } from "./testing/stalledIndexedDB";
+  bumpCacheEpochRow,
+  CACHE_STATE_STORE,
+  holdNextTransaction,
+  neverSettlingFactory,
+} from "./testing/stalledIndexedDB";
 import { MemoryTranscriptCachePort, type TranscriptCachePort, transcriptCacheKey } from "./transcriptCachePort";
 
 const HUB = "hub-1";
@@ -36,8 +37,13 @@ interface CacheTestOptions {
 }
 
 interface CacheHarness {
-  readonly port: TranscriptCachePort;
+  readonly port: CachePortWithSessionLookup;
   dispose(): Promise<void>;
+}
+
+/** The storage suites read sessions by key; the port contract no longer carries it. */
+interface CachePortWithSessionLookup extends TranscriptCachePort {
+  getSession(hubScope: string, cacheKey: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
 }
 
 function deleteDatabase(indexedDB: IDBFactory, name: string): Promise<void> {
@@ -189,7 +195,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     for (const harness of opened.splice(0)) await harness.dispose();
   });
 
-  function port(options: CacheTestOptions = {}): TranscriptCachePort {
+  function port(options: CacheTestOptions = {}): CachePortWithSessionLookup {
     const harness = create(options);
     opened.push(harness);
     return harness.port;
@@ -687,20 +693,38 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
 
 describe("IndexedDBTranscriptCachePort", () => {
   it("drops every legacy v4 store on the v5 upgrade and opens usable v5 stores", async () => {
-    expect(SESSION_CACHE_DATABASE_VERSION).toBe(4);
+    expect(SESSION_CACHE_DATABASE_VERSION).toBe(5);
     expect(TRANSCRIPT_CACHE_DATABASE_VERSION).toBe(5);
     const indexedDB = new IDBFactory();
     const name = `transcript-cache-upgrade-${crypto.randomUUID()}`;
+    // The synthetic predecessor is a literal v4 database, so the port's open
+    // exercises the same upgrade a browser holding v4 rows performs.
+    const legacyVersion = 4;
     const seed = new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open(name, SESSION_CACHE_DATABASE_VERSION);
-      request.addEventListener("upgradeneeded", () => upgradeSessionCache(request.result), { once: true });
+      const request = indexedDB.open(name, legacyVersion);
+      request.addEventListener(
+        "upgradeneeded",
+        () => {
+          const database = request.result;
+          const meta = database.createObjectStore("meta", { keyPath: "historyKey" });
+          meta.createIndex("current", "current");
+          database.createObjectStore("records", { keyPath: "historyKey" });
+          database.createObjectStore("currentMeta", { keyPath: "historyKey" });
+          database.createObjectStore("current", { keyPath: "historyKey" });
+          database.createObjectStore("transcriptItems", { keyPath: ["historyKey", "transcriptKey"] });
+          database.createObjectStore("transcriptTurns", { keyPath: ["historyKey", "turnId"] });
+          database.createObjectStore("transcriptCoverage", { keyPath: ["historyKey", "rangeId"] });
+          database.createObjectStore("transcriptMeta", { keyPath: "historyKey" });
+        },
+        { once: true },
+      );
       request.addEventListener(
         "success",
         () => {
           const database = request.result;
-          const transaction = database.transaction([ENTRY_COVERAGE_STORE, ENTRY_ITEM_STORE], "readwrite");
+          const transaction = database.transaction(["transcriptCoverage", "transcriptItems"], "readwrite");
           const done = transactionDone(transaction);
-          transaction.objectStore(ENTRY_COVERAGE_STORE).put({
+          transaction.objectStore("transcriptCoverage").put({
             historyKey: "legacy",
             rangeId: "range",
             kind: "read",
@@ -709,7 +733,7 @@ describe("IndexedDBTranscriptCachePort", () => {
             representedSnapshot: 0,
             boundary: "boundary",
           });
-          transaction.objectStore(ENTRY_ITEM_STORE).put({
+          transaction.objectStore("transcriptItems").put({
             historyKey: "legacy",
             transcriptKey: "transcript-1",
             position: { entry: 1, item: 0 },
@@ -747,6 +771,38 @@ describe("IndexedDBTranscriptCachePort", () => {
         "turns",
       ]);
       database.close();
+    } finally {
+      cache.close();
+      await deleteDatabase(indexedDB, name);
+    }
+  });
+
+  it("bumps the stored clear epoch through the v5 cacheState row", async () => {
+    const indexedDB = new IDBFactory();
+    const name = `transcript-cache-epoch-${crypto.randomUUID()}`;
+    const cache = new IndexedDBTranscriptCachePort({ indexedDB, keyRange: IDBKeyRange, databaseName: name });
+    try {
+      // Create the v5 stores through the port, then move the epoch row behind
+      // its back the way a sibling tab's committed clear would.
+      expect(await cache.readFence(HUB, [REF])).toEqual({ clearEpoch: 0, refGenerations: { [REF]: 0 } });
+      await bumpCacheEpochRow(indexedDB, 7, HUB, name);
+      const database = await openDatabase(indexedDB, name);
+      const transaction = database.transaction(CACHE_STATE_STORE, "readonly");
+      const row = await new Promise<{ hubScope: string; clearEpoch: number } | undefined>((resolve, reject) => {
+        const request = transaction.objectStore(CACHE_STATE_STORE).get(HUB);
+        request.addEventListener(
+          "success",
+          () => resolve(request.result as { hubScope: string; clearEpoch: number } | undefined),
+          {
+            once: true,
+          },
+        );
+        request.addEventListener("error", () => reject(request.error), { once: true });
+      });
+      database.close();
+      expect(row).toEqual({ hubScope: HUB, clearEpoch: 7 });
+      // The port's own epoch read agrees with the row the bumper wrote.
+      expect((await cache.readFence(HUB, [REF])).clearEpoch).toBe(7);
     } finally {
       cache.close();
       await deleteDatabase(indexedDB, name);
@@ -796,6 +852,89 @@ describe("IndexedDBTranscriptCachePort", () => {
     } finally {
       cache.close();
       vi.useRealTimers();
+    }
+  });
+
+  it("round-trips paged outline rows across a reopen and evicts them durably", async () => {
+    const indexedDB = new IDBFactory();
+    const name = `transcript-cache-reopen-${crypto.randomUUID()}`;
+    const open = (options: CacheTestOptions = {}) =>
+      new IndexedDBTranscriptCachePort({
+        indexedDB,
+        keyRange: IDBKeyRange,
+        databaseName: name,
+        now: () => NOW,
+        ...options,
+      });
+    const first = open();
+    try {
+      expect(
+        await first.putOutline(
+          outlineWrite({
+            meta: sessionMeta(INCARNATION, { oldestOutlinePosition: position(5) }),
+            items: [outlineItem(5), outlineItem(6)],
+          }),
+        ),
+      ).toBe("applied");
+      const fence = await first.readFence(HUB, [REF]);
+      expect(
+        await first.putOutline(
+          outlineWrite({
+            mode: "prepend",
+            fence,
+            sourceAuthority: authority(),
+            expectedOldestPosition: position(5),
+            pageSnapshotLength: 10,
+            items: [outlineItem(3), outlineItem(4)],
+          }),
+        ),
+      ).toBe("applied");
+    } finally {
+      first.close();
+    }
+    // A fresh port over the same database serves the paged rows the closed
+    // port committed, oldest frontier included.
+    const second = open();
+    try {
+      const session = (await second.getSessionByRef(HUB, REF)).session;
+      expect(session?.meta.oldestOutlinePosition).toEqual(position(3));
+      expect(session === undefined ? [] : entries(session.items)).toEqual([3, 4, 5, 6]);
+    } finally {
+      second.close();
+    }
+    // A budget the stored session cannot fit evicts it durably once another
+    // session is written, and the next reopen cannot find it.
+    const third = open({ maxBytes: 200 });
+    try {
+      expect(await third.count(HUB)).toBe(1);
+      const otherKey = transcriptCacheKey(HUB, HOST, "session-other", "inc-2");
+      expect(
+        await third.putOutline({
+          hubScope: HUB,
+          cacheKey: otherKey,
+          mode: "replace",
+          fence: await third.readFence(HUB, ["ref-other"]),
+          sourceAuthority: authority({ incarnation: "inc-2" }),
+          meta: sessionMeta("inc-2", {
+            cacheKey: otherKey,
+            sessionId: "session-other",
+            requestedRefs: ["ref-other"],
+            resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-other", incarnation: "inc-2" },
+          }),
+          items: [outlineItem(1)],
+          turns: [],
+        }),
+      ).toBe("applied");
+    } finally {
+      third.close();
+    }
+    const fourth = open();
+    try {
+      expect((await fourth.getSessionByRef(HUB, REF)).session).toBeUndefined();
+      expect(await fourth.count(HUB)).toBe(1);
+    } finally {
+      fourth.close();
+      await deleteDatabase(indexedDB, name);
     }
   });
 });

@@ -40,6 +40,7 @@ type LaunchPluginCandidate struct {
 	SkillCount, AgentCount     int
 	CommandCount, HookCount    int
 	MCPCount                   int
+	Components                 PluginComponents
 }
 
 // LaunchPluginDiagnostic describes a candidate that could not be selected.
@@ -267,6 +268,9 @@ func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, e
 			SkillCount: len(instance.Skills), AgentCount: len(instance.Agents),
 			CommandCount: len(instance.Commands), HookCount: countHooks(instance.Hooks),
 			MCPCount: len(instance.MCPConfigs),
+			// The instance is already loaded, so describing its components here
+			// costs one sort and keeps preview and launch candidates identical.
+			Components: DescribeComponents(instance),
 		})
 		if selected {
 			resolution.SelectedDirs = append(resolution.SelectedDirs, path)

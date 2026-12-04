@@ -111,7 +111,7 @@ func ParseChatUsage(raw map[string]any) llm.Usage {
 
 // InbandError is the failure payload an OpenAI-style endpoint can deliver on
 // an HTTP 200 stream instead of an error status: meta-providers (OpenRouter,
-// lunarouter) report upstream rejections with an integer code, OpenAI itself
+// lunaroute) report upstream rejections with an integer code, OpenAI itself
 // with a string code plus type.
 type InbandError struct {
 	Message string          `json:"message"`

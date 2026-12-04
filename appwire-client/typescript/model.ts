@@ -357,9 +357,14 @@ export interface HistoryState {
   epoch: number;
   /** The held snapshot's index incarnation: compared by equality only. */
   incarnation?: string;
-  /** The held snapshot's recorded length: the latest-window read's, which is
-   * what a request's heldSnapshot names. */
+  /** The held snapshot's recorded length: the latest-window read's or accepted
+   * live history/updated watermark, which is what a request's heldSnapshot
+   * names. */
   length: number;
+  /** The latest-window read's length watermark for `pageDisposition`, set once
+   * live `history/updated` frames advance `length` past it (omitted when
+   * `length` is already the latest-window read's length). */
+  readLength?: number;
   /** The highest request generation whose latest-window response was applied. */
   appliedGeneration: number;
   /** The newest request generation issued for this thread (issueLatestWindowRead).
@@ -745,6 +750,8 @@ export interface ThreadModel {
   // model's artifacts directory, or this directory.
   scratchDir?: string;
   gitBranch?: string;
+  // Display-only input to remote parsing; keep raw origins out of checkpoints.
+  gitOriginUrl?: string;
   projectPath?: string;
   // When the session began and when its state was last written, as ISO
   // strings (the model's timestamp convention) converted from the wire's
@@ -789,6 +796,8 @@ export interface CachedSessionHeader {
   model: string;
   imageSessionId?: string;
   olderCursor?: string;
+  /** The live overlay a cache-only open paints until the socket answers. */
+  overlay?: Record<string, OverlayItem>;
   savedAt: number;
 }
 
@@ -823,6 +832,10 @@ export interface CachedOutlineItem {
   readonly transcriptKey: string;
   readonly position: ThreadItemPosition;
   readonly version: number;
+  /** The item's text was omitted by the wire, so an empty text is not authoritative. */
+  readonly textOmitted?: boolean;
+  /** The item carries identity and ordering only; a later page brings its body. */
+  readonly identityOnly?: boolean;
   readonly item: ItemModel;
 }
 

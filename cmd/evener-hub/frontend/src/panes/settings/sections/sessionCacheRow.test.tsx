@@ -3,60 +3,91 @@ import "fake-indexeddb/auto";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleProjectionWorkForTests } from "../../../panes/session/composer/queue/testing/flushPendingTurnsProjection";
-import { setProductionEntryCacheForTests } from "../../../stores/entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "../../../stores/indexedDBTranscriptCache";
+import {
+  currentTranscriptCachePort,
+  outlineCacheKey,
+  setTranscriptCachePortForTests,
+  transcriptCacheHubScope,
+} from "../../../stores/outlineTranscriptSync";
 import { clearProjectionWorkForTests } from "../../../stores/projectionWork";
-import { entryHistoryKey } from "../../../stores/sessionCacheSchema";
-import { SessionEntryCache } from "../../../stores/sessionEntryCache";
 import {
   deleteIndexedDatabase,
   holdNextWriteTransaction,
   neverSettlingFactory,
 } from "../../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
+import type { TranscriptCachePort } from "../../../stores/transcriptCachePort";
 import { resetSessionCacheRowStoreForTests, SessionCacheStatus, sessionCacheRowStore } from "./sessionCacheRow";
 
 function isDisabled(el: Element): boolean {
   return (el as HTMLButtonElement).disabled;
 }
-const installedAdapters: SessionEntryCache[] = [];
-function installCache(cache = new SessionEntryCache({ databaseName: "evener-session-cache" })): SessionEntryCache {
+const installedAdapters: IndexedDBTranscriptCachePort[] = [];
+function installCache(
+  cache = new IndexedDBTranscriptCachePort({ databaseName: "evener-session-cache" }),
+): IndexedDBTranscriptCachePort {
   installedAdapters.push(cache);
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
   return cache;
 }
-async function seedRecord(adapter: SessionEntryCache, ref: string, clearEpoch: number): Promise<void> {
-  const identity = { clientId: location.origin, hostId: "local", sessionId: ref, incarnation: "inc-1" };
-  const historyKey = entryHistoryKey(identity);
+async function seedRecord(adapter: TranscriptCachePort, ref: string): Promise<void> {
+  const hubScope = transcriptCacheHubScope();
+  const fence = await adapter.readFence(hubScope, [ref]);
+  const cacheKey = outlineCacheKey(hubScope, ref, "inc-1");
   const now = Date.now();
-  const outcome = await adapter.commitBatch({
-    historyKey,
-    clearEpoch,
-    items: [],
-    sessionMetadata: {
-      historyKey,
-      requestedRefs: [{ ref, clientId: location.origin }],
-      resolvedIdentity: identity,
+  const outcome = await adapter.putOutline({
+    hubScope,
+    cacheKey,
+    mode: "replace",
+    fence,
+    sourceAuthority: {
+      bootGeneration: "1",
+      epoch: fence.clearEpoch,
+      incarnation: "inc-1",
+      snapshotLength: 0,
+    },
+    meta: {
+      cacheKey,
+      hubScope,
+      hostId: hubScope,
+      sessionId: ref,
+      requestedRefs: [ref],
+      resolvedIdentity: { hubScope, hostId: hubScope, sessionId: ref, incarnation: "inc-1" },
+      incarnation: "inc-1",
+      bootGeneration: "1",
+      epoch: fence.clearEpoch,
+      snapshotLength: 0,
+      outlineComplete: true,
       savedAt: now,
       accessedAt: now,
-      formatVersion: 1,
+      outlineBytes: 0,
+      bodyBytes: 0,
     },
+    items: [],
+    turns: [],
   });
-  expect(outcome.outcome).toBe("committed");
+  expect(outcome).toBe("applied");
 }
 async function seedCacheWithRecords(count: number): Promise<void> {
   const cache = installCache();
-  for (let i = 0; i < count; i++) await seedRecord(cache, `local:thr_${i}`, 0);
+  for (let i = 0; i < count; i++) await seedRecord(cache, `local:thr_${i}`);
 }
 async function seedEmptyCache(): Promise<void> {
   installCache();
 }
 function installWedgedCacheAdapter(): void {
-  installCache(new SessionEntryCache({ indexedDB: neverSettlingFactory(), databaseName: "evener-session-cache" }));
+  installCache(
+    new IndexedDBTranscriptCachePort({ indexedDB: neverSettlingFactory(), databaseName: "evener-session-cache" }),
+  );
 }
 async function writeOneRecordThroughTheSeam(): Promise<void> {
   const cache = installedAdapters.at(-1);
   if (!cache) throw new Error("no entry cache installed");
-  await seedRecord(cache, "local:refill", 1);
+  await seedRecord(cache, "local:refill");
+}
+async function writeOneRecordThroughTheCurrentPort(): Promise<void> {
+  await seedRecord(currentTranscriptCachePort(), "local:refill");
 }
 beforeEach(async () => {
   resetThreadsStoreForTests();
@@ -151,6 +182,19 @@ describe("SessionCacheStatus", () => {
     expect(await screen.findByText("cached")).toBeTruthy(); // the badge yielded
   });
 
+  // The settings row subscribes in its first effect, before its count effect
+  // creates this tab's cache port. A tab that has not opened a session must
+  // still follow the port it creates a moment later: the subscription has to
+  // create the same port instead of skipping because nothing touched it yet.
+  it("a fresh tab that has not touched the cache port follows writes", { timeout: 3_000 }, async () => {
+    render(<SessionCacheStatus />);
+    expect(await screen.findByText("empty")).toBeTruthy();
+    await act(async () => {
+      await writeOneRecordThroughTheCurrentPort();
+    });
+    expect(await screen.findByText("cached")).toBeTruthy();
+  });
+
   it("a clear missing its terminal event becomes unavailable and ignores late completion", {
     timeout: 3_000,
   }, async () => {
@@ -158,19 +202,26 @@ describe("SessionCacheStatus", () => {
     await seedCacheWithRecords(1);
     await sessionCacheRowStore.getState().refresh();
     const hold = holdNextWriteTransaction([
-      "transcriptItems",
-      "transcriptTurns",
-      "transcriptCoverage",
-      "transcriptMeta",
+      "cacheState",
+      "refGenerations",
+      "sessionMeta",
+      "sessionRefs",
+      "outlineItems",
+      "turns",
+      "itemBodies",
     ]);
     const clearing = sessionCacheRowStore.getState().clear();
     try {
       await hold.reached;
-      await vi.advanceTimersByTimeAsync(10_001);
+      await vi.advanceTimersByTimeAsync(15_001);
+      // The late terminal event must not be required to settle the uncertain
+      // clear: the write deadline already decided it. Releasing the held
+      // transaction here is the completion that arrives too late to change
+      // the reported outcome.
+      hold.release();
+      await clearing;
       expect(sessionCacheRowStore.getState().clearing).toBe(false);
       expect(sessionCacheRowStore.getState().status).toBe("unavailable");
-      await clearing;
-      hold.release();
       await settleProjectionWorkForTests();
       expect(sessionCacheRowStore.getState().status).toBe("unavailable");
       // Retry can now recount using a fresh connection, without late success
@@ -192,10 +243,13 @@ describe("SessionCacheStatus", () => {
       await sessionCacheRowStore.getState().refresh();
     });
     const hold = holdNextWriteTransaction([
-      "transcriptItems",
-      "transcriptTurns",
-      "transcriptCoverage",
-      "transcriptMeta",
+      "cacheState",
+      "refGenerations",
+      "sessionMeta",
+      "sessionRefs",
+      "outlineItems",
+      "turns",
+      "itemBodies",
     ]);
     let clearing: Promise<void> | undefined;
     try {
@@ -204,7 +258,7 @@ describe("SessionCacheStatus", () => {
         await hold.reached;
       });
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(10_001);
+        await vi.advanceTimersByTimeAsync(15_001);
       });
       await act(async () => {
         hold.release();
@@ -236,9 +290,9 @@ describe("SessionCacheStatus", () => {
     // deferred through the seam — the adapter's own count, mocked to a
     // manually-resolved promise — so the interleaving is scheduled, not
     // hoped for.
-    const adapter = new SessionEntryCache({ databaseName: "evener-session-cache" });
+    const adapter = new IndexedDBTranscriptCachePort({ databaseName: "evener-session-cache" });
     installedAdapters.push(adapter);
-    setProductionEntryCacheForTests(adapter);
+    setTranscriptCachePortForTests(adapter);
     let releaseCount: ((count: number) => void) | undefined;
     const deferred = new Promise<number>((resolve) => {
       releaseCount = resolve;

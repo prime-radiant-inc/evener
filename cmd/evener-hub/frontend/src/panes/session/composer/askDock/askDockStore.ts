@@ -8,15 +8,86 @@
 // state, so they survive a dockview pane remount. The store's rules - batch
 // reconciliation, answer drafts, the visible tab, the greeting, the send - are
 // the package's askDock module.
-import { type AskDockState, createAskDockStore } from "@evener/appwire-client";
+import { type AskDockState, type AskDockThreads, createAskDockStore, type ThreadModel } from "@evener/appwire-client";
 import { useStore } from "zustand";
+import { type BodyHydrator, layerHydratedTurns } from "../../../../stores/bodyHydrator";
+import { outlineHydratorFor } from "../../../../stores/outlineTranscriptSync";
 import { threadsStore } from "../../../../stores/threads";
 
 export type { AskAnswerState, AskDockRefState, AskDockState, SendBatchOutcome } from "@evener/appwire-client";
 export { nextUnansweredKey } from "@evener/appwire-client";
 
 export const askDockStore = createAskDockStore({ send: (ref, text) => threadsStore.getState().send(ref, text) });
-askDockStore.followThreads(threadsStore);
+
+// Layer resident hydrated bodies onto pending ask_user calls so AskDock picks
+// up full option details (including recommended flags and ordering) both when
+// a thread arrives and when an asynchronous body fetch completes later.
+function hydrateForAskDock(ref: string, model: ThreadModel): ThreadModel {
+  const hydrator = outlineHydratorFor(ref);
+  if (hydrator === undefined || model.askPending !== true) return model;
+  const turns = layerHydratedTurns(model.turns, hydrator);
+  return turns === model.turns ? model : { ...model, turns };
+}
+
+const askHydratorSubscriptions = new Map<string, { hydrator: BodyHydrator; unsubscribe: () => void }>();
+let hydratedThreadsSnapshot: ReadonlyMap<string, ThreadModel> = new Map();
+
+function clearAskHydratorSubscriptions(): void {
+  for (const entry of askHydratorSubscriptions.values()) entry.unsubscribe();
+  askHydratorSubscriptions.clear();
+  hydratedThreadsSnapshot = new Map();
+}
+
+const hydratedAskThreads: AskDockThreads = {
+  subscribe(listener) {
+    const syncHydratorWatch = (ref: string, model: ThreadModel | undefined): void => {
+      const want = model?.askPending === true ? outlineHydratorFor(ref) : undefined;
+      const existing = askHydratorSubscriptions.get(ref);
+      if (existing?.hydrator === want) return;
+      existing?.unsubscribe();
+      askHydratorSubscriptions.delete(ref);
+      if (want === undefined) return;
+      const unsubscribe = want.subscribe(() => {
+        const current = threadsStore.getState().threads.get(ref);
+        if (current === undefined) {
+          syncHydratorWatch(ref, undefined);
+          return;
+        }
+        const hydrated = hydrateForAskDock(ref, current);
+        const prior = hydratedThreadsSnapshot.get(ref);
+        if (hydrated === prior) return;
+        const previousSnapshot = hydratedThreadsSnapshot;
+        const nextSnapshot = new Map(previousSnapshot);
+        nextSnapshot.set(ref, hydrated);
+        hydratedThreadsSnapshot = nextSnapshot;
+        listener({ threads: nextSnapshot }, { threads: previousSnapshot });
+      });
+      askHydratorSubscriptions.set(ref, { hydrator: want, unsubscribe });
+    };
+
+    return threadsStore.subscribe((state, previous) => {
+      if (state.threads === previous.threads) return;
+      const previousSnapshot = hydratedThreadsSnapshot;
+      const nextSnapshot = new Map<string, ThreadModel>();
+      for (const [ref, model] of state.threads) {
+        syncHydratorWatch(ref, model);
+        const rawPrior = previous.threads.get(ref);
+        const prevHydrated = previousSnapshot.get(ref);
+        nextSnapshot.set(
+          ref,
+          rawPrior === model && prevHydrated !== undefined ? prevHydrated : hydrateForAskDock(ref, model),
+        );
+      }
+      for (const ref of [...askHydratorSubscriptions.keys()]) {
+        if (!state.threads.has(ref)) syncHydratorWatch(ref, undefined);
+      }
+      hydratedThreadsSnapshot = nextSnapshot;
+      listener({ threads: nextSnapshot }, { threads: previousSnapshot });
+    });
+  },
+};
+
+askDockStore.followThreads(hydratedAskThreads);
 
 export function useAskDockStore(): AskDockState;
 export function useAskDockStore<T>(selector: (state: AskDockState) => T): T;
@@ -57,5 +128,6 @@ export function claimPendingGreeting(ref: string): boolean {
 // tests - same rationale as threads.ts's resetThreadsStoreForTests (one
 // Map shared by the whole app). No production code should call this.
 export function resetAskDockStoreForTests(): void {
+  clearAskHydratorSubscriptions();
   askDockStore.setState(askDockStore.getInitialState());
 }

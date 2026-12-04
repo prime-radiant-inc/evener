@@ -6,8 +6,8 @@ import { LegacyHistorySocket } from "@evener/appwire-client/testing/legacyHistor
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
   acquireBackgroundThread,
   backgroundTranscriptSnapshotForTests,
@@ -16,16 +16,16 @@ import {
   threadsStore,
 } from "./threads";
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `background-scheduling-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 afterEach(() => {
   resetThreadsStoreForTests();

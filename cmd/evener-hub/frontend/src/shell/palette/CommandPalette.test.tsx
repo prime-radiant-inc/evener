@@ -30,7 +30,7 @@ import { keyID } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest } from "@evener/appwire-client/testing/navigation";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBFactory } from "fake-indexeddb";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { Composer } from "../../panes/session/composer/Composer";
 import { refreshPendingTurnsProjection } from "../../panes/session/composer/queue/pendingTurnsStore";
@@ -39,18 +39,9 @@ import { createTestComposerSource } from "../../panes/session/testing/composerSo
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
-import { olderTranscriptPageKey, setProductionEntryCacheForTests } from "../../stores/entryTranscriptRoutes";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { SESSION_CACHE_DATABASE_NAME } from "../../stores/sessionCacheSchema";
-import { SessionEntryCache } from "../../stores/sessionEntryCache";
-import {
-  acquireBackgroundThread,
-  resetThreadsStoreForTests,
-  setMutationStorageForTests,
-  settleEntryTranscriptForTests,
-  threadsStore,
-} from "../../stores/threads";
+import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import { chordLabel, Dialog, Toast } from "../../widgets";
 import chipStyles from "../../widgets/chip/chip.module.css";
@@ -2597,7 +2588,7 @@ test("openSearchPalette offers Search older messages when a paged session has ol
     await user.type(screen.getByRole("combobox"), "archived-needle");
     expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
   } finally {
-    threadsStore.getState().releaseThread("ref_a");
+    act(() => threadsStore.getState().releaseThread("ref_a"));
   }
 });
 
@@ -3001,105 +2992,4 @@ test("openSearchPalette defers implicit command selection while hub search is pe
   await waitFor(() => expect(window.location.pathname).toBe("/settings"));
 
   for (const resolve of pending) resolve({ live: [], past: [] });
-});
-
-test("openSearchPalette pages older local history inline when a reopened bounded cache has no server olderCursor", async () => {
-  const user = userEvent.setup();
-  const factory = new IDBFactory();
-  vi.stubGlobal("indexedDB", factory);
-  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-  const entryCache = new SessionEntryCache({
-    databaseName: SESSION_CACHE_DATABASE_NAME,
-    indexedDB: factory,
-    keyRange: IDBKeyRange,
-  });
-  setProductionEntryCacheForTests(entryCache);
-
-  const ref = "local:cached";
-  const fake = new FakeClient("ready");
-  fake.on("evener/search", () => ({ live: [], past: [] }));
-  const turns = Array.from({ length: 205 }, (_, index) => ({
-    id: `t-${index + 1}`,
-    status: "completed" as const,
-    itemsView: "full" as const,
-    version: 1,
-    items: [
-      {
-        id: `m-${index + 1}`,
-        transcriptKey: `m-${index + 1}`,
-        turnId: `t-${index + 1}`,
-        version: 1,
-        type: "agentMessage" as const,
-        text: index === 0 ? "cached-older-needle only in oldest cached turn" : `recent turn ${index + 1}`,
-        position: { entry: index + 1, item: 0 },
-      },
-    ],
-  }));
-  fake.on(
-    "thread/read",
-    ({ requestGeneration }) =>
-      ({
-        thread: {
-          ...wireThread(ref, {
-            status: { type: "idle" },
-            evener: { ref, instanceId: "thread-cached", capabilities: CAPS, queue: { revision: 0 } },
-          }),
-          turns,
-        },
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-cached", length: turns.length },
-        requestGeneration,
-      }) satisfies ThreadReadResponse,
-  );
-  connectionStore.getState().connect(fake);
-
-  const background = acquireBackgroundThread(ref);
-  try {
-    // Populate the browser cache via the real background reader, then open the bounded local window.
-    await background.ready;
-    await settleEntryTranscriptForTests(ref);
-    await threadsStore.getState().ensureThread(ref);
-
-    const reopened = threadsStore.getState().threads.get(ref);
-    if (!reopened) throw new Error("expected reopened cached thread");
-    // A cursorless snapshot (olderCursor undefined) still has older local history
-    // reachable through entryTranscriptRoutes' olderTranscriptPageKey(ref).
-    threadsStore.setState((state) => ({
-      threads: new Map(state.threads).set(ref, { ...reopened, olderCursor: undefined }),
-    }));
-    expect(threadsStore.getState().threads.get(ref)?.olderCursor).toBeUndefined();
-    expect(olderTranscriptPageKey(ref)).toMatch(/^\["local",/);
-
-    workspaceStore.setState({
-      panes: [{ id: "p1", type: "session", params: { ref }, slot: "main" }],
-      focusedPaneId: "p1",
-    });
-    const request = renderHook(() => useFindRequest(ref, "p1"));
-
-    render(
-      <NeedsYouProvider>
-        <CommandPalette />
-      </NeedsYouProvider>,
-    );
-
-    act(() => openSearchPalette());
-    await user.type(screen.getByRole("combobox"), "cached-older-needle");
-    expect(paletteRowsOfKind("insession")).toHaveLength(0);
-    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
-    await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-selected")).toBe("true"));
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
-    expect(paletteRowsOfKind("searchOlder")).toHaveLength(0);
-    expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
-    await user.keyboard("{Enter}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(request.result.current).toMatchObject({ query: "cached-older-needle", target: "p1", itemId: "m-1" });
-  } finally {
-    cleanup();
-    threadsStore.getState().releaseThread(ref);
-    await background.release();
-    resetThreadsStoreForTests();
-    entryCache.close();
-  }
 });

@@ -2,6 +2,7 @@ package sshconn
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -67,14 +68,45 @@ func TestPathConsumerBytes(t *testing.T) {
 			return m.resolveDeployOrCreateTarget(t.Context(), host, filepath.Join(home, "new "))
 		}, filepath.Join(home, "new ")},
 		{"PATH", func() (string, error) { return m.evenerOnPath(t.Context(), host) }, filepath.Join(home, "evener")},
-		{"executable-name", func() (string, error) { return m.resolveExecutableName(t.Context(), host, "evener") }, filepath.Join(home, "evener")},
-		{"expected-executable", func() (string, error) { return m.expectedHubExecutable(t.Context(), host) }, filepath.Join(home, "evener")},
+		{"start-target", func() (string, error) { return m.startExecutableTarget(t.Context(), host) }, filepath.Join(home, "evener")},
 		{"installer-default", func() (string, error) { return m.installerDefaultForPreflight(t.Context(), host) }, filepath.Join(home, ".local", "bin", "evener")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tc.read()
 			if err != nil || got != tc.want {
 				t.Fatalf("path=%q err=%v want=%q", got, err, tc.want)
+			}
+		})
+	}
+	dangling := filepath.Join(home, ".local", "bin", "dangling")
+	if err := os.Symlink(filepath.Join(root, "vanished"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	loopA := filepath.Join(root, "loop-a")
+	loopB := filepath.Join(root, "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		target      string
+		wantMissing bool
+	}{
+		{"missing-regular-file", filepath.Join(home, "missing-evener"), true},
+		{"dangling-symlink", dangling, true},
+		{"tilde-dangling-symlink", "~/.local/bin/dangling", true},
+		{"symlink-cycle", loopA, false},
+	} {
+		t.Run("remote-missing-"+tc.name, func(t *testing.T) {
+			_, err := m.resolveRemotePath(t.Context(), host, tc.target)
+			if err == nil {
+				t.Fatalf("resolveRemotePath(%q) succeeded, want error", tc.target)
+			}
+			if errors.Is(err, ErrRemotePathMissing) != tc.wantMissing {
+				t.Fatalf("resolveRemotePath(%q) err = %v, want ErrRemotePathMissing=%v", tc.target, err, tc.wantMissing)
 			}
 		})
 	}
@@ -110,18 +142,6 @@ func TestPathConsumerBytes(t *testing.T) {
 			t.Fatalf("target=%q err=%v", target, err)
 		}
 	})
-	for _, name := range []string{filepath.Join(home, "log  with") + "\ttabs ", filepath.Join(home, "plain")} {
-		t.Run("log", func(t *testing.T) {
-			if err := os.WriteFile(name, []byte("log"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			data := fmt.Appendf(nil, "evener 4242 dev 1w REG 1,2 123 456 %s\nevener 4242 dev 2w REG 1,2 123 456 %s\n", name, name)
-			got, ok := parseLogPath(data)
-			if !ok || got != name {
-				t.Fatalf("log=%q ok=%t want=%q", got, ok, name)
-			}
-		})
-	}
 }
 
 func TestPathConsumerOutputFraming(t *testing.T) {
@@ -146,8 +166,7 @@ func TestPathConsumerOutputFraming(t *testing.T) {
 				{"deploy", func() (string, error) { return m.resolveDeployTarget(t.Context(), host, "/alias") }},
 				{"remote", func() (string, error) { return m.resolveRemotePath(t.Context(), host, "/alias") }},
 				{"PATH", func() (string, error) { return m.evenerOnPath(t.Context(), host) }},
-				{"executable-name", func() (string, error) { return m.resolveExecutableName(t.Context(), host, "evener") }},
-				{"expected", func() (string, error) { return m.expectedHubExecutable(t.Context(), host) }},
+				{"start-target", func() (string, error) { return m.startExecutableTarget(t.Context(), host) }},
 				{"installer-default", func() (string, error) { return m.installerDefaultForPreflight(t.Context(), host) }},
 			} {
 				t.Run(tc.name, func(t *testing.T) {

@@ -1003,6 +1003,9 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		// The row's last message reaches the tree through the meta too, so an
 		// offline host's last-known row, which is not live, keeps it (S1d).
 		LastMessage: thread.Evener.LastMessage,
+		// The role comes from the same remote thread projection, so an ended or
+		// offline host's last-known row keeps the badge its live row showed.
+		Manager: thread.Evener.Manager,
 	}
 	// Issue #152: a hub-synthesized fork (parent set, not a subagent) must
 	// stamp DivergenceTurn so the 96cp invariant (ParentSessionID != "" &&

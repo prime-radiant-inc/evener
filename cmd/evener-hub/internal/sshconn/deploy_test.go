@@ -441,7 +441,7 @@ func TestEnsureInstallerFallbackDeploysPinnedRelease(t *testing.T) {
 		case opLaunchCheck:
 			launchCalls++
 			if launchCalls == 1 {
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
 			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
 		case opBinaryInstall:
@@ -456,8 +456,8 @@ func TestEnsureInstallerFallbackDeploysPinnedRelease(t *testing.T) {
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
 	}, startFn: goodStartFn(t)}
-	requireProtocolUpgrade(t, fr)
-	modelLegacySelectedProcess(t, fr, host)
+	ep := modelEndpoint(t, fr, "newsha", "")
+	ep.stopped = true
 	m := newSleeplessTestManager(t, host, fr)
 	testDeployRecorder(t, m)
 	testRestartRecorder(t, m)
@@ -515,11 +515,13 @@ func TestInstallerFallbackRecordsDefaultRunTarget(t *testing.T) {
 		case opLaunchCheck:
 			launchCalls++
 			if launchCalls == 1 {
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
 			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
 		case opBinaryInstall:
 			return nil, nil
+		case opCommandLookup:
+			return []byte(evenerPathMissingMarker + "\n"), nil
 		case opHealth:
 			// This controller is on the snapshot channel (buildinfo.Channel above), so
 			// the post-restart probe requires backend_git_sha to match buildinfo.GitSHA
@@ -533,10 +535,8 @@ func TestInstallerFallbackRecordsDefaultRunTarget(t *testing.T) {
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
 	}, startFn: goodStartFn(t)}
-	requireProtocolUpgrade(t, fr)
-	fixture := modelSelectedProcess(t, fr, "/home/dev/.local/bin/evener", "oldsha", "newsha")
-	fixture.sha = "newsha"
-	fixture.endpointAlias = "evener hub endpoint --json"
+	ep := modelEndpoint(t, fr, "newsha", "newsha")
+	ep.stopped = true
 	m := newSleeplessTestManager(t, host, fr)
 	testDeployRecorder(t, m)
 	testRestartRecorder(t, m)
@@ -568,11 +568,11 @@ func TestInstallerFallbackRecordsDefaultRunTarget(t *testing.T) {
 		t.Fatal("the snapshot installer was never run")
 	}
 	starts := fr.recordedStarts()
-	if len(starts) != 2 {
-		t.Fatalf("Start calls = %d, want 2 (probe and final attach)", len(starts))
+	if len(starts) != 1 {
+		t.Fatalf("Start calls = %d, want 1 (attach after deploy and start)", len(starts))
 	}
-	if !strings.Contains(strings.Join(starts[1], " "), "/home/dev/.local/bin/evener") {
-		t.Fatalf("attach did not use the installer's resolved run target: %v", starts[1])
+	if !strings.Contains(strings.Join(starts[0], " "), "/home/dev/.local/bin/evener") {
+		t.Fatalf("attach did not use the installer's resolved run target: %v", starts[0])
 	}
 }
 
@@ -1054,7 +1054,7 @@ func TestDeployDoesNotBuildFromAnUnconfiguredWorkingDirectory(t *testing.T) {
 	// The push path specifically: with no build source configured it must not
 	// build from the working-directory checkout. (deploy would take the installer
 	// fallback here.)
-	_, err := m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil)
+	_, err := m.deployPush(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil, false)
 	if err == nil {
 		t.Fatal("deploy succeeded with no configured build source")
 	}
@@ -1358,8 +1358,15 @@ func TestEnsureMissingEvenerReachesTheInstallerFallback(t *testing.T) {
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
 	}, startFn: goodStartFn(t)}
-	selected := modelSelectedProcess(t, fr, "/home/dev/.local/bin/evener", "newsha", "newsha")
-	selected.stopped, selected.adhoc = true, true
+	ep := modelEndpoint(t, fr, "newsha", "")
+	ep.stopped = true
+	innerRun := fr.runFn
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		if classifyRemote(argv) == opRelaunch {
+			launched = true
+		}
+		return innerRun(ctx, argv, stdin)
+	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },
@@ -1767,7 +1774,8 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 	t.Run("a stopped host whose installed artifact reports another build", func(t *testing.T) {
 		fr := postDeployBuildRunner(t, "othersha")
 		requireProtocolUpgrade(t, fr)
-		modelLegacySelectedProcess(t, fr, host)
+		ep := modelEndpoint(t, fr, "othersha", "")
+		ep.stopped = true
 		m := newTestManager(t, testRegistry(t, host), fr, opts)
 		testDeployRecorder(t, m)
 		testRestartRecorder(t, m)
@@ -1789,18 +1797,16 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 	// host is served on a build the controller never stamped — and the next
 	// reconnect deploys again, so it re-deploys forever while attached.
 	t.Run("a running host left on a build the controller did not stamp", func(t *testing.T) {
-		fr := deployRunner(t,
+		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(call int) ([]byte, error) {
 				if call == 0 {
-					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"othersha","launch_flags":["api-log"]}`), nil
 			},
-			func(int) ([]byte, error) {
-				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-			},
+			nil,
 		)
-		requireProtocolUpgrade(t, fr)
+		ep.stopped = true
 		m := newTestManager(t, testRegistry(t, host), fr, opts)
 		testDeployRecorder(t, m)
 		testRestartRecorder(t, m)
@@ -1811,18 +1817,17 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 	})
 
 	t.Run("a deployed build that matches still attaches", func(t *testing.T) {
-		fr := deployRunner(t,
+		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(call int) ([]byte, error) {
 				if call == 0 {
-					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
 			},
-			func(int) ([]byte, error) {
-				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-			},
+			nil,
 		)
-		requireProtocolUpgrade(t, fr)
+		ep.stopped = true
+		ep.version = "newsha"
 		m := newTestManager(t, testRegistry(t, host), fr, opts)
 		testDeployRecorder(t, m)
 		testRestartRecorder(t, m)
@@ -1834,8 +1839,8 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 		if got := ch.Preflight().Version; got != "newsha" {
 			t.Fatalf("channel version = %q, want newsha (the deployed build)", got)
 		}
-		if starts := fr.recordedStarts(); len(starts) != 2 {
-			t.Fatalf("bridge Start calls = %d, want 2 (probe and final attach)", len(starts))
+		if starts := fr.recordedStarts(); len(starts) != 1 {
+			t.Fatalf("bridge Start calls = %d, want 1 (final attach after deploy+start)", len(starts))
 		}
 	})
 }
@@ -1849,18 +1854,15 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 // only the prebuild probes: no push, no restart, no start.
 func TestDeployArtifactUnusableIsTerminal(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := deployRunner(t,
+	fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 		func(int) ([]byte, error) {
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 		},
-		func(int) ([]byte, error) {
-			return nil, errors.New("curl: (7) Failed to connect")
-		},
+		nil,
 	)
-	requireProtocolUpgrade(t, fr)
-	// The live protocol mismatch, not an old disk label or failed legacy health
-	// request, authorizes testing the operator artifact's deployment refusal.
-	modelSelectedProcess(t, fr, host.EvenerPath, "oldsha", "oldsha")
+	ep.stopped = true
+	// The older on-disk protocol authorizes testing the operator artifact's
+	// deployment refusal on a stopped endpoint-capable host.
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },
@@ -1904,22 +1906,19 @@ func TestDeployArtifactUnusableIsTerminal(t *testing.T) {
 // is what surfaces, and the runner sees no restart at all.
 func TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := deployRunner(t,
+	fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 		func(call int) ([]byte, error) {
 			if call == 0 {
-				// The on-disk binary before the deploy.
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+				// The on-disk binary before the deploy: older protocol so Ensure deploys.
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
 			// The artifact the deploy wrote: right platform, foreign identity.
 			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"othersha","launch_flags":["api-log"]}`), nil
 		},
-		func(int) ([]byte, error) {
-			// The running hub, and any process restarted onto the wrong artifact,
-			// report the foreign build.
-			return []byte(`{"version":"othersha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		},
+		nil,
 	)
-	requireProtocolUpgrade(t, fr)
+	ep.stopped = true
+	ep.version = "othersha"
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },
@@ -2025,13 +2024,14 @@ func TestEnsureRestartOnlyMismatchAttachesTheServingBuild(t *testing.T) {
 			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
 		},
 	)
-	modelSelectedProcess(t, fr, "/opt/evener/bin/evener", "oldsha", "newsha")
+	ep := modelEndpoint(t, fr, "newsha", "")
+	ep.stopped = true
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },
 		BuildBinary:               writeStageBinary,
 	})
-	m.setPendingRestart(host.Name, "systemctl restart evener-hub.service", "newsha", "", hubIdentity{version: "oldsha"}, nil)
+	m.setPendingStart(host.Name, "newsha", "", nil)
 	testRestartRecorder(t, m)
 
 	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
@@ -2042,7 +2042,7 @@ func TestEnsureRestartOnlyMismatchAttachesTheServingBuild(t *testing.T) {
 	}
 	restarted := false
 	for _, argv := range fr.recordedRuns() {
-		if classifyRemote(argv) == opSystemdRestart {
+		if classifyRemote(argv) == opRelaunch {
 			restarted = true
 		}
 	}

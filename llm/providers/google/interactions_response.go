@@ -592,6 +592,7 @@ func classifyStepRPCStatus(status map[string]any) error {
 	code := llm.IntFromAny(status["code"])
 	msg := stringVal(status["message"])
 	var httpStatus int
+	errRaw := any(status)
 	switch code {
 	case 3:
 		httpStatus = http.StatusBadRequest
@@ -603,12 +604,13 @@ func classifyStepRPCStatus(status map[string]any) error {
 		httpStatus = http.StatusForbidden
 	case 8:
 		httpStatus = http.StatusTooManyRequests
+		errRaw = map[string]any{"error": status}
 	case 13, 14:
 		httpStatus = http.StatusServiceUnavailable
 	default:
 		httpStatus = http.StatusInternalServerError
 	}
-	return llm.ErrorFromHTTPStatus("google", httpStatus, msg, status, nil)
+	return llm.ErrorFromHTTPStatus("google", httpStatus, msg, errRaw, nil)
 }
 
 func classifyInteractionError(code, msg string, raw any) error {

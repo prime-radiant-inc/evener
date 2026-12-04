@@ -254,7 +254,13 @@ type appThreadReadCut struct {
 // leaf lock, and this capture never calls the session. Explicit pending-ask
 // pages sample their owner separately, outside the read cut and projection locks.
 func (s *Server) appThreadReadCutForTarget(params appwire.ThreadReadParams, threadID string) appThreadReadCut {
-	thread, ok := s.appThreadForID(threadID)
+	var thread appwire.Thread
+	var ok bool
+	if params.ItemsView == appwire.ItemsViewOutline {
+		thread, ok = s.appThreadForIDWithDiagnostics(threadID, appOutlineDiagnosticsFromDetailedStatus)
+	} else {
+		thread, ok = s.appThreadForID(threadID)
+	}
 	if !ok {
 		return appThreadReadCut{}
 	}
@@ -477,8 +483,12 @@ func (s *Server) appReadTargetLocked(params appwire.ThreadReadParams) (string, s
 // sampled -- after releasing s.mu, outside the cut -- because that is what feeds
 // the hub prober and hence the child rows in navigation.
 func (s *Server) appThreadForID(threadID string) (appwire.Thread, bool) {
+	return s.appThreadForIDWithDiagnostics(threadID, appDiagnosticsFromDetailedStatus)
+}
+
+func (s *Server) appThreadForIDWithDiagnostics(threadID string, diagnostics func(DetailedStatus) *appwire.EvenerDiagnostics) (appwire.Thread, bool) {
 	if threadID == s.appProjectionThreadID() {
-		return s.appThread(), true
+		return s.appThreadWithDiagnostics(diagnostics), true
 	}
 	s.mu.RLock()
 	projection := s.appDescendants[threadID]

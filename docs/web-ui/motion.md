@@ -128,7 +128,7 @@ persistent Sessions board column), and a phone's pane-to-pane navigation.
   edge, `100%` on the bottom edge), never a pixel constant.
 - Docked shell edge panes: the desktop left Sessions rail, the desktop right Overview
   sidebar, and the tablet persistent Sessions board column follow Slide symmetrically
-  through `src/motion` (`AnimatePresence` with `initial={false}`, `spatialTransition()`,
+  through `src/motion` (`ReducedMotionPresence`, `spatialTransition()`,
   `spatialExitTransition()`). The shell container clips the overhang (`overflow-x: clip`),
   each transition is interruptible at any point with its reveal control immediately
   interactive, the leaving pane is `inert` and ignores pointer events while exiting, and
@@ -236,8 +236,12 @@ invents progress stay banned.
   recipe and adds nothing but its own transform origin, or `--motion-float-from` where a
   layer drops Float's scale. Every recipe animation sits inside the recipe's own
   `prefers-reduced-motion: no-preference` gate, so a consumer cannot forget it.
-- **Exits need presence.** A layer stays mounted while it leaves. The one presence helper,
-  `usePresence` in `src/widgets/internal`, keeps a closing layer in the document, has it
+- **Exits need presence.** A layer stays mounted while it leaves. A motion-library surface
+  that leaves renders through `ReducedMotionPresence` in `src/motion`: `AnimatePresence`
+  with `initial={false}` while motion runs, and a direct same-commit swap for a surface
+  that mounted under reduce, since `AnimatePresence` removes a leaving child from a render
+  after the closing commit. A widget or CSS-recipe layer uses `usePresence` in
+  `src/widgets/internal`, which keeps a closing layer in the document, has it
   write `data-motion="closing"` (and `"open"` while open) on each recipe element, and
   removes it when its exit animations finish. A recipe plays its entrance by default and
   its exit under `data-motion="closing"`. When no exit animation is running, as under

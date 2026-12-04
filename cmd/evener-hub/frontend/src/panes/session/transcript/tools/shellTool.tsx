@@ -27,6 +27,7 @@ import {
   shellOutput,
   shellSummary,
   stripRedundantCd,
+  TOOL_BODY_MAX_CHARS,
   tailFoldNote,
 } from "@evener/appwire-client";
 import { useRef } from "react";
@@ -35,7 +36,6 @@ import { useOptionalTranscriptRenderContext } from "../../../../transcriptDispla
 import { CodeBlock, ShellCommandBlock } from "../../../../widgets";
 import type { ToolRenderProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS } from "./bodies";
 
 // shellCommand, stripRedundantCd and the summary: @evener/appwire-client's
 // toolSummaries.

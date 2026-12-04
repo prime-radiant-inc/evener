@@ -50,6 +50,11 @@ export interface DocFileContent {
 // is no longer inferred from the body length.
 export const DOC_FILE_MAX_BYTES = 512 * 1024;
 
+// The /doc/image route refuses a file larger than this (outputImageMaxBytes in
+// cmd/evener-hub/output_images.go), so a probe that failed for a file above
+// this ceiling can never load and keeps its bounded raw fallback.
+export const DOC_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
 export type DocFileErrorKind = "forbidden" | "not-found" | "host-unsupported" | "error";
 
 // A failed raw-file fetch, carrying the honest HTTP status so the pane maps it
@@ -189,9 +194,13 @@ export function docImageReadURL(origin: string, session: string, readTarget: str
 // docDownloadURL builds the /doc/file?format=download href for a session-scoped,
 // cwd-relative path: the whole-file read a native client saves or hands to
 // another app. Unlike the raw representation there is no pane cap, so the
-// response body is the file itself.
-export function docDownloadURL(origin: string, session: string, path: string): string {
-  return docSessionURL(origin, "file", session, path, "format=download&");
+// response body is the file itself. `name` is the file as the person sees it;
+// a staged upload's target differs from that name, so the request names the
+// suggested download while the path keeps selecting the bytes.
+export function docDownloadURL(origin: string, session: string, path: string, name = path): string {
+  const url = docSessionURL(origin, "file", session, path, "format=download&");
+  const display = filenameOf(name);
+  return display === filenameOf(path) ? url : `${url}&name=${encodeURIComponent(display)}`;
 }
 
 // filenameOf returns the last segment of a slash path: a document's name when

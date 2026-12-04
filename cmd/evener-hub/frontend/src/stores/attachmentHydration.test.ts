@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import type { InputItem } from "@evener/appwire-client";
-import { HydrationError } from "@evener/appwire-client/state/mutation";
+import { HydrationError, projectPendingMessages } from "@evener/appwire-client/state/mutation";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   AttachmentPreviewUrlCache,
@@ -10,7 +10,7 @@ import {
   hydrateMutationPayload,
   type WebInputAttachment,
 } from "./attachmentHydration";
-import type { MutationAttachment, MutationRecord } from "./mutationOutbox";
+import type { MutationAttachment, MutationOutboxRecord, MutationRecord } from "./mutationOutbox";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -259,12 +259,16 @@ describe("AttachmentPreviewUrlCache", () => {
   test("keeps one object URL per presentation id", async () => {
     const { create } = objectUrls();
     const cache = new AttachmentPreviewUrlCache();
-    const first = cache.resolve(attachment({ presentationId: "p1" }));
+    const staged = attachment({ presentationId: "p1" });
+    const first = cache.resolve(staged);
     const again = cache.resolve(attachment({ presentationId: "p1", blob: blobOf("different bytes", "image/png") }));
 
     expect(first).toBe("blob:preview-1");
     expect(again).toBe(first);
     expect(create).toHaveBeenCalledTimes(1);
+    // The bytes a promotion carries must be the ones this URL serves, not a
+    // later staging that happened to reuse the id.
+    expect(cache.blob("p1")).toBe(staged.blob);
   });
 
   test("revokes URLs whose presentation id left the live set, and clear revokes the rest", () => {
@@ -277,12 +281,14 @@ describe("AttachmentPreviewUrlCache", () => {
     cache.retainOnly(new Set(["p2"]));
     expect(revoke).toHaveBeenCalledWith(first);
     expect(revoke).not.toHaveBeenCalledWith(second);
+    expect(cache.blob("p1")).toBeUndefined();
 
     cache.retainOnly(new Set(["p2"]));
     expect(revoke).toHaveBeenCalledTimes(1);
 
     cache.clear();
     expect(revoke).toHaveBeenCalledWith(second);
+    expect(cache.blob("p2")).toBeUndefined();
   });
 
   test("answers undefined for an attachment with no bytes", () => {
@@ -290,6 +296,89 @@ describe("AttachmentPreviewUrlCache", () => {
     const cache = new AttachmentPreviewUrlCache();
     expect(cache.resolve(attachment({ blob: undefined as unknown as Blob }))).toBeUndefined();
     expect(create).not.toHaveBeenCalled();
+  });
+
+  test("resolves an attachment identity whose URL is already cached", () => {
+    objectUrls();
+    const cache = new AttachmentPreviewUrlCache();
+    const created = cache.resolve(attachment({ presentationId: "p1" }));
+
+    expect(cache.resolve({ presentationId: "p1", marker: 1, name: "pic.png", mediaType: "image/png" })).toBe(created);
+    expect(
+      cache.resolve({ presentationId: "p2", marker: 2, name: "other.png", mediaType: "image/png" }),
+    ).toBeUndefined();
+  });
+});
+
+describe("a promoted preview resolves through the URL the queue row resolved", () => {
+  function objectUrls() {
+    let next = 0;
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:preview-${++next}`);
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  }
+
+  // What promoteQueuedAsSteer writes for a preview it holds no bytes for: the
+  // attachment's identity and nothing else.
+  function promotedRecord(): MutationOutboxRecord {
+    const input: InputItem[] = [
+      {
+        type: "image",
+        mediaType: "image/png",
+        name: "shot.png",
+        metadata: { marker: "1", attachmentRefId: "image-1", contentSha: "sha-image" },
+      },
+    ];
+    return {
+      version: 1,
+      clientMutationId: "promote-preview",
+      targetRef: "ref_a",
+      method: "turn/promoteQueuedAsSteer",
+      payload: { ref: "ref_a", input, clientMutationId: "promote-preview" },
+      attachments: [],
+      optimisticDisplay: { method: "turn/promoteQueuedAsSteer", input },
+      intentSequence: 0,
+      createdAt: 0,
+      state: "submitting",
+    };
+  }
+
+  test("keeps the thumbnail the queue row already served", () => {
+    objectUrls();
+    const cache = new AttachmentPreviewUrlCache();
+    const queueUrl = cache.resolve(attachment({ presentationId: "image-1" }));
+    if (queueUrl === undefined) throw new Error("queue preview URL was not created");
+
+    const rows = projectPendingMessages({
+      ref: "ref_a",
+      outbox: [promotedRecord()],
+      optimistic: [],
+      recovery: [],
+      model: undefined,
+      isOwnMutationRecord: () => true,
+      resolveAttachmentPreviewUrl: (candidate) => cache.resolve(candidate),
+    });
+
+    expect(rows[0]?.images).toEqual([
+      { src: queueUrl, name: "shot.png", attachmentRefId: "image-1", contentSha: "sha-image" },
+    ]);
+  });
+
+  test("keeps only the count when this client never resolved the attachment", () => {
+    objectUrls();
+    const cache = new AttachmentPreviewUrlCache();
+
+    const rows = projectPendingMessages({
+      ref: "ref_a",
+      outbox: [promotedRecord()],
+      optimistic: [],
+      recovery: [],
+      model: undefined,
+      isOwnMutationRecord: () => true,
+      resolveAttachmentPreviewUrl: (candidate) => cache.resolve(candidate),
+    });
+
+    expect(rows[0]?.images).toEqual([]);
+    expect(rows[0]?.imageCount).toBe(1);
   });
 });
 

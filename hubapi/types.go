@@ -21,6 +21,7 @@ type HealthResponse struct {
 	StateGlob        string             `json:"state_glob,omitempty"`
 	BackendGitSha    string             `json:"backend_git_sha,omitempty"`
 	FrontendHash     string             `json:"frontend_hash,omitempty"`
+	WebAppBuilt      bool               `json:"web_app_built"`
 	Capabilities     HealthCapabilities `json:"capabilities"`
 }
 

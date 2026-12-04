@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -537,6 +538,43 @@ func TestWeb_APIHealth(t *testing.T) {
 	// The self-update restart poll reads this endpoint to spot the new hub.
 	if cache := rec.Header().Get("Cache-Control"); cache != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", cache)
+	}
+}
+
+func TestWeb_APIHealthReportsWebAppBuilt(t *testing.T) {
+	cases := []struct {
+		name      string
+		dist      fs.FS
+		built     bool
+		pageRoute int
+	}{
+		{"built", spaDist(), true, http.StatusOK},
+		{"unbuilt", unbuiltDist(), false, http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			web := newTestWebServerWithDist(t, tc.dist)
+
+			health := authedGet(t, web, "/api/health")
+			if health.Code != http.StatusOK {
+				t.Fatalf("health status=%d body=%q", health.Code, health.Body.String())
+			}
+			var got hubapi.HealthResponse
+			if err := json.Unmarshal(health.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode health: %v", err)
+			}
+			if got.WebAppBuilt != tc.built {
+				t.Fatalf("web_app_built = %t, want %t (body=%s)", got.WebAppBuilt, tc.built, health.Body.String())
+			}
+			// The JSON key is the wire contract, so pin it in its raw form.
+			if want := fmt.Sprintf(`"web_app_built":%t`, tc.built); !strings.Contains(health.Body.String(), want) {
+				t.Fatalf("health body %q lacks %s", health.Body.String(), want)
+			}
+
+			if page := authedGet(t, web, "/"); page.Code != tc.pageRoute {
+				t.Fatalf("GET / status=%d, want %d", page.Code, tc.pageRoute)
+			}
+		})
 	}
 }
 

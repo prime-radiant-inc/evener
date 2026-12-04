@@ -26,6 +26,19 @@ func ConfigRoot(xdgConfigHome string, userHomeDir func() (string, error)) string
 	return filepath.Join(base, "evener")
 }
 
+// HomeVarName returns the environment variable name HomeFromLookup consults
+// for goos.
+func HomeVarName(goos string) string {
+	switch goos {
+	case "windows":
+		return envvars.UserProfile.Name
+	case "plan9":
+		return "home"
+	default:
+		return envvars.Home.Name
+	}
+}
+
 // HomeFromLookup resolves the home directory from a supplied environment
 // lookup using os.UserHomeDir's GOOS rules: USERPROFILE on Windows, home on
 // Plan 9, HOME elsewhere, and the /sdcard and / constants os.UserHomeDir
@@ -36,14 +49,7 @@ func ConfigRoot(xdgConfigHome string, userHomeDir func() (string, error)) string
 // It deliberately has no HOMEDRIVE/HOMEPATH arm: os.UserHomeDir has none, and
 // the hub's old arm for those was the Windows drift #1012 removed.
 func HomeFromLookup(goos string, lookup func(string) (string, bool)) string {
-	name := envvars.Home.Name
-	switch goos {
-	case "windows":
-		name = envvars.UserProfile.Name
-	case "plan9":
-		name = "home"
-	}
-	if home, ok := lookup(name); ok && home != "" {
+	if home, ok := lookup(HomeVarName(goos)); ok && home != "" {
 		return home
 	}
 	switch goos {

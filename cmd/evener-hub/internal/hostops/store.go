@@ -767,10 +767,29 @@ type recordFile struct {
 // resultFile is the decode shape of a record's terminal result: `ok` is a
 // pointer because an absent outcome and a failed outcome are different things,
 // while §10's wire carries both halves of a present result.
+type diagnosticFile struct {
+	Code    string `json:"code"`
+	Summary string `json:"summary"`
+	Detail  string `json:"detail,omitempty"`
+	// Retired heal field tolerated on read so historical records remain loadable.
+	Heal json.RawMessage `json:"heal,omitempty"`
+}
+
+func (d *diagnosticFile) diagnostic() *appwire.HostDiagnostic {
+	if d == nil {
+		return nil
+	}
+	return &appwire.HostDiagnostic{
+		Code:    d.Code,
+		Summary: d.Summary,
+		Detail:  d.Detail,
+	}
+}
+
 type resultFile struct {
-	OK         *bool                   `json:"ok"`
-	Message    string                  `json:"message"`
-	Diagnostic *appwire.HostDiagnostic `json:"diagnostic"`
+	OK         *bool           `json:"ok"`
+	Message    string          `json:"message"`
+	Diagnostic *diagnosticFile `json:"diagnostic"`
 }
 
 // record maps the decode shape to a record, refusing the two omitted-field
@@ -823,7 +842,7 @@ func decodeProgressAndResult(kind, id string, rawProgress, rawResult json.RawMes
 		if decoded.OK == nil {
 			return nil, nil, fmt.Errorf("%s %q carries a terminal result with no outcome", kind, id)
 		}
-		result = &Result{OK: *decoded.OK, Message: decoded.Message, Diagnostic: decoded.Diagnostic}
+		result = &Result{OK: *decoded.OK, Message: decoded.Message, Diagnostic: decoded.Diagnostic.diagnostic()}
 	}
 	return progress, result, nil
 }
@@ -1273,6 +1292,11 @@ var (
 // the names stay here so a prior-build file still loads, while the decode-only
 // fields that read them are never mapped into the domain model and every
 // rewrite drops them.
+var (
+	provisionKeys     = keysOf("added", "updated", "unchanged", "skipped", "failed", "actionNeeded", "items", "itemsTruncated")
+	provisionItemKeys = keysOf("id", "category", "label", "action", "reason", "instanceName")
+)
+
 var ownedObjectKeys = map[string]map[string]struct{}{
 	"": keysOf("version", "sequence", "allocatorHighWaterMark", "records", "boundaries",
 		"tokens", "probeEpochs", "probeEpochSeq", "guardEpoch", "wallClockHighWaterMark",
@@ -1280,7 +1304,7 @@ var ownedObjectKeys = map[string]map[string]struct{}{
 		"pendingCompensation", "fencingQuarantines", "hostRecords"),
 	"records[]": keysOf("id", "clientOperationId", "host", "kind", "state", "generation",
 		"incarnationId", "fencingEpoch", "orphanBoundary", "orphanResolved", "attestation",
-		"progress", "result", "pendingSpawns", "createdAt", "updatedAt", "hostRemoved", "sequence"),
+		"progress", "result", "provision", "pendingSpawns", "createdAt", "updatedAt", "hostRemoved", "sequence"),
 	// A prior-build record's pending-spawn intents and attestation stay decodable
 	// so their key spellings are judged rather than silently rewritten.
 	"records[].pendingSpawns[]":        keysOf("nonce", "platform", "cgroupId", "pgid", "sessionId", "pid", "startTime"),
@@ -1289,14 +1313,18 @@ var ownedObjectKeys = map[string]map[string]struct{}{
 	"records[].result.diagnostic":      keysOf(diagnosticKeys...),
 	"records[].result.diagnostic.heal": keysOf(healKeys...),
 	"records[].progress[]":             keysOf(progressKeys...),
+	"records[].provision":              provisionKeys,
+	"records[].provision.items[]":      provisionItemKeys,
 	"tombstones[]": keysOf("id", "clientOperationId", "host", "kind", "state", "generation",
 		"incarnationId", "orphanResolved", "attestation", "progress", "result", "createdAt", "updatedAt",
-		"hostRemoved", "compactedAt", "compactedSeq"),
+		"provision", "hostRemoved", "compactedAt", "compactedSeq"),
 	"tombstones[].attestation":            keysOf(attestationKeys...),
 	"tombstones[].result":                 keysOf(resultKeys...),
 	"tombstones[].result.diagnostic":      keysOf(diagnosticKeys...),
 	"tombstones[].result.diagnostic.heal": keysOf(healKeys...),
 	"tombstones[].progress[]":             keysOf(progressKeys...),
+	"tombstones[].provision":              provisionKeys,
+	"tombstones[].provision.items[]":      provisionItemKeys,
 	"compactionMarks[]":                   keysOf("seq", "hosts"),
 	// The per-name removal markers are objects this store decodes, so their
 	// keys are canonical too: a case variant (Go matches JSON field names

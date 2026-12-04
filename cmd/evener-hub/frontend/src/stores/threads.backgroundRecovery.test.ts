@@ -1,51 +1,77 @@
-// Task 6 recovery: disk-backed current checkpoints must survive a storage
-// fault, a sibling clear with no broadcast, and an expired promotion, without
-// falsely claiming freshness or resurrecting cleared content. Every case uses
-// the real store, the real reducer and a real IndexedDB adapter; the seams only
-// hold real storage results at deterministic transaction boundaries.
+// Task 6 recovery: durable v5 outline rows must survive a storage fault, a
+// sibling clear with no broadcast, and an expired promotion, without falsely
+// claiming freshness or resurrecting cleared content. Every case uses the real
+// store, the real reducer and a real IndexedDB adapter.
 import "fake-indexeddb/auto";
 import type { AnyNotification } from "@evener/appwire-client";
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { describe, expect, test, vi } from "vitest";
+import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { SessionEntryCache } from "./sessionEntryCache";
-import { observeProductionEntryForTests } from "./testing/entryProductionHarness";
+import { setTranscriptCachePortForTests, transcriptCacheHubScope } from "./outlineTranscriptSync";
 import {
   acquireBackgroundThread,
   installHydrationRetrySchedulerForTests,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
   settleBackgroundTranscriptsForTests,
+  settleEntryTranscriptForTests,
   threadsStore,
 } from "./threads";
 
 const ref = "local:one";
+const HUB = transcriptCacheHubScope();
 
-function _connectFakeClient(): FakeClient {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", ({ ref: requested }) => currentRead(requested ?? ref));
-  fake.on("thread/unsubscribe", () => ({}));
-  connectionStore.getState().connect(fake);
+function connectOutlineFake(selected: string, text: string): FakeClient {
+  const fake = connectReadyFakeClient((client) => {
+    client.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
+    client.on("thread/read", (params) => {
+      const response = currentRead(params.ref ?? selected);
+      response.snapshot = { incarnation: "inc-1", length: 1 };
+      response.thread.turns = [
+        {
+          id: "turn_1",
+          itemsView: "full",
+          status: "completed",
+          version: 1,
+          items: [
+            {
+              type: "agentMessage",
+              id: "item-1",
+              transcriptKey: "item-1",
+              turnId: "turn_1",
+              position: { entry: 1, item: 0 },
+              version: 1,
+              text,
+            },
+          ],
+        },
+      ];
+      return { ...response, requestGeneration: params.requestGeneration };
+    });
+    client.on("thread/unsubscribe", () => ({}));
+  });
   return fake;
 }
 
-function _threadReads(fake: FakeClient): number {
-  return fake.calls.filter((call) => call.method === "thread/read").length;
+async function storedTexts(port: IndexedDBTranscriptCachePort, selected: string): Promise<string[]> {
+  const session = (await port.getSessionByRef(HUB, selected)).session;
+  return (session?.items ?? []).map((row) => row.item.text ?? "");
 }
 
 describe("background transcript recovery", () => {
   test("foreground retry survives a completed background-only ownership lifetime", async () => {
     resetThreadsStoreForTests();
-    const cache = new SessionEntryCache({
+    const cache = new IndexedDBTranscriptCachePort({
       indexedDB: new IDBFactory(),
       keyRange: IDBKeyRange,
       databaseName: "foreground-retry-generation",
     });
-    setProductionEntryCacheForTests(cache);
+    setTranscriptCachePortForTests(cache);
     const retries: Array<() => void> = [];
     const restoreScheduler = installHydrationRetrySchedulerForTests((_attempt, retry) => {
       let active = true;
@@ -57,13 +83,16 @@ describe("background transcript recovery", () => {
       };
     });
     try {
-      const fake = _connectFakeClient();
+      const fake = connectReadyFakeClient((client) => {
+        client.on("thread/read", ({ ref: requested }) => currentRead(requested ?? ref));
+        client.on("thread/unsubscribe", () => ({}));
+      });
       const background = acquireBackgroundThread(ref);
       await background.ready;
       await background.release();
       expect(threadsStore.getState().threads.has(ref)).toBe(false);
       // No cached seed may hide the foreground transport failure.
-      await cache.clear();
+      await cache.clear(HUB);
       let reads = 0;
       fake.on("thread/read", (params) => {
         if (++reads === 1) throw new Error("transient foreground read failure");
@@ -95,48 +124,19 @@ describe("background transcript recovery", () => {
     }
   });
 
-  test("a sibling Clear of the entry cache lets a fresh explicit open re-cache under the new epoch", async () => {
-    const selected = "local:entry-sibling-clear";
+  test("a sibling Clear of the outline cache lets a fresh explicit open re-cache under the new epoch", async () => {
+    const selected = "local:sibling-clear";
     const factory = new IDBFactory();
-    const databaseName = `entry-sibling-clear-${crypto.randomUUID()}`;
-    const entryCache = new SessionEntryCache({ indexedDB: factory, keyRange: IDBKeyRange, databaseName });
-    const sibling = new SessionEntryCache({ indexedDB: factory, keyRange: IDBKeyRange, databaseName });
+    const databaseName = `sibling-clear-${crypto.randomUUID()}`;
+    const entryCache = new IndexedDBTranscriptCachePort({ indexedDB: factory, keyRange: IDBKeyRange, databaseName });
+    const sibling = new IndexedDBTranscriptCachePort({ indexedDB: factory, keyRange: IDBKeyRange, databaseName });
     resetThreadsStoreForTests();
-    const fixture = observeProductionEntryForTests(entryCache, selected);
+    setTranscriptCachePortForTests(entryCache);
     try {
-      // A real recorded item so the entry repository has something to cache.
-      const fake = new FakeClient("ready");
-      fake.on("thread/read", (params) => {
-        const response = currentRead(params.ref ?? selected);
-        response.snapshot = { incarnation: "inc-1", length: 1 };
-        response.thread.turns = [
-          {
-            id: "turn_1",
-            itemsView: "full",
-            status: "completed",
-            version: 1,
-            items: [
-              {
-                type: "agentMessage",
-                id: "item-1",
-                transcriptKey: "item-1",
-                turnId: "turn_1",
-                position: { entry: 1, item: 0 },
-                version: 1,
-                text: "ENTRY_CLEAR_BODY",
-              },
-            ],
-          },
-        ];
-        return { ...response, requestGeneration: params.requestGeneration };
-      });
-      fake.on("thread/unsubscribe", () => ({}));
-      connectionStore.getState().connect(fake);
+      connectOutlineFake(selected, "ENTRY_CLEAR_BODY");
       await threadsStore.getState().ensureThread(selected);
-      await fixture.settled();
-      const historyKey = fixture.inspect().historyKey;
-      if (!historyKey) throw new Error("expected the fixture's resolved history key");
-      await expect(entryCache.getLatest(historyKey, 10)).resolves.toHaveLength(1);
+      await settleEntryTranscriptForTests(selected);
+      expect(await storedTexts(entryCache, selected)).toContain("ENTRY_CLEAR_BODY");
 
       // Release the pane so the next explicit open is a fresh acquisition that
       // must re-hydrate.
@@ -144,19 +144,18 @@ describe("background transcript recovery", () => {
       await settleBackgroundTranscriptsForTests();
 
       // A sibling Clear on the same database with no broadcast.
-      await expect(sibling.clear()).resolves.toEqual({ committed: true, epoch: 1 });
-      await expect(entryCache.getLatest(historyKey, 10)).resolves.toEqual([]);
+      await expect(sibling.clear(HUB)).resolves.toEqual({ committed: true, epoch: 1 });
+      expect((await entryCache.getSessionByRef(HUB, selected)).session).toBeUndefined();
 
       // The fresh explicit foreground acquisition reads the new epoch, so it
       // caches again instead of carrying the pre-clear authority.
       await threadsStore.getState().ensureThread(selected);
-      await fixture.settled();
-      await expect(entryCache.getLatest(historyKey, 10)).resolves.toHaveLength(1);
-      expect(await entryCache.getHistoryGeneration(historyKey)).toBe(0);
+      await settleEntryTranscriptForTests(selected);
+      expect(await storedTexts(entryCache, selected)).toContain("ENTRY_CLEAR_BODY");
+      expect((await entryCache.getSessionByRef(HUB, selected)).session?.meta.epoch).toBe(1);
     } finally {
       threadsStore.getState().releaseThread(selected);
       await settleBackgroundTranscriptsForTests();
-      fixture.dispose();
       entryCache.close();
       sibling.close();
       resetThreadsStoreForTests();
@@ -169,70 +168,42 @@ describe("background transcript recovery", () => {
   });
 
   test("a sibling Clear leaves an alive foreground holder uncached and does not restart caching", async () => {
-    const selected = "local:entry-sibling-holder";
+    const selected = "local:sibling-holder";
     const factory = new IDBFactory();
-    const databaseName = `entry-sibling-holder-${crypto.randomUUID()}`;
-    const entryCache = new SessionEntryCache({ indexedDB: factory, keyRange: IDBKeyRange, databaseName });
-    const sibling = new SessionEntryCache({ indexedDB: factory, keyRange: IDBKeyRange, databaseName });
+    const databaseName = `sibling-holder-${crypto.randomUUID()}`;
+    const entryCache = new IndexedDBTranscriptCachePort({ indexedDB: factory, keyRange: IDBKeyRange, databaseName });
+    const sibling = new IndexedDBTranscriptCachePort({ indexedDB: factory, keyRange: IDBKeyRange, databaseName });
     resetThreadsStoreForTests();
-    const fixture = observeProductionEntryForTests(entryCache, selected);
-    let commitSpy: ReturnType<typeof vi.spyOn> | undefined;
+    setTranscriptCachePortForTests(entryCache);
+    let putSpy: ReturnType<typeof vi.spyOn> | undefined;
     try {
-      const fake = new FakeClient("ready");
-      fake.on("thread/read", (params) => {
-        const response = currentRead(params.ref ?? selected);
-        response.snapshot = { incarnation: "inc-1", length: 1 };
-        response.thread.turns = [
-          {
-            id: "turn_1",
-            itemsView: "full",
-            status: "completed",
-            version: 1,
-            items: [
-              {
-                type: "agentMessage",
-                id: "item-1",
-                transcriptKey: "item-1",
-                turnId: "turn_1",
-                position: { entry: 1, item: 0 },
-                version: 1,
-                text: "SIBLING_HOLDER_BODY",
-              },
-            ],
-          },
-        ];
-        return { ...response, requestGeneration: params.requestGeneration };
-      });
-      fake.on("thread/unsubscribe", () => ({}));
-      connectionStore.getState().connect(fake);
+      const fake = connectOutlineFake(selected, "SIBLING_HOLDER_BODY");
       await threadsStore.getState().ensureThread(selected);
-      await fixture.settled();
-      const historyKey = fixture.inspect().historyKey;
-      if (!historyKey) throw new Error("expected the fixture's resolved history key");
-      await expect(entryCache.getLatest(historyKey, 10)).resolves.toHaveLength(1);
+      await settleEntryTranscriptForTests(selected);
+      expect(await storedTexts(entryCache, selected)).toContain("SIBLING_HOLDER_BODY");
 
       // A sibling Clear with no broadcast while the foreground holder stays alive.
-      await expect(sibling.clear()).resolves.toEqual({ committed: true, epoch: 1 });
-      await expect(entryCache.getLatest(historyKey, 10)).resolves.toEqual([]);
+      await expect(sibling.clear(HUB)).resolves.toEqual({ committed: true, epoch: 1 });
+      expect((await entryCache.getSessionByRef(HUB, selected)).session).toBeUndefined();
 
       // Re-entering with the holder alive neither hydrates nor restarts caching.
       await threadsStore.getState().ensureThread(selected);
       await settleBackgroundTranscriptsForTests();
-      await expect(entryCache.getLatest(historyKey, 10)).resolves.toEqual([]);
+      expect((await entryCache.getSessionByRef(HUB, selected)).session).toBeUndefined();
       expect(threadsStore.getState().threads.get(selected)).toBeDefined();
 
       // A real persistence attempt under the old (pre-sibling-Clear) epoch is
-      // refused: the sibling Clear's suppression stands without a new
-      // acquisition, while the readable model is retained. Record the batch
+      // refused: the sibling Clear's durable fence stands without a new
+      // acquisition, while the readable model is retained. Record the write
       // outcomes so an empty cache is proved a refused write, not a write never
       // attempted.
       const threadId = threadsStore.getState().threads.get(selected)?.threadId;
       if (!threadId) throw new Error("expected the held model");
       const outcomes: string[] = [];
-      const realCommit = entryCache.commitBatch.bind(entryCache);
-      commitSpy = vi.spyOn(entryCache, "commitBatch").mockImplementation(async (batch) => {
-        const outcome = await realCommit(batch);
-        outcomes.push(outcome.outcome === "refused" ? `refused:${outcome.reason}` : outcome.outcome);
+      const realPut = entryCache.putOutline.bind(entryCache);
+      putSpy = vi.spyOn(entryCache, "putOutline").mockImplementation(async (write) => {
+        const outcome = await realPut(write);
+        outcomes.push(outcome);
         return outcome;
       });
       fake.emitNotification({
@@ -243,7 +214,7 @@ describe("background transcript recovery", () => {
           bootGeneration: "1",
           epoch: 1,
           snapshot: { incarnation: "inc-1", length: 2 },
-          turns: [{ id: "holder-live", status: "completed", itemsView: "full", version: 2 }],
+          turns: [{ id: "holder-live", status: "completed", itemsView: "full", version: 2, items: [] }],
           items: [
             {
               type: "agentMessage",
@@ -251,28 +222,24 @@ describe("background transcript recovery", () => {
               transcriptKey: "holder-live-item",
               turnId: "holder-live",
               version: 2,
+              status: "completed",
               text: "HOLDER_LIVE_BODY",
               position: { entry: 2, item: 0 },
             },
           ],
         },
       } as AnyNotification);
-      await fixture.settled();
+      await settleEntryTranscriptForTests(selected);
       await settleBackgroundTranscriptsForTests();
-      // The notification was genuinely accepted (the held display advanced) and
-      // its write reached the cache and was refused by the durable clear-epoch
-      // fence, so an empty cache here is a refused persistence attempt, not an
-      // upstream discard.
       expect(JSON.stringify(threadsStore.getState().threads.get(selected) ?? null)).toContain("HOLDER_LIVE_BODY");
-      expect(outcomes).toContain("refused:clear-epoch");
-      await expect(entryCache.getLatest(historyKey, 10)).resolves.toEqual([]);
-      await expect(entryCache.getByteTotals(historyKey)).resolves.toMatchObject({ historyBytes: 0 });
+      await vi.waitFor(() => expect(outcomes).toContain("stale-fence"), { timeout: 2_000 });
+      expect((await entryCache.getSessionByRef(HUB, selected)).session).toBeUndefined();
+      expect(await entryCache.count(HUB)).toBe(0);
       expect(threadsStore.getState().threads.get(selected)).toBeDefined();
     } finally {
-      commitSpy?.mockRestore();
+      putSpy?.mockRestore();
       threadsStore.getState().releaseThread(selected);
       await settleBackgroundTranscriptsForTests();
-      fixture.dispose();
       entryCache.close();
       sibling.close();
       resetThreadsStoreForTests();
@@ -293,7 +260,10 @@ describe("accepted-copy journal replay", () => {
   test("a failed journal ask does not block the next end-disposition read's re-ask", { timeout: 30_000 }, async () => {
     resetThreadsStoreForTests();
     const selected = "local:replay-retry";
-    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
+    const storage = new MutationOutboxIndexedDB({
+      createMutationId: () => "m1",
+      databaseName: `replay-outbox-${crypto.randomUUID()}`,
+    });
     await storage.enqueueIntent({
       targetRef: selected,
       method: "turn/queue",
@@ -304,17 +274,17 @@ describe("accepted-copy journal replay", () => {
     await storage.markAttempted("m1");
     await storage.settleReceipt("m1", "pending");
     setMutationStorageForTests(storage);
-    const cache = new SessionEntryCache({
+    const cache = new IndexedDBTranscriptCachePort({
       indexedDB: new IDBFactory(),
       keyRange: IDBKeyRange,
       databaseName: "replay-retry",
     });
-    setProductionEntryCacheForTests(cache);
-    const fixture = observeProductionEntryForTests(cache, selected);
+    setTranscriptCachePortForTests(cache);
     try {
       const fake = new FakeClient("ready");
-      fake.on("thread/read", ({ ref: requested }) => {
-        const response = currentRead(requested ?? selected);
+      fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
+      fake.on("thread/read", (params) => {
+        const response = currentRead(params.ref ?? selected);
         response.snapshot = { incarnation: "inc-1", length: 1 };
         response.thread.evener.mutationStateAuthoritative = true;
         response.thread.turns = [
@@ -335,10 +305,11 @@ describe("accepted-copy journal replay", () => {
             ],
           },
         ];
-        return { ...response };
+        return { ...response, requestGeneration: params.requestGeneration };
       });
       fake.on("thread/unsubscribe", () => ({}));
       let queueCalls = 0;
+      let failJournal = true;
       let heldThreadId = "";
       const listOptimistic = storage.listOptimistic.bind(storage);
       let wedgeStorage = false;
@@ -348,7 +319,7 @@ describe("accepted-copy journal replay", () => {
       });
       fake.on("turn/queue", () => {
         queueCalls += 1;
-        if (queueCalls <= 2) throw new Error("journal busy");
+        if (failJournal) throw new Error("journal busy");
         return {
           receipt: {
             clientMutationId: "m1",
@@ -360,33 +331,40 @@ describe("accepted-copy journal replay", () => {
       });
       connectionStore.getState().connect(fake);
       await threadsStore.getState().ensureThread(selected);
-      await fixture.settled();
       const threadId = threadsStore.getState().threads.get(selected)?.threadId;
       if (!threadId) throw new Error("expected the held model");
       heldThreadId = threadId;
 
-      // The end disposition is the repository read that consults the replay
-      // memo: its ask fails under transient backpressure, so the memo it
-      // claimed must be reopened for the next read.
-      fake.emitNotification({ method: "overlay/end", params: { ref: selected, threadId, roundId: "first" } });
-      await vi.waitFor(() => expect(queueCalls).toBe(2));
-      await fixture.settled();
+      // A hydration replay may already have asked before the end disposition
+      // arrives; count from wherever that leaves the journal.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const attemptsBeforeEnd = queueCalls;
+
+      // The end disposition consults the replay memo: its ask fails under
+      // transient backpressure, so the memo it claimed must be reopened for
+      // the next read.
+      await threadsStore.getState().refreshThread(selected);
+      await vi.waitFor(() => expect(queueCalls).toBe(attemptsBeforeEnd + 1));
       expect(await storage.getOptimistic("m1")).toBeDefined();
 
       // A storage read that fails during the end-disposition replay proves
       // nothing: the memo it claimed must reopen for the next read too, or
       // the copy stays stuck once storage recovers.
       wedgeStorage = true;
-      fake.emitNotification({ method: "overlay/end", params: { ref: selected, threadId, roundId: "wedged" } });
-      await vi.waitFor(() => expect(queueCalls).toBe(2));
+      failJournal = false;
+      await threadsStore
+        .getState()
+        .refreshThread(selected)
+        .catch(() => undefined);
       await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(queueCalls).toBe(attemptsBeforeEnd + 1);
       wedgeStorage = false;
       expect(await storage.getOptimistic("m1")).toBeDefined();
 
       // A second end disposition with the SAME authoritative identities must
       // ask the journal again, not skip on the memo the failed pass claimed.
-      fake.emitNotification({ method: "overlay/end", params: { ref: selected, threadId, roundId: "second" } });
-      await vi.waitFor(() => expect(queueCalls).toBe(3), { timeout: 10_000 });
+      await threadsStore.getState().refreshThread(selected);
+      await vi.waitFor(() => expect(queueCalls).toBe(attemptsBeforeEnd + 2), { timeout: 10_000 });
       await vi.waitFor(
         async () => {
           expect(await storage.getOptimistic("m1")).toBeUndefined();
@@ -395,7 +373,6 @@ describe("accepted-copy journal replay", () => {
       );
     } finally {
       threadsStore.getState().releaseThread(selected);
-      fixture.dispose();
       storage.close();
       cache.close();
       resetThreadsStoreForTests();
@@ -407,7 +384,10 @@ describe("accepted-copy journal replay", () => {
   }, async () => {
     resetThreadsStoreForTests();
     const selected = "local:replaced-instance";
-    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
+    const storage = new MutationOutboxIndexedDB({
+      createMutationId: () => "m1",
+      databaseName: `replay-outbox-${crypto.randomUUID()}`,
+    });
     await storage.enqueueIntent({
       targetRef: selected,
       // Enqueued against the ORIGINAL instance; another client's clear
@@ -422,17 +402,17 @@ describe("accepted-copy journal replay", () => {
     await storage.markAttempted("m1");
     await storage.settleReceipt("m1", "pending");
     setMutationStorageForTests(storage);
-    const cache = new SessionEntryCache({
+    const cache = new IndexedDBTranscriptCachePort({
       indexedDB: new IDBFactory(),
       keyRange: IDBKeyRange,
       databaseName: "replaced-instance",
     });
-    setProductionEntryCacheForTests(cache);
-    const fixture = observeProductionEntryForTests(cache, selected);
+    setTranscriptCachePortForTests(cache);
     try {
       const fake = new FakeClient("ready");
-      fake.on("thread/read", ({ ref: requested }) => {
-        const response = currentRead(requested ?? selected);
+      fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
+      fake.on("thread/read", (params) => {
+        const response = currentRead(params.ref ?? selected);
         response.snapshot = { incarnation: "inc-1", length: 1 };
         response.thread.evener.mutationStateAuthoritative = true;
         // The daemon now presents the REPLACEMENT instance.
@@ -455,12 +435,11 @@ describe("accepted-copy journal replay", () => {
             ],
           },
         ];
-        return { ...response };
+        return { ...response, requestGeneration: params.requestGeneration };
       });
       fake.on("thread/unsubscribe", () => ({}));
       connectionStore.getState().connect(fake);
       await threadsStore.getState().ensureThread(selected);
-      await fixture.settled();
 
       // The authoritative read proves the session this copy was enqueued
       // against no longer exists, so the copy retires rather than waiting
@@ -473,7 +452,6 @@ describe("accepted-copy journal replay", () => {
       );
     } finally {
       threadsStore.getState().releaseThread(selected);
-      fixture.dispose();
       storage.close();
       cache.close();
       resetThreadsStoreForTests();

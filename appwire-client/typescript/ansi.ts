@@ -1,5 +1,6 @@
 import Anser from "anser";
 import { forEachJobOutputScalar } from "./jobOutput";
+import { isLowSurrogate } from "./surrogates";
 
 export type AnsiNamedColor =
   | "black"
@@ -419,7 +420,7 @@ export class AnsiTailBuffer {
       const raw = `${this.copyText}${delta}`;
       let cut = Math.max(0, raw.length - this.max);
       const code = raw.charCodeAt(cut);
-      if (code >= 0xdc00 && code <= 0xdfff) cut += 1;
+      if (isLowSurrogate(code)) cut += 1;
 
       const boundary = cloneTerminalState(this.boundary);
       scanTerminalText(raw.slice(0, cut), boundary, () => undefined);

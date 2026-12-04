@@ -3,8 +3,11 @@ package hub
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/appitempaging"
 )
 
@@ -22,11 +26,28 @@ const managerReadMaxJSONBytes = 256 << 10
 
 const managerTaskPageMaxJSONBytes = managerReadMaxJSONBytes - 4096
 
+// discoveryRosterLimit collects a whole roster before discovery pages it.
+// A zero limit is not whole-roster: app_threadlist reads past entries with a
+// 100-row default when the limit is unset, so saved sessions beyond the first
+// hundred would never reach the merge, the sort, or a page. The caller's own
+// limit is applied after the cursor.
+const discoveryRosterLimit = 1 << 20
+
+// discoveryDefaultPageSize bounds a discovery read that names no page size,
+// so one big roster still answers a page and a cursor.
+const discoveryDefaultPageSize = 100
+
 func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadListParams) (appwire.SessionDiscovery, error) {
 	builtAtTime := time.Now()
 	builtAt := builtAtTime.UnixMilli()
 	ctx = appsource.WithThreadListBuiltAt(ctx, builtAtTime)
-	threads, sourceStates, err := hubThreadListWithSourceStates(ctx, o.cfg, o.sources, params)
+	// Discovery owns the roster order and its page boundary, so it asks every
+	// source, and the disk index, for the whole roster: a source-side limit
+	// would cut a different page than the documented order, and a cursor would
+	// then resume in the wrong place.
+	listParams := params
+	listParams.Limit = discoveryRosterLimit
+	threads, sourceStates, err := hubThreadListWithSourceStates(ctx, o.cfg, o.sources, listParams)
 	if err != nil {
 		return appwire.SessionDiscovery{}, err
 	}
@@ -36,6 +57,26 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 		}
 	}
 	o.rosterBroker().enrichDiscovery(threads.Data)
+	if params.StatusOnly {
+		trimDiscoveryRows(threads.Data)
+	}
+	threads.Data = sortDiscoveryThreads(threads.Data)
+	if params.Cursor != "" {
+		key, err := decodeDiscoveryCursor(params.Cursor)
+		if err != nil {
+			return appwire.SessionDiscovery{}, appwire.InvalidParams("invalid discovery cursor")
+		}
+		threads.Data = discoveryRowsAfter(threads.Data, key)
+	}
+	pageLimit := params.Limit
+	if pageLimit <= 0 {
+		pageLimit = discoveryDefaultPageSize
+	}
+	more := len(threads.Data) > pageLimit
+	if more {
+		threads.Data = threads.Data[:pageLimit]
+		threads.NextCursor = encodeDiscoveryCursor(threads.Data[len(threads.Data)-1])
+	}
 	discovery := appwire.SessionDiscovery{Threads: threads, Sources: []appwire.SessionSource{{ID: "local", State: sourceStates["local"]}}, BuiltAt: builtAt}
 	seen := map[string]bool{"local": true}
 	hosts := o.cfg.RemoteHostRegistry
@@ -71,6 +112,101 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 		}
 	}
 	return discovery, nil
+}
+
+// discoveryCursor names a position in the discovery order: the creation time
+// and source-qualified ref of the last row a page returned. Both are stable
+// for the life of a session, so a cursor never skips or repeats a row that
+// merely moved in a between-reads update.
+type discoveryCursor struct {
+	Created int64  `json:"c"`
+	Ref     string `json:"r"`
+}
+
+func encodeDiscoveryCursor(row appwire.Thread) string {
+	raw, _ := json.Marshal(discoveryCursor{Created: row.CreatedAt, Ref: discoveryThreadRef(row)})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeDiscoveryCursor(cursor string) (discoveryCursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return discoveryCursor{}, errors.New("invalid cursor")
+	}
+	var key discoveryCursor
+	if err := json.Unmarshal(raw, &key); err != nil || key.Ref == "" {
+		return discoveryCursor{}, errors.New("invalid cursor")
+	}
+	return key, nil
+}
+
+// sortDiscoveryThreads puts the merged roster in the documented discovery
+// order: newest creation first, then source-qualified ref ascending. Creation
+// time and ref never change, so successive reads are diffable and a cursor
+// names a fixed position; update time does change and would reshuffle rows
+// under a paging reader.
+func sortDiscoveryThreads(rows []appwire.Thread) []appwire.Thread {
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].CreatedAt != rows[j].CreatedAt {
+			return rows[i].CreatedAt > rows[j].CreatedAt
+		}
+		return discoveryThreadRef(rows[i]) < discoveryThreadRef(rows[j])
+	})
+	return rows
+}
+
+// discoveryRowsAfter drops the rows up to and including the cursor's own
+// position, in sortDiscoveryThreads' order. A cursor whose row has left the
+// roster still resumes after that row's place.
+func discoveryRowsAfter(rows []appwire.Thread, key discoveryCursor) []appwire.Thread {
+	for len(rows) > 0 && !discoveryRowAfter(rows[0], key) {
+		rows = rows[1:]
+	}
+	return rows
+}
+
+func discoveryRowAfter(row appwire.Thread, key discoveryCursor) bool {
+	if row.CreatedAt != key.Created {
+		return row.CreatedAt < key.Created
+	}
+	return discoveryThreadRef(row) > key.Ref
+}
+
+func discoveryThreadRef(row appwire.Thread) string {
+	if row.Evener.Ref != "" {
+		return row.Evener.Ref
+	}
+	ref := appwire.Ref{SourceID: row.Source, ThreadID: envvars.FirstNonEmpty(row.ID, row.SessionID)}
+	if ref.SourceID != "" && ref.ThreadID != "" {
+		return ref.String()
+	}
+	return envvars.FirstNonEmpty(row.ID, row.SessionID)
+}
+
+// trimDiscoveryRows keeps only the row detail a fleet status read needs: the
+// row identity and status stay, the preview and title go, and the diagnostics
+// collapse to the jobs and watches a liveness probe reads plus each delegate's
+// identity and lifecycle. Tool, skill, plugin, MCP, hook and command catalogs
+// and every delegate's task or report are dropped.
+func trimDiscoveryRows(rows []appwire.Thread) {
+	for i := range rows {
+		rows[i].Preview = ""
+		rows[i].Name = ""
+		diagnostics := rows[i].Evener.Diagnostics
+		if diagnostics == nil {
+			continue
+		}
+		delegates := make([]appwire.EvenerDelegateInfo, len(diagnostics.Delegates))
+		for j, delegate := range diagnostics.Delegates {
+			delegates[j] = appwire.EvenerDelegateInfo{
+				RunGeneration: delegate.RunGeneration, DelegateID: delegate.DelegateID,
+				ChildSessionID: delegate.ChildSessionID, Lifecycle: delegate.Lifecycle,
+			}
+		}
+		rows[i].Evener.Diagnostics = &appwire.EvenerDiagnostics{
+			Jobs: diagnostics.Jobs, Watches: diagnostics.Watches, Delegates: delegates,
+		}
+	}
 }
 
 func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
@@ -173,7 +309,12 @@ func continueLiveTranscriptWindowOwned(
 			thread := enrichSourcedThreadImages(source, appwire.Thread{Turns: page.Data})
 			page.Data = thread.Turns
 			if owner != nil {
-				if err := owner.retainRemoteWindowItems(ctx, remote, params.Ref, thread); err != nil {
+				// The page carries no thread identity. Only an explicit threadId
+				// survives into the fetch: the peer resolves a ref with no threadId
+				// itself, and a cleared workspace ref resolves to its live
+				// replacement, so naming the ref's own (pre-Clear) session would
+				// miss it. A continuation that named its journal keeps that one.
+				if err := owner.retainRemoteWindowItems(ctx, remote, params.Ref, strings.TrimSpace(params.ThreadID), thread); err != nil {
 					return appwire.ThreadTurnsListResponse{}, err
 				}
 			}

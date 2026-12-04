@@ -67,6 +67,24 @@ type mcpServerJSON struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
+// ValidateServerJSON checks that raw is a JSON object decoding cleanly into
+// the runtime MCP server schema (mcpServerJSON) without expanding ${VAR} or
+// $(command) expressions, which remain deferred to session discovery.
+func ValidateServerJSON(name string, raw json.RawMessage) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("MCP server name must not be empty")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return errors.New("MCP server entry must be a JSON object")
+	}
+	var sj mcpServerJSON
+	if err := json.Unmarshal(raw, &sj); err != nil {
+		return err
+	}
+	return nil
+}
+
 // LoadFile parses one .mcp.json file and returns server configs
 // with env vars expanded.
 func LoadFile(path string) ([]ServerConfig, error) {
@@ -173,34 +191,6 @@ func projectServerDigests(servers map[string]json.RawMessage) map[string]string 
 		digests[name] = ConfigDigest(raw)
 	}
 	return digests
-}
-
-// loadLayerEvidence reads one discovery layer and returns the evidence for the
-// bytes it parsed, so no caller has to read the file again to fingerprint it.
-//
-// It reads through execenv.ReadFileCapped: the project layer is inside a
-// repository the model can write, and a plain os.ReadFile follows whatever the
-// path now names. A named pipe there blocks the read forever, and a huge file
-// allocates until the process dies. Both are repository-controlled, and both
-// would happen on a path a session takes while holding its own lock.
-//
-// Three outcomes, and callers must keep them apart:
-//
-//   - parsed: Path is the layer's path and Digest fingerprints its bytes.
-//   - absent (os.ErrNotExist): Path is still the layer's path and Digest is "".
-//     Absence is a fact worth recording — a file appearing there later is
-//     exactly what invalidates it — and collapsing it into "no evidence" would
-//     disable the exclusion for every workspace that has no layer yet.
-//   - unverifiable: an empty Path. That covers a FIFO, a device, an oversized
-//     file, or an unreadable entry, and every caller must treat it as unknown
-//     reachability: eligible, never excluded.
-//
-// A layer whose bytes read but do not parse keeps its Path and Digest: the
-// bytes were read, and a later freshness check comparing them is answering a
-// question about the same read.
-func loadLayerEvidence(path string, expand func(string) (string, error)) ([]ServerConfig, LayerEvidence, error) {
-	read, err := readLayer(path, layerReadOptions{expand: expand})
-	return read.Configs, read.Evidence, err
 }
 
 // readLayer is the one read of a config layer. It parses the layer as a single
@@ -1168,10 +1158,19 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 	if value, _ := trustedEnv.Lookup(envvars.EVENERNoUserSkills.Name); value != "1" {
 		globalPath := globalMCPConfigPathInEnv(trustedEnv.Lookup)
 		if globalPath != "" {
-			configs, layerEvidence, err := loadLayerEvidence(globalPath, func(s string) (string, error) {
+			expand := func(s string) (string, error) {
 				return expandEnvVarsInEnv(s, trustedEnv)
+			}
+			// Parsed entry by entry so one server naming a variable this host
+			// has not set yet does not take every healthy server beside it
+			// down. That is the provisioning case: the controller copies a
+			// server whose token arrives later.
+			read, err := readLayer(globalPath, layerReadOptions{
+				authorize: func(string, json.RawMessage) (func(string) (string, error), bool) {
+					return expand, true
+				},
 			})
-			evidence.Global = layerEvidence
+			evidence.Global = read.Evidence
 			if err != nil {
 				if !errors.Is(err, os.ErrNotExist) {
 					warnings = append(warnings, fmt.Sprintf("MCP config %s: %v", globalPath, err))
@@ -1202,8 +1201,18 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 				}
 				// Missing global file is not an error.
 			} else {
-				layers = append(layers, configs)
-				reach.addOtherLayer(configs)
+				warnings = append(warnings, read.Warnings...)
+				if len(read.Warnings) > 0 {
+					// One entry that would not expand is INCONCLUSIVE for the
+					// layer: a variable unset here can be set in a child
+					// without a byte of the file changing, so the read
+					// established the bytes but not the contents. Clearing the
+					// path is what says so; the digest and per-server digests
+					// stay, because they are true statements about those bytes.
+					evidence.Global.Path = ""
+				}
+				layers = append(layers, read.Configs)
+				reach.addOtherLayer(read.Configs)
 			}
 		}
 	}

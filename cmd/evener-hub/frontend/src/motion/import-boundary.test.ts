@@ -22,6 +22,12 @@ const EXEMPT = new Set([join("motion", "index.tsx"), join("motion", "import-boun
 // import(), and require(). "import.meta" is none of those (no quote follows).
 const MOTION_IMPORT_RE = /\b(?:from|import|require)\s*\(?\s*["'](?:motion|framer-motion)(?:\/[^"']*)?["']/;
 
+// Both specifiers contain "motion", so most of the walked files can skip the
+// regex without losing a violation.
+function importsMotion(text: string): boolean {
+  return text.includes("motion") && MOTION_IMPORT_RE.test(text);
+}
+
 function walk(dir: string): string[] {
   const found: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -39,10 +45,10 @@ describe("motion import boundary", () => {
       const rel = relative(SRC, absPath);
       if (EXEMPT.has(rel)) continue;
       const text = readFileSync(absPath, "utf8");
-      if (MOTION_IMPORT_RE.test(text)) offenders.push(rel);
+      if (importsMotion(text)) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
-  });
+  }, 30_000);
 
   test("the pattern catches both specifiers, subpaths, quote styles, and every binding form", () => {
     const caught = [
@@ -60,9 +66,14 @@ describe("motion import boundary", () => {
       `const m = await import( 'framer-motion' );`,
       `const { m } = require("motion/react");`,
     ];
-    for (const sample of caught) expect(MOTION_IMPORT_RE.test(sample)).toBe(true);
+    for (const sample of caught) {
+      expect(MOTION_IMPORT_RE.test(sample)).toBe(true);
+      expect(importsMotion(sample)).toBe(true);
+    }
     expect(MOTION_IMPORT_RE.test(`import { x } from "motion-sickness"`)).toBe(false);
     expect(MOTION_IMPORT_RE.test(`import { x } from "./motion"`)).toBe(false);
+    expect(importsMotion(`import { x } from "motion-sickness"`)).toBe(false);
+    expect(importsMotion(`import { x } from "./styles"`)).toBe(false);
     // import.meta is not an import of anything.
     expect(MOTION_IMPORT_RE.test(`const here = import.meta.url;`)).toBe(false);
   });

@@ -1,4 +1,12 @@
-import type { ItemModel, ThreadModel, TranscriptProjection, TurnModel } from "@evener/appwire-client";
+import type {
+  ItemModel,
+  ThreadItem,
+  ThreadModel,
+  ThreadReadResponse,
+  ThreadTurnsListResponse,
+  TranscriptProjection,
+  TurnModel,
+} from "@evener/appwire-client";
 import * as appwireClient from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -11,10 +19,18 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createRef, type RefObject, StrictMode, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
+import {
+  outlineHydratorFor,
+  resetOutlineTranscriptSyncForTests,
+  setTranscriptCachePortForTests,
+} from "../../../stores/outlineTranscriptSync";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import { activityClient, activitySummary } from "../../../stores/sessionActivityTestUtils";
-import { threadsStore } from "../../../stores/threads";
+import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
+import { MemoryTranscriptCachePort } from "../../../stores/transcriptCachePort";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
+import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
+import { testThread } from "../../../threadTestUtils";
 import type { VirtualListHandle } from "../../../widgets";
 import * as disclosureModule from "../../../widgets/disclosure/disclosureStore";
 import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
@@ -1770,10 +1786,10 @@ test.each([
     }),
   };
   const client = activityClient();
-  client.on("evener/thread/delegates/list", () => ({
+  client.on("evener/thread/delegates/list", ({ scope }) => ({
     ...response,
     context: { ...response.context, availability: "retained" },
-    scope: "session",
+    scope: scope ?? "subtree",
   }));
   client.on("evener/thread/activity/read", ({ scope }) => ({
     ...activitySummary(response.context.ref, scope),
@@ -1803,7 +1819,7 @@ test.each([
       />,
     );
     await waitFor(() =>
-      expect(sessionActivitySnapshot(client, response.context.ref, "session")?.delegates.rows).toHaveLength(
+      expect(sessionActivitySnapshot(client, response.context.ref, "subtree")?.delegates.rows).toHaveLength(
         response.delegates.length,
       ),
     );
@@ -3356,5 +3372,317 @@ describe("quiet-yield group disclosures", () => {
       setDisclosureOpen(appwireClient.scopedDisclosureId("quiet-thought:scope", "reason_stable"), true);
     });
     expect(details.open).toBe(true);
+  });
+});
+
+describe("outline midpoint prefetch", () => {
+  const REF = "local:outline-midpoint";
+
+  beforeEach(() => {
+    resetConnectionStoreForTests();
+    resetThreadsStoreForTests();
+    resetOutlineTranscriptSyncForTests();
+    setTranscriptCachePortForTests(new MemoryTranscriptCachePort());
+  });
+
+  afterEach(() => {
+    resetOutlineTranscriptSyncForTests();
+    resetThreadsStoreForTests();
+    resetConnectionStoreForTests();
+  });
+
+  function outlineItem(id: string, turnId: string, entry: number): ThreadItem {
+    return {
+      id,
+      turnId,
+      type: "agentMessage",
+      text: `item ${id}`,
+      status: "completed",
+      position: { entry, item: 0 },
+      transcriptKey: id,
+      version: 1,
+    } as ThreadItem;
+  }
+
+  function initialRead(): ThreadReadResponse {
+    return {
+      thread: testThread(REF, {
+        turns: [
+          {
+            id: "turn_1",
+            status: "completed",
+            itemsView: "outline",
+            items: [10, 12, 14, 16, 18, 20].map((entry, index) => outlineItem(`item_${index}`, "turn_1", entry)),
+          },
+        ],
+      }),
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 40 },
+      olderCursor: "cursor-1",
+    } as ThreadReadResponse;
+  }
+
+  function olderRead(): ThreadTurnsListResponse {
+    return {
+      data: [
+        {
+          id: "turn_0",
+          version: 1,
+          status: "completed",
+          itemsView: "outline",
+          items: [outlineItem("item_older", "turn_0", 1)],
+        },
+      ],
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 40 },
+    } as ThreadTurnsListResponse;
+  }
+
+  test("scrolling past the midpoint asks for the next older outline chunk once", async () => {
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 24 }, () => 5000),
+    }));
+    try {
+      const reads: Array<{ cursor?: string; itemsView?: string }> = [];
+      let resolveOlder: ((value: ThreadTurnsListResponse) => void) | undefined;
+      connectReadyFakeClient((fake) => {
+        fake.scriptHandshake({
+          serverInfo: { name: "outline-fake", version: "0.0.0" },
+          protocolVersion: 1,
+          sourceId: "outline-test",
+          features: {
+            threadList: false,
+            threadTurnsList: true,
+            turnStart: false,
+            turnSteer: false,
+            threadClear: false,
+            threadShutdown: false,
+            forkFromTurn: false,
+            tasks: false,
+            transcriptList: false,
+            modelList: false,
+            directoryComplete: false,
+            auth: false,
+            historyOutlineV1: true,
+          },
+        } as never);
+        fake.on("thread/read", () => initialRead());
+        fake.on("thread/turns/list", (params) => {
+          const page = params as { cursor?: string; itemsView?: string };
+          reads.push(page);
+          if (page.cursor === "cursor-1") {
+            return new Promise<ThreadTurnsListResponse>((resolve) => {
+              resolveOlder = resolve;
+            });
+          }
+          return olderRead();
+        });
+      });
+      await threadsStore.getState().ensureThread(REF);
+      const model = threadsStore.getState().threads.get(REF);
+      if (model === undefined) throw new Error("the outline thread did not hydrate");
+      const listRef = createRef<VirtualListHandle>();
+      render(
+        <TranscriptBody
+          model={model}
+          config={preset("chat")}
+          surface="live"
+          disclosureScope="live:midpoint"
+          hydrator={outlineHydratorFor(REF)}
+          listRef={listRef}
+        />,
+      );
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+      // The first paint has not scrolled: no page is requested.
+      expect(reads.some((read) => read.cursor === "cursor-1")).toBe(false);
+      await act(async () => {
+        port.scrollTop = port.scrollHeight - port.clientHeight;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      expect(reads.some((read) => read.cursor === "cursor-1")).toBe(false);
+
+      await act(async () => {
+        port.scrollTop = 1;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      await waitFor(() => expect(reads.some((read) => read.cursor === "cursor-1")).toBe(true));
+      const asked = reads.filter((read) => read.cursor === "cursor-1");
+      expect(asked[0]?.itemsView).toBe("outline");
+
+      // Crossing the same chunk's midpoint again while the page is in flight
+      // reuses the one request.
+      await act(async () => {
+        port.scrollTop = 40;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      await act(async () => {
+        port.scrollTop = 1;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      expect(reads.filter((read) => read.cursor === "cursor-1")).toHaveLength(1);
+
+      await act(async () => resolveOlder?.(olderRead()));
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
+  test("a held place keeps the midpoint prefetch local until the reader moves", async () => {
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 24 }, () => 5000),
+    }));
+    try {
+      const reads: Array<{ cursor?: string }> = [];
+      connectReadyFakeClient((fake) => {
+        fake.scriptHandshake({
+          serverInfo: { name: "outline-fake", version: "0.0.0" },
+          protocolVersion: 1,
+          sourceId: "outline-test",
+          features: {
+            threadList: false,
+            threadTurnsList: true,
+            turnStart: false,
+            turnSteer: false,
+            threadClear: false,
+            threadShutdown: false,
+            forkFromTurn: false,
+            tasks: false,
+            transcriptList: false,
+            modelList: false,
+            directoryComplete: false,
+            auth: false,
+            historyOutlineV1: true,
+          },
+        } as never);
+        fake.on("thread/read", () => initialRead());
+        fake.on("thread/turns/list", (params) => {
+          reads.push(params as { cursor?: string });
+          return olderRead();
+        });
+      });
+      await threadsStore.getState().ensureThread(REF);
+      const model = threadsStore.getState().threads.get(REF);
+      if (model === undefined) throw new Error("the outline thread did not hydrate");
+      const listRef = createRef<VirtualListHandle>();
+      const props = {
+        model,
+        config: preset("chat"),
+        surface: "live",
+        disclosureScope: "live:midpoint-held",
+        hydrator: outlineHydratorFor(REF),
+        listRef,
+      } as const;
+      const view = render(<TranscriptBody {...props} holdsPlace />);
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+
+      // A held place near the oldest chunk's midpoint is where Find or a jump
+      // put the reader, not a place they scrolled to.
+      await act(async () => {
+        port.scrollTop = 1;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      expect(reads.some((read) => read.cursor === "cursor-1")).toBe(false);
+
+      // The reader moves, which lifts the hold in the real flow.
+      await act(async () => {
+        view.rerender(<TranscriptBody {...props} holdsPlace={false} />);
+      });
+      await act(async () => external.notify());
+      await waitFor(() => expect(reads.some((read) => read.cursor === "cursor-1")).toBe(true));
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
+  test("following the live bottom keeps the midpoint prefetch idle until the reader scrolls away", async () => {
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 24 }, () => 5000),
+    }));
+    try {
+      const reads: Array<{ cursor?: string }> = [];
+      connectReadyFakeClient((fake) => {
+        fake.scriptHandshake({
+          serverInfo: { name: "outline-fake", version: "0.0.0" },
+          protocolVersion: 1,
+          sourceId: "outline-test",
+          features: {
+            threadList: false,
+            threadTurnsList: true,
+            turnStart: false,
+            turnSteer: false,
+            threadClear: false,
+            threadShutdown: false,
+            forkFromTurn: false,
+            tasks: false,
+            transcriptList: false,
+            modelList: false,
+            directoryComplete: false,
+            auth: false,
+            historyOutlineV1: true,
+          },
+        } as never);
+        fake.on("thread/read", () => initialRead());
+        fake.on("thread/turns/list", (params) => {
+          reads.push(params as { cursor?: string });
+          return olderRead();
+        });
+      });
+      await threadsStore.getState().ensureThread(REF);
+      const model = threadsStore.getState().threads.get(REF);
+      if (model === undefined) throw new Error("the outline thread did not hydrate");
+      const listRef = createRef<VirtualListHandle>();
+      let following = true;
+      render(
+        <TranscriptBody
+          model={model}
+          config={preset("chat")}
+          surface="live"
+          disclosureScope="live:midpoint-following"
+          hydrator={outlineHydratorFor(REF)}
+          listRef={listRef}
+          followingBottom={() => following}
+        />,
+      );
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+
+      await act(async () => {
+        port.scrollTop = 1;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      expect(reads.some((read) => read.cursor === "cursor-1")).toBe(false);
+
+      following = false;
+      await act(async () => {
+        port.scrollTop = 2;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      await waitFor(() => expect(reads.some((read) => read.cursor === "cursor-1")).toBe(true));
+    } finally {
+      cleanup();
+      external.restore();
+    }
   });
 });

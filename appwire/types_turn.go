@@ -365,9 +365,13 @@ type OutlineAskUserMeta struct {
 // OutlineAskUserQuestion is one ask_user question without its full option
 // objects.
 type OutlineAskUserQuestion struct {
-	Header       string   `json:"header,omitempty"`
-	Question     string   `json:"question,omitempty"`
-	OptionLabels []string `json:"optionLabels,omitempty"`
+	Header        string   `json:"header,omitempty"`
+	Question      string   `json:"question,omitempty"`
+	OptionLabels  []string `json:"optionLabels,omitempty"`
+	OptionDetails []string `json:"optionDetails,omitempty"`
+	MultiSelect   bool     `json:"multiSelect,omitempty"`
+	Why           string   `json:"why,omitempty"`
+	IfUnanswered  string   `json:"ifUnanswered,omitempty"`
 }
 
 // OutlineNotificationHeader names one notification inside an oversized
@@ -428,10 +432,16 @@ type ThreadListParams struct {
 	Statuses         []string `json:"statuses,omitempty"`
 	SourceIDs        []string `json:"sourceIds,omitempty"`
 	IncludeSubagents bool     `json:"includeSubagents,omitempty"`
-	// StatusOnly asks a daemon for the diagnostics a liveness probe reads and
-	// nothing else: each row's Diagnostics carries only Jobs, Watches, and
-	// Delegates reduced to delegateId, childSessionId and lifecycle. A daemon
-	// that predates the field, and a hub, ignore it and return the full answer.
+	// StatusOnly asks a daemon or a hub for the diagnostics a liveness probe
+	// reads and nothing else: each row's Diagnostics carries only Jobs,
+	// Watches, and Delegates reduced to runGeneration, delegateId,
+	// childSessionId and lifecycle. A hub's discovery also drops each row's
+	// preview and name. A daemon that predates the field ignores it and
+	// returns the full answer.
+	//
+	// Hub discovery answers newest-created first, then by source-qualified ref,
+	// and names the row after a page's last one in NextCursor so successive
+	// pages resume there instead of restarting at the top.
 	StatusOnly bool `json:"statusOnly,omitempty"`
 }
 
@@ -940,6 +950,28 @@ type SessionDocumentResponse struct {
 	TotalSize  int64  `json:"totalSize"`
 	Revision   string `json:"revision,omitempty"`
 	ModifiedAt int64  `json:"modifiedAt,omitempty"`
+}
+
+// DocumentDownloadChunkMax bounds the bytes one documentDownloadChunk answer
+// carries, so no request buffers or frames a whole file.
+const DocumentDownloadChunkMax = 512 * 1024
+
+// SessionDocumentChunkParams names one bounded window on the owner.
+type SessionDocumentChunkParams struct {
+	SessionID string `json:"sessionId"`
+	Path      string `json:"path"`
+	Offset    int64  `json:"offset,omitempty"`
+	Length    int64  `json:"length,omitempty"`
+}
+
+// SessionDocumentChunkResponse is one window; Version is opaque and changes
+// when the file does.
+type SessionDocumentChunkResponse struct {
+	Offset     int64  `json:"offset"`
+	TotalSize  int64  `json:"totalSize"`
+	Version    string `json:"version"`
+	ModifiedAt int64  `json:"modifiedAt,omitempty"`
+	Data       []byte `json:"data,omitempty"`
 }
 
 type ThreadTranscriptListParams struct {

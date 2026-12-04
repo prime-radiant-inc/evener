@@ -43,10 +43,28 @@ export interface AskBatch {
 // see this file's header). Returns the SAME object when nothing was
 // actually removed, so the caller's own same-reference check can
 // short-circuit a re-render when reconciliation was a pure no-op.
-function pruneBatch(b: AskBatch, liveKeys: ReadonlySet<string>): AskBatch {
+function pruneBatch(b: AskBatch, live: ReadonlyMap<string, AskQuestionRef>): AskBatch {
   if (b.sending) return b;
-  const kept = b.questions.filter((q) => liveKeys.has(q.key));
-  return kept.length === b.questions.length ? b : { ...b, questions: kept };
+  let changed = false;
+  const kept: AskQuestionRef[] = [];
+  for (const question of b.questions) {
+    const current = live.get(question.key);
+    if (current === undefined) {
+      changed = true;
+      continue;
+    }
+    // A tracked question's body presence can move in either direction: an
+    // outline replaces a resident body, or a hydration restores it. The live
+    // ref carries that fact; keep the batch's stored question otherwise so a
+    // sending batch's frozen data stays authoritative (handled above).
+    if (current.bodyOmitted !== question.bodyOmitted) {
+      changed = true;
+      kept.push(current);
+      continue;
+    }
+    kept.push(question);
+  }
+  return changed ? { ...b, questions: kept } : b;
 }
 
 function sameBatches(a: AskBatch[], b: AskBatch[]): boolean {
@@ -58,8 +76,8 @@ export function reconcileBatches(
   liveQuestions: AskQuestionRef[],
   mintId: () => string,
 ): AskBatch[] {
-  const liveKeys = new Set(liveQuestions.map((q) => q.key));
-  const pruned = prevBatches.map((b) => pruneBatch(b, liveKeys)).filter((b) => b.sending || b.questions.length > 0);
+  const liveByKey = new Map(liveQuestions.map((q) => [q.key, q] as const));
+  const pruned = prevBatches.map((b) => pruneBatch(b, liveByKey)).filter((b) => b.sending || b.questions.length > 0);
 
   const tracked = new Set(pruned.flatMap((b) => b.questions.map((q) => q.key)));
   const newQuestions = liveQuestions.filter((q) => !tracked.has(q.key));

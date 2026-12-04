@@ -198,7 +198,7 @@ func TestRemoveHostReaddEnsure(t *testing.T) {
 func TestRemoveHostClearsPerHostCaches(t *testing.T) {
 	m, events := attachedHostFixture(t)
 	m.setResolvedTarget("alpha", "/home/dev/.local/bin/evener")
-	m.setPendingRestart("alpha", "evener hub --addr 127.0.0.1:9180", "dev", "", hubIdentity{}, nil)
+	m.setPendingStart("alpha", "dev", "", nil)
 	if err := m.RemoveHost("alpha"); err != nil {
 		t.Fatalf("RemoveHost = %v, want nil", err)
 	}
@@ -221,8 +221,7 @@ func TestTeardownHostChannelClearsPerHostCaches(t *testing.T) {
 		t.Fatal("alpha not registered")
 	}
 	m.setResolvedTarget("alpha", "/home/dev/.local/bin/evener")
-	m.setPendingRestart("alpha", "evener hub --addr 127.0.0.1:9180", "dev", "", hubIdentity{}, nil)
-	m.rememberOwner(selectedOwner{host: host})
+	m.setPendingStart("alpha", "dev", "", nil)
 	lock := m.hostLock("alpha")
 	lock.Lock()
 	ch := m.teardownHostChannel("alpha", host, true)
@@ -238,12 +237,6 @@ func TestTeardownHostChannelClearsPerHostCaches(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m.pendingRestart("alpha"), pendingRestartState{}) {
 		t.Fatal("pendingRestart survived teardownHostChannel")
-	}
-	m.mu.Lock()
-	_, hasWitness := m.ownerWitnesses["alpha"]
-	m.mu.Unlock()
-	if hasWitness {
-		t.Fatal("ownerWitnesses survived teardownHostChannel")
 	}
 	if _, ok := m.reg.Get("alpha"); !ok {
 		t.Fatal("teardownHostChannel dropped the registry entry; only RemoveHost does")

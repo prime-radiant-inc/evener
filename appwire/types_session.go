@@ -52,13 +52,19 @@ type NavigationReadParams struct {
 	// read it narrows the read to that catalog's project, as a location's
 	// catalog names it; an older hub refuses it there, and sends no location
 	// catalog to take it from.
-	Catalog    string              `json:"catalog,omitempty"`
-	ProjectKey string              `json:"projectKey,omitempty"`
-	Tier       string              `json:"tier,omitempty"`
-	Ref        string              `json:"ref,omitempty"`
-	Offset     *uint32             `json:"offset,omitempty"`
-	Limit      *uint32             `json:"limit,omitempty"`
-	Base       *NavigationReadBase `json:"base,omitempty"`
+	Catalog    string  `json:"catalog,omitempty"`
+	ProjectKey string  `json:"projectKey,omitempty"`
+	Tier       string  `json:"tier,omitempty"`
+	Ref        string  `json:"ref,omitempty"`
+	Offset     *uint32 `json:"offset,omitempty"`
+	Limit      *uint32 `json:"limit,omitempty"`
+	// SortKey names the order a project or project_page read serves its
+	// sessions in: "" (or "createdAt") is the default newest-created order,
+	// and "lastActivity" orders by the most recent activity. A hub that
+	// predates the feature refuses it, so a client sends it only when the
+	// hub advertises NavigationProjectSort.
+	SortKey string              `json:"sortKey,omitempty"`
+	Base    *NavigationReadBase `json:"base,omitempty"`
 }
 
 func (params *NavigationReadParams) UnmarshalJSON(data []byte) error {
@@ -664,4 +670,12 @@ type FeatureSet struct {
 	// HistoryOutlineV1 marks a server that serves itemsView "outline" reads,
 	// outline item pages, and evener/thread/history/items/fetch.
 	HistoryOutlineV1 bool `json:"historyOutlineV1,omitempty"`
+	// HostProvisionV1 marks a hub that serves the bridge-only
+	// evener/host/provision/inspect and evener/host/provision/applyConfig
+	// methods, so a controller can provision providers.toml and user files on
+	// it.
+	HostProvisionV1 bool `json:"hostProvisionV1,omitempty"`
+	// NavigationProjectSort marks a hub that accepts NavigationReadParams
+	// SortKey on project and project_page reads.
+	NavigationProjectSort bool `json:"navigationProjectSort,omitempty"`
 }

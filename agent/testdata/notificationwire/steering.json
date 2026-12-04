@@ -204,5 +204,89 @@
       "status": "completed",
       "steeringKind": "notification"
     }
+  },
+  {
+    "case": "job-watch-exit-nonzero",
+    "note": "A job-targeted watch delivers the finished job's own identity; the watched job exited 1, so the watch frame carries a nonzero exit.",
+    "item": {
+      "type": "steering",
+      "id": "item_steering_18",
+      "turnId": "turn_1",
+      "text": "\u003cjob-notification job_id=\"job_8\" event=\"command_exited_nonzero\" job_type=\"shell\" description=\"Race detector pass\" status=\"command_exited_nonzero\" reason=\"exit_nonzero\" intent=\"Run the tree tests under -race\" output_bytes=\"96\" exit_code=\"1\" transcript_ref=\"job:job_8\" watch_id=\"watch_1\"\u003e\nJob job_8 command_exited_nonzero. Complete output below.\nexcerpt:\n--- FAIL: TestTreeSettle (0.02s)\n    tree_test.go:88: drain ran before settle\nFAIL\n\u003c/job-notification\u003e",
+      "status": "completed",
+      "steeringKind": "notification"
+    }
+  },
+  {
+    "case": "job-watch-send-failed",
+    "note": "A send-rail diagnostic: the watch's delivery failed, so the frame names a failure reason rather than a trigger.",
+    "item": {
+      "type": "steering",
+      "id": "item_steering_19",
+      "turnId": "turn_1",
+      "text": "\u003cjob-notification job_id=\"job_7\" event=\"watch\" job_type=\"watch\" description=\"\" status=\"watch\" reason=\"watch send failed: delivery_id=wd_2: child unreachable: output_match: PASS\" intent=\"\" output_bytes=\"0\" watch_id=\"watch_2\"\u003e\nJob job_7 watch. Output is available through read_transcript(transcript_ref=\"job:job_7\") if needed.\n\u003c/job-notification\u003e",
+      "status": "completed",
+      "steeringKind": "notification"
+    }
+  },
+  {
+    "case": "job-watch-output-dropped",
+    "note": "The feed guard dropped a watch's output, so the frame names a failed delivery.",
+    "item": {
+      "type": "steering",
+      "id": "item_steering_20",
+      "turnId": "turn_1",
+      "text": "\u003cjob-notification job_id=\"job_7\" event=\"watch\" job_type=\"watch\" description=\"\" status=\"watch\" reason=\"output dropped: feed offset regressed from 10 to 5\" intent=\"\" output_bytes=\"0\"\u003e\nJob job_7 watch. Output is available through read_transcript(transcript_ref=\"job:job_7\") if needed.\n\u003c/job-notification\u003e",
+      "status": "completed",
+      "steeringKind": "notification"
+    }
+  },
+  {
+    "case": "job-watch-attach-scan-skipped",
+    "note": "The attach scan could not install the watch's level-trigger, so the frame names a failed delivery.",
+    "item": {
+      "type": "steering",
+      "id": "item_steering_21",
+      "turnId": "turn_1",
+      "text": "\u003cjob-notification job_id=\"job_7\" event=\"watch\" job_type=\"watch\" description=\"\" status=\"watch\" reason=\"output_match attach scan skipped: offset outside the readable window\" intent=\"\" output_bytes=\"0\" watch_id=\"watch_5\"\u003e\nJob job_7 watch. Output is available through read_transcript(transcript_ref=\"job:job_7\") if needed.\n\u003c/job-notification\u003e",
+      "status": "completed",
+      "steeringKind": "notification"
+    }
+  },
+  {
+    "case": "job-watch-child-unreachable",
+    "note": "The runtime fallback drop for an unreachable child, carried on a send-rail diagnostic frame.",
+    "item": {
+      "type": "steering",
+      "id": "item_steering_22",
+      "turnId": "turn_1",
+      "text": "\u003cjob-notification job_id=\"job_7\" event=\"watch\" job_type=\"watch\" description=\"\" status=\"watch\" reason=\"child unreachable: output_match: PASS\" intent=\"\" output_bytes=\"0\" watch_id=\"watch_6\"\u003e\nJob job_7 watch. Output is available through read_transcript(transcript_ref=\"job:job_7\") if needed.\n\u003c/job-notification\u003e",
+      "status": "completed",
+      "steeringKind": "notification"
+    }
+  },
+  {
+    "case": "job-watch-runaway-dropped",
+    "note": "The runaway guard dropped a condition fire's notification: a send-rail diagnostic, never a trigger.",
+    "item": {
+      "type": "steering",
+      "id": "item_steering_23",
+      "turnId": "turn_1",
+      "text": "\u003cjob-notification job_id=\"job_7\" event=\"watch\" job_type=\"watch\" description=\"\" status=\"watch\" reason=\"watch notification dropped: runaway\" intent=\"\" output_bytes=\"0\" watch_id=\"watch_7\"\u003e\nJob job_7 watch. Output is available through read_transcript(transcript_ref=\"job:job_7\") if needed.\n\u003c/job-notification\u003e",
+      "status": "completed",
+      "steeringKind": "notification"
+    }
+  },
+  {
+    "case": "job-record-child-unreachable-failed",
+    "note": "The restart drain renders a pending failed job record itself, prefixed child unreachable: a failed job frame, not a watch.",
+    "item": {
+      "type": "steering",
+      "id": "item_steering_24",
+      "turnId": "turn_1",
+      "text": "\u003cjob-notification job_id=\"job_12\" event=\"command_exited_nonzero\" job_type=\"shell\" description=\"\" status=\"command_exited_nonzero\" reason=\"child unreachable: exit_nonzero\" intent=\"Run the settle tests\" output_bytes=\"0\" exit_code=\"1\" transcript_ref=\"job:job_12\"\u003e\nJob job_12 command_exited_nonzero. Output is available through read_transcript(transcript_ref=\"job:job_12\") if needed.\n\u003c/job-notification\u003e",
+      "status": "completed",
+      "steeringKind": "notification"
+    }
   }
 ]

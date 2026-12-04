@@ -99,6 +99,12 @@ func RepairArgs(params, args map[string]any, keep ...string) (map[string]any, []
 	return out, changes
 }
 
+// NormalizeAliases renames aliased keys to canonical names in place under the
+// safe-apply rule the dispatcher uses, returning the changes it made.
+func NormalizeAliases(params, args map[string]any) []Change {
+	return applyAliases(params, args)
+}
+
 // applyAliases renames aliased keys to canonical names under the safe-apply
 // rule: rename X→Y only when Y is a declared property, X is not, X is present,
 // and Y is absent.

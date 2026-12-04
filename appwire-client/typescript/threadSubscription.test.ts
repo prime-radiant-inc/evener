@@ -848,6 +848,38 @@ test("a reopened lease's read does not queue behind a departed holder's pending 
   fresh.release();
 });
 
+// A reader that knows its own acquisition is abandoned retires it explicitly.
+// Other holders keep the membership alive, so the last-holder release rule
+// cannot retire it, and the next read would otherwise join an answer meant for
+// the departed reader.
+test("a retired pending acquisition is superseded while another holder remains", async () => {
+  const client = activityClient(),
+    hung = deferred<ThreadReadResponse>(),
+    entered = deferred<void>();
+  client.on("thread/read", () => {
+    entered.resolve();
+    return hung.promise;
+  });
+  client.on("thread/unsubscribe", () => ({}));
+  const remaining = acquireThreadSubscription(client, activityRef);
+  const departed = acquireThreadSubscription(client, activityRef);
+  const departedRead = departed.read({ includeTurns: false }).catch(() => undefined);
+  await entered.promise;
+  departed.retirePendingAcquisition();
+  departed.release();
+
+  client.on("thread/read", () => ({ thread: { ...threadFixture().thread, id: "wire-fresh" } }));
+  const fresh = acquireThreadSubscription(client, activityRef);
+  const response = await fresh.read({ includeTurns: false });
+  expect(response.thread.id).toBe("wire-fresh");
+  expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(2);
+
+  hung.resolve(threadFixture());
+  await departedRead;
+  remaining.release();
+  fresh.release();
+});
+
 // Reacquiring after the last holder departed while a subscribe is pending
 // supersedes the dead acquisition (round-21 medium 1): the fresh lease's
 // ensure issues its own request instead of joining — and inheriting the

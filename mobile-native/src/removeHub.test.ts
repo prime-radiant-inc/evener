@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { removeSavedHub } from "./removeHub";
+import type { PendingDeletedHubs } from "./pendingDeletedHubs";
 
 const profile = { id: "hub", name: "Studio", origin: "http://localhost:9180" };
+
+function memoryPending(initial: readonly string[] = []): PendingDeletedHubs & { readonly ids: string[] } {
+	const ids = [...initial];
+	return {
+		ids,
+		read: () => [...ids],
+		add: (hubId) => {
+			if (!ids.includes(hubId)) ids.push(hubId);
+		},
+		remove: (hubId) => {
+			const at = ids.indexOf(hubId);
+			if (at >= 0) ids.splice(at, 1);
+		},
+	};
+}
+
 describe("hub removal", () => {
 	it("cleans a successfully removed hub even if reading the remaining list fails", async () => {
 		let deleted = false;
@@ -97,5 +114,107 @@ describe("hub removal", () => {
 		);
 		expect(result.profiles).toEqual([]);
 		expect(result.error).not.toBeNull();
+	});
+
+	it("records the pending id before removing the profile and clears it after cleanup", async () => {
+		const events: string[] = [];
+		const pending = memoryPending();
+		const result = await removeSavedHub(
+			{
+				remove: async () => {
+					events.push(`remove:${pending.ids.join(",")}`);
+				},
+				list: async () => [],
+			},
+			{
+				removeHub: async () => {
+					events.push(`cleanup:${pending.ids.join(",")}`);
+				},
+			},
+			"hub",
+			{
+				...pending,
+				add: (hubId) => {
+					pending.add(hubId);
+					events.push(`pending:${hubId}`);
+				},
+				remove: (hubId) => {
+					pending.remove(hubId);
+					events.push(`cleared:${hubId}`);
+				},
+			},
+		);
+		expect(events).toEqual(["pending:hub", "remove:hub", "cleanup:hub", "cleared:hub"]);
+		expect(pending.ids).toEqual([]);
+		expect(result).toEqual({ profiles: [], removed: true, error: null });
+	});
+
+	it("rolls the pending id back when the profile was never removed", async () => {
+		const pending = memoryPending();
+		const result = await removeSavedHub(
+			{
+				remove: async () => {
+					throw new Error("storage unavailable");
+				},
+				list: async () => [profile],
+			},
+			{ removeHub: () => {} },
+			"hub",
+			pending,
+		);
+		expect(pending.ids).toEqual([]);
+		expect(result.removed).toBe(false);
+	});
+
+	it("keeps the pending id when neither the removal nor the list can be read", async () => {
+		const pending = memoryPending();
+		await removeSavedHub(
+			{
+				remove: async () => {
+					throw new Error("storage unavailable");
+				},
+				list: async () => {
+					throw new Error("read unavailable");
+				},
+			},
+			{ removeHub: () => {} },
+			"hub",
+			pending,
+		);
+		expect(pending.ids).toEqual(["hub"]);
+	});
+
+	it("keeps the pending id when local cleanup fails so a launch can retry it", async () => {
+		const pending = memoryPending();
+		const result = await removeSavedHub(
+			{ remove: async () => {}, list: async () => [] },
+			{
+				removeHub: async () => {
+					throw new Error("disk busy");
+				},
+			},
+			"hub",
+			pending,
+		);
+		expect(pending.ids).toEqual(["hub"]);
+		expect(result.removed).toBe(true);
+		expect(result.error).not.toBeNull();
+	});
+
+	it("keeps the pending id when removal landed but the list read failed, then clears it", async () => {
+		const pending = memoryPending();
+		const result = await removeSavedHub(
+			{
+				remove: async () => {},
+				list: async () => {
+					throw new Error("read unavailable");
+				},
+			},
+			{ removeHub: () => {} },
+			"hub",
+			pending,
+		);
+		expect(pending.ids).toEqual([]);
+		expect(result.removed).toBe(true);
 	});
 });

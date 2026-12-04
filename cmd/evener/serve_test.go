@@ -2194,6 +2194,13 @@ func serveCopilotClient(t *testing.T, body string) (*llm.Client, context.Context
 // answers with status.
 func serveCopilotClientStatus(t *testing.T, body string, status int) (*llm.Client, context.Context, *int) {
 	t.Helper()
+	return serveCopilotClientConfig(t, body, status, "")
+}
+
+// serveCopilotClientConfig is serveCopilotClientStatus with extra providers.toml
+// entries appended after the Copilot instance.
+func serveCopilotClientConfig(t *testing.T, body string, status int, extraProviders string) (*llm.Client, context.Context, *int) {
+	t.Helper()
 	state := t.TempDir()
 	if err := githubcopilot.SaveAuth(state, "work", githubcopilot.AuthRecord{
 		Instance: "work", Scheme: githubcopilot.AuthScheme, Version: 1,
@@ -2215,7 +2222,7 @@ func serveCopilotClientStatus(t *testing.T, body string, status int) (*llm.Clien
 	}))
 	t.Cleanup(srv.Close)
 	cfgPath := filepath.Join(t.TempDir(), "providers.toml")
-	cfg := "[providers.work]\nbase = \"github-copilot\"\nbase_url = \"" + srv.URL + "/v1\"\n"
+	cfg := "[providers.work]\nbase = \"github-copilot\"\nbase_url = \"" + srv.URL + "/v1\"\n" + extraProviders
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}

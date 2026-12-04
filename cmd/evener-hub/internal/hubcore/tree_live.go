@@ -249,6 +249,21 @@ func (lv *treeLive) modelFor(id string) string {
 	return ""
 }
 
+// managerFor resolves a session's immutable start-time Manager property (S06)
+// from whichever source has answered: a live entry's bit once its daemon has
+// probed, else the meta a resume keeps. A rendezvous entry registered before
+// its first probe carries no answer, so the fallback keeps a resumed Manager's
+// rows marked.
+func (lv *treeLive) managerFor(id string) bool {
+	if entry, live := lv.liveMap[id]; live && entry.Manager {
+		return true
+	}
+	if m, ok := lv.metaMap[id]; ok {
+		return m.Manager
+	}
+	return false
+}
+
 // turnEndedAtFor resolves a live session's last turn end from the same live
 // map stateFor reads, so its Live, project and NeedsYou rows agree (S4).
 func (lv *treeLive) turnEndedAtFor(id string) time.Time {
@@ -311,6 +326,7 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 		TurnEndedAt:     lv.turnEndedAtFor(id),
 		LastMessage:     lv.lastMessageFor(id),
 		Model:           lv.modelFor(id),
+		Manager:         lv.managerFor(id),
 	}
 }
 

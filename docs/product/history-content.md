@@ -98,7 +98,10 @@ without the feature clamps it to the 40-item page limit. An outline row keeps
 its identity, lifecycle and scalar fields, replaces stripped bodies with
 `bodyOmitted` and `bodyBytes`, and carries `outlineMeta` with the display
 summary the collapsed row needs (`summaryTarget`, `summaryDetail`, watch
-records, first substantive line).
+records, first substantive line). A file tool's `summaryTarget` is a workspace
+path only when the call named one; a call whose arguments the daemon could not
+read leaves it unset rather than naming the tool, so a collapsed row never
+offers to open a file the call never named.
 
 `evener/thread/history/items/fetch` returns the bodies of the rows the view
 stripped. A successful fetch reports a row the snapshot no longer holds in
@@ -118,7 +121,18 @@ when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
+An outline read trims `thread.evener.diagnostics` to the fields outline clients
+read: live daemons return `commands`, `plugins`, `skills`, `turnSlots`, and
+non-terminal `delegates`, omitting terminal `delegates`, `jobs`, `watches`,
+`tools`, `mcp`, `hookEvents`, `agents`, and `skillDiagnostics`; saved outline
+reads skip persisted delegate history while still attaching `skills` when
+present. Full delegate, job, and watch history stays on the
+[session activity](session-activity.md) reads.
+
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
+A stored outline belongs to the projection that produced it, so a projection
+bump that changes a row's summary target rebuilds the index from the journal
+and transcript instead of serving the older row.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
@@ -149,7 +163,16 @@ cap, truncated beyond that cursor limit and elided by the content budget. The
 record names whether to continue within the same view or re-read a wider view.
 
 Window and item cursors are hub-owned and bind the requested ref, source
-incarnation and projection. Window continuations retain the original selection
+incarnation and projection. The requested ref is what a client sends with a
+cursor and what the binding check compares; it can outlive the session it was
+minted for, because Clear keeps the client's ref while the replacement session
+takes a new id, so a saved item's retained entry also records the session whose
+journal answered the read that minted its cursor. A local fetch opens that
+journal, a forwarded fetch names it to the owning hub, and the requested ref
+still selects the owner. A read that named no thread of its own records none, so
+its fetch stays ref-only and the owning hub resolves its stable ref itself —
+including a cleared ref onto its live replacement. Window continuations retain
+the original selection
 and bounds. A settled truncated item can carry a version-fenced fetch cursor.
 Before measuring or truncating a Manager window, the hub applies its visible image
 and file-route enrichment once and retains that exact canonical item JSON in a
@@ -372,76 +395,127 @@ retired together.
 
 ## Browser transcript cache
 
-The browser keeps an entry-oriented cache of recorded history: one repository
-per session accepts recorded updates, publishes them to open panes immediately,
-and owns their asynchronous IndexedDB writes (the
-[`TranscriptRepository`](../../cmd/evener-hub/frontend/src/stores/transcriptRepository.ts)
-implementation). The server transcript stays authoritative; the cache is
-derived storage that a fresh server read can always refill. There is no
-competing blob writer — a legacy whole-session cache that predates entry
-storage is discarded on the schema upgrade rather than migrated, and its
-sessions refetch from the server. Entry-sized writes exist so a browser never
-restores and rewrites a whole-session model to record one update.
+The browser keeps an outline-oriented cache of recorded history: one record per
+session holds the session header, the outline of turns and items, and
+separately hydrated item bodies. The
+[outline sync seam](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
+accepts recorded updates, publishes them to open panes, and owns the
+asynchronous IndexedDB writes through
+[`IndexedDBTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts).
+The server transcript stays authoritative; the cache is derived storage that a
+fresh server read can always refill. Nothing from the v4 entry cache is
+migrated: the schema upgrade to v5 discards its stores and their sessions
+refetch from the server. The outline is written per snapshot while item bodies
+hydrate in batches, so a browser never rewrites a live session model to record
+one update.
 
-Publication precedes persistence. `accept` folds a recorded update into the
-published model synchronously, then queues the entry-sized write; a reader sees
-new history before the database commit. Cached coverage claims advance only
-after a commit, which records the committed certificate, coverage boundary and
-read id together, so a crash between publication and commit leaves coverage
-honest and the server refetch refills the local cache. Publication also
-survives cache failures that persistence cannot: an accepted update whose
-bodies no longer fit the cache is refused for caching while the published model
-keeps its content, and an oversize recorded window takes the one exclusive
-immediate batch rather than starting an unbounded write.
+Inside the iPhone app, `HubWebView` advertises `EvenerSQLiteCache/1` and
+answers cache frames through a chunked `(docNonce, id)` bridge. When the token
+is present, the outline sync selects
+[`IOSQLiteTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/iosSQLiteTranscriptCache.ts)
+instead of IndexedDB. The port rotates its document nonce on a `pageshow`
+restore, rejecting in-flight work as a clean miss, and a storage fault or the
+5 s bridge deadline is also a miss. The native app owns the store behind the
+bridge: one SQLite database in the backup-excluded
+`transcriptCacheDirectory()`, holding every hub under a single 512 MiB
+two-tier LRU budget that evicts item bodies before whole sessions.
 
-Residency budgets bound completed work, not the live session. The pending
-resync buffer and the shared write admission queue
-(`EntryWriteAdmission` in
-[`entryWriteAdmission.ts`](../../cmd/evener-hub/frontend/src/stores/entryWriteAdmission.ts))
-bound completed recorded input and pending completed writes
-(`backgroundTranscriptOptions().pendingBytes`), but unfinished live output is
-never spilled to disk or discarded to enforce a budget, so the budget is not a
-total-memory bound. Retained bodies charge by identity: `EntryRetainedBody`
-keys are the objects themselves, so one body shared by two accounting sites is
-charged once, while two independently decoded copies of the same content are
-two charges — equal serialized content does not deduplicate. Issued background
-reads keep their capacity slot until the real response, rejection or the
-lookup deadline settles them; retirement (`retireHydration`) cancels queued
-work and resolves the owner's wait early, but never promises immediate release
-of a server read already executing.
+Publication precedes persistence. An accepted update folds into the published
+model synchronously, then queues the cache write; a reader sees new history
+before the database commit. A snapshot is readable only while its fence matches
+the current Clear epoch and ref generation, so a crash between publication and
+commit leaves the server refetch to refill the cache. Publication also survives
+cache failures that persistence cannot: an accepted update whose bodies no
+longer fit the cache is refused for caching while the published model keeps its
+content, and an oversize recorded window takes the one exclusive immediate
+batch rather than starting an unbounded write.
 
-Older-page demand is a live-UI promise. A reader's older-page request uses
-contiguous cached coverage first (the repository's local continuation, fenced
-by source revision and certified coverage), then an existing server cursor or
-supported position-based request for missing ranges. The paging scheduler
-(`HistoryPaging` in
+Two durable fences bound every write. A Clear for one hub bumps that hub's
+`clearEpoch`, and deleting a session bumps the ref's generation in
+`refGenerations`. A writer reads the fence before it writes, and the port
+refuses a write whose fence no longer holds, so a late write cannot resurrect
+cleared rows. Fences survive eviction. The default budget is 256 MiB with a
+30-day session TTL. One oversized write deletes exactly what it needs, never
+the active session's outline, and reports the resulting total so optional
+bodies that still do not fit are skipped.
+
+`OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
+Opening a session paints the cached outline first: it reads the session by ref
+and re-reads the fence before returning rows, so a Clear or deletion that
+committed during the lookup discards the open and the network read proceeds. A
+cache miss or stalled lookup yields to the network read instead of painting
+stale rows. An empty `deltaOnly` response confirms the held snapshot in place,
+a non-empty delta merges from the committed outline, and a replaced or first
+history writes a fresh outline. A delta whose predecessor rows are missing
+pauses the session and requests a repair read instead of writing a gap. The
+reader's older-page midpoint prefetches the next outline chunk into the cache,
+so that page can paint locally when the reader asks for it.
+
+Older-page demand is a live-UI promise. The sync prefetches the next older
+outline chunk when the first visible row crosses the oldest loaded chunk's
+midpoint, deduplicated per chunk, so a reader usually asks for a page the cache
+already holds; beyond the cached outline the request uses an existing server
+cursor or a supported position-based request for missing ranges. The paging
+scheduler (`HistoryPaging` in
 [`historyPaging.ts`](../../appwire-client/typescript/historyPaging.ts)) and the
-pane's load-older control are part of the guarantee, not just the repository
-and store beneath them: a null scheduling key or a hidden control makes
-genuine cached bodies unreachable. The store's tagged scheduling key
+pane's load-older control are part of the guarantee, not just the sync and
+store beneath them: a null scheduling key or a hidden control makes genuine
+cached bodies unreachable. The store's tagged scheduling key
 (`olderTranscriptPageKey`) never goes onto the wire. A settled page that adds
-no height — its rows hidden by the active detail level — moves no observed
+no height, its rows hidden by the active detail level, moves no observed
 geometry, so the load-older control re-decides its short-page predicate from
 the advanced scheduling key instead of waiting for a resize that never comes.
-That re-decision waits for an active reader — the pane's document visible and
-its view and reader readable, the same state that gates paging activation — so
+That re-decision waits for an active reader, the pane's document visible and
+its view and reader readable, the same state that gates paging activation, so
 a mounted pane whose reader is away adds no demand for a page nobody can see.
 
-Reopen honors an explicit older-page demand. A caught-up pane with healthy
-durable coverage needs no activation `thread/read` — zero activation reads is
-the assertion for a healthy fixture (`openEntryTranscript` resolves from local
-bodies) — but a reopen with missing older history may fetch it through the
-retained server cursor or position-based paging, and incomplete local coverage
-or dropped opening work requires reconciliation. A rendered retained-items
-flag alone does not prove healthy durable coverage: the repository's recovery
-verdict (`openLocal`'s status and the opening-cut certificate) decides whether
-a recovery read is owed.
+`BodyHydrator` owns the session's resident bodies in RAM and is the one layer
+the transcript, Find and the command palette share. Its budget is 200 items
+and 16 MiB per session. It reads a body from the cache first and then from
+`thread/items/fetch`, coalesces requests, and keeps a resident body only while
+its version is current. It never writes into the thread model: callers layer
+resident bodies over outline items. Pins keep a body resident for a viewport,
+an open disclosure, a live write or Find's current match, and eviction skips
+pinned bodies and otherwise takes the least recently used one. A failed fetch
+leaves the outline row readable and retries on the next demand. Fetched bodies
+are offered to the cache opportunistically; a refused disk write changes
+nothing the reader sees.
 
-While a healthy reopen's local restore is pending, a notice-only display of
-historical notices over released bodies stays withheld (preserving the recorded
-turn shells so the reader stays mounted); a notice raised after the open began
-still publishes, and the restore (or settling on a notice-only fallback)
-publishes the historical notices.
+Reopen honors an explicit older-page demand. A caught-up pane paints its cached
+outline before the confirming read; the read still runs to supply live session
+fields and to confirm or extend the stored window. A reopen with missing older
+history may fetch it through the retained server cursor or position-based
+paging, and a usable cached snapshot or dropped opening work requires
+reconciliation. A rendered retained-items flag alone does not prove a usable
+snapshot: the sync's cached-open verdict and opening cut decide whether a
+recovery read is owed.
+
+### Two-phase Find
+
+Find scans locally while the reader types. Phase 1 searches the loaded outline
+previews plus every body the hydrator holds, and it fires no item read for
+keystrokes, including when typing lands on an outlined row. A helper in
+`findHits.ts` names the searchable `bodyOmitted` items the active display
+config still renders, so rows the view hides (a hidden reasoning trace, a
+suppressed steering notice or tool call) never count as unsearched. When the
+local scan finds nothing and either unsearched bodies or unloaded older
+outline chunks remain, the bar reports an unfinished search and keeps access
+to older history.
+
+Moving to another match is the only action that reads bodies. An older step
+sweeps the unread searchable bodies between the current match and the next
+older known match, newest to oldest, then drains unloaded older outline chunks
+and continues. A newer step sweeps older to newer inside the loaded outline
+and never pages older history. Each body is read from the cache first and then
+from `thread/items/fetch`, following `remainingPositions` across split
+responses in scan order. Reads are transient: they do not evict the viewport's
+resident bodies, and they reach the cache only when the write is accepted.
+Matches deduplicate by item id, so a full body replaces a preview match or
+removes it. Landing pins only the selected match's body into the hydrator
+directly, so it renders without waiting for a disk write. Closing Find or
+changing the query cancels the sweep and releases the pin. The command palette
+runs the same local scan over the same hydrated bodies, so typing in either
+place makes no network read.
 
 ## Original transcript authors
 

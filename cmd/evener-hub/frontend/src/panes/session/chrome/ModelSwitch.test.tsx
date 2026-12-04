@@ -1,10 +1,12 @@
 import type { ModelListResponse, ThreadModel } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
+import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
-import { resetThreadsStoreForTests } from "../../../stores/threads";
+import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
+import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { readModuleCss } from "../../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
@@ -84,11 +86,41 @@ function modelListResponse(): ModelListResponse {
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
+  resetNavigationStoreForTests();
   // Toasts are module state and outlive cleanup(); without this a toast from an
   // earlier test in this file is still on screen, and an assertion that a
   // message is ABSENT matches the stale one instead.
   resetToastStoreForTests();
 });
+
+const LOCAL_SOURCE = { id: "local", label: "this host", kind: "local", online: true };
+
+// Seeds the navigation manifest — the app's live answer for whether a remote
+// host can be reached — the same way the shell holds it.
+function seedSources(sources: { id: string; label: string; kind: string; online: boolean }[]) {
+  navigationStore.setState({
+    manifest: {
+      key: { kind: "manifest" },
+      data: navigationManifest({ sources }),
+      loadedRevision: 1,
+      targetRevision: 1,
+      forceToken: 0,
+      etag: '"manifest"',
+      loading: false,
+      stale: false,
+      error: null,
+      generationID: "test-generation",
+    },
+  });
+}
+
+// How many wire reads one hub has received, so a test can tell a cached open
+// from one that went back to that hub.
+function hostReads(fake: ReturnType<typeof connectReadyFakeClient>, host: string): number {
+  return fake.calls.filter(
+    (call) => call.method === "evener/host/request" && (call.params as { host?: string }).host === host,
+  ).length;
+}
 
 // The trigger is addressed by a stable testid rather than by its accessible
 // name or its inner markup: the label is plain text in the trigger (no Chip
@@ -650,4 +682,247 @@ test("an unavailable remote catalog offers no local models and retries on its ow
     model: "shared",
   });
   expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(0);
+});
+
+// The reproduction from #8044: a remote session whose catalog was warmed, on a
+// hub that then goes away while this controller stays connected. Reopening the
+// same picker must report the owner's unavailability rather than offer rows the
+// user would be led into choosing, must revalidate instead of trusting the
+// snapshot, and must come back current when the peer returns — without a
+// reload, without touching another hub's cache, and without changing the local
+// hub's own cache behavior.
+test("a disconnected owning hub reports itself, stops offering its cached models, and recovers in place", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let studioOnline = true;
+  const studioCatalog: ModelListResponse = { data: [{ provider: "studio-only", model: "shared" }] };
+  const laptopCatalog: ModelListResponse = { data: [{ provider: "laptop-only", model: "shared" }] };
+  fake.on("model/list", () => modelListResponse());
+  fake.on("evener/host/request", ({ host, method }) => {
+    if (method !== "model/list") throw new Error("Unexpected host request");
+    if (host === "laptop") return laptopCatalog;
+    if (host !== "studio") throw new Error("Unexpected host request");
+    if (!studioOnline) throw new WireError('host "studio" is not attached', -32002);
+    return studioCatalog;
+  });
+  const studioSources = (online: boolean) => [
+    LOCAL_SOURCE,
+    { id: "studio", label: "Studio Mac", kind: "appwire", online },
+    { id: "laptop", label: "Laptop", kind: "appwire", online: true },
+  ];
+  seedSources(studioSources(true));
+
+  // Another hub's catalog and the local hub's are warm too.
+  const laptop = await threadsStore.getState().listModels("laptop");
+  const localCatalog = await threadsStore.getState().listModels("local");
+  const studioReads = () => hostReads(fake, "studio");
+
+  // Warm the remote catalog through the picker itself.
+  const ref = "studio:session";
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  const studioReadsWarm = studioReads();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+
+  // Only that peer goes away; this controller stays connected.
+  studioOnline = false;
+  act(() => seedSources(studioSources(false)));
+
+  await user.click(trigger());
+  // It reports the owning hub as unavailable ...
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  // ... and offers no cached row as a switch that would land.
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("combobox").getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("button", { name: "Retry models" })).toBeTruthy();
+  // Reopening revalidated against the owner instead of trusting the snapshot.
+  expect(studioReads()).toBe(studioReadsWarm + 1);
+  // The cached response is still the CORRECT hub's, and still held: the chooser
+  // withholds it, the store does not discard it.
+  expect((await threadsStore.getState().listModels("studio")).data).toEqual(studioCatalog.data);
+
+  // The peer returns: the open picker becomes current again, from a fresh read.
+  studioOnline = true;
+  act(() => seedSources(studioSources(true)));
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(studioReads()).toBeGreaterThan(studioReadsWarm + 1);
+
+  // Nothing else moved: the other hub's cached list and the local hub's are the
+  // same objects, read without a new request.
+  expect(await threadsStore.getState().listModels("laptop")).toBe(laptop);
+  expect(await threadsStore.getState().listModels("local")).toBe(localCatalog);
+  expect(hostReads(fake, "laptop")).toBe(1);
+  expect(fake.calls.filter((call) => call.method === "model/list")).toHaveLength(1);
+});
+
+// A peer whose manifest entry recovers before its wire does: the return is
+// reported by a failed read, so the withheld rows must not reappear as if the
+// hub had answered. The failure surfaces with the same Retry a failed load has.
+test("a return whose read fails reports the failure instead of restoring withheld rows", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const studioCatalog: ModelListResponse = { data: [{ provider: "studio-only", model: "shared" }] };
+  // The wire and the manifest disagree on purpose: the manifest can report the
+  // host offline while the reads still land, and online before they do.
+  let wireUp = true;
+  fake.on("model/list", () => modelListResponse());
+  fake.on("evener/host/request", ({ host, method }) => {
+    if (host !== "studio" || method !== "model/list") throw new Error("Unexpected host request");
+    if (!wireUp) throw new WireError('host "studio" is not attached', -32002);
+    return studioCatalog;
+  });
+  const sources = (online: boolean) => [LOCAL_SOURCE, { id: "studio", label: "Studio Mac", kind: "appwire", online }];
+  seedSources(sources(true));
+
+  const ref = "studio:session";
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+
+  // The manifest drops the host while the wire still answers: the picker
+  // reports it unavailable, yet its revalidation read succeeds.
+  act(() => seedSources(sources(false)));
+  await user.click(trigger());
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  // The manifest reports the host back, but its reads fail.
+  wireUp = false;
+  act(() => seedSources(sources(true)));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  expect(screen.getByRole("button", { name: "Retry models" })).toBeTruthy();
+
+  // Retry reaches the owner again, and its rows come back once it answers.
+  wireUp = true;
+  await user.click(screen.getByRole("button", { name: "Retry models" }));
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+// The recovery read is the only current offer: until it answers, the withheld
+// pre-outage rows are not choices, and Enter must not turn the input's prefilled
+// current model back into a pick that closes the picker and sends a change.
+test("a pending or failed recovery read cannot be picked with Enter", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const studioCatalog: ModelListResponse = { data: [{ provider: "anthropic", model: "claude-sonnet-4-5" }] };
+  let wireUp = true;
+  let hold = false;
+  let releaseHeld: (() => void) | null = null;
+  fake.on("model/list", () => modelListResponse());
+  fake.on("evener/host/request", ({ host, method }) => {
+    if (host !== "studio" || method !== "model/list") throw new Error("Unexpected host request");
+    if (!wireUp) throw new WireError('host "studio" is not attached', -32002);
+    if (!hold) return studioCatalog;
+    return new Promise<ModelListResponse>((resolve) => {
+      releaseHeld = () => resolve(studioCatalog);
+    });
+  });
+  const sources = (online: boolean) => [LOCAL_SOURCE, { id: "studio", label: "Studio Mac", kind: "appwire", online }];
+  const modelChanges = () => fake.calls.filter((call) => call.method === "thread/model/set").length;
+  seedSources(sources(true));
+
+  const ref = "studio:session";
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+
+  // Outage and return while the picker is open, with the return's read held.
+  act(() => seedSources(sources(false)));
+  await user.click(trigger());
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  hold = true;
+  act(() => seedSources(sources(true)));
+  expect(screen.getByRole("combobox")).toBeTruthy();
+  await user.keyboard("{Enter}");
+  expect(modelChanges()).toBe(0);
+  expect(screen.getByRole("combobox")).toBeTruthy();
+
+  // The held read answers: the picker offers the fresh rows again.
+  act(() => releaseHeld?.());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+
+  // A return whose read fails is an error plus Retry, not a pickable list.
+  act(() => seedSources(sources(false)));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  hold = false;
+  wireUp = false;
+  act(() => seedSources(sources(true)));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  await user.keyboard("{Enter}");
+  expect(modelChanges()).toBe(0);
+  expect(screen.getByRole("combobox")).toBeTruthy();
+
+  wireUp = true;
+  await user.click(screen.getByRole("button", { name: "Retry models" }));
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+});
+
+// Requirement 2's other half: the peer can also come back while the picker is
+// shut. The outage made the snapshot in hand doubtful (the hub may have
+// restarted with a different catalog), so the next open must read the owner
+// again rather than hand back the pre-outage list.
+test("a peer that returns while the picker is closed is re-read when it opens", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let studioOnline = true;
+  let studioCatalog: ModelListResponse = { data: [{ provider: "studio-only", model: "shared" }] };
+  fake.on("evener/host/request", ({ host, method }) => {
+    if (host !== "studio" || method !== "model/list") throw new Error("Unexpected host request");
+    if (!studioOnline) throw new WireError('host "studio" is not attached', -32002);
+    return studioCatalog;
+  });
+  const sources = (online: boolean) => [LOCAL_SOURCE, { id: "studio", label: "Studio Mac", kind: "appwire", online }];
+  seedSources(sources(true));
+  const studioReads = () => hostReads(fake, "studio");
+
+  const ref = "studio:session";
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  const readsWarm = studioReads();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+
+  // The outage and the return both happen with the picker shut.
+  studioOnline = false;
+  act(() => seedSources(sources(false)));
+  studioOnline = true;
+  studioCatalog = { data: [{ provider: "studio-only", model: "renamed" }] };
+  act(() => seedSources(sources(true)));
+
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  expect(studioReads()).toBe(readsWarm + 1);
+});
+
+// Requirement (d): the availability gate is the owning source's, never the
+// local hub's — a local session's picker keeps reading through its cache.
+test("a local session's picker still reads through its cache with other hosts configured", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("model/list", () => modelListResponse());
+  seedSources([LOCAL_SOURCE, { id: "studio", label: "Studio Mac", kind: "appwire", online: true }]);
+  const ref = "local:session";
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
+
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+  await user.keyboard("{Escape}");
+  await user.click(trigger());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+
+  expect(fake.calls.filter((call) => call.method === "model/list")).toHaveLength(1);
 });

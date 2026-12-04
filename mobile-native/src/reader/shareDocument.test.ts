@@ -1,12 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
-import { type ShareDocumentDeps, ShareUnavailable, shareDocument, shareFileBaseName } from "./shareDocument";
+import {
+	type ShareDocumentDeps,
+	ShareUnavailable,
+	shareDocument,
+	shareFileBaseName,
+	type StagedShare,
+} from "./shareDocument";
 
 const target = { origin: "https://hub.test", token: "secret", sessionRef: "local:abc", path: "docs/onboarding.mp4" };
 
 type Fixture = {
 	available: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
 	download: ReturnType<
-		typeof vi.fn<(target: ShareDocumentDeps["download"] extends (t: infer P) => unknown ? P : never) => Promise<string>>
+		typeof vi.fn<
+			(target: ShareDocumentDeps["download"] extends (t: infer P) => unknown ? P : never) => Promise<StagedShare>
+		>
 	>;
 	share: ReturnType<typeof vi.fn<(url: string) => Promise<void>>>;
 };
@@ -14,7 +22,7 @@ type Fixture = {
 function deps(overrides: Partial<Fixture> = {}): Fixture {
 	return {
 		available: vi.fn(async () => true),
-		download: vi.fn(async () => "file:///cache/evener-share/local_abc-onboarding.mp4"),
+		download: vi.fn(async () => ({ url: "file:///cache/evener-share/local_abc-onboarding.mp4" })),
 		share: vi.fn(async () => undefined),
 		...overrides,
 	};

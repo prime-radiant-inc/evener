@@ -14,7 +14,6 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
-	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
@@ -22,6 +21,7 @@ import (
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
@@ -1505,7 +1505,7 @@ func resumeClaimTarget(cfg hubcore.WebConfig, claims []rendezvous.Entry, durable
 	}
 	liveTarget := ""
 	for _, entry := range claims {
-		target := hubcore.DaemonTarget(entry)
+		target := daemonprocess.DaemonTarget(entry)
 		process, err := controller.Open(target)
 		if errors.Is(err, daemonprocess.ErrExited) {
 			continue
@@ -2320,7 +2320,7 @@ func forkTargetSessionIDFor(cfg hubcore.WebConfig, threadID string, owner forkTh
 // resumeClaimTarget's conflict branch; that is accepted rather than threaded
 // through, since only a contested alias pays it.
 func forkClaimIsLiveOwner(controller daemonprocess.Controller, entry rendezvous.Entry) (bool, error) {
-	process, err := controller.Open(hubcore.DaemonTarget(entry))
+	process, err := controller.Open(daemonprocess.DaemonTarget(entry))
 	if errors.Is(err, daemonprocess.ErrExited) {
 		return false, nil
 	}

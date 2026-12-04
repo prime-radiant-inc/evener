@@ -110,13 +110,14 @@ export function delegateStableState(
   entities?: ReadonlyMap<string, EntityView>,
 ): { parsed: Record<string, unknown> | undefined; stable: DelegatePresentation | undefined; kind: SubagentRowKind } {
   const parsed = parseJSONObject(item.output);
-  const delegateId = parsed ? str(parsed, "delegate_id") : undefined;
+  const outlined = item.outlineMeta?.delegate;
+  const delegateId = (parsed ? str(parsed, "delegate_id") : undefined) || outlined?.delegateId;
   const stable = currentDelegate(
     delegateId,
     sessionRef,
     thread,
     entities,
-    parsed ? str(parsed, "transcript_ref") : undefined,
+    (parsed ? str(parsed, "transcript_ref") : undefined) || outlined?.transcriptRef,
   );
   return { parsed, stable, kind: effectiveRowKind({ launching: live || item.status === "inProgress" }, stable) };
 }

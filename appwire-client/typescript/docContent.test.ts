@@ -87,6 +87,14 @@ test("docDownloadURL names the file route's download format with both values esc
   );
 });
 
+test("docDownloadURL names a staged upload by its display name without changing the read target", () => {
+  // A composer upload keeps the name the person attached while its bytes are
+  // staged under a different name.
+  expect(docDownloadURL(SAME_ORIGIN, "local:one", "/state/scratch/uploads/report-cfb8a6b9.csv", "report.csv")).toBe(
+    "/doc/file?format=download&session=local%3Aone&path=%2Fstate%2Fscratch%2Fuploads%2Freport-cfb8a6b9.csv&name=report.csv",
+  );
+});
+
 function headers(contentType: string): Record<string, string> {
   return { "Content-Type": contentType };
 }

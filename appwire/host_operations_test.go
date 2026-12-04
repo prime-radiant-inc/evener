@@ -125,3 +125,78 @@ func TestOperationRecordCarriesTheOperationsFields(t *testing.T) {
 		t.Fatalf("retained record bytes %s carry a compacted marker", raw)
 	}
 }
+
+func TestOperationRecordProvisionReportJSON(t *testing.T) {
+	// Deploy record omits "provision" key completely (absent-when-unknown).
+	deploy := OperationRecord{ID: "00000000000000000001", ClientOperationID: "c1", Host: "m4", Kind: "deploy", State: OperationStateComplete}
+	raw, err := json.Marshal(deploy)
+	if err != nil {
+		t.Fatalf("marshal deploy: %v", err)
+	}
+	if strings.Contains(string(raw), `"provision"`) {
+		t.Fatalf("deploy record must omit provision key, got %s", raw)
+	}
+	// Provision record round-trips aggregate counts, items, and itemsTruncated.
+	prov := OperationRecord{
+		ID: "00000000000000000002", ClientOperationID: "c2", Host: "m4", Kind: "provision", State: OperationStateComplete,
+		Provision: &ProvisionReport{
+			Added: 2, Updated: 1, Skipped: 1, ActionNeeded: 1, ItemsTruncated: true,
+			Items: []ProvisionItemResult{{ID: "cred:oai-jrv", Category: ProvisionCategoryCredentials, Label: "oai-jrv", Action: ProvisionResultActionNeeded, InstanceName: "oai-jrv"}},
+		},
+	}
+	raw, err = json.Marshal(prov)
+	if err != nil {
+		t.Fatalf("marshal provision: %v", err)
+	}
+	var got OperationRecord
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal provision: %v", err)
+	}
+	if got.Provision == nil || got.Provision.Added != 2 || got.Provision.ActionNeeded != 1 || !got.Provision.ItemsTruncated || len(got.Provision.Items) != 1 || got.Provision.Items[0].InstanceName != "oai-jrv" {
+		t.Fatalf("round-trip mismatch: %+v", got.Provision)
+	}
+}
+
+// TestProvisionVocabularyPinsTheWireValues pins the closed provision
+// vocabularies to their wire strings, and checks the two validated enums
+// reject values this build does not know.
+func TestProvisionVocabularyPinsTheWireValues(t *testing.T) {
+	categories := map[ProvisionCategory]string{
+		ProvisionCategoryProviders:      "providers",
+		ProvisionCategoryCredentials:    "credentials",
+		ProvisionCategoryPlugins:        "plugins",
+		ProvisionCategoryAgentsDoc:      "agentsDoc",
+		ProvisionCategoryLaunchDefaults: "launchDefaults",
+		ProvisionCategoryUserFiles:      "userFiles",
+	}
+	for category, wire := range categories {
+		if string(category) != wire {
+			t.Errorf("category %q carries wire value %q", category, wire)
+		}
+		if !category.Valid() {
+			t.Errorf("%q is not a valid provision category", category)
+		}
+	}
+	if ProvisionCategory("bogus").Valid() {
+		t.Error("bogus provision category accepted")
+	}
+	resultActions := map[ProvisionResultAction]string{
+		ProvisionResultAdded:        "added",
+		ProvisionResultUpdated:      "updated",
+		ProvisionResultUnchanged:    "unchanged",
+		ProvisionResultSkipped:      "skipped",
+		ProvisionResultFailed:       "failed",
+		ProvisionResultActionNeeded: "action-needed",
+	}
+	for action, wire := range resultActions {
+		if string(action) != wire {
+			t.Errorf("result action %q carries wire value %q", action, wire)
+		}
+		if !action.Valid() {
+			t.Errorf("%q is not a valid provision result action", action)
+		}
+	}
+	if ProvisionResultAction("bogus").Valid() {
+		t.Error("bogus provision result action accepted")
+	}
+}

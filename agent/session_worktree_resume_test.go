@@ -576,6 +576,32 @@ func TestResumeWorktreeReentry_WorktreeGone_RestoresRootAndNotices(t *testing.T)
 	}
 }
 
+func TestResumeWorktreeReentry_WorktreeAndRestoreRootGone_KeepsLaunchDir(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	ghost := filepath.Join(sr.stateDir, "worktrees", "ghost-project", "ghost-lane")
+	ghostRoot := filepath.Join(sr.stateDir, "ghost-checkout")
+
+	meta := schema.SessionMeta{
+		ID:                  "01RESUMEGHOSTCHECKOUT00001",
+		WorktreePath:        ghost,
+		WorktreeManaged:     true,
+		WorktreeRestoreRoot: ghostRoot,
+	}
+	sess := sr.restoreSession(t, meta, sr.mainRoot)
+
+	if got := sess.currentEnv().WorkingDirectory(); got != sr.mainRoot {
+		t.Fatalf("currentEnv WorkingDirectory = %q, want the launch directory %q: the recorded restore root is gone", got, sr.mainRoot)
+	}
+	msgs := warningMessages(sess)
+	if !anyContainsAll(msgs, ghost, "no longer exists") {
+		t.Errorf("no notice about the missing worktree among warnings: %v", msgs)
+	}
+	if got := sess.Meta().WorktreePath; got != "" {
+		t.Errorf("resumed (gone) Meta().WorktreePath = %q, want empty", got)
+	}
+}
+
 // --- init-inside occupancy lock (spec §5) ---
 
 func TestInitInside_ManagedUnlocked_LocksAtSessionStart(t *testing.T) {

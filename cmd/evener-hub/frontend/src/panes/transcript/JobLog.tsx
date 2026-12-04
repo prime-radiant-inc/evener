@@ -1,6 +1,6 @@
 // Job output uses its owning session's byte pages, the workspace pane's
 // retained reader and the same virtual list as session transcripts.
-import { jobCommandLabel, jobStatusDisplay } from "@evener/appwire-client";
+import { jobCommandLabel, jobStatusDisplay, statedIntentOf } from "@evener/appwire-client";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
@@ -342,7 +342,7 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
 
   const job = snapshot.job;
   const command = job ? jobCommandLabel(job) : undefined;
-  const title = job?.description.trim() || command?.split("\n")[0] || jobId;
+  const title = statedIntentOf(job) || command?.split("\n")[0] || jobId;
   const { older, live } = snapshot.windows;
   const sourceBytes = jobLogSourceBytes(snapshot.windows);
   const newline = (end: number) =>

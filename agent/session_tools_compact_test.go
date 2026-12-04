@@ -2,13 +2,120 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
+
+// compactWireCall builds a compact_context call from the model's raw argument
+// bytes, so an explicit null reaches schema validation and Exec.
+func compactWireCall(id, wireArgs string) llm.ToolCallData {
+	return llm.ToolCallData{ID: id, Name: "compact_context", Arguments: json.RawMessage(wireArgs)}
+}
+
+// TestCompactContext_AcceptsDocumentedNullArguments drives compact_context
+// through the registry: the descriptions promise that an omitted or null note
+// and instructions are the empty string, and that an omitted or null
+// reload_skills is no selection. Each documented shape must reach Exec and act
+// as its description says, instead of being rejected as invalid arguments.
+func TestCompactContext_AcceptsDocumentedNullArguments(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		wireArgs   string
+		wantNote   string
+		wantForced bool
+	}{
+		{"null note clears the pending note", `{"note_to_self":null}`, "", false},
+		{"no arguments at all clear the pending note", `{}`, "", false},
+		{"null instructions keep the note and ask for a compaction", `{"note_to_self":"keep me","compaction_instructions":null}`, "keep me", true},
+		{"null reload_skills is no selection", `{"note_to_self":"","reload_skills":null}`, "", false},
+		{"empty reload_skills still compacts without a note", `{"reload_skills":[]}`, "", true},
+		{"every null together is the same clear", `{"note_to_self":null,"compaction_instructions":null,"reload_skills":null}`, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestSession(t)
+			s.setPinnedNote("stale note")
+
+			res := s.reg.ExecuteCall(context.Background(), nil, compactWireCall("call_compact_context", tc.wireArgs))
+			if res.IsError {
+				t.Fatalf("compact_context rejected documented arguments %s: %s", tc.wireArgs, res.Output)
+			}
+			if got := s.pinnedNote(); got != tc.wantNote {
+				t.Fatalf("pinned note after %s = %q, want %q", tc.wireArgs, got, tc.wantNote)
+			}
+			_, forced := s.takeForceRequest()
+			if forced != tc.wantForced {
+				t.Fatalf("compaction requested after %s = %v, want %v", tc.wireArgs, forced, tc.wantForced)
+			}
+		})
+	}
+}
+
+// TestCompactContext_RejectsWrongArgumentTypes keeps validation strict where a
+// value cannot be read as the zero value the descriptions name: a wrong note or
+// instructions type is still a rejected call that mutates nothing. An invalid
+// reload_skills shape is pinned in TestSkillReloadSelection_CompactToolSchemaInvalidSchedulesNothing.
+func TestCompactContext_RejectsWrongArgumentTypes(t *testing.T) {
+	t.Parallel()
+
+	s := newTestSession(t)
+	s.setPinnedNote("stale note")
+	for _, wireArgs := range []string{
+		`{"note_to_self":7}`,
+		`{"note_to_self":true}`,
+		`{"note_to_self":{}}`,
+		`{"note_to_self":"","compaction_instructions":7}`,
+		`{"note_to_self":"","compaction_instructions":[]}`,
+	} {
+		t.Run(wireArgs, func(t *testing.T) {
+			res := s.reg.ExecuteCall(context.Background(), nil, compactWireCall("call_compact_context", wireArgs))
+			if !res.IsError {
+				t.Fatalf("compact_context accepted wrong-typed arguments %s: %s", wireArgs, res.Output)
+			}
+			if got := s.pinnedNote(); got != "stale note" {
+				t.Fatalf("rejected call %s mutated the note: got %q", wireArgs, got)
+			}
+			if _, forced := s.takeForceRequest(); forced {
+				t.Fatalf("rejected call %s requested a compaction", wireArgs)
+			}
+		})
+	}
+}
+
+// TestCompactContext_SchemaAcceptsNullArguments pins the two documented
+// nullable arguments at the schema level. reload_skills' shape and the absence
+// of a required note_to_self are pinned in
+// TestSkillReloadSelection_CompactToolSchemaShape.
+func TestCompactContext_SchemaAcceptsNullArguments(t *testing.T) {
+	t.Parallel()
+
+	props, ok := defCompact().Parameters["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("compact_context properties = %T, want map[string]any", defCompact().Parameters["properties"])
+	}
+	for _, key := range []string{"note_to_self", "compaction_instructions"} {
+		prop, ok := props[key].(map[string]any)
+		if !ok {
+			t.Fatalf("compact_context missing %q; got properties %v", key, props)
+		}
+		types, ok := prop["type"].([]string)
+		if !ok {
+			t.Fatalf("%s type = %#v (%T), want a []string type list", key, prop["type"], prop["type"])
+		}
+		if !slices.Contains(types, "string") || !slices.Contains(types, "null") {
+			t.Errorf("%s schema type %v, want string-or-null", key, types)
+		}
+	}
+}
 
 func TestCompactTool_PinsAndRequests(t *testing.T) {
 	t.Parallel()

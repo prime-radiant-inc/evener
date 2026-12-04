@@ -192,6 +192,8 @@ test("job rows identify the work by its description while retaining the exact co
   expect(screen.getByText("Release monitor").getAttribute("title")).toBe(command);
   view.rerender(<JobRow now={NOW} job={activityJob({ description: "", command })} />);
   expect(screen.getByText(command)).toBeTruthy();
+  view.rerender(<JobRow now={NOW} job={activityJob({ description: "   ", command })} />);
+  expect(screen.getByText(command)).toBeTruthy();
   view.rerender(<JobRow now={NOW} job={activityJob({ description: "", command: "", jobId: "job-no-label" })} />);
   expect(screen.getByText("job-no-label")).toBeTruthy();
 });
@@ -212,6 +214,13 @@ test("delegate row prefers compact name while unnamed rows retain their prompt f
     />,
   );
   expect(screen.getByText("Inspect the complete cache ownership")).toBeTruthy();
+});
+
+test("a whitespace-only delegate description is absent, so the row falls to its task", () => {
+  render(
+    <AgentRow now={NOW} sub={activityDelegate({ name: " ", description: "   ", task: "Fix the settle race." })} />,
+  );
+  expect(screen.getByText("Fix the settle race.")).toBeTruthy();
 });
 
 test("a working agent row shows its latest intent in the meta line", () => {

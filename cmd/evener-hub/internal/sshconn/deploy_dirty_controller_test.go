@@ -32,7 +32,7 @@ func TestDirtyControllerDeployRefusalIsTerminal(t *testing.T) {
 		case argv[len(argv)-1] == envProbeScript:
 			return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
 		case strings.Contains(joined, "launch-check"):
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"` + dirty + `","launch_flags":["api-log"]}`), nil
+			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"` + dirty + `","launch_flags":["api-log"]}`), nil
 		case strings.Contains(joined, "api/health"):
 			// The host already reports the controller's identical dirty version.
 			return []byte(`{"version":"` + dirty + `","started_at":"2026-01-01T00:00:00Z","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
@@ -42,8 +42,8 @@ func TestDirtyControllerDeployRefusalIsTerminal(t *testing.T) {
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
 	}, startFn: goodStartFn(t)}
-	requireProtocolUpgrade(t, fr)
-	modelLegacySelectedProcess(t, fr, host)
+	ep := modelEndpoint(t, fr, dirty, "")
+	ep.stopped = true
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: dirty,
 		BuildBinary: func(_ context.Context, _, _, out string) error {
@@ -107,19 +107,31 @@ func TestDeployTargetUsesSelectedExecutable(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: target}
 			want := target
-			commands := []ownerCommand{}
+			type step struct {
+				cmd string
+				out string
+			}
+			var steps []step
 			if target == "" {
 				want = "/usr/local/bin/evener"
-				commands = append(commands, ownerCommand{"command -v evener || echo __sshconn_no_evener__", want + "\n"})
+				steps = append(steps, step{"command -v evener || echo __sshconn_no_evener__", want + "\n"})
 			} else {
-				commands = append(commands, ownerCommand{"test -d /opt/selected/bin", ""})
+				steps = append(steps, step{"test -d /opt/selected/bin", ""})
 			}
-			commands = append(commands, ownerCommand{resolveDeployCommand(want), want + "\n"})
-			fr, index := ownerRunner(t, commands)
+			steps = append(steps, step{resolveDeployCommand(want), want + "\n"})
+			idx := 0
+			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+				if idx >= len(steps) || sshRemoteCommand(argv) != steps[idx].cmd {
+					return nil, fmt.Errorf("unexpected step %d: %s", idx, sshRemoteCommand(argv))
+				}
+				out := steps[idx].out
+				idx++
+				return []byte(out), nil
+			}}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{})
 			got, err := m.deployTarget(t.Context(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"})
-			if err != nil || got != want || *index != len(commands) {
-				t.Fatalf("target=%q want=%q err=%v commands=%d/%d", got, want, err, *index, len(commands))
+			if err != nil || got != want || idx != len(steps) {
+				t.Fatalf("target=%q want=%q err=%v commands=%d/%d", got, want, err, idx, len(steps))
 			}
 		})
 	}
@@ -167,8 +179,15 @@ func TestBootstrapStartStillVerifiesAnUnverifiableBuild(t *testing.T) {
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
 	}, startFn: goodStartFn(t)}
-	selected := modelSelectedProcess(t, fr, "/opt/evener/bin/evener", "dev", "dev")
-	selected.stopped, selected.adhoc = true, true
+	ep := modelEndpoint(t, fr, "dev", "")
+	ep.stopped = true
+	innerRun := fr.runFn
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		if classifyRemote(argv) == opRelaunch {
+			launched = true
+		}
+		return innerRun(ctx, argv, stdin)
+	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "dev",
 		sleep:                     func(context.Context, time.Duration) error { return nil },

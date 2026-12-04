@@ -2604,6 +2604,18 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	if attentionRun {
 		kind = EntryDelegateAttention
 	}
+	// A generation the delegate's own job completion started continues a
+	// delegate that has already stopped; the stop the hook reviewed is still
+	// the one standing. This generation has a stop of its own only if it said
+	// something, settled a report, or failed. The row is read before the first
+	// request, the only window the latch holds it.
+	attentionRow := ""
+	reportBefore := false
+	if attentionRun {
+		attentionRow = a.sess.acceptedDelegateAttentionTriggerID()
+		reportBefore = a.sess.hasSettledReport()
+		a.sess.beginProseTracking()
+	}
 	lease, stableRun := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease)
 	nudgeAvailable := true
 	hookAvailable := true
@@ -2683,8 +2695,15 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			_, budgetExhausted = budgetExhaustionFromError(err)
 		}
 		if !deferStopHook && hookAvailable && !cancelRequested && !budgetExhausted {
-			hookAvailable = false
-			res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
+			if a.stopHookOwed(ctx, attentionRow, reportBefore, err) {
+				hookAvailable = false
+				res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
+			} else {
+				// The drain that follows presents the completion and the model
+				// can settle a report or speak on that turn, so the decision is
+				// taken again in the post-drain branch.
+				deferStopHook = true
+			}
 		}
 		restoreParentDriveNotify = nil
 		if a.hookStoppedRun() || a.sess.stopHookReplacedReplyNow() || a.sess.hookStoppedTheInput() {
@@ -2761,7 +2780,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 					cancelRequested = true
 				}
 			}
-			if !cancelRequested && !budgetExhausted {
+			if !cancelRequested && !budgetExhausted && a.stopHookOwed(ctx, attentionRow, reportBefore, err) {
 				hookAvailable = false
 				if restoreParentDriveNotify != nil {
 					a.sess.SetNotifyFunc(restoreParentDriveNotify)
@@ -3570,6 +3589,34 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 	}
 	metadata.ScratchPath = inputs.scratchPath
 	return metadata
+}
+
+// stopHookOwed reports whether this generation reached a stop the SubagentStop
+// hook has not already reviewed. A generation the delegate's own job completion
+// woke presents that completion and continues a delegate whose report stands:
+// presenting it is not a new stop, so the hook runs again only when the
+// generation has something new to review — an assistant turn of its own, a
+// report of its own, or a failure. Without that, the completion wakes the
+// delegate a second time and a stop-blocking hook decides the same stop twice,
+// with nothing in the payload to review.
+func (a *subagent) stopHookOwed(ctx context.Context, attentionRow string, reportBefore bool, err error) bool {
+	if !strings.HasPrefix(attentionRow, "shell:") || !reportBefore || err != nil {
+		return true
+	}
+	// A draft the reply Stop hook blocked never survives in the transcript, so
+	// text the assistant turn still carries is what this generation said. A
+	// generation that only acknowledged the completion ends on a tool-only
+	// turn, whose text is empty.
+	if a.sess.spokeInRun() {
+		return true
+	}
+	// A report of this generation is the lease's own terminal evidence.
+	if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok && a.sess.delegateController != nil {
+		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == delegateCompletionUseExistingTerminal {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *subagent) runSubagentStopHook(ctx context.Context, res string, err error, inputProvenance *provenance.Causal) (string, error) {

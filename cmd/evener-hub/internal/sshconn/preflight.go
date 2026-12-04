@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -242,7 +243,7 @@ type preflightResult struct {
 func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (preflightResult, error) {
 	pf := Preflight{Host: host.Name}
 
-	unameS, err := m.runRemote(ctx, host, "uname -s")
+	unameS, err := m.runRemoteFirstContact(ctx, host, "uname -s")
 	if err != nil {
 		return preflightResult{facts: pf}, err
 	}
@@ -306,11 +307,9 @@ func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (pref
 			pf.EvenerPath = probeHost.EvenerPath
 		}
 	}
-	if pending := m.pendingRestart(host.Name); pending.deployment && (pending.selected != nil || pending.installTarget != "") {
+	if pending := m.pendingRestart(host.Name); pending.deployment && pending.installTarget != "" {
 		// Only the retained installation can use nonexecutability as recorded
 		// repair evidence. An ordinary present-but-unusable binary is not missing.
-		// A SkipOwnerProbe push deploy records its target without an owner probe,
-		// so the install target is the recorded path such a deployment owes.
 		err = m.launchCheckOrRetainedMissing(ctx, probeHost, pending, err)
 	}
 	if errors.Is(err, ErrProtocolIncompatible) {
@@ -489,7 +488,50 @@ done`
 // runRemote runs a non-evener remote command, classifying a failure as an auth
 // refusal or a transport failure.
 func (m *Manager) runRemote(ctx context.Context, host hostreg.Host, remote string) ([]byte, error) {
-	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, remote), nil)
+	return m.runRemoteArgv(ctx, host, remote, rawCommandArgv(m.opts, host, remote))
+}
+
+// runRemoteFirstContact is the only preflight command an explicit Connect may
+// let accept a never-seen host key, and only when OpenSSH's effective config
+// leaves StrictHostKeyChecking unset (preserving explicit ask, yes, and no).
+func (m *Manager) runRemoteFirstContact(ctx context.Context, host hostreg.Host, remote string) ([]byte, error) {
+	argv := rawCommandArgv(m.opts, host, remote)
+	if m.shouldAcceptNewHostKey(ctx, host) {
+		argv = rawCommandArgvWithHostKey(ctx, m.opts, host, remote)
+	}
+	return m.runRemoteArgv(ctx, host, remote, argv)
+}
+
+func (m *Manager) shouldAcceptNewHostKey(ctx context.Context, host hostreg.Host) bool {
+	if !acceptNewHostKeyFromContext(ctx) {
+		return false
+	}
+	logFile, err := os.CreateTemp("", "evener-ssh-config-log-*")
+	if err != nil {
+		return false
+	}
+	logPath := logFile.Name()
+	_ = logFile.Close()
+	defer func() { _ = os.Remove(logPath) }()
+
+	// Run one native `ssh -G -v -E <log>` probe so OpenSSH's own user- and
+	// system-mode include resolution decides the effective policy. Any value
+	// other than "ask" (such as "true"/"yes", "no", or "accept-new") keeps
+	// OpenSSH's configured behavior untouched. When the effective value is
+	// "ask", verify every loaded config file leaves StrictHostKeyChecking unset.
+	out, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, logPath), nil)
+	if err != nil || sshConfigStrictHostKeyChecking(out) != "ask" {
+		return false
+	}
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		return false
+	}
+	return sshConfigFilesLeaveHostKeyUnset(sshConfigReadFiles(logBytes))
+}
+
+func (m *Manager) runRemoteArgv(ctx context.Context, host hostreg.Host, remote string, argv []string) ([]byte, error) {
+	out, err := m.runner.Run(ctx, argv, nil)
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}
@@ -596,5 +638,5 @@ func (m *Manager) installerDefaultForPreflight(ctx context.Context, host hostreg
 	if len(out) == 0 {
 		return "", nil
 	}
-	return ownerPathOutput(out)
+	return parseAbsPathOutput(out)
 }

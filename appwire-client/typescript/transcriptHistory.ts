@@ -9,6 +9,7 @@ import type { HistoryState, ItemModel, OlderFrontier, QuotaRetryOutputBaseline, 
 import { comparePositions, SYSTEM_PRELUDE_TURN_ID } from "./model";
 import { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
 import { isQuietYield } from "./quietYield";
+import { parseArgs, str } from "./toolCallText";
 
 export { comparePositions } from "./model";
 export { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
@@ -84,12 +85,16 @@ export const EMPTY_HISTORY: HistoryState = {
 type ReadIdentity = Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation" | "length">;
 
 // Carry only active identity, never recovery state a successful read resolved.
-function retainedReadIdentity(identity: ReadIdentity | undefined, held: ReadIdentity): ReadIdentity {
+function retainedReadIdentity(
+  identity: ReadIdentity | undefined,
+  held: Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation" | "length" | "readLength">,
+): ReadIdentity & Pick<HistoryState, "readLength"> {
   return {
     bootGeneration: identity?.bootGeneration ?? held.bootGeneration,
     epoch: identity?.epoch ?? held.epoch,
     incarnation: identity?.incarnation ?? held.incarnation,
     length: identity?.length ?? held.length,
+    ...(identity === undefined && held.readLength !== undefined ? { readLength: held.readLength } : {}),
   };
 }
 
@@ -657,13 +662,23 @@ function overlayDisplayItem(overlayItem: OverlayItem, imageSessionRoute: string 
 // A tool's execution state laid over its in-progress history item: running
 // output, status and held images. The item keeps its id and version.
 function layOverHistoryItem(item: ItemModel, overlayItem: OverlayItem): ItemModel {
+  const source = settledWriteArguments(overlayItem);
   return copyItemTextPresence(item, {
     ...item,
+    ...(source === undefined ? {} : { argumentsJSON: source }),
     output: overlayItem.item.output ?? item.output,
     status: overlayItem.item.status ?? item.status,
     outputImages: outputImagesToItemImages(overlayItem.item.outputImages) ?? item.outputImages,
     overlayKey: overlayItem.key,
   });
+}
+
+// A settled successful write_file's overlay carries the literal source the hub
+// recovered; the recorded opener still holds the model's bytes.
+function settledWriteArguments(overlayItem: OverlayItem): string | undefined {
+  const item = overlayItem.item;
+  if (item.toolName !== "write_file" || item.status !== "completed") return undefined;
+  return str(parseArgs(item.argumentsJson), "content") === undefined ? undefined : item.argumentsJson;
 }
 
 // What produced a display turn that carries overlay items: its recorded turn
@@ -876,6 +891,9 @@ export function pruneBackgroundHistoryBodies<M extends ThreadModel>(model: M): T
             turnId: item.turnId,
             type: item.type,
             text: "",
+            // The body is absent, so the row must hydrate like any other
+            // omitted body before its text can be shown.
+            bodyOmitted: true,
             // Pending-question owners still need resolution boundaries when
             // the body is absent, including the non-resolving human-note case.
             ...(item.type === "steering" && item.source !== undefined ? { source: item.source } : {}),
@@ -1299,8 +1317,33 @@ function turnModelsToFragment(turns: readonly TurnModel[]): HistoryFragment {
 // generation/epoch (older or equal to what invalidated it) still discards,
 // but anything else — the fresh read's own snapshot, whatever it is —
 // resolves the invalidation, since it is the only signal this caller has.
-function readModelDisposition(held: HistoryState, freshHistory: HistoryState | undefined): ReadDisposition {
-  return freshHistory === undefined ? "merge" : identityDisposition(held, freshHistory);
+function readModelDisposition(
+  held: HistoryState,
+  freshHistory: HistoryState | undefined,
+  readSignal?: { readonly deltaOnly?: boolean; readonly replacedHeldHistory?: boolean },
+): ReadDisposition {
+  if (freshHistory === undefined) return "merge";
+  if (readSignal?.replacedHeldHistory === true) {
+    // A read that replaced the held history is the authority on its window;
+    // an older identity is still a response the wire disowned.
+    return staleRead(held, freshHistory) ? "discard" : "replace";
+  }
+  if (readSignal?.deltaOnly === true) {
+    // Same rule as readDisposition: a delta applies only against history the
+    // client still holds for the same incarnation and epoch. Anything else is
+    // a stale response the wire's heldSnapshot named, not a page to replace
+    // held history with; a later full read resynchronizes it.
+    if (
+      staleRead(held, freshHistory) ||
+      freshHistory.epoch !== held.epoch ||
+      freshHistory.incarnation !== held.incarnation ||
+      freshHistory.length < held.length
+    ) {
+      return "discard";
+    }
+    return "delta-merge";
+  }
+  return identityDisposition(held, freshHistory);
 }
 
 // The wait facts a read merge reconciles: what the fresh side says the daemon
@@ -1651,11 +1694,16 @@ export function applyReadModel<M extends ThreadModel>(
   fresh: ThreadModel,
   changes?: ThreadReadResponse["changes"],
   postCutWaitStamps?: ReadonlySet<number>,
+  // The wire disposition flags the caller's hydration dropped. A delta
+  // response names only what changed and replaces nothing; a stale-snapshot
+  // recovery replaces the held window. Without them a delta carrying a new
+  // epoch/incarnation would replace held pages with an empty slice.
+  readSignal?: { readonly deltaOnly?: boolean; readonly replacedHeldHistory?: boolean },
 ): ThreadModel & ModelExtras<M> {
   const held = model.history ?? EMPTY_HISTORY;
   const freshHistory = fresh.history;
   const fallback = historyFallback(fresh.servingFacts);
-  const disposition = fallback ? "merge" : readModelDisposition(held, freshHistory);
+  const disposition = fallback ? "merge" : readModelDisposition(held, freshHistory, readSignal);
   if (disposition === "discard") return publicModel<M>(model);
   const fragment = turnModelsToFragment(freshHistory?.turns ?? fresh.turns);
   let turns: TurnModel[];
@@ -1663,6 +1711,19 @@ export function applyReadModel<M extends ThreadModel>(
   let olderFrontier = olderFrontierOf(fresh);
   if (disposition === "replace") {
     turns = mergeHistory([], fragment);
+  } else if (disposition === "delta-merge") {
+    // A delta names only what changed: held rows stay, minus the previous
+    // read's ephemeral flush rows the next read re-delivers. The delta's
+    // window is not a page range and says nothing about older history. Its
+    // changes are the only copy of a row the tab missed live, so they add
+    // rows the held model lacks instead of refreshing held rows alone.
+    turns = withoutEphemeralFlushRows(held.turns);
+    if (changes) {
+      const imageSessionRoute = imageSessionRouteForSession(fresh.imageSessionId ?? fresh.threadId);
+      turns = mergeHistory(turns, wireFragment(changes.turns, changes.items, imageSessionRoute), false, false);
+    }
+    olderCursor = model.olderCursor;
+    olderFrontier = olderFrontierOf(model);
   } else {
     const window = fragmentRange(fragment.items);
     const observed = fresh.servingFacts && historyReplacesWindow(fresh.servingFacts);
@@ -1709,7 +1770,7 @@ export function applyReadModel<M extends ThreadModel>(
   // appliedGeneration/issuedGeneration to advance past what is already
   // held; carrying held's forward (rather than always 0) at least survives
   // a real one arriving from elsewhere (a page response's own snapshot).
-  const identity = fallback ? held : freshHistory;
+  const identity = fallback ? undefined : freshHistory;
   const history: HistoryState = {
     // freshHistory undefined (a caller with no snapshot support, or one
     // hydrated on the legacy branch) has no identity of its own to
@@ -1723,7 +1784,9 @@ export function applyReadModel<M extends ThreadModel>(
     appliedGeneration: held.appliedGeneration,
     issuedGeneration: held.issuedGeneration,
     deferredPages: [],
-    ...(disposition === "merge" && held.replacementScopes ? { replacementScopes: held.replacementScopes } : {}),
+    ...((disposition === "merge" || disposition === "delta-merge") && held.replacementScopes
+      ? { replacementScopes: held.replacementScopes }
+      : {}),
     turns,
   };
   const {
@@ -1805,7 +1868,7 @@ function pageDisposition(held: HistoryState, resp: ThreadTurnsListResponse): Pag
   if (held.invalidatedAtGeneration !== undefined) {
     return identity.incarnation === held.pendingIncarnation ? "defer" : "discard";
   }
-  return identity.length < held.length ? "discard" : "merge";
+  return identity.length < (held.readLength ?? held.length) ? "discard" : "merge";
 }
 
 function mergeVersionedPage<M extends ThreadModel>(

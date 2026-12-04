@@ -713,6 +713,65 @@ test("focus on an attachment's remove button survives image-to-file fallback ins
   expect(document.activeElement).toBe(removeButton);
 });
 
+// The fallback's rewrite is a background continuation of the ingest, so it
+// must not persist this tab's older text over a draft another tab saved while
+// the fallback was preparing. Ownership is the persisted revision identity.
+test("a raster-to-file fallback never overwrites a newer draft another tab saved", async () => {
+  let rejectEncode!: (error: Error) => void;
+  vi.spyOn(ImageEncoding, "encodeImage").mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectEncode = reject;
+      }),
+  );
+  await mountComposer("ref_a");
+  act(() => {
+    pastePngInto(textarea(), "shot.png");
+  });
+  expect(readComposerDraft("ref_a")).toEqual({ text: "[image 1]", skillNames: [] });
+
+  // Tab B holds the same session's draft and saves newer text while Tab A is
+  // still preparing the fallback's bytes.
+  writeComposerDraft("ref_a", { text: "tab B newer", skillNames: [] });
+
+  await act(async () => {
+    rejectEncode(new ImageEncoding.ImageEncodeError("tooLarge", "encoded image exceeds 8 MB limit"));
+    await Promise.resolve();
+  });
+
+  // The tile still becomes a file in this tab, so its marker matches its tile...
+  await waitFor(() => expect(textarea().textContent).toBe("[file 1]"));
+  // ...but the save that rewrite triggers belongs to a draft Tab B now owns.
+  expect(readComposerDraft("ref_a")).toEqual({ text: "tab B newer", skillNames: [] });
+});
+
+// The ownership check must only gate the SAVE: a fallback whose tab still owns
+// the draft still rewrites and persists its marker as a file's.
+test("a raster-to-file fallback persists its rewrite while this tab owns the draft", async () => {
+  let rejectEncode!: (error: Error) => void;
+  vi.spyOn(ImageEncoding, "encodeImage").mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectEncode = reject;
+      }),
+  );
+  await mountComposer("ref_a");
+  act(() => {
+    pastePngInto(textarea(), "shot.png");
+  });
+
+  await act(async () => {
+    rejectEncode(new ImageEncoding.ImageEncodeError("tooLarge", "encoded image exceeds 8 MB limit"));
+    await Promise.resolve();
+  });
+
+  await waitFor(() => expect(textarea().textContent).toBe("[file 1]"));
+  expect(readComposerDraftSnapshot("ref_a")).toMatchObject({
+    text: "[file 1]",
+    stagedImageRanges: [expect.objectContaining({ kind: "file", marker: 1 })],
+  });
+});
+
 // installFailingDecodeStub mirrors installCanvasStubs but rejects (via
 // Image.onerror) on a microtask, instead of resolving - so a test gets a
 // window between the synchronous marker-insertion and the decode's

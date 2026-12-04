@@ -12,7 +12,7 @@ import { resetThreadsStoreForTests, setMutationStorageForTests } from "../../../
 import { getToasts, pushToast, resetToastStoreForTests } from "../../../widgets/toast/store";
 import { createTestComposerSource } from "../testing/composerSource";
 import { installControlledImageEncoding } from "../testing/imageEncoding";
-import { createAttachmentOperations, useAttachments } from "./attachments/useAttachments";
+import { createAttachmentOperations, type PendingAttachment, useAttachments } from "./attachments/useAttachments";
 import {
   composerDraftStorageKey,
   draftStorageKey,
@@ -53,6 +53,12 @@ function image(name = "source.png", oversized = false) {
   // image on the decode-failure path.
   if (oversized) Object.defineProperty(file, "size", { value: MAX_FILE_BYTES + 1 });
   return file;
+}
+
+/** The tile identities a share staged; settlement matches on these, not on the
+ * marker numbers the composer hands out again after a submitted draft clears. */
+function stagedIdsOf(...items: PendingAttachment[]): Set<string> {
+  return new Set(items.flatMap((item) => item.stagedId ?? []));
 }
 
 test("source restoration retains mixed atom identity and inert prose", () => {
@@ -1637,4 +1643,69 @@ test("settling a recovery resend does not strip typed literal prose when its til
   );
 
   expect(source.getSnapshot().text).toBe("new note mentioning [image 1]");
+});
+
+// The marker counter restarts at 1 once a submitted draft empties the composer,
+// so a marker number names a later tile as readily as the one a pending share
+// staged. #8057: the unrelated send must not release the share's App Group copy.
+test("an unrelated file sent after the marker counter restarts keeps an unsubmitted share's pending copy", async () => {
+  const source = createTestComposerSource("root");
+  const operations = createAttachmentOperations(source.editor, source.attachments);
+  const textFile = (name: string) => new File([new Uint8Array([1, 2, 3])], name, { type: "text/plain" });
+  const ingest = async (...files: File[]) => {
+    act(() => operations.ingestFiles(files, (message) => pushToast("error", message)));
+    await waitFor(() => expect(operations.items.every((item) => !item.pending)).toBe(true));
+    return operations.items;
+  };
+  const send = (items: PendingAttachment[]) => {
+    source.clearSubmittedAttachments(items);
+    return source.settleSubmittedFileShares(items);
+  };
+
+  const [first, second] = await ingest(textFile("first.txt"), textFile("second.txt"));
+  if (!first || !second) throw new Error("missing staged share files");
+  source.acceptFileShare("share-a", "/new", stagedIdsOf(first, second), 2);
+
+  // The person removes the first shared file, then sends the second.
+  act(() => operations.removeItem(first.marker, first.kind));
+  expect(send([second])).toEqual([]);
+
+  // Sending the second emptied the composer, so the next attach reuses the
+  // number the removed file held.
+  const [unrelated] = await ingest(textFile("unrelated.txt"));
+  if (!unrelated) throw new Error("missing unrelated file");
+  expect(unrelated.marker).toBe(first.marker);
+  expect(unrelated.stagedId).not.toBe(first.stagedId);
+
+  expect(send([unrelated])).toEqual([]);
+});
+
+// Mirror: a share whose own tile the launch carries still releases its copy,
+// even when a marker number it never owned is the one the counter handed back.
+test("a share whose own file is sent after the marker counter restarts still releases its copy", async () => {
+  const source = createTestComposerSource("root");
+  const operations = createAttachmentOperations(source.editor, source.attachments);
+  const textFile = (name: string) => new File([new Uint8Array([1, 2, 3])], name, { type: "text/plain" });
+  const ingest = async (...files: File[]) => {
+    act(() => operations.ingestFiles(files, (message) => pushToast("error", message)));
+    await waitFor(() => expect(operations.items.every((item) => !item.pending)).toBe(true));
+    return operations.items;
+  };
+  const send = (items: PendingAttachment[]) => {
+    source.clearSubmittedAttachments(items);
+    return source.settleSubmittedFileShares(items);
+  };
+
+  const [first, second] = await ingest(textFile("first.txt"), textFile("second.txt"));
+  if (!first || !second) throw new Error("missing staged share files");
+  source.acceptFileShare("share-a", "/new", stagedIdsOf(first, second), 2);
+  act(() => operations.removeItem(first.marker, first.kind));
+  expect(send([second])).toEqual([]);
+
+  const [own] = await ingest(textFile("own.txt"));
+  if (!own) throw new Error("missing share file");
+  expect(own.marker).toBe(first.marker);
+  source.acceptFileShare("share-b", "/new", stagedIdsOf(own), 1);
+
+  expect(send([own])).toEqual([{ id: "share-b", path: "/new" }]);
 });

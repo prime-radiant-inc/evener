@@ -2,6 +2,7 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -237,6 +238,72 @@ func TestStripToOutlineSteeringNotifications(t *testing.T) {
 	}
 }
 
+// TestExtractOutlineMetaRecordedWatchDeliveries pins the outline classifier
+// against the daemon's own recorded notification frames: a watch-send delivery
+// and a job-targeted watch that reports the watched job's nonzero exit are
+// watch notifications, while an unwatched failed job and a failed or exhausted
+// delegate report keep their error tone.
+func TestExtractOutlineMetaRecordedWatchDeliveries(t *testing.T) {
+	raw, err := os.ReadFile("../../agent/testdata/notificationwire/steering.json")
+	if err != nil {
+		t.Fatalf("read notification wire fixture: %v", err)
+	}
+	var records []struct {
+		Case string             `json:"case"`
+		Item appwire.ThreadItem `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatalf("decode notification wire fixture: %v", err)
+	}
+	byCase := make(map[string]appwire.ThreadItem, len(records))
+	for _, rec := range records {
+		byCase[rec.Case] = rec.Item
+	}
+	for _, tc := range []struct {
+		name        string
+		wantType    string
+		wantTone    string
+		wantRoutine bool
+	}{
+		{name: "job-watch-send", wantType: "watch", wantTone: "neutral", wantRoutine: true},
+		{name: "job-watch-exit-nonzero", wantType: "watch", wantTone: "neutral", wantRoutine: true},
+		// A failed delivery is a warning on the notification card, and the
+		// outline header must classify it the same way without clearing the
+		// routine flag: only an error tone marks a notification as failed.
+		{name: "job-watch-send-failed", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		{name: "job-watch-output-dropped", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		{name: "job-watch-attach-scan-skipped", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		{name: "job-watch-child-unreachable", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		{name: "job-watch-runaway-dropped", wantType: "watch", wantTone: "warning", wantRoutine: true},
+		// The drain's fallback for an unreachable failed child is a job frame:
+		// its own failed status keeps the error tone and the routine flag
+		// clear, matching the clients' failed outcome.
+		{name: "job-record-child-unreachable-failed", wantType: "job", wantTone: "error", wantRoutine: false},
+		{name: "job-shell-completed", wantType: "job", wantTone: "success", wantRoutine: true},
+		{name: "job-shell-failed", wantType: "job", wantTone: "error", wantRoutine: false},
+		{name: "delegate-failed-unnamed", wantType: "delegate", wantTone: "error", wantRoutine: false},
+		{name: "delegate-exhausted", wantType: "delegate", wantTone: "error", wantRoutine: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item, ok := byCase[tc.name]
+			if !ok {
+				t.Fatalf("fixture %q missing", tc.name)
+			}
+			meta := ExtractOutlineMeta(item)
+			if meta == nil || len(meta.NotificationHeaders) != 1 || meta.RoutineNotification == nil {
+				t.Fatalf("NotificationHeaders/RoutineNotification = %+v", meta)
+			}
+			header := meta.NotificationHeaders[0]
+			if header.Type != tc.wantType || header.Tone != tc.wantTone {
+				t.Fatalf("header = %+v, want type %q tone %q", header, tc.wantType, tc.wantTone)
+			}
+			if *meta.RoutineNotification != tc.wantRoutine {
+				t.Fatalf("RoutineNotification = %v, want %v", *meta.RoutineNotification, tc.wantRoutine)
+			}
+		})
+	}
+}
+
 func TestStripToOutlineCommandArgumentsAndOutput(t *testing.T) {
 	longPath := "/workspace/" + strings.Repeat("deep/", 120) + "file.go"
 	args := `{"file_path":"` + longPath + `","offset":1,"limit":40}`
@@ -313,6 +380,100 @@ func TestStripToOutlineAskUserKeepsLargerArguments(t *testing.T) {
 	q := got.OutlineMeta.AskUser.Questions[0]
 	if q.Header != "Deploy" || q.Question != "Ship it?" || len(q.OptionLabels) != 2 || q.OptionLabels[0] != "Yes" {
 		t.Fatalf("first question = %+v", q)
+	}
+}
+
+func TestStripToOutlineAskUserKeepsMultiSelect(t *testing.T) {
+	questions := []map[string]any{
+		{
+			"header":       "Pick",
+			"question":     "Which ones?",
+			"multi_select": true,
+			"options":      []map[string]string{{"label": "A"}, {"label": "B"}},
+		},
+	}
+	encoded, err := json.Marshal(map[string]any{"questions": questions, "padding": strings.Repeat("p", 17<<10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "ask_user", ArgumentsJSON: string(encoded)}
+	got := StripToOutline(item)
+	if !got.BodyOmitted {
+		t.Fatal("BodyOmitted = false, want true for oversized ask_user arguments")
+	}
+	if got.OutlineMeta == nil || got.OutlineMeta.AskUser == nil || len(got.OutlineMeta.AskUser.Questions) != 1 {
+		t.Fatalf("AskUser meta = %+v", got.OutlineMeta)
+	}
+	q := got.OutlineMeta.AskUser.Questions[0]
+	if !q.MultiSelect {
+		t.Fatalf("MultiSelect = false, want true for %+v", q)
+	}
+	if len(q.OptionLabels) != 2 || q.OptionLabels[0] != "A" {
+		t.Fatalf("option labels = %+v", q.OptionLabels)
+	}
+}
+
+func TestStripToOutlineAskUserNormalizesShorthand(t *testing.T) {
+	args := map[string]any{
+		"header":       "Pick",
+		"question":     "Which ones?",
+		"multi_select": true,
+		"options":      []map[string]string{{"label": "A"}, {"label": "B"}},
+		"padding":      strings.Repeat("p", 17<<10),
+	}
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "ask_user", ArgumentsJSON: string(encoded)}
+	got := StripToOutline(item)
+	if !got.BodyOmitted {
+		t.Fatal("BodyOmitted = false, want true for oversized ask_user arguments")
+	}
+	if got.OutlineMeta == nil || got.OutlineMeta.AskUser == nil || len(got.OutlineMeta.AskUser.Questions) != 1 {
+		t.Fatalf("AskUser meta = %+v, want the shorthand wrapped as one question", got.OutlineMeta)
+	}
+	q := got.OutlineMeta.AskUser.Questions[0]
+	if q.Header != "Pick" || q.Question != "Which ones?" {
+		t.Fatalf("question = %+v", q)
+	}
+	if !q.MultiSelect {
+		t.Fatalf("MultiSelect = false, want true for %+v", q)
+	}
+	if len(q.OptionLabels) != 2 || q.OptionLabels[0] != "A" {
+		t.Fatalf("option labels = %+v", q.OptionLabels)
+	}
+}
+
+func TestStripToOutlineAskUserKeepsOptionDetailsAndReasoning(t *testing.T) {
+	questions := []map[string]any{
+		{
+			"header":        "Pick",
+			"question":      "Which ones?",
+			"multi_select":  true,
+			"why":           "It changes the plan.",
+			"if_unanswered": "Assume A.",
+			"options": []map[string]string{
+				{"label": "A", "detail": "The first option."},
+				{"label": "B", "detail": "The second option."},
+			},
+		},
+	}
+	encoded, err := json.Marshal(map[string]any{"questions": questions, "padding": strings.Repeat("p", 17<<10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "ask_user", ArgumentsJSON: string(encoded)}
+	got := StripToOutline(item)
+	if got.OutlineMeta == nil || got.OutlineMeta.AskUser == nil || len(got.OutlineMeta.AskUser.Questions) != 1 {
+		t.Fatalf("AskUser meta = %+v", got.OutlineMeta)
+	}
+	q := got.OutlineMeta.AskUser.Questions[0]
+	if len(q.OptionDetails) != 2 || q.OptionDetails[0] != "The first option." {
+		t.Fatalf("option details = %+v", q.OptionDetails)
+	}
+	if q.Why != "It changes the plan." || q.IfUnanswered != "Assume A." {
+		t.Fatalf("why = %q, ifUnanswered = %q", q.Why, q.IfUnanswered)
 	}
 }
 
@@ -569,6 +730,59 @@ func TestExtractOutlineMetaListDirCount(t *testing.T) {
 	unfooted := appwire.ThreadItem{Type: "commandExecution", ToolName: "list_dir", ArgumentsJSON: `{"path":"agent"}`, Output: "a.go\nb.go\nc.go"}
 	if meta := ExtractOutlineMeta(unfooted); meta == nil || meta.SummaryDetail != "3 entries" {
 		t.Fatalf("unfooted list_dir meta = %+v, want the listing's own 3 entries", meta)
+	}
+}
+
+// A single-file tool's summary target is a workspace path only when the
+// call's arguments named one. A call whose arguments the daemon could not
+// read leaves the target absent instead of naming the tool, which a client
+// would otherwise offer to open.
+func TestExtractOutlineMetaFileToolTargetOnlyFromArguments(t *testing.T) {
+	cases := []struct {
+		name string
+		tool string
+		args string
+		want string
+	}{
+		{"write_file with truncated arguments", "write_file", `{"file_path":"agent/tr`, ""},
+		{"read_file with no arguments", "read_file", "", ""},
+		{"edit_file with an unreadable patch", "edit_file", `{"patch":"*** Begin Patch\n*** Add File: `, ""},
+		{"write_file whose path is the tool name", "write_file", `{"file_path":"write_file"}`, "write_file"},
+		{"read_file names its file", "read_file", `{"file_path":"agent/tree.go"}`, "agent/tree.go"},
+	}
+	for _, tc := range cases {
+		meta := ExtractOutlineMeta(appwire.ThreadItem{
+			Type:          "commandExecution",
+			ToolName:      tc.tool,
+			ArgumentsJSON: tc.args,
+			Status:        appwire.TurnStatusFailed,
+		})
+		got := ""
+		if meta != nil {
+			got = meta.SummaryTarget
+		}
+		if got != tc.want {
+			t.Fatalf("%s: SummaryTarget = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// An outlined row of a failed file call whose stripped arguments named no
+// file carries no summary target either.
+func TestStripToOutlineFileToolKeepsNoToolNameTarget(t *testing.T) {
+	item := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "write_file",
+		ArgumentsJSON: `{"contents":"` + strings.Repeat("c", 3<<10),
+		Output:        "unexpected end of JSON input",
+		Status:        appwire.TurnStatusFailed,
+	}
+	row := StripToOutline(item)
+	if row.ArgumentsJSON != "" {
+		t.Fatalf("ArgumentsJSON = %q, want the oversized call's arguments stripped", row.ArgumentsJSON)
+	}
+	if row.OutlineMeta != nil && row.OutlineMeta.SummaryTarget != "" {
+		t.Fatalf("SummaryTarget = %q, want no target for a call that named no file", row.OutlineMeta.SummaryTarget)
 	}
 }
 

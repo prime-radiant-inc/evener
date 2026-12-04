@@ -288,6 +288,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	// launch paths (resume's resolved is a historical reconstruction — the
 	// timeout must reflect the Hub's CURRENT config, not the past launch's).
 	req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
+	req.Resolved.DaemonNice = h.Cfg.DaemonNice
 	// A start-time property, assigned here rather than read from launch config:
 	// only a start request can grant it, and the daemon persists it itself.
 	req.Resolved.Manager = req.Manager
@@ -376,6 +377,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	// launch paths (resume's resolved is a historical reconstruction — the
 	// timeout must reflect the Hub's CURRENT config, not the past launch's).
 	req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
+	req.Resolved.DaemonNice = h.Cfg.DaemonNice
 	applyHubAPILogDefault(&req.Resolved, h.Cfg.APILog)
 	req.RunDir = h.RunDir
 	if req.Resolved.Effective.AppReplaySize != nil {
@@ -618,13 +620,20 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	dlog.attach(cmd)
 
 	startedAt := time.Now()
-	if err := cmd.Start(); err != nil {
+	_, err = startDaemonWithNice(req.Resolved.DaemonNice, hubLog, func() (struct{}, int, error) {
+		if err := cmd.Start(); err != nil {
+			return struct{}{}, 0, err
+		}
+		return struct{}{}, cmd.Process.Pid, nil
+	})
+	if err != nil {
 		dlog.close()
 		// Nothing was ever written to it and no session will ever claim it.
 		dlog.removeIfPending()
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
 	preExec = false
+	_, _ = io.WriteString(hubLog, daemonLaunchBanner(cmd.Process.Pid))
 	cleanupProvider := providerConfig.transferToChild()
 	// The child holds its own descriptor from here on.
 	dlog.close()
@@ -788,7 +797,13 @@ func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir st
 			return rendezvous.Entry{}, fmt.Errorf("prepare resume ownership: %w", err)
 		}
 	}
-	child, err := startResumeChild(cmd)
+	child, err := startDaemonWithNice(req.Resolved.DaemonNice, hubLog, func() (resumeChild, int, error) {
+		child, err := startResumeChild(cmd)
+		if err != nil {
+			return resumeChild{}, 0, err
+		}
+		return child, child.pid, nil
+	})
 	if err != nil {
 		dlog.close()
 		dlog.removeIfUncommitted()
@@ -800,6 +815,7 @@ func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir st
 		}
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
+	_, _ = io.WriteString(hubLog, daemonLaunchBanner(child.pid))
 	cleanupProvider := providerConfig.transferToChild()
 	// The child holds its own descriptor from here on.
 	dlog.close()

@@ -135,3 +135,46 @@ func TestRemoteOriginatedRequestStillReadsCachedSnapshotRows(t *testing.T) {
 // errUnexpectedRemoteContact names a remote-hub contact a test asserts must not
 // happen.
 var errUnexpectedRemoteContact = errors.New("unexpected remote contact")
+
+// TestGuardAttachedProvisionSessionRefusalFamilies pins the split between the
+// two bridge-only guards. The running probe keeps its unavailable/
+// unauthenticated shape so a controller's plan reports `probe-failed`; the
+// provisioning verbs refuse a non-bridge caller as invalid parameters naming
+// the method, because that is a caller mistake rather than an unavailable host.
+// Both admit the attach bridge.
+func TestGuardAttachedProvisionSessionRefusalFamilies(t *testing.T) {
+	t.Parallel()
+	nonBridge := []struct{ name, origin string }{
+		{name: "no origin", origin: ""},
+		{name: "another origin", origin: "https://other-hub.example"},
+	}
+
+	for _, tc := range nonBridge {
+		ctx := withHostRoutingOrigin(context.Background(), tc.origin)
+		err := guardAttachedProbeSession(ctx)
+		assertWireCode(t, err, appwire.CodeUnavailable)
+		if !errors.Is(err, errProbeUnauthenticated) {
+			t.Errorf("%s: probe guard = %v, want it to wrap errProbeUnauthenticated", tc.name, err)
+		}
+	}
+	if err := guardAttachedProbeSession(withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge)); err != nil {
+		t.Fatalf("probe guard refused the attach bridge: %v", err)
+	}
+
+	const method = appwire.MethodEvenerHostProvisionInspect
+	for _, tc := range nonBridge {
+		ctx := withHostRoutingOrigin(context.Background(), tc.origin)
+		err := guardAttachedProvisionSession(ctx, method)
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		if errors.Is(err, errProbeUnauthenticated) {
+			t.Errorf("%s: provision guard = %v, want no unauthenticated-probe cause", tc.name, err)
+		}
+		var wire appwire.WireError
+		if errors.As(err, &wire) && !strings.Contains(wire.Message, method) {
+			t.Errorf("%s: provision refusal %q does not name the refused method %q", tc.name, wire.Message, method)
+		}
+	}
+	if err := guardAttachedProvisionSession(withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge), method); err != nil {
+		t.Fatalf("provision guard refused the attach bridge: %v", err)
+	}
+}

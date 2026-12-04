@@ -624,6 +624,10 @@ func cloneLayerView(l *Layer) *Layer {
 	return out
 }
 
+// CloneLayer returns an independently owned deep copy of l, or nil when l is
+// nil. A caller that merges into the result cannot mutate the layer it passed.
+func CloneLayer(l *Layer) *Layer { return cloneLayerView(l) }
+
 // AuthoredProvider returns an independently owned copy of the [providers.<name>]
 // entry authored in providers.toml, if present.
 func (r *Registry) AuthoredProvider(name string) (Provider, bool) {
@@ -697,6 +701,7 @@ func cloneCaps(c Caps) Caps {
 	out.CacheTTL = clonePointer(c.CacheTTL)
 	out.StrictTools = clonePointer(c.StrictTools)
 	out.ToolChoiceForcing = clonePointer(c.ToolChoiceForcing)
+	out.ToolSchemaAnyOfAsOneOf = clonePointer(c.ToolSchemaAnyOfAsOneOf)
 	out.MaxStopSequences = clonePointer(c.MaxStopSequences)
 	out.ImageDetail = clonePointer(c.ImageDetail)
 	out.ResponsesLite = clonePointer(c.ResponsesLite)

@@ -240,7 +240,16 @@ func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.We
 			}
 			thread, err := pastEntryThreadForList(ctx, cfg, entry)
 			if err != nil {
-				return appwire.ThreadListResponse{}, err
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return appwire.ThreadListResponse{}, ctxErr
+				}
+				if _, unresolved := errors.AsType[listOwnershipError](err); !unresolved {
+					return appwire.ThreadListResponse{}, err
+				}
+				// One row whose daemon ancestry no longer resolves must not lose
+				// the page: a saved delegate whose parent was deleted reads as a
+				// read-only row and keeps its place in the roster order.
+				thread.Evener.Capabilities = readablePastCapabilities()
 			}
 			if appThreadMatches(thread, params) {
 				threads = append(threads, thread)

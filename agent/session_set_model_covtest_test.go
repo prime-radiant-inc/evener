@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -30,45 +29,39 @@ func TestValidateModelSwitchMembership_NilClient(t *testing.T) {
 	}
 }
 
-// TestFormatModelAlternatives_Duplicate covers the dedupe branch: a listing
-// that names the same id twice reports it once.
-func TestFormatModelAlternatives_Duplicate(t *testing.T) {
+// TestCappedModelIDs_Duplicate covers the dedupe branch: a listing that names
+// the same id twice reports it once.
+func TestCappedModelIDs_Duplicate(t *testing.T) {
 	t.Parallel()
 	models := []registry.Resolved{
 		{ModelID: "model-a"},
 		{ModelID: "model-a"}, // duplicate
 	}
-	got := formatModelAlternatives(models)
-	if !strings.Contains(got, "model-a") {
-		t.Fatalf("expected model-a in output, got %q", got)
-	}
-	// Should only appear once.
-	if strings.Count(got, "model-a") != 1 {
-		t.Fatalf("expected model-a once, got %q", got)
+	if got := cappedModelIDs(models); len(got) != 1 || got[0] != "model-a" {
+		t.Fatalf("cappedModelIDs = %v, want [model-a]", got)
 	}
 }
 
-// TestFormatModelAlternatives_MoreThanMax covers the truncation branch when
-// there are more than maxModelAlternatives rows.
-func TestFormatModelAlternatives_MoreThanMax(t *testing.T) {
+// TestCappedModelIDs_MoreThanMax covers the truncation branch when there are
+// more than maxModelAlternatives rows.
+func TestCappedModelIDs_MoreThanMax(t *testing.T) {
 	t.Parallel()
 	// Generate more than maxModelAlternatives unique model IDs.
 	models := make([]registry.Resolved, maxModelAlternatives+5)
 	for i := range models {
 		models[i] = registry.Resolved{ModelID: "model-" + string(rune('a'+i%26)) + string(rune('a'+(i/26)%26))}
 	}
-	got := formatModelAlternatives(models)
-	if !strings.Contains(got, "+5 more") {
-		t.Fatalf("expected '+5 more' suffix, got %q", got)
+	got := cappedModelIDs(models)
+	if len(got) != maxModelAlternatives+1 || got[len(got)-1] != "+5 more" {
+		t.Fatalf("cappedModelIDs = %v, want %d ids plus the overflow count", got, maxModelAlternatives)
 	}
 }
 
-// TestFormatModelAlternatives_Empty covers the empty case.
-func TestFormatModelAlternatives_Empty(t *testing.T) {
+// TestCappedModelIDs_Empty covers the empty case.
+func TestCappedModelIDs_Empty(t *testing.T) {
 	t.Parallel()
-	got := formatModelAlternatives(nil)
-	if got != "none" {
-		t.Fatalf("expected 'none', got %q", got)
+	if got := cappedModelIDs(nil); len(got) != 0 {
+		t.Fatalf("cappedModelIDs(nil) = %v, want none", got)
 	}
 }
 

@@ -19,7 +19,6 @@
 // ever touching the surrounding structure - see each slot's own comment.
 
 import {
-  attachmentMarkerKey,
   decideSteerRoute,
   type FileMentionTarget,
   hasForeignHarness,
@@ -86,7 +85,7 @@ import { useAskDockPending } from "./askDockPending";
 import { AttachControl } from "./attachments/AttachControl";
 import { filesFromClipboard } from "./attachments/clipboard";
 import { ImagePickerInput } from "./attachments/ImagePickerInput";
-import { type TextEditor, useAttachments } from "./attachments/useAttachments";
+import { stagedIdsOf, type TextEditor, useAttachments } from "./attachments/useAttachments";
 import { CurrentWork } from "./CurrentWork";
 import styles from "./composer.module.css";
 import { consumeComposerFocus, requestComposerFocus, useComposerFocusRequest } from "./composerFocus";
@@ -587,10 +586,11 @@ function ComposerWithSubmission({
         return { text: textRef.current, cursor, selection };
       },
       write: (nextText, cursor, editSource, splice, restoredMentions) => {
-        // Background cleanup changes this editor without claiming a shared
-        // draft that another composer has edited in the meantime. Ownership is
-        // the persisted revision identity, not a tab-local counter: two tabs
-        // share one draft, and the counter cannot see the other tab's write.
+        // A background edit (cleanup, or the raster-to-file rewrite) changes
+        // this editor without claiming a shared draft that another composer has
+        // edited in the meantime. Ownership is the persisted revision identity,
+        // not a tab-local counter: two tabs share one draft, and the counter
+        // cannot see the other tab's write.
         const mayPersist = editSource === undefined || editSource === "edit" || source.ownsDraftRevision();
         writeDraft(nextText, mayPersist, editSource, splice, restoredMentions);
         scheduleCursorRestore(cursor);
@@ -674,14 +674,13 @@ function ComposerWithSubmission({
     }
     if (source.hasAcceptedFileShare(id)) return;
     if (text.trim()) editText(mergeDraftText(textRef.current, text));
-    const stagedKeys = () =>
-      new Set(source.attachments.getState().items.map((item) => attachmentMarkerKey(item.kind, item.marker)));
-    const before = stagedKeys();
+    const stagedIds = () => new Set(stagedIdsOf(source.attachments.getState().items));
+    const before = stagedIds();
     attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"), {
       insertAt: "end",
     });
-    const keys = new Set([...stagedKeys()].filter((key) => !before.has(key)));
-    source.acceptFileShare(id, sharePath, keys, files.length);
+    const ids = new Set([...stagedIds()].filter((stagedId) => !before.has(stagedId)));
+    source.acceptFileShare(id, sharePath, ids, files.length);
   });
 
   const replaceComposerWithGoalDraft = (objective: string): void => {

@@ -2,19 +2,23 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
 import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement } from "react";
+import { type ReactElement, useLayoutEffect } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../motion";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX } from "../../stores/prefs";
+import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX, usePrefsStore } from "../../stores/prefs";
 import { activityClient } from "../../stores/sessionActivityTestUtils";
 import buttonStyles from "../../widgets/button/button.module.css";
 import iconButtonStyles from "../../widgets/iconbutton/iconbutton.module.css";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { ActivitySidebar, OVERVIEW_WIDTH_PROPERTY } from "../activitybar/ActivitySidebar";
-import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
+import {
+  activitySidebarStore,
+  resetActivitySidebarStoreForTests,
+  useActivitySidebarStore,
+} from "../activitybar/activitySidebarStore";
 import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
 import { ClientProvider } from "../clientContext";
 import { NavigationChromeProvider } from "../navigationChrome";
@@ -42,6 +46,21 @@ function jsonResponse(body: unknown): Response {
 
 function render(ui: ReactElement, client = new FakeClient()) {
   return renderUI(<ClientProvider client={client}>{ui}</ClientProvider>);
+}
+
+// Commits in which a docked edge surface is closed by its store but still in
+// the DOM. A reduced-motion hide has no exit to play, so it must remove the
+// surface in the same commit and record nothing. A layout effect runs after the
+// commit's DOM mutations, once per commit, so it sees every committed state
+// even when a later commit removes the surface.
+function ClosedEdgeFrames({ frames }: { frames: string[] }) {
+  const railHidden = usePrefsStore((state) => state.sidebarHidden);
+  const overviewOpen = useActivitySidebarStore((state) => state.open);
+  useLayoutEffect(() => {
+    if (railHidden && screen.queryByRole("complementary", { name: "Sessions" })) frames.push("rail");
+    if (!overviewOpen && screen.queryByTestId("activity-sidebar")) frames.push("overview");
+  });
+  return null;
 }
 
 // motion-dom initializes its prefers-reduced-motion listener once per module
@@ -406,8 +425,10 @@ describe("slide transition", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     setReducedMotionPreference(true);
     prefsStore.getState().setSidebarHidden(true);
+    const closedFrames: string[] = [];
     render(
       <MotionProvider>
+        <ClosedEdgeFrames frames={closedFrames} />
         <RailHost />
       </MotionProvider>,
     );
@@ -418,6 +439,7 @@ describe("slide transition", () => {
 
     act(() => prefsStore.getState().setSidebarHidden(true));
     expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
+    expect(closedFrames).not.toContain("rail");
     expect(warn.mock.calls.every(([msg]) => typeof msg === "string" && msg.includes("reduced-motion-disabled"))).toBe(
       true,
     );
@@ -458,9 +480,11 @@ describe("transient dual-sidebar yield for Overview", () => {
       const client = activityClient();
       connectionStore.getState().connect(client);
       installFocusedScope("remote:owner");
+      const closedFrames: string[] = [];
 
       render(
         <MotionProvider>
+          <ClosedEdgeFrames frames={closedFrames} />
           <RailHost />
           <ActivitySidebar />
         </MotionProvider>,
@@ -492,6 +516,7 @@ describe("transient dual-sidebar yield for Overview", () => {
       // Closing Overview clears railYieldedForOverview and restores the same 360px rail container and scrollTop.
       act(() => activitySidebarStore.getState().close());
       await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+      expect(closedFrames).not.toContain("overview");
       expect(chromeStore.getState().railYieldedForOverview).toBe(false);
       expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
       expect(document.querySelector(`.${railStyles.body}`)).toBe(railBody);

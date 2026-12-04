@@ -122,6 +122,17 @@ test("codec refuses a non-boolean approval flag on a session row", () => {
   expectContentFreeRejection(key, snapshot);
 });
 
+// The Manager role is an optional boolean row fact: a valid one survives into
+// the rendered rows and a non-boolean value is a schema error.
+test("codec keeps the Manager role marker on a session row and refuses a non-boolean", () => {
+  const withManager = (manager: unknown) => snapshotWithSessionField("manager", manager);
+  const rows = materializeSnapshot(key, decodedSnapshot(key, withManager(true))).sessions as Array<
+    Record<string, unknown>
+  >;
+  expect(rows[0]?.manager).toBe(true);
+  expectContentFreeRejection(key, withManager("private-body-value"));
+});
+
 // approval_tool is an identity (at most 1024 UTF-8 bytes) and approval_target a
 // label (at most 512 characters), as the hub bounds them. A value at a bound is
 // kept; past one, or of the wrong type, it is a schema error that names none of
@@ -1741,6 +1752,33 @@ test("codec decodes a catalog-narrowed project read under its catalog scope", ()
     const { catalog: _catalog, ...unnarrowed } = key as ResourceKey & { catalog?: string };
     expect(() =>
       decodeNavigationResponse(unnarrowed as ResourceKey, undefined, snapshotResponse(key, snapshot)),
+    ).toThrow();
+  }
+});
+
+// A recent-activity project read round-trips under its own scope: the key
+// carries the order from the read's params, the codec expects the hub's
+// sort-suffixed scope, and the same snapshot under the default key rejects.
+test("codec decodes a recent-activity project read under its sort scope", () => {
+  for (const params of [
+    { representationVersion: 3, resource: "project", projectKey: "p", sortKey: "lastActivity" },
+    {
+      representationVersion: 3,
+      resource: "project_page",
+      projectKey: "p",
+      tier: "current",
+      offset: 0,
+      limit: 50,
+      sortKey: "lastActivity",
+    },
+  ]) {
+    const key = navigationParamsToResourceKey(params as Parameters<typeof navigationParamsToResourceKey>[0]);
+    expect(navigationViewScope(key)).toMatch(/\/sort\/lastActivity$/);
+    const snapshot = sessionBoundSnapshot(key, 2);
+    expect(decodeNavigationResponse(key, undefined, snapshotResponse(key, snapshot)).status).toBe("snapshot");
+    const { sortKey: _sortKey, ...unsorted } = key as ResourceKey & { sortKey?: string };
+    expect(() =>
+      decodeNavigationResponse(unsorted as ResourceKey, undefined, snapshotResponse(key, snapshot)),
     ).toThrow();
   }
 });

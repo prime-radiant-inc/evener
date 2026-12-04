@@ -65,11 +65,11 @@ export interface ModelSwitchTriggerProps {
    * not editable from this surface, such as a remote host. */
   onOpenConnection?: () => void;
   /** Changes when the caller learns its model list has newer data for the
-   * same scope (the hub announced a refreshed list on evener/auth/updated).
-   * An open picker then reloads in place: it keeps showing its list while
-   * the new one loads, swaps it in when it lands, and keeps the old one if
-   * the reload fails. A loader change that comes with a new key is the same
-   * kind of reload, not a scope change. */
+   * same scope (the hub announced a refreshed list on evener/auth/updated),
+   * or its owning source's availability moved. An open picker then reloads
+   * in place: it keeps showing its list while the new one loads, swaps it in
+   * when it lands, and keeps the old one if the reload fails. A loader change
+   * that comes with a new key is the same kind of reload, not a scope change. */
   refreshKey?: unknown;
   disabled?: boolean;
   /** Stretch the trigger's slot box across what it was given instead of
@@ -81,6 +81,12 @@ export interface ModelSwitchTriggerProps {
    * truncate instead of reserving the model id's full width and widening the
    * row. Default false. */
   shrink?: boolean;
+  /** The hub that OWNS this catalog is known unreachable (the caller's live
+   * source state says so) while the caller's own connection stays up. The rows
+   * on hand are that hub's snapshot, and a pick cannot reach it: the panel says
+   * so and offers its retry instead of rows. Clearing it reloads, so a hub that
+   * comes back is current again without reopening. */
+  sourceUnavailable?: boolean;
   /** Visually-hidden action suffix for the trigger's accessible name. */
   actionLabel?: string;
   "data-testid"?: string;
@@ -98,6 +104,10 @@ const CLASS = {
   sheetBody: requireClass(styles.sheetBody, "modelswitch.module.css", "sheetBody"),
 };
 
+// The session's own hub is away while this controller is not: the catalog in
+// hand is that hub's snapshot, and a pick has nowhere to land until it returns.
+const SOURCE_UNAVAILABLE_NOTICE = "This session's hub is offline, so its models can't be changed right now.";
+
 export function ModelSwitchTrigger({
   label,
   value,
@@ -108,6 +118,7 @@ export function ModelSwitchTrigger({
   disabled = false,
   fill = false,
   shrink = false,
+  sourceUnavailable = false,
   actionLabel = "change model",
   "data-testid": testId,
   valueTestId,
@@ -197,21 +208,28 @@ export function ModelSwitchTrigger({
   // on screen only once a load has settled without an error: while a full
   // load runs, or after one failed, there is nothing for a reload to keep.
   const listShown = catalog !== null && !loading && error === null;
+  // A withheld list is not on screen either: while the owning source is
+  // unavailable the panel shows the notice, so the source's return must be a
+  // full read. If that read fails, the picker reports it with Retry instead of
+  // restoring rows a pick could not have landed.
+  const wasSourceUnavailable = useRef(sourceUnavailable);
   useEffect(() => {
+    const restored = wasSourceUnavailable.current && !sourceUnavailable;
+    wasSourceUnavailable.current = sourceUnavailable;
     const refreshed = refreshKey !== loadedRefreshKeyRef.current;
-    if (loadCatalog === loadedLoaderRef.current && !refreshed) return;
+    if (loadCatalog === loadedLoaderRef.current && !refreshed && !restored) return;
     loadedLoaderRef.current = loadCatalog;
     loadedRefreshKeyRef.current = refreshKey;
     loadGenerationRef.current += 1;
     if (!open) return;
-    if (refreshed && listShown) {
+    if (refreshed && listShown && !restored) {
       void startLoad(loadGenerationRef.current, loadCatalog, true, true);
     } else {
       // Newer data still bypasses the caller's cache when there is no list
       // to keep; a scope change alone reads through it.
-      void startLoad(loadGenerationRef.current, loadCatalog, refreshed || undefined);
+      void startLoad(loadGenerationRef.current, loadCatalog, refreshed || restored || undefined);
     }
-  }, [loadCatalog, refreshKey, open, listShown, startLoad]);
+  }, [loadCatalog, refreshKey, open, listShown, startLoad, sourceUnavailable]);
   function closePicker(): void {
     setOpen(false);
     if (!isMobile) triggerRef.current?.focus();
@@ -240,17 +258,24 @@ export function ModelSwitchTrigger({
     onOpenConnection?.();
   }
 
+  // The owning hub's absence outranks whatever the read on hand says: the rows
+  // it would show belong to a hub a pick cannot reach, and the absence is a
+  // live fact rather than a failed load, so it is reported without waiting for
+  // one (and while a read it started is still out).
   const recoveryAvailable =
-    !loading &&
-    (error !== null ||
-      (catalog?.diagnostics?.length ?? 0) > 0 ||
-      (catalog !== null && catalog.models.length === 0 && catalog.recent.length === 0));
+    sourceUnavailable ||
+    (!loading &&
+      (error !== null ||
+        (catalog?.diagnostics?.length ?? 0) > 0 ||
+        (catalog !== null && catalog.models.length === 0 && catalog.recent.length === 0)));
   const panel = (
     <>
       <ModelCatalogPanel
-        loading={loading}
-        error={error}
-        catalog={catalog}
+        loading={loading && !sourceUnavailable}
+        error={sourceUnavailable ? SOURCE_UNAVAILABLE_NOTICE : error}
+        // Only the rows on screen are choices: the panel's Enter path searches
+        // the catalog it is given, so a hidden list must not arrive as one.
+        catalog={sourceUnavailable || !listShown ? null : catalog}
         value={value}
         onPick={handlePick}
         variant={isMobile ? "sheet" : "default"}

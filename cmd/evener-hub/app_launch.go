@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -250,7 +252,23 @@ func (c *hubLaunchController) SetLayer(ctx context.Context, params appwire.Launc
 			return appwire.LaunchConfigResolved{}, appwire.InvalidParams(fmt.Sprintf("env key %q looks like a credential; route through evener/auth/apiKey/set", k))
 		}
 	}
-	if err := launchconfig.SaveLayer(path, layer); err != nil {
+	// The global layer may be a dotfiles-managed symlink. Saving through the
+	// link replaces it with a plain file and leaves the dotfiles copy stale, so
+	// the write follows the link to its target. A path with nothing at the end
+	// of it stays put so a first save creates the file the config root names,
+	// and a link that is present but unresolvable (a loop) is refused rather
+	// than clobbered.
+	savePath := path
+	if params.Layer == "global" {
+		resolved, resolveErr := filepath.EvalSymlinks(path)
+		switch {
+		case resolveErr == nil:
+			savePath = resolved
+		case !errors.Is(resolveErr, fs.ErrNotExist):
+			return appwire.LaunchConfigResolved{}, savedWrite(fmt.Errorf("launchconfig: resolve %s: %w", path, resolveErr))
+		}
+	}
+	if err := launchconfig.SaveLayer(savePath, layer); err != nil {
 		return appwire.LaunchConfigResolved{}, savedWrite(err)
 	}
 	// The layer is on disk from here on, so every later failure is an applied

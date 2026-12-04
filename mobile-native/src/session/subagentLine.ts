@@ -2,7 +2,13 @@
 // title, its state and how long it has been in it ("failed · 6m"), and the
 // latest activity beneath, which reads the same as in the Agents list.
 // Pure: the row re-renders with the transcript, so no clock of its own.
-import { compactDuration, delegateEndingText, delegateTiming, type EvenerDelegateInfo } from "@evener/appwire-client";
+import {
+	compactDuration,
+	delegateEndingText,
+	delegateTiming,
+	statedIntentOf,
+	type EvenerDelegateInfo,
+} from "@evener/appwire-client";
 import { endedInStop, runningSubagentCount, subagentState } from "../subagents/subagentModel";
 import { hubTime, subagentQuietLine, waitingOnSubagents } from "@evener/appwire-client/state/navigation";
 import type { TimelineRow } from "../timeline";
@@ -44,11 +50,11 @@ function stateFromRow(row: Activity): SubagentLine["state"] {
  * first line. Undefined when it has neither. */
 export function delegateTitle(delegate: EvenerDelegateInfo | undefined): string | undefined {
 	const task = delegate?.task?.split("\n")[0]?.trim();
-	return delegate?.description?.trim() || task || undefined;
+	return statedIntentOf(delegate) || task;
 }
 
 function titleOf(row: Activity, delegate: EvenerDelegateInfo | undefined): string {
-	return delegateTitle(delegate) || row.detail.description?.trim() || "Subagent";
+	return delegateTitle(delegate) || (statedIntentOf(row.detail) ?? "Subagent");
 }
 
 export function subagentLine(

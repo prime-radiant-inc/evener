@@ -1,4 +1,4 @@
-import { useEntityViews } from "../../../transcriptDisplay/entityViews";
+import { useEntityOwnerRef, useEntityViews } from "../../../transcriptDisplay/entityViews";
 // ToolCallItem is the item renderer for tool-call items - the wire's
 // "commandExecution" ThreadItem.type (internal/appprojector/
 // appwire_projection.go). It dispatches into the tool-renderer registry
@@ -8,7 +8,8 @@ import { useEntityViews } from "../../../transcriptDisplay/entityViews";
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 import { hasErrorText, isExitOnly, parseArgs, scopedDisclosureId, str, toolExitCode } from "@evener/appwire-client";
-import { memo, useId, useLayoutEffect, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useState } from "react";
+import { layerHydratedItem } from "../../../stores/bodyHydrator";
 import { useThreadsStore } from "../../../stores/threads";
 import {
   disclosureScopeForSession,
@@ -28,11 +29,12 @@ import {
   holdsNeedle,
   toolCallTexts,
 } from "../find/toolCallHits";
+import { useBodyHydration, useBodyHydratorRevision } from "./bodyHydration";
 import { clipCodePoints } from "./clipCodePoints";
-import { FileOpenBesideButton, fileDocParams } from "./fileOpenBeside";
+import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
 import { OpenTranscriptButton } from "./openTranscript";
-import { statedIntentOf, ToolRow } from "./ToolRow";
+import { statedIntentOf, ToolBodyPlaceholder, ToolRow } from "./ToolRow";
 import styles from "./toolcallitem.module.css";
 import { type ToolRendererDescriptor, toolCallFailed, toolRendererFor } from "./toolRenderers";
 import { rowFromDelegateItem } from "./tools/subagentModule";
@@ -149,8 +151,9 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
   const descriptor = toolRendererFor(item.toolName ?? "");
   const Body = descriptor.body;
   const entities = useEntityViews();
+  const entityOwner = useEntityOwnerRef() ?? sessionRef;
   const isDelegate = item.toolName === "delegate";
-  const delegateState = isDelegate ? delegateStableState(item, live, sessionRef, thread, entities) : undefined;
+  const delegateState = isDelegate ? delegateStableState(item, live, entityOwner, thread, entities) : undefined;
   const delegateStatus =
     isDelegate && delegateState !== undefined && delegateState.kind !== "unknown" ? (
       <StatusDot state={DELEGATE_STATUS[delegateState.kind].cadence} />
@@ -168,29 +171,18 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
     upsertSubagentRow(delegateScopeKey, { rowKey, ...row }, migrateFromRowKey);
   }, [delegateScopeKey, isDelegate, item, live]);
 
-  // A file-referencing tool (read_file/edit_file/write_file) exposes the file it
-  // touches via descriptor.openBesidePath; ToolCallItem turns that into an "open
-  // beside" control in the row's summary (floor §3.7). fileDocParams (the same
-  // presence check FileOpenBesideButton applies internally, kept there too as
-  // defense-in-depth) is hoisted HERE: ToolRow must never see a truthy
-  // trailing/trailingAfter for a path the button will end up rendering nothing
-  // for, or it builds a dead anchor-split wrapper for every out-of-cwd row
-  // (kata ledger #96).
+  // Bind the referenced path once for both the row gate and the control, so
+  // ToolRow never sees a trailing anchor for a control that renders nothing.
   const openBesidePath = descriptor.openBesidePath?.(item);
-  // cwd is snapshot-only ThreadModel state (fileOpenBeside.tsx's DECISION B),
-  // stable for the pane's life. ONE by-ref subscription serves both readers:
-  // the open-beside presence check just below, and summary()'s
-  // ToolSummaryContext further down, which shell's own descriptor uses to
-  // strip a redundant "cd <cwd> && " prefix from its summary.
+  // Snapshot-only ThreadModel state; one by-ref subscription serves binding and summary().
   const cwd = thread?.cwd;
-  const canOpenBeside = fileDocParams(openBesidePath, sessionRef, cwd) !== undefined;
-  // The openBesidePath re-check is what fileDocParams already required to
-  // return a value; stating it here narrows the type instead of asserting it,
-  // so the button's absPath needs no cast.
+  const served = { artifactsDir: thread?.artifactsDir, scratchDir: thread?.scratchDir };
+  const openBesideReference = fileBesideReference(openBesidePath, cwd, served);
   const openBesideButton =
-    canOpenBeside && openBesidePath !== undefined && sessionRef !== undefined ? (
-      <FileOpenBesideButton absPath={openBesidePath} sessionRef={sessionRef} cwd={cwd} />
+    openBesideReference !== undefined && sessionRef !== undefined ? (
+      <FileOpenBesideButton reference={openBesideReference} sessionRef={sessionRef} />
     ) : null;
+  const canOpenBeside = openBesideButton !== null;
   // read_file (openBesideInline) quotes its path verbatim inside the summary,
   // so the control rides INLINE between the file name and the line range
   // rather than at the end of the line; openBesideInline hands ToolRow the
@@ -324,6 +316,25 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
     disclosureFallback,
     descriptor.foldByDefault ? { ignoreBaseline: true } : undefined,
   );
+  // An outlined row has identity and collapsed-row metadata only. Opening its
+  // disclosure is a demand for the body: pin it against eviction, ask as a
+  // high-priority disclosure read, and render the house placeholder until the
+  // body arrives. A collapsed row never asks.
+  const hydrator = useBodyHydration();
+  useBodyHydratorRevision(hydrator);
+  const omittedBody = item.bodyOmitted === true;
+  const hydratedItem = layerHydratedItem(item, hydrator);
+  const hydrating = expanded && omittedBody && hydrator?.bodyFor(item) === undefined;
+  // An outlined delegate already names its child, so the card can mount and
+  // watch immediately; only the receipt text still needs the fetch.
+  const outlinedDelegate = item.outlineMeta?.delegate?.delegateId !== undefined;
+  const disclosureTranscriptKey = item.transcriptKey;
+  useEffect(() => {
+    if (hydrator === undefined || !expanded || disclosureTranscriptKey === undefined) return;
+    hydrator.pin("disclosure", disclosureTranscriptKey);
+    if (omittedBody) hydrator.requestItems([item], "disclosure", true);
+    return () => hydrator.unpin("disclosure", disclosureTranscriptKey);
+  }, [hydrator, expanded, omittedBody, disclosureTranscriptKey, item]);
 
   // The descriptor's statusLine hook renders the row's standalone status
   // line in the slot below the summary; the delegate descriptor is the one
@@ -496,9 +507,15 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
           open, and a collapsed row costs nothing to render. */}
       {expanded && (
         <div id={bodyId} className={CLASS.body} data-testid="tool-call-body">
-          {showErrorText && <div className={CLASS.error}>{item.error}</div>}
-          {Body && <Body item={item} live={live} sessionRef={sessionRef} cwd={cwd} />}
-          <ImageGallery images={item.outputImages} size={descriptor.outputImageSize} />
+          {hydrating && !outlinedDelegate ? (
+            <ToolBodyPlaceholder />
+          ) : (
+            <>
+              {showErrorText && <div className={CLASS.error}>{hydratedItem.error}</div>}
+              {Body && <Body item={hydratedItem} live={live} sessionRef={sessionRef} cwd={cwd} />}
+              <ImageGallery images={hydratedItem.outputImages} size={descriptor.outputImageSize} />
+            </>
+          )}
         </div>
       )}
     </div>

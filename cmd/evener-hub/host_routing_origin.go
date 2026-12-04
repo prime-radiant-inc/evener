@@ -88,6 +88,30 @@ func guardControllerLocalHosts(ctx context.Context) error {
 	return refuseRemoteOrigin(ctx, "manage this hub's hosts")
 }
 
+// requireBridgeOrigin reports whether ctx carries the attach bridge's marker
+// and returns the origin it read. The marker is the one cooperative signal
+// every bridge-only method checks.
+func requireBridgeOrigin(ctx context.Context) (string, bool) {
+	origin := hostRoutingOrigin(ctx)
+	return origin, origin == hostRoutingOriginBridge
+}
+
+// guardBridgeOnly admits a request only when it carries the attach bridge's
+// origin and refuses every other caller through refuse, which receives the
+// reason the caller may not proceed. A browser or local request (no origin)
+// and any other remote origin are both refused; the reason names the origin
+// when there is one.
+func guardBridgeOnly(ctx context.Context, refuse func(reason string) error) error {
+	origin, ok := requireBridgeOrigin(ctx)
+	if ok {
+		return nil
+	}
+	if origin == "" {
+		return refuse("this method is served only over an attached controller session, never to a browser or local request")
+	}
+	return refuse(fmt.Sprintf("a request with origin %q is not the attached controller session this method serves", origin))
+}
+
 // guardAttachedProbeSession is the one direction-scoped exception to the
 // controller-local rule (deploy pipeline 08b §10): evener/host/running is
 // admitted only over the attached controller session, so the request must carry
@@ -100,14 +124,20 @@ func guardControllerLocalHosts(ctx context.Context) error {
 // message names the unauthenticated probe so the controller's plan reports it
 // as `probe-failed` rather than as a host that is down.
 func guardAttachedProbeSession(ctx context.Context) error {
-	switch origin := hostRoutingOrigin(ctx); origin {
-	case hostRoutingOriginBridge:
-		return nil
-	case "":
-		return wireRefusal(appwire.Unavailable, fmt.Errorf("%w: this method is served only over an attached controller session, never to a browser or local request", errProbeUnauthenticated))
-	default:
-		return wireRefusal(appwire.Unavailable, fmt.Errorf("%w: a request with origin %q is not the attached controller session this method serves", errProbeUnauthenticated, origin))
-	}
+	return guardBridgeOnly(ctx, func(reason string) error {
+		return wireRefusal(appwire.Unavailable, fmt.Errorf("%w: %s", errProbeUnauthenticated, reason))
+	})
+}
+
+// guardAttachedProvisionSession admits evener/host/provision/inspect and
+// evener/host/provision/applyConfig only over the attached controller session.
+// Unlike the running probe it refuses typed InvalidParams naming the method,
+// because a provisioning request that is not over the bridge is a caller
+// problem rather than an unavailable host.
+func guardAttachedProvisionSession(ctx context.Context, method string) error {
+	return guardBridgeOnly(ctx, func(reason string) error {
+		return appwire.InvalidParams(method + ": " + reason)
+	})
 }
 
 // errProbeUnauthenticated is guardAttachedProbeSession's refusal.

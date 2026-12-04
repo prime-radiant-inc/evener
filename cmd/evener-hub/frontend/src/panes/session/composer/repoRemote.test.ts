@@ -14,6 +14,7 @@ test("scp-like, ssh:// and https spellings resolve to the same repo page", () =>
   };
   expect(parseRepoRemote("git@github.com:owner/repo.git")).toEqual(want);
   expect(parseRepoRemote("ssh://git@github.com/owner/repo.git")).toEqual(want);
+  expect(parseRepoRemote("ssh://git@github.com:22/owner/repo.git")).toEqual(want);
   expect(parseRepoRemote("https://github.com/owner/repo.git")).toEqual(want);
 });
 

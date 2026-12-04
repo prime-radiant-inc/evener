@@ -112,7 +112,7 @@ func navigationReadKeyWithFields(params appwire.NavigationReadParams, fields map
 		}
 		return navigationResourceKey{Kind: kind, Offset: offset, Limit: limit}, nil
 	case "project":
-		if err := rejectNavigationReadFields(params, fields, "projectKey", "catalog"); err != nil {
+		if err := rejectNavigationReadFields(params, fields, "projectKey", "catalog", "sortKey"); err != nil {
 			return navigationResourceKey{}, err
 		}
 		if err := validateNavigationIdentity("project key", params.ProjectKey, false); err != nil {
@@ -122,15 +122,23 @@ func navigationReadKeyWithFields(params appwire.NavigationReadParams, fields map
 		if err != nil {
 			return navigationResourceKey{}, err
 		}
-		return navigationResourceKey{Kind: navigationResourceProject, ProjectKey: params.ProjectKey, Catalog: catalog}, nil
+		sortKey, err := parseNavigationProjectSortKey(params.SortKey)
+		if err != nil {
+			return navigationResourceKey{}, err
+		}
+		return navigationResourceKey{Kind: navigationResourceProject, ProjectKey: params.ProjectKey, Catalog: catalog, SortKey: sortKey}, nil
 	case "project_page":
-		if err := rejectNavigationReadFields(params, fields, "projectKey", "tier", "catalog"); err != nil {
+		if err := rejectNavigationReadFields(params, fields, "projectKey", "tier", "catalog", "sortKey"); err != nil {
 			return navigationResourceKey{}, err
 		}
 		if err := validateNavigationIdentity("project key", params.ProjectKey, false); err != nil {
 			return navigationResourceKey{}, err
 		}
 		catalog, err := parseOptionalNavigationCatalog(params.Catalog)
+		if err != nil {
+			return navigationResourceKey{}, err
+		}
+		sortKey, err := parseNavigationProjectSortKey(params.SortKey)
 		if err != nil {
 			return navigationResourceKey{}, err
 		}
@@ -141,7 +149,7 @@ func navigationReadKeyWithFields(params appwire.NavigationReadParams, fields map
 		if err != nil {
 			return navigationResourceKey{}, err
 		}
-		return navigationResourceKey{Kind: navigationResourceProjectPage, ProjectKey: params.ProjectKey, Catalog: catalog, Tier: params.Tier, Offset: offset, Limit: limit}, nil
+		return navigationResourceKey{Kind: navigationResourceProjectPage, ProjectKey: params.ProjectKey, Catalog: catalog, Tier: params.Tier, Offset: offset, Limit: limit, SortKey: sortKey}, nil
 	case "location":
 		if err := rejectNavigationReadFields(params, fields, "ref"); err != nil {
 			return navigationResourceKey{}, err
@@ -166,6 +174,7 @@ var navigationReadParamNames = map[string]struct{}{
 	"ref":                   {},
 	"offset":                {},
 	"limit":                 {},
+	"sortKey":               {},
 	"etag":                  {},
 	"representationVersion": {},
 	"base":                  {},
@@ -208,6 +217,7 @@ func rejectNavigationReadFields(params appwire.NavigationReadParams, fields map[
 		{name: "projectKey", value: params.ProjectKey},
 		{name: "tier", value: params.Tier},
 		{name: "ref", value: params.Ref},
+		{name: "sortKey", value: params.SortKey},
 	}
 	for _, field := range values {
 		fieldPresent := field.value != ""
@@ -226,6 +236,21 @@ func rejectNavigationReadFields(params appwire.NavigationReadParams, fields map[
 
 func navigationReadFieldAllowed(name string, allowed []string) bool {
 	return slices.Contains(allowed, name)
+}
+
+// parseNavigationProjectSortKey canonicalizes a project read's sortKey: the
+// default "createdAt" is the empty key, so the default path keeps its wire
+// identity, and only "lastActivity" is distinct. Any other value is rejected
+// rather than silently reading as the default order.
+func parseNavigationProjectSortKey(value string) (string, error) {
+	switch value {
+	case "", "createdAt":
+		return "", nil
+	case "lastActivity":
+		return value, nil
+	default:
+		return "", fmt.Errorf("invalid project sort key %q", value)
+	}
 }
 
 func navigationReadResourceIsPaged(resource string) bool {

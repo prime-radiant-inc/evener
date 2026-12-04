@@ -12,8 +12,8 @@
 //
 // This store reads connectionStore's current client at call time and subscribes
 // to connection readiness solely to reconcile a dropped `evener/upgrade`
-// response (`installReconcile`) once the WebSocket reconnects — one shared
-// owner for both Settings -> Hub -> Updates and Settings -> Hosts.
+// response (`installReconcile`) once the WebSocket reconnects for Settings ->
+// Hub -> Updates.
 
 import {
   createHubUpdateController,

@@ -15,14 +15,15 @@
 // model's profile for free.
 
 import type { ThreadModel } from "@evener/appwire-client";
-import { hostIdOf, sessionActionError } from "@evener/appwire-client";
-import { useCallback, useEffect, useState } from "react";
+import { hostIdOf, isLocalHost, sessionActionError } from "@evener/appwire-client";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { onConnectionNotification } from "../../../stores/connection";
 import { modelCatalogUpdatedHost, threadsStore } from "../../../stores/threads";
 import { type ModelCatalog, type ModelCatalogEntry, useToasts } from "../../../widgets";
 import { modelListToCatalog } from "../../../widgets/modelCatalog/catalogClient";
 import { ModelSwitchTrigger } from "./ModelSwitchTrigger";
 import { modelIdentity, modelLabel } from "./statusFormat";
+import { useSessionHost } from "./useSessionHost";
 
 export interface ModelSwitchProps {
   sessionRef: string;
@@ -57,17 +58,45 @@ export function ModelSwitch({ sessionRef, model, shrink = false }: ModelSwitchPr
   const currentModelIdentity = modelIdentity(model);
 
   const host = hostIdOf(sessionRef);
+  // The catalog belongs to the session's own hub, and the manifest's live
+  // source state is the app's one answer for whether a remote hub can be
+  // reached (the details pane and the rail read the same). A session on this
+  // controller's own hub keeps its cache behavior untouched: `isLocalHost`
+  // gates the whole unavailable path, so a local picker never revalidates.
+  const owningSource = useSessionHost(sessionRef);
+  const sourceUnavailable = !isLocalHost(host) && owningSource?.online === false;
+  // An outage makes the snapshot in hand doubtful: the hub may have restarted
+  // with a different catalog. Latch its return so the next read bypasses the
+  // cache once, then normal caching resumes. An open picker's own recovery
+  // reload settles the latch immediately; a shut one keeps it until it opens.
+  const wasSourceUnavailable = useRef(sourceUnavailable);
+  const revalidateNextRead = useRef(false);
+  useEffect(() => {
+    if (wasSourceUnavailable.current && !sourceUnavailable) revalidateNextRead.current = true;
+    wasSourceUnavailable.current = sourceUnavailable;
+  }, [sourceUnavailable]);
   const loadCatalog = useCallback(
     async (refresh?: boolean): Promise<ModelCatalog> => {
-      return modelListToCatalog(await threadsStore.getState().listModels(host, refresh));
+      // A refresh bypasses the caller's cache anyway, so it settles the
+      // post-outage doubt too.
+      const revalidate = refresh === true || revalidateNextRead.current;
+      revalidateNextRead.current = false;
+      return modelListToCatalog(
+        // An unreachable owner's cached list is that hub's snapshot: it is
+        // still the right hub's, but trusting it would offer rows a pick
+        // cannot reach, so the open reads through it instead.
+        await threadsStore.getState().listModels(host, revalidate || sourceUnavailable),
+      );
     },
-    [host],
+    [host, sourceUnavailable],
   );
 
   // The hub announces a refreshed model list on evener/auth/updated (it serves
   // a stale list at once and refreshes it behind the request), so an open
   // picker re-reads it in place rather than showing the old list until it is
-  // reopened.
+  // reopened. The owning source's availability rides the same key: a peer
+  // returning is new evidence for an open picker, which then reloads (from the
+  // wire, not the snapshot) and offers its rows again.
   const [modelsRevision, setModelsRevision] = useState(0);
   useEffect(
     () =>
@@ -92,7 +121,8 @@ export function ModelSwitch({ sessionRef, model, shrink = false }: ModelSwitchPr
       value={currentModelIdentity}
       disabled={disabled}
       loadCatalog={loadCatalog}
-      refreshKey={modelsRevision}
+      refreshKey={`${modelsRevision}:${sourceUnavailable ? "offline" : "online"}`}
+      sourceUnavailable={sourceUnavailable}
       onPick={(entry) => void handlePick(entry)}
       shrink={shrink}
       data-testid="model-switch-trigger"

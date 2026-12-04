@@ -6,9 +6,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/daemonprocess"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/internal/daemonprocess"
 )
 
 // TestConfirmedStoppedShutdownHoldsReservationsAcrossFinalChecksAndSuccess

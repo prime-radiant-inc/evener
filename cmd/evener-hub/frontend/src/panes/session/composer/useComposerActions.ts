@@ -681,8 +681,9 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
       }
       clearSubmittedAttachments(submittedAttachments);
       // The staged bytes are now in the durable outbox, so iOS may release the
-      // App Group copy that backed this share. Matching by marker number also
-      // catches an image the decoder fell back to a file at the same number.
+      // App Group copy that backed this share. Matching by the tile's staging
+      // identity also catches an image the decoder fell back to a file, since
+      // the fallback keeps the identity it was staged with.
       for (const share of source.settleSubmittedFileShares(submittedAttachments))
         tellIPhoneHost({ type: "sharePlaced", id: share.id, path: share.path });
       tellIPhoneHost({ type: "haptic", kind: "light" });

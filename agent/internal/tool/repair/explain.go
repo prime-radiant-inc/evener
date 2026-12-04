@@ -720,9 +720,9 @@ func exampleForField(containerSchema map[string]any, field string) string {
 	props := schemaProps(containerSchema)
 	if prop, ok := props[field].(map[string]any); ok {
 		typ := exampleSchemaType(prop["type"])
-		return fmt.Sprintf("{%q: %s}", field, exampleValue(prop, typ))
+		return fmt.Sprintf("{%q: %s}", field, exampleValue(prop, typ, false))
 	}
-	return exampleObject(containerSchema, true)
+	return exampleObject(containerSchema, true, false)
 }
 
 // exampleSchemaType preserves a direct schema type, or selects the only
@@ -1791,8 +1791,15 @@ func requiredList(params map[string]any) []string {
 	return out
 }
 
+// MinimalExample renders the smallest object a schema accepts: its required
+// properties, each at the first value its enum lists or a placeholder for
+// its type, sorted by name.
+func MinimalExample(schema map[string]any) string {
+	return exampleObject(schema, true, true)
+}
+
 func minimalExample(params map[string]any) string {
-	return exampleObject(params, true)
+	return exampleObject(params, true, false)
 }
 
 // exampleObject renders an object schema's required properties as
@@ -1805,7 +1812,7 @@ func minimalExample(params map[string]any) string {
 // way, and asStringSlice returns such a slice as-is), so sorting in place
 // would corrupt the shared schema for every later message and every
 // registry clone that shares it.
-func exampleObject(schema map[string]any, expandNested bool) string {
+func exampleObject(schema map[string]any, expandNested, preferEnum bool) string {
 	props := schemaProps(schema)
 	req := append([]string(nil), asStringSlice(schema["required"])...)
 	sort.Strings(req)
@@ -1818,7 +1825,7 @@ func exampleObject(schema map[string]any, expandNested bool) string {
 		}
 		placeholder := examplePlaceholder(typ)
 		if expandNested {
-			placeholder = exampleValue(propSchema, typ)
+			placeholder = exampleValue(propSchema, typ, preferEnum)
 		}
 		parts = append(parts, fmt.Sprintf("%q: %s", name, placeholder))
 	}
@@ -1828,7 +1835,12 @@ func exampleObject(schema map[string]any, expandNested bool) string {
 // exampleValue renders a property's placeholder: examplePlaceholder for
 // scalars, or (for an object property that declares its own required list)
 // the nested shape via exampleObject, one level deep.
-func exampleValue(prop any, typ string) string {
+func exampleValue(prop any, typ string, preferEnum bool) string {
+	if p, ok := prop.(map[string]any); ok && preferEnum {
+		if values := formatEnumValues(p["enum"]); len(values) > 0 {
+			return values[0]
+		}
+	}
 	placeholder := examplePlaceholder(typ)
 	if typ != "object" {
 		return placeholder
@@ -1840,7 +1852,7 @@ func exampleValue(prop any, typ string) string {
 	if len(asStringSlice(p["required"])) == 0 {
 		return placeholder
 	}
-	return exampleObject(p, false)
+	return exampleObject(p, false, preferEnum)
 }
 
 func examplePlaceholder(typ string) string {

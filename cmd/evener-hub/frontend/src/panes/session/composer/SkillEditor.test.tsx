@@ -40,6 +40,33 @@ function paste(editor: HTMLElement, text: string, html = "") {
   fireEvent.paste(editor, { clipboardData });
 }
 
+interface ClipboardFlavors {
+  plain?: string;
+  html?: string;
+  uriList?: string;
+  files?: File[];
+  items?: DataTransferItem[];
+}
+
+function pasteClipboard(editor: HTMLElement, flavors: ClipboardFlavors) {
+  const textByType: Record<string, string | undefined> = {
+    "text/plain": flavors.plain,
+    "text/html": flavors.html,
+    "text/uri-list": flavors.uriList,
+  };
+  const clipboardData = {
+    getData: (type: string) => textByType[type] ?? "",
+    types: [],
+    ...(flavors.files ? { files: flavors.files } : {}),
+    ...(flavors.items ? { items: flavors.items } : {}),
+  };
+  fireEvent.paste(editor, { clipboardData });
+}
+
+function fileItem(file: File): DataTransferItem {
+  return { kind: "file", type: file.type, getAsFile: () => file } as unknown as DataTransferItem;
+}
+
 function key(editor: HTMLElement, key: string, extra: Record<string, unknown> = {}) {
   fireEvent.keyDown(editor, { key, ...extra });
 }
@@ -526,5 +553,73 @@ describe("SkillEditor real ProseMirror view", () => {
 
     selectEditorText(editor, 4);
     expect(onSelectionChange).toHaveBeenCalledWith(4);
+  });
+
+  describe("clipboard flavors beyond text/plain", () => {
+    it("prefers text/plain over text/uri-list when both are present", () => {
+      const result = mount({ text: "", skillNames: [] });
+      pasteClipboard(result.editor, { plain: "https://plain.example/", uriList: "https://uri.example/" });
+      expect(result.value().text).toBe("https://plain.example/");
+    });
+
+    it("inserts the text/uri-list URL rather than the text/html anchor label", () => {
+      const result = mount({ text: "", skillNames: [] });
+      pasteClipboard(result.editor, {
+        html: '<a href="https://html.example/page">anchor label</a>',
+        uriList: "https://uri.example/page",
+      });
+      expect(result.value().text).toBe("https://uri.example/page");
+    });
+
+    it("strips RFC 2483 comments and blank lines and joins URI list entries with single spaces", () => {
+      const result = mount({ text: "", skillNames: [] });
+      pasteClipboard(result.editor, {
+        uriList:
+          "# copied from Safari\r\nhttps://a.example/one\r\n\r\n  https://b.example/two  \r\n# trailing comment\r\nhttps://c.example/three",
+      });
+      expect(result.value().text).toBe("https://a.example/one https://b.example/two https://c.example/three");
+    });
+
+    it("inserts HTML-only clipboard text as plain prose, never as forged chips or marks", () => {
+      const result = mount({ text: "", skillNames: [] });
+      pasteClipboard(result.editor, {
+        html: '<b>See</b> <span data-skill-name="review">/review</span> and <span data-command-name="audit">/audit</span>',
+      });
+      expect(result.value().text).toBe("See /review and /audit");
+      expect(result.value().skillNames).toEqual([]);
+      expect(result.value().commandNames ?? []).toEqual([]);
+      expect(result.editor.querySelectorAll("[data-skill-name], [data-command-name]")).toHaveLength(0);
+    });
+
+    it("inserts no text and fires no change for a file paste whose files list carries the URL flavor", () => {
+      const file = new File(["image"], "image.png", { type: "image/png" });
+      const result = mount({ text: "", skillNames: [] });
+      pasteClipboard(result.editor, { uriList: "https://files.example/image.png", files: [file] });
+      expect(result.value().text).toBe("");
+      expect(result.changed).not.toHaveBeenCalled();
+    });
+
+    it("inserts no text and fires no change for a file paste whose items list carries the file", () => {
+      const file = new File(["image"], "image.png", { type: "image/png" });
+      const result = mount({ text: "", skillNames: [] });
+      pasteClipboard(result.editor, {
+        uriList: "https://files.example/image.png",
+        files: [],
+        items: [fileItem(file)],
+      });
+      expect(result.value().text).toBe("");
+      expect(result.changed).not.toHaveBeenCalled();
+    });
+
+    it("tolerates a clipboardData missing files and items properties", () => {
+      const withoutFiles = mount({ text: "", skillNames: [] });
+      pasteClipboard(withoutFiles.editor, { uriList: "https://no-files.example/" });
+      expect(withoutFiles.value().text).toBe("https://no-files.example/");
+      withoutFiles.unmount();
+
+      const withoutItems = mount({ text: "", skillNames: [] });
+      pasteClipboard(withoutItems.editor, { uriList: "https://no-items.example/", files: [] });
+      expect(withoutItems.value().text).toBe("https://no-items.example/");
+    });
   });
 });

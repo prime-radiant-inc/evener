@@ -1836,10 +1836,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				boundService = service;
 				boundProjected = true;
 				// Frames arriving from here until this read's publish fold into
-				// the held model; a stale-snapshot recovery replaces that model,
-				// so it replays this log onto the replacement. Only the
-				// recovery path consumes it — the merge path keeps the held
-				// model, frames included.
+				// the held model. Both stale-snapshot replacement and a merge
+				// whose live watermark advanced past the read's cut replay this
+				// log onto the admitted read so catch-up rows land without
+				// losing newer live updates.
 				const framesDuringRead: AnyNotification[] = [];
 				rehydrateFrameLog = framesDuringRead;
 				try {
@@ -1847,7 +1847,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					const heldSnapshot = heldHistory?.incarnation
 						? { incarnation: heldHistory.incarnation, length: heldHistory.length }
 						: undefined;
-					const { conversation, changes, hasEarlierItems, hasLaterItems, replacedHeldHistory } =
+					const { conversation, changes, deltaOnly, hasEarlierItems, hasLaterItems, replacedHeldHistory } =
 						await service.readProjection(ref, heldSnapshot);
 					// I1: Suppress stale work — if the binding epoch changed, the store
 					// switched to a different service/ref. Do not commit.
@@ -1935,9 +1935,45 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// later refresh can recover it.
 					// A retry served by saved fallback still cannot replace held content.
 					const replaceHeldHistory = replacedHeldHistory === true && !fallback;
+					// A live history/updated frame arriving while readProjection awaits
+					// local reconciliation can advance held history.length past this
+					// read's cut within the same source identity. Admit the read against
+					// entry's length watermark (keeping live identity/invalidation checks)
+					// and replay post-cut frames from framesDuringRead afterward.
+					const liveAdvancedPastRead =
+						mergesHeldHistory &&
+						!replaceHeldHistory &&
+						!fallback &&
+						heldHistory !== undefined &&
+						currentConvForMerge?.history !== undefined &&
+						conversation.history !== undefined &&
+						currentConvForMerge.history.bootGeneration === heldHistory.bootGeneration &&
+						currentConvForMerge.history.epoch === heldHistory.epoch &&
+						currentConvForMerge.history.incarnation === heldHistory.incarnation &&
+						currentConvForMerge.history.invalidatedAtGeneration === heldHistory.invalidatedAtGeneration &&
+						currentConvForMerge.history.failed === heldHistory.failed &&
+						conversation.history.bootGeneration === heldHistory.bootGeneration &&
+						conversation.history.epoch === heldHistory.epoch &&
+						conversation.history.incarnation === heldHistory.incarnation &&
+						currentConvForMerge.history.length > heldHistory.length &&
+						conversation.history.length < currentConvForMerge.history.length;
+					const admitModel: MobileConversation | null =
+						liveAdvancedPastRead && currentConvForMerge !== null && currentConvForMerge.history !== undefined
+							? (() => {
+									const { readLength: _liveReadLength, ...baseHistory } = currentConvForMerge.history;
+									return {
+										...currentConvForMerge,
+										history: {
+											...baseHistory,
+											length: heldHistory.length,
+											...(heldHistory.readLength === undefined ? {} : { readLength: heldHistory.readLength }),
+										},
+									};
+								})()
+							: currentConvForMerge;
 					let appliedModel: MobileConversation;
-					if (mergesHeldHistory && currentConvForMerge !== null && !replaceHeldHistory) {
-						appliedModel = applyReadModel(currentConvForMerge, conversation, changes);
+					if (mergesHeldHistory && admitModel !== null && !replaceHeldHistory) {
+						appliedModel = applyReadModel(admitModel, conversation, changes, undefined, { deltaOnly });
 					} else {
 						appliedModel = conversation;
 						// A frame that arrived while the recovery read was
@@ -1972,7 +2008,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// or resumeProjected reads the untouched acceptedRehydrate=null
 					// from entry as a failure and tears down a healthy subscription
 					// over a read that merely lost an identity race.
-					if (currentConvForMerge !== null && appliedModel === currentConvForMerge) {
+					if (admitModel !== null && appliedModel === admitModel) {
 						acceptedRehydrate = { generation: gen };
 						// The wire answered but this model declined the read by its own
 						// identity rules: a discarded read never restores canonical
@@ -1993,7 +2029,21 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					if (mergesHeldHistory && currentConvForMerge !== null && !replaceHeldHistory && !fallback) {
 						mergedTurns = stripFieldsOmittedByRead(mergedTurns, conversation.turns);
 					}
-					const merged = withSyncedHistoryTurns({ ...appliedModel, turns: mergedTurns }, mergedTurns);
+					let merged = withSyncedHistoryTurns({ ...appliedModel, turns: mergedTurns }, mergedTurns);
+					if (liveAdvancedPastRead) {
+						const readSnapshotLength = conversation.history?.length ?? 0;
+						for (const frame of framesDuringRead) {
+							if (
+								frame.method === "history/updated" &&
+								frame.params.snapshot.incarnation === heldHistory?.incarnation &&
+								frame.params.snapshot.length <= readSnapshotLength
+							) {
+								continue;
+							}
+							merged = foldNotification(merged, frame);
+						}
+						mergedTurns = [...merged.turns];
+					}
 					// The wire-truth cursor is applyReadModel's own: it already keeps
 					// the held older cursor when the retained history overlaps this
 					// read's window, and takes the fresh read's own cursor otherwise

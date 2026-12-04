@@ -28,9 +28,12 @@
   composes: helpCaption from "../../../../styles/help.module.css";
   /* The why line renders through the Markdown widget, whose root sets its
    * own color and family and would otherwise shadow this host's muted
-   * caption treatment with the reading-surface defaults. */
+   * caption treatment with the reading-surface defaults. A caption line also
+   * opts its h1/h2 out of the document ramp: they compose with this host
+   * like h3, so a model-authored #/## cannot render at page-title size. */
   --markdown-ink: var(--ink-mid);
   --markdown-font: var(--font-sans);
+  --markdown-heading-size: max(1em, var(--font-size-body));
 }
 
 .optionGroup {

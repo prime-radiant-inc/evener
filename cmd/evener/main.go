@@ -414,11 +414,11 @@ func (c subcommandExitError) Error() string { return fmt.Sprintf("exit code %d",
 // points to `evener` and `evener serve`. Reclaiming the session scratch that
 // sessions retained and never came back for belongs to a real process start, so
 // it hangs off these adapters rather than run and runServe themselves, where a
-// test driving either would sweep the developer's own scratch bases. serve takes
-// it as a dependency rather than up front because the workspace to leave alone
-// is the one serve resolves from its own --dir.
+// test driving either would sweep the developer's own scratch bases. Both hand
+// it in as a dependency rather than calling it up front because the workspace to
+// leave alone is the one each entry point resolves from its own --dir.
 func runWithScratchReclaim(ctx context.Context, cfg runConfig) error {
-	startScratchReclaim(cfg.workDir)
+	cfg.reclaimScratch = startScratchReclaim
 	return run(ctx, cfg)
 }
 

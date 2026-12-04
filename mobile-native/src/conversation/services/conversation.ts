@@ -116,6 +116,10 @@ export interface ConversationReadProjection {
 	conversation: MobileConversation;
 	// The store applies out-of-window changes to the older pages it holds.
 	changes?: ThreadReadResponse["changes"];
+	// True when the read carried only changes for the held snapshot: the store
+	// must merge it into the held history, never treat its (absent) window
+	// turns as a replacement.
+	deltaOnly?: boolean;
 	olderCursor: string | null;
 	hasEarlierItems?: boolean;
 	hasLaterItems?: boolean;
@@ -732,6 +736,7 @@ export function createConversationService<ReadLease = unknown>(
 				return {
 					conversation,
 					changes: response.changes,
+					...(response.deltaOnly === true ? { deltaOnly: true } : {}),
 					olderCursor,
 					...(replacedHeldHistory ? { replacedHeldHistory: true } : {}),
 					hasEarlierItems: thread.turns?.some((turn) => turn.hasEarlierItems === true) ?? false,

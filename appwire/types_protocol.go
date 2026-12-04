@@ -298,6 +298,29 @@ const (
 	// methods, and the host's own conditional set does the write. See
 	// HostPushCredentialsParams.
 	MethodEvenerHostPushCredentials = "evener/host/pushCredentials"
+	// MethodEvenerHostProvisionPlan computes the selectable dry run for one
+	// named host: the controller reads its own config and asks the attached
+	// host for its secret-free inventory, then answers what it would add,
+	// skip, or leave alone. See HostProvisionPlanParams.
+	MethodEvenerHostProvisionPlan = "evener/host/provision/plan"
+	// MethodEvenerHostProvisionInspect serves one host's secret-free
+	// provisioning inventory to its controller over the attach bridge:
+	// provider and user-file digests, credential-source summaries, plugin and
+	// marketplace rows, the personal AGENTS.md digest, and the portable global
+	// launch defaults. It admits only the attached controller session. See
+	// HostProvisionInspectResponse.
+	MethodEvenerHostProvisionInspect = "evener/host/provision/inspect"
+	// MethodEvenerHostProvisionApplyConfig merges selected providers.toml
+	// entries, global mcp.json servers, user skills, and user commands into
+	// the host's own configuration under its local locks, returning per-item
+	// results. It admits only the attached controller session. See
+	// HostProvisionApplyConfigParams.
+	MethodEvenerHostProvisionApplyConfig = "evener/host/provision/applyConfig"
+	// MethodEvenerHostProvisionRun starts one durable provisioning run for a
+	// named host: the controller writes a `provision` operation record, then
+	// answers immediately with it while a background worker executes the
+	// selected items. See HostProvisionRunParams.
+	MethodEvenerHostProvisionRun = "evener/host/provision/run"
 	// MethodEvenerSessionImage fetches one image out of the recipient hub's own
 	// local session state (multi-host component 05). The controller's
 	// host-qualified image routes proxy through it when the route id names
@@ -309,6 +332,8 @@ const (
 	// it when the session id names another source, as the image routes do
 	// through MethodEvenerSessionImage. See SessionDocumentParams.
 	MethodEvenerSessionDocument = "evener/session/document"
+	// MethodEvenerSessionDocumentChunk serves one bounded window of a document.
+	MethodEvenerSessionDocumentChunk = "evener/session/documentDownloadChunk"
 )
 
 const (

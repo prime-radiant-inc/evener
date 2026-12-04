@@ -221,13 +221,17 @@ type NavigationQuestion struct {
 
 // NavigationSessionSummary is a bounded session row with compact own-session activity facts.
 type NavigationSessionSummary struct {
-	Ref        string `json:"ref"`
-	HostID     string `json:"host_id"`
-	SessionID  string `json:"session_id"`
-	Title      string `json:"title"`
-	Project    string `json:"project"`
-	State      string `json:"state"`
-	Kind       string `json:"kind"`
+	Ref       string `json:"ref"`
+	HostID    string `json:"host_id"`
+	SessionID string `json:"session_id"`
+	Title     string `json:"title"`
+	Project   string `json:"project"`
+	State     string `json:"state"`
+	Kind      string `json:"kind"`
+	// Manager marks a session started as a Manager: an immutable start-time
+	// property, so a client can mark the role on the row without a metadata
+	// read. Absent on an ordinary session and from an older hub.
+	Manager    bool   `json:"manager,omitempty"`
 	Branch     string `json:"branch,omitempty"`
 	Favorite   bool   `json:"favorite,omitempty"`
 	Rename     bool   `json:"rename,omitempty"`

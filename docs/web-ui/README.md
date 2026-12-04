@@ -51,6 +51,22 @@ Design documentation for the web hub (`cmd/evener-hub`).
   keybinding system). The multi-pane one is still named as source of truth by
   its implementation plan.
 
+## Rail working indicator and row summaries
+
+A rail row spins its StatusDot's `--alive` ring while its turn is active, while
+a background shell job still runs (`running_job_count` above zero, which keeps
+an idle session spinning between turns), or while a top-level row's live tally
+contains a running subagent.
+Failed is red; a pending question, approval, or restart need outranks work and
+shows the amber Needs-you dot, and a warning yields to work unless it also
+carries a question. A Live row's `RailWhy` line names a usage-limit wait, then
+running subagents, running job intent or command. A working row with none of
+those details omits the status text (it can still show a host cue); a Needs-you
+row keeps its attention reason. The idle or ended HoverCard shows `last_message`,
+the opening of the last agent message (including a reply to a background job
+notification), after any question, approval, or failure title.
+[Session activity](../product/session-activity.md) has the full precedence.
+
 ## New session and first-run provider setup
 
 The New session form keeps its working-directory and task drafts while provider
@@ -304,40 +320,42 @@ closes it.
 
 ## Browser transcript cache
 
-The browser loads a session's transcript from the entry-backed repository, which
+The browser loads a session's transcript from the durable outline cache, which
 is the source of truth for what it holds. The server transcript stays
-authoritative, and the [transcript repository](../../cmd/evener-hub/frontend/src/stores/transcriptRepository.ts)
+authoritative, and the [outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
 is the browser's single owner of recorded-history ingestion and persistence; it
-writes keyed item, turn and coverage rows to the existing `evener-session-cache`
-IndexedDB. First foreground opening of a background-only session restores the
-latest 200 bodies; older retained identities remain locally pageable. Within the
-same source revision, the repository remembers the oldest foreground-loaded
-position. Releasing the last foreground reader reclaims ended bodies under the
-existing resident and pending byte budgets, not that loaded boundary. A local
-reopen restores the required range, including complete tool payloads and
-explicit-empty bodies, while accepted newer versions win over the opening cut.
-A second foreground owner shares the established reader without opening again.
+writes the session outline, turn scalars and item bodies to the
+`evener-session-cache` IndexedDB through
+[`IndexedDBTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts).
+A cached outline paints before the confirming read; the hydrator restores the
+bodies its rows need in batches while the read supplies live session fields.
+Older history beyond the cached outline comes from the source. Releasing the
+last foreground reader reclaims ended bodies under the existing resident and
+pending byte budgets. A local reopen restores the required range, including
+complete tool payloads and explicit-empty bodies, while a newer accepted
+version wins over the opening cut. A second foreground owner shares the
+established reader without opening again.
 
 The thread store owns the bounded local-opening hold and automatic source
-recovery. Complete current local coverage needs no activation read; usable
-retained bodies may also avoid a read under the existing authority rules even
-without a cache certificate. Body restoration alone creates no coverage,
-freshness or server cursor. Missing required bodies or metadata that cannot be
-reconstructed from retained history, failed writes and opening deadline expiry
-fall back to source recovery. An established view, whose last accepted local
-open still holds with no invalidation since, restores on remount without that
-deadline: the local restore keeps waiting, and only a genuinely stalled
-storage read settles the opening early. A settled stall keeps the loaded
-range only while its required bodies stay resident; a view whose release
-reclaimed them hands the open to source recovery, so the display recovers
-even though storage never answered. The late result of a settled stall acts
-only while its opening still owns the route, a live pane and the newest
-opening: it republishes the range when usable and falls back to source
-recovery when it cannot restore the required range, merging into whatever
-the repository published in the meantime — local older pages and accepted
-updates — instead of replacing it with the opening's captured snapshot, and
-the local continuation derives from bodies still missing after the merge,
-so paging that already exhausted stays exhausted. The
+recovery. A complete cached outline paints without waiting on the source read;
+usable retained bodies may also avoid a read under the existing authority rules
+even without a committed snapshot. Body restoration alone creates no currentness
+or server cursor. Missing required bodies or metadata that cannot be
+reconstructed from
+retained history, failed writes and opening deadline expiry fall back to source
+recovery. An established view, whose last accepted local open still holds with
+no invalidation since, restores on remount without that deadline: the local
+restore keeps waiting, and only a genuinely stalled storage read settles the
+opening early. A settled stall keeps the loaded range only while its required
+bodies stay resident; a view whose release reclaimed them hands the open to
+source recovery, so the display recovers even though storage never answered.
+The late result of a settled stall acts only while its opening still owns the
+route, a live pane and the newest opening: it republishes the range when usable
+and falls back to source recovery when it cannot restore the required range,
+merging into whatever the sync published in the meantime (local older pages and
+accepted updates) instead of replacing it with the opening's captured snapshot,
+and the older-page continuation derives from bodies still missing after the
+merge, so paging that already exhausted stays exhausted. The
 accepted baseline
 supplies the display and
 cursor for subsequent older paging and live updates. Reconnect and source changes
@@ -489,8 +507,6 @@ cached grid dimensions cannot enlarge the document during a native window resize
 Dockview still owns layout and resize observation. Populated floating windows
 keep their placement, permitted overhang and native pointer input, including
 input outside the workspace bounds. The integration does not clip those windows.
-The [shell guard](../../cmd/evener-hub/frontend/scripts/shellguard/run.mjs)
-checks native resize and real floating-window preservation in Chrome.
 
 ## Exited-session controls
 

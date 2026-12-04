@@ -4,7 +4,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Thread, ThreadModel, ThreadReadResponse } from "@evener/appwire-client";
-import { bindArtifactPath, bindFilePath, DOC_FILE_MAX_BYTES } from "@evener/appwire-client/docContent";
+import {
+  bindArtifactPath,
+  bindAttachedFilePath,
+  bindFilePath,
+  DOC_FILE_MAX_BYTES,
+} from "@evener/appwire-client/docContent";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -170,6 +175,7 @@ test("a text file renders as a copyable code block, with normalized title and an
   const { pane, rerender, unmount } = renderDoc("./src//notes.txt");
   expect((await screen.findByText("plain body line")).closest("pre")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+  expect(screen.queryByRole("radiogroup")).toBeNull();
   expect(screen.getByRole("heading", { name: "notes.txt" })).toBeTruthy();
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/src/notes.txt");
   expect(requests[0]?.searchParams.get("session")).toBe(ref);
@@ -214,6 +220,46 @@ test("a markdown file uses the sanitizing Markdown widget and prose host", async
   const heading = await screen.findByRole("heading", { name: "Heading" });
   expect(heading.tagName).toBe("H1");
   expect(heading.closest(`.${docpaneStyles.markdown}`)).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Rendered" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("radio", { name: "Raw" }).getAttribute("aria-checked")).toBe("false");
+});
+test("Raw shows the exact literal source of the same read and Rendered restores the safe render", async () => {
+  const source = "# Heading\n\nbody with **weight**";
+  respond(source);
+  const { container } = renderDoc("docs/README.md");
+  await screen.findByRole("heading", { name: "Heading" });
+  const reads = requests.length;
+
+  await userEvent.click(screen.getByRole("radio", { name: "Raw" }));
+
+  expect(screen.queryByRole("heading", { name: "Heading" })).toBeNull();
+  expect(container.querySelector("pre")?.textContent).toBe(source);
+  expect(requests).toHaveLength(reads);
+
+  await userEvent.click(screen.getByRole("radio", { name: "Rendered" }));
+
+  expect(await screen.findByRole("heading", { name: "Heading" })).toBeTruthy();
+  expect(requests).toHaveLength(reads);
+});
+test("Raw survives a same-file Reload and a different file starts rendered", async () => {
+  respond("# Alpha\n\nalpha body");
+  const { container } = renderDoc("docs/readme.md");
+  await screen.findByRole("heading", { name: "Alpha" });
+  await userEvent.click(screen.getByRole("radio", { name: "Raw" }));
+  expect(container.querySelector("pre")?.textContent).toBe("# Alpha\n\nalpha body");
+  const reads = requests.length;
+
+  respond("# Beta\n\nbeta body");
+  fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+  await waitFor(() => expect(container.querySelector("pre")?.textContent).toBe("# Beta\n\nbeta body"));
+  expect(screen.getByRole("radio", { name: "Raw" }).getAttribute("aria-checked")).toBe("true");
+  expect(requests).toHaveLength(reads + 1);
+
+  respond("# Gamma\n\ngamma body");
+  await publishCWD("/work/b");
+  expect(await screen.findByRole("heading", { name: "Gamma" })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Rendered" }).getAttribute("aria-checked")).toBe("true");
+  expect(requests.map((request) => request.searchParams.get("path"))).toContain("/work/b/docs/readme.md");
 });
 test("raw HTML is neutralized", async () => {
   respond("before <img src=x onerror=alert(1)> after");
@@ -226,6 +272,22 @@ test("binary file preserves filename and human size notice", async () => {
   renderDoc("out/blob.bin");
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
   expect(screen.getByText(/blob\.bin \(2 KiB\)/)).toBeTruthy();
+});
+test.each([
+  ["the hub's whole-file total", { "X-Doc-Total-Size": `${3 * 1024 * 1024}` }, /huge\.bin \(3 MiB\)/],
+  ["the received head when the hub sends no total", {}, /huge\.bin \(512 KiB\)/],
+] as const)("a truncated binary labels its size from %s", async (_case, headers, label) => {
+  respond(new Uint8Array(DOC_FILE_MAX_BYTES), 200, {
+    "Content-Type": "application/octet-stream",
+    "X-Doc-Truncated": "true",
+    ...headers,
+  });
+  renderDoc("out/huge.bin");
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  expect(screen.getByText(label)).toBeTruthy();
+  // The pane renders no content bytes, so a partial-content claim would be false.
+  expect(screen.queryByTestId("doc-truncated-notice")).toBeNull();
+  expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
 });
 test("truncated file preserves the 512 KiB cap, true total and partial content", async () => {
   respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
@@ -253,10 +315,13 @@ test.each([
   renderDoc("plan.md");
   expect(await screen.findByText(title)).toBeTruthy();
 });
-test("loading placeholder while HTTP response is deferred", () => {
+test("loading placeholder while HTTP response is deferred", async () => {
   answer = () => {};
-  renderDoc("slow.txt");
+  const view = renderDoc("slow.txt");
   expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
+  await act(async () => {});
+  view.unmount();
+  await act(async () => {});
 });
 test("restored document hydrates its exact serialized session, not focused navigation, and releases its lease", async () => {
   let hydrate: ((response: ThreadReadResponse) => void) | undefined;
@@ -306,14 +371,12 @@ test("restored document hydrates its exact serialized session, not focused navig
   ).toEqual([ref]);
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/plan.md");
   expect(documentPaneState(pane)?.reference.cwd).toBe("/work/a");
-  // Retirement captures one final versioned read before releasing the lease.
-  client.on("thread/read", ({ requestGeneration }) => readResponse(requestGeneration));
   view.unmount();
   await waitFor(() => expect(client.calls.some((call) => call.method === "thread/unsubscribe")).toBe(true));
   expect(threadsStore.getState().threads.has(ref)).toBe(false);
   expect(
     client.calls.filter((call) => call.method === "thread/read").map((call) => (call.params as { ref: string }).ref),
-  ).toEqual([ref, ref]);
+  ).toEqual([ref]);
 });
 test.each(["plan.md", "/work/a/plan.md"])(
   "owning cwd publication clears %s immediately, B failure and late A cannot publish, explicit B reopen recovers",
@@ -426,11 +489,40 @@ test("image authenticated generation request, filename, no raw read and zoom beh
   await user.keyboard("{Escape}");
   expect(messages.at(-1)).toEqual({ type: "covered", active: false });
 });
-test("failed image shows an unavailable notice", async () => {
-  renderDoc("out/missing.png", "image");
-  await waitFor(() => expect(images.length).toBe(1));
+test("a failed remote image falls back to its readable file and later recovers", async () => {
+  const total = 9 * 1024 * 1024;
+  renderDoc("out/huge.png", "image");
+  await waitFor(() => expect(images).toHaveLength(1));
+  const attempted = new URL(images[0]?.src ?? "", "http://fixture");
+  expect(attempted.pathname).toBe("/doc/image");
+  expect(attempted.searchParams.get("path")).toBe("/work/a/out/huge.png");
+  // The image route cannot serve the file and the raw route is down: the pane
+  // reports it unavailable rather than offering an action it cannot back.
+  respond("attachment unavailable", 503);
   await act(async () => fireEvent.error(images[0] as HTMLImageElement));
-  expect(screen.getByText("Image not available")).toBeTruthy();
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  expect(screen.queryByTestId("doc-image")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+  // The file itself is readable through the bounded raw read: a capped body
+  // with the whole file's declared total. The pane shows the binary file and
+  // the original whole-file download, not an error.
+  respond(new Uint8Array(DOC_FILE_MAX_BYTES), 200, {
+    "Content-Type": "application/octet-stream",
+    "X-Doc-Truncated": "true",
+    "X-Doc-Total-Size": `${total}`,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+  await waitFor(() => expect(images).toHaveLength(2));
+  await act(async () => fireEvent.error(images[1] as HTMLImageElement));
+  expect(await screen.findByRole("button", { name: "Download" })).toBeTruthy();
+  expect(screen.queryByTestId("doc-image")).toBeNull();
+  expect(screen.queryByTestId("doc-truncated-notice")).toBeNull();
+  const rawReads = requests.filter((url) => url.pathname === "/doc/file" && url.searchParams.get("format") === "raw");
+  expect(rawReads.map((url) => url.searchParams.get("path"))).toEqual(["/work/a/out/huge.png", "/work/a/out/huge.png"]);
+  const anchors = captureDownloadAnchors();
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/huge.png", "huge.png");
 });
 
 test.each(["main", "secondary"] as const)(
@@ -839,21 +931,23 @@ function expectDownloadAnchor(anchor: HTMLAnchorElement, path: string, name: str
   expect(anchor.getAttribute("download")).toBe(name);
 }
 
-test("a local binary file offers whole-file downloads from the body and the header", async () => {
+test("a local binary file offers one whole-file download above its content", async () => {
   ref = "local:document";
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
-  expect(await screen.findByTestId("doc-download-inline")).toBeTruthy();
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  const buttons = screen.getAllByRole("button", { name: "Download" });
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(false);
   const anchors = captureDownloadAnchors();
 
-  fireEvent.click(screen.getByTestId("doc-download-inline"));
-  fireEvent.click(screen.getByTestId("doc-download-header"));
+  fireEvent.click(buttons[0] as HTMLElement);
 
-  expect(anchors).toHaveLength(2);
-  for (const anchor of anchors) expectDownloadAnchor(anchor, "/work/a/out/blob.bin", "blob.bin");
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
 });
 
-test("a local truncated file offers the whole-file download beside its preview", async () => {
+test("a local truncated file keeps one whole-file download above its preview", async () => {
   ref = "local:document";
   respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
     "X-Doc-Truncated": "true",
@@ -861,30 +955,130 @@ test("a local truncated file offers the whole-file download beside its preview",
   });
   renderDoc("logs/huge.log");
   expect(await screen.findByTestId("doc-truncated-notice")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
   const anchors = captureDownloadAnchors();
 
-  fireEvent.click(screen.getByTestId("doc-download-inline"));
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
   expect(anchors).toHaveLength(1);
   expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/logs/huge.log", "huge.log");
 });
 
-test("a remote binary preview never offers the local-only download", async () => {
+test("a host-qualified binary preview downloads through its owning host", async () => {
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
-  expect(screen.queryByTestId("doc-download-inline")).toBeNull();
-  expect(screen.queryByTestId("doc-download-header")).toBeNull();
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
 });
 
-test("a local image's header downloads its original whole-file bytes", async () => {
+// A remote session's Download depends on the owning host serving whole files.
+// The visible caption is the button's own description, so a touch user reads
+// the same guidance a pointer user would get from hover.
+test("a remote download's visible help describes its owning-host requirement without another read", async () => {
+  const source = "# Heading\n\nbody";
+  respond(source);
+  const { container } = renderDoc("docs/README.md");
+  await screen.findByRole("heading", { name: "Heading" });
+  const reads = requests.length;
+
+  const button = screen.getByRole("button", { name: "Download" });
+  const help = document.getElementById(button.getAttribute("aria-describedby") ?? "");
+  expect(help).not.toBeNull();
+  expect(help?.textContent?.trim()).not.toBe("");
+  expect(help?.hasAttribute("aria-hidden")).toBe(false);
+  expect(screen.getByTestId("doc-actions").contains(help)).toBe(true);
+
+  await userEvent.click(screen.getByRole("radio", { name: "Raw" }));
+  expect(container.querySelector("pre")?.textContent).toBe(source);
+  const anchors = captureDownloadAnchors();
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/docs/README.md", "README.md");
+  expect(requests).toHaveLength(reads);
+});
+
+test("markdown keeps one whole-file download above the content in both modes", async () => {
+  ref = "local:document";
+  respond("# Heading\n\nbody");
+  renderDoc("docs/README.md");
+  await screen.findByRole("heading", { name: "Heading" });
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Raw" }));
+  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expect(anchors).toHaveLength(2);
+  for (const anchor of anchors) expectDownloadAnchor(anchor, "/work/a/docs/README.md", "README.md");
+});
+
+test("a local image's action area downloads its original whole-file bytes", async () => {
   ref = "local:document";
   renderDoc("out/pic.png", "image");
   await loadImage();
+  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
   const anchors = captureDownloadAnchors();
 
-  fireEvent.click(screen.getByTestId("doc-download-header"));
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
   expect(anchors).toHaveLength(1);
   expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/pic.png", "pic.png");
+});
+
+// A composer upload's staged target is outside every served root, so a failed
+// image preview falls back to that exact target: the download offered is the
+// original staged file, not the upload's display name in the working directory.
+test("an attached image that cannot preview still offers its staged original download", async () => {
+  respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindAttachedFilePath("/scratch/uploads/broken.png", "broken.png");
+  if (!reference) throw new Error("expected an attached reference");
+  openDocBeside({ session: ref, sourcePaneId, reference });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected real document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  await waitFor(() => expect(images).toHaveLength(1));
+  await act(async () => fireEvent.error(images[0] as HTMLImageElement));
+  expect(await screen.findByRole("button", { name: "Download" })).toBeTruthy();
+  expect(requests.map((url) => url.searchParams.get("path"))).toEqual(["/scratch/uploads/broken.png"]);
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/scratch/uploads/broken.png", "broken.png");
+});
+
+// Two uploads can share a display name while the hub stages each under its own
+// name. The pane shows report.csv, so the download it offers is named
+// report.csv too, even though the bytes come from the staged target.
+test("an attached upload downloads its staged bytes under its display name", async () => {
+  respond("gamma,3\n");
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindAttachedFilePath("/state/scratch/uploads/report-cfb8a6b9.csv", "report.csv");
+  if (!reference) throw new Error("expected an attached reference");
+  openDocBeside({ session: ref, sourcePaneId, reference });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected real document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Download" }));
+
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/state/scratch/uploads/report-cfb8a6b9.csv", "report.csv");
+  const url = new URL(anchors[0]?.getAttribute("href") ?? "", "http://fixture");
+  expect(url.searchParams.get("name")).toBe("report.csv");
 });

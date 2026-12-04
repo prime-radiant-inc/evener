@@ -19,7 +19,6 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { ALL_CAPABILITIES } from "../threadTestUtils";
 import { resetConnectionStoreForTests } from "./connection";
-import { productionEntryTranscriptForTests } from "./entryTranscriptRoutes";
 import { acquireSessionActivity } from "./sessionActivity";
 import { activityContext, activityDelegate } from "./sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "./threads";
@@ -663,7 +662,7 @@ describe("adopting a source identity reaches the ref's activity store", () => {
       // pane reads from.
       await threadsStore.getState().ensureThread(otherRef);
       await waitFor(() => expect(activity.store.bootGeneration).toBe("1"));
-      expect(productionEntryTranscriptForTests(otherRef).repository).toBeDefined();
+      expect(threadsStore.getState().threads.has(otherRef)).toBe(true);
 
       // A tracked refresh is in flight when a rich watched read of the same ref
       // is issued. The watch advances the shared read sequence past the tracked
@@ -687,12 +686,10 @@ describe("adopting a source identity reaches the ref's activity store", () => {
       // Boot adoption stays fenced by `hydrationAttemptOwnsRef`: the superseded
       // attempt may not name the ref's source.
       expect(activity.store.bootGeneration).toBe("1");
-      // The tracked repository still records the failure the open transcript
-      // actually saw.
+      // The open transcript's resident model still records the failure the
+      // tracked read actually saw.
       await waitFor(() =>
-        expect(productionEntryTranscriptForTests(otherRef).model?.history?.failed).toBe(
-          "thread history failed at entry 3",
-        ),
+        expect(threadsStore.getState().threads.get(otherRef)?.history?.failed).toBe("thread history failed at entry 3"),
       );
     } finally {
       stop();

@@ -140,7 +140,12 @@ export function useTranscriptViewRegistration(
       const heldAfter = options.anchorEntries?.find((entry) => heldIds.has(entry.id));
       const regroupedRow =
         heldBefore?.rowKey !== undefined && heldAfter?.rowKey !== undefined && heldBefore.rowKey !== heldAfter.rowKey;
-      if ((wasStandalone && movedIntoRun) || regroupedRow) regroupCaptureRef.current = held;
+      // A collapsed system-notice group's own anchor keeps its leader's key, and
+      // a prepend that adds an earlier notice into the group makes that key a
+      // member alias of the new leader's row instead of a row id of its own. The
+      // held id then names no row at all, while the group still stands for it.
+      const swallowedAsMember = heldBefore?.rowKey !== undefined && heldAfter === undefined && movedIntoRun === true;
+      if ((wasStandalone && movedIntoRun) || regroupedRow || swallowedAsMember) regroupCaptureRef.current = held;
     }
   }
 

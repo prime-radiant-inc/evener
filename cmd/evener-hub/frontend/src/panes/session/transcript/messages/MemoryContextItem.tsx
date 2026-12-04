@@ -23,8 +23,12 @@ import {
   memoryContextStateLabel,
   parseMemoryContext,
 } from "@evener/appwire-client";
-import { Chip, EmptyState, Markdown } from "../../../../widgets";
+import { useEffect } from "react";
+import { layerHydratedItem } from "../../../../stores/bodyHydrator";
+import { Chip, EmptyState, isDisclosureOpen, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { useBodyHydration, useBodyHydratorRevision } from "../bodyHydration";
+import { itemScopeKey } from "../tools/subagentModuleStore";
 import styles from "./memorycontextitem.module.css";
 import { SteeringDivider } from "./SteeringDivider";
 
@@ -107,7 +111,23 @@ export function MemoryContextBody({
 }
 
 export function MemoryContextDisclosure({ item, sessionRef }: { item: ItemModel; sessionRef?: string }) {
-  const observation = parseMemoryContext(item.raw);
+  const disclosureKey = itemScopeKey(sessionRef, item.id);
+  // SteeringDivider's Disclosure stays closed unless the reader opens it.
+  // Mirror that read so opening requests the omitted index and pins it while
+  // the row is shown, the same demand the scaffold and thought rows make.
+  const open = isDisclosureOpen(disclosureKey, false, { ignoreBaseline: true });
+  const hydrator = useBodyHydration();
+  useBodyHydratorRevision(hydrator);
+  const hydratedItem = layerHydratedItem(item, hydrator);
+  const omittedBody = item.bodyOmitted === true;
+  const transcriptKey = item.transcriptKey;
+  useEffect(() => {
+    if (hydrator === undefined || !open || transcriptKey === undefined) return;
+    hydrator.pin("disclosure", transcriptKey);
+    if (omittedBody) hydrator.requestItems([item], "disclosure", true);
+    return () => hydrator.unpin("disclosure", transcriptKey);
+  }, [hydrator, open, omittedBody, transcriptKey, item]);
+  const observation = parseMemoryContext(hydratedItem.raw);
   // Unavailable or revoked observations carry that state on the collapsed row
   // too, so the summary never implies a successful read.
   const qualifier =
@@ -125,7 +145,7 @@ export function MemoryContextDisclosure({ item, sessionRef }: { item: ItemModel;
       sessionRef={sessionRef}
       ignoreBaseline
       qualifiers={qualifier}
-      body={<MemoryContextBody item={item} observation={observation} />}
+      body={<MemoryContextBody item={hydratedItem} observation={observation} />}
     />
   );
 }

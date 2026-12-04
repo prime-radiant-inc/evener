@@ -10,7 +10,7 @@
 // implements against actions.ts + the tree store's refresh().
 //
 // The rail is a TRIAGE surface. Broken is red, needs-you is yellow, and running
-// work is a grey spinner. Broken attention and anything waiting on a person
+// work is a spinning green ring. Broken attention and anything waiting on a person
 // (a question or an approval) outrank work; an awaiting frame from an older
 // daemon with no pending question is a finished turn and reads idle. A warning
 // yields to work already in flight. Idle and ended rows have no indicator. The
@@ -20,21 +20,25 @@
 // tier, and age - without permanent visual noise.
 //
 // CLASS.actions (RailRow.module.css) is what makes the "..." trigger (and a
-// project row's "+") quiet: transparent/borderless by default, revealed only
-// on row hover/focus, matching the design bar (Linear/VS Code-quality
-// sidebar - quiet, hover-revealed, zero layout shift) instead of a
-// permanently-visible bordered button on every row. It lives in the shared
+// project row's "+") quiet: transparent and borderless by default, and
+// revealed by row hover or focus so the rail reads as the dense, quiet
+// Linear/VS Code-quality sidebar the design bar asks for instead of every
+// row showing a permanently-loud bordered button. A flat (Three-lines)
+// session row is the exception: its menu stays visible at rest, matching
+// the phone drawer, while staying quiet. The action lives in the shared
 // .rightSlot grid cell with the row's right-slot occupant (timestamp /
-// "Not started"), so revealing it covers the occupant instead of
-// narrowing the title column with a reserved slot of its own - and the
-// trailing disclosure chevron, which lives in .textCol left of the slot,
-// stays layout-disjoint from the menu at every width. See
+// "Not started", where the row has one), so revealing it covers the
+// occupant instead of narrowing the title column with a reserved slot of
+// its own - and the trailing disclosure chevron, which lives in .textCol
+// left of the slot, stays layout-disjoint from the menu at every width. See
 // RailRow.module.css's own comment on .rightSlot for the exact selectors
-// (row hover, treeitem focus, open-menu, and the <900px touch fallback that
-// keeps the actions visible beside the occupant - in flow, not stacked -
-// with no hover to reveal them).
+// (row hover, treeitem focus, open-menu, the flat-row exception, and the
+// <900px touch fallback that keeps the actions visible beside the
+// occupant - in flow, not stacked - with no hover to reveal them).
 
 import {
+  type AppwireClientLike,
+  canReadSharedNotes,
   effortReadout,
   humanizeState,
   hydrateThread,
@@ -42,7 +46,6 @@ import {
   SHUT_DOWN_STATUSES,
   sessionEffortLevels,
   type ThreadModel,
-  taskSettledCount,
   watchCadenceLabel,
   watchDurationLabel,
   watchGloss,
@@ -53,7 +56,6 @@ import {
   boardState,
   passedQuotaResetText,
   quotaWaitState,
-  taskLine,
   waitingForQuotaText,
   whyLine,
 } from "@evener/appwire-client/state/navigation";
@@ -69,20 +71,20 @@ import {
   useRef,
   useState,
 } from "react";
-import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
+import { hasNoteText } from "../../panes/session/chrome/NotesPanel";
 import {
   distinctProjectPath,
-  SessionAboutCaption,
-  SessionAboutGroup,
   SessionAboutHeader,
   SessionAboutPropertyGroup,
   SessionAboutStack,
   SessionGoalReadOnlyGroup,
   SessionHostValue,
-  SessionMetricGrid,
   SessionModelValue,
+  SessionProgressGroup,
+  SessionTimingGroup,
   SessionUsageGroup,
   sessionDetailRow,
+  sessionGitRows,
 } from "../../panes/session/chrome/SessionAboutParts";
 import { modelLabel } from "../../panes/session/chrome/statusFormat";
 import { useSessionHost } from "../../panes/session/chrome/useSessionHost";
@@ -91,10 +93,12 @@ import { useConnectionStore } from "../../stores/connection";
 import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { useThreadsStore } from "../../stores/threads";
+import textStyles from "../../styles/text.module.css";
 import {
   Button,
   type CadenceState,
   Chevron,
+  Chip,
   HoverCard,
   IconButton,
   Menu,
@@ -103,9 +107,11 @@ import {
   STATE_LABELS,
   StatusDot,
   type TreeRowInfo,
+  VisuallyHidden,
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { useActivitySidebarOpenFor } from "../activitybar/activitySidebarStore";
+import { useLocalSessionGit } from "../gitLocation";
 import { navigate } from "../routing";
 import { type PinTarget, SessionMenu } from "../sessionMenu/SessionMenu";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
@@ -146,7 +152,6 @@ const CLASS = {
   actions: requireClass(styles.actions, "RailRow.module.css", "actions"),
   chevronButton: requireClass(styles.chevronButton, "RailRow.module.css", "chevronButton"),
   signal: requireClass(styles.signal, "RailRow.module.css", "signal"),
-  unreadDot: requireClass(styles.unreadDot, "RailRow.module.css", "unreadDot"),
   textCol: requireClass(styles.textCol, "RailRow.module.css", "textCol"),
   titleLine: requireClass(styles.titleLine, "RailRow.module.css", "titleLine"),
   meta: requireClass(styles.meta, "RailRow.module.css", "meta"),
@@ -166,6 +171,7 @@ const CLASS = {
   star: requireClass(styles.star, "RailRow.module.css", "star"),
   loadingRow: requireClass(styles.loadingRow, "RailRow.module.css", "loadingRow"),
   overflow: requireClass(styles.overflow, "RailRow.module.css", "overflow"),
+  proseLines: requireClass(textStyles.proseLines, "text.module.css", "proseLines"),
 };
 
 // RowGutter is the wrapper the row's signal dot renders inside. The dot is
@@ -195,14 +201,6 @@ function Signal({ state }: { state: CadenceState }) {
       <StatusDot state={state} />
     </RowGutter>
   );
-}
-
-// Replies the person has not read since they last opened this session, drawn
-// as the phone's Board draws them: a small accent dot beside the age. Separate
-// from the status dot by design - needs-you says a person is needed, this says
-// there is something new to read - so it carries its own name.
-function UnreadMarker() {
-  return <span role="img" aria-label="Unread" data-testid="rail-row-unread" className={CLASS.unreadDot} />;
 }
 
 // The rail no longer renders watch rows of its own (the activity sidebar's
@@ -619,16 +617,6 @@ function sessionStatusLabel(
   return { kind: "state", text: label.charAt(0).toUpperCase() + label.slice(1) };
 }
 
-function subagentContext(session: RailSession): string | undefined {
-  const tally = session.subagents;
-  if (tally === undefined) return undefined;
-  const parts: string[] = [];
-  if (tally.running > 0) parts.push(`${tally.running} running`);
-  if (tally.failed > 0) parts.push(`${tally.failed} failed`);
-  if (tally.done > 0) parts.push(`${tally.done} done`);
-  return parts.length > 0 ? parts.join(", ") : undefined;
-}
-
 // useHoverThreadModel keeps the hover card fed from the store's model when a
 // pane or delegate watcher already holds one. Otherwise it issues one
 // non-subscribing `evener/thread/metadata/read` snapshot and keeps the hydrated
@@ -636,14 +624,13 @@ function subagentContext(session: RailSession): string | undefined {
 // avoids starting a live subscription or growing `threadsStore` bookkeeping on
 // hover; rejections (including MethodNotFound on older hubs) degrade silently
 // to the instant rail fields.
-function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undefined {
+function useHoverThreadModel(ref: string, client: AppwireClientLike | null): ThreadModel | undefined {
   const storeModel = useThreadsStore((state) => state.threads.get(ref) ?? state.watchedThreads.get(ref));
-  const client = useConnectionStore((state) => (state.state === "ready" ? state.client : null));
-  const [preview, setPreview] = useState<{ ref: string; model: ThreadModel } | undefined>(undefined);
+  const [preview, setPreview] = useState<{ client: AppwireClientLike; ref: string; model: ThreadModel }>();
   const hasStoreModel = storeModel !== undefined;
 
   useEffect(() => {
-    if (!enabled || !client || hasStoreModel) {
+    if (!client || hasStoreModel) {
       setPreview(undefined);
       return;
     }
@@ -652,15 +639,15 @@ function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undef
       .request("evener/thread/metadata/read", { ref })
       .then((response) => {
         if (cancelled) return;
-        setPreview({ ref, model: hydrateThread(response, ref, Date.now()) });
+        setPreview({ client, ref, model: hydrateThread(response, ref, Date.now()) });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [ref, enabled, client, hasStoreModel]);
+  }, [ref, client, hasStoreModel]);
 
-  return storeModel ?? (preview?.ref === ref ? preview.model : undefined);
+  return storeModel ?? (preview?.ref === ref && preview.client === client ? preview.model : undefined);
 }
 
 const HOVER_STATE_TONE: Partial<Record<CadenceState, "attention" | "danger">> = {
@@ -705,7 +692,23 @@ function SessionContextCard({
   const now = useRailNow();
   const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
   const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
-  const hydrated = useHoverThreadModel(session.ref, session.offline !== true && host?.online !== false);
+  const isMobile = useIsMobile();
+  const noteClamp: 1 | 2 = shortViewport ? 1 : 2;
+  const client = useConnectionStore((state) =>
+    state.state === "ready" && !session.offline && host?.online !== false ? state.client : null,
+  );
+  const hydrated = useHoverThreadModel(session.ref, client);
+  // The rail row's own field is immediate; an older hub names the role only in
+  // the hydrated thread, which stays the fallback until that hub upgrades.
+  const isManager = session.manager === true || hydrated?.manager === true;
+  const notesReadable = hydrated !== undefined && canReadSharedNotes(hydrated);
+  const humanNote = notesReadable && hasNoteText(hydrated.humanNote) ? hydrated.humanNote : "";
+  const agentNote = notesReadable && hasNoteText(hydrated.agentNote) ? hydrated.agentNote : "";
+  const hasNotes = humanNote !== "" || agentNote !== "";
+  // A note preview on a short desktop card buys its room from the
+  // project-location detail rows; with no preview, and on the phone drawer or a
+  // tight card, the base visibility rules hold.
+  const previewsTrimRows = !isMobile && shortViewport && !tightViewport && hasNotes;
   const status = sessionStatusLabel(session, state, notStarted, read, now);
   const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
   const effort =
@@ -715,13 +718,11 @@ function SessionContextCard({
   const modelName =
     (hydrated && modelLabel(hydrated.modelProvider, hydrated.model)) || session.model_name || session.model;
   const threadId = hydrated?.threadId || session.session_id;
-  const startedAt = formatTimestamp(hydrated?.createdAt || session.created_at);
   const project = session.project || distinctProjectPath(hydrated);
   const branch = hydrated?.gitBranch || session.branch;
+  const localGit = useLocalSessionGit(client, session.ref, hydrated, branch);
   const tier = session.tier !== undefined && session.tier !== "current" ? session.tier : undefined;
-  const age = relativeAge(session.updated_at, now);
-  const subagents = subagentContext(session);
-  const currentTask = taskLine(session);
+  const tally = session.subagents;
   const question = session.ask_pending === true ? session.question?.text.trim() : "";
   const approval =
     session.approval_pending === true && session.approval_tool
@@ -733,30 +734,6 @@ function SessionContextCard({
       ? session.last_message?.trim()
       : "";
   const detail = question || approval || failure || lastMessage || undefined;
-  // About's metric grid owns the 2x2 activity layout; a quiet session drops
-  // the whole group rather than leaving an empty section and its hairline.
-  const activityItems = [
-    jobs > 0 ? { key: "jobs", label: "Jobs", value: `${jobs} running`, testId: "rail-context-jobs" } : null,
-    subagents !== undefined
-      ? { key: "subagents", label: "Subagents", value: subagents, testId: "rail-context-subagents" }
-      : null,
-    watches > 0
-      ? {
-          key: "watches",
-          label: "Watches",
-          value: watchCountLabel(armedWatches, watches),
-          testId: "rail-context-watches",
-        }
-      : null,
-    session.tasks
-      ? {
-          key: "tasks",
-          label: "Tasks",
-          value: `${taskSettledCount(session.tasks)} / ${session.tasks.total}`,
-          testId: "rail-context-tasks",
-        }
-      : null,
-  ];
   return (
     <SessionAboutStack compact dataState={state}>
       <SessionAboutHeader
@@ -769,30 +746,51 @@ function SessionContextCard({
         detail={tightViewport ? undefined : detail}
         detailTestId="rail-context-detail"
       />
+      {hydrated && !tightViewport ? (
+        <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
+      ) : null}
+      {!tightViewport && hasNotes ? (
+        <SessionAboutPropertyGroup
+          label="Notes"
+          rows={[
+            humanNote !== ""
+              ? sessionDetailRow("Your note", <span className={CLASS.proseLines}>{humanNote}</span>, {
+                  testId: "rail-context-human-note",
+                  clampLines: noteClamp,
+                })
+              : null,
+            agentNote !== ""
+              ? sessionDetailRow("Agent note", <span className={CLASS.proseLines}>{agentNote}</span>, {
+                  testId: "rail-context-agent-note",
+                  clampLines: noteClamp,
+                })
+              : null,
+          ]}
+        />
+      ) : null}
+      {!tightViewport ? (
+        <SessionProgressGroup
+          agents={tally && { running: tally.running, done: tally.done + tally.failed }}
+          tasks={session.tasks}
+          jobs={jobs}
+          watches={watches > 0 ? watchCountLabel(armedWatches, watches) : undefined}
+        />
+      ) : null}
       {hydrated ? (
-        <>
-          {!tightViewport ? (
-            <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
-          ) : null}
-          <SessionUsageGroup model={hydrated} now={now} summaryOnly={shortViewport} />
-        </>
+        <SessionUsageGroup model={hydrated} summaryOnly={shortViewport || (humanNote !== "" && agentNote !== "")} />
       ) : null}
-      {!tightViewport && (activityItems.some(Boolean) || currentTask !== null) ? (
-        <SessionAboutGroup label="Activity">
-          <SessionMetricGrid items={activityItems} />
-          {currentTask ? (
-            <SessionAboutCaption testId="rail-context-current-task" clamp>
-              {currentTask}
-            </SessionAboutCaption>
-          ) : null}
-        </SessionAboutGroup>
-      ) : null}
+      <SessionTimingGroup
+        createdAt={shortViewport ? undefined : hydrated?.createdAt || session.created_at}
+        updatedAt={session.updated_at || hydrated?.updatedAt}
+        work={shortViewport ? undefined : hydrated}
+        now={now}
+      />
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
+          ...(previewsTrimRows ? [] : sessionGitRows(branch, hydrated?.gitOriginUrl, localGit, true)),
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
-          !tightViewport && project ? sessionDetailRow("Project", project) : null,
-          branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
+          !tightViewport && !previewsTrimRows && project ? sessionDetailRow("Project", project) : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
@@ -806,15 +804,11 @@ function SessionContextCard({
               })
             : null,
           !shortViewport ? machineDetailRow("Session ID", threadId, "session-details-id") : null,
-          !shortViewport && hydrated?.manager
+          isManager && !tightViewport
             ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" })
             : null,
-          !tightViewport && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
+          !tightViewport && !previewsTrimRows && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
-          !shortViewport && startedAt
-            ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })
-            : null,
-          age ? sessionDetailRow("Updated", age) : null,
         ]}
       />
     </SessionAboutStack>
@@ -825,6 +819,7 @@ function SessionTitle({
   session,
   effectiveState,
   notStarted,
+  unread,
   focusTarget,
   stacked,
   detail,
@@ -833,6 +828,7 @@ function SessionTitle({
   session: RailSession;
   effectiveState: string;
   notStarted: boolean;
+  unread: boolean;
   focusTarget: () => HTMLElement | null;
   stacked: boolean;
   detail?: ReactNode;
@@ -844,6 +840,18 @@ function SessionTitle({
     if (!row || !rail) return null;
     return { rowRect: row.getBoundingClientRect(), sideRight: rail.getBoundingClientRect().right };
   }, [focusTarget]);
+  // The separator rides with the label: it keeps the title and the announced
+  // state apart in the button's name, and the label's own element would trim
+  // a leading space before the name is assembled. A read row renders neither,
+  // so its title has no text after it.
+  const unreadLabel = unread ? (
+    <>
+      {" "}
+      <span data-testid="rail-row-unread-label">
+        <VisuallyHidden>Unread</VisuallyHidden>
+      </span>
+    </>
+  ) : null;
   return (
     <HoverCard
       label={<SessionContextCard session={session} effectiveState={effectiveState} notStarted={notStarted} />}
@@ -857,6 +865,7 @@ function SessionTitle({
           type="button"
           tabIndex={-1}
           data-testid="rail-row-title"
+          data-unread={unread ? "true" : undefined}
           className={`${CLASS.label} ${CLASS.sessionTitleButton}`}
           aria-describedby={describedBy}
           onMouseDown={(event) => {
@@ -867,7 +876,17 @@ function SessionTitle({
             target?.focus();
           }}
         >
-          {stacked ? <span className={CLASS.label}>{session.title}</span> : session.title}
+          {stacked ? (
+            <span className={CLASS.label}>
+              {session.title}
+              {unreadLabel}
+            </span>
+          ) : (
+            <>
+              {session.title}
+              {unreadLabel}
+            </>
+          )}
           {detail}
           {metadata}
         </button>
@@ -942,6 +961,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const notStarted = saysNotStarted(session, hasSignal);
   const isMobile = useIsMobile();
   const flat = useContext(RailFlatContext);
+  const unread = !notStarted && node.unseen === true;
   const stacked = flat || isMobile;
   const rowRef = useRef<HTMLSpanElement>(null);
   const focusTarget = useCallback(() => rowRef.current?.closest<HTMLElement>('[role="treeitem"]') ?? null, []);
@@ -959,10 +979,8 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       Not started
     </span>
   ) : null;
-  const unread = !notStarted && node.unseen === true ? <UnreadMarker /> : null;
   const metadata = flat ? (
     <span className={`${CLASS.meta} ${CLASS.flatMeta}`}>
-      {unread}
       <span className={CLASS.metaText}>
         <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={session.project?.trim()} />
       </span>
@@ -990,6 +1008,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
           session={session}
           effectiveState={effectiveState}
           notStarted={notStarted}
+          unread={unread}
           focusTarget={focusTarget}
           stacked={stacked}
           detail={
@@ -1005,15 +1024,22 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
         />
       }
       below={stacked ? null : detail}
-      // The timestamp shares its slot with hover actions.
+      afterLabel={
+        session.manager === true && (
+          <>
+            {/* The space is a text node, not layout: it keeps the treeitem's
+                accessible name from running the title and the role together. */}{" "}
+            <Chip variant="quiet" tone="neutral" kind="manager" data-testid="rail-row-manager-badge">
+              Manager
+            </Chip>
+          </>
+        )
+      }
+      // The timestamp shares its slot with the actions menu; a flat row
+      // renders no timestamp here and keeps the menu visible.
       right={
         <span className={CLASS.rightSlot}>
-          {!flat && (
-            <span className={CLASS.meta}>
-              {unread}
-              {dormant ?? <RailAge updatedAt={session.updated_at} />}
-            </span>
-          )}
+          {!flat && <span className={CLASS.meta}>{dormant ?? <RailAge updatedAt={session.updated_at} />}</span>}
           <span className={CLASS.actions}>
             <SessionMenuRow session={session} actions={actions} />
           </span>
@@ -1057,7 +1083,9 @@ function ProjectRow({
     // trailing chevron on a branch row.
     <RailRowShell
       info={info}
-      rowProps={{ "data-row-focused": info.focused ? "true" : undefined }}
+      // data-project-key lets the rail's reveal land on the project node when
+      // the order it is reading ranks the revealed session past the root.
+      rowProps={{ "data-project-key": project.key, "data-row-focused": info.focused ? "true" : undefined }}
       activateOnTextCol
       leading={
         <Signal

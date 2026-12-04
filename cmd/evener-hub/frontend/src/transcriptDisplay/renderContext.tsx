@@ -26,6 +26,9 @@ export interface TranscriptRenderContextValue {
   readonly surface: TranscriptSurface;
   readonly disclosureScope: string;
   readonly eligibleDisclosureIds: readonly string[];
+  /** Ids only Full's open baseline adds: a quiet-yield group's members, whose
+   * disclosures sit inside a group that opts out of every baseline. */
+  readonly fullBaselineDisclosureIds: readonly string[];
   /** Incremented by a caller that wants the same Full view to start anew. */
   readonly fullBaselineGeneration: number;
   /** Snapshot supplied by the owning transcript; never read from threadsStore. */
@@ -42,6 +45,7 @@ export interface TranscriptRenderContextInput {
   disclosureScope?: string;
   sessionRef?: string;
   eligibleDisclosureIds?: readonly string[];
+  fullBaselineDisclosureIds?: readonly string[];
   fullBaselineGeneration?: number;
   thread?: ThreadModel;
   sourcePaneId?: string;
@@ -92,6 +96,7 @@ const DEFAULT_CONTEXT: TranscriptRenderContextValue = {
   surface: "readOnly",
   disclosureScope: defaultDisclosureScope("readOnly"),
   eligibleDisclosureIds: [],
+  fullBaselineDisclosureIds: [],
   fullBaselineGeneration: 0,
   thread: undefined,
   sourcePaneId: undefined,
@@ -134,6 +139,7 @@ export function createTranscriptRenderContext(input: TranscriptRenderContextInpu
     surface: input.surface ?? "readOnly",
     disclosureScope: input.disclosureScope ?? defaultDisclosureScope(input.surface ?? "readOnly", input.sessionRef),
     eligibleDisclosureIds,
+    fullBaselineDisclosureIds: [...(input.fullBaselineDisclosureIds ?? [])],
     fullBaselineGeneration: input.fullBaselineGeneration ?? 0,
     thread: input.thread,
     sourcePaneId: input.sourcePaneId,
@@ -148,6 +154,8 @@ export interface TranscriptRenderProviderProps extends Partial<Omit<TranscriptRe
    * EntityRef through the dedicated entity-views provider rather than carried
    * on the render context (which EntityRef no longer reads). */
   entities?: ReadonlyMap<string, EntityView>;
+  entityOwnerRef?: string;
+  requestMoreDelegates?: () => void;
 }
 
 function isFullConfig(config: TranscriptDisplayConfigV1): boolean {
@@ -171,14 +179,18 @@ export function TranscriptRenderProvider({
   disclosureScope,
   sessionRef,
   eligibleDisclosureIds,
+  fullBaselineDisclosureIds,
   fullBaselineGeneration,
   thread,
   sourcePaneId,
   entities,
+  entityOwnerRef,
+  requestMoreDelegates,
 }: TranscriptRenderProviderProps) {
   const semanticConfig = normalizeConfig(config ?? DEFAULT_CONFIG);
   const semanticMetadata = metadataFor(semanticConfig, metadata ?? projectedMetadata ?? projection?.metadata);
   const semanticEligibleDisclosureIds = [...(eligibleDisclosureIds ?? projection?.eligibleDisclosureIds ?? [])];
+  const semanticFullBaselineDisclosureIds = [...(fullBaselineDisclosureIds ?? [])];
   const semanticSurface = surface ?? "readOnly";
   const semanticScope = disclosureScope ?? defaultDisclosureScope(semanticSurface, sessionRef);
   const semanticGeneration = fullBaselineGeneration ?? 0;
@@ -186,6 +198,7 @@ export function TranscriptRenderProvider({
     configFingerprint(semanticConfig),
     metadataFingerprint(semanticMetadata),
     eligibleDisclosureFingerprint(semanticEligibleDisclosureIds),
+    eligibleDisclosureFingerprint(semanticFullBaselineDisclosureIds),
     semanticSurface,
     semanticScope,
     semanticGeneration,
@@ -208,6 +221,7 @@ export function TranscriptRenderProvider({
       config: semanticConfig,
       metadata: semanticMetadata,
       eligibleDisclosureIds: semanticEligibleDisclosureIds,
+      fullBaselineDisclosureIds: semanticFullBaselineDisclosureIds,
       surface: semanticSurface,
       disclosureScope: semanticScope,
       fullBaselineGeneration: semanticGeneration,
@@ -218,10 +232,18 @@ export function TranscriptRenderProvider({
     return next;
   }, [semanticKey, sourcePaneId, thread, value]);
   const full = isFullConfig(context.config);
-  const previous = useRef<{ scope: string; full: boolean; generation: number; eligible: string } | undefined>(
-    undefined,
-  );
+  const previous = useRef<
+    { scope: string; full: boolean; generation: number; eligible: string; openOnly: string } | undefined
+  >(undefined);
   const eligibleFingerprint = eligibleDisclosureFingerprint(context.eligibleDisclosureIds);
+  const fullBaselineFingerprint = eligibleDisclosureFingerprint(context.fullBaselineDisclosureIds);
+  // The open baseline adds the members a quiet-yield group owns; the closed
+  // baseline keeps only the row inventory, so leaving Full does not shut a
+  // member whose own preset opens it.
+  const openBaselineIds = useMemo(
+    () => [...context.eligibleDisclosureIds, ...context.fullBaselineDisclosureIds],
+    [context],
+  );
 
   useLayoutEffect(() => {
     const prior = previous.current;
@@ -234,18 +256,18 @@ export function TranscriptRenderProvider({
       // unrelated scopes, then establish the open baseline for this scope.
       if (sameScope && prior?.full === true && prior.generation !== context.fullBaselineGeneration)
         beginDisclosureBaseline(context.disclosureScope, [], false);
-      beginDisclosureBaseline(context.disclosureScope, context.eligibleDisclosureIds, true);
+      beginDisclosureBaseline(context.disclosureScope, openBaselineIds, true);
     } else if (
       full &&
       sameScope &&
       prior?.full === true &&
       prior.generation === context.fullBaselineGeneration &&
-      prior.eligible !== eligibleFingerprint
+      (prior.eligible !== eligibleFingerprint || prior.openOnly !== fullBaselineFingerprint)
     ) {
       // Keep the active Full baseline's inventory current. The disclosure
       // store removes only stale pre-baseline closes; choices made after the
       // baseline remain authoritative.
-      beginDisclosureBaseline(context.disclosureScope, context.eligibleDisclosureIds, true);
+      beginDisclosureBaseline(context.disclosureScope, openBaselineIds, true);
     } else if (!full && (!sameScope || prior?.full === true || prior?.generation !== context.fullBaselineGeneration)) {
       beginDisclosureBaseline(context.disclosureScope, context.eligibleDisclosureIds, false);
     }
@@ -254,12 +276,26 @@ export function TranscriptRenderProvider({
       full,
       generation: context.fullBaselineGeneration,
       eligible: eligibleFingerprint,
+      openOnly: fullBaselineFingerprint,
     };
-  }, [context, context.disclosureScope, context.fullBaselineGeneration, eligibleFingerprint, full]);
+  }, [
+    context,
+    context.disclosureScope,
+    context.fullBaselineGeneration,
+    eligibleFingerprint,
+    fullBaselineFingerprint,
+    full,
+    openBaselineIds,
+  ]);
 
   return (
     <TranscriptRenderContext.Provider value={context}>
-      <EntityViewsProvider entities={entities} ownerRef={sessionRef}>
+      <EntityViewsProvider
+        entities={entities}
+        ownerRef={entityOwnerRef ?? sessionRef}
+        routingRef={sessionRef ?? thread?.ref}
+        requestMoreDelegates={requestMoreDelegates}
+      >
         {children}
       </EntityViewsProvider>
     </TranscriptRenderContext.Provider>

@@ -17,8 +17,10 @@ import type { SharePort, WorkspaceShare } from "../share/sharePayload";
 import { Button } from "../sheet/Grouped";
 import { ErrorMessage, useColors } from "../ui";
 import { type ButtonFrame, CreateSessionButton, isButtonFrame } from "./CreateSessionButton";
+import { sharedHubTranscriptCache } from "./hubTranscriptCache";
 import { hubPagePath, hubPageSource } from "./hubWebPolicy";
 import { chunkBase64, type HeicEncoder, prepareSharedFile } from "./shareFilePrep";
+import { type HubTranscriptCacheBackend, createTranscriptCacheBridge } from "./transcriptCacheBridge";
 import {
 	type EdgeAction,
 	EdgeSessionToolbar,
@@ -37,7 +39,10 @@ interface HubWebViewProps {
 	onPath(path: string): void;
 	onHubMenu(): void;
 	share?: WorkspaceShare;
-	onSharePlaced?(id: string): void;
+	/** The share was placed in the destination `path`. The app's intake decides
+	 * whether that acknowledgement owns the share, so a superseded destination's
+	 * receipt cannot finish one a newer destination is still streaming. */
+	onSharePlaced?(id: string, path: string): void;
 	/** The App Group directory shares read from. Production uses the app group;
 	 * tests and the app hand in one port so intake and delivery read the same
 	 * files. */
@@ -45,6 +50,8 @@ interface HubWebViewProps {
 	/** A HEIC encoder seam for unit tests; production loads the native picker
 	 * lazily when a photo converts. */
 	encodeSharedHeic?: HeicEncoder;
+	/** Test seam: the native SQLite cache backend. Production loads it lazily. */
+	transcriptCacheBackend?: HubTranscriptCacheBackend;
 }
 
 interface HubCapabilities {
@@ -82,6 +89,12 @@ function initialEntryPath(path: string, origin: string, share?: WorkspaceShare):
 	return isNeedsYouPath(path, origin) || share?.path === path ? "/" : path;
 }
 
+/** One share's delivery to one destination. Picking another conversation for
+ * the same pending share is a separate delivery, so it gets its own stream. */
+function shareDeliveryKey(id: string, path: string): string {
+	return `${id}\u0000${path}`;
+}
+
 export function HubWebView({
 	profile,
 	token,
@@ -92,12 +105,23 @@ export function HubWebView({
 	onSharePlaced,
 	sharePort,
 	encodeSharedHeic,
+	transcriptCacheBackend,
 }: HubWebViewProps) {
 	const { origin } = profile;
 	const { palette } = useColors();
 	const web = useRef<WebView<unknown>>(null);
 	const reportRoute = useRef(onPath);
 	reportRoute.current = onPath;
+	const transcriptCacheBridge = useMemo(
+		() =>
+			createTranscriptCacheBridge({
+				hubId: profile.id,
+				backend: transcriptCacheBackend ?? sharedHubTranscriptCache(),
+				postMessage: (message) => web.current?.postMessage(JSON.stringify(message)),
+			}),
+		[profile.id, transcriptCacheBackend],
+	);
+	useEffect(() => () => transcriptCacheBridge.dispose(), [transcriptCacheBridge]);
 	const [entryPath, setEntryPath] = useState(() => initialEntryPath(initialPath, origin, share));
 	const currentPath = useRef(initialEntryPath(initialPath, origin, share));
 	const pendingNeedsYou = useRef(isNeedsYouPath(initialPath, origin));
@@ -110,7 +134,9 @@ export function HubWebView({
 	const [covered, setCovered] = useState(false);
 	const [shareTarget, setShareTarget] = useState<{ path: string } | null>(null);
 	const deliveredShares = useRef(new Map<string, { hubId: string; path: string; hasFiles: boolean }>());
-	const activeFileDeliveryRef = useRef<{ id: string } | null>(null);
+	// The one file delivery in flight, by its destination-scoped key; a retarget
+	// cancels it before the next destination's run starts.
+	const activeFileDeliveryRef = useRef<{ key: string } | null>(null);
 	const documentGenerationRef = useRef(0);
 	const navigatedShareId = useRef<string | null>(null);
 	const [header, setHeader] = useState<SessionHeaderState | null>(null);
@@ -131,9 +157,17 @@ export function HubWebView({
 		if (activeCreate) web.current?.postMessage(JSON.stringify({ type: "createButtonShown", id: activeCreate.id }));
 	}, [activeCreate]);
 	const glass = useSystemGlass();
-	const { top, left, right } = useSafeAreaInsets();
+	const { top, left, right, bottom } = useSafeAreaInsets();
 	// A vertical system bar reserves one window edge; landscape cutouts reserve both.
-	const edgeToolbar = top === 0 && Math.min(left, right) === 0 && Math.max(left, right) >= 44;
+	// The rail the native app owns spans that reserved edge's width, on its side.
+	const edge = useMemo(
+		() =>
+			top === 0 && Math.min(left, right) === 0 && Math.max(left, right) >= 44
+				? { side: left >= 44 ? ("left" as const) : ("right" as const), width: Math.max(left, right) }
+				: null,
+		[top, left, right],
+	);
+	const edgeToolbar = edge !== null;
 	const material = JSON.stringify({ type: "material", glass, edgeToolbar });
 	const headerAction = useCallback(
 		(id: string | null, action: EdgeAction) => {
@@ -171,16 +205,21 @@ export function HubWebView({
 			return;
 		}
 		if (!shareHasFiles) {
-			deliveredShares.current.set(share.id, { hubId: share.hubId, path: share.path, hasFiles: false });
+			deliveredShares.current.set(shareDeliveryKey(share.id, share.path), {
+				hubId: share.hubId,
+				path: share.path,
+				hasFiles: false,
+			});
 			post({ type: "shareText", path: share.path, id: share.id, text: share.text });
 			return;
 		}
 		const files = share.files;
 		if (!files) return;
-		// A file share streams once per document. The receipt is cleared by a
+		const key = shareDeliveryKey(share.id, share.path);
+		// A file share streams once per destination. The receipt is cleared by a
 		// reload, which is what lets a retry after a hub update run again.
-		if (deliveredShares.current.has(share.id) || activeFileDeliveryRef.current?.id === share.id) return;
-		const run = { id: share.id };
+		if (deliveredShares.current.has(key) || activeFileDeliveryRef.current?.key === key) return;
+		const run = { key };
 		activeFileDeliveryRef.current = run;
 		const id = share.id;
 		const path = share.path;
@@ -190,7 +229,7 @@ export function HubWebView({
 		let settled = false;
 		void (async () => {
 			try {
-				deliveredShares.current.set(id, { hubId: share.hubId, path, hasFiles: true });
+				deliveredShares.current.set(key, { hubId: share.hubId, path, hasFiles: true });
 				post({ type: "shareBegin", path, id, text, fileCount: files.length });
 				const port = sharePort ?? (await import("../share/appGroupSharePort")).appGroupSharePort();
 				if (cancelled || documentGenerationRef.current !== generation) return;
@@ -224,7 +263,7 @@ export function HubWebView({
 				// A superseded run's rejection must not clobber a newer retry.
 				if (!cancelled && documentGenerationRef.current === generation) {
 					settled = true;
-					deliveredShares.current.delete(id);
+					deliveredShares.current.delete(key);
 					post({ type: "shareAbort", path, id });
 					Alert.alert(
 						"Could not open shared files",
@@ -238,7 +277,7 @@ export function HubWebView({
 		return () => {
 			cancelled = true;
 			if (!settled && documentGenerationRef.current === generation) {
-				deliveredShares.current.delete(id);
+				deliveredShares.current.delete(key);
 				if (activeFileDeliveryRef.current === run) activeFileDeliveryRef.current = null;
 				post({ type: "shareAbort", path, id });
 			}
@@ -265,11 +304,19 @@ export function HubWebView({
 	const shareFile = async (
 		ref: string,
 		path: string,
+		explicitDownload = false,
 		namePath = path.startsWith("/") ? path.slice(path.lastIndexOf("/") + 1) : path,
 	) => {
 		try {
 			const { shareSessionDocument } = await import("../reader/shareDocumentNative");
-			await shareSessionDocument({ origin, token, sessionRef: ref, path, namePath });
+			await shareSessionDocument({
+				origin,
+				token,
+				sessionRef: ref,
+				path,
+				namePath,
+				...(explicitDownload ? { explicitDownload: true } : {}),
+			});
 		} catch {
 			Alert.alert("Could not share this document", "It could not be saved from this hub. Try again.");
 		}
@@ -414,6 +461,7 @@ export function HubWebView({
 			return;
 		}
 		if (!data || typeof data !== "object") return;
+		if (transcriptCacheBridge.handleMessage(data)) return;
 		const onRestoredSession =
 			restoringSession !== null &&
 			workspaceSessionRef(documentPath) === restoringSession &&
@@ -451,8 +499,9 @@ export function HubWebView({
 				}
 				break;
 			case "sharePlaced": {
-				const delivery = deliveredShares.current.get(data.id);
-				if (!delivery || delivery.hubId !== profile.id || delivery.path !== data.path) break;
+				const key = shareDeliveryKey(data.id, data.path);
+				const delivery = deliveredShares.current.get(key);
+				if (!delivery || delivery.hubId !== profile.id) break;
 				// A retained launch draft can finish after navigation or while a picker
 				// covers the workspace. Its receipt belongs to this WebKit document.
 				const accepted =
@@ -460,8 +509,8 @@ export function HubWebView({
 					(delivery.path === "/new" && documentPath === delivery.path) ||
 					delivery.hasFiles;
 				if (accepted) {
-					deliveredShares.current.delete(data.id);
-					onSharePlaced?.(data.id);
+					deliveredShares.current.delete(key);
+					onSharePlaced?.(data.id, delivery.path);
 				}
 				break;
 			}
@@ -547,7 +596,7 @@ export function HubWebView({
 				break;
 			case "shareDocument":
 				if (typeof data.ref === "string" && data.ref && typeof data.path === "string" && data.path)
-					void shareFile(data.ref, data.path, typeof data.namePath === "string" ? data.namePath : undefined);
+					void shareFile(data.ref, data.path, false, typeof data.namePath === "string" ? data.namePath : undefined);
 				break;
 			case "haptic":
 				if (data.kind === "light") haptic(data.kind);
@@ -562,7 +611,7 @@ export function HubWebView({
 			const ref = url.searchParams.get("session");
 			const path = url.searchParams.get("path");
 			if (url.pathname === "/doc/file" && url.searchParams.get("format") === "download" && ref && path) {
-				void shareFile(ref, path);
+				void shareFile(ref, path, true, url.searchParams.get("name") || undefined);
 			} else {
 				const page = hubPagePath(origin, href);
 				if (page && page !== currentPath.current)
@@ -606,7 +655,7 @@ export function HubWebView({
 				<WebView<unknown>
 					ref={web}
 					source={source}
-					applicationNameForUserAgent="EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1"
+					applicationNameForUserAgent="EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1 EvenerSQLiteCache/1"
 					injectedJavaScriptBeforeContentLoaded={`window.evenerEdgeToolbar = ${edgeToolbar}; true;`}
 					// A whitelist miss makes RNCWebView open the URL in the OS itself.
 					// Route every scheme through our user-navigation check instead.
@@ -642,7 +691,10 @@ export function HubWebView({
 							);
 						}
 					}}
-					onContentProcessDidTerminate={() => setError("Reopening the hub workspace…")}
+					onContentProcessDidTerminate={() => {
+						transcriptCacheBridge.reset();
+						setError("Reopening the hub workspace…");
+					}}
 					startInLoadingState
 					renderLoading={() => (
 						<View
@@ -666,14 +718,7 @@ export function HubWebView({
 					hideKeyboardAccessoryView
 					style={{ backgroundColor: (hubPalette ?? palette).canvas }}
 				/>
-				{edgeToolbar && focused && (sessionsToolbar || activeHeader || restoringSession) ? (
-					<EdgeSessionToolbar
-						header={activeHeader}
-						sessionsToolbar={sessionsToolbar}
-						palette={hubPalette ?? palette}
-						onAction={headerAction}
-					/>
-				) : activeHeader ? (
+				{!edge && activeHeader ? (
 					<SessionHeader header={activeHeader} glass={glass} palette={hubPalette ?? palette} onAction={headerAction} />
 				) : null}
 				{activeCreate && (
@@ -685,6 +730,17 @@ export function HubWebView({
 					/>
 				)}
 			</View>
+			{edge && focused && (sessionsToolbar || activeHeader || restoringSession) ? (
+				<EdgeSessionToolbar
+					header={activeHeader}
+					sessionsToolbar={sessionsToolbar}
+					palette={hubPalette ?? palette}
+					edge={edge}
+					glass={glass}
+					bottomInset={bottom}
+					onAction={headerAction}
+				/>
+			) : null}
 		</SafeAreaView>
 	);
 }

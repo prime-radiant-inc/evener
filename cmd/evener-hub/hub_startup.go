@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -110,6 +111,7 @@ func announceHub(
 	record hubendpoint.Record,
 	runDir, hubStateRoot, authToken string,
 	hostname func() (string, error),
+	dist fs.FS,
 ) {
 	log := componentlog.NewWriter("hub", stderr)
 	log.Info(fmt.Sprintf("evener-hub %s listening on %s (run_dir=%s)", Version, record.BoundAddr, runDir))
@@ -126,6 +128,15 @@ func announceHub(
 	log.Info("Keep this terminal running while you use Evener in the browser.")
 	log.Info("retrieve a browser login URL deliberately with evener hub login-url [--config PATH]; treat it as a password")
 	log.Info(fmt.Sprintf("Auth token file: %s (use as Authorization: Bearer ... for scripted clients)", filepath.Join(hubStateRoot, hubedge.TokenFileName)))
+	warnUnbuiltWebApp(stderr, dist)
+}
+
+// warnUnbuiltWebApp reports a missing app shell to the operator at startup.
+func warnUnbuiltWebApp(stderr io.Writer, dist fs.FS) {
+	if webAppBuilt(dist) {
+		return
+	}
+	componentlog.NewWriter("hub", stderr).Warn("warning: embedded web app is not built (frontend/dist/index.html missing); browser routes will return 503; build with 'make build' (not plain 'go build')")
 }
 
 // hubRuntime is the state the startup phases share. Each phase reads what an
@@ -317,7 +328,18 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 // home-dir join. The independently selected past index does not move with a
 // hub_state_root override.
 func (r *hubRuntime) acquireProcessLock() (func(), error) {
-	release, err := r.deps.acquireLock(filepath.Join(r.hubStateRoot, "hub.lock"))
+	lockPath := filepath.Join(r.hubStateRoot, "hub.lock")
+	var (
+		release func()
+		err     error
+	)
+	if r.opts.waitLock <= 0 {
+		release, err = r.deps.acquireLock(lockPath)
+	} else {
+		// The hub installs its lifecycle signal context after this step; until
+		// then a signal terminates the waiting process by default.
+		release, err = hostlock.AcquireLockWait(context.Background(), lockPath, r.opts.waitLock)
+	}
 	if err != nil {
 		r.logf("%v", err)
 		return nil, err
@@ -580,6 +602,7 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 		DeployArtifactTarget: deploy.artifactTarget,
 		DeployDisabled:       deploy.disabled,
 		DeployHelp:           deploy.help,
+		CheckChannelTip:      checkPublishedChannelTip,
 		OnEvent:              r.onSSHEvent,
 	})
 	// Close the manager first: every lifecycle event an in-flight attach still

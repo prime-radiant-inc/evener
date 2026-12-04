@@ -1,9 +1,12 @@
 // @vitest-environment node
 
 import { expect, test } from "vitest";
-import { housekeepingAction } from "./housekeepingSteps";
+import { agentNoteBody, housekeepingAction } from "./housekeepingSteps";
 import { type ToolWireCall, toolWireCwd, toolWireStep } from "./testing/toolWireFixtures";
+import { intentTextOf, statedIntentOf } from "./toolCallText";
 import {
+  delegateSummary,
+  fallbackToolSummary,
   filePathArg,
   mcpToolParts,
   type ToolStep,
@@ -623,6 +626,58 @@ test.each<[string, ToolStep, string, string]>([
     "Clearing its compaction note",
   ],
   [
+    // An explicit null note is the tool's zero value: an empty note.
+    "a compaction note cleared with a null note",
+    housekeeping("compact_context", { note_to_self: null }, "Note cleared. No compaction requested."),
+    "Cleared its compaction note",
+    "Clearing its compaction note",
+  ],
+  [
+    "a compaction note cleared with a null instructions",
+    housekeeping(
+      "compact_context",
+      { note_to_self: "", compaction_instructions: null },
+      "Note cleared. No compaction requested.",
+    ),
+    "Cleared its compaction note",
+    "Clearing its compaction note",
+  ],
+  [
+    // The tool compares the note with "", not with blank: a whitespace-only
+    // note still asks for a compaction (agent/session_tools_compact.go).
+    "a whitespace-only note",
+    housekeeping("compact_context", { note_to_self: "   " }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  // The schema declares both notes strings, so a wrong-typed one is a call the
+  // registry rejected: it cleared nothing, and a row that cannot say reads as
+  // the tool's usual action while its body shows the offending argument.
+  [
+    "a compaction note set to a wrong-typed value",
+    housekeeping("compact_context", { note_to_self: 42 }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  [
+    "wrong-typed compaction instructions",
+    housekeeping("compact_context", { note_to_self: "", compaction_instructions: 42 }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  // A call that failed after the schema let its arguments through cleared
+  // nothing, however empty its note looks.
+  [
+    "a compaction note cleared by a call that failed",
+    {
+      toolName: "compact_context",
+      argumentsJSON: JSON.stringify({ note_to_self: "", bogus: 1 }),
+      error: "invalid arguments: additional properties 'bogus' not allowed",
+    },
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  [
     // The registry's repetition note after a repeated identical call doesn't
     // hide what the call did.
     "a repeated compaction note clear",
@@ -633,6 +688,18 @@ test.each<[string, ToolStep, string, string]>([
     ),
     "Cleared its compaction note",
     "Clearing its compaction note",
+  ],
+  [
+    "an empty reload_skills selection, which still compacts",
+    housekeeping("compact_context", { note_to_self: "", reload_skills: [] }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  [
+    "a wrong-typed reload_skills selection",
+    housekeeping("compact_context", { note_to_self: "", reload_skills: 42 }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
   ],
   [
     "an empty note that reloads skills, which still compacts",
@@ -697,6 +764,11 @@ test("phrases a housekeeping call as its step line does", () => {
   expect(housekeepingAction("compact_context", toolWireStep("call_compact_context"))).toBe(
     "cleared its compaction note",
   );
+  // A wrong-typed note is a rejected call, so the run's line says what the tool
+  // usually does, as the step's own line does.
+  expect(housekeepingAction("compact_context", housekeeping("compact_context", { note_to_self: 42 }))).toBe(
+    "asked for a context compaction",
+  );
   expect(
     housekeepingAction(
       "compact_context",
@@ -709,6 +781,185 @@ test("phrases a housekeeping call as its step line does", () => {
   // tell a clear from a set, so it says what the tool usually does.
   expect(housekeepingAction("notes_agent_set", {})).toBe("updated its note");
   expect(housekeepingAction("compact_context", {})).toBe("asked for a context compaction");
+});
+
+// What a notes_agent_set body shows: the note the call left, as written, and
+// the tool's confirmation only when the body does not already show the note.
+// Both surfaces read this one decision (the web's NotesAgentSetBody and the
+// phone's step evidence), so the two bodies cannot tell different stories.
+test("decides what a notes_agent_set body shows", () => {
+  const note = "Mission.\nNow: working.";
+  const nudge = "You have now made this same call and received the identical result 2 times in a row.";
+
+  // The stored whiteboard leads; the argument copy and the routine
+  // confirmation fall away.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note: "older argument copy" }),
+      output: "Agent note recorded.",
+      raw: { agentNote: note },
+    }),
+  ).toEqual({ known: true, note });
+  // A row whose arguments were not retained still shows what the note says.
+  expect(agentNoteBody({ output: "Agent note recorded.", raw: { agentNote: note } })).toEqual({ known: true, note });
+  // Before the result, the note the call asked to store.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note }) })).toEqual({ known: true, note });
+  // A known note hides the routine confirmation, but not the registry's
+  // repetition nudge after the blank line.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note }),
+      output: `Agent note recorded.\n\n${nudge}`,
+      raw: { agentNote: note },
+    }),
+  ).toEqual({ known: true, note, output: nudge });
+  // A cleared note is a known blank: the row's own words say it, and the body
+  // shows no note and no confirmation.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note: "" }),
+      output: "Agent note recorded.",
+      raw: { agentNote: "" },
+    }),
+  ).toEqual({ known: true });
+  // A whitespace-only note is the clearing value the server normalizes to.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note: "  " }), raw: { agentNote: "" } })).toEqual({
+    known: true,
+  });
+  // An unknown note paints the confirmation, and only that: neither arguments
+  // nor a stored note says what the note now is.
+  expect(agentNoteBody({ output: "Agent note recorded." })).toEqual({
+    known: false,
+    output: "Agent note recorded.",
+  });
+  // A failed call stored nothing, so the note it asked to store is not what
+  // the note now says; the body paints the call's own arguments, the only
+  // place that note survives.
+  expect(
+    agentNoteBody({ argumentsJSON: JSON.stringify({ note: "Drain first." }), error: "invalid arguments" }),
+  ).toEqual({ known: false, rawArguments: JSON.stringify({ note: "Drain first." }) });
+  // A confirmation is a body of its own, so a failed call that printed one
+  // paints it instead of the arguments.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note: "Drain first." }),
+      error: "invalid arguments",
+      output: "Bad note.",
+    }),
+  ).toEqual({ known: false, output: "Bad note." });
+  // Argument text that decoded to no fields paints as it was sent, whether or
+  // not the note is known: the body never hides the call's only content.
+  expect(agentNoteBody({ argumentsJSON: "{", raw: { agentNote: note } })).toEqual({
+    known: true,
+    note,
+    rawArguments: "{",
+  });
+});
+
+// The rest of a notes_agent_set body: the call's intent when the row's line
+// does not already say it, and the arguments the note and intent do not
+// consume. Both clients read this one split, so a differing intent and a
+// malformed argument reach the phone's evidence as they reach the web's body.
+test("separates a notes_agent_set call's intent from the row's line", () => {
+  const note = "Mission.";
+  // An intent the row already states is consumed, not repeated. The comparison
+  // is trimmed, like ToolRow's stated-intent rule.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note, intent: "Why the row says so." }),
+      description: "Why the row says so.",
+    }),
+  ).toEqual({ known: true, note });
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note, intent: "  Why the row says so.  " }),
+      description: "  Why the row says so.\n",
+    }),
+  ).toEqual({ known: true, note });
+  // An intent that differs from the row's line paints as the call's own.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note, intent: "A different reason." }),
+      description: "Row words.",
+    }),
+  ).toEqual({ known: true, note, intent: "A different reason." });
+  // A failed call that paints its intent paints no arguments beside it: the
+  // body has something to show, so it does not repeat the call's JSON.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note, intent: "A different reason." }),
+      description: "Row words.",
+      error: "invalid arguments",
+    }),
+  ).toEqual({ known: false, intent: "A different reason." });
+  // A row with no stated intent has nothing to agree with, so the call's
+  // intent shows; a blank one is consumed but never painted.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, intent: "Only here." }), description: "  " })).toEqual({
+    known: true,
+    note,
+    intent: "Only here.",
+  });
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, intent: "  " }) })).toEqual({ known: true, note });
+});
+
+// The body intent rule on its own: the call's intent, unless it is blank or
+// already the row's stated intent (its description, blank meaning none).
+test("shows an intent argument only when the row does not already say it", () => {
+  expect(intentTextOf({ description: "Row words." }, "A different reason.")).toBe("A different reason.");
+  expect(intentTextOf({}, "Only here.")).toBe("Only here.");
+  expect(intentTextOf({ description: "  " }, "Only here.")).toBe("Only here.");
+  expect(intentTextOf({ description: "Row words." }, "Row words.")).toBeUndefined();
+  expect(intentTextOf({ description: " Row words.\n" }, "  Row words. ")).toBeUndefined();
+  expect(intentTextOf({ description: "Row words." }, "  ")).toBeUndefined();
+  expect(intentTextOf({}, undefined)).toBeUndefined();
+});
+
+// A delegate call's line is its stated intent, read through the one
+// stated-intent rule: trimmed, and blank counts as absent, so the call falls
+// back to the tool in words. Deriving the expectation from statedIntentOf is
+// the point - this reader must move with the rule, not restate it.
+test("a delegate call's line follows the one stated-intent rule", () => {
+  const step = (description?: string): ToolStep => ({ toolName: "delegate", argumentsJSON: "", description });
+
+  // A stated intent is the line, trimmed.
+  expect(delegateSummary(step("Draft the release note."))).toBe("Draft the release note.");
+  // Whatever the one rule calls a stated intent is what this reader paints;
+  // anything it calls absent falls back to the tool in words.
+  for (const description of [undefined, "", "   \n\t", "  Draft  ", "  Draft the release note.\n", "Draft"]) {
+    expect(delegateSummary(step(description))).toBe(
+      statedIntentOf({ description }) ?? fallbackToolSummary(step(description)),
+    );
+  }
+  // A blank description states no intent at all, so the line reads as the
+  // tool rather than as an empty row, exactly like a call with no description.
+  expect(delegateSummary(step("   \n\t"))).toBe(delegateSummary(step(undefined)));
+  expect(delegateSummary(step("   \n\t")).length).toBeGreaterThan(0);
+});
+
+test("keeps a notes_agent_set call's unconsumed arguments as leftovers", () => {
+  const note = "Mission.";
+  // A wrong-typed note is not the note the call stored, so it survives as
+  // evidence instead of vanishing.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note: 42 }) })).toEqual({
+    known: false,
+    leftovers: { note: 42 },
+  });
+  // A key the tool does not define at all.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, stray: true }) })).toEqual({
+    known: true,
+    note,
+    leftovers: { stray: true },
+  });
+  // The keys the body consumes never land there.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note }) })).toEqual({ known: true, note });
+  // A wrong-typed intent is not the intent the row consumes, so it is left over.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, intent: 7 }) })).toEqual({
+    known: true,
+    note,
+    leftovers: { intent: 7 },
+  });
+  // A result-only row has no arguments to leave over.
+  expect(agentNoteBody({ raw: { agentNote: note } })).toEqual({ known: true, note });
 });
 
 test("update_goal produces distinct summaries across active, unconfigured, and terminal states", () => {
@@ -815,4 +1066,26 @@ test("an outlined single-file step falls back to its summary target", () => {
       outlineMeta: { summaryTarget: "agent/tree.go" },
     }),
   ).toBe("docs/a.md");
+});
+
+test("an outlined step keeps a target only its stripped arguments could have named", () => {
+  // A row written before the producer stopped substituting the tool name for a
+  // file it could not extract: the surviving arguments name no file, so the
+  // target beside them is not a path.
+  expect(
+    filePathArg({
+      toolName: "write_file",
+      argumentsJSON: `{"file_path":"agent/tr`,
+      outlineMeta: { summaryTarget: "write_file" },
+    }),
+  ).toBeUndefined();
+  // A legacy edit_file names its file inside the patch its arguments carry.
+  const patch = "*** Begin Patch\n*** Update File: agent/tree.go\n@@\n-old\n+new\n*** End Patch";
+  expect(
+    filePathArg({
+      toolName: "edit_file",
+      argumentsJSON: JSON.stringify({ patch }),
+      outlineMeta: { summaryTarget: "agent/tree.go" },
+    }),
+  ).toBe("agent/tree.go");
 });

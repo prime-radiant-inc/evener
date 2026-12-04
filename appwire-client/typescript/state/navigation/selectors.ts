@@ -16,6 +16,7 @@ import {
   keyID,
   navigationRootContainerKey,
   nextNavigationOffset,
+  type ProjectSortKey,
   type ResourceKey,
   type ResourceState,
 } from "./types";
@@ -84,12 +85,21 @@ const selectResource = (key: ResourceKey) => {
   const resourceKey = canonicalResourceKey(key);
   return (s: NavigationStoreState) => s.resources.get(keyID(resourceKey));
 };
-export const selectProjectResource = (projectKey: string) => (s: NavigationStoreState) =>
-  s.resources.get(keyID({ kind: "project", projectKey }));
+export const selectProjectResource = (projectKey: string, sortKey?: ProjectSortKey) => (s: NavigationStoreState) =>
+  s.resources.get(keyID({ kind: "project", projectKey, ...(sortKey === "lastActivity" ? { sortKey } : {}) }));
 export const selectProjectPage =
-  (projectKey: string, tier: "current" | "recent" | "archived", offset = 0, limit = 50) =>
+  (projectKey: string, tier: "current" | "recent" | "archived", offset = 0, limit = 50, sortKey?: ProjectSortKey) =>
   (s: NavigationStoreState) =>
-    s.resources.get(keyID({ kind: "project_page", projectKey, tier, offset, limit }));
+    s.resources.get(
+      keyID({
+        kind: "project_page",
+        projectKey,
+        tier,
+        offset,
+        limit,
+        ...(sortKey === "lastActivity" ? { sortKey } : {}),
+      }),
+    );
 export const selectLocation = (ref: string) => selectResource({ kind: "location", ref });
 function selectSectionRows(section: "live" | "needs_you", state: NavigationStoreState): NavigationSessionSummary[] {
   return loadedSectionRows(state, (key) => key.kind === "section" && key.section === section);

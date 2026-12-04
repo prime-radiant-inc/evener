@@ -15,7 +15,7 @@ import type {
   TranscriptDisplayConfigV1,
   TurnModel,
 } from "@evener/appwire-client";
-import { entryDisplayKey, isQuietYield, scopedDisclosureId } from "@evener/appwire-client";
+import { entryDisplayKey, isQuietYield, scopedDisclosureId, statedIntentOf } from "@evener/appwire-client";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
@@ -188,7 +188,7 @@ export function ProjectedIntentGroup({
                     turn={{ id: entry.turnId, status: "completed", items: [entry.item] }}
                     live={entry.item.status === "inProgress"}
                     sessionRef={sessionRef}
-                    projectedSummary={!entry.item.description?.trim() ? entry.rationale : undefined}
+                    projectedSummary={statedIntentOf(entry.item) === undefined ? entry.rationale : undefined}
                     renderContext={renderContext ?? context}
                     thread={thread}
                     threadFingerprint={threadFingerprintForItem(
@@ -428,6 +428,7 @@ export function TranscriptSystemGroupRowView({
     `system-group-member:${stableEntryKey(entry)}`;
   return (
     <div
+      className={CLASS.runContent}
       {...anchor}
       data-view-anchor-members={[
         ...row.entries.map(memberIdFor),

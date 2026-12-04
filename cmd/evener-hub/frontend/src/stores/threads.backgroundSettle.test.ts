@@ -5,34 +5,44 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { productionEntryTranscriptForTests, setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import {
+  outlineSessionForTests,
+  setTranscriptCachePortForTests,
+  settleOutlineWritesForTests,
+} from "./outlineTranscriptSync";
 import { holdNextWriteTransaction, nextRealTask } from "./testing/stalledIndexedDB";
 import { acquireBackgroundThread, resetThreadsStoreForTests, settleBackgroundTranscriptsForTests } from "./threads";
 
-// Mechanism probe for settleBackgroundTranscriptsForTests. Before 6d-2b the
-// transcript write/checkpoint work lived in TranscriptResidency and its
-// settled() was this helper's drain point. After the reduction that work lives
-// in each entry route's TranscriptRepository, so the helper must drain the real
-// repository work. This probe holds a live repository write transaction open and
-// asserts the helper does not resolve until it is released: a no-op helper
-// resolves here immediately and fails the first assertion.
+// Mechanism probe for settleBackgroundTranscriptsForTests: it must drain the
+// v5 outline write a live frame issues. This probe holds that write's real
+// IndexedDB transaction open and asserts the helper does not resolve until it
+// is released: a no-op helper resolves here immediately and fails the first
+// assertion.
 const REF = "local:settle-probe";
-// The entry cache's four-store readwrite transaction (sessionEntryCache
-// WRITE_STORES). Holding exactly this scope stalls one real repository write.
-const WRITE_STORES = ["transcriptItems", "transcriptTurns", "transcriptCoverage", "transcriptMeta"];
+// The v5 outline cache's readwrite transaction. Holding exactly this scope
+// stalls one real outline write.
+const WRITE_STORES = [
+  "cacheState",
+  "refGenerations",
+  "sessionMeta",
+  "sessionRefs",
+  "outlineItems",
+  "turns",
+  "itemBodies",
+];
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `background-settle-probe-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 
 afterEach(() => {
@@ -43,6 +53,7 @@ afterEach(() => {
 
 function connectClient(): FakeClient {
   const fake = new FakeClient("ready");
+  fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
   fake.on("thread/read", (params) => ({
     ...currentRead(params.ref ?? REF),
     requestGeneration: params.requestGeneration,
@@ -78,20 +89,22 @@ function completedFrame(ref: string, position: number): AnyNotification {
   } satisfies AnyNotification;
 }
 
-test("settleBackgroundTranscriptsForTests waits for a real in-flight repository write", async () => {
+test("settleBackgroundTranscriptsForTests waits for a real in-flight outline write", async () => {
   const fake = connectClient();
   const background = acquireBackgroundThread(REF);
   let hold: ReturnType<typeof holdNextWriteTransaction> | undefined;
   try {
     await background.ready;
-    const repository = productionEntryTranscriptForTests(REF).repository;
-    if (!repository) throw new Error("expected the ordinary repository");
-    // Drain the acquisition's own read/write work so the next write we hold is
-    // the one this notification issues.
-    await repository.settled();
+    // The first outline write is issued a task after the read publishes; drain
+    // it so the next write we hold is the one this notification issues.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await settleOutlineWritesForTests();
+    expect(outlineSessionForTests(REF)?.cacheWritten).toBe(true);
+    await settleOutlineWritesForTests();
 
     hold = holdNextWriteTransaction(WRITE_STORES);
     fake.emitNotification(completedFrame(REF, 1));
+    await new Promise((r) => setTimeout(r, 400));
     // The accept path issues the background batch synchronously; wait until the
     // held transaction has been opened and its completion event delivered (the
     // work is durably done yet still in flight for everything awaiting it).

@@ -148,9 +148,13 @@ type Caps struct {
 	CacheTTL           *string           `toml:"cache_ttl" json:"cache_ttl,omitempty"`
 	StrictTools        *bool             `toml:"strict_tools" json:"strict_tools,omitempty"`
 	ToolChoiceForcing  *bool             `toml:"tool_choice_forcing" json:"tool_choice_forcing,omitempty"`
-	MaxStopSequences   *int              `toml:"max_stop_sequences" json:"max_stop_sequences,omitempty"`
-	ImageDetail        *string           `toml:"image_detail" json:"image_detail,omitempty"`
-	ResponsesLite      *bool             `toml:"responses_lite" json:"responses_lite,omitempty"`
+	// ToolSchemaAnyOfAsOneOf states that the route rejects anyOf in a tool
+	// schema and accepts oneOf, so the Chat Completions builder sends each
+	// anyOf as a oneOf. It is a wire-shape correction, not a model fact.
+	ToolSchemaAnyOfAsOneOf *bool   `toml:"tool_schema_anyof_as_one_of" json:"tool_schema_anyof_as_one_of,omitempty"`
+	MaxStopSequences       *int    `toml:"max_stop_sequences" json:"max_stop_sequences,omitempty"`
+	ImageDetail            *string `toml:"image_detail" json:"image_detail,omitempty"`
+	ResponsesLite          *bool   `toml:"responses_lite" json:"responses_lite,omitempty"`
 
 	// Message transforms (openai-chat).
 	AssistantAfterToolResult *bool `toml:"assistant_after_tool_result" json:"assistant_after_tool_result,omitempty"`

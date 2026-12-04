@@ -7,14 +7,19 @@
 // own stated-intent rule: blank means absent). The spec of record is
 // docs/superpowers/specs/2026-11-29-whiteboard-update-renderer-design.md.
 
-import { type ItemModel, makeTranscriptDisplayConfig, type TurnModel, toolStepSummary } from "@evener/appwire-client";
+import {
+  type ItemModel,
+  makeTranscriptDisplayConfig,
+  TOOL_BODY_MAX_CHARS,
+  type TurnModel,
+  toolStepSummary,
+} from "@evener/appwire-client";
 import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { render, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS } from "./bodies";
 import "./notesTools";
 
 function item(overrides: Partial<ItemModel> = {}): ItemModel {
@@ -138,6 +143,30 @@ test("a cleared whiteboard renders no body", () => {
   const clearedView = render(<Body item={clearWithIntent} live={false} />);
   expect(within(clearedView.container).getByText("Fresh start.")).toBeTruthy();
   expect(within(clearedView.container).queryByTestId("whiteboard-note")).toBeNull();
+});
+
+// A call that failed after its arguments took the note: the note it left is
+// unknown and its result says nothing. The body paints the call's own
+// arguments - the note it asked to store - and the phone's step evidence
+// paints the same text from the same decision, so neither surface hides it
+// and neither shows more than the other.
+test("a failed call paints the arguments it asked to store, as the phone does", () => {
+  const note = "Drain first.";
+  const argumentsJSON = JSON.stringify({ note });
+  const d = toolRendererFor("notes_agent_set");
+  const failed = item({
+    toolName: "notes_agent_set",
+    argumentsJSON,
+    error: "invalid arguments: additional properties not allowed",
+  });
+  expect(d.hasBody!(failed)).toBe(true);
+  const { container } = renderBody({
+    argumentsJSON,
+    error: "invalid arguments: additional properties not allowed",
+  });
+  // Not a whiteboard note: the call stored nothing, so the note is unknown.
+  expect(within(container).queryByTestId("whiteboard-note")).toBeNull();
+  expect(container.textContent).toContain(note);
 });
 
 test("malformed arguments keep their raw text visible", () => {

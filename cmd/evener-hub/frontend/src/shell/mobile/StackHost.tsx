@@ -51,7 +51,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { AnimatePresence, m, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
+import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
 import { openSessionOverview, SessionInspectionActions } from "../../panes/session/chrome/SessionInspectionActions";
 import { readerScrollInput } from "../../panes/session/transcript/flow/useReaderGestures";
 import { returnFromAgentCascade } from "../../panes/zoom/actions";
@@ -182,10 +182,11 @@ const READER_MIN_WIDTH: Record<FontSizePref, number> = { s: 392, m: 392, l: 408,
 
 const BoardPresentContext = createContext(true);
 
-// The tablet persistent board column. AnimatePresence keeps an exiting element
-// mounted on its previous props until the left-edge slide completes, so reading
-// presence from context makes the leaving column inert and yields the single
-// Board toggle immediately on collapse.
+// The tablet persistent board column. With motion, presence keeps an exiting
+// element mounted on its previous props until the left-edge slide completes, so
+// reading presence from context makes the leaving column inert and yields the
+// single Board toggle immediately on collapse. Under reduced motion there is no
+// exit to play, and the column leaves in the closing commit.
 function TabletBoardColumn({
   boardRef,
   boardWidth,
@@ -745,17 +746,29 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       // the opening mount, which may carry an end jump and is never a gesture.
       // An event that leaves the reader at the extent's end is a layout clamp,
       // as a short history reaching its last line while the chrome folds.
+      // A row above the reader measuring shorter than its estimate re-anchors
+      // the offset by the shrink, so that event's step and its height change
+      // agree in both direction and size. A pure re-anchor moves the offset by
+      // exactly that change; the reader's own reversal adds travel on top of
+      // it. Their recorded direction is what tells the two apart, and it
+      // outlives the finger through momentum, so only a step beyond the change
+      // counts as the reader's.
       const heightDelta = target.scrollHeight - previousScrollHeight;
       const atExtentEnd = scrollTop >= target.scrollHeight - target.clientHeight;
+      const direction = Math.sign(step);
+      const readerTravel =
+        typeof input === "number" &&
+        input === direction &&
+        direction === Math.sign(heightDelta) &&
+        Math.abs(step) > Math.abs(heightDelta);
       if (
         heightChanged &&
         (previousScrollHeight === 0 ||
           atExtentEnd ||
-          (Math.sign(step) === Math.sign(heightDelta) && Math.abs(step) >= Math.abs(heightDelta)))
+          (!readerTravel && direction === Math.sign(heightDelta) && Math.abs(step) >= Math.abs(heightDelta)))
       )
         return;
       collapseScrollerRef.current = target;
-      const direction = Math.sign(step);
       if (input === "followingEnd") {
         // Measurement can extend the tail again after the first confirmed
         // arrival. A native thumb drag leaves that end at stable geometry.
@@ -766,7 +779,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       // WebKit can move back toward the tail when folding Notes grows the
       // viewport. Only the finger can reverse a touch scroll.
       if (typeof input === "number" && input !== direction && scrollTop >= FLOAT_REVEAL_AT_TOP) return;
-      const run = Math.sign(scrollRunRef.current) === direction ? scrollRunRef.current + step : step;
+      // The re-anchored part of an admitted step is not travel: only what the
+      // step exceeds the height change by counts toward the reveal threshold,
+      // or 6px of finger would cross a documented 8px reversal.
+      const travel = readerTravel ? step - heightDelta : step;
+      const run = Math.sign(scrollRunRef.current) === direction ? scrollRunRef.current + travel : travel;
       scrollRunRef.current = run;
       let { floating, notes } = current;
       if (scrollTop < FLOAT_REVEAL_AT_TOP) {
@@ -1228,7 +1245,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       >
         {tabletSplit && (
           <BoardPresentContext.Provider value={boardVisible}>
-            <AnimatePresence initial={false}>
+            <ReducedMotionPresence>
               {boardVisible && (
                 <TabletBoardColumn
                   key="tablet-board"
@@ -1242,7 +1259,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                   onBoardInput={markBoardInput}
                 />
               )}
-            </AnimatePresence>
+            </ReducedMotionPresence>
           </BoardPresentContext.Provider>
         )}
         {/* Keep the same pane slot and scroll listener on both sides of the tablet floor. */}

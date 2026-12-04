@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
 // TestPreflightRecordsNumericEffectiveUID proves preflight records the host's
@@ -612,9 +613,7 @@ func TestExecutableProbeFilesystemPresence(t *testing.T) {
 		}
 	})
 	t.Run("inaccessible ancestor", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root bypasses directory search permissions")
-		}
+		testperm.RequireUnreadablePathEnforced(t)
 		dir := filepath.Join(root, "inaccessible")
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)

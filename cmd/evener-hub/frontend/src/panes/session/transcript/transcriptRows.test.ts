@@ -6,6 +6,7 @@ import {
   transcriptAnchorEntriesForRows,
   transcriptEligibleDisclosureIdsForRows,
   transcriptFirstRowIndexForTurn,
+  transcriptFullBaselineDisclosureIdsForRows,
   transcriptRowsForProjection,
   transcriptSeenDividerRowIndex,
   transcriptSourceTurnRowIndexesForRows,
@@ -154,6 +155,20 @@ describe("transcriptRowsForProjection item rows", () => {
     const settledModel = threadWith([turn("turn_2", [settledThought])]);
     const settledRows = transcriptRowsForProjection(projectThread(settledModel, preset("intent")));
     expect(settledRows.some((row) => row.kind === "item" && row.item.id === settledThought.id)).toBe(false);
+  });
+
+  test("keeps a settled body-omitted thought's row so its disclosure can hydrate", () => {
+    const omittedThought = item(rowId("omitted-thought"), "reasoning", {
+      turnId: "turn_3",
+      status: "completed",
+      reasoningSummaries: [],
+      bodyOmitted: true,
+      outlineMeta: { thoughtPreview: "Pondered the seam" },
+    });
+    const model = threadWith([turn("turn_3", [omittedThought])]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.some((row) => row.kind === "item" && row.item.id === omittedThought.id)).toBe(true);
   });
 });
 
@@ -478,5 +493,47 @@ describe("transcript row indexes and disclosure ids", () => {
     const runAnchors = anchors.filter((anchor) => anchor.id === runRow.id);
     expect(runAnchors).toHaveLength(1);
     expect(runAnchors[0]?.members).toEqual(["key-run-a", "run_a", "run_b", "run_c"]);
+  });
+
+  test("an intent group contributes no inventory ids, so the closed baseline cannot shut it", () => {
+    const calls = [readCall("intent_a", "turn_1"), readCall("intent_b", "turn_1")];
+    const model = threadWith([turn("turn_1", calls)]);
+    const projection = projectThread(model, preset("intent"));
+    const rows = transcriptRowsForProjection(projection);
+    const ids = transcriptEligibleDisclosureIdsForRows(rows, projection);
+
+    const group = rows.find((row) => row.kind === "intentGroup");
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced intent group");
+    // Leaving Full establishes a closed baseline over the inventory, and an id
+    // in it overrides the Intent preset's open default. Full renders these
+    // actions as plain tool rows, so the group owns no Full baseline reset.
+    expect(ids).not.toContain(group.id);
+    expect(ids).not.toContain("intent_a");
+    expect(ids).not.toContain("intent_b");
+  });
+
+  test("a quiet-yield group's members join Full's open baseline and not the closed one", () => {
+    const thought = item("thought_1", "reasoning", {
+      reasoningSummaries: [["Checking whether the build is still running."]],
+    });
+    const quietA = item("quiet_1", "systemMessage", { eventKind: "quiet_yield" });
+    const quietB = item("quiet_2", "systemMessage", { eventKind: "quiet_yield" });
+    const model = threadWith([turn("turn_1", [thought, quietA]), turn("turn_2", [quietB])]);
+    const projection = projectThread(model, preset("full"));
+    const rows = transcriptRowsForProjection(projection);
+    const group = rows.find((row) => row.kind === "quietYieldGroup");
+    if (group?.kind !== "quietYieldGroup") throw new Error("expected a coalesced quiet-yield group");
+
+    const inventory = transcriptEligibleDisclosureIdsForRows(rows, projection);
+    const openOnly = transcriptFullBaselineDisclosureIdsForRows(rows, projection);
+
+    // The closed baseline is exactly the row inventory. A member in it would
+    // shut a thought whose own preset reopens it when Full is left.
+    expect(inventory).not.toContain("thought_1");
+    expect(inventory).not.toContain("quiet_1");
+    // Full's open baseline reaches the members the group's own disclosure
+    // hides from the inventory.
+    expect(openOnly).toContain("thought_1");
+    expect(openOnly).not.toContain(group.id);
   });
 });
