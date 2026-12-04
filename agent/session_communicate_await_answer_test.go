@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -519,5 +520,174 @@ func TestAwaitAnswerConcurrentSampling(t *testing.T) {
 	wg.Wait()
 	if !s.AwaitingAnswer() {
 		t.Fatalf("AwaitingAnswer() = false after concurrent sampling")
+	}
+}
+
+func TestAwaitAnswerPausesActiveGoalUntilCleared(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	var mu sync.Mutex
+	kicks := 0
+	s.SetKickFunc(func(string) {
+		mu.Lock()
+		kicks++
+		mu.Unlock()
+	})
+	if started, err := s.SetGoal(tripwireCtx(t), "finish the migration"); err != nil || !started {
+		t.Fatalf("SetGoal started=%v err=%v", started, err)
+	}
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider requests while awaiting = %d, want 1", got)
+	}
+
+	kickCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return kicks
+	}
+	if kickCount() != 1 {
+		t.Fatalf("goal kicks after the awaiting turn = %d, want 1 (the initial SetGoal kick); an active goal must pause while awaiting", kickCount())
+	}
+	if s.settleGoalOnIdle() {
+		t.Fatal("settleGoalOnIdle kicked a goal continuation while AwaitingAnswer() is true")
+	}
+	if kickCount() != 1 {
+		t.Fatalf("goal kicks after settling while awaiting = %d, want 1 (paused)", kickCount())
+	}
+
+	s.mu.Lock()
+	s.clearAwaitingAnswerLocked()
+	s.mu.Unlock()
+	if s.AwaitingAnswer() {
+		t.Fatal("AwaitingAnswer() = true after clearing the waiting marker")
+	}
+	if !s.settleGoalOnIdle() {
+		t.Fatal("settleGoalOnIdle did not resume the goal after AwaitingAnswer() cleared")
+	}
+	if kickCount() != 2 {
+		t.Fatalf("goal kicks after clearing the pause = %d, want 2 (the resumed continuation)", kickCount())
+	}
+}
+
+func TestAwaitAnswerDoesNotRequireOutputWithBoundResultSchema(t *testing.T) {
+	t.Parallel()
+	profile, err := provider.WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": "string"})
+	if err != nil {
+		t.Fatalf("WithCommunicateOutputSchema: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		args      string
+		wantError bool
+	}{
+		{name: "await answer without output", args: awaitAnswerArgs},
+		{name: "end turn without output", args: `{"message":"done","next":"send_and_end_turn"}`, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := newFakeAdapter("openai",
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(rawCommunicateCall("probe", tc.args))
+				},
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(rawCommunicateCall("recover", `{"message":"recovered","output":"recovered","next":"send_and_end_turn"}`))
+				},
+			)
+			s := newSession(t, withAdapter(adapter), withProfile(profile))
+			if _, err := s.ProcessInput(tripwireCtx(t), "go", nil); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+			if got := communicateToolResult(t, s, "probe").IsError; got != tc.wantError {
+				t.Fatalf("tool error = %v, want %v", got, tc.wantError)
+			}
+			if tc.wantError {
+				return
+			}
+			requireAwaiting(t, s)
+			requireAwaitAnswerToolState(t, s, "probe")
+		})
+	}
+}
+
+func TestAwaitAnswerSameRoundAskFencedAnswerClearsPause(t *testing.T) {
+	t.Parallel()
+	s, adapter := newDurableAdmissionAskSessionWithAdapter(t, SessionConfig{})
+	adapter.script.Reset([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(
+				askUserCall("ask1", askUserArgsValid()),
+				rawCommunicateCall("await", awaitAnswerArgs),
+			)
+		},
+	})
+	ctx := seedDurableAdmissionAsk(t, s)
+	if !s.AwaitingAnswer() {
+		t.Fatal("same-round ask_user + send_and_await_answer did not set the awaiting marker")
+	}
+	if !s.HasPendingAsk() {
+		t.Fatal("same-round ask_user question missing")
+	}
+
+	awaitTurnID := ""
+	for _, turn := range transcriptTurnsOf(t, s) {
+		if turn.Kind == schema.TurnCommunicate && turn.Communicate != nil && turn.Communicate.AwaitAnswer {
+			awaitTurnID = turn.TurnID
+		}
+	}
+	if awaitTurnID == "" {
+		t.Fatal("no awaiting TurnCommunicate recorded")
+	}
+
+	s.SetBootGeneration("boot-current")
+	_, pair := s.PendingAskSnapshot()
+	if len(pair.Calls) != 1 {
+		t.Fatalf("pending ask calls = %+v, want exactly the round's question", pair.Calls)
+	}
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID:          "fenced-answer",
+		Input:                     clientMutationInput("use postgres", nil, nil),
+		ExpectedAskRevision:       &pair.Revision,
+		ExpectedAskBootGeneration: pair.BootGeneration,
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	// A question appended after admission must survive the fenced answer.
+	appendFenceAsk(t, s, "ask-after-answer", pair.Calls[0].TurnID)
+
+	adapter.script.Reset([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("using postgres") },
+	})
+	if _, ran, err := s.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
+		t.Fatalf("ProcessPendingUserInput ran=%v err=%v", ran, err)
+	}
+	if s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = true after a fenced answer, want cleared")
+	}
+	if !s.HasPendingAsk() {
+		t.Fatalf("HasPendingAsk() = false; the fenced answer cleared the question appended after admission")
+	}
+	_, after := s.PendingAskSnapshot()
+	if len(after.Calls) != 1 || after.Calls[0].CallID != "ask-after-answer" {
+		t.Fatalf("surviving asks = %+v, want only ask-after-answer", after.Calls)
+	}
+
+	var answerTurn schema.Turn
+	for _, turn := range transcriptTurnsOf(t, s) {
+		if turn.Kind == schema.TurnUserInput && strings.Contains(turn.Message.Text(), "use postgres") {
+			answerTurn = turn
+		}
+	}
+	if answerTurn.TurnID == "" {
+		t.Fatal("no user-input turn recorded for the fenced answer")
+	}
+	for _, want := range []string{awaitTurnID, pair.Calls[0].TurnID} {
+		if !slices.Contains(answerTurn.AnswerToTurnIDs, want) {
+			t.Fatalf("AnswerToTurnIDs = %v, want paused turns including %q", answerTurn.AnswerToTurnIDs, want)
+		}
 	}
 }
