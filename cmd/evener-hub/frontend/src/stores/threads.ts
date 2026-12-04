@@ -160,6 +160,7 @@ import {
   countOutlineCache,
   deleteOutlineCacheRefs,
   hasOutlineSession,
+  hasTranscriptCachePort,
   hydrateOmittedAskUser,
   noteOutlineUnsupported,
   OUTLINE_ITEM_LIMIT,
@@ -714,7 +715,8 @@ function canPreviewCachedThread(ref: string): boolean {
     (existing === undefined || hasPrunedIdentityRows(existing)) &&
     !state.deletedRefs.has(ref) &&
     !outlineWritesSuppressed(ref) &&
-    !outlineReadsDisabled(ref)
+    !outlineReadsDisabled(ref) &&
+    hasTranscriptCachePort()
   );
 }
 

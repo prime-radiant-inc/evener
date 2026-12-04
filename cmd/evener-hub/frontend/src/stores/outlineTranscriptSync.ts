@@ -98,6 +98,11 @@ function tryCurrentTranscriptCachePort(): TranscriptCachePort | undefined {
   }
 }
 
+/** True when durable transcript cache storage is available in this runtime. */
+export function hasTranscriptCachePort(): boolean {
+  return tryCurrentTranscriptCachePort() !== undefined;
+}
+
 /** Test-only: install a port directly, or undefined to restore the factory. */
 export function setTranscriptCachePortForTests(port: TranscriptCachePort | undefined): void {
   portInstance?.close();

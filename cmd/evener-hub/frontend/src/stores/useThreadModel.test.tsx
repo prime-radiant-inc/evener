@@ -837,6 +837,23 @@ test("clearing cached sessions or deleting a ref drops active pre-ready previews
   act(() => {
     blockedView.unmount();
   });
+
+  // When durable cache storage is unavailable, pre-ready preview skips opening
+  // state transitions altogether so mounted panes see no spurious localOpenings churn.
+  const noStorageRef = "ref_preview_no_storage";
+  setTranscriptCachePortForTests(undefined);
+  const savedIDB = globalThis.indexedDB;
+  Object.defineProperty(globalThis, "indexedDB", { value: undefined, configurable: true });
+  try {
+    const opening = previewCachedThread(noStorageRef);
+    expect(threadsStore.getState().localOpenings.has(noStorageRef)).toBe(false);
+    await opening;
+    expect(threadsStore.getState().threads.has(noStorageRef)).toBe(false);
+    releaseCachedThreadPreview(noStorageRef);
+  } finally {
+    Object.defineProperty(globalThis, "indexedDB", { value: savedIDB, configurable: true });
+    setTranscriptCachePortForTests(cache);
+  }
 });
 
 test("a reader mounted during reconnect and unmounted before readiness releases nothing", async () => {
