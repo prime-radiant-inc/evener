@@ -42,7 +42,7 @@ export function enhanceEntityLinks(
   const portals: ReactNode[] = [];
   const cleanups: Array<() => void> = [];
   const doc = root.ownerDocument;
-  const degrade = (link: HTMLAnchorElement) => {
+  const degrade = (link: HTMLElement) => {
     const saved = ["href", "target", "rel"].map((name) => [name, link.getAttribute(name)] as const);
     for (const [name] of saved) link.removeAttribute(name);
     cleanups.push(() => {
@@ -54,12 +54,12 @@ export function enhanceEntityLinks(
     });
   };
 
-  for (const link of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+  for (const link of root.querySelectorAll<HTMLElement>("a[href], span[data-entity-href]")) {
     if (link.closest(EXCLUDED_ANCHOR_SELECTOR)) continue;
-    const rawHref = link.getAttribute("href") ?? "";
+    const rawHref = link.getAttribute("data-entity-href") ?? link.getAttribute("href") ?? "";
     const parsed = parseEntityLink(rawHref);
     if ((!parsed && isEntityLinkScheme(rawHref)) || (parsed && !context.ownerRef)) {
-      degrade(link);
+      if (link.hasAttribute("href")) degrade(link);
       continue;
     }
     if (!parsed || !context.ownerRef) continue;

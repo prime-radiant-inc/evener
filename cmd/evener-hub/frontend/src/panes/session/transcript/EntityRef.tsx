@@ -20,6 +20,9 @@ import {
 } from "@evener/appwire-client";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
+import { publishFocusedPaneURL } from "../../../shell/attentionHistory";
+import { paneToURL } from "../../../shell/routing";
+import { isMobileViewport } from "../../../shell/useIsMobile";
 import {
   useDelegateLookupDemand,
   useEntityOwnerRef,
@@ -327,6 +330,8 @@ export function EntityLink({ target, href, ownerRef, sourcePaneId, title, longTo
       activitySidebarStore.getState().revealTask(scopeRef, target.id, event.currentTarget, sourcePaneId);
     } else if (target.kind === "session") {
       openTranscript(target.ref, scopeRef);
+      const url = paneToURL("session", { ref: target.ref });
+      if (url && isMobileViewport()) publishFocusedPaneURL(url);
     } else if (target.kind === "watch" || (target.kind === "agent" && !openTarget)) {
       const category = target.kind === "watch" ? "watches" : "agents";
       activitySidebarStore.getState().openFor(scopeRef, category, event.currentTarget, sourcePaneId);

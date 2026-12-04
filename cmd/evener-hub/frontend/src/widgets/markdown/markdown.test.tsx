@@ -920,19 +920,23 @@ test("keeps a file: link destination instead of leaving a bare anchor", () => {
   expect(link.getAttribute("rel")).toBe("noopener noreferrer");
 });
 
-// Entity destinations survive sanitization so the transcript can resolve them
-// in-app; they must not keep the new-tab behavior a web link gets.
+// Entity destinations ride through sanitization as inert metadata on a span so
+// standalone Markdown consumers (such as DocPane) never expose a focusable or
+// browser-navigable custom-scheme anchor; AgentMarkdown turns them into real
+// links only when an owning session is present.
 test.each([
   ["job", "job:job_02wMz5TxvEMoJEDTDGOTil_000000000123"],
   ["task", "task:12"],
   ["agent", "agent:dlg_02wMz5TxvEMoJEDTDGOTil"],
   ["session", "session:local:child"],
-])("keeps a %s: entity link destination without opening a new tab", (_scheme, href) => {
-  render(<Markdown source={`[go](${href})`} />);
-  const link = screen.getByRole("link", { name: "go" });
-  expect(link.getAttribute("href")).toBe(href);
-  expect(link.getAttribute("target")).toBeNull();
-  expect(link.getAttribute("rel")).toBeNull();
+])("renders a %s: entity link as inert metadata outside AgentMarkdown", (_scheme, href) => {
+  render(<Markdown source={`[go](${href} "Details")`} />);
+  expect(screen.queryByRole("link", { name: "go" })).toBeNull();
+  const node = screen.getByText("go");
+  expect(node.tagName).toBe("SPAN");
+  expect(node.getAttribute("href")).toBeNull();
+  expect(node.getAttribute("data-entity-href")).toBe(href);
+  expect(node.getAttribute("title")).toBe("Details");
 });
 
 // The scheme list is DOMPurify's own default plus `file`, so a scheme the

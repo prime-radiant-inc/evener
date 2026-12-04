@@ -798,3 +798,22 @@ test("a quiet_yield summary link opens the job without toggling the disclosure",
   expect(disclosure.open).toBe(false);
   expect(quietTranscripts()).toMatchObject([{ params: { ref: `job:${QUIET_JOB_B}`, parentRef: quietThread.ref } }]);
 });
+
+test("an HTTPS link in a quiet_yield summary keeps normal navigation without toggling the disclosure", () => {
+  renderQuietYield("Waiting on [release notes](https://example.com/notes) before continuing.", {
+    raw: { commentary: "Companion note." },
+  });
+  const disclosure = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
+  const link = screen.getByRole("link", { name: "release notes" });
+  expect(link.getAttribute("href")).toBe("https://example.com/notes");
+
+  const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+  fireEvent(link, click);
+  expect(click.defaultPrevented).toBe(false);
+  expect(disclosure.open).toBe(false);
+
+  const summary = disclosure.querySelector(":scope > summary");
+  if (!summary) throw new Error("missing summary");
+  fireEvent.click(summary);
+  expect(disclosure.open).toBe(true);
+});

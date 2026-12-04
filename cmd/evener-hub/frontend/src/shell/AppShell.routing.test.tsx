@@ -11,6 +11,7 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { openDocBeside } from "../panes/doc/openDoc";
+import { AgentMarkdown } from "../panes/session/transcript/messages/AgentMarkdown";
 import { enterAgentCascade, returnFromAgentCascade } from "../panes/zoom/actions";
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
@@ -23,6 +24,7 @@ import { resetPrefsStoreForTests } from "../stores/prefs";
 import { activityDelegate } from "../stores/sessionActivityTestUtils";
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
+import { TranscriptRenderProvider } from "../transcriptDisplay/renderContext";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import {
@@ -2778,4 +2780,65 @@ test("kata 11ee: navigating to /new?dir= a second time, with the spawn pane alre
   await waitFor(() =>
     expect(screen.getByLabelText(/^Directory:/, { selector: "#spawn-cwd" }).textContent).toContain("/home/other"),
   );
+});
+
+test("following a contextual top-level session link on mobile keeps the originating conversation for Back", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  installMobileViewport();
+  const client = navClient();
+  for (const id of ["origin", "other"] as const) {
+    const ref = `local:${id}`;
+    installLocation({
+      generation_id: "generation_test",
+      revision: 1,
+      ref,
+      top_level_ref: ref,
+      top_level: true,
+      project_key: "proj",
+      tier: "live",
+      session: {
+        ref,
+        host_id: "local",
+        session_id: id,
+        title: id,
+        project: "proj",
+        state: "idle",
+        kind: "root",
+        live: true,
+        children: [],
+      },
+    });
+  }
+  window.history.pushState({}, "", "/s/local%3Aorigin");
+
+  render(
+    <>
+      <TranscriptRenderProvider sessionRef="local:origin" thread={{ ref: "local:origin", threadId: "origin" } as never}>
+        <AgentMarkdown source="[other session](session:local:other)" />
+      </TranscriptRenderProvider>
+      <AppShell client={client} />
+    </>,
+  );
+  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:origin" }));
+
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("link", { name: "other session" }));
+
+  await waitFor(() => {
+    const state = workspaceStore.getState();
+    const focused = state.panes.find((pane) => pane.id === state.focusedPaneId);
+    expect(focused?.params).toEqual({ ref: "local:other" });
+  });
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aother"));
+
+  const state = workspaceStore.getState();
+  expect(state.mainPane()?.params).toEqual({ ref: "local:origin" });
+  expect(state.panes.find((pane) => pane.id === state.focusedPaneId)?.slot).toBe("secondary");
+
+  await user.click(screen.getByRole("button", { name: /^Back/ }));
+  await waitFor(() => {
+    const after = workspaceStore.getState();
+    const focused = after.panes.find((pane) => pane.id === after.focusedPaneId);
+    expect(focused?.params).toEqual({ ref: "local:origin" });
+  });
 });
