@@ -505,6 +505,34 @@ func TestStripToOutlineAskUserReadsLegacyDetailKey(t *testing.T) {
 	}
 }
 
+func TestStripToOutlineAskUserBlankDescriptionWinsOverLegacyDetail(t *testing.T) {
+	// A present-but-blank canonical `description` is still the canonical
+	// value; the legacy `detail` key only feeds options whose canonical key
+	// is absent, matching the other fallback sites.
+	questions := []map[string]any{
+		{
+			"question": "Which ones?",
+			"options": []map[string]string{
+				{"label": "A", "description": "", "detail": "legacy"},
+				{"label": "B", "detail": "legacy only"},
+			},
+		},
+	}
+	encoded, err := json.Marshal(map[string]any{"questions": questions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "ask_user", ArgumentsJSON: string(encoded)}
+	got := StripToOutline(item)
+	if got.OutlineMeta == nil || got.OutlineMeta.AskUser == nil || len(got.OutlineMeta.AskUser.Questions) != 1 {
+		t.Fatalf("AskUser meta = %+v", got.OutlineMeta)
+	}
+	q := got.OutlineMeta.AskUser.Questions[0]
+	if len(q.OptionDetails) != 2 || q.OptionDetails[0] != "" || q.OptionDetails[1] != "legacy only" {
+		t.Fatalf("option details = %+v", q.OptionDetails)
+	}
+}
+
 func TestStripToOutlinePromotesLegacyExitCode(t *testing.T) {
 	for _, output := range []string{"some output\n[exit 3]", "some output\n[exit 0 · output windowed to 40 lines]"} {
 		item := appwire.ThreadItem{Type: "commandExecution", ToolName: "shell", Output: output}

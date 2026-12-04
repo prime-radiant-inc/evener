@@ -922,10 +922,12 @@ func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
 					if label := stringArg(option, "label"); label != "" {
 						entry.OptionLabels = append(entry.OptionLabels, label)
 						// Options recorded before the 2026-12-04 rename carry the
-						// old `detail` key; `description` is canonical.
-						description := stringArg(option, "description")
-						if description == "" {
-							description = stringArg(option, "detail")
+						// old `detail` key; the canonical `description` wins
+						// whenever it is a string, the same rule the other
+						// fallback sites apply.
+						description, hasDescription := option["description"].(string)
+						if !hasDescription {
+							description, _ = option["detail"].(string)
 						}
 						entry.OptionDetails = append(entry.OptionDetails, description)
 					}

@@ -89,3 +89,22 @@ func TestVoiceAskPageDriftUsesHistoryRecovery(t *testing.T) {
 		}
 	}
 }
+
+// TestVoiceSpeechTextReadsLegacyDetailOptionState: ask state recorded by a
+// pre-2026-12-04 binary serializes options with the old `detail` key; an ask
+// still pending across the upgrade keeps speaking its option text.
+func TestVoiceSpeechTextReadsLegacyDetailOptionState(t *testing.T) {
+	t.Parallel()
+	item := appwire.ThreadItem{
+		Type: "commandExecution", ToolName: "ask_user", Status: appwire.TurnStatusCompleted,
+		TurnID: "execution", CallID: "call",
+		Raw: json.RawMessage(`{"version":1,"questions":[{"question":"Ship today?","options":[{"label":"Yes","detail":"Ready now"},{"label":"No","description":"Needs more time"}]}]}`),
+	}
+	pending := appwire.PendingAskState{Version: 1, InstanceID: "instance", Revision: 1, Calls: []appwire.PendingAskCall{{TurnID: "execution", CallID: "call"}}}
+	got := voiceSpeechText(item, appwire.ClonePendingAsk(&pending), "instance")
+	for _, want := range []string{"Ship today?", "Yes. Ready now", "No. Needs more time"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("speech %q missing %q", got, want)
+		}
+	}
+}
