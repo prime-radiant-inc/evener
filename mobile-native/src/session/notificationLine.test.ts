@@ -58,8 +58,8 @@ describe("a delegate notification's subject", () => {
 		expect(line.headline.startsWith("Tidy the shelves")).toBe(true);
 	});
 
-	it("still prefers the roster's own title when the description is blank", () => {
-		const line = notificationLine(notification({ description: "   " }), [
+	it("prefers the roster's own title over the frame's stated description", () => {
+		const line = notificationLine(notification({ description: "Tidy the shelves" }), [
 			delegate({ description: undefined, task: "Count the spare parts" }),
 		]);
 		expect(line.headline).toContain("Count the spare parts");
