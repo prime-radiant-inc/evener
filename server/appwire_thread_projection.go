@@ -177,9 +177,6 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 
 func copyCoreDiagnosticsFromDetailedStatus(out *appwire.EvenerDiagnostics, ds DetailedStatus) {
 	out.Commands = slices.Clone(ds.Commands)
-	if ds.Plugins != nil {
-		out.Plugins = make([]appwire.EvenerPluginInfo, 0, len(ds.Plugins))
-	}
 	for _, skill := range ds.Skills {
 		out.Skills = append(out.Skills, appwire.EvenerSkillInfo{
 			Name:                   skill.Name,
@@ -189,6 +186,9 @@ func copyCoreDiagnosticsFromDetailedStatus(out *appwire.EvenerDiagnostics, ds De
 			Available:              skill.Available,
 			AllowedTools:           append([]string(nil), skill.AllowedTools...),
 		})
+	}
+	if ds.Plugins != nil {
+		out.Plugins = make([]appwire.EvenerPluginInfo, 0, len(ds.Plugins))
 	}
 	for _, plugin := range ds.Plugins {
 		out.Plugins = append(out.Plugins, appwire.EvenerPluginInfo{
