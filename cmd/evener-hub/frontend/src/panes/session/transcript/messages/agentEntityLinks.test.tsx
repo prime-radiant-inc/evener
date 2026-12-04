@@ -8,12 +8,9 @@ import {
   resetActivitySidebarStoreForTests,
 } from "../../../../shell/activitybar/activitySidebarStore";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
-import { resetTasksPanelStoreForTests, tasksPanelStore } from "../../../../stores/tasksPanel";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
-import { isDisclosureOpenNow, resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import "../../../doc";
 import "../../index";
-import { taskDisclosureId } from "../../chrome/TasksPanel";
 import { useEntityTextEnhancement } from "../EntityText";
 import { AgentMessageItem } from "./AgentMessageItem";
 import { UserMessageItem } from "./UserMessageItem";
@@ -236,8 +233,6 @@ afterEach(() => {
   cleanup();
   resetWorkspaceStoreForTests();
   resetActivitySidebarStoreForTests();
-  resetTasksPanelStoreForTests();
-  resetDisclosureStoreForTests();
   vi.useRealTimers();
 });
 
@@ -524,26 +519,26 @@ test("an unresolved delegate link asks for more delegates and falls back to the 
   expect(workspaceStore.getState().panes.some((pane) => pane.type === "session")).toBe(false);
 });
 
-test("a task link opens the tasks tab, expands the task, and expands the settled group only when settled", () => {
-  tasksPanelStore.getState().setRows(thread.ref, [
-    { id: 7, type: "task", description: "still open", prompt: "p", status: "open" },
-    { id: 8, type: "task", description: "finished", prompt: "p", status: "done" },
-  ]);
+test("a task link opens the tasks tab and records the requested task reveal", () => {
   render(agentMessage(`[open task](task:7) and [done task](task:8)`));
 
   fireEvent.click(screen.getByRole("link", { name: "open task" }));
-  const openDisclosure = taskDisclosureId(thread.ref, 7);
-  expect(isDisclosureOpenNow(openDisclosure, false)).toBe(true);
-  expect(isDisclosureOpenNow(`${thread.ref}\0settled-group`, false)).toBe(false);
-  expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "tasks", ref: thread.ref });
-  expect(activitySidebarStore.getState().views.get(thread.ref)?.categories.tasks?.anchor).toEqual({
-    id: openDisclosure,
-    offset: 0,
+  expect(activitySidebarStore.getState()).toMatchObject({
+    open: true,
+    tab: "tasks",
+    ref: thread.ref,
+    taskReveal: { ref: thread.ref, taskId: 7 },
   });
+  const firstSeq = activitySidebarStore.getState().taskReveal?.seq;
 
   fireEvent.click(screen.getByRole("link", { name: "done task" }));
-  expect(isDisclosureOpenNow(taskDisclosureId(thread.ref, 8), false)).toBe(true);
-  expect(isDisclosureOpenNow(`${thread.ref}\0settled-group`, false)).toBe(true);
+  expect(activitySidebarStore.getState()).toMatchObject({
+    open: true,
+    tab: "tasks",
+    ref: thread.ref,
+    taskReveal: { ref: thread.ref, taskId: 8 },
+  });
+  expect(activitySidebarStore.getState().taskReveal?.seq).not.toBe(firstSeq);
 });
 
 test("a session link opens its conversation beside", () => {

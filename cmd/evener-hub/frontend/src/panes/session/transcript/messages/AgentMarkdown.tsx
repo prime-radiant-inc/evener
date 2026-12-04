@@ -1,4 +1,4 @@
-import { isEntityLinkScheme, isValidTranscriptRef, parseEntityLink } from "@evener/appwire-client";
+import { isValidTranscriptRef } from "@evener/appwire-client";
 import { parseFileReference } from "@evener/appwire-client/docContent";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -16,12 +16,7 @@ import { enhanceFileReferences, resolveAnchorReference } from "./fileReferenceDO
 // destination. parseFileReference classifies a relative link without the real
 // cwd, so every held href is one the replay resolves.
 function deferrableFileHref(href: string): boolean {
-  return (
-    parseEntityLink(href) === undefined &&
-    !isEntityLinkScheme(href) &&
-    !href.startsWith("/") &&
-    parseFileReference(href, "link", "/", undefined) !== undefined
-  );
+  return !href.startsWith("/") && parseFileReference(href, "link", "/", undefined) !== undefined;
 }
 
 /** Adds source-bound file actions to sanitized assistant prose without changing

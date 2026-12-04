@@ -16,7 +16,14 @@ export const ACTIVITY_VIEW_LIMIT = 100;
 const TABS: readonly ActivityTab[] = ["about", "links", "agents", "jobs", "watches", "tasks"];
 let hydrated = false;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let taskRevealSeq = 0;
 const SAVE_DELAY_MS = 400;
+
+export interface TaskRevealRequest {
+  ref: string;
+  taskId: number;
+  seq: number;
+}
 
 export interface ActivityScrollAnchor {
   id: string;
@@ -119,9 +126,12 @@ export interface ActivitySidebarState {
    * moves or the sidebar closes; null means the sidebar follows the focused
    * scope. */
   explicitScopeRef: string | null;
+  taskReveal: TaskRevealRequest | null;
   views: ReadonlyMap<string, ActivitySessionView>;
   openWith(tab?: ActivityTab, opener?: HTMLElement): void;
   openFor(ref: string, tab?: ActivityTab, opener?: HTMLElement, sourcePaneId?: string): void;
+  revealTask(ref: string, taskId: number, opener?: HTMLElement, sourcePaneId?: string): void;
+  clearTaskReveal(seq: number): void;
   close(): void;
   setTab(tab: ActivityTab): void;
   toggle(): void;
@@ -157,6 +167,7 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
     tab: "about",
     ref: null,
     explicitScopeRef: null,
+    taskReveal: null,
     views: new Map(),
     openWith: (tab, opener) => {
       captureActivitySidebarOpener(opener);
@@ -194,11 +205,19 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       }
       get().openWith(tab, opener);
     },
+    revealTask: (ref, taskId, opener, sourcePaneId) => {
+      taskRevealSeq += 1;
+      set({ taskReveal: { ref, taskId, seq: taskRevealSeq } });
+      get().openFor(ref, "tasks", opener, sourcePaneId);
+    },
+    clearTaskReveal: (seq) => {
+      if (get().taskReveal?.seq === seq) set({ taskReveal: null });
+    },
     close: () => {
       update({ open: false });
       // The inspection ended: release any held column scope and leave
       // preference saves with the focused conversation.
-      set({ explicitScopeRef: null });
+      set({ explicitScopeRef: null, taskReveal: null });
       const focused = focusedActivityScopeRef();
       if (get().ref !== focused) {
         get().retarget(focused);
@@ -381,5 +400,13 @@ export function resetActivitySidebarStoreForTests({ preserveStorage = false } = 
   clearTimeout(saveTimer);
   saveTimer = undefined;
   hydrated = false;
-  activitySidebarStore.setState({ open: false, tab: "about", ref: null, explicitScopeRef: null, views: new Map() });
+  taskRevealSeq = 0;
+  activitySidebarStore.setState({
+    open: false,
+    tab: "about",
+    ref: null,
+    explicitScopeRef: null,
+    taskReveal: null,
+    views: new Map(),
+  });
 }

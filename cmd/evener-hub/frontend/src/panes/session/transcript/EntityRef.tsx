@@ -19,7 +19,6 @@ import {
 } from "@evener/appwire-client";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
-import { tasksPanelStore } from "../../../stores/tasksPanel";
 import {
   useDelegateLookupDemand,
   useEntityOwnerRef,
@@ -27,10 +26,8 @@ import {
   useEntityViews,
 } from "../../../transcriptDisplay/entityViews";
 import { Eyebrow, HoverCard, OpenButton, PropertyList, type PropertyListRow } from "../../../widgets";
-import { setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
-import { taskDisclosureId, taskSettledGroupId } from "../chrome/TasksPanel";
 import styles from "./entityref.module.css";
 import { openTranscript } from "./openTranscript";
 import { classifyJobStatus } from "./tools/subagentModuleStore";
@@ -317,17 +314,7 @@ export function EntityLink({ target, href, ownerRef, sourcePaneId, title, longTo
   const openTarget = resolved ? entityOpenTarget(resolved) : undefined;
   const activate = (event: ReactMouseEvent<HTMLAnchorElement>) => {
     if (target.kind === "task") {
-      const disclosureId = taskDisclosureId(scopeRef, target.id);
-      const task = tasksPanelStore
-        .getState()
-        .entries.get(scopeRef)
-        ?.rows?.find((row) => row.id === target.id);
-      setDisclosureOpen(disclosureId, true);
-      if (task?.status === "done" || task?.status === "cancelled") {
-        setDisclosureOpen(taskSettledGroupId(scopeRef), true);
-      }
-      activitySidebarStore.getState().setCategoryView(scopeRef, "tasks", { anchor: { id: disclosureId, offset: 0 } });
-      activitySidebarStore.getState().openFor(scopeRef, "tasks", event.currentTarget, sourcePaneId);
+      activitySidebarStore.getState().revealTask(scopeRef, target.id, event.currentTarget, sourcePaneId);
     } else if (target.kind === "session") {
       openTranscript(target.ref, scopeRef);
     } else if (target.kind === "watch" || (target.kind === "agent" && !openTarget)) {

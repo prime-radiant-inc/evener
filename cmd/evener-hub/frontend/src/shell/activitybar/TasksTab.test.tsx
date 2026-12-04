@@ -8,11 +8,14 @@ import userEvent from "@testing-library/user-event";
 import { lazy } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../motion";
+import { taskDisclosureId } from "../../panes/session/chrome/TasksPanel";
+import { AgentMarkdown } from "../../panes/session/transcript/messages/AgentMarkdown";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { navigationStore } from "../../stores/navigation/store";
 import { activityClient, activityThread } from "../../stores/sessionActivityTestUtils";
 import { tasksPanelStore } from "../../stores/tasksPanel";
 import { resetThreadsStoreForTests } from "../../stores/threads";
+import { TranscriptRenderProvider } from "../../transcriptDisplay/renderContext";
 import { Toast } from "../../widgets";
 import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../widgets/disclosure/disclosureStore";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
@@ -357,4 +360,72 @@ describe("TasksTab", () => {
       expect(time?.dataset.meaning).toBe("updated");
     },
   );
+
+  test("following a task link reveals a settled task on first open and scrolls to a second task while Tasks stays open", async () => {
+    const counts = { total: 4, done: 1, cancelled: 1 };
+    connectTasks(() => TASKS, counts);
+    installSummary(counts);
+    workspaceStore.getState().openPane("session", { ref: REF });
+    const rowOffsets: Record<string, number> = {
+      [taskDisclosureId(REF, 1)]: 120,
+      [taskDisclosureId(REF, 2)]: 240,
+      [taskDisclosureId(REF, 3)]: 420,
+      [taskDisclosureId(REF, 4)]: 180,
+    };
+    const originalRect = Element.prototype.getBoundingClientRect;
+    const rectSpy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this instanceof HTMLElement && this.dataset.activityAnchor) {
+        const panel = this.closest<HTMLElement>('[role="tabpanel"]');
+        const scrollTop = panel?.scrollTop ?? 0;
+        const top = (rowOffsets[this.dataset.activityAnchor] ?? 0) - scrollTop;
+        return { top, bottom: top + 40, left: 0, right: 300, width: 300, height: 40, x: 0, y: top, toJSON: () => ({}) };
+      }
+      if (this.getAttribute("role") === "tabpanel") {
+        return { top: 0, bottom: 200, left: 0, right: 300, width: 300, height: 200, x: 0, y: 0, toJSON: () => ({}) };
+      }
+      return originalRect.call(this);
+    });
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.getAttribute("role") === "tabpanel" ? 200 : (clientHeightDesc?.get?.call(this) ?? 0);
+      },
+    });
+    try {
+      const user = userEvent.setup();
+      render(
+        <MotionProvider>
+          <TranscriptRenderProvider sessionRef={REF} thread={{ ref: REF, threadId: "a" } as ThreadModel}>
+            <AgentMarkdown source="[done task](task:1) and [remaining task](task:3)" />
+          </TranscriptRenderProvider>
+          <ActivitySidebar />
+          <Toast />
+        </MotionProvider>,
+      );
+
+      // First click: Tasks has never opened and tasksPanelStore has no rows yet.
+      await user.click(screen.getByRole("link", { name: "done task" }));
+      await screen.findByText("Completed work");
+      const settledGroup = screen.getByTestId("task-settled-group");
+      expect(settledGroup.hasAttribute("open")).toBe(true);
+      const task1Row = screen
+        .getAllByTestId("task-row")
+        .find((row) => row.getAttribute("data-activity-anchor") === taskDisclosureId(REF, 1));
+      expect(task1Row?.querySelector("details")?.hasAttribute("open")).toBe(true);
+      const panel = screen.getByRole("tabpanel");
+      await waitFor(() => expect(panel.scrollTop).toBe(120));
+
+      // Second click while the same Tasks tab is already open: must expand and scroll to task 3.
+      await user.click(screen.getByRole("link", { name: "remaining task" }));
+      const task3Row = screen
+        .getAllByTestId("task-row")
+        .find((row) => row.getAttribute("data-activity-anchor") === taskDisclosureId(REF, 3));
+      expect(task3Row?.querySelector("details")?.hasAttribute("open")).toBe(true);
+      await waitFor(() => expect(panel.scrollTop).toBe(420));
+    } finally {
+      rectSpy.mockRestore();
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeightDesc);
+    }
+  });
 });

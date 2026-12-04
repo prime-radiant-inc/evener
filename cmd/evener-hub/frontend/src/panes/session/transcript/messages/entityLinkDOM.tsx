@@ -4,8 +4,6 @@ import { createPortal } from "react-dom";
 import { MERMAID_DIAGRAM_ATTR } from "../../../../widgets/mermaid/markers";
 import { EntityLink } from "../EntityRef";
 
-// A render installs a new epoch so an older cleanup leaves its DOM alone.
-const epochs = new WeakMap<HTMLElement, object>();
 export const EXCLUDED_ANCHOR_SELECTOR = `pre, [data-entity-host], [${MERMAID_DIAGRAM_ATTR}]`;
 const LABEL_TAGS = new Set(["STRONG", "EM", "DEL", "CODE", "SPAN", "B", "I"]);
 
@@ -41,17 +39,14 @@ export function enhanceEntityLinks(
   root: HTMLElement,
   context: { ownerRef?: string; sourcePaneId?: string },
 ): { portals: ReactNode[]; cleanup(): void } {
-  const epoch = {};
-  epochs.set(root, epoch);
   const portals: ReactNode[] = [];
   const cleanups: Array<() => void> = [];
   const doc = root.ownerDocument;
-  const owns = (node: Node) => epochs.get(root) === epoch && root.contains(node);
   const degrade = (link: HTMLAnchorElement) => {
     const saved = ["href", "target", "rel"].map((name) => [name, link.getAttribute(name)] as const);
     for (const [name] of saved) link.removeAttribute(name);
     cleanups.push(() => {
-      if (!owns(link)) return;
+      if (!root.contains(link)) return;
       for (const [name, value] of saved) {
         if (value === null) link.removeAttribute(name);
         else link.setAttribute(name, value);
@@ -91,7 +86,7 @@ export function enhanceEntityLinks(
       ),
     );
     cleanups.push(() => {
-      if (!owns(host)) return;
+      if (!root.contains(host)) return;
       host.before(link);
       host.remove();
     });
