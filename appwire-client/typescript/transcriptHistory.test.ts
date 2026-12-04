@@ -14,6 +14,7 @@ import {
   testHydrateV6,
   testThread,
 } from "./testing/reducerTestKit";
+import { currentTranscriptState, decodeCurrentTranscriptState } from "./transcriptCache";
 import {
   applyHistoryReadFailure,
   applyReadModel,
@@ -3453,91 +3454,49 @@ test("applyNotification history/updated advances history.length monotonically", 
   );
   expect(initial.history?.length).toBe(10);
 
-  const withNewItem = applyNotification(
+  const withNewItem = applyHistory(
     initial,
     {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 25 },
-        items: [
-          {
-            id: "item_2",
-            turnId: "turn_1",
-            type: "agentMessage",
-            text: "next",
-            position: { entry: 2, item: 0 },
-            version: 2,
-          },
-        ],
-      },
+      snapshot: { incarnation: "inc-1", length: 25 },
+      items: [
+        {
+          id: "item_2",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "next",
+          position: { entry: 2, item: 0 },
+          version: 2,
+        },
+      ],
     },
     1001,
   );
   expect(withNewItem.history?.length).toBe(25);
   expect(withNewItem.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["item_1", "item_2"]);
 
-  const lengthOnly = applyNotification(
-    withNewItem,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 30 },
-        items: [],
-      },
-    },
-    1002,
-  );
+  const lengthOnly = applyHistory(withNewItem, { snapshot: { incarnation: "inc-1", length: 30 }, items: [] }, 1002);
   expect(lengthOnly.history?.length).toBe(30);
   expect(lengthOnly.history?.turns).toBe(withNewItem.history?.turns);
   expect(lengthOnly.turns).toBe(withNewItem.turns);
 
-  const shorterNoOp = applyNotification(
-    lengthOnly,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 20 },
-        items: [],
-      },
-    },
-    1003,
-  );
+  const shorterNoOp = applyHistory(lengthOnly, { snapshot: { incarnation: "inc-1", length: 20 }, items: [] }, 1003);
   expect(shorterNoOp.history?.length).toBe(30);
   expect(shorterNoOp.history).toBe(lengthOnly.history);
 
-  const shorterWithItem = applyNotification(
+  const shorterWithItem = applyHistory(
     lengthOnly,
     {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 20 },
-        items: [
-          {
-            id: "item_late",
-            turnId: "turn_1",
-            type: "agentMessage",
-            text: "late",
-            position: { entry: 3, item: 0 },
-            version: 3,
-          },
-        ],
-      },
+      snapshot: { incarnation: "inc-1", length: 20 },
+      items: [
+        {
+          id: "item_late",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "late",
+          position: { entry: 3, item: 0 },
+          version: 3,
+        },
+      ],
     },
     1004,
   );
@@ -3547,4 +3506,130 @@ test("applyNotification history/updated advances history.length monotonically", 
     "item_2",
     "item_late",
   ]);
+});
+
+test("live history/updated preserves the latest-window readLength watermark for older backfill pages", () => {
+  const initial = hydrateThread(
+    {
+      ...historyRead("cursor-initial"),
+      thread: testThread({ turns: [positionedFragmentTurn("turn_latest", [["latest", 90]], { version: 90 })] }),
+      snapshot: { incarnation: "inc-1", length: 500 },
+    },
+    "ref_t",
+    1000,
+  );
+  expect(initial.history?.length).toBe(500);
+  expect(initial.history?.readLength).toBeUndefined();
+
+  const live = applyHistory(
+    initial,
+    {
+      snapshot: { incarnation: "inc-1", length: 600 },
+      items: [
+        {
+          id: "live_item",
+          turnId: "turn_latest",
+          type: "agentMessage",
+          text: "live",
+          position: { entry: 91, item: 0 },
+          version: 91,
+        },
+      ],
+    },
+    1001,
+  );
+  expect(live.history?.length).toBe(600);
+  expect(live.history?.readLength).toBe(500);
+
+  // Current-state checkpoint round-trips a live model carrying readLength.
+  const checkpoint = currentTranscriptState(live);
+  expect(checkpoint).toBeDefined();
+  const encoded = JSON.parse(JSON.stringify(checkpoint));
+  expect(decodeCurrentTranscriptState(encoded)?.history.readLength).toBe(500);
+  expect(
+    decodeCurrentTranscriptState({ ...encoded, history: { ...encoded.history, readLength: 601 } }),
+  ).toBeUndefined();
+
+  // (a) A prefetched or in-flight page cut at the earlier read length (500)
+  // merges instead of being discarded, preserves history.length 600, prepends
+  // its older turn, and advances olderCursor.
+  const withPrefetchedPage = mergeOlderItemPage(live, {
+    ...normalHistoryPage(500, [positionedFragmentTurn("turn_older", [["older_500", 50]], { version: 50 })]),
+    nextCursor: "cursor-older",
+  });
+  expect(withPrefetchedPage.history?.length).toBe(600);
+  expect(withPrefetchedPage.history?.readLength).toBe(500);
+  expect(withPrefetchedPage.olderCursor).toBe("cursor-older");
+  expect(withPrefetchedPage.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual([
+    "older_500",
+    "latest",
+    "live_item",
+  ]);
+
+  // (b) A genuinely older page from before the latest-window read (400 < 500)
+  // is still discarded.
+  const staleBeforeRead = mergeOlderItemPage(withPrefetchedPage, {
+    ...normalHistoryPage(400, [positionedFragmentTurn("turn_stale", [["stale_400", 40]], { version: 40 })]),
+    nextCursor: "cursor-stale",
+  });
+  expect(staleBeforeRead).toBe(withPrefetchedPage);
+  expect(staleBeforeRead.olderCursor).toBe("cursor-older");
+
+  // A saved-index fallback read retains readLength so prefetched pages at 500
+  // still merge after fallback recovery.
+  const fallbackRead = {
+    ...historyRead(),
+    thread: testThread({ turns: [positionedFragmentTurn("turn_latest", [["latest", 90]], { version: 90 })] }),
+    snapshot: { incarnation: "saved-inc", length: 450 },
+    servedFrom: "saved-index",
+    fallbackReason: "live-read-failed",
+    asOf: "2026-11-08T00:00:01Z",
+  };
+  const fallbackIssued = issueLatestWindowRead(withPrefetchedPage);
+  const afterFallback = applyReadResponse(
+    fallbackIssued.model,
+    { ...fallbackRead, requestGeneration: fallbackIssued.requestGeneration },
+    1002,
+  );
+  expect(afterFallback.history?.length).toBe(600);
+  expect(afterFallback.history?.readLength).toBe(500);
+
+  const afterFallbackModel = applyReadModel(withPrefetchedPage, hydrateThread(fallbackRead, "ref_t", 1002));
+  expect(afterFallbackModel.history?.length).toBe(600);
+  expect(afterFallbackModel.history?.readLength).toBe(500);
+  const afterFreshModel = applyReadModel(
+    afterFallbackModel,
+    hydrateThread({ ...historyRead("cursor-700"), snapshot: { incarnation: "inc-1", length: 700 } }, "ref_t", 1003),
+  );
+  expect(afterFreshModel.history?.length).toBe(700);
+  expect(afterFreshModel.history?.readLength).toBeUndefined();
+
+  // (c) After a fresh latest-window read at length 700, readLength resets so a
+  // stale page at length 500 is discarded while a page at length 700 merges.
+  const freshIssued = issueLatestWindowRead(afterFallback);
+  const afterFreshRead = applyReadResponse(
+    freshIssued.model,
+    {
+      ...historyRead("cursor-700"),
+      thread: testThread({ turns: [positionedFragmentTurn("turn_latest", [["latest", 90]], { version: 90 })] }),
+      snapshot: { incarnation: "inc-1", length: 700 },
+      requestGeneration: freshIssued.requestGeneration,
+    },
+    1003,
+  );
+  expect(afterFreshRead.history?.length).toBe(700);
+  expect(afterFreshRead.history?.readLength).toBeUndefined();
+
+  const staleAfterFresh = mergeOlderItemPage(afterFreshRead, {
+    ...normalHistoryPage(500, [positionedFragmentTurn("turn_stale_500", [["stale_500", 30]], { version: 30 })]),
+    nextCursor: "cursor-stale-500",
+  });
+  expect(staleAfterFresh).toBe(afterFreshRead);
+
+  const mergedAt700 = mergeOlderItemPage(afterFreshRead, {
+    ...normalHistoryPage(700, [positionedFragmentTurn("turn_700", [["older_700", 20]], { version: 20 })]),
+    nextCursor: "cursor-after-700",
+  });
+  expect(mergedAt700.olderCursor).toBe("cursor-after-700");
+  expect(mergedAt700.turns.flatMap((turn) => turn.items).map((item) => item.id)).toContain("older_700");
 });

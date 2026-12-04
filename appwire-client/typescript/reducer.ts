@@ -58,14 +58,16 @@ function applyHistoryUpdated<M extends ThreadModel>(model: M, params: HistoryUpd
     params.snapshot.length,
   );
   const merged = mergeHistory(held.turns, fragment);
+  const lengthAdvanced = params.snapshot.length > held.length;
   // A notification whose snapshot grew past held history re-delivers every
   // live ephemeral row: the copy held until then is superseded.
-  const turns = params.snapshot.length > held.length ? withoutEphemeralFlushRows(merged) : merged;
-  const nextLength = Math.max(held.length, params.snapshot.length);
-  if (turns === held.turns) {
-    return nextLength === held.length ? live : { ...live, history: { ...held, length: nextLength } };
-  }
-  return withDisplay(live, { ...held, length: nextLength, turns }, model.overlay ?? {});
+  const turns = lengthAdvanced ? withoutEphemeralFlushRows(merged) : merged;
+  if (turns === held.turns && !lengthAdvanced) return live;
+  const nextHistory = lengthAdvanced
+    ? { ...held, length: params.snapshot.length, readLength: held.readLength ?? held.length, turns }
+    : { ...held, turns };
+  if (turns === held.turns) return { ...live, history: nextHistory };
+  return withDisplay(live, nextHistory, model.overlay ?? {});
 }
 
 // Versioned resync invalidates history. A hub's epochless hint only requests

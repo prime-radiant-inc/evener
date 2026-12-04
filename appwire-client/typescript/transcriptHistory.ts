@@ -85,12 +85,16 @@ export const EMPTY_HISTORY: HistoryState = {
 type ReadIdentity = Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation" | "length">;
 
 // Carry only active identity, never recovery state a successful read resolved.
-function retainedReadIdentity(identity: ReadIdentity | undefined, held: ReadIdentity): ReadIdentity {
+function retainedReadIdentity(
+  identity: ReadIdentity | undefined,
+  held: Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation" | "length" | "readLength">,
+): ReadIdentity & Pick<HistoryState, "readLength"> {
   return {
     bootGeneration: identity?.bootGeneration ?? held.bootGeneration,
     epoch: identity?.epoch ?? held.epoch,
     incarnation: identity?.incarnation ?? held.incarnation,
     length: identity?.length ?? held.length,
+    ...(identity === undefined && held.readLength !== undefined ? { readLength: held.readLength } : {}),
   };
 }
 
@@ -1760,7 +1764,7 @@ export function applyReadModel<M extends ThreadModel>(
   // appliedGeneration/issuedGeneration to advance past what is already
   // held; carrying held's forward (rather than always 0) at least survives
   // a real one arriving from elsewhere (a page response's own snapshot).
-  const identity = fallback ? held : freshHistory;
+  const identity = fallback ? undefined : freshHistory;
   const history: HistoryState = {
     // freshHistory undefined (a caller with no snapshot support, or one
     // hydrated on the legacy branch) has no identity of its own to
@@ -1852,7 +1856,7 @@ function pageDisposition(held: HistoryState, resp: ThreadTurnsListResponse): Pag
   if (held.invalidatedAtGeneration !== undefined) {
     return identity.incarnation === held.pendingIncarnation ? "defer" : "discard";
   }
-  return identity.length < held.length ? "discard" : "merge";
+  return identity.length < (held.readLength ?? held.length) ? "discard" : "merge";
 }
 
 function mergeVersionedPage<M extends ThreadModel>(

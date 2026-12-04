@@ -356,9 +356,14 @@ export interface HistoryState {
   epoch: number;
   /** The held snapshot's index incarnation: compared by equality only. */
   incarnation?: string;
-  /** The held snapshot's recorded length: the latest-window read's, which is
-   * what a request's heldSnapshot names. */
+  /** The held snapshot's recorded length: the latest-window read's or accepted
+   * live history/updated watermark, which is what a request's heldSnapshot
+   * names. */
   length: number;
+  /** The latest-window read's length watermark for `pageDisposition`, set once
+   * live `history/updated` frames advance `length` past it (omitted when
+   * `length` is already the latest-window read's length). */
+  readLength?: number;
   /** The highest request generation whose latest-window response was applied. */
   appliedGeneration: number;
   /** The newest request generation issued for this thread (issueLatestWindowRead).
