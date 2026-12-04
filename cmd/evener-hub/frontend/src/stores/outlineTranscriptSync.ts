@@ -342,6 +342,7 @@ export interface OutlineSession {
 
 const sessions = new Map<string, OutlineSession>();
 const inFlightWrites = new Set<Promise<unknown>>();
+const refWriteChains = new Map<string, Promise<unknown>>();
 // A session adopted without a cache lookup has no fence to write under; an
 // epoch no store can hold makes every write attempt a refusal, so the session
 // serves the hydrator and the display only.
@@ -375,6 +376,21 @@ function trackWrite<T>(work: Promise<T>): Promise<T> {
     () => inFlightWrites.delete(work),
   );
   return work;
+}
+
+function serializeRefWrite<T>(ref: string, work: () => Promise<T>): Promise<T> {
+  const prev = refWriteChains.get(ref) ?? Promise.resolve();
+  const next = prev.then(work, work);
+  const tail = next.then(
+    () => {
+      if (refWriteChains.get(ref) === tail) refWriteChains.delete(ref);
+    },
+    () => {
+      if (refWriteChains.get(ref) === tail) refWriteChains.delete(ref);
+    },
+  );
+  refWriteChains.set(ref, tail);
+  return trackWrite(next);
 }
 
 /**
@@ -778,6 +794,11 @@ export function hasOutlineSession(ref: string): boolean {
   return sessions.has(ref);
 }
 
+/** Whether durable outline writes for this ref are paused pending cache repair. */
+export function outlineSessionPaused(ref: string): boolean {
+  return sessions.get(ref)?.paused === true;
+}
+
 function releaseLivePins(session: OutlineSession, items: Iterable<ItemModel>): void {
   for (const item of items) {
     if (item.transcriptKey !== undefined) session.hydrator.unpin("liveWrite", item.transcriptKey);
@@ -874,7 +895,7 @@ function scheduleLiveWrite(session: OutlineSession): void {
  * repairs the cache, while live frames keep publishing in memory.
  */
 export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutcome> {
-  return trackWrite(flushLiveWriteNow(session));
+  return serializeRefWrite(session.ref, () => flushLiveWriteNow(session));
 }
 
 async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOutcome> {
@@ -936,9 +957,13 @@ async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOut
       }
       return outcome;
     }
-    if (outcome === "predecessor-gap") {
+    // A failed row write already cleared its pending batch, so later batches
+    // must not advance the durable snapshot past those missing rows.
+    if (!headerOnly || outcome === "predecessor-gap") {
       session.paused = true;
-      repairRequester?.(session.client, session.ref);
+      if (outcome !== "stale-fence" && sessions.get(session.ref) === session && !suppressionReader(session.ref)) {
+        repairRequester?.(session.client, session.ref);
+      }
     }
     return outcome;
   } finally {
@@ -1008,7 +1033,7 @@ export interface OutlineCommitInput {
 
 /** Applies one accepted read to the cache; the caller may fire and forget. */
 export function commitOutlineRead(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
-  return trackWrite(commitOutlineReadNow(input));
+  return serializeRefWrite(input.ref, () => commitOutlineReadNow(input));
 }
 
 async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
@@ -1046,7 +1071,9 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
   session.oldest = earliestPosition(items.map((row) => row.item));
 
   if (input.response.deltaOnly === true) {
-    if (isEmptyDelta(input.response)) return { session, outcome: "applied" };
+    if (isEmptyDelta(input.response) && !session.paused && session.cacheSnapshotLength >= authority.snapshotLength) {
+      return { session, outcome: "applied" };
+    }
     if (!session.cacheWritten) return { session, outcome: "session-missing" };
     const write: OutlineCacheWrite = {
       hubScope: session.hubScope,
@@ -1064,10 +1091,11 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
       session.cacheSnapshotLength = authority.snapshotLength;
       session.storedAuthority = { ...authority };
       session.paused = false;
-    }
-    if (outcome === "predecessor-gap") {
+    } else {
       session.paused = true;
-      repairRequester?.(session.client, session.ref);
+      if (outcome === "predecessor-gap") {
+        repairRequester?.(session.client, session.ref);
+      }
     }
     return { session, outcome };
   }
@@ -1091,6 +1119,8 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
     session.incarnation = authority.incarnation;
     session.prefetchedOlder.clear();
     session.paused = false;
+  } else if (session.cacheWritten) {
+    session.paused = true;
   }
   return { session, outcome };
 }
@@ -1224,19 +1254,24 @@ export interface OlderOutlinePage {
 export async function stashOlderOutlinePage(
   ref: string,
   page: OlderOutlinePage,
+  cursor?: string,
 ): Promise<CacheWriteOutcome | undefined> {
   const session = sessions.get(ref);
   if (session === undefined || session.outlineComplete || session.oldest === undefined) return undefined;
   if (suppressionReader(ref)) return undefined;
-  return trackWrite(writeOlderOutlinePage(session, page));
+  return serializeRefWrite(session.ref, () => writeOlderOutlinePage(session, page, cursor));
 }
 
 async function writeOlderOutlinePage(
   session: OutlineSession,
   page: OlderOutlinePage,
+  cursor?: string,
 ): Promise<CacheWriteOutcome | undefined> {
   const authority = authorityOf(page);
   if (authority === undefined) return undefined;
+  if (cursor !== undefined && session.olderCursor !== undefined && cursor !== session.olderCursor) {
+    return "prepend-position";
+  }
   const turns = page.data;
   const items: ItemModel[] = [];
   for (const turn of turns) {
@@ -1296,14 +1331,31 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     itemLimit: OUTLINE_ITEM_LIMIT,
     cursor,
   });
-  const outcome = await writeOlderOutlinePage(session, {
-    data: response.data,
-    ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
-    bootGeneration: response.bootGeneration,
-    epoch: response.epoch,
-    snapshot: response.snapshot,
-  });
-  if (outcome === "applied") {
+  const outcome = await serializeRefWrite(session.ref, () =>
+    writeOlderOutlinePage(
+      session,
+      {
+        data: response.data,
+        ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
+        bootGeneration: response.bootGeneration,
+        epoch: response.epoch,
+        snapshot: response.snapshot,
+      },
+      cursor,
+    ),
+  );
+  const pageAuthority = authorityOf(response);
+  const retainForWatermarkRace =
+    sessions.get(ref) === session &&
+    !suppressionReader(ref) &&
+    pageAuthority !== undefined &&
+    pageAuthority.bootGeneration === session.storedAuthority.bootGeneration &&
+    pageAuthority.epoch === session.storedAuthority.epoch &&
+    pageAuthority.incarnation === session.storedAuthority.incarnation &&
+    (outcome === "source-authority" ||
+      outcome === "page-authority" ||
+      (outcome === "prepend-position" && session.olderCursor !== undefined && cursor !== session.olderCursor));
+  if (outcome === "applied" || retainForWatermarkRace) {
     // Hold the prefetched page by its cursor so the upcoming scroll-back
     // applies it directly instead of re-fetching the same page from the wire.
     session.prefetchedOlder.set(cursor, response);
@@ -1427,6 +1479,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   sessions.clear();
   olderPrefetchFor.clear();
   inFlightWrites.clear();
+  refWriteChains.clear();
   outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;

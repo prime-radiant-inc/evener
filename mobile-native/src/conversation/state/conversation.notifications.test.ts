@@ -708,25 +708,32 @@ describe("ConversationStore", () => {
 				);
 				// The snapshot carries both members: the first settled clean, the second
 				// failed — a failed member is never clustered with a clean one.
-				release(
-					makeReadProjectionResult(
-						runningTurnThread([
-							{
-								...commandExecItem("wire-first", "shell", "completed"),
-								transcriptKey: "first",
-								output: "authoritative first",
-							} as ThreadItem,
-							{
-								...commandExecItem("wire-later", "shell", "completed"),
-								transcriptKey: "later",
-								output: "failed",
-								error: "boom",
-							} as ThreadItem,
-						]),
-						ALL_TRUE_CAPS,
-						true,
-					),
+				// The live notification above already advanced history.length to 1, so a
+				// reread snapshot carrying that failed member must report at least length 1.
+				const reread = makeReadProjectionResult(
+					runningTurnThread([
+						{
+							...commandExecItem("wire-first", "shell", "completed"),
+							transcriptKey: "first",
+							output: "authoritative first",
+						} as ThreadItem,
+						{
+							...commandExecItem("wire-later", "shell", "completed"),
+							transcriptKey: "later",
+							output: "failed",
+							error: "boom",
+						} as ThreadItem,
+					]),
+					ALL_TRUE_CAPS,
+					true,
 				);
+				release({
+					...reread,
+					conversation: {
+						...reread.conversation,
+						history: reread.conversation.history && { ...reread.conversation.history, length: 1 },
+					},
+				});
 				await rehydratePromise;
 				const activities = rows(store).filter((item) => item.kind === "activity");
 				expect(activities).toHaveLength(2);

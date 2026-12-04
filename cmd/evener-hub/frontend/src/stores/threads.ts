@@ -169,6 +169,7 @@ import {
   outlineProtocolEnabled,
   outlineReadParams,
   outlineReadsDisabled,
+  outlineSessionPaused,
   prefetchOlderOutlineChunk,
   reclaimOutlineBodiesForBackground,
   resetOutlineTranscriptSyncForTests,
@@ -4035,6 +4036,11 @@ async function readThreadHydration(
           held = outlineOpen.heldSnapshot;
         }
       } else if (pending.baseModel === undefined && outlineOpen?.heldSnapshot !== undefined) {
+        held = outlineOpen.heldSnapshot;
+      } else if (outlineOpen !== undefined && outlineSessionPaused(ref)) {
+        // Reconcile a paused outline session from the last committed cache
+        // snapshot (or a full read if the durable row is gone) so rows from a
+        // failed live batch are re-fetched instead of skipped.
         held = outlineOpen.heldSnapshot;
       }
     }
@@ -8483,15 +8489,18 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (prefetched !== undefined) {
         const current = threadsStore.getState().threads.get(ref);
         if (!current || !stillOwned()) return;
-        advanceOlderPageGeneration(ref, capturedPageGeneration);
-        putThreadModel(ref, mergeOlderItemPage(current, prefetched));
-        const nextCursor = threadsStore.getState().threads.get(ref)?.olderCursor;
-        if (nextCursor !== undefined && outlineHydratorFor(ref) !== undefined) {
-          void prefetchOlderOutlineChunk(ref, nextCursor).catch(() => {
-            // A missed prefetch is only a slower next page, never a lost one.
-          });
+        const merged = mergeOlderItemPage(current, prefetched);
+        if (merged !== current) {
+          advanceOlderPageGeneration(ref, capturedPageGeneration);
+          putThreadModel(ref, merged);
+          const nextCursor = threadsStore.getState().threads.get(ref)?.olderCursor;
+          if (nextCursor !== undefined && outlineHydratorFor(ref) !== undefined) {
+            void prefetchOlderOutlineChunk(ref, nextCursor).catch(() => {
+              // A missed prefetch is only a slower next page, never a lost one.
+            });
+          }
+          return;
         }
-        return;
       }
       let resp: ThreadTurnsListResponse;
       let savedPageRequest: ReturnType<typeof savedFallbackPageParams>;
@@ -8541,7 +8550,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       putThreadModel(ref, mergeOlderItemPage(current, resp));
       // The page lands in the outline cache too, so a reopen paints these rows
       // before any network read answers.
-      void stashOlderOutlinePage(ref, resp).catch(() => {
+      void stashOlderOutlinePage(ref, resp, capturedCursor).catch(() => {
         // A missed stash is only a slower reopen, never a lost page.
       });
       // One idle chunk past the page the reader asked for: the next scroll-back

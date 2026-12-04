@@ -242,6 +242,17 @@ class GapOncePort extends RecordingPort {
   }
 }
 
+class AbortOncePort extends RecordingPort {
+  abortNext = false;
+  override async putOutline(write: OutlineCacheWrite) {
+    if (this.abortNext && write.mode === "delta") {
+      this.abortNext = false;
+      throw new Error("transaction aborted");
+    }
+    return super.putOutline(write);
+  }
+}
+
 class ClearOnFencePort extends MemoryTranscriptCachePort {
   override async readFence(hubScope: string, refs: readonly string[]) {
     await super.clear(hubScope);
@@ -839,6 +850,169 @@ describe("outline live history", () => {
     expect(session?.paused).toBe(false);
   });
 
+  it("pauses and reconciles from the last committed cache snapshot after an aborted live write", async () => {
+    resetThreadsStoreForTests();
+    const abortPort = new AbortOncePort();
+    setTranscriptCachePortForTests(abortPort);
+    await seedCachedOutline(abortPort, 40);
+
+    const itemAborted = itemFixture({
+      id: "item_aborted",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_aborted",
+      text: "aborted batch row",
+      version: 1,
+    });
+    const itemLater = itemFixture({
+      id: "item_later",
+      turnId: "turn_1",
+      position: { entry: 3, item: 0 },
+      transcriptKey: "key_later",
+      text: "later batch row",
+      version: 1,
+    });
+    const itemResumed = itemFixture({
+      id: "item_resumed",
+      turnId: "turn_1",
+      position: { entry: 4, item: 0 },
+      transcriptKey: "key_resumed",
+      text: "post-repair batch row",
+      version: 1,
+    });
+    const serverLog: Array<{ readonly length: number; readonly item: ThreadItem }> = [];
+    const readHeldLengths: Array<number | undefined> = [];
+    let holdRepair = false;
+    let releaseRepair: (() => void) | undefined;
+    const repairStarted = new Promise<void>((resolve) => {
+      releaseRepair = resolve;
+    });
+    let repairGateResolve: (() => void) | undefined;
+    const repairGate = new Promise<void>((resolve) => {
+      repairGateResolve = resolve;
+    });
+
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", async (params) => {
+        const heldLen = params.heldSnapshot?.length;
+        readHeldLengths.push(heldLen);
+        if (holdRepair) {
+          holdRepair = false;
+          releaseRepair?.();
+          await repairGate;
+        }
+        const currentLength = serverLog.at(-1)?.length ?? 40;
+        const changedItems = serverLog.filter((entry) => entry.length > (heldLen ?? 0)).map((entry) => entry.item);
+        return responseFixture({
+          turns: [],
+          response: {
+            deltaOnly: true,
+            snapshot: { incarnation: INCARNATION, length: currentLength },
+            ...(changedItems.length > 0 ? { changes: { items: changedItems } } : {}),
+          },
+        });
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    expect(readHeldLengths).toEqual([40]);
+    const session = outlineSessionForTests(REF);
+    expect(session).toBeDefined();
+
+    // Batch 1 arrives live at length 41, stays visible in memory, and aborts its durable write.
+    serverLog.push({ length: 41, item: itemAborted });
+    abortPort.abortNext = true;
+    holdRepair = true;
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [itemAborted],
+      },
+    });
+    const abortedOutcome = await flushLiveWrite(session as never);
+    expect(abortedOutcome).toBe("skipped");
+    expect(
+      (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id)),
+    ).toContain("item_aborted");
+
+    // While cache recovery is still pending, another live batch at length 42
+    // must not advance durable storage past 40 without key_aborted.
+    serverLog.push({ length: 42, item: itemLater });
+    if (session !== undefined) {
+      const laterModel = wireItemToModel(itemLater);
+      session.pending.items.set("key_later", { ...laterModel, transcriptKey: "key_later" });
+      session.pending.authority = {
+        bootGeneration: "1",
+        epoch: 1,
+        incarnation: INCARNATION,
+        snapshotLength: 42,
+      };
+    }
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 42 },
+        items: [itemLater],
+      },
+    });
+    await flushLiveWrite(session as never);
+    const midStored = await abortPort.getSessionByRef(HUB, REF);
+    expect(midStored.session?.meta.snapshotLength).toBe(40);
+    expect(midStored.session?.items.map((row) => row.transcriptKey)).not.toContain("key_later");
+
+    // The cache repair read must reconcile from the last committed cache snapshot (40), not 41/42.
+    await repairStarted;
+    expect(readHeldLengths.at(-1)).toBe(40);
+    repairGateResolve?.();
+    await flushUntil(
+      () => outlineSessionForTests(REF)?.paused === false && outlineSessionForTests(REF)?.cacheSnapshotLength === 42,
+      "outline cache repair to finish",
+    );
+    await settleOutlineWritesForTests();
+
+    const repaired = await abortPort.getSessionByRef(HUB, REF);
+    expect(repaired.session?.meta.snapshotLength).toBe(42);
+    expect(repaired.session?.items.map((row) => row.transcriptKey)).toEqual(["key_cached", "key_aborted", "key_later"]);
+
+    // Live writes resume normally once repair commits.
+    serverLog.push({ length: 43, item: itemResumed });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 43 },
+        items: [itemResumed],
+      },
+    });
+    await flushLiveWrite(session as never);
+    const afterResume = await abortPort.getSessionByRef(HUB, REF);
+    expect(afterResume.session?.meta.snapshotLength).toBe(43);
+    expect(afterResume.session?.items.map((row) => row.transcriptKey)).toContain("key_resumed");
+
+    // Closing and reopening advertises 43 and retains every row across all batches.
+    threadsStore.getState().releaseThread(REF);
+    await settleOutlineWritesForTests();
+    await threadsStore.getState().ensureThread(REF);
+    const reopenedIds = (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) =>
+      turn.items.map((item) => item.id),
+    );
+    expect(reopenedIds).toContain("item_aborted");
+    expect(reopenedIds).toContain("item_later");
+    expect(reopenedIds).toContain("item_resumed");
+  });
+
   it("suppresses writes while keeping the hydrator readable and resumes later", async () => {
     connectOutlineClient((client) => {
       client.on("thread/read", () =>
@@ -1291,6 +1465,228 @@ describe("outline review regressions", () => {
       turn.items.map((item) => item.text),
     );
     expect(texts).toContain("prefetched older");
+  });
+
+  it("reuses a prefetched older page when only a newer live watermark prevented caching it", async () => {
+    const listCursors: string[] = [];
+    let releaseOlderOne: (() => void) | undefined;
+    const olderOneGate = new Promise<void>((resolve) => {
+      releaseOlderOne = resolve;
+    });
+    let olderOneStartedResolve: (() => void) | undefined;
+    const olderOneStarted = new Promise<void>((resolve) => {
+      olderOneStartedResolve = resolve;
+    });
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          response: { olderCursor: "older-1" },
+          turns: [
+            turnFixture("turn_2", [
+              itemFixture({ id: "item_2", turnId: "turn_2", position: { entry: 20, item: 0 }, text: "newer" }),
+            ]),
+          ],
+        }),
+      );
+      client.on("thread/turns/list", async (params) => {
+        const cursor = String(params.cursor ?? "");
+        listCursors.push(cursor);
+        if (cursor === "older-1") {
+          olderOneStartedResolve?.();
+          await olderOneGate;
+          return {
+            data: [
+              turnFixture("turn_1", [
+                itemFixture({
+                  id: "item_1",
+                  turnId: "turn_1",
+                  position: { entry: 10, item: 0 },
+                  text: "prefetched older 1",
+                }),
+              ]),
+            ],
+            nextCursor: "older-2",
+            bootGeneration: "1",
+            epoch: 1,
+            snapshot: { incarnation: INCARNATION, length: 40 },
+          };
+        }
+        return {
+          data: [
+            turnFixture("turn_0", [
+              itemFixture({
+                id: "item_0",
+                turnId: "turn_0",
+                position: { entry: 5, item: 0 },
+                text: "prefetched older 2",
+              }),
+            ]),
+          ],
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length: 41 },
+        };
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    const session = outlineSessionForTests(REF);
+    expect(session).toBeDefined();
+
+    // Start prefetching older-1 (stamped at length 40), then commit a live write at length 41 before it stores.
+    const prefetchPromise = prefetchOlderOutlineChunk(REF, "older-1");
+    await olderOneStarted;
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [
+          itemFixture({
+            id: "item_live",
+            turnId: "turn_2",
+            position: { entry: 21, item: 0 },
+            transcriptKey: "key_live",
+            text: "live output",
+          }),
+        ],
+      },
+    });
+    await flushLiveWrite(session as never);
+    releaseOlderOne?.();
+    const outcome = await prefetchPromise;
+    expect(outcome).toBe("source-authority");
+
+    // Durable cache freshness check is preserved: older-1 was not prepended past watermark 41.
+    const cachedAfterLive = await port.getSessionByRef(HUB, REF);
+    expect(cachedAfterLive.session?.meta.snapshotLength).toBe(41);
+    expect(cachedAfterLive.session?.meta.oldestOutlinePosition).toEqual({ entry: 20, item: 0 });
+
+    // Scrolling into older-1 consumes the in-memory prefetched page without re-downloading older-1.
+    await threadsStore.getState().loadOlderTurns(REF);
+    expect(listCursors.filter((cursor) => cursor === "older-1")).toEqual(["older-1"]);
+    const afterFirstScroll = (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) =>
+      turn.items.map((item) => item.id),
+    );
+    expect(afterFirstScroll).toContain("item_1");
+    await settleOutlineWritesForTests();
+
+    // Follow-up prefetch of older-2 must not create a gap in durable storage by skipping unpersisted older-1.
+    const cachedAfterSecondPrefetch = await port.getSessionByRef(HUB, REF);
+    expect(cachedAfterSecondPrefetch.session?.meta.oldestOutlinePosition).toEqual({ entry: 20, item: 0 });
+
+    // Scrolling into older-2 still applies without re-downloading older-2.
+    await threadsStore.getState().loadOlderTurns(REF);
+    expect(listCursors.filter((cursor) => cursor === "older-2")).toEqual(["older-2"]);
+    const afterSecondScroll = (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) =>
+      turn.items.map((item) => item.id),
+    );
+    expect(afterSecondScroll).toContain("item_0");
+  });
+
+  it("falls through to a fresh fetch when a retained prefetched page has since become stale", async () => {
+    const listCursors: string[] = [];
+    let pageLength = 40;
+    let pageText = "stale prefetched older";
+    const fake = connectOutlineClient((client) => {
+      let readCount = 0;
+      client.on("thread/read", () => {
+        readCount += 1;
+        if (readCount === 1) {
+          return responseFixture({
+            response: { olderCursor: "older-1" },
+            turns: [
+              turnFixture("turn_2", [
+                itemFixture({ id: "item_2", turnId: "turn_2", position: { entry: 20, item: 0 }, text: "newer" }),
+              ]),
+            ],
+          });
+        }
+        return responseFixture({
+          turns: [],
+          response: {
+            deltaOnly: true,
+            snapshot: { incarnation: INCARNATION, length: 45 },
+            changes: {
+              items: [
+                itemFixture({
+                  id: "item_fresh",
+                  turnId: "turn_2",
+                  position: { entry: 22, item: 0 },
+                  transcriptKey: "key_fresh",
+                  text: "after read",
+                }),
+              ],
+            },
+          },
+        });
+      });
+      client.on("thread/turns/list", (params) => {
+        listCursors.push(String(params.cursor ?? ""));
+        return {
+          data: [
+            turnFixture("turn_1", [
+              itemFixture({
+                id: pageLength === 40 ? "item_stale" : "item_refetched",
+                turnId: "turn_1",
+                position: { entry: 10, item: 0 },
+                text: pageText,
+              }),
+            ]),
+          ],
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length: pageLength },
+        };
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    const session = outlineSessionForTests(REF);
+    expect(session).toBeDefined();
+
+    // Live update advances durable cache to 41 so the length-40 prefetch is retained in memory only.
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [
+          itemFixture({
+            id: "item_live",
+            turnId: "turn_2",
+            position: { entry: 21, item: 0 },
+            transcriptKey: "key_live",
+            text: "live output",
+          }),
+        ],
+      },
+    });
+    await flushLiveWrite(session as never);
+    expect(await prefetchOlderOutlineChunk(REF, "older-1")).toBe("source-authority");
+    expect(listCursors).toEqual(["older-1"]);
+
+    // A fresh delta latest-window read advances length to 45 and resets readLength,
+    // making the retained length-40 prefetched page stale under pageDisposition.
+    await threadsStore.getState().refreshThread(REF);
+    expect(threadsStore.getState().threads.get(REF)?.history?.length).toBe(45);
+    expect(threadsStore.getState().threads.get(REF)?.history?.readLength).toBeUndefined();
+
+    pageLength = 45;
+    pageText = "freshly fetched older";
+    await threadsStore.getState().loadOlderTurns(REF);
+    expect(listCursors).toEqual(["older-1", "older-1"]);
+    const texts = (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) =>
+      turn.items.map((item) => item.text),
+    );
+    expect(texts).toContain("freshly fetched older");
+    expect(texts).not.toContain("stale prefetched older");
   });
 
   it("retires the outline session and body hydrator when the last owner releases the ref", async () => {
