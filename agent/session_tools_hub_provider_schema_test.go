@@ -417,10 +417,10 @@ func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 			if !changed || len(emitted) != len(shaped.Tools) {
 				t.Fatalf("EmitToolSchemas returned len=%d changed=%v, want len=%d changed=true", len(emitted), changed, len(shaped.Tools))
 			}
-			seen := make(map[string]bool, len(wire.Tools))
+			seen := make(map[string]map[string]any, len(wire.Tools))
 			for i, td := range wire.Tools {
 				name := td.Function.Name
-				seen[name] = true
+				seen[name] = td.Function.Parameters
 				checkNoAnyOfOutsideNot(t, td.Function.Parameters, ref+"."+name)
 				wireBytes, err := json.Marshal(td.Function.Parameters)
 				if err != nil {
@@ -435,8 +435,122 @@ func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 				}
 			}
 			for _, name := range managerComposedSchemaNames {
-				if !seen[name] {
+				if seen[name] == nil {
 					t.Errorf("%s: serialized wire body missing Manager tool %q", ref, name)
+				}
+			}
+			// Documented combined watch selectors (events + completion:true)
+			// must stay valid after anyOf -> oneOf conversion on both delegate
+			// and job_watch.
+			for _, tc := range []struct {
+				tool  string
+				name  string
+				args  map[string]any
+				valid bool
+			}{
+				{
+					tool: "delegate", name: "combined_events_and_completion", valid: true,
+					args: map[string]any{
+						"prompt": "work",
+						"intent": "launch worker",
+						"hub": map[string]any{
+							"cwd":   "/repo",
+							"model": "github-copilot/gemini-4-carbon",
+							"watch": map[string]any{"events": []any{"question", "approval"}, "completion": true},
+						},
+					},
+				},
+				{
+					tool: "delegate", name: "events_only", valid: true,
+					args: map[string]any{
+						"prompt": "work",
+						"intent": "launch worker",
+						"hub": map[string]any{
+							"cwd":   "/repo",
+							"model": "github-copilot/gemini-4-carbon",
+							"watch": map[string]any{"events": []any{"question"}},
+						},
+					},
+				},
+				{
+					tool: "delegate", name: "completion_only", valid: true,
+					args: map[string]any{
+						"prompt": "work",
+						"intent": "launch worker",
+						"hub": map[string]any{
+							"cwd":   "/repo",
+							"model": "github-copilot/gemini-4-carbon",
+							"watch": map[string]any{"completion": true},
+						},
+					},
+				},
+				{
+					tool: "delegate", name: "completion_with_empty_events", valid: true,
+					args: map[string]any{
+						"prompt": "work",
+						"intent": "launch worker",
+						"hub": map[string]any{
+							"cwd":   "/repo",
+							"model": "github-copilot/gemini-4-carbon",
+							"watch": map[string]any{"events": []any{}, "completion": true},
+						},
+					},
+				},
+				{
+					tool: "delegate", name: "empty_watch_rejected", valid: false,
+					args: map[string]any{
+						"prompt": "work",
+						"intent": "launch worker",
+						"hub": map[string]any{
+							"cwd":   "/repo",
+							"model": "github-copilot/gemini-4-carbon",
+							"watch": map[string]any{},
+						},
+					},
+				},
+				{
+					tool: "job_watch", name: "combined_events_and_completion", valid: true,
+					args: map[string]any{
+						"operation": "create",
+						"intent":    "watch worker",
+						"hub":       map[string]any{"ref": "local:worker", "events": []any{"communicate"}, "completion": true},
+					},
+				},
+				{
+					tool: "job_watch", name: "completion_only", valid: true,
+					args: map[string]any{
+						"operation": "create",
+						"intent":    "watch worker",
+						"hub":       map[string]any{"ref": "local:worker", "completion": true},
+					},
+				},
+				{
+					tool: "job_watch", name: "events_only", valid: true,
+					args: map[string]any{
+						"operation": "create",
+						"intent":    "watch worker",
+						"hub":       map[string]any{"ref": "local:worker", "events": []any{"status"}},
+					},
+				},
+				{
+					tool: "job_watch", name: "completion_false_only_rejected", valid: false,
+					args: map[string]any{
+						"operation": "create",
+						"intent":    "watch worker",
+						"hub":       map[string]any{"ref": "local:worker", "completion": false},
+					},
+				},
+			} {
+				rawSchema, err := json.Marshal(seen[tc.tool])
+				if err != nil {
+					t.Fatal(err)
+				}
+				compiled, err := jsonschema.CompileString("https://manager.test/copilot/"+tc.tool+"/"+tc.name+".json", string(rawSchema))
+				if err != nil {
+					t.Fatalf("%s/%s compile: %v", tc.tool, tc.name, err)
+				}
+				if err := compiled.Validate(tc.args); (err == nil) != tc.valid {
+					t.Errorf("%s/%s: serialized Copilot schema valid=%v, want %v (err=%v)", tc.tool, tc.name, err == nil, tc.valid, err)
 				}
 			}
 		})
