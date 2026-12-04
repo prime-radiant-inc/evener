@@ -1,0 +1,132 @@
+package hubcore
+
+import (
+	"os"
+	"reflect"
+	"sort"
+	"testing"
+
+	"github.com/spf13/afero"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/rendezvous"
+)
+
+func TestLiveSessionsStoreRoundtripsThroughReopen(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	first, second := hubtest.SessionID(t), hubtest.SessionID(t)
+	store := newLiveSessionsStoreFS(fs, "/state")
+	rows := []LiveSessionRow{{SessionID: second, PID: 42}, {SessionID: first, PID: 7}}
+	if err := store.Replace(rows); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	reopened := newLiveSessionsStoreFS(fs, "/state")
+	got, err := reopened.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot after reopen: %v", err)
+	}
+	want := []LiveSessionRow{{SessionID: first, PID: 7}, {SessionID: second, PID: 42}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Snapshot rows = %+v, want %+v", got, want)
+	}
+}
+
+func TestLiveSessionsStoreSnapshotWithoutStateFileIsEmpty(t *testing.T) {
+	store := newLiveSessionsStoreFS(afero.NewMemMapFs(), "/state")
+	rows, err := store.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot with no state file: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("Snapshot with no state file = %+v, want none", rows)
+	}
+}
+
+func TestLiveSessionsStoreSnapshotRefusesUnreadableState(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	store := newLiveSessionsStoreFS(fs, "/state")
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"corrupt json", "{not json"},
+		{"unsupported version", `{"version":2,"rows":[]}`},
+	}
+	for _, tc := range cases {
+		if err := fs.MkdirAll("/state/live-sessions", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := afero.WriteFile(fs, liveSessionsStatePath("/state"), []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.Snapshot()
+		if err == nil {
+			t.Errorf("%s: Snapshot error = nil, want a refusal", tc.name)
+		}
+		if len(rows) != 0 {
+			t.Errorf("%s: Snapshot rows = %+v alongside an error, want none", tc.name, rows)
+		}
+	}
+}
+
+func TestLiveSessionsStoreEmptyStateRootWritesNothing(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	store := newLiveSessionsStoreFS(fs, "")
+	if rows, err := store.Snapshot(); err != nil || len(rows) != 0 {
+		t.Fatalf("Snapshot on an empty state root = (%+v, %v), want none and no error", rows, err)
+	}
+	if err := store.Replace([]LiveSessionRow{{SessionID: hubtest.SessionID(t), PID: 5}}); err != nil {
+		t.Fatalf("Replace on an empty state root: %v", err)
+	}
+	if _, err := fs.Stat("live-sessions/state.json"); !os.IsNotExist(err) {
+		t.Fatalf("Replace on an empty state root wrote live-sessions/state.json (stat err %v)", err)
+	}
+}
+
+func TestLiveSessionsStoreReplaceRejectsInvalidRows(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	store := newLiveSessionsStoreFS(fs, "/state")
+	valid := hubtest.SessionID(t)
+	if err := store.Replace([]LiveSessionRow{{SessionID: valid, PID: 1}}); err != nil {
+		t.Fatalf("seed Replace: %v", err)
+	}
+	cases := []struct {
+		name string
+		rows []LiveSessionRow
+	}{
+		{"empty session ID", []LiveSessionRow{{SessionID: "", PID: 2}}},
+		{"invalid session ID", []LiveSessionRow{{SessionID: "not an id", PID: 2}}},
+		{"zero PID", []LiveSessionRow{{SessionID: valid, PID: 0}}},
+		{"duplicate session", []LiveSessionRow{{SessionID: valid, PID: 2}, {SessionID: valid, PID: 3}}},
+	}
+	for _, tc := range cases {
+		if err := store.Replace(tc.rows); err == nil {
+			t.Errorf("%s: Replace accepted %+v", tc.name, tc.rows)
+		}
+	}
+	got, err := store.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot after refusals: %v", err)
+	}
+	want := []LiveSessionRow{{SessionID: valid, PID: 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Snapshot after refusals = %+v, want the seeded rows %+v", got, want)
+	}
+}
+
+func TestLiveSessionRowsDerivesLiveRowsFromListing(t *testing.T) {
+	crashed, liveA, liveB := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
+	// One row per session, as the roster publishes: a live daemon for liveA,
+	// one for liveB, a crashed row, and rows no live daemon stands behind.
+	got := LiveSessionRows([]LiveEntry{
+		{Entry: rendezvous.Entry{PID: 3}, SessionID: crashed, Crashed: true},
+		{Entry: rendezvous.Entry{PID: 4}, SessionID: ""},
+		{Entry: rendezvous.Entry{PID: 0}, SessionID: hubtest.SessionID(t)},
+		{Entry: rendezvous.Entry{PID: 2}, SessionID: liveB},
+		{Entry: rendezvous.Entry{PID: 1}, SessionID: liveA},
+	})
+	want := []LiveSessionRow{{SessionID: liveA, PID: 1}, {SessionID: liveB, PID: 2}}
+	sort.Slice(want, func(i, j int) bool { return want[i].SessionID < want[j].SessionID })
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LiveSessionRows = %+v, want %+v", got, want)
+	}
+}
