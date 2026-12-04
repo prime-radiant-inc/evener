@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/auth/githubcopilot"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/chatcompletions"
 	"primeradiant.com/evener/llm/providers/google"
 	"primeradiant.com/evener/llm/providers/responses"
 	"primeradiant.com/evener/llm/registry"
@@ -330,6 +333,136 @@ func checkManagerRequiredInProperties(t *testing.T, schema map[string]any, path 
 			for i, child := range children {
 				if m, ok := child.(map[string]any); ok {
 					checkManagerRequiredInProperties(t, m, fmt.Sprintf("%s.%s[%d]", path, keyword, i))
+				}
+			}
+		}
+	}
+}
+
+func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
+	t.Parallel()
+	_, req := captureManagerRequest(t)
+	stateDir := t.TempDir()
+	if err := githubcopilot.SaveAuth(stateDir, "github-copilot", githubcopilot.AuthRecord{
+		Instance:      "github-copilot",
+		Scheme:        githubcopilot.AuthScheme,
+		Version:       1,
+		AccessToken:   "github-access-token",
+		CopilotToken:  "copilot-session-token",
+		AccountID:     "account-1",
+		ObtainedAt:    time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
+		CopilotExpiry: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("SaveAuth: %v", err)
+	}
+	r, err := registry.Load(
+		registry.WithNoUserLayer(),
+		registry.WithoutCache(),
+		registry.WithOffline(true),
+		registry.WithStateRoot(stateDir),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ApplyLiveListing("github-copilot", registry.LiveListing{
+		Authoritative: true,
+		Rows: []registry.Model{
+			{ID: "gemini-3.8-flash"},
+			{ID: "gemini-4-carbon"},
+		},
+	})
+
+	for _, ref := range []string{"github-copilot/gemini-3.8-flash", "github-copilot/gemini-4-carbon"} {
+		t.Run(ref, func(t *testing.T) {
+			res, err := r.Resolve(ref)
+			if err != nil {
+				t.Fatalf("Resolve(%s): %v", ref, err)
+			}
+			if res.Protocol != registry.ProtocolOpenAIChat {
+				t.Fatalf("%s: protocol = %s, want %s", ref, res.Protocol, registry.ProtocolOpenAIChat)
+			}
+			if !registry.BoolValue(res.Caps.ToolSchemaAnyOfAsOneOf) {
+				t.Fatalf("%s: ToolSchemaAnyOfAsOneOf = false, want true", ref)
+			}
+			shaped := llm.ShapeRequest(req, res)
+			cReq := llm.Request{
+				Model:    res.WireID,
+				Tools:    shaped.Tools,
+				Messages: []llm.Message{llm.User("schema check")},
+			}
+			body, err := (&chatcompletions.Protocol{}).BuildBody(cReq, res)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Tools []struct {
+					Type     string `json:"type"`
+					Function struct {
+						Name       string         `json:"name"`
+						Parameters map[string]any `json:"parameters"`
+					} `json:"function"`
+				} `json:"tools"`
+			}
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&wire); err != nil {
+				t.Fatal(err)
+			}
+			emitted, changed := (&chatcompletions.Protocol{}).EmitToolSchemas(shaped.Tools, res)
+			if !changed || len(emitted) != len(shaped.Tools) {
+				t.Fatalf("EmitToolSchemas returned len=%d changed=%v, want len=%d changed=true", len(emitted), changed, len(shaped.Tools))
+			}
+			seen := make(map[string]bool, len(wire.Tools))
+			for i, td := range wire.Tools {
+				name := td.Function.Name
+				seen[name] = true
+				checkNoAnyOfOutsideNot(t, td.Function.Parameters, ref+"."+name)
+				wireBytes, err := json.Marshal(td.Function.Parameters)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pricedBytes, err := json.Marshal(emitted[i].Parameters)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(wireBytes, pricedBytes) {
+					t.Errorf("tool %q: EmitToolSchemas bytes differ from BuildBody wire bytes", name)
+				}
+			}
+			for _, name := range managerComposedSchemaNames {
+				if !seen[name] {
+					t.Errorf("%s: serialized wire body missing Manager tool %q", ref, name)
+				}
+			}
+		})
+	}
+}
+
+func checkNoAnyOfOutsideNot(t *testing.T, schema map[string]any, path string) {
+	t.Helper()
+	if _, hasAnyOf := schema["anyOf"]; hasAnyOf {
+		t.Errorf("%s: Copilot Gemini wire schema must not carry anyOf outside not", path)
+	}
+	if props, ok := schema["properties"].(map[string]any); ok {
+		for name, child := range props {
+			if m, ok := child.(map[string]any); ok {
+				checkNoAnyOfOutsideNot(t, m, path+".properties."+name)
+			}
+		}
+	}
+	if items, ok := schema["items"].(map[string]any); ok {
+		checkNoAnyOfOutsideNot(t, items, path+".items")
+	}
+	for _, keyword := range []string{"oneOf", "allOf"} {
+		if children, ok := schema[keyword].([]any); ok {
+			for i, child := range children {
+				if m, ok := child.(map[string]any); ok {
+					checkNoAnyOfOutsideNot(t, m, fmt.Sprintf("%s.%s[%d]", path, keyword, i))
 				}
 			}
 		}

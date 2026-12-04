@@ -22,10 +22,7 @@ func AnyOfAsOneOf(schema map[string]any) (map[string]any, bool) {
 	if schema == nil {
 		return nil, false
 	}
-	cp, _ := copySchema(schema).(map[string]any)
-	if cp == nil {
-		return schema, false
-	}
+	cp := copySchema(schema).(map[string]any)
 	if !rewriteAnyOf(cp) {
 		return schema, false
 	}

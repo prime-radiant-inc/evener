@@ -74,13 +74,17 @@ func toolSchema(t llm.ToolDefinition, strictCaps, anyOfAsOneOf bool) (params map
 		}
 	}
 	rewritten := false
-	if anyOfAsOneOf && !openaichat.CyclicSchema(params) {
+	cyclicChecked, isCyclic := false, false
+	if anyOfAsOneOf {
 		// The route rejects anyOf in a tool schema whatever strict enforcement
 		// says, so the rewrite runs before the enforcement decision. A converted
 		// schema is a copy that ships, so the caller's catalog count no longer
 		// describes it.
-		if converted, ok := openaichat.AnyOfAsOneOf(params); ok {
-			params, rewritten = converted, true
+		cyclicChecked, isCyclic = true, openaichat.CyclicSchema(params)
+		if !isCyclic {
+			if converted, ok := openaichat.AnyOfAsOneOf(params); ok {
+				params, rewritten = converted, true
+			}
 		}
 	}
 	if !strictCaps || optedOut {
@@ -91,10 +95,16 @@ func toolSchema(t llm.ToolDefinition, strictCaps, anyOfAsOneOf bool) (params map
 		// walk a cyclic map makes unbounded.
 		return params, false, false, !rewritten
 	}
+	if isCyclic {
+		// The builder refuses this request before it emits anything, so nothing
+		// dispatches and the catalog's own count is the only answer that
+		// describes it.
+		return params, false, false, true
+	}
 	if openaichat.StrictExpressible(params) {
 		return openaichat.StrictifyJSONSchema(params), true, false, false
 	}
-	if openaichat.CyclicSchema(params) {
+	if !cyclicChecked && openaichat.CyclicSchema(params) {
 		// The builder refuses this request before it emits anything, so nothing
 		// dispatches and the catalog's own count is the only answer that
 		// describes it. The copy the supply would build cuts the cycle into a

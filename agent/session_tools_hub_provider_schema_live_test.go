@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/liveeval"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/tokenauth"
 	"primeradiant.com/evener/llm/registry"
@@ -25,31 +26,6 @@ const liveCopilotGeminiRequestTimeout = 180 * time.Second
 // reproduced on. Both are served over Chat Completions and received the same
 // tool schemas the Manager session advertises.
 var liveCopilotGeminiModels = []string{"gemini-3.8-flash", "gemini-4-carbon"}
-
-// noStoredCredentials is the credentials-store view for a live run whose
-// provider is authenticated by its OAuth record. Copilot owns its record under
-// the state root, so no file-layer credential is looked up here.
-type noStoredCredentials struct{}
-
-func (noStoredCredentials) Lookup(string) (string, bool) { return "", false }
-
-// managerToolDefinitions captures the exact tool list a Manager session sends,
-// through the same scripted provider the offline schema tests use.
-func managerToolDefinitions(t *testing.T) []llm.ToolDefinition {
-	t.Helper()
-	adapter := newMessagingAdapter()
-	adapter.script("root", func(llm.Request) llm.Response { return agenttest.FinalResponse("captured") })
-	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) { cfg.Manager = true })
-	root.SetHubClient(&managerStateForUnit{})
-	if _, err := root.ProcessInput(t.Context(), "capture Manager tool definitions", nil); err != nil {
-		t.Fatal(err)
-	}
-	tools := adapter.waitForRequests(t, "root", 1)[0].Tools
-	if len(tools) == 0 {
-		t.Fatal("Manager session advertised no tools")
-	}
-	return tools
-}
 
 // TestManagerProviderSchemasAgainstCopilotGeminiLive proves every tool a
 // Manager session advertises is accepted by Copilot's Gemini Chat Completions
@@ -72,17 +48,17 @@ func TestManagerProviderSchemasAgainstCopilotGeminiLive(t *testing.T) {
 	reg, err := registry.Load(
 		registry.WithConfigPath(providersConfig),
 		registry.WithStateRoot(stateRoot),
-		registry.WithCredentials(noStoredCredentials{}),
+		registry.WithCredentials(skillsLiveCredentialSource{}),
 	)
 	if err != nil {
 		t.Fatalf("load the live registry: %v", err)
 	}
 	client := llm.NewClient(llm.WithRegistry(reg), llm.WithClientStateDir(stateRoot))
 	ctx := llm.WithScopedAuthenticator(t.Context(), registry.AuthOAuthGitHubCopilot, tokenauth.ScopedCopilot(stateRoot))
-	tools := managerToolDefinitions(t)
 
 	for _, model := range liveCopilotGeminiModels {
-		resolved, err := client.Resolve("github-copilot/" + model)
+		ref := "github-copilot/" + model
+		resolved, err := client.Resolve(ref)
 		if err != nil {
 			t.Fatalf("%s: resolve the live route: %v", model, err)
 		}
@@ -92,10 +68,31 @@ func TestManagerProviderSchemasAgainstCopilotGeminiLive(t *testing.T) {
 		if !registry.BoolValue(resolved.Caps.ToolSchemaAnyOfAsOneOf) {
 			t.Fatalf("%s: the resolved route does not state the anyOf rewrite", model)
 		}
+		prof, err := provider.Resolve(reg, ref)
+		if err != nil {
+			t.Fatalf("%s: provider.Resolve: %v", model, err)
+		}
+		cfg := SessionConfig{StateDir: t.TempDir(), Manager: true}
+		cfg.testOnly = sharingHostProbe(cfg.testOnly)
+		sess, err := NewSession(client, withTestSessionNamer(client, prof), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
+		if err != nil {
+			t.Fatalf("%s: NewSession: %v", model, err)
+		}
+		t.Cleanup(sess.Close)
+		tools := sess.ToolDefinitions()
+		seen := make(map[string]bool, len(tools))
+		for _, td := range tools {
+			seen[td.Name] = true
+		}
+		for _, name := range managerComposedSchemaNames {
+			if !seen[name] {
+				t.Fatalf("%s: Manager session ToolDefinitions missing %q", model, name)
+			}
+		}
 		t.Run(model, func(t *testing.T) {
-			for _, tool := range tools {
-				t.Run(tool.Name, func(t *testing.T) {
-					liveCopilotGeminiSchemaAccepted(ctx, t, client, model, []llm.ToolDefinition{tool})
+			for _, td := range tools {
+				t.Run(td.Name, func(t *testing.T) {
+					liveCopilotGeminiSchemaAccepted(ctx, t, client, model, []llm.ToolDefinition{td})
 				})
 			}
 			t.Run("all_manager_tools", func(t *testing.T) {
