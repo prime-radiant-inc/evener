@@ -266,6 +266,9 @@ func TestLoadConfig_DefaultsWhenMissing(t *testing.T) {
 	if cfg.PluginAutoUpgradeInterval != 12*time.Hour {
 		t.Errorf("PluginAutoUpgradeInterval default: got %v, want 12h", cfg.PluginAutoUpgradeInterval)
 	}
+	if cfg.ResumeKilledSessionsOnBoot {
+		t.Error("ResumeKilledSessionsOnBoot default: got true, want false (boot auto-resume is opt-in)")
+	}
 }
 
 func TestLoadConfig_PluginAutoUpgradeExplicitFalseSticks(t *testing.T) {
@@ -284,6 +287,21 @@ func TestLoadConfig_PluginAutoUpgradeExplicitFalseSticks(t *testing.T) {
 	// interval default still applies even though auto-upgrade is off.
 	if cfg.PluginAutoUpgradeInterval != 12*time.Hour {
 		t.Errorf("PluginAutoUpgradeInterval: got %v, want 12h", cfg.PluginAutoUpgradeInterval)
+	}
+}
+
+func TestLoadConfig_ResumeKilledSessionsOnBootExplicitTrueSticks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hub.toml")
+	if err := os.WriteFile(path, []byte(`resume_killed_sessions_on_boot = true`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.ResumeKilledSessionsOnBoot {
+		t.Error("explicit resume_killed_sessions_on_boot = true was dropped")
 	}
 }
 

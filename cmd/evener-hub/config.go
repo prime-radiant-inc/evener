@@ -95,6 +95,27 @@ type Config struct {
 	// niceness, which needs no special privilege on Linux and macOS, so the
 	// loader accepts exactly that range and refuses anything outside it.
 	DaemonNice int `toml:"daemon_nice"`
+	// ResumeKilledSessionsOnBoot resumes, at boot, every session whose daemon
+	// died with the previous hub instance — a supervised restart under
+	// systemd's default KillMode=control-group, a machine freeze or a power
+	// loss stop them mid-turn, and without this knob the sessions sit stopped
+	// until someone resumes each by hand. While the knob is on the hub records
+	// the sessions it believes live in a durable live-set, and a boot resumes
+	// exactly the rows whose daemon it finds gone, so sessions that stopped
+	// while a hub was watching are not recorded and force-stopped sessions are
+	// never resurrected. Interrupted turns return through the ordinary resume
+	// path, and what happens to one follows how the daemon died: a turn still
+	// running when a hard kill took the daemon is reclaimed by the replacement
+	// daemon and continues on its own, while the turn a SIGTERM interrupted —
+	// the supervised restart itself — settles as cleanly interrupted and waits
+	// for the next message, because a graceful shutdown finalizes the turn
+	// rather than leaving it in flight. Opt-in and default false: an unattended resume can repeat a
+	// side-effectful tool call whose external effect already happened
+	// (docs/automation.md, "Handle completion, cancellation and retries"), so
+	// each hub chooses that trade for itself. The live-set is recorded only
+	// while the knob is on, and a boot with the knob off discards it, so
+	// sessions that stopped before the knob was enabled are never resumed.
+	ResumeKilledSessionsOnBoot bool `toml:"resume_killed_sessions_on_boot"`
 	// APILog is the hub's default for durable API-request logging on the
 	// evener serve daemons it spawns: true passes --api-log on, so every
 	// provider request and response body is recorded to the session's
