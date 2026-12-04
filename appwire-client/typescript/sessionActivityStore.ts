@@ -53,11 +53,20 @@ export interface SessionActivityCollectionState<Row> extends SessionActivityRead
   hasMore: boolean;
   issues: readonly SessionActivityIssue[];
 }
+
+/** The shared thread metadata the activity runtime republishes, plus the
+ * awaited-answer flag a live status frame carries. The flag is a turn-boundary
+ * refresh of a snapshot field, so the store mirrors it beside the metadata it
+ * already publishes; an absent flag (an older daemon, or a read that predates
+ * one) means "no update", and consumers fall back to the row's own
+ * awaiting_answer. */
+export type SessionActivityRuntime = ThreadSubscriptionMetadata & { readonly awaitingAnswer?: boolean };
+
 export interface SessionActivitySnapshot {
   ref: string;
   scope: SessionActivityScope;
   context: SessionActivityContext | null;
-  runtime: ThreadSubscriptionMetadata | null;
+  runtime: SessionActivityRuntime | null;
   summary: SessionActivitySummary | null;
   summaryState: SessionActivityReadState;
   delegates: SessionActivityCollectionState<SessionDelegate>;
@@ -825,7 +834,7 @@ export class SessionActivityStore {
     if (resource === "summary" || this.disposed || generation !== this.generation) return;
     if (this.state.summary && !this.state.summary[resource].known) this.schedule("summary", 100);
   }
-  private runtimeFor(context: SessionActivityContext, statusRevision: number): ThreadSubscriptionMetadata | null {
+  private runtimeFor(context: SessionActivityContext, statusRevision: number): SessionActivityRuntime | null {
     const metadata = this.lease?.metadata();
     if (
       !metadata ||
@@ -1696,6 +1705,9 @@ export class SessionActivityStore {
               ...metadata,
               status: this.statusUpdate.status,
               ...(notification.params.askPending === undefined ? {} : { askPending: notification.params.askPending }),
+              ...(notification.params.awaitingAnswer === undefined
+                ? {}
+                : { awaitingAnswer: notification.params.awaitingAnswer }),
             }),
           });
         return;
@@ -1800,7 +1812,7 @@ export class SessionActivityStore {
   /** Keep the watcher's local escalation set aligned with the metadata a read
    * or status frame supplies. A source that predates pendingEscalationIds
    * cannot name them, so the frame-updated set is left alone. */
-  private seedEscalations(metadata: ThreadSubscriptionMetadata | null): ThreadSubscriptionMetadata | null {
+  private seedEscalations(metadata: SessionActivityRuntime | null): SessionActivityRuntime | null {
     if (!metadata) {
       this.pendingEscalations.clear();
       return null;

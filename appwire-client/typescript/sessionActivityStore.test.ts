@@ -183,6 +183,20 @@ test("a status frame askPending updates runtime before the registry listener", a
   expect(store.getSnapshot().runtime?.askPending).toBe(true);
 });
 
+test("a status frame awaitingAnswer updates runtime before the registry listener", async () => {
+  const client = runtimeClient();
+  const store = owner(client);
+  store.start();
+  // The hydrated metadata carries no awaitingAnswer key; askPending's seeded
+  // value is the signal that the runtime is live and can take the frame.
+  await activityState(store, () => store.getSnapshot().runtime?.askPending === false);
+  client.emitNotification({
+    method: "thread/status/changed",
+    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, awaitingAnswer: true },
+  });
+  expect(store.getSnapshot().runtime?.awaitingAnswer).toBe(true);
+});
+
 test("a resolved frame before the initial response keeps the other approval in the activity runtime", async () => {
   const client = activityClient(),
     late = deferred<ThreadReadResponse>(),

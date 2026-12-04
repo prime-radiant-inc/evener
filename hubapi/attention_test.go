@@ -89,6 +89,36 @@ func TestAttentionState(t *testing.T) {
 	}
 }
 
+// The same fixture drives appwire-client's attentionState test, so the hub's
+// NeedsAction/NeedsResponse and the clients' board classes cannot disagree
+// about an awaited answer. running_children and offline are client display
+// facts the hub never sees: they shape the fixture's attention_class only.
+func TestNeedsActionFixture(t *testing.T) {
+	raw, err := os.ReadFile("../testdata/attention/needs_action.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		State           string `json:"state"`
+		AskPending      bool   `json:"ask_pending"`
+		ApprovalPending bool   `json:"approval_pending"`
+		AwaitingAnswer  bool   `json:"awaiting_answer"`
+		NeedsAction     bool   `json:"needs_action"`
+		NeedsResponse   bool   `json:"needs_response"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		if got := NeedsAction(c.State, c.AskPending, c.ApprovalPending, c.AwaitingAnswer); got != c.NeedsAction {
+			t.Errorf("NeedsAction(%q, %v, %v, %v) = %v, want %v", c.State, c.AskPending, c.ApprovalPending, c.AwaitingAnswer, got, c.NeedsAction)
+		}
+		if got := NeedsResponse(c.State, c.AskPending, c.AwaitingAnswer); got != c.NeedsResponse {
+			t.Errorf("NeedsResponse(%q, %v, %v) = %v, want %v", c.State, c.AskPending, c.AwaitingAnswer, got, c.NeedsResponse)
+		}
+	}
+}
+
 func TestNeedsYouBand(t *testing.T) {
 	cases := []struct {
 		state                       string

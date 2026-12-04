@@ -8,6 +8,7 @@ export type AttentionClass =
   | "failed"
   | "question"
   | "approval"
+  | "awaitingAnswer"
   | "warning"
   | "restartNeeded"
   | "working"
@@ -17,6 +18,10 @@ export type AttentionClass =
 export interface AttentionFacts {
   askPending?: boolean;
   approvalPending?: boolean;
+  // The agent ended its turn on communicate_next send_and_await_answer: it
+  // waits on the human's free-form reply or action, without an ask_user
+  // question. Actionable attention, unlike the legacy bare awaiting rest.
+  awaitingAnswer?: boolean;
   // A live child is running (the phone Board counts running subagents).
   runningChildren?: boolean;
   // The row's source cannot be reached, whatever state it last reported.
@@ -50,18 +55,22 @@ export function approvalWaiting(wireState: string, approvalPending: boolean): bo
 }
 
 // attentionState is the precedence order: offline, failed, restart needed,
-// shut down, then a blocking warning, a question, an approval, working, a
-// nonblocking warning, idle. Only a nonblocking warning yields to running
-// children; a failed child never decides the parent's class. An awaiting turn
-// with no pending question is a turn that merely finished: it rests idle, not
-// in the needs-you family (#2629).
+// shut down, then a blocking warning, a question, an approval, an awaited
+// answer, working, a nonblocking warning, idle. Only a nonblocking warning
+// yields to running children; a failed child never decides the parent's
+// class, and neither does an awaited answer: a session blocked on a person
+// stays in the needs-you family however many children run (#8280). An
+// awaiting turn with no pending question and no awaited answer is a turn that
+// merely finished: it rests idle, not in the needs-you family (#2629).
 export function attentionState(wireState: string, facts: AttentionFacts = {}): AttentionClass {
   if (facts.offline) return "shutDown";
   const state = normalizeWireState(wireState);
   const decisive = decisiveClass(state);
-  if (decisive && (decisive !== "warning" || facts.askPending || facts.approvalPending)) return decisive;
+  if (decisive && (decisive !== "warning" || facts.askPending || facts.approvalPending || facts.awaitingAnswer))
+    return decisive;
   if (state === "awaiting" && facts.askPending) return "question";
   if (facts.approvalPending) return "approval";
+  if (state === "awaiting" && facts.awaitingAnswer) return "awaitingAnswer";
   if (state === "active") return "working";
   // Awaiting without a question, the shape an older daemon reported for a
   // turn that ended asking for a reply, is finished, not blocked on a person.
@@ -93,6 +102,7 @@ export function attentionNeedsYou(attention: AttentionClass): boolean {
   switch (attention) {
     case "question":
     case "approval":
+    case "awaitingAnswer":
     case "warning":
     case "restartNeeded":
       return true;

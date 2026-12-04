@@ -38,6 +38,7 @@ const WORDS: Record<BoardState, string> = {
   failed: "Failed",
   question: "Question",
   approval: "Approval",
+  awaitingAnswer: "Waiting for you",
   warning: "Warning",
   restartNeeded: "Restart needed",
   working: "Working",
@@ -69,6 +70,7 @@ export function boardState(row: NavigationSessionSummary, approval: boolean): Bo
   return attentionState(row.state, {
     askPending: row.ask_pending,
     approvalPending: approval || row.approval_pending === true,
+    awaitingAnswer: row.awaiting_answer === true,
     runningChildren: row.kind === "session" && (subagentTallyToShow(row)?.running ?? 0) > 0,
     offline: row.offline,
   });
@@ -110,6 +112,7 @@ const BANDS: Record<BoardState, Band | null> = {
   failed: "needsYou",
   question: "needsYou",
   approval: "needsYou",
+  awaitingAnswer: "needsYou",
   warning: "needsYou",
   restartNeeded: "needsYou",
   working: "working",
@@ -146,16 +149,16 @@ function endedTime(row: NavigationSessionSummary): number {
 function newestEndedFirst(a: ClassifiedRow, b: ClassifiedRow): number {
   return endedTime(b.row) - endedTime(a.row) || byRef(a, b);
 }
-// Spec 7.1's order: failed leads, then a question or an approval, then a
-// warning or restart-needed, regardless of age; age breaks ties within a
-// band. The hub sorts its needs_you section
+// Spec 7.1's order: failed leads, then a question, an approval or an awaited
+// answer, then a warning or restart-needed, regardless of age; age breaks
+// ties within a band. The hub sorts its needs_you section
 // into the same bands (hubapi.NeedsYouBand: failed first, then any row
 // awaiting you or with a pending question or approval whatever its own
 // state, then everything else). boardState's mark precedence returns
 // "warning"/"restartNeeded" for a row before ever consulting
-// ask_pending/approval_pending, so a warning that also carries one of those
-// flags must still read it here directly: the mark stays "warning", but the
-// row is blocked on you either way. A restart need outranks an approval
+// ask_pending/approval_pending/awaiting_answer, so a warning that also carries
+// one of those flags must still read it here directly: the mark stays
+// "warning", but the row is blocked on you either way. A restart need outranks an approval
 // (approvalWaiting), as in the hub. The approval mark is also checked
 // directly, since a hub older than S2a carries no raw approval_pending and the
 // mark's own fallback (approvalRefs, inferred from needs_you section
@@ -164,6 +167,7 @@ function needsYouRank(item: ClassifiedRow): number {
   if (item.state === "failed") return 0;
   if (
     item.row.ask_pending ||
+    item.row.awaiting_answer ||
     approvalWaiting(item.row.state, item.row.approval_pending === true) ||
     item.state === "approval"
   )
@@ -272,6 +276,7 @@ const REASONS: Partial<Record<BoardState, { hue: Hue; text: string }>> = {
   failed: { hue: "danger", text: "open the session to see what went wrong" },
   question: { hue: "attention", text: "waiting for your answer" },
   approval: { hue: "attention", text: "waiting for your permission" },
+  awaitingAnswer: { hue: "attention", text: "waiting for your reply" },
   warning: { hue: "attention", text: "open the session to see it" },
   restartNeeded: { hue: "attention", text: "restart this session to pick up the hub's update" },
 };

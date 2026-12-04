@@ -279,6 +279,7 @@ export function threadModelFromCache(
     model: record.model,
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: null,
