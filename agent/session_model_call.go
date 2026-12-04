@@ -1034,8 +1034,10 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req, _ = llm.ApplyResponsesContinuationStoreOverride(req, plan.StoragePolicyLabel)
 		req.HistoryMode = llm.HistoryModeResponsesDelta
 		req.PreviousResponseID = strings.TrimSpace(candidate.Turn.ResponseID)
+		res := profile.Resolved()
+		dropImages := s.isNativeImageUnsupported(profile)
 		req.Messages = responsesContinuationDeltaMessages(req.Messages, candidate.Delta, func(mediaType string) bool {
-			return s.dropsToolResultMediaFor(profile, mediaType)
+			return dropsToolResultMediaForResolved(res, mediaType, dropImages)
 		})
 		req.Continuation = &llm.ContinuationMetadata{
 			PreviousResponseIDHash:  candidate.Turn.ResponseIDHash,
@@ -1180,9 +1182,8 @@ func projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message
 	return projectToolResultMediaWith(profile, messages, false)
 }
 
-func (s *Session) dropsToolResultMediaFor(profile *provider.Profile, mediaType string) bool {
-	return profile != nil && (!llm.RowSeesToolResultMedia(profile.Resolved(), mediaType) ||
-		(llm.IsImageMediaType(mediaType) && s.isNativeImageUnsupported(profile)))
+func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dropImages bool) bool {
+	return !llm.RowSeesToolResultMedia(res, mediaType) || (dropImages && llm.IsImageMediaType(mediaType))
 }
 
 func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message) []llm.Message {
@@ -1193,9 +1194,9 @@ func projectToolResultMediaWith(profile *provider.Profile, messages []llm.Messag
 	if profile == nil {
 		return messages
 	}
+	res := profile.Resolved()
 	scope := replayScope{dropsToolResultMedia: func(mediaType string) bool {
-		return !llm.RowSeesToolResultMedia(profile.Resolved(), mediaType) ||
-			(dropImages && llm.IsImageMediaType(mediaType))
+		return dropsToolResultMediaForResolved(res, mediaType, dropImages)
 	}}
 	// Allocate the projected list only when a payload actually has to go: most
 	// turns carry no tool-result media at all, and this projection runs on every
@@ -1669,9 +1670,9 @@ func isUnsupportedImageRejection(err error) bool {
 	containsAny := func(needles []string) bool {
 		return slices.ContainsFunc(needles, func(s string) bool { return strings.Contains(haystack, s) })
 	}
-	return containsAny([]string{"image_url", "input_image", "image", "vision", "multimodal"}) && containsAny([]string{
-		"not support", "unsupported", "doesn't support", "does not support",
-		"only supported", "no endpoints", "no endpoint", "unknown variant",
+	return containsAny([]string{"image", "vision", "multimodal"}) && containsAny([]string{
+		"not support", "unsupported", "doesn't support",
+		"only supported", "no endpoint", "unknown variant",
 		"invalid content type", "invalid type", "unexpected type",
 		"cannot process", "can't process", "cannot accept", "can't accept",
 		"not a vision", "no vision", "without vision", "text-only", "text only",
@@ -1685,34 +1686,52 @@ type rejectedToolResultImage struct {
 }
 
 func toolResultImagesInRequest(req llm.Request) []rejectedToolResultImage {
-	callsByID := map[string][2]string{}
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			var args map[string]any
-			if p.Kind == llm.ContentToolCall && p.ToolCall != nil && p.ToolCall.ID != "" && json.Unmarshal(p.ToolCall.Arguments, &args) == nil {
-				path, _ := args["file_path"].(string)
-				vp, _ := args["vision_prompt"].(string)
-				callsByID[p.ToolCall.ID] = [2]string{path, vp}
-			}
-		}
-	}
 	var out []rejectedToolResultImage
-	seen := map[string]bool{}
+	var seen map[string]bool
 	for _, m := range req.Messages {
 		for _, p := range m.Content {
 			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
 				continue
 			}
 			id := p.ToolResult.ToolCallID
-			if id != "" && seen[id] {
+			if id != "" {
+				if seen[id] {
+					continue
+				}
+				if seen == nil {
+					seen = map[string]bool{}
+				}
+				seen[id] = true
+			}
+			out = append(out, rejectedToolResultImage{res: tool.ExecResult{
+				CallID: id, ToolName: p.ToolResult.Name, ImageData: p.ToolResult.ImageData,
+				ImageMediaType: p.ToolResult.ImageMediaType,
+			}})
+		}
+	}
+	if len(out) == 0 || len(seen) == 0 {
+		return out
+	}
+	type readImageArgs struct {
+		FilePath     string `json:"file_path"`
+		VisionPrompt string `json:"vision_prompt"`
+	}
+	metaByID := make(map[string]readImageArgs, len(seen))
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			if p.Kind != llm.ContentToolCall || p.ToolCall == nil || !seen[p.ToolCall.ID] {
 				continue
 			}
-			seen[id] = id != ""
-			meta := callsByID[id]
-			out = append(out, rejectedToolResultImage{path: meta[0], res: tool.ExecResult{
-				CallID: id, ToolName: p.ToolResult.Name, ImageData: p.ToolResult.ImageData,
-				ImageMediaType: p.ToolResult.ImageMediaType, ImagePrompt: meta[1],
-			}})
+			var args readImageArgs
+			if json.Unmarshal(p.ToolCall.Arguments, &args) == nil {
+				metaByID[p.ToolCall.ID] = args
+			}
+		}
+	}
+	for i := range out {
+		if meta, ok := metaByID[out[i].res.CallID]; ok {
+			out[i].path = meta.FilePath
+			out[i].res.ImagePrompt = meta.VisionPrompt
 		}
 	}
 	return out

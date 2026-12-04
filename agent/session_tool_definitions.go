@@ -238,8 +238,8 @@ func (s *Session) sessionReadFileDefinition() llm.ToolDefinition {
 	if s.profile == nil || s.client == nil || s.profile.Registry() != s.client.Registry() {
 		return tool.DefReadFile()
 	}
-	seesImages := s.profile.SeesToolResultMedia("image/png") && !s.isNativeImageUnsupportedLocked(s.profile)
-	seesPDFs := s.profile.SeesToolResultMedia("application/pdf")
+	seesImages := s.seesToolResultMediaLocked(s.profile, "image/png")
+	seesPDFs := s.seesToolResultMediaLocked(s.profile, "application/pdf")
 	if seesImages && seesPDFs {
 		return tool.DefReadFileNativeVision()
 	}

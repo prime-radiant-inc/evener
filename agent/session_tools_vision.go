@@ -291,6 +291,14 @@ func (s *Session) applyVisionRouteEffort(req *llm.Request, profile *provider.Pro
 	}
 }
 
+func sessionSeesToolResultMedia(profile *provider.Profile, mediaType string, nativeImageUnsupported bool) bool {
+	return profile != nil && profile.SeesToolResultMedia(mediaType) && !(llm.IsImageMediaType(mediaType) && nativeImageUnsupported)
+}
+
+func (s *Session) seesToolResultMediaLocked(profile *provider.Profile, mediaType string) bool {
+	return sessionSeesToolResultMedia(profile, mediaType, s.isNativeImageUnsupportedLocked(profile))
+}
+
 func (s *Session) isNativeImageUnsupported(profile *provider.Profile) bool {
 	if s == nil || profile == nil {
 		return false
@@ -437,7 +445,7 @@ func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visi
 	// configured vision model is a deliberate instruction to describe with
 	// that model and stays honored.
 	if visionSetting == "" && profile.Registry() == s.client.Registry() &&
-		profile.SeesToolResultMedia(mt) && !(llm.IsImageMediaType(mt) && sessionNativeImageUnsupported) {
+		sessionSeesToolResultMedia(profile, mt, sessionNativeImageUnsupported) {
 		return visionSideChannelResult{outcome: visionSideChannelSuccess}
 	}
 

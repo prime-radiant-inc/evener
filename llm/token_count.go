@@ -1062,11 +1062,10 @@ func RowSeesToolResultMedia(res registry.Resolved, mediaType string) bool {
 	if !DeliversToolResultMedia(res, mediaType) {
 		return false
 	}
-	mt := strings.ToLower(strings.TrimSpace(mediaType))
-	if mt == "" || strings.HasPrefix(mt, "image/") {
+	if IsImageMediaType(mediaType) {
 		return !RowRulesOutImages(res)
 	}
-	if IsDocumentMediaType(mt) {
+	if IsDocumentMediaType(mediaType) {
 		if res.Synthesized {
 			return false
 		}
