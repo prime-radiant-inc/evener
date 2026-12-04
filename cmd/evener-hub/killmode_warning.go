@@ -2,25 +2,20 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/execsupport/componentlog"
 )
 
-const (
-	supervisorWarningMarkerVersion = 1
-	supervisorWarningMarkerFile    = "killmode-warning.json"
-	// systemctlShowTimeout bounds the one `systemctl show` the check runs at
-	// startup; a wedged systemd must not hold the hub's boot.
-	systemctlShowTimeout = 2 * time.Second
-)
+// systemctlShowTimeout bounds the one `systemctl show` the check runs at
+// startup; a wedged systemd must not hold the hub's boot.
+const systemctlShowTimeout = 2 * time.Second
 
 // supervisorSurvey is what the hub could determine about the supervisor that
 // would restart it. Outside systemd (launchd, a container, a bare terminal)
@@ -33,9 +28,9 @@ type supervisorSurvey struct {
 	// UserSession is true when that unit is a user service, whose KillMode
 	// the user manager owns.
 	UserSession bool
-	// KillMode is the unit's KillMode when KillModeKnown is true.
-	KillMode      string
-	KillModeKnown bool
+	// KillMode is the unit's KillMode, empty when the survey could not
+	// determine it.
+	KillMode string
 }
 
 // surveySupervisorKillMode determines what a supervisor restart would do to
@@ -57,7 +52,7 @@ func surveySupervisorKillMode(readCgroup func() (string, error), showKillMode fu
 	if err != nil || strings.TrimSpace(mode) == "" {
 		return survey
 	}
-	survey.KillMode, survey.KillModeKnown = strings.TrimSpace(mode), true
+	survey.KillMode = strings.TrimSpace(mode)
 	return survey
 }
 
@@ -109,7 +104,7 @@ func readSupervisorSurvey() supervisorSurvey {
 // manager owns.
 func parseCgroupUnit(text string) (unit string, userSession bool, ok bool) {
 	path := ""
-	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' }) {
+	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
 		if rest, is := strings.CutPrefix(line, "0::"); is {
 			path = rest
@@ -147,18 +142,21 @@ func parseCgroupUnit(text string) (unit string, userSession bool, ok bool) {
 	return unit, userSession, true
 }
 
-// killModeWarningDecision is what one boot should do about the supervisor
-// KillMode warning.
-type killModeWarningDecision struct {
-	// Warn is true on the one boot that surfaces the warning.
-	Warn bool
-	// RecordMarker persists the warned unit, so every later boot under the
-	// same condition stays silent.
-	RecordMarker bool
-	// ClearMarker drops a recorded unit once the mode is safe, so a later
-	// regression warns again.
-	ClearMarker bool
-}
+// killModeWarningDecision is what one boot does about the supervisor
+// KillMode warning. The outcomes are mutually exclusive, so they are one
+// value rather than flags that could combine.
+type killModeWarningDecision int
+
+const (
+	// killModeDecisionNone leaves the warning unsaid and the marker as it is.
+	killModeDecisionNone killModeWarningDecision = iota
+	// killModeDecisionWarnAndRecord says the warning once and records the
+	// condition, so every later boot under it stays silent.
+	killModeDecisionWarnAndRecord
+	// killModeDecisionClearMarker drops a recorded condition once the mode
+	// is safe, so a later regression warns again.
+	killModeDecisionClearMarker
+)
 
 // killModeEndangersDaemons reports whether a stop under this KillMode signals
 // the whole cgroup: control-group by design, and mixed, whose second phase
@@ -172,63 +170,20 @@ func killModeEndangersDaemons(killMode string) bool {
 // decideKillModeWarning applies the warn-once rule. An unreadable survey
 // decides nothing and never touches the marker: a transient survey failure
 // must not erase the warning's memory, and must not warn from a guess.
-func decideKillModeWarning(survey supervisorSurvey, warned supervisorWarningMarker) killModeWarningDecision {
-	if !survey.UnderSystemd || !survey.KillModeKnown {
-		return killModeWarningDecision{}
+func decideKillModeWarning(survey supervisorSurvey, warned hubcore.SupervisorWarningMarker) killModeWarningDecision {
+	if !survey.UnderSystemd || survey.KillMode == "" {
+		return killModeDecisionNone
 	}
 	if killModeEndangersDaemons(survey.KillMode) {
 		if warned.Unit == survey.Unit && warned.KillMode == survey.KillMode {
-			return killModeWarningDecision{}
+			return killModeDecisionNone
 		}
-		return killModeWarningDecision{Warn: true, RecordMarker: true}
+		return killModeDecisionWarnAndRecord
 	}
 	if warned.Unit != "" {
-		return killModeWarningDecision{ClearMarker: true}
+		return killModeDecisionClearMarker
 	}
-	return killModeWarningDecision{}
-}
-
-type supervisorWarningMarker struct {
-	Version  int    `json:"version"`
-	Unit     string `json:"unit"`
-	KillMode string `json:"kill_mode"`
-}
-
-func supervisorWarningMarkerPath(stateRoot string) string {
-	return filepath.Join(stateRoot, supervisorWarningMarkerFile)
-}
-
-// readSupervisorWarningMarker returns the unit the hub already warned about.
-// A missing or unreadable marker reads as none: the worst a lost marker does
-// is warn once more.
-func readSupervisorWarningMarker(stateRoot string) supervisorWarningMarker {
-	data, err := os.ReadFile(supervisorWarningMarkerPath(stateRoot))
-	if err != nil {
-		return supervisorWarningMarker{}
-	}
-	var marker supervisorWarningMarker
-	if json.Unmarshal(data, &marker) != nil {
-		return supervisorWarningMarker{}
-	}
-	return marker
-}
-
-func writeSupervisorWarningMarker(stateRoot, unit, killMode string) error {
-	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
-		return err
-	}
-	data, err := json.Marshal(supervisorWarningMarker{Version: supervisorWarningMarkerVersion, Unit: unit, KillMode: killMode})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(supervisorWarningMarkerPath(stateRoot), data, 0o600)
-}
-
-func clearSupervisorWarningMarker(stateRoot string) error {
-	if err := os.Remove(supervisorWarningMarkerPath(stateRoot)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return killModeDecisionNone
 }
 
 // warnOnceAboutSupervisorKillMode applies the warn-once decision at startup:
@@ -239,18 +194,17 @@ func clearSupervisorWarningMarker(stateRoot string) error {
 // read logs and leaves the state alone, and the hub always starts.
 func warnOnceAboutSupervisorKillMode(stderr io.Writer, stateRoot string, survey supervisorSurvey) {
 	log := componentlog.NewWriter("hub", stderr)
-	warned := readSupervisorWarningMarker(stateRoot)
-	decision := decideKillModeWarning(survey, warned)
-	switch {
-	case decision.Warn:
+	warned := hubcore.ReadSupervisorWarningMarker(stateRoot)
+	switch decideKillModeWarning(survey, warned) {
+	case killModeDecisionWarnAndRecord:
 		log.Info(fmt.Sprintf(
 			"systemd unit %s runs with KillMode=%s, so a systemctl restart kills every session daemon mid-turn; set KillMode=process in the unit's [Service] section, or restart with `evener hub restart` (docs/evener-hub.md, \"Restarting the hub\"). This warning appears once per unit and mode.",
 			survey.Unit, survey.KillMode))
-		if err := writeSupervisorWarningMarker(stateRoot, survey.Unit, survey.KillMode); err != nil {
+		if err := hubcore.WriteSupervisorWarningMarker(stateRoot, survey.Unit, survey.KillMode); err != nil {
 			log.Info(fmt.Sprintf("record the supervisor KillMode warning marker: %v", err))
 		}
-	case decision.ClearMarker:
-		if err := clearSupervisorWarningMarker(stateRoot); err != nil {
+	case killModeDecisionClearMarker:
+		if err := hubcore.ClearSupervisorWarningMarker(stateRoot); err != nil {
 			log.Info(fmt.Sprintf("clear the supervisor KillMode warning marker: %v", err))
 		}
 	}

@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"sort"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -57,7 +56,8 @@ func bootResumeCandidates(
 	}
 	var candidates []hubcore.LiveSessionRow
 	for _, row := range rows {
-		if live, listed := bySession[row.SessionID]; listed && !live.Crashed {
+		live, listed := bySession[row.SessionID]
+		if listed && !live.Crashed {
 			continue
 		}
 		entry, ok := byPID[row.PID]
@@ -76,11 +76,11 @@ func bootResumeCandidates(
 		// cleanly while a hub watched (and observation should have
 		// removed the row) or exited cleanly while the hub died with
 		// it. Resume only when no row at all remains to explain it.
-		if _, listed := bySession[row.SessionID]; !listed {
+		if !listed {
 			candidates = append(candidates, row)
 		}
 	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].SessionID < candidates[j].SessionID })
+	hubcore.SortLiveSessionRows(candidates)
 	return candidates
 }
 

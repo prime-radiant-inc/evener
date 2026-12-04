@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
 
 func TestParseCgroupUnitResolvesSystemdUnits(t *testing.T) {
@@ -68,7 +70,7 @@ func TestSurveySupervisorKillModeCombinesCgroupAndSystemctl(t *testing.T) {
 				gotUnit, gotUser = unit, userSession
 				return "control-group", nil
 			})
-		if !survey.UnderSystemd || survey.Unit != "evener.service" || !survey.KillModeKnown || survey.KillMode != "control-group" {
+		if !survey.UnderSystemd || survey.Unit != "evener.service" || survey.KillMode != "control-group" {
 			t.Fatalf("survey = %+v, want a known control-group answer", survey)
 		}
 		if gotUnit != "evener.service" || gotUser {
@@ -93,7 +95,7 @@ func TestSurveySupervisorKillModeCombinesCgroupAndSystemctl(t *testing.T) {
 		survey := surveySupervisorKillMode(
 			func() (string, error) { return "", errors.New("no /proc") },
 			func(string, bool) (string, error) { return "control-group", nil })
-		if survey.UnderSystemd || survey.KillModeKnown {
+		if survey.UnderSystemd || survey.KillMode != "" {
 			t.Fatalf("survey = %+v, want nothing claimed", survey)
 		}
 	})
@@ -101,115 +103,115 @@ func TestSurveySupervisorKillModeCombinesCgroupAndSystemctl(t *testing.T) {
 		survey := surveySupervisorKillMode(
 			func() (string, error) { return "0::/system.slice/evener.service", nil },
 			func(string, bool) (string, error) { return "", errors.New("systemctl not found") })
-		if !survey.UnderSystemd || survey.KillModeKnown {
+		if !survey.UnderSystemd || survey.KillMode != "" {
 			t.Fatalf("survey = %+v, want under systemd with an unknown mode", survey)
 		}
 	})
 }
 
 func TestKillModeWarningDecisionWarnsOncePerCondition(t *testing.T) {
-	controlGroup := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "control-group", KillModeKnown: true}
+	controlGroup := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "control-group"}
 	cases := []struct {
 		name     string
 		survey   supervisorSurvey
-		warned   supervisorWarningMarker
+		warned   hubcore.SupervisorWarningMarker
 		decision killModeWarningDecision
 	}{
 		{
 			name:     "first boot under control-group warns and records",
 			survey:   controlGroup,
-			decision: killModeWarningDecision{Warn: true, RecordMarker: true},
+			decision: killModeDecisionWarnAndRecord,
 		},
 		{
 			name:     "later boots under the same unit and mode stay silent",
 			survey:   controlGroup,
-			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
-			decision: killModeWarningDecision{},
+			warned:   hubcore.SupervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
+			decision: killModeDecisionNone,
 		},
 		{
 			name:     "a renamed unit warns again",
 			survey:   controlGroup,
-			warned:   supervisorWarningMarker{Unit: "evener-old.service", KillMode: "control-group"},
-			decision: killModeWarningDecision{Warn: true, RecordMarker: true},
+			warned:   hubcore.SupervisorWarningMarker{Unit: "evener-old.service", KillMode: "control-group"},
+			decision: killModeDecisionWarnAndRecord,
 		},
 		{
 			name:     "a changed mode on the same unit warns again",
 			survey:   controlGroup,
-			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "mixed"},
-			decision: killModeWarningDecision{Warn: true, RecordMarker: true},
+			warned:   hubcore.SupervisorWarningMarker{Unit: "evener.service", KillMode: "mixed"},
+			decision: killModeDecisionWarnAndRecord,
 		},
 		{
 			name:     "mixed kills the cgroup too and warns",
-			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "mixed", KillModeKnown: true},
-			decision: killModeWarningDecision{Warn: true, RecordMarker: true},
+			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "mixed"},
+			decision: killModeDecisionWarnAndRecord,
 		},
 		{
 			name:     "a safe mode clears the marker so a regression re-warns",
-			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "process", KillModeKnown: true},
-			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
-			decision: killModeWarningDecision{ClearMarker: true},
+			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "process"},
+			warned:   hubcore.SupervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
+			decision: killModeDecisionClearMarker,
 		},
 		{
 			name:     "a safe mode with no marker stays silent",
-			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "process", KillModeKnown: true},
-			decision: killModeWarningDecision{},
+			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "process"},
+			decision: killModeDecisionNone,
 		},
 		{
 			name:     "an unknown survey never touches the marker",
 			survey:   supervisorSurvey{UnderSystemd: true, Unit: "evener.service"},
-			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
-			decision: killModeWarningDecision{},
+			warned:   hubcore.SupervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
+			decision: killModeDecisionNone,
 		},
 		{
 			name:     "outside systemd there is nothing to warn about",
 			survey:   supervisorSurvey{},
-			warned:   supervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
-			decision: killModeWarningDecision{},
+			warned:   hubcore.SupervisorWarningMarker{Unit: "evener.service", KillMode: "control-group"},
+			decision: killModeDecisionNone,
 		},
 	}
 	for _, tc := range cases {
 		if got := decideKillModeWarning(tc.survey, tc.warned); got != tc.decision {
-			t.Errorf("%s: decision = %+v, want %+v", tc.name, got, tc.decision)
+			t.Errorf("%s: decision = %d, want %d", tc.name, got, tc.decision)
 		}
 	}
 }
 
 func TestWarnOnceAboutSupervisorKillModeRecordsClearsAndKeepsMarker(t *testing.T) {
 	stateRoot := t.TempDir()
-	unsafe := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "control-group", KillModeKnown: true}
-	safe := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "process", KillModeKnown: true}
+	unsafe := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "control-group"}
+	safe := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "process"}
 	unknown := supervisorSurvey{UnderSystemd: true, Unit: "evener.service"}
 
 	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unsafe)
-	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "control-group" {
+	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "control-group" {
 		t.Fatalf("marker after the warning = %+v, want the warned unit and mode recorded", marker)
 	}
 
 	// A repeated boot with the same condition stays silent: the marker is
 	// the proof it already warned, and it is left exactly as it was.
 	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unsafe)
-	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "control-group" {
+	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "control-group" {
 		t.Fatalf("marker after a repeated warning = %+v, want it kept", marker)
 	}
 
 	// The same unit switching to the other daemon-endangering mode warns
 	// once more, and records the new condition.
-	mixed := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "mixed", KillModeKnown: true}
+	mixed := supervisorSurvey{UnderSystemd: true, Unit: "evener.service", KillMode: "mixed"}
 	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, mixed)
-	if marker := readSupervisorWarningMarker(stateRoot); marker.KillMode != "mixed" {
+	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.KillMode != "mixed" {
 		t.Fatalf("marker after a mode change = %+v, want the new mode recorded", marker)
 	}
 
 	// A survey that cannot say leaves the marker alone: a transient failure
 	// must not erase the warn-once memory.
 	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, unknown)
-	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "mixed" {
+	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.Unit != "evener.service" || marker.KillMode != "mixed" {
 		t.Fatalf("marker after an unknown survey = %+v, want it kept", marker)
 	}
 
 	// A safe mode drops the marker, so a later regression warns again.
 	warnOnceAboutSupervisorKillMode(os.Stdout, stateRoot, safe)
-	if marker := readSupervisorWarningMarker(stateRoot); marker.Unit != "" {
+	if marker := hubcore.ReadSupervisorWarningMarker(stateRoot); marker.Unit != "" {
 		t.Fatalf("marker after a safe survey = %+v, want it cleared", marker)
 	}
 	if _, err := os.Stat(filepath.Join(stateRoot, "killmode-warning.json")); !os.IsNotExist(err) {

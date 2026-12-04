@@ -28,6 +28,13 @@ type LiveSessionRow struct {
 	PID       int    `json:"pid"`
 }
 
+// SortLiveSessionRows orders rows by session ID: the canonical order the
+// store records and every producer of rows follows, so a caller-derived set
+// and the last written set compare equal element for element.
+func SortLiveSessionRows(rows []LiveSessionRow) {
+	sort.Slice(rows, func(i, j int) bool { return rows[i].SessionID < rows[j].SessionID })
+}
+
 type liveSessionsSnapshot struct {
 	Version uint64           `json:"version"`
 	Rows    []LiveSessionRow `json:"rows"`
@@ -103,7 +110,7 @@ func (s *LiveSessionsStore) Replace(rows []LiveSessionRow) error {
 		return nil
 	}
 	normalized := append([]LiveSessionRow(nil), rows...)
-	sort.Slice(normalized, func(i, j int) bool { return normalized[i].SessionID < normalized[j].SessionID })
+	SortLiveSessionRows(normalized)
 	state := liveSessionsSnapshot{Version: liveSessionsSnapshotVersion, Rows: normalized}
 	if err := validateLiveSessionsSnapshot(state); err != nil {
 		return err
@@ -174,6 +181,6 @@ func LiveSessionRows(live []LiveEntry) []LiveSessionRow {
 		}
 		rows = append(rows, LiveSessionRow{SessionID: entry.SessionID, PID: entry.PID})
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].SessionID < rows[j].SessionID })
+	SortLiveSessionRows(rows)
 	return rows
 }
