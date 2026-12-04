@@ -14,6 +14,7 @@ import {
   plainQuoteLine,
   sourceLabel,
   stableDelegateDisplayStatus,
+  statedIntentOf,
   watchTriggerPhrases,
 } from "@evener/appwire-client";
 import type { ReactNode } from "react";
@@ -122,7 +123,7 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
   const { job } = view.row;
   const duration = elapsedBetween(job.startedAt, job.endedAt);
   const started = duration === undefined ? formatClockTime(job.startedAt) : undefined;
-  const detail = job.description || job.task || job.command;
+  const detail = statedIntentOf(job) || job.task || job.command;
   const command = job.command && job.command !== detail ? job.command : undefined;
   const statusKind = classifyJobStatus(job.status);
   const failed = isActivityFailure(job.outcome, job.status);
