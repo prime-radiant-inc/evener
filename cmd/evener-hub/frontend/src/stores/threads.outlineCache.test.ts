@@ -1041,6 +1041,58 @@ describe("outline live history", () => {
     expect(reopenedIds).toContain("item_resumed");
   });
 
+  it("records a newer boot generation on empty-delta confirmation so subsequent live batches persist", async () => {
+    resetThreadsStoreForTests();
+    const bootPort = new RecordingPort();
+    setTranscriptCachePortForTests(bootPort);
+    await seedCachedOutline(bootPort, 40);
+
+    const itemAfterBoot = itemFixture({
+      id: "item_after_boot",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_after_boot",
+      text: "sent on newer boot",
+      version: 1,
+    });
+
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [],
+          response: {
+            deltaOnly: true,
+            bootGeneration: "2",
+            epoch: 1,
+            snapshot: { incarnation: INCARNATION, length: 40 },
+          },
+        }),
+      );
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = outlineSessionForTests(REF);
+    expect(session).toBeDefined();
+
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "2",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [itemAfterBoot],
+      },
+    });
+    expect(await flushLiveWrite(session as never)).toBe("applied");
+    const stored = await bootPort.getSessionByRef(HUB, REF);
+    expect(stored.session?.meta.bootGeneration).toBe("2");
+    expect(stored.session?.meta.snapshotLength).toBe(41);
+    expect(stored.session?.items.map((row) => row.transcriptKey)).toEqual(["key_cached", "key_after_boot"]);
+  });
+
   it("repairs a watch-only include-turns outline session after an aborted live write and resumes caching", async () => {
     resetThreadsStoreForTests();
     const abortPort = new AbortOncePort();
