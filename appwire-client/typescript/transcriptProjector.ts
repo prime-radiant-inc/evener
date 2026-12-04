@@ -189,7 +189,7 @@ export function isLiveCurrentReasoning(item: ItemModel, turn: TurnModel): boolea
 }
 
 function itemSummary(item: ItemModel): string {
-  const description = item.description?.trim();
+  const description = statedIntentOf(item);
   if (description) return description;
   // item.warning rides an untyped wire param map through the reducer's
   // `warning` fold, so title can be any JSON value at runtime despite
