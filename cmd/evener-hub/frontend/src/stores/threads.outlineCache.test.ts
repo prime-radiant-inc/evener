@@ -2128,6 +2128,112 @@ describe("outline review regressions", () => {
     expect(afterSecondScroll).toContain("item_0");
   });
 
+  it("preserves the durable olderCursor on delta refresh after consuming an unpersisted prefetched page", async () => {
+    const fake = connectOutlineClient((client) => {
+      let readCount = 0;
+      client.on("thread/read", () => {
+        readCount += 1;
+        if (readCount === 1) {
+          return responseFixture({
+            response: { olderCursor: "older-1" },
+            turns: [
+              turnFixture("turn_2", [
+                itemFixture({ id: "item_2", turnId: "turn_2", position: { entry: 20, item: 0 }, text: "newer" }),
+              ]),
+            ],
+          });
+        }
+        if (readCount === 2) {
+          return responseFixture({
+            turns: [],
+            response: {
+              deltaOnly: true,
+              snapshot: { incarnation: INCARNATION, length: 42 },
+              changes: {
+                items: [
+                  itemFixture({
+                    id: "item_delta",
+                    turnId: "turn_2",
+                    position: { entry: 22, item: 0 },
+                    transcriptKey: "key_delta",
+                    text: "delta after scroll",
+                  }),
+                ],
+              },
+            },
+          });
+        }
+        return responseFixture({
+          turns: [],
+          response: { deltaOnly: true, snapshot: { incarnation: INCARNATION, length: 42 } },
+        });
+      });
+      client.on("thread/turns/list", () => ({
+        data: [
+          turnFixture("turn_1", [
+            itemFixture({
+              id: "item_1",
+              turnId: "turn_1",
+              position: { entry: 10, item: 0 },
+              text: "in-memory older 1",
+            }),
+          ]),
+        ],
+        nextCursor: "older-2",
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 40 },
+      }));
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    const session = outlineSessionForTests(REF);
+    expect(session).toBeDefined();
+
+    // Advance durable watermark to 41 so prefetching older-1 at 40 stays in memory only.
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [
+          itemFixture({
+            id: "item_live",
+            turnId: "turn_2",
+            position: { entry: 21, item: 0 },
+            transcriptKey: "key_live",
+            text: "live output",
+          }),
+        ],
+      },
+    });
+    await flushLiveWrite(session as never);
+    expect(await prefetchOlderOutlineChunk(REF, "older-1")).toBe("source-authority");
+
+    // Scrolling into older-1 advances the display model's olderCursor to older-2,
+    // while durable storage still stops at entry 20 / older-1.
+    await threadsStore.getState().loadOlderTurns(REF);
+    expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBe("older-2");
+    await settleOutlineWritesForTests();
+
+    // A delta refresh commits length 42 without overwriting cachedHeader.olderCursor with older-2.
+    await threadsStore.getState().refreshThread(REF);
+    await settleOutlineWritesForTests();
+    const stored = await port.getSessionByRef(HUB, REF);
+    expect(stored.session?.meta.snapshotLength).toBe(42);
+    expect(stored.session?.meta.oldestOutlinePosition).toEqual({ entry: 20, item: 0 });
+    expect(stored.session?.meta.cachedHeader?.olderCursor).toBe("older-1");
+
+    // Reopening against an empty delta resumes paging at older-1 instead of skipping it.
+    threadsStore.getState().releaseThread(REF);
+    await settleOutlineWritesForTests();
+    await threadsStore.getState().ensureThread(REF);
+    expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBe("older-1");
+  });
+
   it("falls through to a fresh fetch when a retained prefetched page has since become stale", async () => {
     const listCursors: string[] = [];
     let pageLength = 40;

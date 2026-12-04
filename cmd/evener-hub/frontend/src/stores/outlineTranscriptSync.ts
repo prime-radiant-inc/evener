@@ -1067,7 +1067,10 @@ function sessionForCommit(
 ): OutlineSession {
   const existing = sessions.get(input.ref);
   const sameIncarnation = existing !== undefined && existing.incarnation === authority.incarnation;
-  const header = displayHeader(input.model, input.ref, Date.now());
+  const header =
+    input.response.deltaOnly === true && sameIncarnation
+      ? headerForSession(existing, input.model, Date.now())
+      : displayHeader(input.model, input.ref, Date.now());
   if (sameIncarnation && existing.client === input.client) {
     existing.header = header;
     return existing;
@@ -1127,7 +1130,9 @@ async function commitOutlineReadNow(
     session.olderCursor = input.response.olderCursor;
   }
   const items = outlineItemsOfModel(input.model);
-  session.oldest = earliestPosition(items.map((row) => row.item));
+  if (input.response.deltaOnly !== true || session.oldest === undefined) {
+    session.oldest = earliestPosition(items.map((row) => row.item));
+  }
 
   if (input.response.deltaOnly === true) {
     if (
@@ -1394,33 +1399,21 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     itemLimit: OUTLINE_ITEM_LIMIT,
     cursor,
   });
-  const outcome = await serializeRefWrite(session.ref, () =>
-    writeOlderOutlinePage(
-      session,
-      {
-        data: response.data,
-        ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
-        bootGeneration: response.bootGeneration,
-        epoch: response.epoch,
-        snapshot: response.snapshot,
-      },
-      cursor,
-    ),
+  const outcome = await stashOlderOutlinePage(
+    ref,
+    {
+      data: response.data,
+      ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
+      bootGeneration: response.bootGeneration,
+      epoch: response.epoch,
+      snapshot: response.snapshot,
+    },
+    cursor,
   );
-  const pageAuthority = authorityOf(response);
-  const retainForWatermarkRace =
-    sessions.get(ref) === session &&
-    !suppressionReader(ref) &&
-    pageAuthority !== undefined &&
-    pageAuthority.bootGeneration === session.storedAuthority.bootGeneration &&
-    pageAuthority.epoch === session.storedAuthority.epoch &&
-    pageAuthority.incarnation === session.storedAuthority.incarnation &&
-    (outcome === "source-authority" ||
-      outcome === "page-authority" ||
-      (outcome === "prepend-position" && session.olderCursor !== undefined && cursor !== session.olderCursor));
-  if (outcome === "applied" || retainForWatermarkRace) {
+  if (sessions.get(ref) === session && !suppressionReader(ref)) {
     // Hold the prefetched page by its cursor so the upcoming scroll-back
-    // applies it directly instead of re-fetching the same page from the wire.
+    // applies it directly instead of re-fetching the same page from the wire;
+    // loadOlderTurns validates it through page admission and falls through if stale.
     session.prefetchedOlder.set(cursor, response);
     while (session.prefetchedOlder.size > 3) {
       const oldest = session.prefetchedOlder.keys().next().value;
