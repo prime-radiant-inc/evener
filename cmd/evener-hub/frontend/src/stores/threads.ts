@@ -683,8 +683,18 @@ function beginCanonicalThreadClaim(ref: string, supersedePinnedOnly = false): vo
   bumpOwnerGeneration(ref);
 }
 
+function hasLiveThreadOwner(ref: string): boolean {
+  return canonicalThreadOwnerActive(ref) || hasFinalReleaseOwner(ref) || (watchRefCounts.get(ref) ?? 0) > 0;
+}
+
+function bumpPreviewGeneration(ref: string): number {
+  const next = (previewGenerations.get(ref) ?? 0) + 1;
+  previewGenerations.set(ref, next);
+  return next;
+}
+
 function dropCachedPreviewIfUnowned(ref: string): void {
-  if (canonicalThreadOwnerActive(ref) || hasFinalReleaseOwner(ref) || (watchRefCounts.get(ref) ?? 0) > 0) return;
+  if (hasLiveThreadOwner(ref)) return;
   const model = threadsStore.getState().threads.get(ref);
   if (model !== undefined && displayConfirmedLive(model)) return;
   if (model !== undefined) {
@@ -700,7 +710,7 @@ function dropCachedPreviewIfUnowned(ref: string): void {
 function dropCachedPreviews(refs?: readonly string[]): void {
   const targets = refs === undefined ? [...previewRefCounts.keys()] : refs;
   for (const ref of targets) {
-    if (previewGenerations.has(ref)) previewGenerations.set(ref, (previewGenerations.get(ref) ?? 0) + 1);
+    if (previewGenerations.has(ref)) bumpPreviewGeneration(ref);
     dropCachedPreviewIfUnowned(ref);
   }
 }
@@ -717,10 +727,9 @@ function canPreviewCachedThread(ref: string): boolean {
 
 export async function previewCachedThread(ref: string): Promise<void> {
   const count = previewRefCounts.get(ref) ?? 0;
-  if (count === 0) previewGenerations.set(ref, (previewGenerations.get(ref) ?? 0) + 1);
-  const generation = previewGenerations.get(ref) ?? 0;
   previewRefCounts.set(ref, count + 1);
   if (count > 0 || !canPreviewCachedThread(ref)) return;
+  const generation = bumpPreviewGeneration(ref);
   const stillValid = (): boolean =>
     previewGenerations.get(ref) === generation && (previewRefCounts.get(ref) ?? 0) > 0 && canPreviewCachedThread(ref);
   const openingToken = beginLocalOpening(ref);
@@ -742,7 +751,7 @@ export function releaseCachedThreadPreview(ref: string): void {
     return;
   }
   previewRefCounts.delete(ref);
-  previewGenerations.set(ref, (previewGenerations.get(ref) ?? 0) + 1);
+  bumpPreviewGeneration(ref);
   dropCachedPreviewIfUnowned(ref);
 }
 
@@ -1730,7 +1739,7 @@ const threadSubscriptions = new Map<string, { client: AppwireClientLike; lease: 
 
 function syncThreadSubscription(ref: string, client = getWiredClient()): ThreadSubscriptionLease | undefined {
   const previous = threadSubscriptions.get(ref);
-  const held = canonicalThreadOwnerActive(ref) || hasFinalReleaseOwner(ref) || (watchRefCounts.get(ref) ?? 0) > 0;
+  const held = hasLiveThreadOwner(ref);
   if (previous && (!held || previous.client !== client)) {
     previous.lease.release();
     threadSubscriptions.delete(ref);
@@ -4111,13 +4120,11 @@ async function readThreadHydration(
       } else if (pending.baseModel === undefined && outlineOpen?.heldSnapshot !== undefined) {
         held = outlineOpen.heldSnapshot;
       } else if (unconfirmedPreview) {
-        if (
+        const matchesCache =
           outlineOpen?.heldSnapshot !== undefined &&
-          outlineOpen.heldSnapshot.incarnation === pending.baseModel?.history?.incarnation &&
-          outlineOpen.heldSnapshot.length === pending.baseModel?.history?.length
-        ) {
-          held = outlineOpen.heldSnapshot;
-        } else {
+          held?.incarnation === outlineOpen.heldSnapshot.incarnation &&
+          held.length === outlineOpen.heldSnapshot.length;
+        if (!matchesCache) {
           // Cache row disappeared or advanced before readiness: fetch fresh.
           held = undefined;
           discardHeldHistory = true;
@@ -7386,16 +7393,14 @@ async function handleReady(
     runtime && !targetedResync
       ? runtime.start.then(() => runtime.storage.listTargetRefs()).catch(() => [] as string[])
       : Promise.resolve<string[]>([]);
-  const refs = targetRef
-    ? new Set([targetRef])
-    : new Set([
-        ...Array.from(threadsStore.getState().threads.entries())
-          .filter(([, model]) => displayConfirmedLive(model))
-          .map(([ref]) => ref),
-        ...pendingThreadHydrations.keys(),
-        ...backgroundHeldRefs(),
-        ...mutationPinnedRefs(),
-      ]);
+  const refs = new Set<string>(
+    targetRef ? [targetRef] : [...pendingThreadHydrations.keys(), ...backgroundHeldRefs(), ...mutationPinnedRefs()],
+  );
+  if (!targetRef) {
+    for (const [ref, model] of threadsStore.getState().threads) {
+      if (displayConfirmedLive(model)) refs.add(ref);
+    }
+  }
   // The count map is the watch-holder authority: it holds a ref whose first
   // read failed before publishing a model, with no pending attempt left.
   const watchRefs = targetRef ? new Set([targetRef]) : new Set(watchRefCounts.keys());
@@ -8080,8 +8085,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           opened?.model !== undefined &&
           current.history?.incarnation !== undefined &&
           current.history.invalidatedAtGeneration === undefined &&
-          current.history?.incarnation === opened.model.history?.incarnation &&
-          current.history?.length === opened.model.history?.length;
+          current.history.incarnation === opened.model.history?.incarnation &&
+          current.history.length === opened.model.history?.length;
         const openedModel =
           current !== undefined &&
           opened?.model !== undefined &&
@@ -9516,7 +9521,7 @@ export function useThreadsStore<T>(selector?: (state: ThreadsStoreState) => T): 
 export function useOutlineHydrator(ref: string): BodyHydrator | undefined {
   // Re-render on live hydration bumps as well as pre-ready cache preview paint
   // and teardown transitions.
-  useThreadsStore((state) => `${state.hydrations.get(ref) ?? 0}:${state.threads.has(ref) ? 1 : 0}`);
+  useThreadsStore((state) => (state.hydrations.get(ref) ?? 0) * 2 + (state.threads.has(ref) ? 1 : 0));
   return outlineHydratorFor(ref);
 }
 

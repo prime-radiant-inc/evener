@@ -434,6 +434,8 @@ export interface OutlineOpen {
   readonly session?: OutlineSession;
 }
 
+type OutlineOpenOptions = { now?: number; stillValid?: () => boolean; threadId?: string };
+
 /**
  * Reads the cached outline a first paint may use. The fence is captured with
  * the rows and re-read before the rows are returned, so a Clear or a deletion
@@ -444,7 +446,7 @@ export interface OutlineOpen {
 export async function openCachedOutline(
   client: AppwireClientLike | undefined,
   ref: string,
-  options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
+  options: OutlineOpenOptions = {},
 ): Promise<OutlineOpen | undefined> {
   if (client === undefined || !outlineProtocolEnabled(client)) return undefined;
   return openCachedOutlineWithClient(client, ref, options);
@@ -457,7 +459,7 @@ export async function openCachedOutline(
  */
 export async function openOfflineCachedOutline(
   ref: string,
-  options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
+  options: OutlineOpenOptions = {},
 ): Promise<OutlineOpen | undefined> {
   return openCachedOutlineWithClient(undefined, ref, options);
 }
@@ -465,7 +467,7 @@ export async function openOfflineCachedOutline(
 async function openCachedOutlineWithClient(
   client: AppwireClientLike | undefined,
   ref: string,
-  options: { now?: number; stillValid?: () => boolean; threadId?: string },
+  options: OutlineOpenOptions,
 ): Promise<OutlineOpen | undefined> {
   if (outlineReadsDisabled(ref)) return undefined;
   const port = tryCurrentTranscriptCachePort();
@@ -679,7 +681,7 @@ function ensureSession(input: {
   const current = sessions.get(input.ref);
   if (
     current !== undefined &&
-    (current.client === input.client || (input.client === undefined && current.client !== undefined)) &&
+    (input.client === undefined || current.client === input.client) &&
     current.incarnation === input.authority.incarnation &&
     (input.cacheKey === undefined || current.cacheKey === input.cacheKey)
   ) {

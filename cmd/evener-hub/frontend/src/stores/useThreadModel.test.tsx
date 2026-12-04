@@ -28,6 +28,8 @@ import { foregroundHolds } from "./threadOwners";
 import {
   clearCachedSessions,
   markCacheSessionsDeleted,
+  previewCachedThread,
+  releaseCachedThreadPreview,
   resetThreadsStoreForTests,
   threadsStore,
   useOutlineHydrator,
@@ -551,10 +553,13 @@ test("clearing cached sessions or deleting a ref drops active pre-ready previews
     deleteView.unmount();
   });
 
-  // A deleted ref mounting before readiness never paints from cache.
+  // A deleted ref mounting before readiness never reads or paints from cache.
   markCacheSessionsDeleted([blockedRef]);
+  const getSessionSpy = vi.spyOn(cache, "getSessionByRef");
+  await previewCachedThread(blockedRef);
+  releaseCachedThreadPreview(blockedRef);
   const blockedView = render(<ClaimingSession ref={blockedRef} />);
-  await flushUntil(() => false, 10);
+  expect(getSessionSpy).not.toHaveBeenCalled();
   expect(threadsStore.getState().threads.has(blockedRef)).toBe(false);
   expect(outlineSessionForTests(blockedRef)).toBeUndefined();
   act(() => {
