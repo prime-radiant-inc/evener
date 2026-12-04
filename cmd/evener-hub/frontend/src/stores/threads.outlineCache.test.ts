@@ -2006,10 +2006,35 @@ describe("outline review regressions", () => {
           },
         },
       });
+      fake.emitNotification({
+        method: "overlay/upserted",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          item: {
+            key: "stream:reset:agentMessage",
+            kind: "stream",
+            turnId: "turn_2",
+            streamId: "reset",
+            item: itemFixture({ id: "stream_reset", turnId: "turn_2", text: "discarded draft" }),
+          },
+        },
+      });
       await flushUntil(
-        () => threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello",
+        () =>
+          threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello" &&
+          threadsStore.getState().threads.get(REF)?.overlay?.["stream:reset:agentMessage"]?.item.text ===
+            "discarded draft",
         "streaming overlay applied",
       );
+      const outlineSession = outlineSessionForTests(REF);
+      if (outlineSession === undefined) throw new Error("missing outline session");
+      await flushLiveWrite(outlineSession);
+      await settleOutlineWritesForTests();
+      expect(
+        (await port.getSessionByRef(HUB, REF)).session?.meta.cachedHeader?.overlay?.["stream:reset:agentMessage"]?.item
+          .text,
+      ).toBe("discarded draft");
 
       // Returning to the live-confirmed background-pruned session while an
       // overlay/delta arrives mid-lookup restores cached history with zero wire
@@ -2029,6 +2054,24 @@ describe("outline review regressions", () => {
         method: "overlay/delta",
         params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: " world" },
       });
+      fake.emitNotification({
+        method: "overlay/reset",
+        params: { ref: REF, threadId: THREAD_ID, streamId: "reset" },
+      });
+      fake.emitNotification({
+        method: "overlay/upserted",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          item: {
+            key: "stream:retry:agentMessage",
+            kind: "stream",
+            turnId: "turn_2",
+            streamId: "retry",
+            item: itemFixture({ id: "stream_retry", turnId: "turn_2", text: "retry reply" }),
+          },
+        },
+      });
       lookupGate.resolve(await origGet(HUB, REF));
       await opening;
       expect(readCalls).toHaveLength(readsBefore);
@@ -2036,6 +2079,8 @@ describe("outline review regressions", () => {
       const restoredLong = restored?.turns[0]?.items.find((item) => item.id === "item_long");
       expect(restoredLong?.text).toBe("long session row");
       expect(restoredLong && itemIsIdentityOnly(restoredLong)).toBe(false);
+      expect(restored?.overlay?.["stream:reset:agentMessage"]).toBeUndefined();
+      expect(restored?.overlay?.["stream:retry:agentMessage"]?.item.text).toBe("retry reply");
       expect(restored?.overlay?.["stream:1:agentMessage"]?.item.text).toBe("Hello world");
       expect(restored?.overlay?.["notice:bg"]?.item.id).toBe("notice:bg");
       fake.emitNotification({

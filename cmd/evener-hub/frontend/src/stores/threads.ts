@@ -635,9 +635,10 @@ function mergeCachedOutline(
 ): ThreadModel {
   const cachedHistory = cached.history;
   if (cachedHistory === undefined) return current;
-  // Durable notices paint first, then notices withheld during opening, while
-  // the latest live overlay always wins for active streaming slots.
-  const overlay = { ...(cached.overlay ?? {}), ...(held ?? {}), ...(current.overlay ?? {}) };
+  // Durable notices paint first, then notices withheld during opening; live
+  // models keep stream/preview/tool overlays solely from current.overlay.
+  const cachedOverlay = displayConfirmedLive(current) ? filterOverlayNotices(cached.overlay, true) : cached.overlay;
+  const overlay = { ...(cachedOverlay ?? {}), ...(held ?? {}), ...(current.overlay ?? {}) };
   if (current.history === undefined) return withDisplay(cached, cachedHistory, overlay);
   const cachedItems = new Map<string, HeldHistoryItem>();
   for (const turn of cachedHistory.turns) {
