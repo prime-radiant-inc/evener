@@ -1268,8 +1268,10 @@ described under [Navigation session status](#navigation-session-status).
 
 Interactive root sessions write entity references as Markdown links with
 human-readable labels: `job:<id>` for a shell job, `task:<id>` for a task,
-`agent:<id>` for a delegate, `session:<ref>` for a session, and a relative path
-or `file:///abs/path` inside the session's served roots for a file. The
+`agent:<id>` for a delegate, `session:<source-id>:<session-id>` for a session
+(`session:local:<session-id>` on this hub, including sibling projects, or the
+known hub source ID for remote sessions), and a relative path or
+`file:///abs/path` inside the session's served roots for a file. The
 transcript link parser also accepts raw scheme-less `job_`, `dlg_`, and
 `watch_` link targets alongside existing bare-id prose auto-linking. The
 browser transcript resolves each link in place (including quiet-yield notices):

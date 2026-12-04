@@ -408,6 +408,30 @@ func TestInteractiveEntityLinksGatedOffForAskResponder(t *testing.T) {
 	checkPromptInput(t, "InteractiveEntityLinks", data.InteractiveEntityLinks, false)
 }
 
+// TestInteractiveEntityLinksAppliesWithBaseInstructionsOverride proves that an
+// interactive root session launched with a custom system prompt file still
+// receives the interactive entity-link branch.
+func TestInteractiveEntityLinksAppliesWithBaseInstructionsOverride(t *testing.T) {
+	t.Parallel()
+	base := promptData{
+		BaseInstructionsOverride: sentinelBaseInstructions,
+		ResultToolName:           "communicate",
+	}
+	withLinks := base
+	withLinks.InteractiveEntityLinks = true
+	without, err := executeSystemPromptTemplate(base)
+	if err != nil {
+		t.Fatalf("executeSystemPromptTemplate(without): %v", err)
+	}
+	with, err := executeSystemPromptTemplate(withLinks)
+	if err != nil {
+		t.Fatalf("executeSystemPromptTemplate(with): %v", err)
+	}
+	if with == without {
+		t.Fatalf("InteractiveEntityLinks=true produced identical prompt under BaseInstructionsOverride")
+	}
+}
+
 // TestSystemPromptCarriesEachOperatorInputOnce proves each operator input
 // crosses into the rendered prompt exactly once, using opaque sentinels, so a
 // dropped input and a doubled one both fail.
