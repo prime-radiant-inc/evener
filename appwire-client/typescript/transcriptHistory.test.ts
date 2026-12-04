@@ -3440,3 +3440,111 @@ test("applyReadModel merges delta changes into held rows without dropping earlie
   expect(after.turns[0]?.items.map((item) => [item.id, item.text])).toEqual([["older-page", "changed"]]);
   expect(after.olderCursor).toBe("older-cursor");
 });
+
+test("applyNotification history/updated advances history.length monotonically", () => {
+  const initial = hydrateThread(
+    {
+      ...historyRead(),
+      thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["item_1", 1]], { version: 1 })] }),
+      snapshot: { incarnation: "inc-1", length: 10 },
+    },
+    "ref_t",
+    1000,
+  );
+  expect(initial.history?.length).toBe(10);
+
+  const withNewItem = applyNotification(
+    initial,
+    {
+      method: "history/updated",
+      params: {
+        threadId: "thr_t",
+        ref: "ref_t",
+        bootGeneration: "",
+        epoch: 1,
+        snapshot: { incarnation: "inc-1", length: 25 },
+        items: [
+          {
+            id: "item_2",
+            turnId: "turn_1",
+            type: "agentMessage",
+            text: "next",
+            position: { entry: 2, item: 0 },
+            version: 2,
+          },
+        ],
+      },
+    },
+    1001,
+  );
+  expect(withNewItem.history?.length).toBe(25);
+  expect(withNewItem.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["item_1", "item_2"]);
+
+  const lengthOnly = applyNotification(
+    withNewItem,
+    {
+      method: "history/updated",
+      params: {
+        threadId: "thr_t",
+        ref: "ref_t",
+        bootGeneration: "",
+        epoch: 1,
+        snapshot: { incarnation: "inc-1", length: 30 },
+        items: [],
+      },
+    },
+    1002,
+  );
+  expect(lengthOnly.history?.length).toBe(30);
+  expect(lengthOnly.history?.turns).toBe(withNewItem.history?.turns);
+  expect(lengthOnly.turns).toBe(withNewItem.turns);
+
+  const shorterNoOp = applyNotification(
+    lengthOnly,
+    {
+      method: "history/updated",
+      params: {
+        threadId: "thr_t",
+        ref: "ref_t",
+        bootGeneration: "",
+        epoch: 1,
+        snapshot: { incarnation: "inc-1", length: 20 },
+        items: [],
+      },
+    },
+    1003,
+  );
+  expect(shorterNoOp.history?.length).toBe(30);
+  expect(shorterNoOp.history).toBe(lengthOnly.history);
+
+  const shorterWithItem = applyNotification(
+    lengthOnly,
+    {
+      method: "history/updated",
+      params: {
+        threadId: "thr_t",
+        ref: "ref_t",
+        bootGeneration: "",
+        epoch: 1,
+        snapshot: { incarnation: "inc-1", length: 20 },
+        items: [
+          {
+            id: "item_late",
+            turnId: "turn_1",
+            type: "agentMessage",
+            text: "late",
+            position: { entry: 3, item: 0 },
+            version: 3,
+          },
+        ],
+      },
+    },
+    1004,
+  );
+  expect(shorterWithItem.history?.length).toBe(30);
+  expect(shorterWithItem.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual([
+    "item_1",
+    "item_2",
+    "item_late",
+  ]);
+});
