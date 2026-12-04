@@ -802,7 +802,12 @@ export function useFindInSession({
         }
         const next = hits[currentIndex + 1];
         if (next) {
-          unpinFindBody();
+          // A sweep that read this body kept it for the search: stepping onto
+          // the match it verified hands the body over, so the row renders the
+          // matched words without loading the body again.
+          const body = swept.current.get(next.itemId);
+          if (body !== undefined) pinFindBody(body);
+          else unpinFindBody();
           setState({ ...find, ...matchOf(next), seek: null });
         }
         return;
@@ -816,7 +821,19 @@ export function useFindInSession({
       // Nothing older is loaded: look in older history.
       else if (direction === -1 && !historyEnded) setState({ ...find, seek: "older" });
     },
-    [find, needle, currentIndex, hits, historyEnded, canSweep, currentOrder, pendingBodies, hydrator, unpinFindBody],
+    [
+      find,
+      needle,
+      currentIndex,
+      hits,
+      historyEnded,
+      canSweep,
+      currentOrder,
+      pendingBodies,
+      hydrator,
+      pinFindBody,
+      unpinFindBody,
+    ],
   );
 
   // A sweep waiting on older history restarts when the page's rows or its

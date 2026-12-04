@@ -1948,6 +1948,40 @@ test("a newer step reads only the bodies before the next known newer hit and lan
   hydrator.close();
 });
 
+test("a newer step onto a swept match adopts the body the sweep already read", async () => {
+  const olderBody = outlineBody("older", "needle older", 0, false);
+  const near = outlineBody("near", "needle preview near", 1);
+  const far = outlineBody("far", "needle preview far", 2);
+  const bodies = new Map([
+    ["near", { ...near, text: "needle in the near body", bodyOmitted: false } as ItemModel],
+    ["far", { ...far, text: "needle in the far body", bodyOmitted: false } as ItemModel],
+  ]);
+  const script = servingFetch(bodies);
+  const hydrator = hydrationHydrator();
+  render(
+    <HydrationHarness model={hydrationModel([olderBody, near, far])} hydrator={hydrator} itemsFetch={script.fetch} />,
+  );
+  act(() => requestFindInSession(REF, { target: "pane_hydration", query: "needle", itemId: "older" }));
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 3, count: 3, more: true }));
+
+  hydraNewer();
+  // One sweep reads both unread bodies in one batch and lands on the nearer
+  // match; the farther body stays held for the search.
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 3, more: false }));
+  expect(script.calls).toEqual([[near.position, far.position]]);
+  expect(hydrator.isPinned("find", "key-near")).toBe(true);
+
+  hydraNewer();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 3, more: false }));
+  // The sweep already read the far body: the step hands it to the transcript
+  // instead of leaving the row to load it again.
+  expect(hydrator.isPinned("find", "key-near")).toBe(false);
+  expect(hydrator.isPinned("find", "key-far")).toBe(true);
+  expect(hydrator.bodyFor(far)?.text).toContain("needle in the far body");
+  expect(script.calls).toEqual([[near.position, far.position]]);
+  hydrator.close();
+});
+
 test("a palette handoff for different words cancels the pending sweep", async () => {
   const oldBody = outlineBody("old", "preview of the body", 0);
   const freshOne = outlineBody("freshOne", "fresh one", 1, false);
