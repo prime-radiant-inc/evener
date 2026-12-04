@@ -1737,6 +1737,22 @@ func toolResultImagesInRequest(req llm.Request) []rejectedToolResultImage {
 	return out
 }
 
+func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model string, err error, images []rejectedToolResultImage) error {
+	s.latchNativeImageUnsupported(prov, model)
+	s.emit(bareWarningDataFromError(
+		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
+	for _, img := range images {
+		if s.isToolResultImageDescribed(img.res.CallID) {
+			continue
+		}
+		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res); sideErr != nil {
+			return sideErr
+		}
+	}
+	s.injectDrainedSteering()
+	return nil
+}
+
 func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error, req llm.Request) (retry bool, cancelErr error) {
 	if !isUnsupportedImageRejection(err) {
 		return false, nil
@@ -1753,18 +1769,9 @@ func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error,
 	if prov == "" || model == "" {
 		return false, nil
 	}
-	s.latchNativeImageUnsupported(prov, model)
-	s.emit(bareWarningDataFromError(
-		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
-	for _, img := range images {
-		if s.isToolResultImageDescribed(img.res.CallID) {
-			continue
-		}
-		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res); sideErr != nil {
-			return false, sideErr
-		}
+	if sideErr := s.recoverNativeImageRejection(ctx, prov, model, err, images); sideErr != nil {
+		return false, sideErr
 	}
-	s.injectDrainedSteering()
 	return true, nil
 }
 
@@ -2339,6 +2346,14 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	// wait out and returns immediately with zero retries spent (kata r128).
 	// Nothing burned a budget there, so "handled by the retry loop" is false for
 	// that error alone. See modelFallbackEligible.
+	// Let native-image rejection recover on the primary before walking
+	// model_fallbacks: latching and retrying the primary stripped avoids falling
+	// back on every subsequent round while preserving fallback order for other
+	// failures.
+	if err != nil && isUnsupportedImageRejection(err) && len(toolResultImagesInRequest(req)) > 0 {
+		group.SettleResult(callCtx, err)
+		return withPreviews(modelResp), req, attempt, usedProfile, err
+	}
 	if err != nil && len(fallbacks) > 0 && modelFallbackEligible(err, policy) {
 		if hasFallbackSource {
 			fallbackHistory = s.requestMessages(fallbackSource.system, fallbackSource.history)
@@ -2400,6 +2415,41 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			}
 			rememberPreviews(modelResp)
 			recorder.Groups = append(recorder.Groups, fallbackRecord)
+			if err != nil && isUnsupportedImageRejection(err) {
+				if images := toolResultImagesInRequest(fbReq); len(images) > 0 {
+					fbProv := cmp.Or(strings.TrimSpace(fbReq.Provider), strings.TrimSpace(fbProfile.ID()))
+					fbMod := cmp.Or(strings.TrimSpace(fbReq.Model), strings.TrimSpace(fbProfile.Model()))
+					if fbProv != "" && fbMod != "" {
+						s.mu.Lock()
+						prevTurns := len(s.history)
+						s.mu.Unlock()
+						if sideErr := s.recoverNativeImageRejection(callCtx, fbProv, fbMod, err, images); sideErr != nil {
+							req = fbReq
+							usedProfile = fbProfile
+							group.SettleResult(callCtx, sideErr)
+							return withPreviews(modelResp), req, attempt, usedProfile, sideErr
+						}
+						fbReq.Messages = s.projectToolResultMediaFor(fbProfile, fbReq.Messages)
+						s.mu.Lock()
+						var appended []schema.Turn
+						if len(s.history) > prevTurns {
+							appended = slices.Clone(s.history[prevTurns:])
+						}
+						s.mu.Unlock()
+						if len(appended) > 0 {
+							fbReq.Messages = append(fbReq.Messages, expandHistory(appended, replayScope{})...)
+						}
+						var retryRecord groupRecord
+						modelResp, err = s.callModel(callCtx, policy, fallbackRoute, fbReq, &retryRecord)
+						rememberPreviews(modelResp)
+						recorder.Groups = append(recorder.Groups, retryRecord)
+					}
+				}
+				if err != nil {
+					req = fbReq
+					usedProfile = fbProfile
+				}
+			}
 			if err != nil && isProviderContextLengthError(err) {
 				req = fbReq
 				usedProfile = fbProfile

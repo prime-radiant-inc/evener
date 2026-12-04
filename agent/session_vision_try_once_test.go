@@ -544,3 +544,183 @@ func TestNativeVisionTryOnce_DistinctVisionFallbackDescribesOnReject(t *testing.
 		t.Fatalf("retried request omitted vision fallback description sentinel %q", sentinelDescription)
 	}
 }
+
+// TestNativeVisionTryOnce_PrimaryRejectWithModelFallbackLatchesAndRetriesPrimary
+// verifies that when model_fallbacks is configured and the primary rejects a
+// native tool-result image with a typed 400, image recovery latches and retries
+// the primary (stripped) before advancing the fallback chain, while preserving
+// fallbacks for subsequent non-image failures.
+func TestNativeVisionTryOnce_PrimaryRejectWithModelFallbackLatchesAndRetriesPrimary(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(dir),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"gw": {
+				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
+				APIKey: "k", DefaultModel: "primary-blind", InheritModels: new(false),
+				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+				Models: map[string]registry.Model{
+					"primary-blind": {},
+					"backup":        {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+				},
+			},
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failPrimaryWith404 atomic.Bool
+	gwAdapter := &agenttest.ScriptedAdapter{
+		Provider: "gw",
+		FaultResponder: func(req llm.Request) error {
+			if req.Model == "primary-blind" && failPrimaryWith404.Load() {
+				return llm.ErrorFromHTTPStatus("gw", 404, "model temporarily unavailable", nil, nil)
+			}
+			if req.Model == "primary-blind" && len(toolResultImages(req)) > 0 {
+				return llm.ErrorFromHTTPStatus("gw", 400, "model does not support image input", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(req llm.Request) llm.Response { return agenttest.FinalResponse(req.Model + " answered") },
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	client.Register(gwAdapter)
+	prof, err := provider.Resolve(r, "gw/primary-blind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRetry := llm.RetryPolicy{MaxRetries: 0}
+	sess := newSession(t, withClient(client), withProfile(prof),
+		withConfig(SessionConfig{
+			StateDir:       dir,
+			LLMRetryPolicy: &noRetry,
+			ModelFallbacks: []string{"backup"},
+		}))
+	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+
+	ctx := t.Context()
+	if _, err := sess.ProcessInput(ctx, "inspect first image", nil); err != nil {
+		t.Fatalf("turn 1 ProcessInput: %v", err)
+	}
+	if !sess.isNativeImageUnsupported(prof) {
+		t.Fatal("primary was not latched as native-image-unsupported after 400 rejection")
+	}
+	reqs := gwAdapter.Requests()
+	var primaryReqs, backupReqs []llm.Request
+	for _, req := range reqs {
+		if req.Model == "backup" {
+			backupReqs = append(backupReqs, req)
+		} else {
+			primaryReqs = append(primaryReqs, req)
+		}
+	}
+	if got := len(backupReqs); got != 0 {
+		t.Fatalf("fallback calls on primary image rejection = %d, want 0 (primary should recover and retry stripped)", got)
+	}
+	if got := len(primaryReqs); got != 2 {
+		t.Fatalf("primary calls = %d, want 2 (1 rejected with image, 1 stripped retry)", got)
+	}
+	if len(toolResultImages(primaryReqs[1])) != 0 {
+		t.Fatal("primary retry still carried tool-result image bytes")
+	}
+
+	// Subsequent non-image 404 failure still advances to configured fallback.
+	failPrimaryWith404.Store(true)
+	if _, err := sess.ProcessInput(ctx, "trigger fallback on 404", nil); err != nil {
+		t.Fatalf("turn 2 ProcessInput: %v", err)
+	}
+	var backupAfter404 int
+	for _, req := range gwAdapter.Requests() {
+		if req.Model == "backup" {
+			backupAfter404++
+		}
+	}
+	if backupAfter404 != 1 {
+		t.Fatalf("fallback calls after non-image 404 = %d, want 1", backupAfter404)
+	}
+}
+
+// TestNativeVisionTryOnce_FallbackImageRejectLatchesFallbackNotPrimary verifies
+// that when a fallback entry rejects tool-result images with a typed 400, the
+// fallback itself is latched and retried stripped while the primary remains
+// unlatched.
+func TestNativeVisionTryOnce_FallbackImageRejectLatchesFallbackNotPrimary(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(dir),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"gw": {
+				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
+				APIKey: "k", DefaultModel: "primary", InheritModels: new(false),
+				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+				Models: map[string]registry.Model{
+					"primary":  {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+					"blind-fb": {},
+				},
+			},
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwAdapter := &agenttest.ScriptedAdapter{
+		Provider: "gw",
+		FaultResponder: func(req llm.Request) error {
+			if req.Model == "primary" {
+				return llm.ErrorFromHTTPStatus("gw", 404, "primary model unavailable", nil, nil)
+			}
+			if req.Model == "blind-fb" && len(toolResultImages(req)) > 0 {
+				return llm.ErrorFromHTTPStatus("gw", 400, "fallback does not support image input", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("fallback recovered stripped") },
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	client.Register(gwAdapter)
+	prof, err := provider.Resolve(r, "gw/primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbProf, err := provider.Resolve(r, "gw/blind-fb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRetry := llm.RetryPolicy{MaxRetries: 0}
+	sess := newSession(t, withClient(client), withProfile(prof),
+		withConfig(SessionConfig{
+			StateDir:       dir,
+			LLMRetryPolicy: &noRetry,
+			ModelFallbacks: []string{"blind-fb"},
+		}))
+	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+
+	ctx := t.Context()
+	if _, err := sess.ProcessInput(ctx, "fallback handles image rejection", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if sess.isNativeImageUnsupported(prof) {
+		t.Fatal("primary was falsely latched when fallback rejected the image")
+	}
+	if !sess.isNativeImageUnsupported(fbProf) {
+		t.Fatal("rejecting fallback was not latched as native-image-unsupported")
+	}
+	var fbReqs []llm.Request
+	for _, req := range gwAdapter.Requests() {
+		if req.Model == "blind-fb" {
+			fbReqs = append(fbReqs, req)
+		}
+	}
+	if got := len(fbReqs); got != 2 {
+		t.Fatalf("fallback calls = %d, want 2 (1 rejected with image, 1 stripped retry)", got)
+	}
+	if len(toolResultImages(fbReqs[1])) != 0 {
+		t.Fatal("retried fallback request still carried tool-result image bytes")
+	}
+}
