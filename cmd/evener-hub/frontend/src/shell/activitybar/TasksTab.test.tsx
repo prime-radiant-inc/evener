@@ -428,4 +428,48 @@ describe("TasksTab", () => {
       if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeightDesc);
     }
   });
+
+  test("following a link to a newly added task waits for the mount refresh when older cached rows exist", async () => {
+    const counts = { total: 4, done: 1, cancelled: 1 };
+    let resolveList: ((value: { data: Task[] }) => void) | undefined;
+    const fake = activityClient();
+    fake.on("thread/read", ({ ref }) => {
+      const response = activityThread(ref);
+      return { thread: { ...response.thread, evener: { ...response.thread.evener, tasks: counts } } };
+    });
+    fake.on(
+      "evener/tasks/list",
+      () =>
+        new Promise<{ data: Task[] }>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    connectionStore.getState().connect(fake);
+    installSummary(counts);
+    workspaceStore.getState().openPane("session", { ref: REF });
+    // Cached rows from an earlier visit before task 4 existed.
+    tasksPanelStore.getState().setRows(REF, [TASKS[0], TASKS[1]]);
+
+    const user = userEvent.setup();
+    render(
+      <MotionProvider>
+        <TranscriptRenderProvider sessionRef={REF} thread={{ ref: REF, threadId: "a" } as ThreadModel}>
+          <AgentMarkdown source="[cancelled task](task:4)" />
+        </TranscriptRenderProvider>
+        <ActivitySidebar />
+        <Toast />
+      </MotionProvider>,
+    );
+
+    await user.click(screen.getByRole("link", { name: "cancelled task" }));
+    await waitFor(() => expect(resolveList).toBeDefined());
+    act(() => resolveList?.({ data: TASKS }));
+
+    await screen.findByText("Cancelled work");
+    expect(screen.getByTestId("task-settled-group").hasAttribute("open")).toBe(true);
+    const task4Row = screen
+      .getAllByTestId("task-row")
+      .find((row) => row.getAttribute("data-activity-anchor") === taskDisclosureId(REF, 4));
+    expect(task4Row?.querySelector("details")?.hasAttribute("open")).toBe(true);
+  });
 });

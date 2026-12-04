@@ -5,7 +5,7 @@
 
 import { useEffect } from "react";
 import { TasksPanelBody, taskDisclosureId, taskSettledGroupId } from "../../panes/session/chrome/TasksPanel";
-import { useTasksPanelStore } from "../../stores/tasksPanel";
+import { tasksPanelStore, useTasksPanelStore } from "../../stores/tasksPanel";
 import { useThreadModel } from "../../stores/useThreadModel";
 import { Skeleton } from "../../widgets";
 import { setDisclosureOpen } from "../../widgets/disclosure/disclosureStore";
@@ -27,23 +27,32 @@ export function TasksTab({ scope }: ActivityTabBodyProps) {
   const entry = useTasksPanelStore((state) => state.entries.get(ref));
   const taskReveal = useActivitySidebarStore((state) => state.taskReveal);
   const scrollToAnchor = useActivityScrollToAnchor();
-  const settled = Boolean(entry && (entry.rows !== null || entry.failure || entry.daemonGone || entry.unsupported));
   useActivityScrollProgress(
     entry?.rows?.map((task) => taskDisclosureId(ref, task.id)) ?? [],
     !!entry && entry.rows !== null && !entry.loading && !entry.failure && !entry.daemonGone && !entry.unsupported,
   );
   useEffect(() => {
-    if (!taskReveal || taskReveal.ref !== ref || !settled) return;
-    activitySidebarStore.getState().clearTaskReveal(taskReveal.seq);
-    const task = entry?.rows?.find((row) => row.id === taskReveal.taskId);
-    if (!task) return;
-    const disclosureId = taskDisclosureId(ref, task.id);
-    setDisclosureOpen(disclosureId, true);
-    if (task.status === "done" || task.status === "cancelled") {
-      setDisclosureOpen(taskSettledGroupId(ref), true);
+    if (!taskReveal || taskReveal.ref !== ref || !model) return;
+    // Read live store state rather than the render closure so a mount-time
+    // refresh started by child TasksPanelBody marks loading before we decide
+    // a cached list lacks the requested task.
+    const liveEntry = tasksPanelStore.getState().entries.get(ref) ?? entry;
+    const task = liveEntry?.rows?.find((row) => row.id === taskReveal.taskId);
+    if (task) {
+      activitySidebarStore.getState().clearTaskReveal(taskReveal.seq);
+      const disclosureId = taskDisclosureId(ref, task.id);
+      setDisclosureOpen(disclosureId, true);
+      if (task.status === "done" || task.status === "cancelled") {
+        setDisclosureOpen(taskSettledGroupId(ref), true);
+      }
+      scrollToAnchor({ id: disclosureId, offset: 0 });
+      return;
     }
-    scrollToAnchor({ id: disclosureId, offset: 0 });
-  }, [entry, ref, scrollToAnchor, settled, taskReveal]);
+    if (!liveEntry || liveEntry.loading) return;
+    if (liveEntry.rows !== null || liveEntry.failure || liveEntry.daemonGone || liveEntry.unsupported) {
+      activitySidebarStore.getState().clearTaskReveal(taskReveal.seq);
+    }
+  }, [entry, model, ref, scrollToAnchor, taskReveal]);
   if (!model) {
     return <Skeleton lines={activityPlaceholderLines(scope.counts.tasksTotal)} />;
   }

@@ -11,6 +11,7 @@ import {
   formatClockTime,
   formatElapsed,
   isActivityFailure,
+  jobOwnerSessionId,
   parseConditionText,
   plainQuoteLine,
   sourceLabel,
@@ -289,14 +290,23 @@ function routeParentRef(
   return routingRef && contextRef && parentRef === contextRef ? routingRef : parentRef;
 }
 
+function jobOwnerRefFor(jobId: string, contextRef: string): string {
+  const ownerSessionId = jobOwnerSessionId(jobId);
+  const colon = contextRef.indexOf(":");
+  if (!ownerSessionId || colon <= 0) return contextRef;
+  const source = contextRef.slice(0, colon);
+  const contextSessionId = contextRef.slice(colon + 1);
+  return ownerSessionId === contextSessionId ? contextRef : `${source}:${ownerSessionId}`;
+}
+
 function resolveEntityLink(
   entities: ReadonlyMap<string, EntityView> | undefined,
   target: EntityLinkTarget,
   ownerRef: string,
 ): EntityView | undefined {
   if (!entities) return undefined;
-  if (target.kind === "job" || target.kind === "watch")
-    return findEntityView(entities, target.kind, target.id, ownerRef);
+  if (target.kind === "job") return findEntityView(entities, "job", target.id, jobOwnerRefFor(target.id, ownerRef));
+  if (target.kind === "watch") return findEntityView(entities, "watch", target.id, ownerRef);
   if (target.kind === "agent") return findEntityView(entities, "delegate", target.id, ownerRef);
   return undefined;
 }
@@ -321,7 +331,7 @@ export function EntityLink({ target, href, ownerRef, sourcePaneId, title, longTo
       const category = target.kind === "watch" ? "watches" : "agents";
       activitySidebarStore.getState().openFor(scopeRef, category, event.currentTarget, sourcePaneId);
     } else {
-      const entity = openTarget ?? { ref: `job:${target.id}`, parentRef: effectiveOwner };
+      const entity = openTarget ?? { ref: `job:${target.id}`, parentRef: jobOwnerRefFor(target.id, effectiveOwner) };
       openTranscript(entity.ref, routeParentRef(routingRef, contextRef, entity.parentRef));
     }
   };

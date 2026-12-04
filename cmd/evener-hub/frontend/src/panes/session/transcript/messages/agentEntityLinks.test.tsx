@@ -642,6 +642,17 @@ test("a file link beside an entity link still opens the document pane", () => {
   expect(transcriptPanes()).toHaveLength(1);
 });
 
+test("a job link for a delegate-owned job routes to the delegate's same-source session ref", () => {
+  const childSessionId = "034MXwo6BpPH0QQCgdICSf";
+  const childJob = `job_${childSessionId}_000000000456`;
+  render(agentMessage(`[delegate run](job:${childJob})`, new Map()));
+
+  fireEvent.click(screen.getByRole("link", { name: "delegate run" }));
+  expect(transcriptPanes()).toMatchObject([
+    { params: { ref: `job:${childJob}`, parentRef: `local:${childSessionId}` } },
+  ]);
+});
+
 test("an entity link preserves markdown title and data-long-token attributes", () => {
   const longLabel = "benchmark_cross_model_decision_grade_shootout";
   render(agentMessage(`[${longLabel}](job:${JOB} "Run log")`));
