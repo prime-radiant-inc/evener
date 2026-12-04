@@ -82,7 +82,7 @@ function QuestionCard({ q }: { q: AskUserQuestion }) {
         <ul className={CLASS.options}>
           {q.options.map((opt) => (
             <li key={opt.label} className={CLASS.option} data-recommended={opt.recommended ? "true" : undefined}>
-              <AskOptionCopy label={opt.label} detail={opt.description} recommended={opt.recommended} />
+              <AskOptionCopy label={opt.label} description={opt.description} recommended={opt.recommended} />
             </li>
           ))}
         </ul>

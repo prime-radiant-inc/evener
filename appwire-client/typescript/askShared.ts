@@ -22,7 +22,7 @@
 // JSON, not a value this file controls the shape of.
 
 import type { ItemModel, ThreadModel } from "./model";
-import { parseArgs } from "./toolCallText";
+import { parseArgs, str } from "./toolCallText";
 
 export interface AskUserOption {
   label: string;
@@ -45,8 +45,7 @@ function parseOption(raw: unknown): AskUserOption | undefined {
   if (typeof obj.label !== "string") return undefined;
   // Options recorded before the 2026-12-04 rename carry the old `detail`
   // key; the canonical `description` wins whenever it is a string.
-  const description =
-    typeof obj.description === "string" ? obj.description : typeof obj.detail === "string" ? obj.detail : undefined;
+  const description = str(obj, "description") ?? str(obj, "detail");
   if (description === undefined) return undefined;
   return { label: obj.label, description, recommended: obj.recommended === true };
 }
