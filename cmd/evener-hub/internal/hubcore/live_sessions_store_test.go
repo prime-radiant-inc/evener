@@ -112,6 +112,67 @@ func TestLiveSessionsStoreReplaceRejectsInvalidRows(t *testing.T) {
 	}
 }
 
+func TestLiveSessionsStoreDiscardRemovesTheRecordedSet(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	store := newLiveSessionsStoreFS(fs, "/state")
+	if err := store.Replace([]LiveSessionRow{{SessionID: hubtest.SessionID(t), PID: 7}}); err != nil {
+		t.Fatalf("seed Replace: %v", err)
+	}
+	if err := store.Discard(); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	if rows, err := newLiveSessionsStoreFS(fs, "/state").Snapshot(); err != nil || len(rows) != 0 {
+		t.Fatalf("Snapshot after Discard = (%+v, %v), want none and no error", rows, err)
+	}
+	if err := store.Discard(); err != nil {
+		t.Fatalf("Discard with no state file: %v", err)
+	}
+}
+
+// countCreateFs counts file-creating operations, so a test can prove a write
+// was skipped without touching wall-clock time.
+type countCreateFs struct {
+	afero.Fs
+	created int
+}
+
+func (c *countCreateFs) Create(name string) (afero.File, error) {
+	c.created++
+	return c.Fs.Create(name)
+}
+
+func (c *countCreateFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	if flag&os.O_CREATE != 0 {
+		c.created++
+	}
+	return c.Fs.OpenFile(name, flag, perm)
+}
+
+func TestLiveSessionsStoreReplaceSkipsIdenticalWrites(t *testing.T) {
+	fs := &countCreateFs{Fs: afero.NewMemMapFs()}
+	store := newLiveSessionsStoreFS(fs, "/state")
+	rows := []LiveSessionRow{{SessionID: hubtest.SessionID(t), PID: 7}}
+	if err := store.Replace(rows); err != nil {
+		t.Fatalf("first Replace: %v", err)
+	}
+	if fs.created == 0 {
+		t.Fatal("the first Replace wrote nothing")
+	}
+	first := fs.created
+	if err := store.Replace(rows); err != nil {
+		t.Fatalf("identical Replace: %v", err)
+	}
+	if fs.created != first {
+		t.Fatalf("an identical Replace wrote again: %d -> %d create operations", first, fs.created)
+	}
+	if err := store.Replace([]LiveSessionRow{{SessionID: rows[0].SessionID, PID: 8}}); err != nil {
+		t.Fatalf("changed Replace: %v", err)
+	}
+	if fs.created == first {
+		t.Fatal("a changed Replace wrote nothing")
+	}
+}
+
 func TestLiveSessionRowsDerivesLiveRowsFromListing(t *testing.T) {
 	crashed, liveA, liveB := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
 	// One row per session, as the roster publishes: a live daemon for liveA,

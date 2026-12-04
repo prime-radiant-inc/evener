@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -69,36 +71,67 @@ func answeringReplacementDaemon(t *testing.T, sessionID, workingDir string, pid 
 	}
 }
 
-func TestBootResumeCandidatesSelectsCrashedStoredDaemonsOnly(t *testing.T) {
-	crashed, live, superseded, gone := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
-	listing := []hubcore.LiveEntry{
-		{PID: 10, SessionID: crashed, Crashed: true},
-		{PID: 20, SessionID: live},
-		{PID: 31, SessionID: superseded, Crashed: true},
+// TestBootResumeCandidatesMatchesDaemonsThisBootFindsGone pins the live-set
+// rule: a stored row resumes when this boot can prove its daemon gone — a
+// leftover rendezvous file whose process the verifier says is not the daemon,
+// or no leftover at all with the session absent from the listing (the
+// SIGTERM-at-hub-death class). A live daemon in the listing, and a daemon the
+// verifier vouches for, never resume.
+func TestBootResumeCandidatesMatchesDaemonsThisBootFindsGone(t *testing.T) {
+	reclaimed, hardKilled, vouched, replaced, cleanExit, tookPID := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
+	otherSession := hubtest.SessionID(t)
+	rows := []hubcore.LiveSessionRow{
+		{SessionID: reclaimed, PID: 10},
+		{SessionID: hardKilled, PID: 20},
+		{SessionID: vouched, PID: 30},
+		{SessionID: replaced, PID: 40},
+		{SessionID: cleanExit, PID: 50},
+		{SessionID: tookPID, PID: 60},
 	}
-	got := bootResumeCandidates([]hubcore.LiveSessionRow{
-		{SessionID: crashed, PID: 10},
-		{SessionID: live, PID: 20},
-		{SessionID: superseded, PID: 30},
-		{SessionID: gone, PID: 40},
-	}, listing)
-	want := []hubcore.LiveSessionRow{{SessionID: crashed, PID: 10}}
+	entries := []rendezvous.Entry{
+		stubDaemonEntry(reclaimed, "", 10),
+		stubDaemonEntry(hardKilled, "", 20),
+		stubDaemonEntry(vouched, "", 30),
+		stubDaemonEntry(otherSession, "", 60),
+	}
+	// The listing post-refresh: hardKilled keeps its crashed row (a fresh
+	// crash), vouched is published crashed too, and a live replacement
+	// serves replaced. reclaimed's file was already retention-reclaimed and
+	// cleanExit never left one, so neither is listed.
+	listing := []hubcore.LiveEntry{
+		{PID: 20, SessionID: hardKilled, Crashed: true},
+		{PID: 30, SessionID: vouched, Crashed: true},
+		{PID: 41, SessionID: replaced},
+	}
+	gone := map[int]bool{10: true, 20: true, 30: false}
+	got := bootResumeCandidates(rows, entries, listing, func(entry rendezvous.Entry) bool {
+		return gone[entry.PID]
+	})
+	want := []hubcore.LiveSessionRow{
+		{SessionID: cleanExit, PID: 50},
+		{SessionID: reclaimed, PID: 10},
+		{SessionID: hardKilled, PID: 20},
+		{SessionID: tookPID, PID: 60},
+	}
+	sort.Slice(want, func(i, j int) bool { return want[i].SessionID < want[j].SessionID })
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("bootResumeCandidates = %+v, want %+v", got, want)
 	}
 }
 
-func TestResumeKilledBootSessionsResumesTheDaemonThatDiedWithTheHub(t *testing.T) {
+// TestResumeKilledBootSessionsResumesTheHardKilledDaemon covers the leftover
+// file class: the rendezvous file survived the daemon, the verifier says the
+// process is gone, and the resume replaces the dead owner.
+func TestResumeKilledBootSessionsResumesTheHardKilledDaemon(t *testing.T) {
 	root := t.TempDir()
 	workingDir := t.TempDir()
 	runDir := filepath.Join(root, "run")
 	stateDir := filepath.Join(root, "projects", "project-8290-0000000000")
 	sessionID := buildRPCSessionWithWorkingDir(t, stateDir, hubtest.SessionID(t), workingDir)
 
-	// The daemon that died with the hub: its rendezvous file names a
-	// process that has exited, so the roster publishes the session crashed.
 	deadPID := exitedPID(t)
-	writeRendezvous(t, runDir, stubDaemonEntry(sessionID, workingDir, deadPID))
+	deadEntry := stubDaemonEntry(sessionID, workingDir, deadPID)
+	writeRendezvous(t, runDir, deadEntry)
 
 	// A second session whose daemon survived the restart: its live-set row
 	// must not resume it.
@@ -111,9 +144,6 @@ func TestResumeKilledBootSessionsResumesTheDaemonThatDiedWithTheHub(t *testing.T
 	roster.Refresh()
 	if live, ok := roster.Find(sessionID); !ok || !live.Crashed {
 		t.Fatalf("fixture did not publish a crashed row for the dead daemon: (%+v, %v)", live, ok)
-	}
-	if live, ok := roster.Find(survivorID); !ok || live.Crashed {
-		t.Fatalf("fixture did not publish a live row for the surviving daemon: (%+v, %v)", live, ok)
 	}
 
 	replacement := answeringReplacementDaemon(t, sessionID, workingDir, deadPID+1000)
@@ -138,10 +168,63 @@ func TestResumeKilledBootSessionsResumesTheDaemonThatDiedWithTheHub(t *testing.T
 	resumeKilledBootSessions(t.Context(), cfg, newHubSourceRegistry(cfg), []hubcore.LiveSessionRow{
 		{SessionID: sessionID, PID: deadPID},
 		{SessionID: survivorID, PID: survivorPID},
+	}, []rendezvous.Entry{deadEntry}, func(entry rendezvous.Entry) bool {
+		return entry.PID == deadPID
 	}, nil)
 
 	if spawnCalls != 1 {
 		t.Fatalf("replacement spawns=%d, want 1 (only the daemon that died with the hub)", spawnCalls)
+	}
+	if live, ok := liveDaemonForThread(roster, sessionID); !ok || live.PID != replacement.PID {
+		t.Fatalf("live owner after boot resume=(pid %d, ok %v), want the replacement pid %d", live.PID, ok, replacement.PID)
+	}
+}
+
+// TestResumeKilledBootSessionsResumesTheDaemonThatExitedAtHubDeath covers the
+// knob's primary scenario: a supervised restart SIGTERMs every daemon in the
+// cgroup, each tears down cleanly and removes its rendezvous file, and the
+// sessions sit exited with no roster row at the next boot. The live-set rows
+// are the only evidence they were live, so they resume through the sweep.
+func TestResumeKilledBootSessionsResumesTheDaemonThatExitedAtHubDeath(t *testing.T) {
+	root := t.TempDir()
+	workingDir := t.TempDir()
+	runDir := filepath.Join(root, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(root, "projects", "project-8292-0000000000")
+	sessionID := buildRPCSessionWithWorkingDir(t, stateDir, hubtest.SessionID(t), workingDir)
+
+	roster := hubcore.NewRoster(runDir, failedRPCProber{})
+	roster.Refresh()
+	if _, ok := roster.Find(sessionID); ok {
+		t.Fatal("fixture expected no roster row for the cleanly exited session")
+	}
+
+	replacement := answeringReplacementDaemon(t, sessionID, workingDir, 4242)
+	spawnCalls := 0
+	spawner := &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
+		spawnCalls++
+		writeRendezvous(t, runDir, replacement)
+		return replacement, nil
+	}}
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	cfg := hubcore.WebConfig{
+		RunDir:      runDir,
+		Roster:      roster,
+		Spawner:     spawner,
+		Past:        past,
+		ResumeLocks: hubcore.NewResumeLocks(),
+	}
+
+	resumeKilledBootSessions(t.Context(), cfg, newHubSourceRegistry(cfg), []hubcore.LiveSessionRow{
+		{SessionID: sessionID, PID: 108084},
+	}, nil, func(rendezvous.Entry) bool { return true }, func(format string, args ...any) {
+		t.Logf(format, args...)
+	})
+
+	if spawnCalls != 1 {
+		t.Fatalf("replacement spawns=%d, want 1 (the session that exited when the hub was killed)", spawnCalls)
 	}
 	if live, ok := liveDaemonForThread(roster, sessionID); !ok || live.PID != replacement.PID {
 		t.Fatalf("live owner after boot resume=(pid %d, ok %v), want the replacement pid %d", live.PID, ok, replacement.PID)
@@ -156,8 +239,10 @@ func TestResumeKilledBootSessionsContinuesPastAFailedResume(t *testing.T) {
 	sessionA := buildRPCSessionWithWorkingDir(t, stateDir, hubtest.SessionID(t), workingDir)
 	sessionB := buildRPCSessionWithWorkingDir(t, stateDir, hubtest.SessionID(t), workingDir)
 	deadA, deadB := exitedPID(t), exitedPID(t)
-	writeRendezvous(t, runDir, stubDaemonEntry(sessionA, workingDir, deadA))
-	writeRendezvous(t, runDir, stubDaemonEntry(sessionB, workingDir, deadB))
+	entryA := stubDaemonEntry(sessionA, workingDir, deadA)
+	entryB := stubDaemonEntry(sessionB, workingDir, deadB)
+	writeRendezvous(t, runDir, entryA)
+	writeRendezvous(t, runDir, entryB)
 
 	roster := hubcore.NewRoster(runDir, failedRPCProber{})
 	roster.SetProcessAlive(func(int) bool { return false })
@@ -188,7 +273,7 @@ func TestResumeKilledBootSessionsContinuesPastAFailedResume(t *testing.T) {
 	resumeKilledBootSessions(t.Context(), cfg, newHubSourceRegistry(cfg), []hubcore.LiveSessionRow{
 		{SessionID: sessionA, PID: deadA},
 		{SessionID: sessionB, PID: deadB},
-	}, nil)
+	}, []rendezvous.Entry{entryA, entryB}, func(rendezvous.Entry) bool { return true }, nil)
 
 	if spawnCalls != 2 {
 		t.Fatalf("replacement spawns=%d, want 2 (a failed first resume must not stop the sweep)", spawnCalls)

@@ -3,7 +3,9 @@ package hubcore
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 
@@ -43,6 +45,11 @@ type LiveSessionsStore struct {
 	mu   sync.Mutex
 	fs   afero.Fs
 	root string
+	// lastWritten is the last set Replace durably recorded. Replace compares
+	// against it and skips the write when the live-set did not change, so the
+	// roster's change hook does not pay two fsyncs for every status
+	// transition that leaves the live set itself alone.
+	lastWritten []LiveSessionRow
 }
 
 // NewLiveSessionsStore returns a store persisting under stateRoot. An empty
@@ -88,7 +95,9 @@ func (s *LiveSessionsStore) Snapshot() ([]LiveSessionRow, error) {
 
 // Replace validates rows and atomically records them as the whole live-set.
 // Validation happens before any write, so a refused Replace leaves the
-// previously recorded set intact.
+// previously recorded set intact. A set identical to the last recorded one
+// skips the durable write: the roster's change hook fires for transitions
+// that do not change the live set, and those owe no fsyncs.
 func (s *LiveSessionsStore) Replace(rows []LiveSessionRow) error {
 	if s == nil || s.root == "" {
 		return nil
@@ -101,12 +110,35 @@ func (s *LiveSessionsStore) Replace(rows []LiveSessionRow) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if slices.Equal(normalized, s.lastWritten) {
+		return nil
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("marshal live-sessions state: %w", err)
 	}
-	_, err = writeStateFileAtomic(s.fs, liveSessionsStatePath(s.root), "live-sessions", data, nil, nil)
-	return err
+	if _, err := writeStateFileAtomic(s.fs, liveSessionsStatePath(s.root), "live-sessions", data, nil, nil); err != nil {
+		return err
+	}
+	s.lastWritten = normalized
+	return nil
+}
+
+// Discard removes the recorded live-set. A boot with the knob off calls it,
+// so a set recorded by an earlier knob-on period cannot survive the toggle:
+// the next knob-on boot would otherwise resume rows from a stale set nothing
+// maintained while the knob was off. Removing an absent set is a no-op.
+func (s *LiveSessionsStore) Discard() error {
+	if s == nil || s.root == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fs.Remove(liveSessionsStatePath(s.root)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("discard live-sessions state: %w", err)
+	}
+	s.lastWritten = nil
+	return nil
 }
 
 func validateLiveSessionsSnapshot(state liveSessionsSnapshot) error {

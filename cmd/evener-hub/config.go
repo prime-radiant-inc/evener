@@ -96,22 +96,23 @@ type Config struct {
 	// loader accepts exactly that range and refuses anything outside it.
 	DaemonNice int `toml:"daemon_nice"`
 	// ResumeKilledSessionsOnBoot resumes, at boot, every session whose daemon
-	// died with the previous hub instance. A supervised restart under
+	// died with the previous hub instance — a supervised restart under
 	// systemd's default KillMode=control-group, a machine freeze or a power
-	// loss kills those daemons mid-turn, and without this knob the sessions
-	// show crashed until someone resumes each by hand. While the knob is on
-	// the hub records the sessions it believes live in a durable live-set, so
-	// a boot can tell a daemon that died with the hub from one that crashed
-	// long before it: only the former resume, and force-stopped sessions are
+	// loss stop them mid-turn, and without this knob the sessions sit stopped
+	// until someone resumes each by hand. While the knob is on the hub records
+	// the sessions it believes live in a durable live-set, and a boot resumes
+	// exactly the rows whose daemon it finds gone, so sessions that stopped
+	// while a hub was watching are not recorded and force-stopped sessions are
 	// never resurrected. Interrupted turns continue through the ordinary
-	// resume path; a daemon killed by SIGTERM flushes its transcript first, so
-	// a supervised restart resumes a cleanly interrupted turn rather than a
-	// mid-tool-call one. Opt-in and default false: an unattended resume can
-	// repeat a side-effectful tool call whose external effect already
-	// happened (docs/automation.md, "Handle completion, cancellation and
-	// retries"), so each hub chooses that trade for itself, and the live-set
-	// is tracked only while the knob is on — sessions killed before it was
-	// enabled are not resumed.
+	// resume path; a daemon that gets SIGTERM flushes its transcript and
+	// removes its own rendezvous file before it exits, so a supervised restart
+	// resumes a cleanly interrupted turn rather than a mid-tool-call one.
+	// Opt-in and default false: an unattended resume can repeat a
+	// side-effectful tool call whose external effect already happened
+	// (docs/automation.md, "Handle completion, cancellation and retries"), so
+	// each hub chooses that trade for itself. The live-set is recorded only
+	// while the knob is on, and a boot with the knob off discards it, so
+	// sessions that stopped before the knob was enabled are never resumed.
 	ResumeKilledSessionsOnBoot bool `toml:"resume_killed_sessions_on_boot"`
 	// APILog is the hub's default for durable API-request logging on the
 	// evener serve daemons it spawns: true passes --api-log on, so every

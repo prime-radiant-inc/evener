@@ -392,6 +392,13 @@ func (r *hubRuntime) openStores() (func(), error) {
 	// is on; a nil store makes the maintenance hook and the boot sweep no-ops.
 	if cfg.ResumeKilledSessionsOnBoot {
 		r.liveSessions = hubcore.NewLiveSessionsStore(r.hubStateRoot)
+	} else {
+		// A knob-off boot discards any set an earlier knob-on period
+		// recorded: nothing maintains it while the knob is off, so a later
+		// knob-on boot must not resume rows from a stale set.
+		if err := hubcore.NewLiveSessionsStore(r.hubStateRoot).Discard(); err != nil {
+			r.logf("discard the boot-resume live-set: %v", err)
+		}
 	}
 
 	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, r.pastIndexDB)
@@ -956,12 +963,21 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// first publication whose roster-change hook rewrites it, and the sweep
 	// must see the set exactly as the previous hub instance left it.
 	var bootResumeRows []hubcore.LiveSessionRow
+	var bootResumeEntries []rendezvous.Entry
 	if r.liveSessions != nil {
 		rows, err := r.liveSessions.Snapshot()
 		if err != nil {
 			r.logf("boot resume skipped; the live-set could not be read: %v", err)
 		}
 		bootResumeRows = rows
+		// The refresh below is the first pass that can reclaim a leftover
+		// file (superseded, or past the crash retention window), so capture
+		// the entries it will judge before it runs.
+		entries, entriesErr := rendezvous.ListStrict(r.runDir)
+		if entriesErr != nil {
+			r.logf("boot resume; the rendezvous run directory could not be read: %v", entriesErr)
+		}
+		bootResumeEntries = entries
 	}
 	roster.Refresh()
 	// With live daemons known, catch up on archived sessions' scratch: ones that
@@ -978,7 +994,9 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// user mutation's retry uses, so that path's fences govern these resumes
 	// too. A nil store (knob off) launches nothing.
 	if r.liveSessions != nil {
-		goBackground(func() { resumeKilledBootSessions(ctx, web.cfg, web.sources, bootResumeRows, r.logf) })
+		goBackground(func() {
+			resumeKilledBootSessions(ctx, web.cfg, web.sources, bootResumeRows, bootResumeEntries, bootDaemonGone, r.logf)
+		})
 	}
 	// Start the resettable navigation scheduler only after the initial roster
 	// seed, so its first capture cannot publish a transient empty generation.
