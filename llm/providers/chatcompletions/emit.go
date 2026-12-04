@@ -23,17 +23,23 @@ import (
 //     enforcement, not which schema the validator saw. A direct call keeps the
 //     caller's nil: the key is omitted, which is the caller's own no-argument
 //     declaration.
+//   - A route that rejects anyOf in a tool schema gets every anyOf outside a
+//     not subschema rewritten as oneOf before the enforcement decision, because
+//     the endpoint rejects the keyword whether or not the tool is strict. A
+//     pre-existing oneOf on the same node moves into an allOf so both
+//     "exactly one" constraints still apply.
 //   - Strict enforcement closes a parameterless tool's schema to the empty
 //     argument set, and projects whatever schema the tool then carries.
 //
 // The boolean reports whether the tool is sent with strict enforcement, and
 // untouched reports that params is the caller's own schema: the decision left
 // the definition exactly as it arrived, so the bytes the catalog measures are
-// the bytes to price. A branch that copies the schema reports false even when
-// the copy states nothing, because the copy is what ships. A schema that
-// contains itself is the one copy this reports untouched: it has no wire form,
-// so the builder refuses the request and the catalog's own count stands.
-func toolSchema(t llm.ToolDefinition, strictCaps bool) (params map[string]any, toolStrict, omit, untouched bool) {
+// the bytes to price. A branch that copies the schema — the anyOf rewrite or a
+// strict projection — reports false even when the copy states nothing, because
+// the copy is what ships. A schema that contains itself is the one copy this
+// reports untouched: it has no wire form, so the builder refuses the request and
+// the catalog's own count stands.
+func toolSchema(t llm.ToolDefinition, strictCaps, anyOfAsOneOf bool) (params map[string]any, toolStrict, omit, untouched bool) {
 	optedOut := strictCaps && t.Strict != nil && !*t.Strict
 	params = t.Parameters
 	if t.DeclaresNoParameters() {
@@ -67,18 +73,38 @@ func toolSchema(t llm.ToolDefinition, strictCaps bool) (params map[string]any, t
 			"required":             []string{},
 		}
 	}
+	rewritten := false
+	cyclicChecked, isCyclic := false, false
+	if anyOfAsOneOf {
+		// The route rejects anyOf in a tool schema whatever strict enforcement
+		// says, so the rewrite runs before the enforcement decision. A converted
+		// schema is a copy that ships, so the caller's catalog count no longer
+		// describes it.
+		cyclicChecked, isCyclic = true, openaichat.CyclicSchema(params)
+		if !isCyclic {
+			if converted, ok := openaichat.AnyOfAsOneOf(params); ok {
+				params, rewritten = converted, true
+			}
+		}
+	}
 	if !strictCaps || optedOut {
-		// The caller's own schema is what this route sends. A route without the
-		// capability makes no decision about any of them, so reporting them
-		// untouched keeps the deriver from walking a map whose only remaining
-		// question is whether it differs from itself — a walk a cyclic map makes
-		// unbounded.
+		// Outside strict enforcement this route sends the caller's own schema,
+		// or the anyOf rewrite when that capability alone changed it. Reporting
+		// an unrewritten schema untouched keeps the deriver from walking a map
+		// whose only remaining question is whether it differs from itself — a
+		// walk a cyclic map makes unbounded.
+		return params, false, false, !rewritten
+	}
+	if isCyclic {
+		// The builder refuses this request before it emits anything, so nothing
+		// dispatches and the catalog's own count is the only answer that
+		// describes it.
 		return params, false, false, true
 	}
 	if openaichat.StrictExpressible(params) {
 		return openaichat.StrictifyJSONSchema(params), true, false, false
 	}
-	if openaichat.CyclicSchema(params) {
+	if !cyclicChecked && openaichat.CyclicSchema(params) {
 		// The builder refuses this request before it emits anything, so nothing
 		// dispatches and the catalog's own count is the only answer that
 		// describes it. The copy the supply would build cuts the cycle into a
@@ -93,9 +119,10 @@ func toolSchema(t llm.ToolDefinition, strictCaps bool) (params map[string]any, t
 // The builder reaches its per-tool decision through toolSchema, and this maps
 // the same list through the same function, so the local estimate prices the
 // request the builder emits rather than the one it received. On this route the
-// bytes the builder adds are the strict projection's or the derived type's: a
-// closed object and a stated required list that the advertised schema does not
-// carry, or the type a refused closed value set implies.
+// bytes the builder adds are the strict projection's, the anyOf-to-oneOf
+// rewrite's, or the derived type's: a closed object and a stated required list
+// that the advertised schema does not carry, a oneOf where the route rejects
+// anyOf, or the type a refused closed value set implies.
 //
 // A tool the decision leaves alone — the caller's own map, or no parameters key
 // at all — is reported unchanged, and a list with none of them returns nil and
@@ -104,8 +131,9 @@ func toolSchema(t llm.ToolDefinition, strictCaps bool) (params map[string]any, t
 // list with the encoder the wire uses.
 func (*Protocol) EmitToolSchemas(baseline []llm.ToolDefinition, res registry.Resolved) ([]llm.ToolDefinition, bool) {
 	strictCaps := registry.BoolValue(res.Caps.StrictTools)
+	anyOfAsOneOf := registry.BoolValue(res.Caps.ToolSchemaAnyOfAsOneOf)
 	return llm.ProjectToolSchemas(baseline, func(t llm.ToolDefinition) (map[string]any, bool) {
-		params, _, omit, untouched := toolSchema(t, strictCaps)
+		params, _, omit, untouched := toolSchema(t, strictCaps, anyOfAsOneOf)
 		return params, omit || untouched
 	})
 }
