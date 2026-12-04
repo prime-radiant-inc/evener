@@ -469,6 +469,7 @@ test("opening a woken nested delegate preserves its settled immediate parent whe
   const parentChildRef = "local:child-settled-parent";
   const nestedChildRef = "local:grandchild-woken";
   const context = { ...activityContext(sessionRef), availability: "live" as const };
+  const cursors: Array<string | undefined> = [];
   const client = activityClient();
   client.on("evener/thread/activity/read", ({ scope }) => ({ ...activitySummary(sessionRef, scope), context }));
   client.on("evener/thread/jobs/list", ({ scope }) => ({
@@ -477,7 +478,26 @@ test("opening a woken nested delegate preserves its settled immediate parent whe
     jobs: [],
     page: { complete: true, issues: [] },
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => {
+  client.on("evener/thread/delegates/list", ({ scope, cursor }) => {
+    cursors.push(cursor);
+    if (!cursor) {
+      return {
+        context,
+        scope: scope ?? "subtree",
+        delegates: [
+          activityDelegate({
+            delegateId: "dlg_page1_other",
+            ownerRef: sessionRef,
+            rootRef: sessionRef,
+            childRef: "local:child-page1-other",
+            status: "completed",
+            outcome: "done",
+            terminal: true,
+          }),
+        ],
+        page: { complete: false, nextCursor: "page-2", issues: [] },
+      };
+    }
     const parent = activityDelegate({
       delegateId: parentDelegateId,
       ownerRef: sessionRef,
@@ -554,7 +574,8 @@ test("opening a woken nested delegate preserves its settled immediate parent whe
     />,
   );
 
-  await waitFor(() => expect(sessionActivitySnapshot(client, sessionRef, "subtree")?.delegates.rows).toHaveLength(2));
+  await waitFor(() => expect(cursors).toEqual([undefined, "page-2"]));
+  await waitFor(() => expect(sessionActivitySnapshot(client, sessionRef, "subtree")?.delegates.rows).toHaveLength(3));
   const trigger = await screen.findByTestId("entity-trigger");
   expect(trigger.textContent).toBe(nestedDelegateId);
   const openButton = trigger.parentElement?.querySelector("button");

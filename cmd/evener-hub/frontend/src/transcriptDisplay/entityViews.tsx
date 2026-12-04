@@ -39,7 +39,8 @@ export function sessionEntityViews({
     snapshot?.delegates.error || snapshot?.jobs.error || snapshot?.delegates.unavailable || snapshot?.jobs.unavailable,
   );
   const ended = snapshot?.context?.availability === "retained";
-  return buildEntityView({ sessionRef, tree, delegates, turns, stale, ended });
+  const sessionDelegateId = snapshot?.context ? (snapshot.context.delegateId ?? null) : undefined;
+  return buildEntityView({ sessionRef, sessionDelegateId, tree, delegates, turns, stale, ended });
 }
 
 const EntityOwnerRefContext = createContext<string | undefined>(undefined);

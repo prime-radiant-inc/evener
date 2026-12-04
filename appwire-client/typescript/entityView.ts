@@ -51,6 +51,10 @@ export type EntityView = JobEntityView | DelegateEntityView | WatchEntityView;
 
 interface EntityViewSources {
   sessionRef: string;
+  /** Activity context's delegate identity for the viewed session: a delegate ID
+   * when viewing a subagent, null when viewing a root session, or undefined
+   * when no activity context is available. */
+  sessionDelegateId?: string | null;
   tree?: ActivityTree;
   delegates?: EvenerDelegateInfo[];
   turns: TurnModel[];
@@ -162,6 +166,17 @@ export function buildEntityView(sources: EntityViewSources): Map<string, EntityV
           ? existing.ownerRef
           : undefined))
       : undefined;
+    // When activity context is known, an unresolved nested row belongs to the
+    // viewed session only if that session is its named parent subagent;
+    // otherwise leave it absent so callers page activity to resolve ancestry.
+    if (
+      stable.parentDelegateId &&
+      !parentRef &&
+      sources.sessionDelegateId !== undefined &&
+      stable.parentDelegateId !== sources.sessionDelegateId
+    ) {
+      continue;
+    }
     const ownerRef = parentRef || sources.sessionRef;
     const sameIdentity =
       existing?.kind === "delegate" &&

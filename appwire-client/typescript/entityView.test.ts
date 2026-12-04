@@ -281,6 +281,44 @@ test("a running nested diagnostics row keeps its activity parent when its settle
   const wokenEntity = findEntityView(parentOnlyView, "delegate", "dlg_b", "local:s");
   expect(wokenEntity).toMatchObject({ kind: "delegate", ownerRef: "local:child-a", stable: newerLive });
   expect(entityOpenTarget(wokenEntity!)).toEqual({ ref: "local:tree-dlg_b", parentRef: "local:child-a" });
+
+  // When activity context identifies a root session (sessionDelegateId: null) and
+  // neither the settled parent nor the nested child has loaded from activity yet,
+  // leave the nested row unresolved rather than attaching it to the workspace root.
+  const unloadedRootView = buildEntityView({
+    sessionRef: "local:s",
+    sessionDelegateId: null,
+    tree: treeWithEntries([]),
+    delegates: [newerLive],
+    turns: [],
+    stale: false,
+    ended: false,
+  });
+  expect(findEntityView(unloadedRootView, "delegate", "dlg_b", "local:s")).toBeUndefined();
+
+  // When activity context identifies a viewed subagent, its own direct children
+  // fall back to the viewed session while deeper unresolved delegates stay omitted.
+  const directUnderSubagent = {
+    ...liveDelegate("dlg_direct", 2, "local:child-direct"),
+    parentDelegateId: "dlg_self",
+  };
+  const deeperUnderSubagent = {
+    ...liveDelegate("dlg_deeper", 2, "local:child-deeper"),
+    parentDelegateId: "dlg_settled_child",
+  };
+  const subagentView = buildEntityView({
+    sessionRef: "local:subagent",
+    sessionDelegateId: "dlg_self",
+    tree: treeWithEntries([]),
+    delegates: [directUnderSubagent, deeperUnderSubagent],
+    turns: [],
+    stale: false,
+    ended: false,
+  });
+  expect(findEntityView(subagentView, "delegate", "dlg_direct", "local:subagent")).toMatchObject({
+    ownerRef: "local:subagent",
+  });
+  expect(findEntityView(subagentView, "delegate", "dlg_deeper", "local:subagent")).toBeUndefined();
 });
 
 test("live update and retained row reconcile by qualified identity with one action target", () => {
