@@ -28,6 +28,7 @@ export interface AttentionEntry {
   level: "needs_you" | "error";
   askPending: boolean;
   approvalPending: boolean;
+  awaitingAnswer: boolean;
   // The session rests awaiting with no question: an older daemon reported
   // that shape for a turn that ended asking for a reply. A plain reply rests
   // idle instead.
@@ -39,10 +40,15 @@ export function snapshotFromNavigation(rows: readonly NavigationSessionSummary[]
   if (!rows) return snapshot;
   for (const row of rows) {
     const approvalPending = row.approval_pending === true;
+    const awaitingAnswer = row.awaiting_answer === true;
     // An approval blocks its turn mid-tool, so the row still reports
     // "active"; like the hub's promotedAttentionLevel, a pending approval
     // makes any row short of a failure need you.
-    const level = levelFromState(row.state, { askPending: row.ask_pending === true, approvalPending });
+    const level = levelFromState(row.state, {
+      askPending: row.ask_pending === true,
+      approvalPending,
+      awaitingAnswer,
+    });
     if (level !== "needs_you" && level !== "error") continue;
     snapshot.set(row.ref, {
       ref: row.ref,
@@ -50,7 +56,8 @@ export function snapshotFromNavigation(rows: readonly NavigationSessionSummary[]
       level,
       askPending: row.ask_pending === true,
       approvalPending,
-      needsResponse: needsResponseRest(row.state, row.ask_pending === true),
+      awaitingAnswer,
+      needsResponse: needsResponseRest(row.state, row.ask_pending === true, awaitingAnswer),
     });
   }
   return snapshot;
@@ -58,7 +65,12 @@ export function snapshotFromNavigation(rows: readonly NavigationSessionSummary[]
 
 function isLoud(entry: AttentionEntry, loudScope: NotificationsLoudScopePref): boolean {
   return (
-    loudScope === "all" || entry.askPending || entry.approvalPending || entry.needsResponse || entry.level === "error"
+    loudScope === "all" ||
+    entry.askPending ||
+    entry.approvalPending ||
+    entry.awaitingAnswer ||
+    entry.needsResponse ||
+    entry.level === "error"
   );
 }
 

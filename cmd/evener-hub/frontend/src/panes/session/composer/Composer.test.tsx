@@ -527,6 +527,22 @@ test("while ask_pending is open, the message textbox is hidden and the dock is n
   expect(document.querySelector("[data-ask-response-dock]")).toBeNull();
 });
 
+// A turn stopped on send_and_await_answer waits for the composer's own reply:
+// askPending stays false, so the normal message surface stays editable and
+// the ask_user dock never takes over.
+test("an awaited answer keeps the message textbox open and the ask dock unmounted", async () => {
+  await mountComposer("ref_a", {
+    status: { type: "awaiting" },
+    evener: { ...currentWorkEvener({}), awaitingAnswer: true },
+  });
+
+  const editor = textarea();
+  expect(editor.getAttribute("contenteditable")).toBe("true");
+  expect(editor.getAttribute("aria-disabled")).toBeNull();
+  expect(screen.getByTestId("composer-input-card").hasAttribute("hidden")).toBe(false);
+  expect(document.querySelector("[data-ask-response-dock]")).toBeNull();
+});
+
 test("renders current work directly before the compose card", async () => {
   await mountComposer("ref_a", {
     evener: currentWorkEvener({ task: true, goal: true }),

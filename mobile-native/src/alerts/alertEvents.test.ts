@@ -117,6 +117,26 @@ describe("session alerts (spec 13.3)", () => {
 		expect(away.alerts).toEqual([]);
 		expect(detectSessionAlerts(away.states, bands([asking]), none).alerts).toEqual([]);
 	});
+
+	it("alerts a turn that starts awaiting your reply, and retracts it when the wait ends", () => {
+		const offered: Alert[] = [];
+		const retracted: string[] = [];
+		const feed = new AlertFeed({ offer: (alert) => offered.push(alert), retract: (ref) => retracted.push(ref) });
+		feed.observeSessions(bands([row("a", { state: "active" })]), none);
+
+		const waiting = row("a", { state: "awaiting", awaiting_answer: true });
+		feed.observeSessions(bands([waiting]), none);
+		expect(
+			offered.map((alert) => (alert.kind === "awaitingAnswer" ? { kind: alert.kind, ref: alert.ref } : alert.kind)),
+		).toEqual([{ kind: "awaitingAnswer", ref: "a" }]);
+		expect(retracted).toEqual([]);
+
+		// Answering elsewhere resumes the turn; a later idle read retracts the
+		// alert that waited for the reply.
+		feed.observeSessions(bands([row("a", { state: "idle" })]), none);
+		expect(retracted).toEqual(["a"]);
+		expect(offered).toHaveLength(1);
+	});
 });
 
 describe("Warning alerts while children run", () => {

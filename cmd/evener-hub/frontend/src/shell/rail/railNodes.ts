@@ -473,17 +473,18 @@ export function displayState(node: Pick<NavigationSessionSummary, "state" | "app
 }
 
 // The state a session row's dot is drawn from. Only attention that waits on a
-// person outranks work: a question, an approval (which displayState presents
-// as awaiting), or a restart. A finished turn (awaiting without a question)
-// is not attention: running work reads as working instead. A warning shares
-// the amber dot family only when it also blocks on a question; otherwise
-// running jobs remain what is happening.
+// person outranks work: a question, an awaited answer, an approval (which
+// displayState presents as awaiting), or a restart. A finished turn (awaiting
+// with neither a question nor an awaited answer) is not attention: running
+// work reads as working instead. A warning shares the amber dot family only
+// when it also blocks on a question; otherwise running jobs remain what is
+// happening.
 export function effectiveSessionState(session: NavigationSessionSummary): string {
   const presented = displayState(session);
   const tally = isTopLevelSession(session) ? subagentTallyToShow(session) : null;
   if (presented === "errored") return "errored";
   const attentionOutranksWork =
-    (presented === "awaiting" && session.ask_pending === true) ||
+    (presented === "awaiting" && (session.ask_pending === true || session.awaiting_answer === true)) ||
     session.approval_pending === true ||
     presented === "restartRequired" ||
     (presented === "warning" && session.ask_pending === true);

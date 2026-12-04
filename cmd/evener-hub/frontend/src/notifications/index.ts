@@ -85,6 +85,7 @@ function onNavigationAttention(): void {
       askPending: changed.askPending === true,
       approvalPending: changed.approvalPending === true,
       needsResponse: changed.needsResponse === true,
+      awaitingAnswer: changed.awaitingAnswer === true,
     });
   }
   if (prevNavigationAttention === null) {

@@ -77,6 +77,7 @@ const CLASS = {
 function attentionReason(summary: NavigationSessionSummary): string | undefined {
   if (summary.approval_pending) return "approval";
   if (summary.ask_pending) return "question";
+  if (summary.awaiting_answer) return "awaitingAnswer";
   if (summary.failure) return "failure";
   return undefined;
 }
@@ -84,6 +85,7 @@ function attentionReason(summary: NavigationSessionSummary): string | undefined 
 function attentionReasonLabel(reason: string | undefined): string | undefined {
   if (reason === "approval") return "Approval pending";
   if (reason === "question") return "Question pending";
+  if (reason === "awaitingAnswer") return "Waiting for you";
   if (reason === "failure") return "Failed";
   return undefined;
 }

@@ -27,6 +27,7 @@ function entry(overrides: Partial<AttentionEntry> = {}): AttentionEntry {
     askPending: false,
     approvalPending: false,
     needsResponse: false,
+    awaitingAnswer: false,
     ...overrides,
   };
 }

@@ -597,6 +597,29 @@ describe("compact session status", () => {
     expect(screen.queryByRole("img", { name: "Needs you" })).toBeNull();
   });
 
+  // A turn stopped on send_and_await_answer waits on a person, so running
+  // background work never demotes the row: the dot and the hover card both
+  // read the wait, not the work.
+  test.each([
+    ["job", { running_job_count: 1 }],
+    ["subagent", { subagents: { running: 1, failed: 0, done: 0 } }],
+  ] as const)("an awaited answer outranks running %s work", (_workKind, work) => {
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ state: "awaiting", awaiting_answer: true, ...work }))}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+
+    expect(screen.getByRole("img", { name: "Needs you" })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull();
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByText("Waiting for you")).toBeTruthy();
+    expect(within(panel).queryByText("Question waiting")).toBeNull();
+    expect(within(panel).queryByText("Idle")).toBeNull();
+  });
+
   test("a pending approval outranks running work", () => {
     render(
       <RailRow
