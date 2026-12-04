@@ -1073,11 +1073,18 @@ func TestDefAskUserSchema(t *testing.T) {
 	if opts["minItems"] != 2 || opts["maxItems"] != 5 {
 		t.Fatalf("options bounds = %v/%v", opts["minItems"], opts["maxItems"])
 	}
-	optProps := opts["items"].(map[string]any)["properties"].(map[string]any)
-	for _, k := range []string{"label", "detail", "recommended"} {
+	optItems := opts["items"].(map[string]any)
+	optProps := optItems["properties"].(map[string]any)
+	for _, k := range []string{"label", "description", "recommended"} {
 		if _, ok := optProps[k]; !ok {
 			t.Fatalf("missing option property %q", k)
 		}
+	}
+	if _, ok := optProps["detail"]; ok {
+		t.Fatal("option detail text is the description property; detail is the pre-2026-12-04 key")
+	}
+	if req := optItems["required"].([]string); !reflect.DeepEqual(req, []string{"label", "description"}) {
+		t.Fatalf("option required = %v", req)
 	}
 	req := item["required"].([]string)
 	want := []string{"question", "options"}

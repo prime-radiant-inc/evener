@@ -16,7 +16,7 @@ function item(overrides: Partial<ItemModel> = {}): ItemModel {
 
 // Ground truth: agent/internal/tool/definitions.go's DefAskUser - exact
 // argumentsJson shape: {questions:[{header, question,
-// options:[{label,detail,recommended?}], multi_select?, why?,
+// options:[{label,description,recommended?}], multi_select?, why?,
 // if_unanswered?}]}, 1-4 questions, or the single-question shorthand
 // {question, options} at the top level (see the shorthand tests below).
 // ask_user's own Output is always the
@@ -46,16 +46,16 @@ test("summary joins multiple question headers", () => {
       header: "Alpha",
       question: "q1",
       options: [
-        { label: "x", detail: "y" },
-        { label: "z", detail: "w" },
+        { label: "x", description: "y" },
+        { label: "z", description: "w" },
       ],
     },
     {
       header: "Beta",
       question: "q2",
       options: [
-        { label: "x", detail: "y" },
-        { label: "z", detail: "w" },
+        { label: "x", description: "y" },
+        { label: "z", description: "w" },
       ],
     },
   ];
@@ -101,7 +101,7 @@ test("summarySuffix returns the answered recap once a later [answers] reply reso
 
 // --- body: renders read-only question cards --------------------------
 
-test("body renders the question text, options with detail, and the recommended marker", () => {
+test("body renders the question text, options with description, and the recommended marker", () => {
   const d = toolRendererFor("ask_user");
   const Body = d.body!;
   render(<Body item={item({ toolName: "ask_user", argumentsJSON: askUserArgs(ONE_ASK_QUESTION) })} live={false} />);
@@ -275,16 +275,16 @@ test("body renders multiple question cards in order", () => {
       header: "First",
       question: "question one",
       options: [
-        { label: "a", detail: "b" },
-        { label: "c", detail: "d" },
+        { label: "a", description: "b" },
+        { label: "c", description: "d" },
       ],
     },
     {
       header: "Second",
       question: "question two",
       options: [
-        { label: "e", detail: "f" },
-        { label: "g", detail: "h" },
+        { label: "e", description: "f" },
+        { label: "g", description: "h" },
       ],
     },
   ];
@@ -340,8 +340,8 @@ test("body renders a shorthand-form call's question card, not the unavailable fa
   const shorthand = JSON.stringify({
     question: "Should I deploy this to production now?",
     options: [
-      { label: "Yes", detail: "Ship it", recommended: true },
-      { label: "No", detail: "Wait" },
+      { label: "Yes", description: "Ship it", recommended: true },
+      { label: "No", description: "Wait" },
     ],
   });
   render(<Body item={item({ toolName: "ask_user", argumentsJSON: shorthand })} live={false} />);
@@ -360,8 +360,8 @@ test("body skips a malformed individual question (missing required fields) rathe
       header: "Good",
       question: "a real question",
       options: [
-        { label: "a", detail: "b" },
-        { label: "c", detail: "d" },
+        { label: "a", description: "b" },
+        { label: "c", description: "d" },
       ],
     },
     { header: "Bad" /* missing question/options */ },

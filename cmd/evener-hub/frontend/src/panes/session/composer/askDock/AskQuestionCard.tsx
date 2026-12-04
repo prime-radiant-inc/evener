@@ -157,7 +157,7 @@ export function AskQuestionCard({
             onChange={(e) => handleOptionChange(opt.label, e.target.checked)}
             data-ask-control
           />
-          <AskOptionCopy label={opt.label} detail={opt.detail} recommended={opt.recommended} />
+          <AskOptionCopy label={opt.label} detail={opt.description} recommended={opt.recommended} />
         </label>
       ))}
 

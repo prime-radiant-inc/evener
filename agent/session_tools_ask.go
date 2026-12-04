@@ -204,7 +204,7 @@ func (s *Session) appendAskPendingLocked(parsed []askQuestion, argsJSON []byte, 
 				if j < len(bounded.Options) && bounded.Options[j] != appwire.Excerpt(option.Label, utf8.RuneCountInString(option.Label)+1) {
 					truncated = true
 				}
-				complete = complete && option.Detail == "" && !option.Recommended
+				complete = complete && option.Description == "" && !option.Recommended
 			}
 			complete = complete && !truncated
 			parsed[i].Complete, parsed[i].Truncated = &complete, &truncated
@@ -494,7 +494,7 @@ func ParseAskUserCallArguments(argsJSON []byte) ([]schema.AskUserQuestion, error
 
 func projectAskUserQuestions(normalized map[string]any, parsed []askQuestion) []schema.AskUserQuestion {
 	// parseAskQuestions checked semantics and carries header, question, and
-	// labels; the optional fields (detail, recommended, multi_select, why,
+	// labels; the optional fields (description, recommended, multi_select, why,
 	// if_unanswered) are read from the same normalized call.
 	raw, _ := normalized["questions"].([]any)
 	out := make([]schema.AskUserQuestion, 0, len(parsed))
@@ -510,9 +510,14 @@ func projectAskUserQuestions(normalized map[string]any, parsed []askQuestion) []
 			if j < len(rawOpts) {
 				om, _ = rawOpts[j].(map[string]any)
 			}
-			detail, _ := om["detail"].(string)
+			// Options recorded before the 2026-12-04 rename carry the old `detail`
+			// key; the canonical `description` wins whenever it is a string.
+			description, hasDescription := om["description"].(string)
+			if !hasDescription {
+				description, _ = om["detail"].(string)
+			}
 			recommended, _ := om["recommended"].(bool)
-			options = append(options, schema.AskUserOption{Label: label, Detail: detail, Recommended: recommended})
+			options = append(options, schema.AskUserOption{Label: label, Description: description, Recommended: recommended})
 		}
 		multiSelect, _ := qm["multi_select"].(bool)
 		why, _ := qm["why"].(string)

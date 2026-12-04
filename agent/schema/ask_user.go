@@ -7,10 +7,10 @@ type AskUserState struct {
 	Questions []AskUserQuestion `json:"questions"`
 }
 
-// AskUserOption is a validated public option, including its full detail.
+// AskUserOption is a validated public option, including its full description.
 type AskUserOption struct {
 	Label       string `json:"label"`
-	Detail      string `json:"detail,omitempty"`
+	Description string `json:"description,omitempty"`
 	Recommended bool   `json:"recommended,omitempty"`
 }
 

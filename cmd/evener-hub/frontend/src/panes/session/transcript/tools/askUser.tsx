@@ -4,7 +4,7 @@
 // composer-side answer flow is a separate wave-5 surface). Ground truth:
 // agent/internal/tool/definitions.go's DefAskUser gives the exact
 // argumentsJson shape - {questions:[{header?, question,
-// options:[{label,detail,recommended?}], multi_select?, why?,
+// options:[{label,description,recommended?}], multi_select?, why?,
 // if_unanswered?}]}, 1-4 questions. ask_user's own Output is a single
 // FIXED string on success (agent/session_tools_ask.go's askUserAckText,
 // verified directly) - carries no per-call information at all, so this
@@ -82,7 +82,7 @@ function QuestionCard({ q }: { q: AskUserQuestion }) {
         <ul className={CLASS.options}>
           {q.options.map((opt) => (
             <li key={opt.label} className={CLASS.option} data-recommended={opt.recommended ? "true" : undefined}>
-              <AskOptionCopy label={opt.label} detail={opt.detail} recommended={opt.recommended} />
+              <AskOptionCopy label={opt.label} detail={opt.description} recommended={opt.recommended} />
             </li>
           ))}
         </ul>

@@ -90,7 +90,7 @@ const question = (key: string, header: string, labels: string[], recommended?: s
 	why: `Why ${header.toLowerCase()}`,
 	options: labels.map((label) => ({
 		label,
-		detail: `About ${label.toLowerCase()}`,
+		description: `About ${label.toLowerCase()}`,
 		...(label === recommended ? { recommended: true } : {}),
 	})),
 	multiSelect: false,

@@ -32,7 +32,7 @@ func TestNormalizeAskUserArgs_ShorthandWithAllOptional(t *testing.T) {
 	t.Parallel()
 	args := map[string]any{
 		"question":      "Which option?",
-		"options":       []any{map[string]any{"label": "A", "detail": "x"}},
+		"options":       []any{map[string]any{"label": "A", "description": "x"}},
 		"why":           "need a decision",
 		"if_unanswered": "proceed anyway",
 		"multi_select":  true,
@@ -73,7 +73,7 @@ func TestNormalizeAskUserArgs_ShorthandEmptyOptional(t *testing.T) {
 	t.Parallel()
 	args := map[string]any{
 		"question":      "Which option?",
-		"options":       []any{map[string]any{"label": "A", "detail": "x"}},
+		"options":       []any{map[string]any{"label": "A", "description": "x"}},
 		"why":           "",    // empty, should be skipped
 		"if_unanswered": "",    // empty, should be skipped
 		"multi_select":  false, // false, should be skipped

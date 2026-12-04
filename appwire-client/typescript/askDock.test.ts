@@ -47,7 +47,7 @@ function recordedThread(items: ItemModel[]): ThreadModel {
   };
 }
 
-const DEPLOY = [{ header: "Deploy?", question: "Ship now?", options: [{ label: "Yes", detail: "" }] }];
+const DEPLOY = [{ header: "Deploy?", question: "Ship now?", options: [{ label: "Yes", description: "" }] }];
 
 /** A thread source: a plain store whose state carries `threads`, which is all
  * the port asks for; publish replaces the map. */

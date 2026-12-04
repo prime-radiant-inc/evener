@@ -24,8 +24,8 @@ const ONE_QUESTION = [
     header: "Deploy?",
     question: "Should I deploy this to production now?",
     options: [
-      { label: "Yes", detail: "Ship it", recommended: true },
-      { label: "No", detail: "Wait" },
+      { label: "Yes", description: "Ship it", recommended: true },
+      { label: "No", description: "Wait" },
     ],
   },
 ];
@@ -37,8 +37,8 @@ test("parses a well-formed single question with two options", () => {
       header: "Deploy?",
       question: "Should I deploy this to production now?",
       options: [
-        { label: "Yes", detail: "Ship it", recommended: true },
-        { label: "No", detail: "Wait", recommended: false },
+        { label: "Yes", description: "Ship it", recommended: true },
+        { label: "No", description: "Wait", recommended: false },
       ],
       multiSelect: false,
       why: undefined,
@@ -49,8 +49,8 @@ test("parses a well-formed single question with two options", () => {
 
 test("uses a stable Question N fallback when headers are omitted", () => {
   const questions = [
-    { question: "First?", options: [{ label: "A", detail: "a" }] },
-    { question: "Second?", options: [{ label: "B", detail: "b" }] },
+    { question: "First?", options: [{ label: "A", description: "a" }] },
+    { question: "Second?", options: [{ label: "B", description: "b" }] },
   ];
   const result = parseAskUserQuestions(item({ argumentsJSON: askUserArgs(questions) }));
   expect(result?.map((question) => question.header)).toEqual(["Question 1", "Question 2"]);
@@ -97,11 +97,13 @@ test("filters out an individual malformed option but keeps the well-formed ones 
     {
       header: "H",
       question: "Q",
-      options: [{ label: "Good", detail: "ok" }, { label: "missing detail" }],
+      options: [{ label: "Good", description: "ok" }, { label: "missing description" }],
     },
   ];
   const result = parseAskUserQuestions(item({ argumentsJSON: askUserArgs(questions) }));
-  expect(result).toEqual([expect.objectContaining({ options: [{ label: "Good", detail: "ok", recommended: false }] })]);
+  expect(result).toEqual([
+    expect.objectContaining({ options: [{ label: "Good", description: "ok", recommended: false }] }),
+  ]);
 });
 
 // --- the single-question shorthand form (see askShared.ts for the form) ---
@@ -110,8 +112,8 @@ test("parses the single-question shorthand form into one question", () => {
   const shorthand = JSON.stringify({
     question: "Should I deploy this to production now?",
     options: [
-      { label: "Yes", detail: "Ship it", recommended: true },
-      { label: "No", detail: "Wait" },
+      { label: "Yes", description: "Ship it", recommended: true },
+      { label: "No", description: "Wait" },
     ],
   });
   expect(parseAskUserQuestions(item({ argumentsJSON: shorthand }))).toEqual([
@@ -119,8 +121,8 @@ test("parses the single-question shorthand form into one question", () => {
       header: "Question 1",
       question: "Should I deploy this to production now?",
       options: [
-        { label: "Yes", detail: "Ship it", recommended: true },
-        { label: "No", detail: "Wait", recommended: false },
+        { label: "Yes", description: "Ship it", recommended: true },
+        { label: "No", description: "Wait", recommended: false },
       ],
       multiSelect: false,
       why: undefined,
@@ -129,11 +131,33 @@ test("parses the single-question shorthand form into one question", () => {
   ]);
 });
 
+test("reads the pre-2026-12-04 detail key as the legacy fallback for recorded transcripts", () => {
+  const questions = [
+    {
+      header: "Legacy",
+      question: "Recorded before the rename?",
+      options: [
+        { label: "Yes", detail: "Old key" },
+        { label: "No", description: "New key" },
+      ],
+    },
+  ];
+  const result = parseAskUserQuestions(item({ argumentsJSON: askUserArgs(questions) }));
+  expect(result).toEqual([
+    expect.objectContaining({
+      options: [
+        { label: "Yes", description: "Old key", recommended: false },
+        { label: "No", description: "New key", recommended: false },
+      ],
+    }),
+  ]);
+});
+
 test("carries the shorthand form's header, multi_select, why and if_unanswered", () => {
   const shorthand = JSON.stringify({
     header: "Deploy?",
     question: "Ship it?",
-    options: [{ label: "Yes", detail: "now" }],
+    options: [{ label: "Yes", description: "now" }],
     multi_select: true,
     why: "affects release",
     if_unanswered: "assume yes",
@@ -167,7 +191,7 @@ test("shorthand with no usable options stays unavailable (Go rejects it at dispa
 test("shorthand with a null header parses into the default header", () => {
   const shorthand = JSON.stringify({
     question: "Q?",
-    options: [{ label: "A", detail: "a" }],
+    options: [{ label: "A", description: "a" }],
     header: null,
   });
   expect(parseAskUserQuestions(item({ argumentsJSON: shorthand }))).toEqual([
@@ -178,7 +202,7 @@ test("shorthand with a null header parses into the default header", () => {
 test("shorthand with an empty header parses into the default header (Go drops it when wrapping)", () => {
   const shorthand = JSON.stringify({
     question: "Q?",
-    options: [{ label: "A", detail: "a" }],
+    options: [{ label: "A", description: "a" }],
     header: "",
   });
   expect(parseAskUserQuestions(item({ argumentsJSON: shorthand }))).toEqual([
@@ -191,9 +215,9 @@ test("a questions array stays authoritative when shorthand fields sit beside it"
   // both-forms case), so this shape only reaches a recorded item as a rejected
   // call; the parser stays deterministic either way: the batch form wins.
   const both = JSON.stringify({
-    questions: [{ header: "Batch", question: "batch question", options: [{ label: "B", detail: "b" }] }],
+    questions: [{ header: "Batch", question: "batch question", options: [{ label: "B", description: "b" }] }],
     question: "stray shorthand question",
-    options: [{ label: "S", detail: "s" }],
+    options: [{ label: "S", description: "s" }],
   });
   const result = parseAskUserQuestions(item({ argumentsJSON: both }));
   expect(result?.map((question) => question.header)).toEqual(["Batch"]);
@@ -528,7 +552,7 @@ test("a linked composed reply still recaps a sibling call it answers by a distin
   });
   const beta = item({
     argumentsJSON: askUserArgs([
-      { header: "Beta", question: "Which database?", options: [{ label: "Postgres", detail: "ok" }] },
+      { header: "Beta", question: "Which database?", options: [{ label: "Postgres", description: "ok" }] },
     ]),
     turnId: "turn_1",
     id: "ask_beta",
@@ -578,7 +602,7 @@ test("a linked composed reply answering both distinct-header sibling calls recap
   });
   const beta = item({
     argumentsJSON: askUserArgs([
-      { header: "Beta", question: "Which database?", options: [{ label: "Postgres", detail: "ok" }] },
+      { header: "Beta", question: "Which database?", options: [{ label: "Postgres", description: "ok" }] },
     ]),
     turnId: "turn_1",
     id: "ask_beta",
@@ -636,7 +660,7 @@ test("a sibling's own composed answer supplies its recap after an earlier prose 
   });
   const beta = item({
     argumentsJSON: askUserArgs([
-      { header: "Beta", question: "Which database?", options: [{ label: "Postgres", detail: "ok" }] },
+      { header: "Beta", question: "Which database?", options: [{ label: "Postgres", description: "ok" }] },
     ]),
     turnId: "turn_1",
     id: "ask_beta",

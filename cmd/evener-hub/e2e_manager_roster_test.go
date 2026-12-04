@@ -108,7 +108,7 @@ func TestManagerRosterEndToEnd(t *testing.T) {
 			t.Fatalf("expected worker model round: %v, call=%v", err, questionCall)
 		}
 		questionCall.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{
-			"question": "Proceed?", "options": []any{map[string]any{"label": "Yes", "detail": "Proceed"}, map[string]any{"label": "No", "detail": "Wait"}},
+			"question": "Proceed?", "options": []any{map[string]any{"label": "Yes", "description": "Proceed"}, map[string]any{"label": "No", "description": "Wait"}},
 		}}})
 		awaitThread(ctx, t, human, worker.Evener.Ref, "pending worker question", func(thread appwire.Thread) bool { return thread.Evener.AskPending })
 	}

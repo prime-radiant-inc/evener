@@ -297,7 +297,11 @@ test("words a job list's filter and a job tool it doesn't know", () => {
 test("says the headers an ask_user call asked, or that it asked", () => {
   const asked = (questions: unknown) =>
     toolStepSummary({ toolName: "ask_user", argumentsJSON: JSON.stringify({ questions }) });
-  const question = (header: string) => ({ header, question: `${header}?`, options: [{ label: "Yes", detail: "." }] });
+  const question = (header: string) => ({
+    header,
+    question: `${header}?`,
+    options: [{ label: "Yes", description: "." }],
+  });
   expect(asked([question("Deploy"), question("Notify")])).toBe("Asked: [Deploy], [Notify]");
   expect(asked([])).toBe("Asked a question");
   expect(asked(undefined)).toBe("Asked a question");
@@ -436,7 +440,7 @@ test.each<[string, Record<string, unknown> | undefined, string]>([
   ["manage_worktree", { operation: "reticulate" }, "Using manage worktree: reticulate"],
   [
     "ask_user",
-    { questions: [{ header: "Deploy", question: "Ship?", options: [{ label: "Yes", detail: "Ship it." }] }] },
+    { questions: [{ header: "Deploy", question: "Ship?", options: [{ label: "Yes", description: "Ship it." }] }] },
     "Asking a question",
   ],
   ["job_status", { target: "job_x" }, "Checking job_x"],

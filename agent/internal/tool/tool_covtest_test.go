@@ -11,7 +11,7 @@ func TestCovNormalizeAskUserArgs(t *testing.T) {
 		"questions": []any{
 			map[string]any{
 				"question": "Which?",
-				"options":  []any{map[string]any{"label": "A", "detail": "first"}},
+				"options":  []any{map[string]any{"label": "A", "description": "first"}},
 			},
 		},
 	}
@@ -19,7 +19,7 @@ func TestCovNormalizeAskUserArgs(t *testing.T) {
 		"questions": []any{
 			map[string]any{
 				"question": "Which?",
-				"options":  []any{map[string]any{"label": "A", "detail": "first"}},
+				"options":  []any{map[string]any{"label": "A", "description": "first"}},
 			},
 		},
 	}
@@ -27,7 +27,7 @@ func TestCovNormalizeAskUserArgs(t *testing.T) {
 		"questions": []any{
 			map[string]any{
 				"question": "Which?",
-				"options":  []any{map[string]any{"label": "A", "detail": "first"}},
+				"options":  []any{map[string]any{"label": "A", "description": "first"}},
 			},
 		},
 	}
@@ -43,8 +43,8 @@ func TestCovNormalizeAskUserArgs(t *testing.T) {
 	}
 
 	options := []any{
-		map[string]any{"label": "A", "detail": "first"},
-		map[string]any{"label": "B", "detail": "second"},
+		map[string]any{"label": "A", "description": "first"},
+		map[string]any{"label": "B", "description": "second"},
 	}
 	shorthand := map[string]any{
 		"question":      "Which one?",
@@ -57,8 +57,8 @@ func TestCovNormalizeAskUserArgs(t *testing.T) {
 	shorthandBefore := map[string]any{
 		"question": "Which one?",
 		"options": []any{
-			map[string]any{"label": "A", "detail": "first"},
-			map[string]any{"label": "B", "detail": "second"},
+			map[string]any{"label": "A", "description": "first"},
+			map[string]any{"label": "B", "description": "second"},
 		},
 		"why":           "need to know",
 		"if_unanswered": "skip",
@@ -70,8 +70,8 @@ func TestCovNormalizeAskUserArgs(t *testing.T) {
 			map[string]any{
 				"question": "Which one?",
 				"options": []any{
-					map[string]any{"label": "A", "detail": "first"},
-					map[string]any{"label": "B", "detail": "second"},
+					map[string]any{"label": "A", "description": "first"},
+					map[string]any{"label": "B", "description": "second"},
 				},
 				"why":           "need to know",
 				"if_unanswered": "skip",

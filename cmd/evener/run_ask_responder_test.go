@@ -98,7 +98,7 @@ func TestRunNoAskResponderKeepsNonInteractive(t *testing.T) {
 func TestRunAskResponderAnswersQuestionAndContinues(t *testing.T) {
 	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
-			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Which database?", serveAskOption{Label: "Postgres", Detail: "Postgres"}, serveAskOption{Label: "SQLite", Detail: "SQLite"}))
+			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Which database?", serveAskOption{Label: "Postgres", Description: "Postgres"}, serveAskOption{Label: "SQLite", Description: "SQLite"}))
 		},
 		func(llm.Request) llm.Response { return scriptedCommunicate("used the answer") },
 	}}
@@ -152,7 +152,7 @@ func TestRunAskResponderAnswersQuestionAndContinues(t *testing.T) {
 // responder loop stops after 3 rounds rather than looping indefinitely.
 func TestRunAskResponderStopsAfterRoundCap(t *testing.T) {
 	askStep := func(llm.Request) llm.Response {
-		return scriptedToolCalls(scriptedAskUserCall("ask", "", "Continue?", serveAskOption{Label: "Yes", Detail: "Yes"}, serveAskOption{Label: "No", Detail: "No"}))
+		return scriptedToolCalls(scriptedAskUserCall("ask", "", "Continue?", serveAskOption{Label: "Yes", Description: "Yes"}, serveAskOption{Label: "No", Description: "No"}))
 	}
 	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
 		askStep, askStep, askStep, askStep, askStep, askStep,
@@ -202,7 +202,7 @@ func TestRunAskResponderStopsAfterRoundCap(t *testing.T) {
 func TestRunAskResponderStopsOnNonZeroExit(t *testing.T) {
 	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
-			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Detail: "Yes"}, serveAskOption{Label: "No", Detail: "No"}))
+			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Description: "Yes"}, serveAskOption{Label: "No", Description: "No"}))
 		},
 	}}
 	installRunScriptedProvider(t, adapter)
@@ -232,7 +232,7 @@ func TestRunAskResponderStopsOnNonZeroExit(t *testing.T) {
 func TestRunAskResponderStopsOnEmptyOutput(t *testing.T) {
 	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
-			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Detail: "Yes"}, serveAskOption{Label: "No", Detail: "No"}))
+			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Description: "Yes"}, serveAskOption{Label: "No", Description: "No"}))
 		},
 	}}
 	installRunScriptedProvider(t, adapter)
@@ -261,7 +261,7 @@ func TestRunAskResponderStopsOnEmptyOutput(t *testing.T) {
 func TestRunAskResponderLoopReturnsCancellationInsteadOfSwallowingIt(t *testing.T) {
 	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
-			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Detail: "Yes"}, serveAskOption{Label: "No", Detail: "No"}))
+			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Description: "Yes"}, serveAskOption{Label: "No", Description: "No"}))
 		},
 	}}
 	client := scriptedRegistryClient(t, adapter)

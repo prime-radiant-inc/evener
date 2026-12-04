@@ -48,8 +48,8 @@ func TestE2E_VoiceQuestionCompletionKeepsSpeechOrder(t *testing.T) {
 	t.Cleanup(gate.Close)
 	t.Cleanup(func() { close(release) })
 	question := map[string]any{"question": "BATCH-QUESTION-127", "options": []any{
-		map[string]any{"label": "BATCH-A-131", "detail": "BATCH-A-DETAIL-137"},
-		map[string]any{"label": "BATCH-B-139", "detail": "BATCH-B-DETAIL-149"},
+		map[string]any{"label": "BATCH-A-131", "description": "BATCH-A-DETAIL-137"},
+		map[string]any{"label": "BATCH-B-139", "description": "BATCH-B-DETAIL-149"},
 	}}
 	message := communicateArgs("BATCH-COMMUNICATE-151")
 	message["next"] = "send_and_continue"
@@ -154,7 +154,7 @@ func TestE2E_VoicePendingQuestionBeyondRowPrefixIsSpoken(t *testing.T) {
 	for i := range appwire.MaxPendingAskComposites + 1 {
 		batch = append(batch, voiceQuestionTool(fmt.Sprintf("page-ask-%d", i), "ask_user", map[string]any{
 			"question": fmt.Sprintf("QUESTION_TOKEN_%d", i),
-			"options":  []any{map[string]any{"label": "OPTION_TOKEN_A", "detail": ""}, map[string]any{"label": "OPTION_TOKEN_B", "detail": ""}},
+			"options":  []any{map[string]any{"label": "OPTION_TOKEN_A", "description": ""}, map[string]any{"label": "OPTION_TOKEN_B", "description": ""}},
 		}))
 	}
 	batches <- batch

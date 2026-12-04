@@ -24,12 +24,12 @@ func TestE2E_VoicePendingQuestionsAndFreeTextAnswer(t *testing.T) {
 		"intent": "PRIVATE-QUESTION-INTENT-97",
 		"questions": []any{
 			map[string]any{"header": "HEADER-FIRST-72", "question": question, "why": "WHY-FIRST-74", "if_unanswered": "FALLBACK-FIRST-75", "options": []any{
-				map[string]any{"label": "OPTION-FIRST-76", "detail": longDetail, "recommended": true},
-				map[string]any{"label": "OPTION-SECOND-77", "detail": "DETAIL-SECOND-78"},
+				map[string]any{"label": "OPTION-FIRST-76", "description": longDetail, "recommended": true},
+				map[string]any{"label": "OPTION-SECOND-77", "description": "DETAIL-SECOND-78"},
 			}},
 			map[string]any{"question": "QUESTION-SECOND-80", "multi_select": true, "options": []any{
-				map[string]any{"label": "OPTION-THIRD-81", "detail": "DETAIL-THIRD-82"},
-				map[string]any{"label": "OPTION-FOURTH-84", "detail": "DETAIL-FOURTH-85"},
+				map[string]any{"label": "OPTION-THIRD-81", "description": "DETAIL-THIRD-82"},
+				map[string]any{"label": "OPTION-FOURTH-84", "description": "DETAIL-FOURTH-85"},
 			}},
 		},
 	})

@@ -1552,8 +1552,8 @@ func TestToolRegistry_ExecuteCall_AskUserShorthandPreservesIntent(t *testing.T) 
 	args := json.RawMessage(`{
 		"question": "Which option?",
 		"options": [
-			{"label": "A", "detail": "first"},
-			{"label": "B", "detail": "second"}
+			{"label": "A", "description": "first"},
+			{"label": "B", "description": "second"}
 		],
 		"intent": "clarify user choice"
 	}`)

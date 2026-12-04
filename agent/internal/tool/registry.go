@@ -245,8 +245,8 @@ func MinimalExampleQuestionsArray() string {
 			map[string]any{
 				"question": "Which option?",
 				"options": []any{
-					map[string]any{"label": "Option A", "detail": "First choice"},
-					map[string]any{"label": "Option B", "detail": "Second choice"},
+					map[string]any{"label": "Option A", "description": "First choice"},
+					map[string]any{"label": "Option B", "description": "Second choice"},
 				},
 			},
 		},

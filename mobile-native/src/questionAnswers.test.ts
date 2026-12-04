@@ -34,8 +34,8 @@ const question: AskQuestionRef = {
 	question: "Choose",
 	multiSelect: false,
 	options: [
-		{ label: "A", detail: "" },
-		{ label: "B", detail: "" },
+		{ label: "A", description: "" },
+		{ label: "B", description: "" },
 	],
 };
 it("rejects invalid choices and unanswered multi-question batches", () => {
@@ -103,7 +103,7 @@ it("uses the web single-question unanswered and empty free-answer contracts", ()
 it("seeds recommended options without replacing edits or deliberate clearing", () => {
 	const q = {
 		...question,
-		options: [{ label: "A", detail: "", recommended: true }],
+		options: [{ label: "A", description: "", recommended: true }],
 	};
 	expect(seedQuestionAnswers([q], {})[q.key]?.resolution).toEqual({
 		kind: "option",
@@ -163,7 +163,7 @@ it("offers the model's answerable asks", () => {
 											{
 												header: "Choice",
 												question: "Choose",
-												options: [{ label: "A", detail: "" }],
+												options: [{ label: "A", description: "" }],
 												multi_select: false,
 											},
 										],
@@ -230,8 +230,8 @@ it("returns the option's full, untruncated label regardless of size", () => {
 												header: "Choice",
 												question: "Choose",
 												options: [
-													{ label: labelA, detail: "" },
-													{ label: labelB, detail: "" },
+													{ label: labelA, description: "" },
+													{ label: labelB, description: "" },
 												],
 												multi_select: false,
 											},
@@ -264,7 +264,7 @@ it("returns the option's full, untruncated label regardless of size", () => {
 // this publish already produced never re-parses it.
 it("shares one askQuestionsByCall scan between projectConversation and pendingQuestions", () => {
 	const askArgs = JSON.stringify({
-		questions: [{ header: "MARK-1", question: "q", options: [{ label: "A", detail: "" }] }],
+		questions: [{ header: "MARK-1", question: "q", options: [{ label: "A", description: "" }] }],
 	});
 	const conversation = projectConversation(
 		hydrateThread(
@@ -372,7 +372,7 @@ it.each([
 											{
 												header: "Choice",
 												question: "Choose",
-												options: [{ label: "A", detail: "" }],
+												options: [{ label: "A", description: "" }],
 												multi_select: false,
 											},
 										],
@@ -407,7 +407,7 @@ it("bounds a question's display copy while the canonical refs stay uncut", () =>
 		header: huge,
 		question: huge,
 		why: huge,
-		options: [{ label: huge, detail: huge }],
+		options: [{ label: huge, description: huge }],
 	};
 	const display = boundQuestion(oversized, bound);
 	expect(display.header).toBe(truncateText(huge, MAX_ITEM_BYTES));
@@ -415,7 +415,7 @@ it("bounds a question's display copy while the canonical refs stay uncut", () =>
 	expect(display.question).toBe(truncateText(huge, MAX_ITEM_BYTES));
 	expect(display.why).toBe(truncateText(huge, MAX_ITEM_BYTES));
 	expect(display.options[0]?.label).toBe(truncateText(huge, MAX_ITEM_BYTES));
-	expect(display.options[0]?.detail).toBe(truncateText(huge, MAX_ITEM_BYTES));
+	expect(display.options[0]?.description).toBe(truncateText(huge, MAX_ITEM_BYTES));
 	// The refs boundQuestion was given are untouched: composition still names
 	// the exact, uncut label the agent's options carried.
 	expect(oversized.header).toBe(huge);
@@ -503,7 +503,7 @@ it("normalizes every persisted era's element to the canonical question's digest"
 				question: question.question,
 				options: question.options.map((option) => ({
 					label: option.label,
-					detail: option.detail,
+					description: option.description,
 				})),
 			},
 		},

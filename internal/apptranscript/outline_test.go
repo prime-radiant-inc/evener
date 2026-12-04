@@ -454,8 +454,8 @@ func TestStripToOutlineAskUserKeepsOptionDetailsAndReasoning(t *testing.T) {
 			"why":           "It changes the plan.",
 			"if_unanswered": "Assume A.",
 			"options": []map[string]string{
-				{"label": "A", "detail": "The first option."},
-				{"label": "B", "detail": "The second option."},
+				{"label": "A", "description": "The first option."},
+				{"label": "B", "description": "The second option."},
 			},
 		},
 	}
@@ -474,6 +474,34 @@ func TestStripToOutlineAskUserKeepsOptionDetailsAndReasoning(t *testing.T) {
 	}
 	if q.Why != "It changes the plan." || q.IfUnanswered != "Assume A." {
 		t.Fatalf("why = %q, ifUnanswered = %q", q.Why, q.IfUnanswered)
+	}
+}
+
+func TestStripToOutlineAskUserReadsLegacyDetailKey(t *testing.T) {
+	// Transcripts recorded before the 2026-12-04 rename carry options with
+	// the old `detail` key; extraction falls back to it so outlined rows of
+	// pre-rename asks keep their option text in the dock.
+	questions := []map[string]any{
+		{
+			"question": "Which ones?",
+			"options": []map[string]string{
+				{"label": "A", "detail": "The first option."},
+				{"label": "B", "detail": "The second option."},
+			},
+		},
+	}
+	encoded, err := json.Marshal(map[string]any{"questions": questions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "ask_user", ArgumentsJSON: string(encoded)}
+	got := StripToOutline(item)
+	if got.OutlineMeta == nil || got.OutlineMeta.AskUser == nil || len(got.OutlineMeta.AskUser.Questions) != 1 {
+		t.Fatalf("AskUser meta = %+v", got.OutlineMeta)
+	}
+	q := got.OutlineMeta.AskUser.Questions[0]
+	if len(q.OptionDetails) != 2 || q.OptionDetails[1] != "The second option." {
+		t.Fatalf("legacy option details = %+v", q.OptionDetails)
 	}
 }
 
