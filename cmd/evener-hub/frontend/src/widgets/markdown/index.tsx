@@ -1,4 +1,4 @@
-import { fenceLanguage } from "@evener/appwire-client";
+import { fenceLanguage, isEntityLinkScheme } from "@evener/appwire-client";
 import DOMPurify from "dompurify";
 import type { RendererObject, Token, Tokens } from "marked";
 import { memo, type Ref, useMemo, useRef } from "react";
@@ -92,12 +92,18 @@ const renderer: RendererObject = {
   codespan({ text }: Tokens.Codespan) {
     return `<code class="${CLASS.inlineCode}"${longTokenAttr(text)}>${escapeHtml(text)}</code>`;
   },
-  // Every markdown-syntax link (including GFM autolinks) opens in a new
-  // tab without granting it `window.opener` access.
+  // Every markdown-syntax link (including GFM autolinks) opens in a new tab
+  // without granting it `window.opener` access. Explicit entity schemes carry
+  // their destination as inert metadata on a span so standalone Markdown
+  // consumers never render focusable custom-scheme anchors; AgentMarkdown
+  // turns them into live links only when an owning session is present.
   link({ href, title, tokens }: Tokens.Link) {
     const label = this.parser.parseInline(tokens);
     const labelText = plainTextFromTokens(tokens, href);
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+    if (isEntityLinkScheme(href)) {
+      return `<span data-entity-href="${escapeHtml(href)}"${longTokenAttr(labelText)}${titleAttr}>${label}</span>`;
+    }
     return `<a href="${escapeHtml(href)}"${longTokenAttr(labelText)}${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
   },
   // Wraps GFM tables in a container and, for wide tables (5+ columns with body
@@ -221,26 +227,25 @@ const SANITIZE_CONFIG = {
   // `data-long-token` marks inline code and link labels long enough to need
   // `overflow-wrap: anywhere` inside a table cell (also code-written, never
   // author-supplied).
+  // `data-entity-href` carries an explicit entity link destination on an inert
+  // span emitted by renderer.link so AgentMarkdown can promote it when an
+  // owning session exists without widening ALLOWED_URI_REGEXP.
   // Authored HTML remains escaped by html(), not passed through here.
-  ALLOWED_ATTR: ["href", "title", "target", "rel", "class", "align", "start", "data-label", "data-long-token"],
+  ALLOWED_ATTR: [
+    "href",
+    "title",
+    "target",
+    "rel",
+    "class",
+    "align",
+    "start",
+    "data-label",
+    "data-long-token",
+    "data-entity-href",
+  ],
   // DOMPurify's default scheme allowlist plus `file`. A file:// link is how an
-  // agent names a report it filed beside the session, and dropping the href
-  // leaves a bare anchor that looks like a link and goes nowhere. Keeping the
-  // destination is only half the job: the transcript's own anchor pass decides
-  // which file destinations the hub can actually open and turns those into
-  // document-pane requests. Everything absent here stays refused exactly as
-  // before - javascript:, data:, and every other scheme DOMPurify's default
-  // already rejected are still stripped, which the widget's own tests pin.
-  //
-  // The scheme is allowed for every consumer of this widget, but only the
-  // transcript's AgentMarkdown layer resolves it - the ask dock's question
-  // cards render through that same layer, so a report link in a question
-  // opens beside the answering surface. Elsewhere a file:// anchor is a
-  // destination the browser will not follow from an http(s) page, which is
-  // honest - it shows where the link goes - where a stripped href showed
-  // nothing. Scoping the scheme further needs a caller-supplied link policy
-  // on this widget, which the design system makes Jesse's call, not a local
-  // edit.
+  // agent names a report it filed beside the session; everything absent here
+  // stays refused exactly as before.
   ALLOWED_URI_REGEXP:
     /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
 };

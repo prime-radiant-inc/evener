@@ -1,10 +1,18 @@
-import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
-import { makeTranscriptDisplayConfig, projectThread, WarningCodeMCPReconnected } from "@evener/appwire-client";
+import type { ActivityJob, ActivityTree, ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
+import {
+  buildEntityView,
+  type EntityView,
+  makeTranscriptDisplayConfig,
+  projectThread,
+  WarningCodeMCPReconnected,
+} from "@evener/appwire-client";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
+import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { readModuleCss, topRuleBlock } from "../../../../styles/cssBlock";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
+import "../../index";
 import { TurnBlock } from "../TurnBlockTestUtils";
 import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
 import { itemRendererFor } from "../types";
@@ -13,6 +21,7 @@ import styles from "./systemnoticeitem.module.css";
 
 afterEach(() => {
   cleanup();
+  resetWorkspaceStoreForTests();
   resetDisclosureStoreForTests();
 });
 
@@ -634,7 +643,7 @@ test("a clean quiet_yield notice renders in agent-message prose tokens with no d
   const quiet = item("qy1", { eventKind: "quiet_yield", text: "quiet-line-sentinel" });
   const { container } = renderTurnTools(turnWith([quiet]));
   const quietLine = screen.getByTestId("system-notice-line");
-  expect(quietLine.textContent).toBe("quiet-line-sentinel");
+  expect(quietLine.textContent?.trim()).toBe("quiet-line-sentinel");
   expect(quietLine.className).toBe(styles.quietYield);
   expect(quietLine.className).not.toBe(styles.line);
   expect(quietLine.getAttribute("data-message-body")).toBe("");
@@ -696,6 +705,112 @@ test("a quiet_yield notice arriving after the Full baseline is active starts col
   const disclosure = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
   expect(disclosure.open).toBe(false);
   expect(screen.queryByTestId("system-notice-quiet-yield-body")).toBeNull();
+
+  const summary = disclosure.querySelector(":scope > summary");
+  if (!summary) throw new Error("missing summary");
+  fireEvent.click(summary);
+  expect(disclosure.open).toBe(true);
+});
+
+// --- quiet_yield lines render as Markdown ----------------------------------
+// The quiet-wait sentence an agent writes names the jobs it is waiting for as
+// Markdown links; the line must show the labels and open the jobs in-app.
+
+const OWNER = "02wMz5TxvEMoJEDTDGOTil";
+const QUIET_JOB_A = `job_${OWNER}_000000000123`;
+const QUIET_JOB_B = `job_${OWNER}_000000000124`;
+const quietThread = { ref: `local:${OWNER}`, cwd: "/workspace/project" } as ThreadModel;
+const QUIET_WAIT = `Waiting quietly for [n=5 shootout](${QUIET_JOB_A}) and [n=5 TB 2.1](${QUIET_JOB_B}) to finish.`;
+
+function quietEntities(): ReadonlyMap<string, EntityView> {
+  const job = (jobId: string, description: string): ActivityJob => ({
+    jobId,
+    ownerSessionId: OWNER,
+    ownerRef: quietThread.ref,
+    type: "shell",
+    status: "running",
+    terminal: false,
+    background: true,
+    hasOutput: false,
+    description,
+    command: "sleep 1",
+    startedAt: "2026-09-13T20:00:00Z",
+    outputBytes: 0,
+  });
+  const tree: ActivityTree = {
+    revision: 1,
+    root: {
+      kind: "session",
+      sessionId: OWNER,
+      ref: quietThread.ref,
+      label: "root",
+      aggregate: "running",
+      counts: { active: 2, failed: 0, completed: 0, complete: true },
+      entries: [
+        { kind: "shell", job: job(QUIET_JOB_A, "shootout") },
+        { kind: "shell", job: job(QUIET_JOB_B, "TB 2.1") },
+      ],
+      branch: {},
+    },
+  };
+  return buildEntityView({ sessionRef: quietThread.ref, tree, turns: [], stale: false, ended: false });
+}
+
+function renderQuietYield(text: string, extra: Partial<ItemModel> = {}) {
+  const quiet = item("qy_links", { eventKind: "quiet_yield", text, ...extra });
+  return render(
+    <TranscriptRenderProvider
+      config={toolsConfig}
+      surface="readOnly"
+      disclosureScope="sni:quiet-links"
+      sessionRef={quietThread.ref}
+      thread={quietThread}
+      sourcePaneId="pane_fixture"
+      entities={quietEntities()}
+    >
+      <TurnBlock turn={turnWith([quiet])} sessionRef={quietThread.ref} thread={quietThread} />
+    </TranscriptRenderProvider>,
+  );
+}
+
+function quietTranscripts() {
+  return workspaceStore.getState().panes.filter((pane) => pane.type === "transcript");
+}
+
+test("a standalone quiet_yield line renders its Markdown links and opens the job", () => {
+  renderQuietYield(QUIET_WAIT);
+  const line = screen.getByTestId("system-notice-line");
+  expect(line.textContent).not.toContain("job_");
+  expect(screen.getByRole("link", { name: "n=5 shootout" }).getAttribute("href")).toBe(QUIET_JOB_A);
+
+  fireEvent.click(screen.getByRole("link", { name: "n=5 shootout" }));
+  expect(quietTranscripts()).toMatchObject([{ params: { ref: `job:${QUIET_JOB_A}`, parentRef: quietThread.ref } }]);
+});
+
+test("a quiet_yield summary link opens the job without toggling the disclosure", () => {
+  renderQuietYield(QUIET_WAIT, { raw: { commentary: "Still watching." } });
+  const disclosure = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
+  const summary = disclosure.querySelector(":scope > summary");
+  if (!summary) throw new Error("missing summary");
+  expect(summary.textContent).not.toContain("job_");
+
+  fireEvent.click(screen.getByRole("link", { name: "n=5 TB 2.1" }));
+  expect(disclosure.open).toBe(false);
+  expect(quietTranscripts()).toMatchObject([{ params: { ref: `job:${QUIET_JOB_B}`, parentRef: quietThread.ref } }]);
+});
+
+test("an HTTPS link in a quiet_yield summary keeps normal navigation without toggling the disclosure", () => {
+  renderQuietYield("Waiting on [release notes](https://example.com/notes) before continuing.", {
+    raw: { commentary: "Companion note." },
+  });
+  const disclosure = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
+  const link = screen.getByRole("link", { name: "release notes" });
+  expect(link.getAttribute("href")).toBe("https://example.com/notes");
+
+  const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+  fireEvent(link, click);
+  expect(click.defaultPrevented).toBe(false);
+  expect(disclosure.open).toBe(false);
 
   const summary = disclosure.querySelector(":scope > summary");
   if (!summary) throw new Error("missing summary");

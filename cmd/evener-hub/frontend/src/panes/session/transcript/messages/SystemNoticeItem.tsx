@@ -52,6 +52,7 @@ import type { MemberAnchorAttributes } from "../ToolRunGroup";
 import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
 import { FAILURE_FALLBACK_LABEL, failureText } from "../turnFailure";
 import { type ItemRenderProps, registerItemRenderer } from "../types";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { MemoryContextDisclosure } from "./MemoryContextItem";
 import { MessageTimestamp } from "./MessageTimestamp";
 import { pctLabel, roundTimingsHeadline, roundTimingsSummary } from "./roundTimingsView";
@@ -278,7 +279,7 @@ function QuietYieldLine({ item, sessionRef }: { item: ItemModel; sessionRef?: st
   if (!words.rendersMarkdown) {
     return (
       <div className={CLASS.quietYield} data-testid="system-notice-line" data-message-body="">
-        {summary}
+        <AgentMarkdown source={summary} />
       </div>
     );
   }
@@ -289,10 +290,14 @@ function QuietYieldLine({ item, sessionRef }: { item: ItemModel; sessionRef?: st
       defaultOpen={false}
       ignoreBaseline
       data-testid="system-notice-quiet-yield"
-      summary={<span className={CLASS.quietYieldSummary}>{summary}</span>}
+      summary={
+        <span className={CLASS.quietYieldSummary}>
+          <AgentMarkdown source={summary} />
+        </span>
+      }
     >
       <div className={CLASS.scaffoldBody} data-testid="system-notice-quiet-yield-body" data-message-body="">
-        <Markdown source={words.text} />
+        <AgentMarkdown source={words.text} />
       </div>
     </Disclosure>
   );
