@@ -53,6 +53,7 @@ function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
     model: "claude",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: null,

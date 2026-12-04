@@ -56,6 +56,7 @@ function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
     model: "anthropic/claude-sonnet-4-5",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: null,
