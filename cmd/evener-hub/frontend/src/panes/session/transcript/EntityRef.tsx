@@ -2,6 +2,7 @@ import {
   activityDelegateState,
   compactDuration,
   delegateModel,
+  type EntityLinkTarget,
   type EntityView,
   entityKindOf,
   entityOpenTarget,
@@ -16,7 +17,9 @@ import {
   stableDelegateDisplayStatus,
   watchTriggerPhrases,
 } from "@evener/appwire-client";
-import type { ReactNode } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
+import { tasksPanelStore } from "../../../stores/tasksPanel";
 import {
   useDelegateLookupDemand,
   useEntityOwnerRef,
@@ -24,8 +27,10 @@ import {
   useEntityViews,
 } from "../../../transcriptDisplay/entityViews";
 import { Eyebrow, HoverCard, OpenButton, PropertyList, type PropertyListRow } from "../../../widgets";
+import { setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
+import { taskDisclosureId } from "../chrome/TasksPanel";
 import styles from "./entityref.module.css";
 import { openTranscript } from "./openTranscript";
 import { classifyJobStatus } from "./tools/subagentModuleStore";
@@ -267,6 +272,92 @@ function EntityCard({ view }: { view: EntityView }) {
   if (view.kind === "job") return <JobCard view={view} live={live} />;
   if (view.kind === "delegate") return <DelegateCard view={view} live={live} />;
   return <WatchCard view={view} />;
+}
+
+export interface EntityLinkProps {
+  target: EntityLinkTarget;
+  href: string;
+  ownerRef: string;
+  sourcePaneId?: string;
+  children: ReactNode;
+}
+
+function resolveEntityLink(
+  entities: ReadonlyMap<string, EntityView> | undefined,
+  target: EntityLinkTarget,
+  ownerRef: string,
+): EntityView | undefined {
+  if (!entities) return undefined;
+  if (target.kind === "job" || target.kind === "watch")
+    return findEntityView(entities, target.kind, target.id, ownerRef);
+  if (target.kind === "agent") return findEntityView(entities, "delegate", target.id, ownerRef);
+  return undefined;
+}
+
+/** A Markdown link that navigates in-app on a plain primary click and never
+ * lets the browser follow its scheme. */
+export function EntityLink({ target, href, ownerRef, sourcePaneId, children }: EntityLinkProps) {
+  const entities = useEntityViews();
+  const contextRef = useEntityOwnerRef();
+  const routingRef = useEntityRoutingRef();
+  const effectiveOwner = contextRef ?? ownerRef;
+  const scopeRef = routingRef ?? ownerRef;
+  const resolved = resolveEntityLink(entities, target, effectiveOwner);
+  useDelegateLookupDemand(target.kind === "agent" && Boolean(entities && effectiveOwner) && resolved === undefined);
+  // The opened entity may name the routed pane's context as its parent; keep
+  // Back on the pane the reader came from.
+  const routeParent = (parentRef: string | undefined) =>
+    routingRef && contextRef && parentRef === contextRef ? routingRef : parentRef;
+  const openTarget = resolved ? entityOpenTarget(resolved) : undefined;
+  const activate = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (target.kind === "task") {
+      const disclosureId = taskDisclosureId(scopeRef, target.id);
+      const task = tasksPanelStore
+        .getState()
+        .entries.get(scopeRef)
+        ?.rows?.find((row) => row.id === target.id);
+      setDisclosureOpen(disclosureId, true);
+      if (task?.status === "done" || task?.status === "cancelled") {
+        setDisclosureOpen(`${scopeRef}\0settled-group`, true);
+      }
+      activitySidebarStore.getState().setCategoryView(scopeRef, "tasks", { anchor: { id: disclosureId, offset: 0 } });
+      activitySidebarStore.getState().openFor(scopeRef, "tasks", event.currentTarget, sourcePaneId);
+    } else if (target.kind === "session") {
+      openTranscript(target.ref, scopeRef);
+    } else if (target.kind === "watch" || (target.kind === "agent" && !openTarget)) {
+      const category = target.kind === "watch" ? "watches" : "agents";
+      activitySidebarStore.getState().openFor(scopeRef, category, event.currentTarget, sourcePaneId);
+    } else {
+      const entity = openTarget ?? { ref: `job:${target.id}`, parentRef: effectiveOwner };
+      openTranscript(entity.ref, routeParent(entity.parentRef));
+    }
+  };
+  const anchor = (describedBy?: string) => (
+    <a
+      href={href}
+      data-entity-link={target.kind}
+      aria-describedby={describedBy}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+          activate(event);
+        }
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {children}
+    </a>
+  );
+  return resolved ? (
+    <HoverCard label={<EntityCard view={resolved} />}>{({ describedBy }) => anchor(describedBy)}</HoverCard>
+  ) : (
+    anchor()
+  );
 }
 
 export function EntityRef({ view, id, ownerRef, kind, display, triggerOnly, embedded }: EntityRefProps) {

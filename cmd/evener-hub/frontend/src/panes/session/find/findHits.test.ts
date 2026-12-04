@@ -1307,3 +1307,23 @@ test("an ordinary intent row is searchable from its outline, while a delegate br
   // nothing Find searches. The delegate's brief can live in omitted arguments.
   expect(unsearchedBodyItems([group], COLLAPSED_INTENT).map((pending) => pending.itemId)).toEqual(["c2"]);
 });
+
+// A quiet-wait line paints Markdown links as their labels, so Find must search
+// the words a reader sees, never the raw destination syntax behind them.
+test("a quiet_yield line's Markdown links are searched by their labels, not their targets", () => {
+  const job = "job_02wMz5TxvEMoJEDTDGOTil_000000000123";
+  const rows = projectedRows([
+    {
+      id: "qy_links",
+      turnId: "turn_1",
+      type: "systemMessage",
+      text: `Waiting quietly for [n=5 shootout](${job}) to finish.`,
+      eventKind: "quiet_yield",
+      status: "completed",
+    } as ItemModel,
+  ]);
+  expect(findHits(rows, "n=5 shootout", { config: TOOLS }).map((hit) => hit.key)).toEqual(["qy_links"]);
+  expect(findHits(rows, job, { config: TOOLS })).toEqual([]);
+  // The Markdown syntax itself is not on screen either.
+  expect(findHits(rows, "](", { config: TOOLS })).toEqual([]);
+});

@@ -920,6 +920,21 @@ test("keeps a file: link destination instead of leaving a bare anchor", () => {
   expect(link.getAttribute("rel")).toBe("noopener noreferrer");
 });
 
+// Entity destinations survive sanitization so the transcript can resolve them
+// in-app; they must not keep the new-tab behavior a web link gets.
+test.each([
+  ["job", "job:job_02wMz5TxvEMoJEDTDGOTil_000000000123"],
+  ["task", "task:12"],
+  ["agent", "agent:dlg_02wMz5TxvEMoJEDTDGOTil"],
+  ["session", "session:local:child"],
+])("keeps a %s: entity link destination without opening a new tab", (_scheme, href) => {
+  render(<Markdown source={`[go](${href})`} />);
+  const link = screen.getByRole("link", { name: "go" });
+  expect(link.getAttribute("href")).toBe(href);
+  expect(link.getAttribute("target")).toBeNull();
+  expect(link.getAttribute("rel")).toBeNull();
+});
+
 // The scheme list is DOMPurify's own default plus `file`, so a scheme the
 // library already allowed must keep working: matrix: is the one that was
 // dropped once when the list was copied by hand.
@@ -928,7 +943,7 @@ test("keeps a matrix: link, which DOMPurify's default already allowed", () => {
   expect(screen.getByRole("link", { name: "chat" }).getAttribute("href")).toBe("matrix:u/room?action=chat");
 });
 
-test.each(["vbscript:msgbox(1)", "data:text/html,<p>x</p>", "blob:https://x/y", "filex:/a"])(
+test.each(["vbscript:msgbox(1)", "data:text/html,<p>x</p>", "blob:https://x/y", "filex:/a", "jobx:/a", "taskx:/a"])(
   "still refuses the %s scheme",
   (href) => {
     render(<Markdown source={`[click me](${href})`} />);

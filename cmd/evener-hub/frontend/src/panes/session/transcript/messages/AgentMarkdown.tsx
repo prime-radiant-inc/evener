@@ -1,4 +1,4 @@
-import { isValidTranscriptRef } from "@evener/appwire-client";
+import { isEntityLinkScheme, isValidTranscriptRef, parseEntityLink } from "@evener/appwire-client";
 import { parseFileReference } from "@evener/appwire-client/docContent";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -8,6 +8,7 @@ import { MERMAID_DIAGRAM_ATTR } from "../../../../widgets/mermaid/markers";
 import { openDocBeside } from "../../../doc/openDoc";
 import { enhanceEntityText } from "../EntityText";
 import { type AnalysisCache, createAnalysisCache } from "./analysisCache";
+import { enhanceEntityLinks } from "./entityLinkDOM";
 import { enhanceFileReferences, resolveAnchorReference } from "./fileReferenceDOM";
 
 // A bare relative href the shared resolver accepts as a file link is the only
@@ -16,7 +17,12 @@ import { enhanceFileReferences, resolveAnchorReference } from "./fileReferenceDO
 // destination. parseFileReference classifies a relative link without the real
 // cwd, so every held href is one the replay resolves.
 function deferrableFileHref(href: string): boolean {
-  return !href.startsWith("/") && parseFileReference(href, "link", "/", undefined) !== undefined;
+  return (
+    parseEntityLink(href) === undefined &&
+    !isEntityLinkScheme(href) &&
+    !href.startsWith("/") &&
+    parseFileReference(href, "link", "/", undefined) !== undefined
+  );
 }
 
 /** Adds source-bound file actions to sanitized assistant prose without changing
@@ -72,6 +78,8 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
     const affordances: ReactNode[] = [];
     const slots: HTMLElement[] = [];
     const qualifiedRef = sessionRef?.includes(":") ? sessionRef : `local:${sessionRef ?? ""}`;
+    const validSessionRef = sessionRef && isValidTranscriptRef(qualifiedRef) ? sessionRef : undefined;
+    const entityLinksResult = enhanceEntityLinks(element, { ownerRef: validSessionRef, sourcePaneId });
     const ownerRef = sessionRef && sourcePaneId && isValidTranscriptRef(qualifiedRef) ? sessionRef : undefined;
     const paneID = ownerRef === undefined ? undefined : sourcePaneId;
     const context =
@@ -133,12 +141,13 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
     }
     const restoreFiles = context ? enhanceFileReferences(element, context, analysis) : () => {};
     const entityResult = enhanceEntityText(element, analysis);
-    setPortals([...affordances, ...entityResult.portals]);
+    setPortals([...entityLinksResult.portals, ...affordances, ...entityResult.portals]);
     return () => {
       removeClickHold();
       entityResult.cleanup();
       restoreFiles();
       for (const slot of slots) slot.remove();
+      entityLinksResult.cleanup();
     };
   }, [source, live, sessionRef, cwd, artifactsDir, scratchDir, sourcePaneId]);
 

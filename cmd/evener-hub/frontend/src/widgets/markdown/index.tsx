@@ -1,4 +1,4 @@
-import { fenceLanguage } from "@evener/appwire-client";
+import { fenceLanguage, isEntityLinkScheme } from "@evener/appwire-client";
 import DOMPurify from "dompurify";
 import type { RendererObject, Token, Tokens } from "marked";
 import { memo, type Ref, useMemo, useRef } from "react";
@@ -92,13 +92,15 @@ const renderer: RendererObject = {
   codespan({ text }: Tokens.Codespan) {
     return `<code class="${CLASS.inlineCode}"${longTokenAttr(text)}>${escapeHtml(text)}</code>`;
   },
-  // Every markdown-syntax link (including GFM autolinks) opens in a new
-  // tab without granting it `window.opener` access.
+  // Every markdown-syntax link (including GFM autolinks) opens in a new tab
+  // without granting it `window.opener` access - except an entity link, which
+  // the transcript resolves to in-app navigation.
   link({ href, title, tokens }: Tokens.Link) {
     const label = this.parser.parseInline(tokens);
     const labelText = plainTextFromTokens(tokens, href);
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-    return `<a href="${escapeHtml(href)}"${longTokenAttr(labelText)}${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const external = isEntityLinkScheme(href) ? "" : ' target="_blank" rel="noopener noreferrer"';
+    return `<a href="${escapeHtml(href)}"${longTokenAttr(labelText)}${titleAttr}${external}>${label}</a>`;
   },
   // Wraps GFM tables in a container and, for wide tables (5+ columns with body
   // rows), enables inline-size reflow with per-column plain-text data-label
@@ -223,26 +225,13 @@ const SANITIZE_CONFIG = {
   // author-supplied).
   // Authored HTML remains escaped by html(), not passed through here.
   ALLOWED_ATTR: ["href", "title", "target", "rel", "class", "align", "start", "data-label", "data-long-token"],
-  // DOMPurify's default scheme allowlist plus `file`. A file:// link is how an
-  // agent names a report it filed beside the session, and dropping the href
-  // leaves a bare anchor that looks like a link and goes nowhere. Keeping the
-  // destination is only half the job: the transcript's own anchor pass decides
-  // which file destinations the hub can actually open and turns those into
-  // document-pane requests. Everything absent here stays refused exactly as
-  // before - javascript:, data:, and every other scheme DOMPurify's default
-  // already rejected are still stripped, which the widget's own tests pin.
-  //
-  // The scheme is allowed for every consumer of this widget, but only the
-  // transcript's AgentMarkdown layer resolves it - the ask dock's question
-  // cards render through that same layer, so a report link in a question
-  // opens beside the answering surface. Elsewhere a file:// anchor is a
-  // destination the browser will not follow from an http(s) page, which is
-  // honest - it shows where the link goes - where a stripped href showed
-  // nothing. Scoping the scheme further needs a caller-supplied link policy
-  // on this widget, which the design system makes Jesse's call, not a local
-  // edit.
+  // DOMPurify's default scheme allowlist plus the destinations this app
+  // resolves itself: `file` and the entity schemes (job/task/agent/session),
+  // which the transcript's anchor pass turns into in-app navigation. The href
+  // must survive sanitization for that pass to see it; everything absent here
+  // stays refused exactly as before.
   ALLOWED_URI_REGEXP:
-    /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+    /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|file|job|task|agent|session):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
 };
 
 // One prose slice of a segmented message: the same parse+sanitize pipeline as
@@ -352,7 +341,7 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
   // DOMPurify.sanitize() re-checks the generated output against a fixed
   // allowlist as a second, independent layer. Its safe-URI-scheme filtering
   // for href/src still applies: SANITIZE_CONFIG widens that scheme list by
-  // exactly one entry, `file`, and refuses everything else it refused
+  // `file` and the entity schemes, and refuses everything else it refused
   // before. See this file's own comments above for the rest.
   if (!segmented) {
     // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized via DOMPurify + escaped renderer overrides, see above
