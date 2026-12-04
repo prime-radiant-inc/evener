@@ -580,9 +580,12 @@ export function useFindInSession({
     if (start === null || start.seek === "restore" || findNeedle(start.query) === "") return;
     const run = sweepEpoch.current;
     const anchorOrder = currentOrder;
+    const anchorItemId = start.item;
     // The reader can select a preview whose body the outline still holds
     // unread; that row sits at the anchor's own order and is the next body an
-    // Older step must read, so it stays a candidate.
+    // Older step must read, so it stays a candidate. Its own match is not a
+    // landing: the step asked for a strictly older match, so the read only
+    // verifies the preview the reader is on.
     const anchorUnread = anchorOrder !== undefined && pendingBodies.some((pending) => pending.order === anchorOrder);
     // A hit whose body is already searchable bounds the sweep: the reader
     // lands on it before any unread body beyond it is considered.
@@ -754,7 +757,10 @@ export function useFindInSession({
               return;
             }
             const hit = refreshed.find((candidateHit) => candidateHit.itemId === candidate.itemId);
-            if (hit !== undefined) {
+            // The anchor's own body only verifies the preview the reader is
+            // on: an Older step asked for a match before it, so the verified
+            // row is not a landing and the sweep keeps looking strictly older.
+            if (hit !== undefined && candidate.itemId !== anchorItemId) {
               land(hit, body);
               return;
             }
