@@ -613,9 +613,12 @@ function hasPrunedIdentityRows(model: ThreadModel | undefined): boolean {
   return model?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
 }
 
-function noticeFreeOverlay(overlay: ThreadModel["overlay"] | undefined): NonNullable<ThreadModel["overlay"]> {
+function filterOverlayNotices(
+  overlay: ThreadModel["overlay"] | undefined,
+  keepNotice: boolean,
+): NonNullable<ThreadModel["overlay"]> {
   return Object.fromEntries(
-    Object.entries(overlay ?? {}).filter(([, entry]) => entry?.kind !== "notice"),
+    Object.entries(overlay ?? {}).filter(([, entry]) => (entry?.kind === "notice") === keepNotice),
   ) as NonNullable<ThreadModel["overlay"]>;
 }
 
@@ -632,9 +635,9 @@ function mergeCachedOutline(
 ): ThreadModel {
   const cachedHistory = cached.history;
   if (cachedHistory === undefined) return current;
-  // Durable notices paint beside the live overlay the projection withheld:
-  // the cache's slots come first, and a live slot of the same key wins.
-  const overlay = { ...(cached.overlay ?? {}), ...(held ?? current.overlay ?? {}) };
+  // Durable notices paint first, then notices withheld during opening, while
+  // the latest live overlay always wins for active streaming slots.
+  const overlay = { ...(cached.overlay ?? {}), ...(held ?? {}), ...(current.overlay ?? {}) };
   if (current.history === undefined) return withDisplay(cached, cachedHistory, overlay);
   const cachedItems = new Map<string, HeldHistoryItem>();
   for (const turn of cachedHistory.turns) {
@@ -6785,7 +6788,19 @@ function handleNotification(n: AnyNotification): void {
     // outline; frames that land during the lookup keep their live bodies but
     // must not publish the held notices.
     if (heldBackgroundOverlays.has(ref)) {
-      const overlay = noticeFreeOverlay(displayed.overlay);
+      const held = heldBackgroundOverlays.get(ref);
+      if (held !== undefined) {
+        let nextHeld = held;
+        if (n.method === "overlay/reset") {
+          nextHeld = Object.fromEntries(
+            Object.entries(held).filter(([, entry]) => entry?.streamId !== n.params.streamId),
+          );
+        }
+        const newNotices = filterOverlayNotices(displayed.overlay, true);
+        if (Object.keys(newNotices).length > 0) nextHeld = { ...nextHeld, ...newNotices };
+        if (nextHeld !== held) heldBackgroundOverlays.set(ref, nextHeld);
+      }
+      const overlay = filterOverlayNotices(displayed.overlay, false);
       return displayed.history === undefined
         ? { ...displayed, overlay }
         : withDisplay(displayed, displayed.history, overlay);
@@ -8091,11 +8106,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         displayed !== undefined && count === 0 && hasOutlineSession(ref) && hasPrunedIdentityRows(displayed);
       let openingToken: number | undefined;
       if (pruned) {
-        heldBackgroundOverlays.set(ref, displayed.overlay ?? {});
+        heldBackgroundOverlays.set(ref, filterOverlayNotices(displayed.overlay, true));
+        const stripped = filterOverlayNotices(displayed.overlay, false);
         const shown =
           displayed.history === undefined
-            ? { ...displayed, overlay: noticeFreeOverlay(displayed.overlay) }
-            : withDisplay(displayed, displayed.history, noticeFreeOverlay(displayed.overlay));
+            ? { ...displayed, overlay: stripped }
+            : withDisplay(displayed, displayed.history, stripped);
         putThreadModel(ref, shown);
         openingToken = beginLocalOpening(ref);
       }
@@ -8137,7 +8153,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           if (held === undefined) return;
           heldBackgroundOverlays.delete(ref);
           const withheld = threadsStore.getState().threads.get(ref);
-          if (withheld?.history !== undefined) putThreadModel(ref, withDisplay(withheld, withheld.history, held));
+          if (withheld?.history !== undefined) {
+            putThreadModel(ref, withDisplay(withheld, withheld.history, { ...held, ...(withheld.overlay ?? {}) }));
+          }
         };
         // A claim superseded while the cache lookup ran no longer owns the
         // ref: the newer claim (or the release) restores the same durable

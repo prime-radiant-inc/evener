@@ -1945,7 +1945,7 @@ describe("outline review regressions", () => {
       },
     ];
     const readCalls: Array<{ heldSnapshot?: unknown }> = [];
-    connectOutlineClient((client) => {
+    const fake = connectOutlineClient((client) => {
       client.on("thread/read", (params) => {
         readCalls.push({ heldSnapshot: params.heldSnapshot });
         const resp = responseFixture({
@@ -1978,14 +1978,75 @@ describe("outline review regressions", () => {
         prunedModel?.history?.turns[0]?.items[0] && itemIsIdentityOnly(prunedModel.history.turns[0].items[0]),
       ).toBe(true);
 
-      // Returning to the live-confirmed background-pruned session restores from
-      // cache with zero wire reads while preserving live fields and cursors.
+      // Seed both a live streaming overlay and a notice before foreground open.
+      fake.emitNotification({
+        method: "overlay/upserted",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          item: {
+            key: "notice:bg",
+            kind: "notice",
+            turnId: "turn_2",
+            item: itemFixture({ id: "notice:bg", turnId: "turn_2", type: "systemMessage", text: "withheld notice" }),
+          },
+        },
+      });
+      fake.emitNotification({
+        method: "overlay/upserted",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          item: {
+            key: "stream:1:agentMessage",
+            kind: "stream",
+            turnId: "turn_2",
+            streamId: "1",
+            item: itemFixture({ id: "stream_1", turnId: "turn_2", text: "Hello" }),
+          },
+        },
+      });
+      await flushUntil(
+        () => threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello",
+        "streaming overlay applied",
+      );
+
+      // Returning to the live-confirmed background-pruned session while an
+      // overlay/delta arrives mid-lookup restores cached history with zero wire
+      // reads, keeps the latest streamed delta, and restores withheld notices.
+      const origGet = port.getSessionByRef.bind(port);
+      const lookupGate = deferred<Awaited<ReturnType<typeof origGet>>>();
+      let lookupStarted = false;
+      port.getSessionByRef = async () => {
+        lookupStarted = true;
+        port.getSessionByRef = origGet;
+        return lookupGate.promise;
+      };
       const readsBefore = readCalls.length;
-      await threadsStore.getState().ensureThread(REF);
+      const opening = threadsStore.getState().ensureThread(REF);
+      await flushUntil(() => lookupStarted, "pruned cache lookup started");
+      fake.emitNotification({
+        method: "overlay/delta",
+        params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: " world" },
+      });
+      lookupGate.resolve(await origGet(HUB, REF));
+      await opening;
       expect(readCalls).toHaveLength(readsBefore);
       const restored = threadsStore.getState().threads.get(REF);
-      expect(restored?.turns[0]?.items[0]?.text).toBe("long session row");
-      expect(restored?.turns[0]?.items[0] && itemIsIdentityOnly(restored.turns[0].items[0])).toBe(false);
+      const restoredLong = restored?.turns[0]?.items.find((item) => item.id === "item_long");
+      expect(restoredLong?.text).toBe("long session row");
+      expect(restoredLong && itemIsIdentityOnly(restoredLong)).toBe(false);
+      expect(restored?.overlay?.["stream:1:agentMessage"]?.item.text).toBe("Hello world");
+      expect(restored?.overlay?.["notice:bg"]?.item.id).toBe("notice:bg");
+      fake.emitNotification({
+        method: "overlay/delta",
+        params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: "!" },
+      });
+      await flushUntil(
+        () =>
+          threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello world!",
+        "post-restore overlay delta",
+      );
       expect(restored?.olderCursor).toBe("older-cursor-1");
       expect(restored?.olderFrontier).toBe("older-cursor-1");
       expect(restored?.skills).toEqual(skills);
