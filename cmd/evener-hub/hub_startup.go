@@ -162,7 +162,13 @@ type hubRuntime struct {
 	boundAddr         string
 	pluginRoot        string
 
-	roster           *hubcore.Roster
+	roster *hubcore.Roster
+	// liveSessions is the durable live-set behind the opt-in
+	// resume_killed_sessions_on_boot: while the knob is on, the hub records
+	// the sessions it believes live, so a boot can tell a daemon that died
+	// with the previous hub instance from one that crashed long before it.
+	// Nil while the knob is off; every use is nil-tolerant.
+	liveSessions     *hubcore.LiveSessionsStore
 	past             *hubcore.PastIndex
 	archive          *hubcore.ArchiveStore
 	favorite         *hubcore.FavoriteStore
@@ -382,6 +388,11 @@ func (r *hubRuntime) openStores() (func(), error) {
 
 	prober := &hubcore.StatusProber{Timeout: r.deps.rosterProbeTimeout}
 	r.roster = hubcore.NewRoster(r.runDir, prober)
+	// The live-set for the opt-in boot resume is tracked only while the knob
+	// is on; a nil store makes the maintenance hook and the boot sweep no-ops.
+	if cfg.ResumeKilledSessionsOnBoot {
+		r.liveSessions = hubcore.NewLiveSessionsStore(r.hubStateRoot)
+	}
 
 	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, r.pastIndexDB)
 	if _, err := r.past.Rebuild(); err != nil {
@@ -864,6 +875,7 @@ func (r *hubRuntime) wireNavigationInvalidation(web *WebServer) {
 		r.pokeAttentionWatcher()
 		observeSessionCredentials()
 		reconcileSessionTools(web.sources)
+		r.maintainLiveSessions()
 	})
 	r.archive.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
 	r.favorite.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
@@ -889,6 +901,19 @@ func (r *hubRuntime) wireNavigationInvalidation(web *WebServer) {
 	// A seen mark changes live rows' unseen flag; a mark committed by any
 	// writer, the RPC or a session deletion's scrub, invalidates navigation.
 	r.sessionSeen.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{}) })
+}
+
+// maintainLiveSessions records the hub's current live-set after every roster
+// change, so the next boot can tell a daemon that died with this hub instance
+// from one that crashed long before it. A nil store (knob off) is a no-op, so
+// the roster hook carries no branch.
+func (r *hubRuntime) maintainLiveSessions() {
+	if r.liveSessions == nil {
+		return
+	}
+	if err := r.liveSessions.Replace(hubcore.LiveSessionRows(r.roster.List())); err != nil {
+		r.logf("record live sessions for boot resume: %v", err)
+	}
 }
 
 // startBackground starts the hub's lifecycle: signal handling and every
@@ -926,6 +951,18 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// an empty roster (the "flash of no sessions" right after a restart). Probes
 	// run concurrently, so this is bounded by ~one probe timeout regardless of
 	// how many daemons are live.
+	//
+	// The boot resume sweep reads the live-set first: this refresh is the
+	// first publication whose roster-change hook rewrites it, and the sweep
+	// must see the set exactly as the previous hub instance left it.
+	var bootResumeRows []hubcore.LiveSessionRow
+	if r.liveSessions != nil {
+		rows, err := r.liveSessions.Snapshot()
+		if err != nil {
+			r.logf("boot resume skipped; the live-set could not be read: %v", err)
+		}
+		bootResumeRows = rows
+	}
 	roster.Refresh()
 	// With live daemons known, catch up on archived sessions' scratch: ones that
 	// aged into the archive and ones whose daemon exited while the hub was down.
@@ -936,6 +973,13 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// listing to leave. Sweep the roster's crashed entries once for background
 	// job process groups that outlived their daemon (#4843).
 	goBackground(func() { reapCrashedSessionJobs(roster.List(), sessionStillLive(roster), web.cfg.ReapSessionJobs) })
+	// The opt-in boot resume (#8290): resume the sessions whose daemons died
+	// with the previous hub instance, through the same automatic resume path a
+	// user mutation's retry uses, so that path's fences govern these resumes
+	// too. A nil store (knob off) launches nothing.
+	if r.liveSessions != nil {
+		goBackground(func() { resumeKilledBootSessions(ctx, web.cfg, web.sources, bootResumeRows, r.logf) })
+	}
 	// Start the resettable navigation scheduler only after the initial roster
 	// seed, so its first capture cannot publish a transient empty generation.
 	goBackground(func() { web.navigation.Start(ctx) })
