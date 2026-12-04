@@ -836,6 +836,36 @@ test("a restored artifacts document stays pending while the thread is a cached s
   expect(screen.queryByTestId("empty-state")).toBeNull();
 });
 
+test.each([
+  ["artifacts", { root: "artifacts" as const, artifactTarget: "/state/a/sessions/s1/artifacts/report.md" }],
+  ["scratch", { root: "scratch" as const, scratchTarget: "/state/a/sessions/s1/scratch/notes.md" }],
+])("a restored %s document stays pending while the thread is an unconfirmed cached preview", async (_kind, target) => {
+  client.on("thread/read", () => new Promise(() => {}));
+  await act(async () => {
+    threadsStore.setState((state) => ({
+      threads: new Map(state.threads).set(ref, {
+        ...hydrateThreadForTest(cwd),
+        status: { type: "" },
+      }),
+    }));
+  });
+  respond("not read");
+  workspaceStore.getState().openPane("doc", {
+    session: ref,
+    path: "report.md",
+    ...target,
+    kind: "file",
+  });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected a document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+});
+
 // hydrateThreadForTest builds the model a cached shell publishes: no
 // artifacts root, and nothing authoritative behind it yet.
 function hydrateThreadForTest(at: string): ThreadModel {

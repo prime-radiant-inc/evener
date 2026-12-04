@@ -283,10 +283,12 @@ export default function DocPane({ params, paneId, focused }: PaneProps<DocParams
   const cwd = thread?.cwd;
   const artifactsDir = thread?.artifactsDir;
   const scratchDir = thread?.scratchDir;
-  // A cached shell publishes before its authoritative read, and a shell carries
-  // no artifacts root yet. A missing root proves nothing until that read
-  // lands, so the pane stays pending rather than declaring the file gone.
-  const shellOnly = useThreadsStore((state) => state.cacheLifetimes.get(params.session)?.shell === true);
+  // A cached shell or unconfirmed pre-ready cached outline preview (status.type === "")
+  // publishes before its authoritative read and carries no artifacts/scratch root yet.
+  // A missing root proves nothing until that read lands, so the pane stays pending
+  // rather than declaring the file gone.
+  const shellOnly =
+    useThreadsStore((state) => state.cacheLifetimes.get(params.session)?.shell === true) || thread?.status.type === "";
 
   useThreadClaim(params.session);
 

@@ -14,6 +14,6 @@ export function LinksTab({ scope, now }: { scope: ActivityScope; now: number }) 
     if (focused && matches(focused)) return focused.id;
     return state.panes.find(matches)?.id;
   });
-  if (!model) return <Skeleton lines={2} />;
+  if (!model || model.status.type === "") return <Skeleton lines={2} />;
   return <SessionLinksSection sessionRef={scope.leaf.ref} model={model} sourcePaneId={sourcePaneId} now={now} />;
 }
