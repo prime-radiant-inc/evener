@@ -384,19 +384,109 @@ func TestAwaitAnswerRestoreBackwardWalk(t *testing.T) {
 
 func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 	t.Parallel()
-	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
-	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
-	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
+	dir := t.TempDir()
+	const quietWakes = 6
+	steps := []func(llm.Request) llm.Response{
+		// Two earlier exchanges so /compact has foldable history before the pause.
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("setup step 1") },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("setup step 2") },
+		awaitAnswerCall("await"),
+	}
+	for i := range quietWakes {
+		id := fmt.Sprintf("quiet-%d", i)
+		steps = append(steps, func(llm.Request) llm.Response {
+			return quietYieldResponse(id, `{"message":"background check complete; still waiting","next":"log_quietly_and_end_turn"}`)
+		})
+	}
+	// Scripted response for /compact's summarization request.
+	steps = append(steps, func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nPaused waiting on database choice.\n[END SUMMARY]")}
+	})
+	adapter := newFakeAdapter("openai", steps...)
+	s := newSession(t, withAdapter(adapter), withStateDir(dir))
+	s.contextMgr.PreserveRecentTurns = 4
+
+	ctx := tripwireCtx(t)
+	if _, err := s.ProcessInput(ctx, "setup 1", nil); err != nil {
+		t.Fatalf("setup 1: %v", err)
+	}
+	if _, err := s.ProcessInput(ctx, "setup 2", nil); err != nil {
+		t.Fatalf("setup 2: %v", err)
+	}
+	if _, err := s.ProcessInput(ctx, "which database?", nil); err != nil {
+		t.Fatalf("await ProcessInput: %v", err)
 	}
 	requireAwaiting(t, s)
 
-	if err := s.Compact(tripwireCtx(t)); err != nil {
+	var awaitTurnID string
+	for _, turn := range transcriptTurnsOf(t, s) {
+		if turn.Kind == schema.TurnCommunicate && turn.Communicate != nil && turn.Communicate.AwaitAnswer {
+			awaitTurnID = turn.TurnID
+		}
+	}
+	if awaitTurnID == "" {
+		t.Fatal("no awaiting TurnCommunicate recorded before compaction")
+	}
+
+	// Move the original paused turn well past PreserveRecentTurns = 4.
+	for i := range quietWakes {
+		enqueueCompletedJobNotification(t, s, fmt.Sprintf("job-quiet-%d", i))
+		if _, err := s.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("quiet wake %d: %v", i, err)
+		}
+		requireAwaiting(t, s)
+	}
+
+	if err := s.Compact(ctx); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
 	requireAwaiting(t, s)
-	if len(s.pendingAnswerTurnIDs()) == 0 {
-		t.Fatalf("compaction dropped the paused turn identity")
+
+	// Confirm a real compaction record landed in the transcript.
+	compactionRecords := 0
+	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+		if entry.Turn.Kind == schema.TurnSummary || entry.Turn.Kind == schema.TurnCheckpoint {
+			compactionRecords++
+		}
+	}
+	if compactionRecords == 0 {
+		t.Fatal("Compact wrote no TurnSummary/TurnCheckpoint record; compaction retention path was not exercised")
+	}
+
+	// Reopen from disk after compaction: the session must still await a reply
+	// and link the next user answer to the original paused turn.
+	meta := s.Meta()
+	s.Close()
+
+	restoredAdapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("using postgres")
+	})
+	c := llm.NewClient()
+	c.Register(restoredAdapter)
+	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta after compaction: %v", err)
+	}
+	defer restored.Close()
+	requireAwaiting(t, restored)
+	if !slices.Contains(restored.pendingAnswerTurnIDs(), awaitTurnID) {
+		t.Fatalf("restored pendingAnswerTurnIDs = %v, want original paused turn %q", restored.pendingAnswerTurnIDs(), awaitTurnID)
+	}
+
+	if _, err := restored.ProcessInput(ctx, "use postgres", nil); err != nil {
+		t.Fatalf("answer after compacted restore: %v", err)
+	}
+	if restored.AwaitingAnswer() || restored.State() != SessionIdle {
+		t.Fatalf("after answering compacted restore: awaiting=%v state=%q, want cleared and idle", restored.AwaitingAnswer(), restored.State())
+	}
+	var answerTurn schema.Turn
+	for _, turn := range transcriptTurnsOf(t, restored) {
+		if turn.Kind == schema.TurnUserInput && strings.Contains(turn.Message.Text(), "use postgres") {
+			answerTurn = turn
+		}
+	}
+	if !slices.Contains(answerTurn.AnswerToTurnIDs, awaitTurnID) {
+		t.Fatalf("post-compaction AnswerToTurnIDs = %v, want original paused turn %q", answerTurn.AnswerToTurnIDs, awaitTurnID)
 	}
 }
 
@@ -906,5 +996,69 @@ func TestAwaitAnswerRestorePreservesStopBlockedQuietWake(t *testing.T) {
 		if restored.AwaitingAnswer() || restored.State() != SessionIdle {
 			t.Fatalf("restored after approved end_turn: awaiting=%v state=%q, want cleared and idle", restored.AwaitingAnswer(), restored.State())
 		}
+	})
+}
+
+func TestAwaitAnswerGoalContinuationClearsOnRestore(t *testing.T) {
+	t.Parallel()
+	t.Run("goal continuation yielding quietly keeps wait cleared on restore", func(t *testing.T) {
+		t.Parallel()
+		s, dir := newAskStateSession(t,
+			awaitAnswerCall("await"),
+			func(llm.Request) llm.Response {
+				return quietYieldResponse("quiet-goal", `{"message":"waiting on migration job","next":"log_quietly_and_end_turn"}`)
+			},
+		)
+		wireKickAndNotify(s)
+		seedRunningBackgroundJob(t, s, "job-migration")
+		seedProgressWatch(t, s, "job-migration")
+		ctx := tripwireCtx(t)
+		if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		requireAwaiting(t, s)
+
+		if _, err := s.SetGoal(ctx, "finish the migration"); err != nil {
+			t.Fatalf("SetGoal: %v", err)
+		}
+		if _, err := s.ProcessInputKind(ctx, "continue migration", nil, EntryContinuation); err != nil {
+			t.Fatalf("goal continuation: %v", err)
+		}
+		if s.AwaitingAnswer() || s.State() != SessionIdle {
+			t.Fatalf("live after quiet goal continuation: awaiting=%v state=%q, want cleared and idle", s.AwaitingAnswer(), s.State())
+		}
+
+		meta := s.Meta()
+		s.Close()
+		restored := restoreAskSession(t, meta, dir)
+		if restored.AwaitingAnswer() || restored.State() != SessionIdle {
+			t.Fatalf("restored after quiet goal continuation: awaiting=%v state=%q, want cleared and idle", restored.AwaitingAnswer(), restored.State())
+		}
+	})
+
+	t.Run("newer send_and_await_answer after goal continuation still restores awaiting", func(t *testing.T) {
+		t.Parallel()
+		s, dir := newAskStateSession(t,
+			awaitAnswerCall("await-old"),
+			awaitAnswerCall("await-new"),
+		)
+		ctx := tripwireCtx(t)
+		if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		requireAwaiting(t, s)
+
+		if _, err := s.SetGoal(ctx, "finish the migration"); err != nil {
+			t.Fatalf("SetGoal: %v", err)
+		}
+		if _, err := s.ProcessInputKind(ctx, "continue migration", nil, EntryContinuation); err != nil {
+			t.Fatalf("goal continuation: %v", err)
+		}
+		requireAwaiting(t, s)
+
+		meta := s.Meta()
+		s.Close()
+		restored := restoreAskSession(t, meta, dir)
+		requireAwaiting(t, restored)
 	})
 }

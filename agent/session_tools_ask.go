@@ -837,6 +837,14 @@ func deriveRestoredAwaitingAnswer(history []schema.Turn, resultToolName string, 
 			return false, ""
 		}
 		switch turn.Kind {
+		case schema.TurnSteering:
+			if turn.GoalContinuation != nil {
+				// A recorded goal continuation supersedes an older
+				// send_and_await_answer wait (matching SetGoal's live clear),
+				// while leaving pending ask_user questions and any newer
+				// send_and_await_answer intact.
+				return false, ""
+			}
 		case schema.TurnAssistant:
 			if turn.AcceptedReply {
 				return false, ""
