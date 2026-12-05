@@ -332,6 +332,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
       outlineBytes: meta.outlineBytes,
       bodyBytes: meta.bodyBytes,
       accessedAt: meta.accessedAt,
+      ...(meta.archived === undefined ? {} : { archived: meta.archived }),
     }));
     const bodies: IndexedEvictionBody[] = bodyRows.map((row) => ({
       key: row.cacheKey,
@@ -604,6 +605,28 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     } catch {
       // A deletion fault surfaces as a later miss; it must not throw into the UI.
     }
+  }
+
+  async setSessionArchived(hubScope: string, refs: readonly string[], archived: boolean): Promise<void> {
+    await this.#run(
+      [SESSION_REF_STORE, SESSION_META_STORE],
+      "readwrite",
+      TRANSCRIPT_CACHE_WRITE_DEADLINE_MS,
+      async (transaction, complete) => {
+        const refStore = transaction.objectStore(SESSION_REF_STORE);
+        const metaStore = transaction.objectStore(SESSION_META_STORE);
+        const cacheKeys = new Set<string>();
+        for (const ref of refs) {
+          const row = (await requestResult(refStore.get([hubScope, ref]))) as TranscriptSessionRefRow | undefined;
+          if (row !== undefined) cacheKeys.add(row.cacheKey);
+        }
+        for (const cacheKey of cacheKeys) {
+          const meta = (await requestResult(metaStore.get(cacheKey))) as CachedSessionMeta | undefined;
+          if (meta !== undefined && meta.archived !== archived) metaStore.put({ ...meta, archived });
+        }
+        await complete;
+      },
+    );
   }
 
   async clear(hubScope: string): Promise<{ committed: boolean; epoch: number }> {

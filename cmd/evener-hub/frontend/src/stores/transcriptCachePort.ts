@@ -79,6 +79,7 @@ export interface TranscriptCachePort {
     requestedRefs: readonly string[],
   ): Promise<CacheWriteOutcome>;
   deleteSessionsByRefs(hubScope: string, refs: readonly string[]): Promise<void>;
+  setSessionArchived?(hubScope: string, refs: readonly string[], archived: boolean): Promise<void>;
   clear(hubScope: string): Promise<{ committed: boolean; epoch: number }>;
   count(hubScope: string): Promise<number | undefined>;
   subscribeWrites(listener: () => void): () => void;
@@ -200,6 +201,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
         outlineBytes: session.meta.outlineBytes,
         bodyBytes: session.meta.bodyBytes,
         accessedAt: session.meta.accessedAt,
+        archived: session.meta.archived,
       });
       for (const row of session.bodies.values()) {
         bodies.push({
@@ -362,6 +364,20 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     }
     for (const key of keys) this.#deleteSession(key);
     this.#notify();
+  }
+
+  async setSessionArchived(hubScope: string, refs: readonly string[], archived: boolean): Promise<void> {
+    const cacheKeys = new Set<string>();
+    for (const ref of refs) {
+      const cacheKey = this.#refs.get(refKey(hubScope, ref));
+      if (cacheKey !== undefined) cacheKeys.add(cacheKey);
+    }
+    for (const cacheKey of cacheKeys) {
+      const session = this.#sessions.get(cacheKey);
+      if (session !== undefined && session.meta.archived !== archived) {
+        session.meta = { ...session.meta, archived };
+      }
+    }
   }
 
   async clear(hubScope: string): Promise<{ committed: boolean; epoch: number }> {

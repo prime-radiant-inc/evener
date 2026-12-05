@@ -422,6 +422,7 @@ export function settleOutlineWritesForTests(): Promise<void> {
 
 let suppressionReader: (ref: string) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
+let archivedReader: (ref: string) => boolean | undefined = () => undefined;
 
 function sharedAdmission(): EntryWriteAdmission {
   return outlineWriteAdmission();
@@ -435,6 +436,11 @@ export function getOutlineAdmissionSnapshotForTests(): EntryWriteAdmissionSnapsh
 /** Install the store's clear-suppression predicate. */
 export function setOutlineWriteSuppressionReader(reader: (ref: string) => boolean): void {
   suppressionReader = reader;
+}
+
+/** Install the navigation store's archive decision reader. */
+export function setOutlineArchivedReader(reader: (ref: string) => boolean | undefined): void {
+  archivedReader = reader;
 }
 
 /** Install the store's authoritative repair-read requester. */
@@ -614,6 +620,7 @@ function metaFor(
   oldest: ThreadItemPosition | undefined,
   header: CachedSessionMeta["cachedHeader"] = session.header,
 ): CachedSessionMeta {
+  const archived = archivedReader(session.ref);
   return {
     cacheKey: session.cacheKey,
     hubScope: session.hubScope,
@@ -635,6 +642,7 @@ function metaFor(
     ...(header === undefined ? {} : { cachedHeader: header }),
     savedAt: Date.now(),
     accessedAt: Date.now(),
+    ...(archived === undefined ? {} : { archived }),
     outlineBytes: 0,
     bodyBytes: 0,
   };
@@ -1527,6 +1535,15 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
   }
 }
 
+/** Marks cached outlines archived or unarchived; storage faults stay a miss. */
+export async function markOutlineCacheArchived(refs: readonly string[], archived: boolean): Promise<void> {
+  try {
+    await tryCurrentTranscriptCachePort()?.setSessionArchived?.(transcriptCacheHubScope(), refs, archived);
+  } catch {
+    // Archive state is display metadata; a cache fault must not fail the action.
+  }
+}
+
 /** Test-only: clears sessions, admission, port, and installed hooks. */
 export function resetOutlineTranscriptSyncForTests(): void {
   for (const session of sessions.values()) {
@@ -1541,6 +1558,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;
   suppressionReader = () => false;
+  archivedReader = () => undefined;
   portInstance?.close();
   portInstance = undefined;
 }

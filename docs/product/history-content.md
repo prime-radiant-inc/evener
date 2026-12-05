@@ -435,9 +435,12 @@ Two durable fences bound every write. A Clear for one hub bumps that hub's
 `refGenerations`. A writer reads the fence before it writes, and the port
 refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction. The default budget is 256 MiB with a
-30-day session TTL. One oversized write deletes exactly what it needs, never
-the active session's outline, and reports the resulting total so optional
-bodies that still do not fit are skipped.
+30-day session TTL. Unarchived sessions never expire on the TTL; archived
+sessions and their bodies go first under budget pressure, with archived bodies
+evicted before unarchived bodies and archived outlines before unarchived
+outlines. One oversized write deletes exactly what it needs, never the active
+session's outline, and reports the resulting total so optional bodies that
+still do not fit are skipped.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
 Opening a session paints the cached outline first: it reads the session by ref

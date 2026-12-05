@@ -232,6 +232,7 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
 
   const finalItems = [...items.values()].sort(compareOutlineRows);
   const finalTurns = [...turns.values()].sort((left, right) => left.turnId.localeCompare(right.turnId));
+  const archived = write.meta.archived ?? stored?.archived;
   const meta: CachedSessionMeta = {
     cacheKey,
     hubScope: write.hubScope,
@@ -248,6 +249,7 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
     cachedHeader: write.meta.cachedHeader ?? stored?.cachedHeader,
     savedAt: write.meta.savedAt,
     accessedAt: now,
+    ...(archived === undefined ? {} : { archived }),
     outlineBytes: outlineBytesOf(finalItems, finalTurns),
     bodyBytes: 0,
   };
@@ -258,6 +260,7 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
  * store with a composite identity can keep its own delete fields. */
 export interface EvictionSession<Key extends string = string> {
   readonly key: Key;
+  readonly archived?: boolean;
   readonly outlineBytes: number;
   readonly bodyBytes: number;
   readonly accessedAt: number;
@@ -315,7 +318,11 @@ export function planEviction<Key extends string, Session extends EvictionSession
   }
   const deleteSessions: Session[] = [];
   for (const [key, state] of states) {
-    if (key !== input.activeKey && input.now - state.session.accessedAt > input.ttlMs) {
+    if (
+      key !== input.activeKey &&
+      state.session.archived === true &&
+      input.now - state.session.accessedAt > input.ttlMs
+    ) {
       state.deleted = true;
       deleteSessions.push(state.session);
     }
@@ -326,6 +333,7 @@ export function planEviction<Key extends string, Session extends EvictionSession
   }
   const deleteBodies: Body[] = [];
   const replaced = new Set((input.replacedBodies ?? []).map((row) => JSON.stringify([row.key, row.transcriptKey])));
+  const archivedRank = (key: string): number => (states.get(key)?.session.archived === true ? 0 : 1);
   if (used + input.incomingBytes > input.maxBytes) {
     const bodies = input.bodies
       .filter(
@@ -336,6 +344,7 @@ export function planEviction<Key extends string, Session extends EvictionSession
         const rightActive = right.key === input.activeKey ? 1 : 0;
         return (
           leftActive - rightActive ||
+          archivedRank(left.key) - archivedRank(right.key) ||
           left.accessedAt - right.accessedAt ||
           left.key.localeCompare(right.key) ||
           left.transcriptKey.localeCompare(right.transcriptKey)
@@ -354,7 +363,10 @@ export function planEviction<Key extends string, Session extends EvictionSession
     const sessions = [...states]
       .filter(([key, state]) => !state.deleted && key !== input.activeKey)
       .sort(
-        (left, right) => left[1].session.accessedAt - right[1].session.accessedAt || left[0].localeCompare(right[0]),
+        (left, right) =>
+          archivedRank(left[0]) - archivedRank(right[0]) ||
+          left[1].session.accessedAt - right[1].session.accessedAt ||
+          left[0].localeCompare(right[0]),
       );
     for (const [, state] of sessions) {
       if (used + input.incomingBytes <= input.maxBytes) break;

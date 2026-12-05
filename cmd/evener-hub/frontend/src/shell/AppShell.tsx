@@ -26,8 +26,10 @@ import {
   selectNextSectionOffset,
   selectSectionCanDemand,
   selectSectionRemaining,
+  selectSessionSummary,
 } from "../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../stores/navigation/store";
+import { setOutlineArchivedReader } from "../stores/outlineTranscriptSync";
 import { syncSettingsHostToRoute } from "../stores/settingsHost";
 import { initTranscriptDisplay, transcriptDisplayStore, useTranscriptDisplayStore } from "../stores/transcriptDisplay";
 import { ActivitySidebar } from "./activitybar/ActivitySidebar";
@@ -140,6 +142,7 @@ export interface AppShellProps {
 }
 
 function startWorkspaceBackground() {
+  setOutlineArchivedReader((ref) => selectSessionSummary(ref, navigationStore.getState())?.archived);
   return startBackgroundTranscripts(navigationStore);
 }
 
