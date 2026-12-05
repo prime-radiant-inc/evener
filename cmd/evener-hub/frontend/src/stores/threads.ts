@@ -52,6 +52,7 @@ import {
   ErrorTranscriptHistoryFailed,
   errorText,
   frontierFromCursor,
+  historyFallback,
   hostRequest,
   hydrateThread,
   type InputAttachment,
@@ -4165,6 +4166,7 @@ async function readThreadHydration(
   // A poisoned cached open publishes nothing before its read, so a terminal
   // history failure still needs a model to carry the diagnostic.
   let failureFallbackModel: ThreadModel | undefined;
+  let poisonedOutline = false;
   // An outline peer can paint the fence-verified cached outline before the
   // network read answers. The read then names that cache as what it holds, so
   // the server can confirm or extend it instead of sending the whole window.
@@ -4185,7 +4187,7 @@ async function readThreadHydration(
       // the holes. Keep the session and its fence so this read's commit
       // replaces the bad row, but discard the held snapshot and fetch a full
       // window.
-      const poisonedOutline = outlineOpen?.model !== undefined && hasPrunedIdentityRows(outlineOpen.model);
+      poisonedOutline = outlineOpen?.model !== undefined && hasPrunedIdentityRows(outlineOpen.model);
       if (poisonedOutline || refreshDiscardsBase) {
         held = undefined;
         discardHeldHistory = true;
@@ -4337,6 +4339,12 @@ async function readThreadHydration(
   // watched read never asked for history: its absent cursor is not a
   // source-named end of older history (#5585).
   const frontier = includeTurns ? frontierFromCursor(response) : "unknown";
+  // A saved fallback window cannot erase the intact older rows a poisoned
+  // cached open still holds; only an authoritative window replaces them.
+  const fallbackBase =
+    (poisonedOutline || refreshDiscardsBase) && historyFallback(response)
+      ? (pending.baseModel ?? failureFallbackModel)
+      : undefined;
   const model =
     !discardHeldHistory && pending.baseModel?.history !== undefined
       ? tracked
@@ -4349,7 +4357,9 @@ async function readThreadHydration(
             threadsStore.getState().threads.get(ref),
           )
         : applyReadResponse(pending.baseModel, response, now, frontier)
-      : hydrateThread(response, ref, now, frontier);
+      : fallbackBase?.history !== undefined
+        ? applyReadResponse(fallbackBase, response, now, frontier)
+        : hydrateThread(response, ref, now, frontier);
   // The response cut retires buffered input from the legacy hydrator because
   // its snapshot is authoritative for that route. The entry repository also
   // receives this input, but only comparable versions may supersede the read:
@@ -4387,7 +4397,7 @@ async function readThreadHydration(
     response,
     fixtureNotifications,
     sourceBootGeneration,
-    ...(discardHeldHistory ? { discardHeldHistory: true } : {}),
+    ...(discardHeldHistory && fallbackBase === undefined ? { discardHeldHistory: true } : {}),
   };
 }
 

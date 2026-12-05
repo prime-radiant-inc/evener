@@ -460,6 +460,109 @@ describe("cached outline open", () => {
     releaseCachedThreadPreview(REF);
   });
 
+  it("keeps intact older cached rows when a poisoned repair read answers from the saved index", async () => {
+    const fence = await port.readFence(HUB, [REF]);
+    const cacheKey = outlineCacheKey(HUB, REF, INCARNATION);
+    const older = itemFixture({
+      id: "item_old",
+      turnId: "turn_0",
+      text: "older intact reply",
+      position: { entry: 1, item: 0 },
+    });
+    const poisoned = itemFixture({ id: "item_poisoned", turnId: "turn_1", position: { entry: 2, item: 0 } });
+    const write: OutlineCacheWrite = {
+      hubScope: HUB,
+      cacheKey,
+      mode: "replace",
+      fence,
+      sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength: 42 },
+      meta: metaFor(cacheKey, 42),
+      items: [
+        {
+          transcriptKey: "key_old",
+          position: { entry: 1, item: 0 },
+          version: 1,
+          item: {
+            ...wireItemToModel(older),
+            transcriptKey: "key_old",
+            position: { entry: 1, item: 0 },
+            version: 1,
+          },
+        },
+        {
+          transcriptKey: "key_poisoned",
+          position: { entry: 2, item: 0 },
+          version: 1,
+          textOmitted: true,
+          identityOnly: true,
+          item: {
+            ...wireItemToModel(poisoned),
+            transcriptKey: "key_poisoned",
+            position: { entry: 2, item: 0 },
+            version: 1,
+          },
+        },
+      ],
+      turns: [
+        { turnId: "turn_0", version: 1, metadata: {} as never },
+        { turnId: "turn_1", version: 1, metadata: {} as never },
+      ],
+    };
+    expect(await port.putOutline(write)).toBe("applied");
+
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    let authoritative = false;
+    connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        return responseFixture({
+          snapshot: { incarnation: INCARNATION, length: authoritative ? 43 : 42 },
+          turns: [
+            turnFixture("turn_2", [
+              itemFixture({
+                id: "item_new",
+                turnId: "turn_2",
+                text: "fallback latest",
+                position: { entry: 3, item: 0 },
+              }),
+            ]),
+          ],
+          response: (authoritative
+            ? { servedFrom: "live-daemon" }
+            : {
+                servedFrom: "saved-index",
+                fallbackReason: "live-read-failed",
+                bootGeneration: "daemonless",
+              }) as never,
+        });
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    expect(readCalls).toHaveLength(1);
+    expect(readCalls[0]?.heldSnapshot).toBeUndefined();
+    const shown = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(shown?.some((item) => item.text === "older intact reply")).toBe(true);
+    expect(shown?.some((item) => item.text === "fallback latest")).toBe(true);
+    expect(shown?.some((item) => itemIsIdentityOnly(item))).toBe(false);
+
+    authoritative = true;
+    await threadsStore.getState().refreshThread(REF);
+    const refreshed = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(refreshed?.some((item) => item.text === "fallback latest")).toBe(true);
+    await settleOutlineWritesForTests();
+    const stored = await port.getSessionByRef(HUB, REF);
+    expect(stored.session?.items.some((row) => row.identityOnly === true)).toBe(false);
+    expect(stored.session?.items.some((row) => row.item.text === "fallback latest")).toBe(true);
+    threadsStore.getState().releaseThread(REF);
+  });
+
   it("settles a poisoned cached open as failed when the repair read answers history-failed", async () => {
     await seedCachedOutline(port, 40, { textOmitted: true, identityOnly: true });
     const readCalls: Array<{ heldSnapshot?: unknown }> = [];
