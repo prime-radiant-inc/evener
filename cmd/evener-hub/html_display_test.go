@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -69,7 +70,19 @@ func TestHTMLDisplayRequiresRecordedOwnerSuccess(t *testing.T) {
 	if got := read(session, true).Code; got != 404 {
 		t.Fatalf("unrelated, failed or mismatched state granted read: %d", got)
 	}
+	srv, _ := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{Past: web.cfg.Past})
+	defer srv.Close()
+	params := appwire.HTMLDisplayReadParams{SessionID: session, DisplayID: d.DisplayID}
+	fetch := func() (appwire.HTMLDisplayReadResponse, error) {
+		return requestHubMethod[appwire.HTMLDisplayReadResponse](t, srv, appwire.MethodEvenerHTMLDisplayRead, params)
+	}
+	if _, err := fetch(); err == nil || sessionImageErrorInfo(t, err) != string(appwire.ErrorResourceNotFound) {
+		t.Fatalf("unrecorded owner RPC read: %v", err)
+	}
 	record("display_html", raw, false)
+	if out, err := fetch(); err != nil || out.DisplayID != d.DisplayID || string(out.Data) != source {
+		t.Fatalf("recorded owner RPC read: id=%q bytes=%d err=%v", out.DisplayID, len(out.Data), err)
+	}
 	if got := read(session, false); got.Code != 401 {
 		t.Fatalf("unauthenticated: %d", got.Code)
 	}
