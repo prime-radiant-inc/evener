@@ -4,10 +4,10 @@ Design for review. Jesse chose installation from Settings; vendor-owned sign-in 
 
 ## The screen
 
-Add **Harnesses** to **Settings → Agent setup**, next to Agents. Reuse the Settings host picker, section rows, status text and action buttons. On a narrow screen actions wrap under the harness name. No separate dashboard. Desktop and phone New Session keep their existing host and harness choices.
+Add **External harnesses** to **Settings → Agent setup**, next to Agents. Reuse the Settings host picker, section rows, status text and action buttons. On a narrow screen actions wrap under the harness name. No separate dashboard. Desktop and phone New Session keep their existing host and harness choices.
 
 ```text
-Harnesses                         Host: magic-kingdom ▾
+External harnesses                Host: magic-kingdom ▾
 OpenCode      Available in New Session       Check connection
 Pi            Installed, not offered         Enable
 Antigravity   Not installed                  Install and enable
