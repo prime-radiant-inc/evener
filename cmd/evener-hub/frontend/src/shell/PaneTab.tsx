@@ -42,7 +42,11 @@ export function PaneTab(props: IDockviewPanelHeaderProps<PanePanelParams>) {
   const approvalPending = useThreadsStore((s) =>
     ref === undefined ? false : (s.threads.get(ref)?.pendingEscalations.length ?? 0) > 0,
   );
-  const state = statusType === undefined ? undefined : cadenceStateFor(statusType, { askPending, approvalPending });
+  const awaitingAnswer = useThreadsStore((s) =>
+    ref === undefined ? false : s.threads.get(ref)?.awaitingAnswer === true,
+  );
+  const state =
+    statusType === undefined ? undefined : cadenceStateFor(statusType, { askPending, approvalPending, awaitingAnswer });
   return (
     // data-session-tab is the hold-hints overlay's anchor (shell/holdhints):
     // the session-cycling chip positions itself over the first session tab.

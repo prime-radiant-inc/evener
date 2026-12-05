@@ -35,7 +35,7 @@ func TestDescribeImage_ClampsEffortToProfileLevels(t *testing.T) {
 	c.Register(adapter)
 
 	// Model tops out at "high" (no xhigh/max), but the session requests "max".
-	profile := withEffortLevels(NewOpenAIProfile("m"), "low", "medium", "high")
+	profile := withEffortLevels(NewOpenAIProfile("o3-mini"), "low", "medium", "high")
 	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:        dir,
 		ReasoningEffort: "max",
@@ -66,7 +66,7 @@ func TestDescribeImage_UsesLowEffortIndependentOfSession(t *testing.T) {
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(visionOutputSentinel)} })
 	c := llm.NewClient()
 	c.Register(adapter)
-	profile := withEffortLevels(NewOpenAIProfile("m"), llm.ReasoningEffortVocabulary()...)
+	profile := withEffortLevels(NewOpenAIProfile("o3-mini"), llm.ReasoningEffortVocabulary()...)
 	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:        dir,
 		ReasoningEffort: "max",
@@ -126,7 +126,7 @@ func TestPersistToolResults_VisionSteeringIncludesLatencyAndUsage(t *testing.T) 
 	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 	c := llm.NewClient()
 	c.Register(adapter)
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("m")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("o3-mini")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir: dir,
 		clock:    fakeClock,
 	})
@@ -187,7 +187,7 @@ func TestPersistToolResults_VisionSteeringOmitsAbsentUsage(t *testing.T) {
 	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 	c := llm.NewClient()
 	c.Register(adapter)
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("m")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("o3-mini")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir: dir,
 		clock:    fakeClock,
 	})
@@ -317,7 +317,7 @@ func TestPersistToolResults_VisionErrorDoesNotClaimSuccessfulUsage(t *testing.T)
 	})
 	c := llm.NewClient()
 	c.Register(adapter)
-	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("m")), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
+	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("o3-mini")), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
 	t.Cleanup(func() { sess.Close() })
 	if err := sess.persistToolResults(context.Background(), []llm.ToolCallData{{
 		ID:        "c1",

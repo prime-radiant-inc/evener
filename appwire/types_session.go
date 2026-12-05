@@ -465,6 +465,10 @@ type SearchResult struct {
 	// neither. Additive: an older hub omits both, decoding as false.
 	AskPending      bool `json:"askPending,omitempty"`
 	ApprovalPending bool `json:"approvalPending,omitempty"`
+	// AwaitingAnswer carries the navigation row's awaited-answer wait: the
+	// agent ended its turn on send_and_await_answer and the human has not
+	// replied. Additive: an older hub omits it, decoding as false.
+	AwaitingAnswer bool `json:"awaitingAnswer,omitempty"`
 	// Archived says the rail files the session as archived: its own archive
 	// decision, its project's, or two weeks without activity (S14). Absent
 	// when it is not, and from an older hub.
@@ -495,10 +499,13 @@ type SearchTopLevel struct {
 	Project string `json:"project,omitempty"`
 	State   string `json:"state"`
 	Age     string `json:"age,omitempty"`
-	// AskPending and ApprovalPending carry the flags of the anchor's own
-	// navigation row, so a live anchor renders its real marks. Absent from
-	// an older hub and from an ended anchor.
+	// AskPending, AwaitingAnswer and ApprovalPending carry the flags of the
+	// anchor's own navigation row, so a live anchor renders its real marks.
+	// Absent from an older hub and from an ended anchor. AwaitingAnswer is
+	// the communicate_next send_and_await_answer wait, distinct from a
+	// pending question.
 	AskPending      bool `json:"askPending,omitempty"`
+	AwaitingAnswer  bool `json:"awaitingAnswer,omitempty"`
 	ApprovalPending bool `json:"approvalPending,omitempty"`
 }
 

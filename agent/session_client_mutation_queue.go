@@ -428,7 +428,7 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 	// clientMutations.mu; the claim reads only the writer's own lock inside, so
 	// the serializer never waits on s.mu.
 	writer := s.attachedTranscript()
-	answerToTurnIDs := s.pendingAskTurnIDs()
+	answerToTurnIDs := s.pendingAnswerTurnIDs()
 	var carrier queuedInput
 	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		if !steeringCarrierRailOpen(snapshot) {

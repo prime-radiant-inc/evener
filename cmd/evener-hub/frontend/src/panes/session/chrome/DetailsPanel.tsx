@@ -304,7 +304,10 @@ export function DetailsPanelBody({
     sessionDetailRow(
       "State",
       <SessionStateValue
-        state={cadenceStateFor(model.status.type, { askPending: model.askPending })}
+        state={cadenceStateFor(model.status.type, {
+          askPending: model.askPending,
+          awaitingAnswer: model.awaitingAnswer,
+        })}
         text={model.status.type}
       />,
       { testId: "session-details-state" },

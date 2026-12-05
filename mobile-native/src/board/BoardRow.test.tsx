@@ -110,6 +110,15 @@ describe("a Board row (spec 7.2)", () => {
 		expect(styleOf(textWith(tree, "Question")[0])).toMatchObject({ color: palette.attentionInk });
 	});
 
+	it("marks an awaited answer with an attention-tinted reply glyph", () => {
+		const tree = mount({ item: item("awaitingAnswer", { state: "awaiting", awaiting_answer: true }) });
+		expect(tree.root.findByType(StateMark).props.state).toBe("awaitingAnswer");
+		const glyph = tree.root
+			.findAllByType("SymbolView" as never)
+			.find((node) => node.props.name === "bubble.left.and.exclamationmark.bubble.right.fill");
+		expect(glyph?.props.tintColor).toBe(palette.attention);
+	});
+
 	it("hides the age when the row has no time", () => {
 		const tree = mount({ item: item("failed", { updated_at: undefined }) });
 		expect(textWith(tree, "Fix Endless Provider Retry Loop")).toHaveLength(1);

@@ -35,9 +35,27 @@ type executionState struct {
 	startedAt time.Time
 	// failed records a TURN_FAILURE recorded during the execution: its
 	// completion then records failed whatever the input loop saw.
-	failed                    bool
-	acceptedCommunicateCallID string
-	replacementReply          *string
+	failed                     bool
+	acceptedCommunicateCallID  string
+	replacementReply           *string
+	awaitingAnswerOriginTurnID string
+}
+
+func (s *Session) captureExecutionAwaitingAnswerOrigin() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.execution.running && s.awaitingAnswer && len(s.askPending) == 0 && s.awaitingAnswerTurnID != "" && s.awaitingAnswerTurnID != s.execution.turnID {
+		s.execution.awaitingAnswerOriginTurnID = s.awaitingAnswerTurnID
+	}
+}
+
+func (s *Session) executionAwaitingAnswerLinks() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.execution.running || s.execution.awaitingAnswerOriginTurnID == "" || s.execution.awaitingAnswerOriginTurnID == s.execution.turnID {
+		return nil
+	}
+	return []string{s.execution.awaitingAnswerOriginTurnID}
 }
 
 // executionTurnID is the TurnID an execution runs under: the client-mutation
@@ -477,7 +495,11 @@ func (s *Session) deliverCommunicateWithAcceptance(data events.CommunicateData, 
 		return refusal
 	}
 	causal := s.activeCausalProvenance()
-	rec, err := s.recordTranscriptOnlyThrough(schema.Turn{Kind: schema.TurnCommunicate, AcceptedReply: acceptedReply, ConversationProvenance: s.activeConversationProvenance(), CausalKnown: true, Causal: causal, Authorship: s.roundTranscriptAuthorship(), Communicate: &schema.CommunicateInfo{CallID: data.CallID, EndTurn: data.EndTurn, Message: data.Message, EndReason: data.EndReason}}, transcript.DoorSynced, transcript.PlaceSession)
+	var answerLinks []string
+	if data.EndTurn {
+		answerLinks = s.executionAwaitingAnswerLinks()
+	}
+	rec, err := s.recordTranscriptOnlyThrough(schema.Turn{Kind: schema.TurnCommunicate, AcceptedReply: acceptedReply, AnswerToTurnIDs: answerLinks, ConversationProvenance: s.activeConversationProvenance(), CausalKnown: true, Causal: causal, Authorship: s.roundTranscriptAuthorship(), Communicate: &schema.CommunicateInfo{CallID: data.CallID, EndTurn: data.EndTurn, AwaitAnswer: data.AwaitAnswer, Message: data.Message, EndReason: data.EndReason}}, transcript.DoorSynced, transcript.PlaceSession)
 	if !rec.Recorded && s.servedByDaemon() {
 		switch writer := s.attachedTranscript(); {
 		case writer != nil && writer.Closed():

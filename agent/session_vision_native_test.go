@@ -111,7 +111,7 @@ func TestDescribeImage_TextOnlyPrimaryModelRunsSideChannel(t *testing.T) {
 	})
 	client := llm.NewClient()
 	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2-codex")))
+	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("o3-mini")))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelSuccess || result.description != "session-described" {
@@ -419,25 +419,21 @@ func TestDescribeImage_UncataloguedFallbackDoesNotPreventNativeSkip(t *testing.T
 	}
 }
 
-// When the active primary model is uncatalogued, it does not qualify for native vision
-// and the side-channel runs.
-func TestDescribeImage_UncataloguedPrimaryModelRunsSideChannel(t *testing.T) {
+// When the active primary model is uncatalogued (unknown modalities), it tries
+// native image delivery once instead of running the preemptive side-channel.
+func TestDescribeImage_UncataloguedPrimaryModelTriesNativeImageOnce(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("a png")}, nil
-		},
-	})
+	openai := newFakeErrAdapter("openai", nil)
 	client := llm.NewClient()
 	client.Register(openai)
 	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2-not-in-catalog")))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "a png" {
-		t.Fatalf("uncatalogued-primary result = %+v, want side-channel description", result)
+	if result.outcome != visionSideChannelSuccess || result.description != "" {
+		t.Fatalf("uncatalogued-primary result = %+v, want native skip with no description", result)
 	}
-	if len(openai.Requests()) != 1 {
-		t.Fatalf("side-channel calls = %d, want 1", len(openai.Requests()))
+	if len(openai.Requests()) != 0 {
+		t.Fatalf("side-channel calls = %d, want 0", len(openai.Requests()))
 	}
 }
 

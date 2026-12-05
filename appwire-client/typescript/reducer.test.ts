@@ -1302,6 +1302,41 @@ test("askPending is wire-authoritative from the thread snapshot", () => {
   expect(testHydrate().askPending).toBe(false);
 });
 
+// awaitingAnswer is wire-authoritative the same way askPending is: the
+// snapshot (evener.awaitingAnswer) hydrates it, and thread/status/changed
+// refreshes it under the absent-means-no-update rule (an older daemon omits
+// it, so absence must not clear a value the snapshot legitimately carried).
+test("awaitingAnswer is wire-authoritative from the snapshot and refreshed by status frames", () => {
+  const awaiting = testHydrate({
+    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, awaitingAnswer: true },
+  });
+  expect(awaiting.awaitingAnswer).toBe(true);
+  expect(testHydrate().awaitingAnswer).toBe(false);
+
+  const statusChanged = (model: ThreadModel, awaitingAnswer: boolean | undefined, at: number) =>
+    applyNotification(
+      model,
+      {
+        method: "thread/status/changed",
+        params: {
+          threadId: "thr_t",
+          ref: "ref_t",
+          status: { type: "idle" },
+          ...(awaitingAnswer === undefined ? {} : { awaitingAnswer }),
+        },
+      },
+      at,
+    );
+
+  let model = statusChanged(awaiting, false, 2000);
+  expect(model.awaitingAnswer).toBe(false);
+  model = statusChanged(model, true, 3000);
+  expect(model.awaitingAnswer).toBe(true);
+  // Absent on the frame means "no update", never "no wait".
+  model = statusChanged(model, undefined, 4000);
+  expect(model.awaitingAnswer).toBe(true);
+});
+
 test("item lifecycle never clobbers the wire's thread-level askPending", () => {
   const turnStarted: AnyNotification = {
     method: "history/updated",

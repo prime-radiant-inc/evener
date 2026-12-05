@@ -12,7 +12,9 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -76,6 +78,15 @@ func (s *Session) isInteractiveRoot() bool {
 // interactive root. It gates ask_user.
 func (s *Session) hasHumanPartnerToAsk() bool {
 	return !s.cfg.noOneToAsk() && !s.isSubagentSession()
+}
+
+// canAwaitAnswer reports whether a communicate reply may pause the session for
+// a free-form human answer. Besides a human partner, the process must outlive
+// the turn: a one-shot turn ends the process, so nothing would ever resume on
+// the answer. Fixed for a session's lifetime, keeping the advertised tool list
+// KV-cache invariant.
+func (s *Session) canAwaitAnswer() bool {
+	return s.hasHumanPartnerToAsk() && !s.cfg.TurnEndsProcess
 }
 
 // reportsToParent reports whether this session's communicate messages go to
@@ -228,11 +239,35 @@ func (s *Session) appendAskPendingLocked(parsed []askQuestion, argsJSON []byte, 
 func (s *Session) pendingAskTurnIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.pendingAskTurnIDsLocked()
+}
+
+// pendingAskTurnIDsLocked is pendingAskTurnIDs under the caller's mu.
+func (s *Session) pendingAskTurnIDsLocked() []string {
 	var ids []string
 	for _, question := range s.askPending {
 		ids = appendAnswerTurnIDs(ids, question.TurnID)
 	}
 	return ids
+}
+
+// pendingAnswerTurnIDs lists every turn a user reply answers (and every turn
+// replay or compaction must preserve an answering link for): the pending ask
+// questions plus the turn whose communicate(next="send_and_await_answer")
+// reply paused the session.
+func (s *Session) pendingAnswerTurnIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := s.pendingAskTurnIDsLocked()
+	return appendAnswerTurnIDs(ids, s.awaitingAnswerTurnID)
+}
+
+// awaitingAnswerTurnIDValue samples the paused turn identity under mu, for
+// link builders that cannot hold the lock across their own work.
+func (s *Session) awaitingAnswerTurnIDValue() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.awaitingAnswerTurnID
 }
 
 func appendAnswerTurnIDs(ids []string, more ...string) []string {
@@ -253,6 +288,9 @@ func (s *Session) clearAskPending() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setAskPendingLocked(nil)
+	// The same user act that answers an ask answers a send_and_await_answer
+	// pause; both markers must clear together.
+	s.clearAwaitingAnswerLocked()
 }
 
 func (s *Session) clearAskPendingResolution(resolution *schema.AskResolution) {
@@ -264,6 +302,9 @@ func (s *Session) clearAskPendingResolution(resolution *schema.AskResolution) {
 // A nil resolution is deliberately unfenced. A nonnil empty resolution never
 // falls back to whole-set clearing, even if an invalid record supplied it.
 func (s *Session) clearAskPendingResolutionLocked(resolution *schema.AskResolution) {
+	// Any reply that resolves a pause clears the answer pause too: a fenced
+	// reply resolving newly appended asks must not leave awaitingAnswer set.
+	s.clearAwaitingAnswerLocked()
 	if resolution == nil {
 		s.setAskPendingLocked(nil)
 		return
@@ -718,6 +759,149 @@ func deriveRestoredState(history []schema.Turn, divergenceTurn int, origins map[
 		return SessionAwaiting, pending, true
 	}
 	return SessionIdle, nil, false
+}
+
+type acceptedCommunicateKey struct {
+	turnID, callID string
+}
+
+// acceptedCommunicateCallSet indexes every Stop-gated communicate call whose
+// execution's TurnCompletion confirmed it as the accepted final reply.
+type acceptedCommunicateCallSet map[acceptedCommunicateKey]bool
+
+func collectAcceptedCommunicateCalls(entries []transcript.Entry) acceptedCommunicateCallSet {
+	var accepted acceptedCommunicateCallSet
+	for _, entry := range entries {
+		if entry.Turn.Kind != schema.TurnCompletion || entry.Turn.Completion == nil {
+			continue
+		}
+		c := entry.Turn.Completion
+		if c.Status != schema.TurnCompleted || c.AcceptedCommunicateCallID == "" {
+			continue
+		}
+		if accepted == nil {
+			accepted = make(acceptedCommunicateCallSet)
+		}
+		accepted[acceptedCommunicateKey{turnID: entry.Turn.TurnID, callID: c.AcceptedCommunicateCallID}] = true
+	}
+	return accepted
+}
+
+func (s acceptedCommunicateCallSet) confirmed(turnID, callID string) bool {
+	if len(s) == 0 || callID == "" {
+		return false
+	}
+	return s[acceptedCommunicateKey{turnID: turnID, callID: callID}]
+}
+
+// deriveRestoredAwaitingAnswer rebuilds the awaiting-answer pause — and the
+// turn whose reply it answers — from the durable transcript entries, so a
+// restored session publishes the same Needs-you state the live one did even
+// after compaction folds older quiet wakes and the original paused turn out of
+// model context.
+//
+// It walks backward to the newest decisive original entry (skipping compaction
+// replay copies where OriginalOrdinal != nil):
+//
+//   - A user reply, a resolving steer, or a resolving steering-carrier failure
+//     clears the pause (turnResolvesAskBoundary).
+//   - A recorded goal continuation steering turn supersedes an older pause.
+//   - An accepted final reply (TurnAssistant with AcceptedReply) clears it.
+//   - A completed communicate tool result decides it: the persisted
+//     CommunicateToolState says whether the call ended the turn and awaited a
+//     free-form answer. A Stop-gated draft (BoundaryPending) clears the pause
+//     only when its execution's TurnCompletion confirmed that call ID, matching
+//     the live boundary (a blocked draft followed by a quiet yield preserves
+//     the wait). Its turn identity is the paused turn a later reply links back
+//     to.
+//   - Everything else — including compaction markers (TurnSummary /
+//     TurnCheckpoint), quiet yields, and recorded turn failures — is
+//     bookkeeping, so the scan keeps going to the pause it rested on.
+func deriveRestoredAwaitingAnswer(entries []transcript.Entry, resultToolName string, divergenceTurn int, origins map[string]steeringOrigin) (bool, string) {
+	if len(entries) == 0 {
+		return false, ""
+	}
+	var acceptedCalls acceptedCommunicateCallSet
+	var acceptedLoaded bool
+	isConfirmed := func(turnID, callID string) bool {
+		if !acceptedLoaded {
+			acceptedCalls = collectAcceptedCommunicateCalls(entries)
+			acceptedLoaded = true
+		}
+		return acceptedCalls.confirmed(turnID, callID)
+	}
+	boundaryStart := steeringOriginBoundary(divergenceTurn, len(entries))
+	for i := range slices.Backward(entries) {
+		turn := entries[i].Turn
+		if turn.OriginalOrdinal != nil {
+			continue
+		}
+		turnOrigins := origins
+		if i < boundaryStart {
+			turnOrigins = nil
+		}
+		decided, awaiting := classifyRestoredAwaitingTurn(turn, resultToolName, turnOrigins, isConfirmed)
+		if decided {
+			if awaiting {
+				return true, restoredAwaitingTurnIDFromEntries(entries, i, turn.TurnID)
+			}
+			return false, ""
+		}
+	}
+	return false, ""
+}
+
+func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnOrigins map[string]steeringOrigin, isConfirmed func(turnID, callID string) bool) (decided, awaiting bool) {
+	if turnResolvesAskBoundary(turn, turnOrigins) {
+		return true, false
+	}
+	switch turn.Kind {
+	case schema.TurnSteering:
+		if turn.GoalContinuation != nil {
+			return true, false
+		}
+	case schema.TurnAssistant:
+		if turn.AcceptedReply {
+			return true, false
+		}
+	case schema.TurnToolResults:
+		for _, part := range turn.Message.Content {
+			if part.Kind != llm.ContentToolResult || part.ToolResult == nil || part.ToolResult.IsError {
+				continue
+			}
+			if !apptranscript.IsCommunicateTool(part.ToolResult.Name, resultToolName) {
+				continue
+			}
+			state, ok := schema.DecodeCommunicateToolState(part.ToolResult.ToolState)
+			if !ok || state.Accepted == nil || !*state.Accepted || state.EndTurn == nil || !*state.EndTurn || state.IsQuiet() {
+				continue
+			}
+			if state.IsAwaitAnswer() {
+				return true, true
+			}
+			if state.BoundaryPending && !isConfirmed(turn.TurnID, part.ToolResult.ToolCallID) {
+				continue
+			}
+			return true, false
+		}
+	}
+	return false, false
+}
+
+// restoredAwaitingTurnIDFromEntries returns the pause's turn identity from the
+// full transcript entries, falling back to the nearest preceding original
+// assistant turn when a legacy entry recorded none.
+func restoredAwaitingTurnIDFromEntries(entries []transcript.Entry, i int, turnID string) string {
+	if turnID != "" {
+		return turnID
+	}
+	for j := i - 1; j >= 0; j-- {
+		t := entries[j].Turn
+		if t.OriginalOrdinal == nil && t.Kind == schema.TurnAssistant && t.TurnID != "" {
+			return t.TurnID
+		}
+	}
+	return ""
 }
 
 // deriveRestoredAskPending rebuilds the pending-ask SET from a restored

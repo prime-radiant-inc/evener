@@ -17,6 +17,7 @@ import {
   archivedProjectNodes,
   archivedSessionGroups,
   displayState,
+  effectiveSessionState,
   hostProjectNodes,
   overrideLookup,
   pinSectionDisclosureID,
@@ -768,4 +769,9 @@ test("compact receiver counts include all watches without loading descendant det
   expect(activeWatchCount(child)).toBe(40);
   expect(watchCountLabel(2, 5)).toBe("5 watches · 2 armed");
   expect(watchCountLabel(40, 40)).toBe("40 watches");
+});
+
+test("effectiveSessionState keeps warning ahead of running work when awaiting_answer is set", () => {
+  const s = session({ state: "warning", awaiting_answer: true, running_job_count: 1 });
+  expect(effectiveSessionState(s)).toBe("warning");
 });

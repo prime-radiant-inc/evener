@@ -159,6 +159,13 @@ export interface AttentionChanged {
    * false.
    */
   needsResponse?: boolean;
+  /**
+   * AwaitingAnswer is true while the agent rests awaiting the human's reply
+   * to a send_and_await_answer raise. It needs a person like a question, yet
+   * it is not a pending ask: NeedsResponse stays false. Additive: an older
+   * hub omits it, decoding as false.
+   */
+  awaitingAnswer?: boolean;
   pendingQuestion?: PendingQuestion;
   askBootGeneration?: string;
   askRevision?: number;
@@ -1146,6 +1153,13 @@ export interface EvenerThread {
    * decoding as false.
    */
   askPending?: boolean;
+  /**
+   * AwaitingAnswer is true while the agent ended its turn with
+   * send_and_await_answer and the human's reply has not resumed it. Additive:
+   * absent on old daemons and source-backed threads that omit the field,
+   * decoding as false.
+   */
+  awaitingAnswer?: boolean;
   /**
    * AttentionLevel and AttentionAsOf are the Manager roster's derived level
    * and its Unix-millisecond observation moment. Discovery alone populates
@@ -3162,6 +3176,13 @@ export interface NavigationSessionSummary {
   live: boolean;
   ask_pending?: boolean;
   /**
+   * AwaitingAnswer is true while the agent ended its turn on
+   * send_and_await_answer and the human's reply has not resumed it. It puts
+   * the row in NeedsYou like a question, but it is not one: AskPending stays
+   * false. Additive: an older hub omits it, decoding as false.
+   */
+  awaiting_answer?: boolean;
+  /**
    * ApprovalPending is true while the session is blocked on a sandbox
    * escalation a human must allow or deny (M7). The row keeps its real State
    * ("active": the escalation blocks mid-turn); the flag says why the session
@@ -3975,6 +3996,13 @@ export interface RosterEvent {
    * false.
    */
   needsResponse?: boolean;
+  /**
+   * AwaitingAnswer is true while the agent rests awaiting the human's reply
+   * to a send_and_await_answer raise. It needs a person like a question, yet
+   * it is not a pending ask: NeedsResponse stays false. Additive: an older
+   * hub omits it, decoding as false.
+   */
+  awaitingAnswer?: boolean;
   pendingQuestion?: PendingQuestion;
   askBootGeneration?: string;
   askRevision?: number;
@@ -4086,6 +4114,12 @@ export interface SearchResult {
   askPending?: boolean;
   approvalPending?: boolean;
   /**
+   * AwaitingAnswer carries the navigation row's awaited-answer wait: the
+   * agent ended its turn on send_and_await_answer and the human has not
+   * replied. Additive: an older hub omits it, decoding as false.
+   */
+  awaitingAnswer?: boolean;
+  /**
    * Archived says the rail files the session as archived: its own archive
    * decision, its project's, or two weeks without activity (S14). Absent
    * when it is not, and from an older hub.
@@ -4122,11 +4156,14 @@ export interface SearchTopLevel {
   state: string;
   age?: string;
   /**
-   * AskPending and ApprovalPending carry the flags of the anchor's own
-   * navigation row, so a live anchor renders its real marks. Absent from
-   * an older hub and from an ended anchor.
+   * AskPending, AwaitingAnswer and ApprovalPending carry the flags of the
+   * anchor's own navigation row, so a live anchor renders its real marks.
+   * Absent from an older hub and from an ended anchor. AwaitingAnswer is
+   * the communicate_next send_and_await_answer wait, distinct from a
+   * pending question.
    */
   askPending?: boolean;
+  awaitingAnswer?: boolean;
   approvalPending?: boolean;
 }
 
@@ -6052,6 +6089,15 @@ export interface ThreadStatusChangedParams {
    * question the hydrate legitimately gave it.
    */
   askPending?: boolean;
+  /**
+   * AwaitingAnswer carries EvenerThread.AwaitingAnswer — the agent ended its
+   * turn awaiting the human's reply — for the same reason AskPending rides
+   * along: it is otherwise snapshot-only, and it clears at a turn boundary,
+   * which is exactly when a status change is announced.
+   *
+   * ABSENT MEANS "NO UPDATE" (an old daemon omits it), never "no wait".
+   */
+  awaitingAnswer?: boolean;
   /**
    * Capabilities carries the action set that goes WITH the status being
    * announced (see EvenerThread.Capabilities), for the same reason the failure

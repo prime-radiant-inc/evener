@@ -9,7 +9,8 @@ export function totalItemCount(model: ThreadModel | undefined): number {
 }
 
 // Attention follows the shared actionable classification: a finished turn is
-// idle, while a question, approval, warning or restart need still needs you.
+// idle, while a question, awaited answer, approval, warning or restart need
+// still needs you.
 export function isAttentionWorthy(model: ThreadModel | undefined): boolean {
   if (!model) return false;
   return (
@@ -18,6 +19,7 @@ export function isAttentionWorthy(model: ThreadModel | undefined): boolean {
       attentionState(model.status.type, {
         askPending: model.askPending,
         approvalPending: (model.pendingEscalations?.length ?? 0) > 0,
+        awaitingAnswer: model.awaitingAnswer,
       }),
     )
   );

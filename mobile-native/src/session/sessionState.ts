@@ -21,7 +21,7 @@ export interface SessionStateLine {
 
 export type StateSource = Pick<
 	ThreadModel,
-	"status" | "askPending" | "pendingEscalations" | "activeTurnStartedAt" | "turns"
+	"status" | "askPending" | "awaitingAnswer" | "pendingEscalations" | "activeTurnStartedAt" | "turns"
 >;
 
 /** The statuses `sessionStateLine` reads as "Shut down" - also the ones a
@@ -44,6 +44,7 @@ export function sessionStateLine(
 	// never disagree about the same session.
 	const attention = attentionState(type, {
 		askPending: session.askPending,
+		awaitingAnswer: session.awaitingAnswer,
 		approvalPending: session.pendingEscalations.length > 0,
 	});
 	switch (attention) {
@@ -59,6 +60,8 @@ export function sessionStateLine(
 			return { state: attention, text: "Asks a question" };
 		case "approval":
 			return { state: attention, text: "Asks for approval" };
+		case "awaitingAnswer":
+			return { state: attention, text: "Waiting for you" };
 	}
 	if (attention === "working") {
 		const started = hubTime(session.activeTurnStartedAt);

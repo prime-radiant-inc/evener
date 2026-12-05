@@ -184,6 +184,7 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 		ActiveTurnID:        root.Evener.ActiveTurnID,
 		ActiveTurnStartedAt: root.Evener.ActiveTurnStartedAt,
 		PendingAsk:          root.Evener.AskPending,
+		AwaitingAnswer:      root.Evener.AwaitingAnswer,
 		Manager:             root.Evener.Manager,
 		PendingEscalation:   len(root.Evener.PendingEscalations) > 0,
 		PendingEscalations:  root.Evener.PendingEscalations,
@@ -218,6 +219,7 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 func LiveEntryThreadFacts(in LiveEntry, r ProbeResult) LiveEntry {
 	in.Status = r.Status
 	in.PendingAsk = r.PendingAsk
+	in.AwaitingAnswer = r.AwaitingAnswer
 	in.Manager = r.Manager
 	in.PendingEscalation = r.PendingEscalation
 	in.PendingEscalations = r.PendingEscalations

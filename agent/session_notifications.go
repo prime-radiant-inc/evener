@@ -95,6 +95,11 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	}
 	s.replaceActiveProvenance(notificationProvenance)
 
+	// Capture the paused send_and_await_answer origin for this admitted
+	// notification wake (job notification, delegate attention, or carried
+	// retry) so its reply links back to the paused execution.
+	s.captureExecutionAwaitingAnswerOrigin()
+
 	// Persist before announcing. appendSteeringTurnDurably is this turn's last
 	// refusal, and a turn announced before it can still be refused -- which
 	// would leave the projection holding an open, active turn that

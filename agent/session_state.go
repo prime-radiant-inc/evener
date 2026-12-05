@@ -23,8 +23,10 @@ const (
 	SessionIdle = appwire.SessionStateIdle
 	// SessionProcessing indicates the session is actively processing.
 	SessionProcessing = appwire.SessionStateActive
-	// SessionAwaiting indicates the session is resting with an unanswered
-	// ask_user question. An ordinary reply or quiet yield rests idle.
+	// SessionAwaiting indicates the session is resting on its human partner:
+	// either an unanswered ask_user question, or a
+	// communicate(next="send_and_await_answer") reply waiting on a free-form
+	// answer or action. An ordinary reply or quiet yield rests idle.
 	// The string must stay byte-equal to appwire.ThreadStatusAwaiting
 	// ("awaiting"): every status pass-through switch on the wire journey
 	// defaults unrecognized strings to idle, so changing this string would
@@ -42,16 +44,28 @@ func (s *Session) State() SessionState {
 	return s.state
 }
 
-// awaitingOrHasPendingAsk reports whether the session is SessionAwaiting or
-// has an unresolved ask_user question, sampling state and the pending set
-// under one lock. The drain-ladder gate (session_lifecycle.go) needs both
-// facts as of the SAME instant: two separate locked calls (State() then
-// askPendingCount()) could observe a state transition or an askPending
-// mutation land between them.
-func (s *Session) awaitingOrHasPendingAsk() bool {
+// awaitingDrainGates samples the two resting-awaiting drain-ladder gates under
+// one lock so a concurrent transition cannot land between them:
+//   - askAwaiting: unresolved ask_user question (including a legacy restored
+//     unparseable ask round that rests SessionAwaiting without awaitingAnswer);
+//     holds both notifications and goal continuations.
+//   - awaitingAnswer: communicate(next="send_and_await_answer") pause; holds
+//     goal continuations while still allowing notifications to wake the turn.
+func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state == SessionAwaiting || len(s.askPending) > 0
+	awaitingAnswer = s.awaitingAnswer
+	askAwaiting = (s.state == SessionAwaiting && !awaitingAnswer) || len(s.askPending) > 0
+	return askAwaiting, awaitingAnswer
+}
+
+// hasPendingAskOrAnswer reports whether either human-wait boundary (an
+// unresolved ask_user question or an awaited communicate answer) is active,
+// sampling both under one lock.
+func (s *Session) hasPendingAskOrAnswer() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.askPending) > 0 || s.awaitingAnswer
 }
 
 // WireState is the externally-reported session state: restingWireState, with
@@ -301,7 +315,7 @@ func (s *Session) hasWakeableWork() bool {
 			return true
 		}
 	}
-	return s.hasRunnableUserSteering() || s.autonomyInFlight() || s.HasPendingAsk()
+	return s.hasRunnableUserSteering() || s.autonomyInFlight() || s.hasPendingAskOrAnswer()
 }
 
 // hasOneShotWakeableWork reports whether anything can wake a one-shot
@@ -583,7 +597,7 @@ func (s *Session) finishProcessingAtBoundaryEvents(ctx context.Context, transiti
 // awaiting instead of reporting idle to the live client.
 func (s *Session) finishProcessingAtFailureBoundary(ctx context.Context) {
 	state := SessionIdle
-	if s.askPendingCount() > 0 {
+	if s.hasPendingAskOrAnswer() {
 		state = SessionAwaiting
 	}
 	s.finishProcessingAtBoundary(ctx, state)
@@ -647,7 +661,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
 		state := SessionIdle
-		if len(s.askPending) > 0 {
+		if len(s.askPending) > 0 || s.awaitingAnswer {
 			state = SessionAwaiting
 		}
 		transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
@@ -655,6 +669,10 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		return
 	}
 	state, pending, isAskRound := deriveRestoredState(restoredHistory, divergence, origins)
+	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(restoredEntries, s.resultToolName(), s.fork.divergence, origins)
+	if awaitingAnswer {
+		state = SessionAwaiting
+	}
 	transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
 	if transitioned {
 		// The settlement is atomic with the state publication: a no-op
@@ -664,6 +682,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// is a re-derivation from the transcript, carrying no raw call
 		// arguments of its own to keep in step with it.
 		s.setAskPendingLocked(pending)
+		s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
 	}
 	release(transitioned, turnMS)
 	if transitioned && isAskRound && len(pending) == 0 {
@@ -762,7 +781,7 @@ func (s *Session) isClosingOrClosed() bool {
 func (s *Session) armAwaitingAtSettle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.askPending) > 0 && s.state == SessionIdle && !s.closingOrClosedLocked() {
+	if (len(s.askPending) > 0 || s.awaitingAnswer) && s.state == SessionIdle && !s.closingOrClosedLocked() {
 		s.state = SessionAwaiting
 	}
 }

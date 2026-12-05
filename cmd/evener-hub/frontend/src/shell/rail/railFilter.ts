@@ -37,7 +37,11 @@ function matchesSession(node: SessionRailNode, ctx: RailFilterContext): boolean 
     (session.host_id !== LOCAL_HOST && hasMatch(query, session.host_id, ctx.hostLabel(session.host_id)));
   if (directMatch) return true;
   const effectiveState = effectiveSessionState(session);
-  const flags = { askPending: session.ask_pending === true, approvalPending: session.approval_pending === true };
+  const flags = {
+    askPending: session.ask_pending === true,
+    approvalPending: session.approval_pending === true,
+    awaitingAnswer: session.awaiting_answer === true,
+  };
   const signalState = cadenceStateFor(effectiveState, flags);
   const state = node.live ?? boardState({ ...session, state: effectiveState }, false);
   const line = whyLine({ row: session, state }, undefined, 0, ctx.now);

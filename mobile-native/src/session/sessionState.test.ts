@@ -19,6 +19,7 @@ const escalation: SandboxEscalationRequested = {
 const session = (type: string, over: Partial<StateSource> = {}): StateSource => ({
 	status: { type },
 	askPending: false,
+	awaitingAnswer: false,
 	pendingEscalations: [],
 	activeTurnStartedAt: undefined,
 	turns: [],
@@ -112,6 +113,7 @@ describe("the nav bar's state line (spec 8.1, 13.1)", () => {
 		[session("idle", { turns: [done(ago(-5_000))] }), "idle", "Idle · just now"],
 		[session("idle"), "idle", "Idle"],
 		[session("awaiting", { askPending: true }), "question", "Asks a question"],
+		[session("awaiting", { awaitingAnswer: true }), "awaitingAnswer", "Waiting for you"],
 		[session("active", { pendingEscalations: [escalation] }), "approval", "Asks for approval"],
 		[session("awaiting", { pendingEscalations: [escalation] }), "approval", "Asks for approval"],
 		[session("awaiting", { askPending: true, pendingEscalations: [escalation] }), "question", "Asks a question"],
@@ -141,29 +143,37 @@ describe("the state line and the Board", () => {
 		for (const type of states) {
 			for (const askPending of [false, true]) {
 				for (const escalated of [false, true]) {
-					const line = sessionStateLine(
-						session(type, { askPending, pendingEscalations: escalated ? [escalation] : [] }),
-						NOW,
-					);
-					const row = {
-						ref: "s",
-						host_id: "local",
-						session_id: "s",
-						title: "s",
-						project: "evener",
-						state: type,
-						kind: "session" as const,
-						live: true,
-						children: [],
-						ask_pending: askPending,
-						approval_pending: escalated,
-					};
-					expect({ type, askPending, escalated, state: line.state }).toEqual({
-						type,
-						askPending,
-						escalated,
-						state: boardState(row, false),
-					});
+					for (const awaitingAnswer of [false, true]) {
+						const line = sessionStateLine(
+							session(type, {
+								askPending,
+								awaitingAnswer,
+								pendingEscalations: escalated ? [escalation] : [],
+							}),
+							NOW,
+						);
+						const row = {
+							ref: "s",
+							host_id: "local",
+							session_id: "s",
+							title: "s",
+							project: "evener",
+							state: type,
+							kind: "session" as const,
+							live: true,
+							children: [],
+							ask_pending: askPending,
+							awaiting_answer: awaitingAnswer,
+							approval_pending: escalated,
+						};
+						expect({ type, askPending, escalated, awaitingAnswer, state: line.state }).toEqual({
+							type,
+							askPending,
+							escalated,
+							awaitingAnswer,
+							state: boardState(row, false),
+						});
+					}
 				}
 			}
 		}

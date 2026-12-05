@@ -23,7 +23,7 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 	// attribution alone.
 	defer func() { err = llm.RewriteErrorProvider(err, res.Instance) }()
 	caps := res.Caps
-	if !registry.BoolValue(caps.MultimodalToolResults) {
+	if llm.RowRulesOutImages(res) {
 		req = requestWithoutToolResultImages(req)
 	}
 	body := map[string]any{}

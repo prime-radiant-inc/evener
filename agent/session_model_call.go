@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
@@ -455,7 +456,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// primary's wire before it is built and budgeted (#4563, #4217).
 	untrimmedHistory := history
 	history = projectThinkingForTarget(profile, history)
-	history = projectToolResultMediaFor(profile, history)
+	history = s.projectToolResultMediaFor(profile, history)
 	history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
 
 	req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
@@ -1033,9 +1034,7 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req, _ = llm.ApplyResponsesContinuationStoreOverride(req, plan.StoragePolicyLabel)
 		req.HistoryMode = llm.HistoryModeResponsesDelta
 		req.PreviousResponseID = strings.TrimSpace(candidate.Turn.ResponseID)
-		req.Messages = responsesContinuationDeltaMessages(req.Messages, candidate.Delta, func(mediaType string) bool {
-			return !llm.RowSeesToolResultMedia(profile.Resolved(), mediaType)
-		})
+		req.Messages = s.projectToolResultMediaFor(profile, responsesContinuationDeltaMessages(req.Messages, candidate.Delta))
 		req.Continuation = &llm.ContinuationMetadata{
 			PreviousResponseIDHash:  candidate.Turn.ResponseIDHash,
 			AnchorTurnIndex:         candidate.TurnIndex,
@@ -1156,7 +1155,7 @@ func responsesContinuationCandidateMatchesPlan(candidate responsesContinuationAn
 		candidate.Turn.ResponseContextMarker == responseContextMarkerV2
 }
 
-func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.Turn, dropsMedia func(string) bool) []llm.Message {
+func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.Turn) []llm.Message {
 	messages := make([]llm.Message, 0, len(base)+len(deltaTurns))
 	for _, msg := range base {
 		if msg.Role != llm.RoleSystem && msg.Role != llm.RoleDeveloper {
@@ -1167,29 +1166,70 @@ func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.
 	// Responses-continuation delta path (openai target): the Responses builder
 	// keeps its own reasoning guard, and selectResponsesContinuationAnchorCandidate
 	// already filtered self-echo TurnNotesContext turns against the full history.
-	messages = append(messages, expandHistory(deltaTurns, replayScope{notesSelfEchoFiltered: true, dropsToolResultMedia: dropsMedia})...)
+	messages = append(messages, expandHistory(deltaTurns, replayScope{notesSelfEchoFiltered: true})...)
 	return messages
 }
 
+func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dropImages bool) bool {
+	return !llm.RowSeesToolResultMedia(res, mediaType) || (dropImages && llm.IsImageMediaType(mediaType))
+}
+
+func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages bool) replayScope {
+	scope := replayScope{
+		dropsToolResultMedia: func(mediaType string) bool {
+			return dropsToolResultMediaForResolved(res, mediaType, dropImages)
+		},
+		dropsUnencodableToolResultImage: func(data []byte, mediaType string) bool {
+			return llm.IsImageMediaType(mediaType) && !llm.ToolResultImageEncodable(res.Protocol, data, mediaType)
+		},
+	}
+	if dropImages && s != nil && !isVisionDisabledSetting(s.cfg.VisionModel) {
+		scope.annotateLatchedImageDrop = func(tr *llm.ToolResultData) string {
+			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
+				return ""
+			}
+			if tr.ToolCallID != "" && s.isToolResultImageDescribed(tr.ToolCallID) {
+				return ""
+			}
+			return visionUnavailableSteering("")
+		}
+	}
+	return scope
+}
+
 // projectToolResultMediaFor returns messages with tool-result media bytes the
-// profile's row cannot see removed. A fallback reuses the primary's built
+// profile's row cannot see (or that this session latched unsupported, or that
+// cannot be wire-encoded) removed. A fallback reuses the primary's built
 // request, so it applies the fallback's own delivery decision before dispatch
 // and budgeting (#4217).
-func projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message) []llm.Message {
+func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message) []llm.Message {
 	if profile == nil {
 		return messages
 	}
-	scope := replayScope{dropsToolResultMedia: func(mediaType string) bool {
-		return !llm.RowSeesToolResultMedia(profile.Resolved(), mediaType)
-	}}
-	// Allocate the projected list only when a payload actually has to go: most
-	// turns carry no tool-result media at all, and this projection runs on every
-	// request, so a copy made up front is a whole message list paid for a walk
-	// that changes nothing (#6448). An unchanged list is handed straight back;
-	// nothing downstream writes its elements in place.
-	if !slices.ContainsFunc(messages, scope.dropsToolResultMediaFrom) {
+	res := profile.Resolved()
+	dropImages := s.isNativeImageUnsupported(profile)
+	// Check without allocating closures or a copied slice: most turns carry no
+	// tool-result media that drops (#6448). An unchanged list returns as-is.
+	needsCopy := false
+	for _, m := range messages {
+		for _, p := range m.Content {
+			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
+				continue
+			}
+			if dropsToolResultMediaForResolved(res, p.ToolResult.ImageMediaType, dropImages) ||
+				(llm.IsImageMediaType(p.ToolResult.ImageMediaType) && !llm.ToolResultImageEncodable(res.Protocol, p.ToolResult.ImageData, p.ToolResult.ImageMediaType)) {
+				needsCopy = true
+				break
+			}
+		}
+		if needsCopy {
+			break
+		}
+	}
+	if !needsCopy {
 		return messages
 	}
+	scope := s.toolResultMediaReplayScope(res, dropImages)
 	out := append([]llm.Message(nil), messages...)
 	for i := range out {
 		out[i] = scope.projectToolResultMedia(out[i])
@@ -1262,8 +1302,7 @@ func targetRulesOutImageHistory(profile *provider.Profile) bool {
 	if profile == nil {
 		return false
 	}
-	res := profile.Resolved()
-	return len(res.Caps.InputModalities) > 0 && !res.Caps.AcceptsModality("image")
+	return llm.RowRulesOutImages(profile.Resolved())
 }
 
 func messageHasUserImage(m llm.Message) bool {
@@ -1613,6 +1652,14 @@ func (s *Session) commitSpeculativeToolResultDocuments() {
 // Evener's configuration hint (which mentions the provider's documentation) or
 // the provider identity label.
 func documentRejectionEvidence(err error) bool {
+	text := sanitizedProviderErrorText(err)
+	return strings.Contains(text, "document") || strings.Contains(text, "pdf")
+}
+
+// sanitizedProviderErrorText returns the lowercased provider rejection text
+// and error code with Evener's hint and provider identity removed, so a
+// provider name or hint cannot match media-rejection keywords.
+func sanitizedProviderErrorText(err error) string {
 	text := err.Error()
 	if hint := llm.ErrorHint(err); hint != "" {
 		text = strings.Replace(text, " (hint: "+hint+")", "", 1)
@@ -1621,9 +1668,128 @@ func documentRejectionEvidence(err error) bool {
 		if name := providerErr.Provider(); name != "" {
 			text = strings.ReplaceAll(text, name, "")
 		}
+		if code := strings.TrimSpace(providerErr.ErrorCode()); code != "" {
+			text += " " + code
+		}
 	}
-	text = strings.ToLower(text)
-	return strings.Contains(text, "document") || strings.Contains(text, "pdf")
+	return strings.ToLower(text)
+}
+
+// isUnsupportedImageRejection reports a typed 4xx provider error saying the
+// model/endpoint does not support image or multimodal input. It excludes
+// 429/5xx/401/403/404/413, context-length and content-filter errors, image
+// normalization errors, and unrelated 400s.
+func isUnsupportedImageRejection(err error) bool {
+	if llm.Kind(err) != llm.KindInvalidRequest || llm.IsImageNormalizationError(err) {
+		return false
+	}
+	haystack := sanitizedProviderErrorText(err)
+	containsAny := func(needles []string) bool {
+		return slices.ContainsFunc(needles, func(s string) bool { return strings.Contains(haystack, s) })
+	}
+	return containsAny([]string{"image", "vision", "multimodal"}) && containsAny([]string{
+		"not support", "unsupported", "doesn't support",
+		"only supported", "no endpoint", "unknown variant",
+		"invalid content type", "invalid type", "unexpected type",
+		"cannot process", "can't process", "cannot accept", "can't accept",
+		"not a vision", "no vision", "without vision", "text-only", "text only",
+		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
+	})
+}
+
+type rejectedToolResultImage struct {
+	path string
+	res  tool.ExecResult
+}
+
+func toolResultImagesInRequest(req llm.Request) []rejectedToolResultImage {
+	var out []rejectedToolResultImage
+	var seen map[string]bool
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+				continue
+			}
+			id := p.ToolResult.ToolCallID
+			if id != "" {
+				if seen[id] {
+					continue
+				}
+				if seen == nil {
+					seen = map[string]bool{}
+				}
+				seen[id] = true
+			}
+			out = append(out, rejectedToolResultImage{res: tool.ExecResult{
+				CallID: id, ToolName: p.ToolResult.Name, ImageData: p.ToolResult.ImageData,
+				ImageMediaType: p.ToolResult.ImageMediaType,
+			}})
+		}
+	}
+	if len(out) == 0 || len(seen) == 0 {
+		return out
+	}
+	type readImageArgs struct {
+		FilePath     string `json:"file_path"`
+		VisionPrompt string `json:"vision_prompt"`
+	}
+	metaByID := make(map[string]readImageArgs, len(seen))
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			if p.Kind != llm.ContentToolCall || p.ToolCall == nil || !seen[p.ToolCall.ID] {
+				continue
+			}
+			var args readImageArgs
+			if json.Unmarshal(p.ToolCall.Arguments, &args) == nil {
+				metaByID[p.ToolCall.ID] = args
+			}
+		}
+	}
+	for i := range out {
+		if meta, ok := metaByID[out[i].res.CallID]; ok {
+			out[i].path = meta.FilePath
+			out[i].res.ImagePrompt = meta.VisionPrompt
+		}
+	}
+	return out
+}
+
+func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model string, err error, images []rejectedToolResultImage) error {
+	s.latchNativeImageUnsupported(prov, model)
+	s.emit(bareWarningDataFromError(
+		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
+	for _, img := range images {
+		if s.isToolResultImageDescribed(img.res.CallID) {
+			continue
+		}
+		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res, true); sideErr != nil {
+			return sideErr
+		}
+	}
+	s.injectDrainedSteering()
+	return nil
+}
+
+func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error, req llm.Request) (retry bool, cancelErr error) {
+	if !isUnsupportedImageRejection(err) {
+		return false, nil
+	}
+	images := toolResultImagesInRequest(req)
+	if len(images) == 0 {
+		return false, nil
+	}
+	prov, model := strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
+	if prof := s.currentProfile(); prof != nil {
+		prov = cmp.Or(prov, strings.TrimSpace(prof.ID()))
+		model = cmp.Or(model, strings.TrimSpace(prof.Model()))
+	}
+	if prov == "" || model == "" {
+		return false, nil
+	}
+	if sideErr := s.recoverNativeImageRejection(ctx, prov, model, err, images); sideErr != nil {
+		return false, sideErr
+	}
+	return true, nil
 }
 
 // isDocumentPayloadSizeRejection reports a request-size rejection (HTTP 413 or
@@ -2197,6 +2363,14 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	// wait out and returns immediately with zero retries spent (kata r128).
 	// Nothing burned a budget there, so "handled by the retry loop" is false for
 	// that error alone. See modelFallbackEligible.
+	// Let native-image rejection recover on the primary before walking
+	// model_fallbacks: latching and retrying the primary stripped avoids falling
+	// back on every subsequent round while preserving fallback order for other
+	// failures.
+	if err != nil && isUnsupportedImageRejection(err) && len(toolResultImagesInRequest(req)) > 0 {
+		group.SettleResult(callCtx, err)
+		return withPreviews(modelResp), req, attempt, usedProfile, err
+	}
 	if err != nil && len(fallbacks) > 0 && modelFallbackEligible(err, policy) {
 		if hasFallbackSource {
 			fallbackHistory = s.requestMessages(fallbackSource.system, fallbackSource.history)
@@ -2258,6 +2432,41 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			}
 			rememberPreviews(modelResp)
 			recorder.Groups = append(recorder.Groups, fallbackRecord)
+			if err != nil && isUnsupportedImageRejection(err) {
+				if images := toolResultImagesInRequest(fbReq); len(images) > 0 {
+					fbProv := cmp.Or(strings.TrimSpace(fbReq.Provider), strings.TrimSpace(fbProfile.ID()))
+					fbMod := cmp.Or(strings.TrimSpace(fbReq.Model), strings.TrimSpace(fbProfile.Model()))
+					if fbProv != "" && fbMod != "" {
+						s.mu.Lock()
+						prevTurns := len(s.history)
+						s.mu.Unlock()
+						if sideErr := s.recoverNativeImageRejection(callCtx, fbProv, fbMod, err, images); sideErr != nil {
+							req = fbReq
+							usedProfile = fbProfile
+							group.SettleResult(callCtx, sideErr)
+							return withPreviews(modelResp), req, attempt, usedProfile, sideErr
+						}
+						fbReq.Messages = s.projectToolResultMediaFor(fbProfile, fbReq.Messages)
+						s.mu.Lock()
+						var appended []schema.Turn
+						if len(s.history) > prevTurns {
+							appended = slices.Clone(s.history[prevTurns:])
+						}
+						s.mu.Unlock()
+						if len(appended) > 0 {
+							fbReq.Messages = append(fbReq.Messages, expandHistory(appended, replayScope{})...)
+						}
+						var retryRecord groupRecord
+						modelResp, err = s.callModel(callCtx, policy, fallbackRoute, fbReq, &retryRecord)
+						rememberPreviews(modelResp)
+						recorder.Groups = append(recorder.Groups, retryRecord)
+					}
+				}
+				if err != nil {
+					req = fbReq
+					usedProfile = fbProfile
+				}
+			}
 			if err != nil && isProviderContextLengthError(err) {
 				req = fbReq
 				usedProfile = fbProfile
@@ -2436,7 +2645,7 @@ func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile
 		return llm.Request{}, roundRoute{}, false
 	}
 	fbReq.Messages = projectThinkingForTarget(profile, fbReq.Messages)
-	fbReq.Messages = projectToolResultMediaFor(profile, fbReq.Messages)
+	fbReq.Messages = s.projectToolResultMediaFor(profile, fbReq.Messages)
 	// The same effort rule as the primary path, against the FALLBACK model's own
 	// facts: profile was resolved from the fallback reference, so its ladder and
 	// stated default are the fallback model's, not the primary's.
@@ -2569,6 +2778,29 @@ type replayScope struct {
 	// request assembly never hands an image-blind model bytes it would reject
 	// or ignore (#4217); the result's text still reaches it.
 	dropsToolResultMedia func(mediaType string) bool
+	// dropsUnencodableToolResultImage reports whether a raster payload that the
+	// row would otherwise deliver cannot be wire-encoded (e.g. a legacy >16 MP
+	// TIFF). Such payloads are omitted on the outbound copy with a short note
+	// while the transcript keeps the original bytes intact.
+	dropsUnencodableToolResultImage func(data []byte, mediaType string) bool
+	// annotateLatchedImageDrop returns an unavailable note to append on the
+	// outbound copy when an undescribed raster payload is stripped for a route
+	// latched native-image-unsupported (such as a latched fallback while the
+	// primary is unavailable).
+	annotateLatchedImageDrop func(tr *llm.ToolResultData) string
+}
+
+const toolResultUnencodableImageOmissionNote = "[tool image omitted: unable to encode image for model request]"
+
+func appendToolResultNote(tr *llm.ToolResultData, note string) {
+	if note == "" {
+		return
+	}
+	if content, ok := tr.Content.(string); ok && strings.TrimSpace(content) != "" {
+		tr.Content = strings.TrimRight(content, "\n") + "\n" + note
+	} else if tr.Content == nil || tr.Content == "" {
+		tr.Content = note
+	}
 }
 
 // active reports whether the scope enforces the N4 replay-provenance rules. An
@@ -2581,11 +2813,15 @@ func (rs replayScope) dropsMedia(mediaType string) bool {
 	return rs.dropsToolResultMedia != nil && rs.dropsToolResultMedia(mediaType)
 }
 
+func (rs replayScope) dropsUnencodableImage(data []byte, mediaType string) bool {
+	return rs.dropsUnencodableToolResultImage != nil && rs.dropsUnencodableToolResultImage(data, mediaType)
+}
+
 // projectToolResultMedia returns msg with tool-result media bytes the target
-// cannot see removed; the result's text stays (#4217). It returns msg
-// unchanged when nothing drops.
+// cannot see or encode removed; the result's text stays (#4217). It returns
+// msg unchanged when nothing drops.
 func (rs replayScope) projectToolResultMedia(msg llm.Message) llm.Message {
-	if rs.dropsToolResultMedia == nil {
+	if rs.dropsToolResultMedia == nil && rs.dropsUnencodableToolResultImage == nil {
 		return msg
 	}
 	if !rs.dropsToolResultMediaFrom(msg) {
@@ -2594,11 +2830,23 @@ func (rs replayScope) projectToolResultMedia(msg llm.Message) llm.Message {
 	parts := make([]llm.ContentPart, len(msg.Content))
 	for i, p := range msg.Content {
 		parts[i] = p
-		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !rs.dropsMedia(p.ToolResult.ImageMediaType) {
+		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
+			continue
+		}
+		dropByCap := rs.dropsMedia(p.ToolResult.ImageMediaType)
+		dropUnencodable := !dropByCap && rs.dropsUnencodableImage(p.ToolResult.ImageData, p.ToolResult.ImageMediaType)
+		if !dropByCap && !dropUnencodable {
 			continue
 		}
 		tr := *p.ToolResult
+		var note string
+		if dropUnencodable {
+			note = toolResultUnencodableImageOmissionNote
+		} else if rs.annotateLatchedImageDrop != nil {
+			note = rs.annotateLatchedImageDrop(p.ToolResult)
+		}
 		tr.ImageData, tr.ImageMediaType = nil, ""
+		appendToolResultNote(&tr, note)
 		parts[i].ToolResult = &tr
 	}
 	msg.Content = parts
@@ -2606,15 +2854,16 @@ func (rs replayScope) projectToolResultMedia(msg llm.Message) llm.Message {
 }
 
 // dropsToolResultMediaFrom reports whether projectToolResultMedia would change
-// msg: it carries a tool-result media payload the target cannot see. It is the
-// same test the projection applies per part, so a caller deciding whether to
-// copy a whole message list and the projection itself cannot disagree.
+// msg: it carries a tool-result media payload the target cannot see or encode.
+// It is the same test the projection applies per part, so a caller deciding
+// whether to copy a whole message list and the projection itself cannot disagree.
 func (rs replayScope) dropsToolResultMediaFrom(msg llm.Message) bool {
-	if rs.dropsToolResultMedia == nil {
+	if rs.dropsToolResultMedia == nil && rs.dropsUnencodableToolResultImage == nil {
 		return false
 	}
 	for _, p := range msg.Content {
-		if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 && rs.dropsMedia(p.ToolResult.ImageMediaType) {
+		if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 &&
+			(rs.dropsMedia(p.ToolResult.ImageMediaType) || rs.dropsUnencodableImage(p.ToolResult.ImageData, p.ToolResult.ImageMediaType)) {
 			return true
 		}
 	}

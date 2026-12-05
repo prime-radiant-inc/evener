@@ -21,7 +21,10 @@ export interface ScopeCounts {
   tasksTotal: number;
 }
 export interface ActivityScope {
-  leaf: Pick<NavigationSessionSummary, "ref" | "title" | "tasks" | "ask_pending" | "approval_pending"> &
+  leaf: Pick<
+    NavigationSessionSummary,
+    "ref" | "title" | "tasks" | "ask_pending" | "approval_pending" | "awaiting_answer"
+  > &
     Partial<Pick<NavigationSessionSummary, "branch" | "updated_at">>;
   path: ScopeCrumb[];
   ancestryKnown: boolean;
@@ -66,6 +69,7 @@ export function deriveScope(
   const runtime = activity?.runtime;
   const askPending = runtime?.askPending ?? (rowMatches ? row.ask_pending === true : false);
   const approvalPending = runtime?.approvalPending ?? (rowMatches ? row.approval_pending === true : false);
+  const awaitingAnswer = runtime?.awaitingAnswer ?? (rowMatches ? row.awaiting_answer === true : false);
   const leaf = {
     ref,
     title: rowMatches ? row.title : ref,
@@ -73,6 +77,7 @@ export function deriveScope(
     ...(rowMatches && row.tasks ? { tasks: row.tasks } : {}),
     ...(askPending ? { ask_pending: true } : {}),
     ...(approvalPending ? { approval_pending: true } : {}),
+    ...(awaitingAnswer ? { awaiting_answer: true } : {}),
   };
   const context = activity?.context;
   const ancestryKnown = context?.ancestryKnown === true;

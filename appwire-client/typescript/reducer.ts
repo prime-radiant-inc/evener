@@ -447,6 +447,11 @@ function applyNotificationToThread<M extends ThreadModel>(model: M, n: AnyNotifi
         // reread. Same absent-means-no-update rule as the count above; the ask
         // dock's own in-tool signal is still separate and still not this.
         askPending: n.params.askPending ?? model.askPending,
+        // awaitingAnswer rides the same boundary for the same reason: the flag
+        // clears at a turn boundary, which is exactly when the hub announces a
+        // status change. An older daemon omits it, so absence keeps the value
+        // the snapshot gave the model.
+        awaitingAnswer: n.params.awaitingAnswer ?? model.awaitingAnswer,
         // Capabilities are snapshot-only too, and two of them (send, queue)
         // are defined BY this very transition: the hub gates send on "no turn
         // in flight" and queue on "a turn in flight"
