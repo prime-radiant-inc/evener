@@ -1167,7 +1167,7 @@ func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Reg
 // server directly, for a caller that never builds through newWebServer
 // (most tests, and any embedder calling this constructor's exported
 // wrappers directly).
-func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings) {
+func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace, debug ...*htmlDebugBroker) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1372,7 +1372,11 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
-	registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
+	var broker *htmlDebugBroker
+	if len(debug) > 0 {
+		broker = debug[0]
+	}
+	registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve, htmlDebug: broker})
 	registerThreadNameSetHandler(server, cfg, sources, navigation)
 	registerAuthHandlers(server, authController)
 	// The instance CRUD/list surface belongs to the editable user layer, the
@@ -1517,6 +1521,7 @@ func normalizedAdmissionRef(params appwire.ThreadReadParams) string {
 // are constructed by newHubAppServer and passed in so the handlers close over
 // the same relay state.
 type sessionControlOwners struct {
+	htmlDebug  *htmlDebugBroker
 	navigation *NavigationService
 	resolve    topLevelSessionResolver
 }
@@ -1556,6 +1561,7 @@ func registerThreadHandlers(
 	})
 	operations := &sessionOperations{cfg: cfg, sources: sources, hubID: cfg.HubID, relays: relays, server: server}
 	if len(owners) != 0 {
+		operations.htmlDebug = owners[0].htmlDebug
 		operations.navigation, operations.resolve = owners[0].navigation, owners[0].resolve
 	}
 

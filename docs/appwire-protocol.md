@@ -201,7 +201,7 @@ no router (reserved).
 | `evener/hub/session-tools/identify` | connection | [SessionToolsPeerParams](#sessiontoolspeerparams) | [SessionToolsPeerResponse](#sessiontoolspeerresponse) | Private peer identity exchange on an authenticated, negotiated hub bridge; a hub ID is not a credential. |
 | `evener/runtime/session/bind` | connection | [SessionBinding](#sessionbinding) | [SessionBinding](#sessionbinding) | Private authenticated hub-to-runtime binding, accepted only by explicitly installed daemon handlers after initialize. |
 | `evener/runtime/session/state` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [ManagerView](#managerview) | Private reverse request on a bound runtime connection, reads the session's own start-time Manager property. |
-| `evener/runtime/session/invoke` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [SessionOperationResponse](#sessionoperationresponse) | Private reverse request on a current Manager binding for one typed discovery, read, create, input, control or stop operation. |
+| `evener/runtime/session/invoke` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [SessionOperationResponse](#sessionoperationresponse) | Private reverse request on a live runtime binding for a session-scoped HTML inspection or Manager-authorized fleet operation. |
 | `evener/runtime/session/watch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request for a Manager observation lease through the Manager's bound hub and shared subscriptions for local or remote targets, with initial snapshot, live events and accepted-terminal completion. |
 | `evener/runtime/session/unwatch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request, detaches one Manager observation lease from its bound connection. |
 | `evener/runtime/session/cancel` | connection | [SessionRuntimeCancel](#sessionruntimecancel) | [EmptyResponse](#emptyresponse) | Private reverse request, cancels the identified negative requestId on this authenticated binding. Available at operation capacity, completed calls are no-ops. |
@@ -1573,6 +1573,39 @@ Underlying Go kind: `string` (no struct fields).
 | `threadId` | string |  |  |
 | `ref` | string |  |  |
 | `goal` | \*[appwire.GoalState](#goalstate) |  |  |
+
+
+### `HTMLDebugRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `callId` | string |  |  |
+| `snapshotRef` | string |  |  |
+| `javascript` | string |  |  |
+| `viewport` | [appwire.HTMLDebugViewport](#htmldebugviewport) |  |  |
+| `deadlineMs` | int64 |  |  |
+
+
+### `HTMLDebugResult`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `snapshot_ref` | string |  |  |
+| `ok` | bool |  |  |
+| `value` | jsontext.Value | yes |  |
+| `reason` | string | yes |  |
+| `console` | []string | yes |  |
+| `errors` | []string | yes |  |
+| `elapsed_ms` | int64 |  |  |
+| `truncated` | bool |  |  |
+
+
+### `HTMLDebugViewport`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `width` | int |  |  |
+| `height` | int |  |  |
 
 
 ### `HTMLDisplayReadParams`
@@ -4518,6 +4551,7 @@ Underlying Go kind: `string` (no struct fields).
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `htmlDebug` | \*[appwire.HTMLDebugRequest](#htmldebugrequest) | yes |  |
 | `discover` | \*[appwire.ThreadListParams](#threadlistparams) | yes |  |
 | `read` | \*[appwire.ThreadReadParams](#threadreadparams) | yes |  |
 | `turns` | \*[appwire.ThreadTurnsListParams](#threadturnslistparams) | yes |  |
@@ -4539,6 +4573,7 @@ Underlying Go kind: `string` (no struct fields).
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `htmlDebug` | \*[appwire.HTMLDebugResult](#htmldebugresult) | yes |  |
 | `actor` | [appwire.SessionActor](#sessionactor) |  |  |
 | `discover` | \*[appwire.SessionDiscovery](#sessiondiscovery) | yes |  |
 | `read` | \*[appwire.ThreadHistoryReadResponse](#threadhistoryreadresponse) | yes |  |
