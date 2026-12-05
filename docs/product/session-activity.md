@@ -113,7 +113,10 @@ the hub object selects exactly one event kind — and refuses the arguments a
 session watch cannot express, naming each. Its recorded snapshot
 and live entries keep causal generation/entry evidence; accepted terminal
 completion, not an idle label or an unaccepted result, ends a completion watch.
-Recorded answer links let completion follow the watched work through questions.
+Recorded answer links let completion follow the watched work through questions
+and `send_and_await_answer` pauses (`thread/read` carries `awaitingAnswerTurnId`
+alongside `awaitingAnswer` so fresh completion watches anchor on the paused
+execution even after quiet wakes push it past the initial snapshot window).
 The existing history index answers a targeted, non-subscribing read from one
 cut; the watch retains no ancestry graph or unrelated terminal backlog. Lookup
 failure ends observation explicitly, without completing the work.
