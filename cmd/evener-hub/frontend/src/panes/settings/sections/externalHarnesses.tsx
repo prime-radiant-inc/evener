@@ -37,8 +37,8 @@ function actions(entry: Entry): Action[] {
   if (entry.repairRequired) result.push("check");
   if (!entry.manual && entry.registered) result.push("disable");
   if (entry.installed && !entry.repairRequired) {
-    if (!entry.registered && !entry.manual) result.push("enable");
-    result.push("check");
+    if (entry.builtIn && !entry.registered && !entry.manual) result.push("enable");
+    if (entry.registered) result.push("check");
   } else if (entry.builtIn && !entry.manual && !entry.repairRequired && entry.recipe?.supported) result.push("install");
   return result;
 }
@@ -161,8 +161,8 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                   )}
                   {entry.repairRequired && (
                     <div>
-                      Manual repair required{entry.repairComponent ? `: ${entry.repairComponent}` : ""}. Refresh
-                      inventory after repair.
+                      Manual repair required{entry.repairComponent ? `: ${entry.repairComponent}` : ""}. Check again
+                      after repair.
                     </div>
                   )}
                   <div data-connection={entry.connection ?? "unknown"}>

@@ -73,6 +73,7 @@ test.each([false, true])(
     await waitFor(() => expect(document.querySelector('[data-action="refresh"]')).toBeTruthy());
     fireEvent.click(document.querySelector('[data-action="refresh"]')!);
     await waitFor(() => expect(action("enable")).toBeTruthy());
+    expect(action("check")).toBeNull();
     expect(action("install")).toBeNull();
     expect(mutations).toEqual([{ id, action: "install" }]);
     expect(document.body.textContent).not.toContain(secret);
