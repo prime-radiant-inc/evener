@@ -19,6 +19,16 @@ func TestSessionAppsRestore(t *testing.T) {
 	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
 	s := newSession(t, withDir(workspace), withConfig(cfg))
 	e := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	guide, err := s.skills.Resolve("building-html-apps")
+	if err != nil || !guide.Bundled {
+		t.Fatalf("bundled guide discovery: %v", err)
+	}
+	for _, route := range []string{"model_tool", "user_slash"} {
+		batch, err := s.prepareSkillActivations(t.Context(), []skillInvocation{{Name: "building-html-apps", Route: route, InvocationID: "html-guide"}})
+		if err != nil || len(batch.Items) != 1 || batch.Items[0].Loaded.Descriptor.CatalogName != "building-html-apps" || batch.Items[0].Loaded.Body == "" {
+			t.Fatalf("HTML guide activation via %s: %v", route, err)
+		}
+	}
 	dir := e.AppsDir()
 	if dir == "" || !strings.Contains(sandboxPromptLine(e), dir) {
 		t.Fatal("missing authoring root")

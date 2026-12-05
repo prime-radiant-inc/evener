@@ -13,3 +13,5 @@ A loopback-only test server serves the real inert response and, separately, a tr
 The request log covers the fixed interaction, **not** every browser network channel. In particular it does not establish that arbitrary scripts cannot initiate WebRTC traffic, DNS resolution, top-level or frame navigation, or other outbound requests. Desktop WebKit is not evidence about iOS WKWebView. Until there is independent enforcement and evidence for the full boundary, keep snapshots inert; a successful CSP header check is not permission to execute them.
 
 With frontend dependencies and Playwright's Chromium, Firefox and WebKit installed, run `EVENER_HTML_VIEWER_BROWSER_TESTS=1 go test -count=1 -v ./cmd/evener-hub/internal/htmlviewer`. To check a specific installed build, set `EVENER_CHROMIUM_PATH`, `EVENER_FIREFOX_PATH` or `EVENER_WEBKIT_PATH` to its executable.
+
+`debug_html` validates the reference and inspection parameters on the owner and resolves the same recorded display as a preview read. With no qualified engine it returns `no_compatible_browser`; it does not run JavaScript in the session shell or the hub.

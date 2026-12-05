@@ -70,6 +70,35 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 		t.Fatal(fail)
 	}
 	entry := transcript.Entry{Turn: schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: "call1", ToolState: json.RawMessage(result.Output)}}}})}
+	w, err := transcript.NewWriter(schema.SessionTranscriptPath(root, parent), transcript.Header{SessionID: parent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		session, ref string
+		timeout      int
+		want         string
+	}{
+		{parent, d.SnapshotRef, 15000, "no_compatible_browser"},
+		{child, d.SnapshotRef, 15000, "snapshot_unavailable"},
+		{parent, d.SnapshotRef, 60001, "invalid_input"},
+	} {
+		out, err := debugHTMLTool(root, tc.session).Exec(t.Context(), nil, map[string]any{"snapshot_ref": tc.ref, "javascript": "return 1", "timeout_ms": tc.timeout})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := out.(tool.StateResult)
+		var failure struct{ Reason string }
+		if !state.IsError || json.Unmarshal([]byte(state.Output), &failure) != nil || failure.Reason != tc.want {
+			t.Fatalf("debug result: %+v", state)
+		}
+	}
 	if err := inheritHTMLDisplays(root, parent, child, []transcript.Entry{entry}); err != nil {
 		t.Fatal(err)
 	}
