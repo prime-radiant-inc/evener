@@ -1,0 +1,288 @@
+import { type AppwireClientLike, HOST_POLL_MS, hostRequest, type MethodTypes } from "@evener/appwire-client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useConnectionStore } from "../../../stores/connection";
+import { OPERATION_POLL_MS } from "../../../stores/hostOps";
+import { useHostAttachEpoch } from "../../../stores/hosts";
+import { Button, ConfirmDialog, InlineNotice, PropertyList } from "../../../widgets";
+import styles from "./externalHarnesses.module.css";
+import { HostScopedSurface } from "./hostScopedSurface";
+import { useSettingsPoll } from "./useSettingsPoll";
+
+type Inventory = MethodTypes["evener/harness/list"]["result"];
+type Entry = Inventory["entries"][number];
+type Action = keyof typeof verbs;
+const verbs = { install: "Install and enable", enable: "Enable", disable: "Stop offering", check: "Check connection" };
+const stages: Record<string, string> = {
+  queued: "Queued",
+  installing: "Installing",
+  enabling: "Enabling",
+  disabling: "Removing selection",
+  checking: "Checking connection",
+  complete: "Complete",
+  failed: "Failed",
+};
+function active(entry: Entry) {
+  const stage = entry.operation?.stage;
+  return entry.inspecting || (stage !== undefined && stage !== "complete" && stage !== "failed");
+}
+function actions(entry: Entry): Action[] {
+  if (active(entry)) return [];
+  const result: Action[] = [];
+  if (entry.repairRequired) result.push("check");
+  if (!entry.manual && entry.registered) result.push("disable");
+  if (entry.installed && !entry.repairRequired) {
+    if (entry.builtIn && !entry.registered && !entry.manual) result.push("enable");
+    if (entry.registered) result.push("check");
+  } else if (entry.builtIn && !entry.manual && !entry.repairRequired && entry.recipe?.supported) result.push("install");
+  return result;
+}
+function stageLabel(stage: string) {
+  return Object.hasOwn(stages, stage) ? stages[stage] : "Setup";
+}
+function installRecovery(reason: string | undefined) {
+  switch (reason) {
+    case "disk_full":
+      return "Free space on the selected host, then retry.";
+    case "download":
+      return "The download did not finish. Check the selected host’s network connection and access to the package source, then retry.";
+    case "verification":
+      return "The package failed verification. If retrying does not help, report the harness and package version.";
+    default:
+      return "Retry. If setup fails again, ask the host administrator to check the installation.";
+  }
+}
+function HarnessBody({ host, client }: { host: string; client: AppwireClientLike }) {
+  const [result, setResult] = useState<Inventory | "unavailable" | null>(null);
+  const unavailable = result === "unavailable";
+  const inventory = unavailable ? null : result;
+  const [uncertain, setUncertain] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState<{
+    entry: Entry;
+    account: string;
+    host: string;
+    action: "install" | "disable";
+  } | null>(null);
+  const [instructions, setInstructions] = useState("");
+  const seq = useRef(0);
+  const request = useRef(false);
+  const reading = useRef(false);
+  const refresh = useCallback(async () => {
+    if (reading.current) return;
+    reading.current = true;
+    const ticket = ++seq.current;
+    try {
+      const reply = await hostRequest(client, host, "evener/harness/list", {});
+      if (ticket !== seq.current) return;
+      setResult(reply);
+      setConfirm((current) => {
+        if (!current || current.host !== reply.host || current.account !== reply.account) return null;
+        const entry = reply.entries.find((row) => row.id === current.entry.id);
+        return entry && JSON.stringify(entry) === JSON.stringify(current.entry) ? { ...current, entry } : null;
+      });
+    } catch {
+      if (ticket !== seq.current) return;
+      setResult("unavailable");
+    } finally {
+      if (ticket === seq.current) reading.current = false;
+    }
+  }, [client, host]);
+  useEffect(() => {
+    void refresh();
+    return () => {
+      ++seq.current;
+      reading.current = false;
+      request.current = false;
+    };
+  }, [refresh]);
+  useSettingsPoll(inventory?.entries.some(active) ? OPERATION_POLL_MS : HOST_POLL_MS, () => {
+    if (!request.current) void refresh();
+  });
+  async function run(entry: Entry, action: Action) {
+    if (request.current || !actions(entry).includes(action)) return;
+    request.current = true;
+    reading.current = false;
+    setBusy(true);
+    setConfirm(null);
+    setUncertain(false);
+    const ticket = ++seq.current;
+    try {
+      await hostRequest(client, host, "evener/harness/action", { id: entry.id, action });
+    } catch {
+      if (ticket === seq.current) setUncertain(true);
+    }
+    if (ticket !== seq.current) return;
+    // Even a lost reply may have started the operation. Read the host before
+    // offering another action; never replay a mutation to recover its result.
+    await refresh();
+    request.current = false;
+    setBusy(false);
+  }
+  return (
+    <>
+      <h2>External harnesses</h2>
+      <p>Manage the adapters offered in New Session. Checking opens an ACP session without sending a prompt.</p>
+      {uncertain && (
+        <InlineNotice>
+          The host did not confirm the action. Check the current installation and operation below before trying again.
+        </InlineNotice>
+      )}
+      {unavailable ? (
+        <InlineNotice
+          action={
+            <Button data-action="refresh" onClick={() => void refresh()}>
+              Refresh inventory
+            </Button>
+          }
+        >
+          Harness settings are unavailable on {host}. Check the host connection, version, and configuration access.
+        </InlineNotice>
+      ) : !inventory ? (
+        <p role="status">Reading harnesses…</p>
+      ) : (
+        <PropertyList
+          rows={inventory.entries.map((entry) => {
+            const needsLogin = entry.connection === "loginRequired" || entry.turnLoginRequired;
+            const operation = entry.operation;
+            return {
+              label: entry.label,
+              wrap: true,
+              rowProps: { "data-harness": entry.id },
+              value: (
+                <>
+                  <div>
+                    {entry.installed ? "Installed" : "Not installed"} ·{" "}
+                    {entry.registered ? "Registered" : "Not registered"}
+                  </div>
+                  {entry.registered && entry.installed && !entry.launchBlocked && (
+                    <div data-launch-available>Available in New Session</div>
+                  )}
+                  {entry.inspecting && <div role="status">Verifying installed components…</div>}
+                  {entry.configPath && <code>{entry.configPath}</code>}
+                  {!entry.installed && entry.manual && <div>Repair the executable in the manual configuration.</div>}
+                  {!entry.manual && !entry.installed && !entry.recipe?.supported && (
+                    <div>{entry.recipe?.unsupportedReason ?? "No supported installer on this host."}</div>
+                  )}
+                  {entry.repairRequired && (
+                    <div>
+                      Manual repair required{entry.repairComponent ? `: ${entry.repairComponent}` : ""}. Check again
+                      after repair.
+                    </div>
+                  )}
+                  <div data-connection={entry.connection ?? "unknown"}>
+                    {entry.connection === "opened"
+                      ? "ACP session opened"
+                      : entry.connection === "loginRequired"
+                        ? "Connection check requires sign-in"
+                        : entry.connection === "failed"
+                          ? "Connection check failed"
+                          : "Connection not checked"}
+                  </div>
+                  {entry.turnLoginRequired && <div>Sign-in required during a session turn.</div>}
+                  {operation && (
+                    <div role="status">
+                      {stageLabel(operation.stage)}
+                      {operation.stage === "failed" && operation.failedStage
+                        ? `: ${stageLabel(operation.failedStage)}`
+                        : ""}
+                      {operation.stage === "failed" && operation.action === "install" && (
+                        <>. {installRecovery(operation.failureReason)}</>
+                      )}
+                    </div>
+                  )}
+                  {needsLogin && instructions === entry.id && (
+                    <p>
+                      Sign in with the vendor as <strong>{inventory.account}</strong> on{" "}
+                      <strong>{inventory.host}</strong>.{" "}
+                      {entry.loginCommand && (
+                        <>
+                          Run <code>{entry.loginCommand}</code> there.{" "}
+                        </>
+                      )}
+                      Then check the connection again.
+                    </p>
+                  )}
+                </>
+              ),
+              actions: (
+                <div className={styles.actions}>
+                  {needsLogin && (
+                    <Button
+                      size="sm"
+                      data-action="instructions"
+                      aria-expanded={instructions === entry.id}
+                      onClick={() => setInstructions(instructions === entry.id ? "" : entry.id)}
+                    >
+                      Sign-in instructions
+                    </Button>
+                  )}
+                  {actions(entry).map((action) => (
+                    <Button
+                      key={action}
+                      size="sm"
+                      data-action={action}
+                      disabled={busy}
+                      onClick={() =>
+                        action === "install" || action === "disable"
+                          ? setConfirm({ entry, action, host: inventory.host, account: inventory.account })
+                          : void run(entry, action)
+                      }
+                    >
+                      {action === "check" && (needsLogin || entry.repairRequired) ? "Check again" : verbs[action]}
+                    </Button>
+                  ))}
+                </div>
+              ),
+            };
+          })}
+        />
+      )}
+      {confirm && inventory?.entries.includes(confirm.entry) && (
+        <ConfirmDialog
+          open
+          title={`${verbs[confirm.action]} ${confirm.entry.label}?`}
+          confirmLabel={verbs[confirm.action]}
+          destructive={confirm.action === "disable"}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => void run(confirm.entry, confirm.action)}
+        >
+          <p>
+            Account: {inventory.account} · Host: {inventory.host}
+          </p>
+          {confirm.action === "install" ? (
+            confirm.entry.recipe && (
+              <PropertyList
+                layout="stacked"
+                rows={[
+                  { label: "Packages", value: confirm.entry.recipe.packages.join(", ") },
+                  { label: "Versions", value: confirm.entry.recipe.versions.join(", ") },
+                  { label: "Sources", value: confirm.entry.recipe.sources.join(", ") },
+                ]}
+              />
+            )
+          ) : (
+            <p>
+              Running sessions and history stay intact. To resume a stopped session, you may need to enable this harness
+              again.
+            </p>
+          )}
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+function ConnectedInventory({ host }: { host: string }) {
+  const client = useConnectionStore((state) => state.client);
+  const ready = useConnectionStore((state) => state.state === "ready");
+  const epoch = useHostAttachEpoch(host);
+  const [owner, setOwner] = useState({ client, serial: 0 });
+  if (owner.client !== client) setOwner({ client, serial: owner.serial + 1 });
+  return client && ready ? (
+    <HarnessBody key={`${owner.serial}:${epoch}`} host={host} client={client} />
+  ) : (
+    <p role="status">Waiting for a connection to {host}.</p>
+  );
+}
+export function ExternalHarnessesSection() {
+  return <HostScopedSurface>{(host) => <ConnectedInventory host={host} />}</HostScopedSurface>;
+}

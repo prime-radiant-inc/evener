@@ -1,0 +1,506 @@
+// Package acpinstall installs pinned ACP distributions under the workspace host's state root.
+package acpinstall
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"io/fs"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/identifier"
+)
+
+type artifact struct{ name, version, url, sha256, member, format string }
+
+// Recipe lists each component to disclose before installing it on this host.
+type Recipe struct {
+	Packages, Versions, Sources []string
+	Supported                   bool
+	UnsupportedReason           string
+}
+
+var catalogs = map[string]func(string, string, string) []artifact{
+	"opencode": openCodex, "codex": openCodex, "pi": piClaude, "claude": piClaude, "antigravity": antigravity,
+}
+
+func components(id string) []artifact { return catalogs[id](id, runtime.GOOS, runtime.GOARCH) }
+
+func Describe(id string) (Recipe, bool) {
+	return localPlatform.describe(id)
+}
+
+type platform struct {
+	os, arch, root string
+	loaderCache    loaderCache
+}
+
+var localPlatform = platform{os: runtime.GOOS, arch: runtime.GOARCH, root: "/"}
+
+func (h *platform) describe(id string) (Recipe, bool) {
+	if catalogs[id] == nil {
+		return Recipe{}, false
+	}
+	var r Recipe
+	arts := catalogs[id](id, h.os, h.arch)
+	if id == "pi" && len(arts) > 0 {
+		for _, p := range piAdapterPackages[1:] {
+			arts = append(arts, piPackage(p))
+		}
+	}
+	for _, a := range arts {
+		r.Packages = append(r.Packages, a.name)
+		r.Versions = append(r.Versions, a.version)
+		r.Sources = append(r.Sources, a.url)
+	}
+	r.UnsupportedReason = h.prerequisite(context.Background(), id, true)
+	r.Supported = len(arts) > 0 && r.UnsupportedReason == ""
+	return r, true
+}
+func location(stateDir, id string) (string, error) {
+	if catalogs[id] == nil {
+		return "", errors.New("unknown ACP recipe")
+	}
+	parent, err := harnessDir(stateDir)
+	return filepath.Join(parent, id), err
+}
+
+func harnessDir(stateDir string) (string, error) {
+	if !filepath.IsAbs(stateDir) {
+		return "", errors.New("expected absolute state root")
+	}
+	parent := filepath.Join(stateDir, "harnesses")
+	st, err := os.Lstat(parent)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err == nil && !st.IsDir() {
+		return "", errors.New("expected a managed harnesses directory")
+	}
+	return parent, nil
+}
+
+// Inspect verifies installed bytes without starting a vendor process. An absent
+// installation returns false, nil; ambiguous files require manual inspection.
+func Inspect(stateDir, id string) (bool, error) {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return false, err
+	}
+	ok, err := inspect(dst, components(id))
+	if err != nil {
+		damaged.Store(dst, observedDamage(stateDir, id, err))
+	} else {
+		damaged.Delete(dst)
+	}
+	return ok, err
+}
+
+// Only failed inspections need another byte verification on the launch path.
+// Concurrent readers share that retry; intact publications need only the
+// bounded recipe executable check, including in a fresh session owner.
+var damaged sync.Map // private publication path -> damage
+
+type damage struct {
+	unchanged func() bool
+	recheck   func() bool
+}
+
+func observedDamage(root, id string, err error) damage {
+	deadline := time.Now().Add(time.Second)
+	return damage{func() bool {
+		if err == nil {
+			return false
+		}
+		// A changed or absent recorded file guards itself: its own bytes or
+		// its own absence decide, so known damage stays blocked without
+		// another byte walk until the file actually changes, and the one full
+		// recheck that follows a real change re-records with fresh guards. A
+		// missing recipe executable is guarded by the caller's own name
+		// check: once the name returns, its bytes must be verified before the
+		// publication is admitted again. Damage without a per-file guard — an
+		// unreadable receipt, an unrecognized installation — keeps only the
+		// brief window that shares concurrent rechecks.
+		if changed, ok := errors.AsType[*changedFileError](err); ok {
+			sum, e := fileDigest(changed.path)
+			return e == nil && sum == changed.actual
+		}
+		if absent, ok := errors.AsType[*absentFileError](err); ok {
+			_, e := os.Lstat(absent.path)
+			return errors.Is(e, os.ErrNotExist)
+		}
+		_, missingExecutable := errors.AsType[missingBinaryError](err)
+		return !missingExecutable && time.Now().Before(deadline)
+	}, sync.OnceValue(func() bool {
+		ok, _ := Inspect(root, id)
+		return ok
+	})}
+}
+
+type changedFileError struct {
+	error
+	path, actual string
+}
+
+func (f *changedFileError) Unwrap() error { return f.error }
+
+// absentFileError names a recorded file the installation no longer carries.
+type absentFileError struct {
+	error
+	path string
+}
+
+func (f *absentFileError) Unwrap() error { return f.error }
+
+type missingBinaryError struct{ repair }
+
+func (m missingBinaryError) Unwrap() error { return m.repair }
+
+func LaunchBlocked(stateDir, id string) bool {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return true
+	}
+	previous, known := damaged.Load(dst)
+	if _, err := os.Lstat(filepath.Join(dst, "receipt.json")); errors.Is(err, os.ErrNotExist) && !known {
+		return false // Operator-provided executable without an installer receipt.
+	}
+	for _, a := range components(id) {
+		if _, err := exec.LookPath(filepath.Join(dst, "bin", a.name)); err != nil {
+			if !known {
+				damaged.LoadOrStore(dst, observedDamage(stateDir, id, nil))
+			}
+			return true
+		}
+	}
+	if !known {
+		return false
+	}
+	d := previous.(damage)
+	if d.unchanged() {
+		return true
+	}
+	return !d.recheck()
+}
+
+// Install publishes a complete installation or leaves the destination untouched.
+func Install(ctx context.Context, stateDir, id string) error {
+	return localPlatform.install(ctx, stateDir, id)
+}
+
+func (h *platform) install(ctx context.Context, stateDir, id string) error {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return err
+	}
+	if err := RecoverStaging(stateDir); err != nil {
+		return err
+	}
+	if reason := h.prerequisite(ctx, id, false); reason != "" {
+		return errors.New(reason)
+	}
+	return install(ctx, dst, catalogs[id](id, h.os, h.arch))
+}
+
+func install(ctx context.Context, dst string, arts []artifact) error {
+	if len(arts) == 0 {
+		return errors.New("unsupported installation platform")
+	}
+	if ok, err := inspect(dst, arts); ok || err != nil {
+		return err
+	}
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return err
+	}
+	work, release, err := newStaging(parent)
+	if err != nil {
+		return err
+	}
+	defer release()
+	stage := filepath.Join(work, "stage")
+	bin := filepath.Join(stage, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		return err
+	}
+	for _, a := range arts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if a.format == "npm-lock" {
+			if err := installLockedPi(ctx, bin); err != nil {
+				return fmt.Errorf("install %s: %w", a.name, err)
+			}
+			continue
+		}
+		archive := filepath.Join(work, a.sha256)
+		if _, err := os.Stat(archive); errors.Is(err, os.ErrNotExist) {
+			if err := download(ctx, a, archive); err != nil {
+				return fmt.Errorf("download %s: %w", a.name, err)
+			}
+		}
+		if err := extract(archive, bin, a); err != nil {
+			return fmt.Errorf("extract %s: %w", a.name, err)
+		}
+	}
+	if err := probeRuntimes(ctx, bin, work, arts); err != nil {
+		return err
+	}
+	sums, err := snapshot(bin, arts)
+	if err != nil {
+		return err
+	}
+	data, _ := json.Marshal(sums) // map[string]string is always JSON encodable.
+	if err := fsatomic.Write(filepath.Join(stage, "receipt.json"), data, 0600); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// os.Rename will not replace an existing directory on supported platforms.
+	if err := os.Rename(stage, dst); err != nil {
+		return err
+	}
+	return fsatomic.SyncDir(parent)
+}
+
+type repair string
+
+func (r repair) Error() string { return "verify component: " + string(r) }
+
+// RepairComponent returns only names originating in a shipped recipe, never a path from disk.
+func RepairComponent(err error) string {
+	r, _ := errors.AsType[repair](err)
+	return string(r)
+}
+
+func probeRuntimes(ctx context.Context, bin, home string, arts []artifact) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for _, a := range arts {
+		switch a.name {
+		case "node", "pi", "claude", "opencode", "agy", "codex":
+		default:
+			continue
+		}
+		cmd := exec.CommandContext(ctx, filepath.Join(bin, a.name), "--version")
+		cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + home}
+		if err := cmd.Run(); err != nil {
+			return repair(a.name)
+		}
+	}
+	return nil
+}
+
+func inspect(dst string, arts []artifact) (bool, error) {
+	st, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !st.IsDir() || len(arts) == 0 {
+		return false, errors.New("unrecognized installation")
+	}
+	bin := filepath.Join(dst, "bin")
+	sums, err := readReceipt(dst)
+	if err != nil {
+		return false, err
+	}
+	got, err := snapshot(bin, arts)
+	if err != nil {
+		return false, err
+	}
+	for name, sum := range sums {
+		if got[name] != sum {
+			mismatch := fmt.Errorf("changed component: %s", name)
+			for _, a := range arts {
+				if name == a.name || (a.format == "npm-lock" && strings.HasPrefix(name, "node_modules/")) {
+					mismatch = repair(a.name)
+					break
+				}
+			}
+			if actual, ok := got[name]; ok && !strings.HasPrefix(name, "@") {
+				mismatch = &changedFileError{mismatch, filepath.Join(bin, name), actual}
+			} else if _, ok := got[name]; !ok && !strings.HasPrefix(name, "@") {
+				mismatch = &absentFileError{mismatch, filepath.Join(bin, name)}
+			}
+			return false, mismatch
+		}
+	}
+	if len(got) != len(sums) {
+		// Every recorded name matched above, so the extra length is an
+		// unrecorded file; guard on the first one's bytes like a change.
+		for _, name := range slices.Sorted(maps.Keys(got)) {
+			if _, recorded := sums[name]; !recorded {
+				return false, &changedFileError{errors.New("unexpected installation files"), filepath.Join(bin, name), got[name]}
+			}
+		}
+		return false, errors.New("unexpected installation files")
+	}
+	return true, nil
+}
+
+func readReceipt(dst string) (map[string]string, error) {
+	f, err := identifier.OpenRegularNoFollow(filepath.Join(dst, "receipt.json"))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var sums map[string]string
+	err = json.NewDecoder(io.LimitReader(f, 4<<20)).Decode(&sums)
+	return sums, err
+}
+
+// RecordedFilesFingerprint summarizes an installation's recorded shape
+// without hashing file contents or walking unrecorded directories: every
+// receipt name with its size and change time. Only Inspect establishes byte
+// integrity; a changed fingerprint is the ambient hint that the bytes deserve
+// another full verification, so an in-place edit of a recorded file is
+// noticed without a byte walk on every poll. An empty fingerprint means the
+// shape cannot be read, which never equals a readable one.
+func RecordedFilesFingerprint(stateDir, id string) string {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return ""
+	}
+	for _, dir := range []string{dst, filepath.Join(dst, "bin")} {
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			return ""
+		}
+	}
+	sums, err := readReceipt(dst)
+	if err != nil {
+		return ""
+	}
+	for _, a := range components(id) {
+		delete(sums, "@"+a.name)
+	}
+	bin, err := os.OpenRoot(filepath.Join(dst, "bin"))
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = bin.Close() }()
+	h := fnv.New64a()
+	for _, name := range slices.Sorted(maps.Keys(sums)) {
+		st, err := bin.Lstat(name)
+		if err != nil || !st.Mode().IsRegular() {
+			return ""
+		}
+		_, _ = fmt.Fprintf(h, "%s|%d|%d\n", name, st.Size(), st.ModTime().UnixNano())
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// snapshot records every shipped dependency, not just the entry point.
+func snapshot(bin string, arts []artifact) (map[string]string, error) {
+	if st, err := os.Lstat(bin); err != nil || !st.IsDir() {
+		return nil, errors.New("expected an installed bin directory")
+	}
+	sums := map[string]string{}
+	for _, a := range arts {
+		if _, err := exec.LookPath(filepath.Join(bin, a.name)); err != nil {
+			return nil, missingBinaryError{repair(a.name)}
+		}
+		sums["@"+a.name] = a.sha256
+	}
+	err := fs.WalkDir(os.DirFS(bin), ".", func(name string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			return nil
+		}
+		sums[name], err = fileDigest(filepath.Join(bin, name))
+		return err
+	})
+	return sums, err
+}
+
+func fileDigest(path string) (string, error) {
+	file, err := identifier.OpenRegularNoFollow(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	h := sha256.New()
+	_, err = io.Copy(h, file)
+	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+const maxArtifact = 1 << 30
+
+func closeOutput(f *os.File, result *error) {
+	if err := f.Close(); *result == nil {
+		*result = err
+	}
+}
+
+var (
+	errDownload  = errors.New("artifact download failed")
+	errIntegrity = errors.New("archive integrity check failed")
+)
+
+// FailureReason classifies install errors for Settings without disclosing host or vendor details.
+func FailureReason(err error) string {
+	switch {
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+		return "disk_full"
+	case errors.Is(err, errIntegrity), RepairComponent(err) != "":
+		return "verification"
+	case errors.Is(err, errDownload):
+		return "download"
+	default:
+		return "other"
+	}
+}
+
+func download(ctx context.Context, a artifact, path string) (err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.url, nil)
+	if err != nil {
+		return err
+	}
+	client := http.Client{Timeout: 10 * time.Minute}
+	res, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errDownload, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: HTTP %d", errDownload, res.StatusCode)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer closeOutput(f, &err)
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, maxArtifact+1))
+	if err != nil {
+		if _, localWrite := errors.AsType[*os.PathError](err); localWrite {
+			return err
+		}
+		return fmt.Errorf("%w: %w", errDownload, err)
+	}
+	if n > maxArtifact || hex.EncodeToString(h.Sum(nil)) != a.sha256 {
+		return errIntegrity
+	}
+	return nil
+}

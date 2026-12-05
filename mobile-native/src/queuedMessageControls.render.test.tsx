@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { act, type ReactTestRenderer } from "react-test-renderer";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { buildComposerInput, MAX_ATTACHMENTS, type Thread } from "@evener/appwire-client";
-import { ActionSheetIOS } from "react-native";
+import { ActionSheetIOS, Platform } from "react-native";
 import { launchImageLibraryAsync } from "expo-image-picker";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { Storage } from "expo-sqlite/kv-store";
@@ -42,6 +42,7 @@ import {
 } from "./renderNative.testkit";
 import { answerFleetRead } from "./session/fleetTestUtils";
 import { sessionInfoHosts } from "./session/SessionInfoSheet";
+import { press } from "./conversationScreenTestUtils";
 const harness = vi.hoisted(() => ({
 	connection: {} as Record<string, unknown>,
 	kvFailure: "" as "" | "read" | "write",
@@ -239,7 +240,7 @@ async function mount(
 	command = false,
 	draftText?: string,
 	selectionKind: "skill" | "command" = "skill",
-	options: { goal?: { objective: string; status: "active"; iterations: number } } = {},
+	options: { goal?: { objective: string; status: "active"; iterations: number }; harness?: string } = {},
 ) {
 	const ref = `queued-${++serial}`;
 	if (selectionOnly)
@@ -272,6 +273,7 @@ async function mount(
 		evener: {
 			ref,
 			instanceId: "instance",
+			harness: options.harness,
 			...(options.goal === undefined ? {} : { goal: options.goal }),
 			capabilities: {
 				send: true,
@@ -387,23 +389,105 @@ it.each(["skill", "command"] as const)("actual active screen offers Queue for se
 	expect(sent).toHaveLength(1);
 	expect(sent[0].params.clientMutationId).not.toBe(selection.clientMutationId);
 });
-it("actual screen projects waiting local records into the QueueSheet host", async () => {
-	const f = await mount();
-	await f.offline();
-	await act(async () => {
-		await f.runtime.submit({
-			kind: "send",
-			hubId: "hub-1",
-			targetRef: f.ref,
-			threadId: `thread-${f.ref}`,
-			instanceId: "instance",
-			input: [{ type: "text", text: "same" }],
-		});
+it("keeps a queued message for Send now when its saved ACP harness resumes", async ({ onTestFinished }) => {
+	const os = Platform.OS;
+	Object.assign(Platform, { OS: "android" });
+	onTestFinished(() => {
+		Object.assign(Platform, { OS: os });
 	});
+	const f = await mount(false, false, undefined, "skill", { harness: "pi" });
+	await f.offline();
+	const enqueueText = async (text: string, hubId = "hub-1", targetRef = f.ref) => {
+		let admitted!: Awaited<ReturnType<typeof f.runtime.submit>>;
+		await act(async () => {
+			admitted = await f.runtime.submit({
+				kind: "send",
+				hubId,
+				targetRef,
+				threadId: `thread-${targetRef}`,
+				instanceId: "instance",
+				input: [{ type: "text", text }],
+			});
+		});
+		return admitted;
+	};
+	const parked = await enqueueText("same");
 	await settle();
 	const host = queueHosts.get(sheetKey("hub-1", f.ref));
 	expect(host?.ghosts).toHaveLength(1);
 	expect(host?.ghosts[0]).toMatchObject({ localQueued: true, menu: ["edit", "cancel"] });
+	const { storage } = f.runtime;
+	const attempted = await enqueueText("attempted");
+	const accepted = await enqueueText("accepted");
+	const otherHub = await enqueueText("same", "hub-2");
+	const otherThread = await enqueueText("same", "hub-1", "other");
+	expect(await storage.markAttempted(attempted.clientMutationId)).toBe(true);
+	expect(await storage.markAttempted(accepted.clientMutationId)).toBe(true);
+	expect(await storage.settleReceipt(accepted.clientMutationId, "pending")).toBe(true);
+	f.tree = await f.recreateOffline();
+	expect(await storage.getOutbox(parked.clientMutationId)).toMatchObject({ state: "submitting", attempted: false });
+	const capabilities = f.thread.evener.capabilities;
+	f.thread.status = { type: "notLoaded" };
+	Object.assign(f.thread.evener, {
+		resumeRequired: true,
+		capabilities: { ...capabilities, send: false, queue: false },
+	});
+	await reconnect(f);
+	const turns = () => f.requests.filter((r) => r.method.startsWith("turn/"));
+	expect(turns()).toEqual([]);
+	let atResume!: Awaited<ReturnType<typeof f.runtime.read>>;
+	const resume = f.client.resumeThread.bind(f.client);
+	f.client.resumeThread = async (...args) => {
+		atResume = await f.runtime.read(f.targetKey);
+		await resume(...args);
+		f.thread.status = { type: "idle" };
+		Object.assign(f.thread.evener, {
+			resumeRequired: false,
+			capabilities,
+			mutationStateAuthoritative: true,
+			pendingMutations: [attempted, accepted].map(({ clientMutationId }) => ({
+				clientMutationId,
+				method: "turn/start",
+				executionState: "applied",
+				projectionState: "pending",
+			})),
+		});
+		return { thread: f.thread };
+	};
+	await press(f.tree, "Resume harness");
+	const resumeIndex = f.requests.findIndex((r) => r.method === "thread/resume" && r.params.ref === f.ref);
+	expect(resumeIndex).toBeGreaterThanOrEqual(0);
+	expect(f.requests.slice(resumeIndex + 1).some((r) => r.method === "thread/read" && r.params.ref === f.ref)).toBe(
+		true,
+	);
+	expect(await f.runtime.settleTarget("hub-1", f.ref, f.client)).toBe("open");
+	expect(turns()).toEqual([]);
+	expect(await storage.getOutbox(parked.clientMutationId)).toMatchObject({ state: "canceled", attempted: false });
+	expect(atResume.outbox).toContainEqual(expect.objectContaining({ ...parked, state: "canceled", attempted: false }));
+	expect(atResume.outbox).toContainEqual(
+		expect.objectContaining({ ...attempted, state: "blockedUnknown", attempted: true }),
+	);
+	expect(atResume.optimistic).toContainEqual(expect.objectContaining({ ...accepted, state: "accepted" }));
+	expect(await storage.getOutbox(attempted.clientMutationId)).toBeUndefined();
+	expect(await storage.getOptimistic(accepted.clientMutationId)).toBeUndefined();
+	for (const { clientMutationId } of [otherHub, otherThread]) {
+		expect(await storage.getOutbox(clientMutationId)).toMatchObject({ state: "submitting", attempted: false });
+	}
+	await press(f.tree, "Send now");
+	expect(turns()).toMatchObject([
+		{
+			method: "turn/start",
+			params: {
+				ref: f.ref,
+				...parked,
+				expectedInstanceId: f.thread.evener.instanceId,
+				input: [{ type: "text", text: "same" }],
+			},
+		},
+	]);
+	expect((await storage.getOptimistic(parked.clientMutationId))?.intentSequence).toBeGreaterThan(
+		atResume.optimistic[0].intentSequence,
+	);
 });
 it.each([false, true])("actual screen forwards selected composition online, command=%s", async (command) => {
 	const f = await mount(true, command);

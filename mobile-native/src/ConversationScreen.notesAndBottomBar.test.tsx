@@ -680,6 +680,42 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			hub.requests.filter((request) => request.method === "resumeThread").map((request) => request.params.ref),
 		).toEqual(["ref-paused"]);
 	});
+	it("reconnects a saved harness before offering to send its preserved draft", async () => {
+		const ref = "ref-acp-reconnect";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		const { tree, hub } = await mount(served);
+		await type(tree, "keep this draft");
+		const refresh = async () => {
+			act(() =>
+				hub.notify({ method: "evener/thread/resync", params: { ref, threadId: served.id } } as AnyNotification),
+			);
+			await settle();
+		};
+		Object.assign(served.evener, {
+			resumeRequired: true,
+			resumeOnlyFoldable: false,
+			capabilities: { ...CAPABILITIES, send: false, queue: false },
+		});
+		await refresh();
+		expect(markers(tree, "session-notice")).toEqual(["reconnectHarness"]);
+		expect(field(tree)).toBeUndefined();
+		hub.client.resumeThread = async (target) => {
+			await FakeClient.prototype.resumeThread.call(hub.client as unknown as FakeClient, target);
+		};
+		const mutations = () =>
+			hub.requests.filter(
+				(call) => call.method === "thread/resume" || call.method === "forceStop" || call.method.startsWith("turn/"),
+			);
+		await press(tree, "Resume harness");
+		expect(mutations()).toEqual([{ method: "thread/resume", params: { ref } }]);
+		expect(field(tree)).toBeUndefined();
+		Object.assign(served.evener, { resumeRequired: false, capabilities: CAPABILITIES });
+		await refresh();
+		expect(field(tree)?.props.value).toBe("keep this draft");
+		await press(tree, "Send");
+		expect(mutations().map((request) => request.method)).toEqual(["thread/resume", "turn/start"]);
+	});
 });
 
 it("Retry continues an image-only failed turn without reattaching it", async () => {
@@ -2634,4 +2670,23 @@ describe("document chips under the agent's messages (spec 8.2)", () => {
 			documents: [{ path: PLAN_PATH, kind: "Plan", updatedAt: WROTE_AT }],
 		});
 	});
+});
+
+it("sends the ACP option offered on this phone's session", async () => {
+	const ref = "host:workspace";
+	const served = thread(ref, "active");
+	const selected = { optionId: "permit/one.55", name: "Permit this save", kind: "allow_once" };
+	const permission = {
+		requestId: "boot.22",
+		title: "Save report",
+		options: [{ optionId: "no@5", name: "Skip save", kind: "reject_once" }, selected],
+	};
+	served.evener.pendingAcpPermissions = [permission];
+	const { tree, hub } = await mount(served);
+	const choice = pressable(tree, selected.name);
+	expect(choice).toBeDefined();
+	await act(async () => choice?.props.onPress());
+	expect(hub.requests.filter((row) => row.method === "evener/acp/permission/resolve").map((row) => row.params)).toEqual(
+		[{ ref, requestId: permission.requestId, optionId: selected.optionId }],
+	);
 });

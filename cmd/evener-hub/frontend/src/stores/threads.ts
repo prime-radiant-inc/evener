@@ -4,6 +4,7 @@ import {
   type ImageMarkerRange,
   isTurnError,
   liveBootGeneration,
+  needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
   TURN_CONTINUATION_TEXT,
@@ -422,6 +423,7 @@ export interface ThreadsStoreState {
   // settles; a failure is published to resumeFailures rather than thrown, and
   // the identity-follow effect carries the draft and navigates.
   resumeSession(ref: string): Promise<void>;
+  reconnectHarness(ref: string): Promise<void>;
   releaseThread(ref: string): void;
   releaseThreadAndWait(ref: string): Promise<void>;
   // Additive, leaner subscription to a child thread for a delegate card's
@@ -6082,6 +6084,7 @@ function publishThreadHydration(
     capabilities: hydrated.capabilities,
     capabilitySource: hydrated.capabilitySource,
     instanceId: hydrated.instanceId,
+    ...(hydrated.harness === undefined ? {} : { harness: hydrated.harness }),
     resumeRequired: hydrated.resumeRequired,
     resumeOnlyFoldable: hydrated.resumeOnlyFoldable,
   });
@@ -8602,6 +8605,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
 
   resumeSession(ref) {
     return resumeFencedForSend(ref);
+  },
+
+  async reconnectHarness(ref) {
+    const model = threadsStore.getState().threads.get(ref);
+    if (!model || !needsHarnessReconnect(model)) return;
+    // Loading saved history must leave queued prompts for an explicit retry.
+    await cancelUnattemptedMutations(ref);
+    const client = await requireReadyClient();
+    await client.resumeThread(ref);
+    await threadsStore.getState().refreshThread(ref);
   },
 
   async loadOlderTurns(ref) {

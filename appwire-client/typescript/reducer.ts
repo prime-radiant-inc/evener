@@ -279,6 +279,7 @@ const THREAD_SCALAR_ONLY_METHODS: ReadonlySet<string> = new Set([
   "thread/vision-model/changed",
   "evener/task/updated",
   "evener/thread/name/changed",
+  "evener/acp/permissions/changed",
   "evener/sandbox/escalation/requested",
   "evener/sandbox/escalation/resolved",
   "evener/job/started",
@@ -556,6 +557,11 @@ function applyNotificationToThread<M extends ThreadModel>(model: M, n: AnyNotifi
     // generated payload type (SandboxEscalationRequested), used verbatim
     // here rather than a local "(inline)" interface. See
     // upsertPendingEscalation for the dedup rationale.
+    case "evener/acp/permissions/changed": {
+      if (!notificationTargetsThread(n, model)) return model;
+      return { ...model, pendingAcpPermissions: n.params.permissions ?? [], lastFrameAt: now };
+    }
+
     case "evener/sandbox/escalation/requested": {
       if (!notificationTargetsThread(n, model)) return model;
       return {

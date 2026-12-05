@@ -1,6 +1,7 @@
-import { type BuiltinMatch, matchBuiltinInvocation } from "@evener/appwire-client";
+import { type BuiltinMatch, hasForeignHarness, matchBuiltinInvocation } from "@evener/appwire-client";
 import { type PaletteRunContext, type ScopedCommand, sessionBuiltinCommands } from "../../../shell/palette/commands";
 import { liveThreadModel, pressLocalRecoveryFenced } from "../../../stores/liveControls";
+import { useThreadsStore } from "../../../stores/threads";
 import { useToasts } from "../../../widgets";
 import { runBuiltinCommand } from "./builtinCommand";
 import { readDraftRevision } from "./draft";
@@ -12,7 +13,11 @@ export function useBuiltinSubmission(source: ComposerSourceState, paneId?: strin
   const ref = source.ref;
   const toasts = useToasts();
   const actions = useComposerActions(source);
-  const sessionBuiltins = sessionBuiltinCommands({ sessionRef: ref, onPage: "session", sessionPaneId: paneId ?? null });
+  const model = useThreadsStore((s) => s.threads.get(ref));
+  const sessionBuiltins =
+    model && !hasForeignHarness(model)
+      ? sessionBuiltinCommands({ sessionRef: ref, onPage: "session", sessionPaneId: paneId ?? null })
+      : [];
 
   async function run(match: BuiltinMatch<ScopedCommand>): Promise<void> {
     // Re-read the recovery fence at the press, before a command can mint durable intent.

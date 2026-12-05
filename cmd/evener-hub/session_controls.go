@@ -421,3 +421,24 @@ func stopDelegateControl(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 		return stopper.StopDelegate(ctx, params)
 	})
 }
+
+func (o *sessionOperations) resolveACPPermission(ctx context.Context, p appwire.ACPPermissionResolveParams) (appwire.EmptyResponse, error) {
+	var out appwire.EmptyResponse
+	if _, err := appwire.ParseRef(p.Ref); err != nil {
+		return out, appwire.InvalidParams(err.Error())
+	}
+	return withSessionActionOwnership(ctx, o.cfg, p.Ref, "", func() (appwire.EmptyResponse, error) {
+		if err := refreshDaemonRestartRequiredError(ctx, o.cfg, p.Ref, "", ""); err != nil {
+			return out, err
+		}
+		source, err := sourceForThread(o.sources, p.Ref, "")
+		if err != nil {
+			return out, err
+		}
+		resolver, ok := source.(appsource.ACPPermissionSource)
+		if !ok {
+			return out, appwire.Unavailable("source cannot decide ACP permissions")
+		}
+		return out, resolver.ResolveACPPermission(ctx, p)
+	})
+}

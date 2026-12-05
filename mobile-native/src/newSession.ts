@@ -1,6 +1,7 @@
 import { createStore } from "zustand/vanilla";
 import {
 	buildComposerInput,
+	harnessUsesEvenerModels,
 	MAX_ATTACHMENTS,
 	markerText,
 	mutationErrorData,
@@ -10,7 +11,7 @@ import {
 	stripMarker,
 	WireError,
 } from "@evener/appwire-client";
-import type { LaunchConfigLayer, ModelDescriptor, Source, Thread } from "@evener/appwire-client";
+import type { HarnessDescriptor, LaunchConfigLayer, ModelDescriptor, Source, Thread } from "@evener/appwire-client";
 import { isLocalHost, LOCAL_HOST } from "@evener/appwire-client";
 import { createSecureUUID } from "@evener/appwire-client/state/mutation";
 import type { NewSessionService } from "./conversation/services/newSession";
@@ -46,6 +47,11 @@ interface Form {
 	retryStorage(): void;
 	/** The host the session starts on: "local" is the hub's own machine. */
 	source: string;
+	harness: string;
+	harnesses: HarnessDescriptor[];
+	harnessError: boolean;
+	loadHarnesses(): Promise<void>;
+	selectHarness(id: string): void;
 	/** What moved when the host did (ruling 17), for the Host row's footer. */
 	hostNote: string | null;
 	/** A host change is still asking the new host whether it has the project,
@@ -96,6 +102,20 @@ interface Form {
 	retired: boolean;
 	retire(): void;
 }
+
+function emptyHarnessDiscovery(): Pick<Form, "harnesses" | "harnessError"> {
+	return { harnesses: [], harnessError: false };
+}
+
+export function creationHarnessChoices({ harnessError, harnesses }: Form): HarnessDescriptor[] {
+	return harnessError ? [{ id: "evener", label: "Evener", kind: "evener" }] : harnesses;
+}
+
+export function creationHarnessUnavailable({ harness, harnesses, harnessError, images }: Form): boolean {
+	if (harness === "" || (harness === "evener" && harnessError && images.length === 0)) return false;
+	return !harnesses.some((candidate) => candidate.id === harness);
+}
+
 /** The place a model list answers for. */
 function modelContext(source: string, cwd: string): string {
 	return JSON.stringify([source, cwd.trim()]);
@@ -114,14 +134,9 @@ export function creationModel(
 /** The setup a start runs with, for this phone to remember: a per-launch
  * model or effort wins over the form's, as it does on the wire
  * (resolveScalars), so the next New session opens on what actually started. */
-export function startedSetup(form: {
-	source: string;
-	cwd: string;
-	models: ModelDescriptor[];
-	model: ModelDescriptor | null;
-	reasoning: string;
-	launchOverrides: LaunchConfigLayer;
-}): LaunchSetup {
+export function startedSetup(form: Form): LaunchSetup {
+	if (!harnessUsesEvenerModels(form.harness, form.harnesses))
+		return setupOf({ ...form, model: null, reasoning: "", launchOverrides: {} });
 	const model = creationModel(form.models, form.model, form.launchOverrides);
 	const override = form.launchOverrides.reasoningEffort?.trim();
 	const reasoning = override || (model?.reasoningEffortLevels?.includes(form.reasoning) ? form.reasoning : "");
@@ -146,6 +161,7 @@ function withoutModelChoice(layer: LaunchConfigLayer): LaunchConfigLayer {
 export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 	let service: NewSessionService | null = null;
 	let connection = 0;
+	let harnessRead = 0;
 	let catalog = 0;
 	let refreshingModels = false;
 	let loadedContext: string | null = null;
@@ -232,7 +248,9 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		if (isUnconfirmedDraft()) {
 			withoutSaving(() => store.setState(listed));
 			const afterContent = draftContent();
-			if (afterContent !== unconfirmedContent) {
+			const { harness, harnesses } = store.getState();
+			// Only an Evener start sends the model and effort that this read can change.
+			if (afterContent !== unconfirmedContent && harnessUsesEvenerModels(harness, harnesses)) {
 				clientMutationId = null;
 				lastStartBlocked = false;
 			}
@@ -265,10 +283,32 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			if (get().storageLoaded) saveDraft();
 			else {
 				restoreDraft();
-				if (get().storageLoaded) void get().loadModels(true);
+				if (get().storageLoaded) {
+					void get().loadHarnesses();
+					void get().loadModels(true);
+				}
 			}
 		},
 		source: LOCAL_HOST,
+		harness: "",
+		...emptyHarnessDiscovery(),
+		async loadHarnesses() {
+			const current = service;
+			if (!current) return;
+			const host = get().source;
+			const mine = ++harnessRead;
+			const active = () => current === service && host === get().source && mine === harnessRead;
+			try {
+				const harnesses = await current.harnesses(host);
+				if (active()) set({ harnesses, harnessError: false });
+			} catch {
+				if (active()) set({ harnesses: [], harnessError: true });
+			}
+		},
+		selectHarness(id) {
+			if (!get().submitting && creationHarnessChoices(get()).some((candidate) => candidate.id === id))
+				set({ harness: id });
+		},
 		hostNote: null,
 		movingHost: false,
 		cwd: "",
@@ -321,6 +361,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			creationRequested = false;
 			service = next;
 			connection++;
+			harnessRead++;
 			refreshingModels = false;
 			loadedContext = null;
 			catalog++;
@@ -334,6 +375,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			}
 			set({
 				movingHost: false,
+				...emptyHarnessDiscovery(),
 				projects: [],
 				models: [],
 				recentModels: [],
@@ -468,7 +510,11 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		async submit() {
 			const current = service;
 			const generation = connection;
-			const { source, cwd, prompt, model, reasoning, submitting, launchOverrides, manager } = get();
+			const { source, cwd, prompt, harness, harnesses, reasoning, submitting } = get();
+			const native = harnessUsesEvenerModels(harness, harnesses);
+			const model = native ? get().model : null;
+			const launchOverrides = native ? get().launchOverrides : {};
+			const manager = native && get().manager;
 			if (
 				!current ||
 				get().retired ||
@@ -477,7 +523,9 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				// make a second session (the form's Start only says so).
 				get().startMayRepeat() ||
 				get().movingHost ||
-				refreshingModels ||
+				(native && refreshingModels) ||
+				creationHarnessUnavailable(get()) ||
+				(!native && get().images.length > 0) ||
 				!cwd.trim() ||
 				!get().storageLoaded ||
 				(model !== null && loadedContext !== modelContext(source, cwd))
@@ -556,6 +604,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				creationRequested = true;
 				const result = await current.start({
 					source,
+					...(harness ? { harness } : {}),
 					cwd: cwd.trim(),
 					...(input.length ? { input } : {}),
 					...(scalars.model ? { model: scalars.model } : {}),
@@ -650,6 +699,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			set({
 				supportsStartIdempotency: targetSupportsIdempotency(host),
 				source: host,
+				...emptyHarnessDiscovery(),
 				hostNote: null,
 				movingHost: !!current,
 				projects: [],
@@ -658,6 +708,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				loadingModels: false,
 			});
 			if (!current) return;
+			void get().loadHarnesses();
 			const cwd = state.cwd.trim();
 			// A host that can't answer keeps the project: unknown isn't absent.
 			const [exists, recent] = await Promise.all([
@@ -683,15 +734,19 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			set({
 				supportsStartIdempotency: targetSupportsIdempotency(setup.host),
 				source: setup.host,
+				harness: setup.harness ?? "",
 				// Another host's recent projects are read below; the old host's go.
-				...(setup.host !== previous.source ? { projects: [] } : {}),
+				...(setup.host !== previous.source ? { projects: [], ...emptyHarnessDiscovery() } : {}),
 				cwd: setup.cwd,
 				hostNote: null,
 				model: setup.model ? { provider: setup.model.provider, model: setup.model.model } : null,
 				reasoning: setup.effort,
 				launchOverrides: withOwnedOverrides(withoutModelChoice(previous.launchOverrides), setup.overrides),
 			});
-			if (setup.host !== previous.source) void get().loadMetadata();
+			if (setup.host !== previous.source) {
+				void get().loadMetadata();
+				void get().loadHarnesses();
+			}
 			void get().loadModels(true);
 		},
 		retired: false,
@@ -732,6 +787,8 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		lastStartBlocked = false;
 		store.setState({
 			source: LOCAL_HOST,
+			harness: "",
+			...(store.getState().source !== LOCAL_HOST ? emptyHarnessDiscovery() : {}),
 			supportsStartIdempotency: targetSupportsIdempotency(LOCAL_HOST),
 			hostNote: null,
 			cwd: "",
@@ -773,8 +830,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			source: state.source,
 			cwd: state.cwd,
 			prompt: state.prompt,
-			// The draft keeps its stored shape; the phone chooses no harness (ruling 13).
-			harness: "",
+			harness: state.harness,
 			model: state.model,
 			reasoning: state.reasoning,
 			manager: state.manager,
@@ -809,14 +865,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			try {
 				const draft = storage().read(hubId);
 				if (draft) {
-					const {
-						unconfirmed,
-						source,
-						harness: _harness,
-						launchOverrides,
-						clientMutationId: restoredId,
-						...fields
-					} = draft;
+					const { unconfirmed, source, launchOverrides, clientMutationId: restoredId, ...fields } = draft;
 					clientMutationId = unconfirmed ? (restoredId ?? null) : null;
 					// A per-launch model or effort, which only an older build could set,
 					// becomes the form's own choice: the host's list finds the model,
@@ -827,6 +876,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 					if (savedModel) pendingModelId = savedModel;
 					store.setState({
 						...fields,
+						...emptyHarnessDiscovery(),
 						manager: draft.manager ?? false,
 						...(savedModel ? { model: null } : {}),
 						...(savedEffort ? { reasoning: savedEffort } : {}),

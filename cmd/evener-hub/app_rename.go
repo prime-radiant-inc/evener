@@ -60,6 +60,9 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	if !ok {
 		return renameLiveThread(ctx, cfg, sources, ref, params, epoch)
 	}
+	if err := refuseACPArchiveMutation(entry); err != nil {
+		return threadNameMutation{}, err
+	}
 	meta, err := loadSessionMetaForRename(entry.StateDir, entry.ID)
 	if err != nil {
 		return threadNameMutation{}, appwire.InternalError("load meta: " + err.Error())

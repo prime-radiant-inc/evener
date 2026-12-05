@@ -124,7 +124,7 @@ packages and test files do not count.
 | `HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `appwire-client/typescript/pathRows.ts` and 19 more |
 | `LANG` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `NVM_DIR` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
-| `PATH` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `scripts/gate/test-timing-budget.sh` and 1 more |
+| `PATH` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `internal/acpprofile` and 2 more |
 | `PYENV_ROOT` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `RUSTUP_HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `SHELL` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/execenv` |

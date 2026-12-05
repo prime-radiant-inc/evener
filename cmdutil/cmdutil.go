@@ -17,6 +17,10 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+// ExitACPStartAuthRequired is reserved for an evener serve owner whose fresh
+// ACP binding was refused before any session was created. It is not a vendor exit code.
+const ExitACPStartAuthRequired = 80
+
 // GitOriginURLFromDir runs "git remote get-url origin" in dir and returns the
 // URL, or "" if not a git repo or no origin remote is configured.
 func GitOriginURLFromDir(dir string) string {

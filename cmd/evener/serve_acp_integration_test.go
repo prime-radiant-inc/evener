@@ -1,0 +1,625 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener/internal/rvreg"
+	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/execsupport/procgroup"
+	"primeradiant.com/evener/internal/acpprofile"
+	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/rendezvous"
+)
+
+// A separate executable at the vendor boundary. It has no Evener client or
+// agent library: only a successful exchange over stdin/stdout can advance it.
+func TestServeACPWirePeer(t *testing.T) {
+	mode := os.Args[len(os.Args)-1]
+	resumable := mode == "acp-wire-resumable-peer"
+	if !resumable && mode != "acp-wire-peer" {
+		return
+	}
+	if os.WriteFile("peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600) != nil {
+		os.Exit(14)
+	}
+	scan := bufio.NewScanner(os.Stdin)
+	scan.Buffer(nil, 2<<20)
+	send := func(message map[string]any) {
+		message["jsonrpc"] = "2.0"
+		if json.NewEncoder(os.Stdout).Encode(message) != nil {
+			os.Exit(2)
+		}
+	}
+	reply := func(id json.RawMessage, result any) { send(map[string]any{"id": id, "result": result}) }
+	var active json.RawMessage
+	for scan.Scan() {
+		var msg struct {
+			ID     json.RawMessage
+			Method string
+			Result struct{ Outcome struct{ OptionID string } }
+			Params struct {
+				Prompt    []struct{ Text string }
+				CWD       string
+				SessionID string
+			}
+		}
+		if json.Unmarshal(scan.Bytes(), &msg) != nil {
+			os.Exit(3)
+		}
+		switch msg.Method {
+		case "initialize":
+			caps := map[string]any{}
+			if resumable {
+				caps["sessionCapabilities"] = map[string]any{"resume": struct{}{}}
+			}
+			reply(msg.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": caps})
+		case "session/resume":
+			if !resumable || msg.Params.SessionID != "vendor-wire-id" {
+				os.Exit(12)
+			}
+			reply(msg.ID, struct{}{})
+		case "session/new":
+			cwd, err := os.Getwd()
+			if err != nil || msg.Params.CWD != cwd {
+				os.Exit(4)
+			}
+			if refusal, err := os.ReadFile("session-new-error.json"); err == nil {
+				send(map[string]any{"id": msg.ID, "error": json.RawMessage(refusal)})
+				continue
+			}
+			reply(msg.ID, map[string]any{"sessionId": "vendor-wire-id"})
+		case "session/prompt":
+			if len(msg.Params.Prompt) != 1 {
+				os.Exit(5)
+			}
+			text := strings.TrimSpace(msg.Params.Prompt[0].Text)
+			f, err := os.OpenFile("prompt-count", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+			if err != nil {
+				os.Exit(6)
+			}
+			fmt.Fprintln(f, text)
+			f.Close()
+			send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "echo:" + text}}}})
+			switch text {
+			case "permission":
+				if err := os.WriteFile("permission-peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+					os.Exit(13)
+				}
+				active = msg.ID
+				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "vendor-tool", "title": "Write marker", "kind": "edit", "status": "pending"}}})
+				send(map[string]any{"id": 91, "method": "session/request_permission", "params": map[string]any{"sessionId": "vendor-wire-id", "toolCall": map[string]any{"toolCallId": "vendor-tool", "title": "Write marker"}, "options": []map[string]string{{"optionId": "only-once-72", "kind": "allow_once", "name": "Once"}, {"optionId": "decline-97", "kind": "reject_once", "name": "Skip"}}}})
+			case "hold":
+				active = msg.ID
+			case "crash":
+				if os.Rename("tool-marker", "edited-before-exit") != nil {
+					os.Exit(11)
+				}
+				os.Exit(8)
+			default:
+				reply(msg.ID, map[string]string{"stopReason": "end_turn"})
+			}
+		case "":
+			if string(msg.ID) != "91" || msg.Result.Outcome.OptionID != "only-once-72" {
+				os.Exit(9)
+			}
+			if os.WriteFile("tool-marker", []byte("from-vendor"), 0600) != nil {
+				os.Exit(10)
+			}
+			send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "vendor-tool", "status": "completed", "rawOutput": "from-vendor"}}})
+			reply(active, map[string]string{"stopReason": "end_turn"})
+			active = nil
+			testwait.Until(t, "peer may read its next prompt", func() bool {
+				_, err := os.Stat("resume-reads")
+				return err == nil
+			})
+		case "session/cancel":
+			if active != nil {
+				reply(active, map[string]string{"stopReason": "cancelled"})
+				active = nil
+			}
+		default:
+			if len(msg.ID) != 0 {
+				send(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32601, "message": "unsupported"}})
+			}
+		}
+	}
+	os.Exit(0)
+}
+
+const (
+	wirePeerExit = iota
+	wireFinalWriteFailure
+	wirePreDispatchWriteFailure
+	wireInterruptWriteFailure
+)
+
+func TestServeACPWireConversation(t *testing.T) {
+	t.Run("peer exit", func(t *testing.T) { testServeACPWireConversation(t, wirePeerExit) })
+	t.Run("final write failure", func(t *testing.T) { testServeACPWireConversation(t, wireFinalWriteFailure) })
+	t.Run("journal write failure before dispatch", func(t *testing.T) { testServeACPWireConversation(t, wirePreDispatchWriteFailure) })
+	t.Run("interrupt write failure", func(t *testing.T) { testServeACPWireConversation(t, wireInterruptWriteFailure) })
+}
+
+func testServeACPWireConversation(t *testing.T, mode int) {
+	xdg := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", xdg)
+	t.Setenv("EVENER_HUB_TOKEN", "")
+	t.Setenv("EVENER_MODEL", "deliberately-invalid-native-model")
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("[[harness]]\nid=\"fixture\"\ncommand=%q\nargs=[\"-test.run=^TestServeACPWirePeer$\",\"--\",\"acp-wire-peer\"]\n", exe)
+	if err = os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	connect := func(life context.Context, entry rendezvous.Entry) *appwire.Client {
+		t.Helper()
+		transport, err := appwire.DialWebSocket(ctx, entry.Endpoint, http.DefaultClient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := appwire.NewClient(transport)
+		client.Start(life)
+		initialized, err := client.Initialize(ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "wire-test", Version: "1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if initialized.Features.TurnSteer || initialized.Features.ModelList || initialized.Features.FileInput || !initialized.Features.ThreadTurnsList {
+			t.Fatal(initialized.Features)
+		}
+		return client
+	}
+	boot := func(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
+		t.Helper()
+		life, stop := context.WithCancel(t.Context())
+		deps := defaultServeDeps()
+		var diagnostic bytes.Buffer
+		deps.serveLogOut = &diagnostic
+		deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return life, stop }
+		deps.newFlagSet = func(name string, _ flag.ErrorHandling) *flag.FlagSet {
+			fs := flag.NewFlagSet(name, flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			return fs
+		}
+		published := make(chan rendezvous.Entry, 1)
+		register := deps.register
+		deps.register = func(r *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+			if err := register(r, dir, entry); err != nil {
+				return err
+			}
+			published <- entry
+			return nil
+		}
+		done := make(chan error, 1)
+		args := append([]string{"--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", state, "--run-dir", run}, extra...)
+		go func() { done <- runServeWithDeps(args, deps) }()
+		var entry rendezvous.Entry
+		select {
+		case err := <-done:
+			stop()
+			t.Fatalf("serve exited before discovery: %v", err)
+		case entry = <-published:
+		case <-ctx.Done():
+			stop()
+			t.Fatal(ctx.Err())
+		}
+		client := connect(life, entry)
+		closeOwner := sync.OnceFunc(func() {
+			client.Close()
+			stop()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("worker shutdown: %v", err)
+				}
+				if extra[0] == "--resume" && !strings.Contains(diagnostic.String(), entry.SessionID) {
+					t.Error("missing recovery diagnostic for the archived thread")
+				}
+			case <-time.After(testwait.Budget(t)):
+				t.Error("owner did not shut down")
+			}
+		})
+		t.Cleanup(closeOwner)
+		return client, entry, closeOwner
+	}
+	client, entry, closeOwner := boot("--acp-harness", "fixture")
+	ref := entry.WorkspaceRef
+	prompt := func(key, text string) (appwire.TurnStartResponse, error) {
+		return client.TurnStart(ctx, appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: entry.SessionID, ClientMutationID: key, Input: []appwire.InputItem{{Type: "text", Text: text}}})
+	}
+	read := func() appwire.Thread {
+		r, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Thread
+	}
+	if row := read(); row.Evener.Harness != "fixture" || !row.Evener.Capabilities.Send || row.Evener.Capabilities.Steer || row.CWD != wd {
+		t.Fatal(row)
+	}
+	profile, err := acpprofile.Lookup(root, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The worker durably claims the harness process group it spawned, so a
+	// later reaper can end that group when this worker dies without teardown.
+	// The claim must name the peer's own group and its leader's start time.
+	vendorPIDBytes, err := os.ReadFile(filepath.Join(wd, "peer-pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vendorPID, err := strconv.Atoi(strings.TrimSpace(string(vendorPIDBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionDir, err := schema.SessionDir(state, entry.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := os.ReadFile(filepath.Join(sessionDir, "acp-vendor-group.json"))
+	if err != nil {
+		t.Fatalf("vendor group claim: %v", err)
+	}
+	var group struct {
+		ProcessGroupID int       `json:"process_group_id"`
+		StartedAt      time.Time `json:"started_at"`
+	}
+	if err := json.Unmarshal(claim, &group); err != nil {
+		t.Fatal(err)
+	}
+	started, ok := procgroup.ProcessStartTime(group.ProcessGroupID)
+	if !ok || group.ProcessGroupID != vendorPID || !started.Equal(group.StartedAt) {
+		t.Fatalf("vendor group claim %+v vs peer pid %d (started %v ok=%t)", group, vendorPID, started, ok)
+	}
+	observation := profile.TurnObservation(root)
+	observation.RecordLoginRequired(true)
+	if !observation.LoginRequired() {
+		t.Fatal("missing prior turn refusal")
+	}
+	first, err := prompt("start-a", "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedFirstTurn := func() bool {
+		t.Helper()
+		page, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, turn := range page.Thread.Turns {
+			if turn.ID == first.Turn.ID && turn.Status == "completed" {
+				for _, item := range turn.Items {
+					if item.Text == "echo:sample" {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	testwait.Until(t, "authoritative assistant text and terminal boundary", savedFirstTurn)
+	testwait.Until(t, "successful ordinary turn clears prior refusal", func() bool { return !observation.LoginRequired() })
+	again, err := prompt("start-a", "sample")
+	if err != nil || again.Turn.ID != first.Turn.ID || again.Receipt.Disposition != appwire.MutationDispositionReplayed {
+		t.Fatalf("duplicate: %+v %v", again, err)
+	}
+	if _, err := prompt("start-a", "different"); err == nil {
+		t.Fatal("same key admitted different input")
+	}
+	if mode == wirePreDispatchWriteFailure {
+		testwait.Until(t, "first turn settled and idle", func() bool { return read().Evener.Capabilities.Send })
+		pidBytes, err := os.ReadFile(filepath.Join(wd, "peer-pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(string(pidBytes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer, err := os.FindProcess(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Release()
+		if err := peer.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("peer not running before admission: %v", err)
+		}
+		// Begin's first journal write is the admission boundary. An empty
+		// directory at its destination rejects the rename without disk growth.
+		dir, err := schema.SessionDir(state, entry.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		journal := filepath.Join(dir, "acp.json")
+		if err := os.Rename(journal, journal+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(journal, 0700); err != nil {
+			t.Fatal(err)
+		}
+		_, startErr := prompt("start-lost", "lost")
+		wire, ok := errors.AsType[appwire.WireError](startErr)
+		data, dataOK := appwire.DecodedErrorData(wire.Data)
+		if !ok || !dataOK || data.MutationOutcome != appwire.MutationOutcomeUnknown || data.RetryDisposition != appwire.RetryDispositionBlocked {
+			t.Fatalf("failed admission = %v, want blocked unknown outcome", startErr)
+		}
+		row := read()
+		if row.Evener.Capabilities.Send || row.Evener.Failure == nil || row.Status.Type != appwire.ThreadStatusSystemError {
+			t.Errorf("owner still advertises a live harness after failed admission: status=%s controls=%+v failure=%+v", row.Status.Type, row.Evener.Capabilities, row.Evener.Failure)
+		}
+		if err := os.Remove(journal); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(journal+".saved", journal); err != nil {
+			t.Fatal(err)
+		}
+		if !savedFirstTurn() {
+			t.Error("completed turn and assistant text unavailable after admission failure")
+		}
+		var receipts appwire.MutationStatusResponse
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"start-a", "start-lost"}}, &receipts); err != nil || !reflect.DeepEqual(receipts.Receipts, []appwire.MutationReceipt{again.Receipt}) {
+			t.Errorf("receipts after failed admission = %+v, want %+v: %v", receipts.Receipts, again.Receipt, err)
+		}
+		if _, err := prompt("start-lost", "lost"); err == nil {
+			t.Error("uncertain prompt was redelivered")
+		} else if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeUnavailable {
+			t.Errorf("retry after failed admission = %v, want CodeUnavailable", err)
+		}
+		if b, err := os.ReadFile(filepath.Join(wd, "prompt-count")); err != nil || string(b) != "sample\n" {
+			t.Errorf("vendor prompts after failed admission: %q %v", b, err)
+		}
+		testwait.UntilSeen(t, "ACP child to be reaped after failed admission", func() (bool, string) {
+			err := peer.Signal(syscall.Signal(0))
+			return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH), fmt.Sprintf("pid %d, signal 0: %v", pid, err)
+		})
+		return
+	}
+	if _, err := prompt("run-tool", "permission"); err != nil {
+		t.Fatal(err)
+	}
+	var card appwire.ACPPermission
+	testwait.Until(t, "unanswered vendor permission", func() bool {
+		p := read().Evener.PendingACPPermissions
+		if len(p) != 1 {
+			return false
+		}
+		card = p[0]
+		return true
+	})
+	resolve := func(key string) error {
+		return client.Request(ctx, appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{Ref: ref, RequestID: card.RequestID, OptionID: key}, &appwire.EmptyResponse{})
+	}
+	if len(card.Options) != 2 || resolve("fabricated") == nil {
+		t.Fatal(card)
+	}
+	if _, err := os.Stat(filepath.Join(wd, "tool-marker")); !os.IsNotExist(err) {
+		t.Fatal("tool ran before permission")
+	}
+	stop := func(c *appwire.Client, key string) (appwire.TurnInterruptResponse, error) {
+		var response appwire.TurnInterruptResponse
+		err := c.Request(ctx, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: ref, ExpectedInstanceID: entry.SessionID, ClientMutationID: key}, &response)
+		return response, err
+	}
+	if mode == wireFinalWriteFailure || mode == wireInterruptWriteFailure {
+		defer closeOwner()
+		pidBytes, err := os.ReadFile(filepath.Join(wd, "permission-peer-pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(string(pidBytes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer, err := os.FindProcess(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Release()
+		if err := peer.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("peer not running before settlement: %v", err)
+		}
+		// Both prompts have been admitted. An empty directory at the journal
+		// destination rejects the next journal rename without consuming disk space.
+		dir, err := schema.SessionDir(state, entry.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		journal := filepath.Join(dir, "acp.json")
+		if err := os.Rename(journal, journal+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(journal, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if mode == wireInterruptWriteFailure {
+			_, err := stop(client, "stop-lost")
+			wire, ok := errors.AsType[appwire.WireError](err)
+			data, dataOK := appwire.DecodedErrorData(wire.Data)
+			if !ok || !dataOK || data.MutationOutcome != appwire.MutationOutcomeUnknown || data.RetryDisposition != appwire.RetryDispositionBlocked {
+				t.Fatalf("failed interrupt = %v, want blocked unknown outcome", err)
+			}
+		} else {
+			if err := os.WriteFile(filepath.Join(wd, "resume-reads"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := resolve("only-once-72"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		testwait.UntilSeen(t, "retired ACP child to be reaped while its owner is live", func() (bool, string) {
+			err := peer.Signal(syscall.Signal(0))
+			return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH), fmt.Sprintf("pid %d, signal 0: %v", pid, err)
+		})
+		testwait.Until(t, "owner reports failed settlement", func() bool {
+			row := read()
+			return row.Status.Type == appwire.ThreadStatusSystemError && !row.Evener.Capabilities.Send
+		})
+		if !savedFirstTurn() {
+			t.Fatal("completed turn and assistant text unavailable after child exit")
+		}
+		if err := os.Remove(journal); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(journal+".saved", journal); err != nil {
+			t.Fatal(err)
+		}
+		var receipts appwire.MutationStatusResponse
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"start-a", "run-tool", "stop-lost", "never-sent"}}, &receipts); err != nil || !reflect.DeepEqual(receipts.Receipts, []appwire.MutationReceipt{again.Receipt}) {
+			t.Errorf("earlier receipt after storage failure = %+v, want %+v: %v", receipts.Receipts, again.Receipt, err)
+		}
+		_, err = prompt("run-tool", "permission")
+		if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeUnavailable {
+			t.Fatalf("prompt retry after failed settlement: %v", err)
+		}
+		if b, err := os.ReadFile(filepath.Join(wd, "prompt-count")); err != nil || string(b) != "sample\npermission\n" {
+			t.Fatalf("vendor prompts after retirement: %q %v", b, err)
+		}
+		return
+	}
+	if err := resolve("only-once-72"); err != nil {
+		t.Fatal(err)
+	}
+	if resolve("only-once-72") == nil {
+		t.Fatal("permission applied twice")
+	}
+	testwait.Until(t, "approved vendor tool completed", func() bool {
+		b, _ := os.ReadFile(filepath.Join(wd, "tool-marker"))
+		row := read()
+		return string(b) == "from-vendor" && len(row.Evener.PendingACPPermissions) == 0 && row.Evener.Capabilities.Send
+	})
+	checkIdleStop := func() {
+		t.Helper()
+		_, err := stop(client, "idle-stop")
+		if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeConflict {
+			t.Fatalf("idle stop conflict: %v", err)
+		}
+		var r appwire.MutationStatusResponse
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"idle-stop"}}, &r); err != nil || len(r.Receipts) != 0 {
+			t.Fatalf("idle stop status: %+v %v", r, err)
+		}
+	}
+	checkIdleStop()
+	// The peer isn't reading stdin. This prompt fills the pipe, so the
+	// transport cannot dispatch a session/cancel until we release the peer.
+	heldPrompt := "hold" + strings.Repeat(" ", 1<<20)
+	blocked, err := prompt("start-b", heldPrompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkIdleStop()
+	phone := connect(ctx, entry)
+	go func() { _, _ = stop(phone, "stop-b") }()
+	testwait.Until(t, "stop admitted while prompt dispatch is blocked", func() bool {
+		var r appwire.MutationStatusResponse
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"stop-b"}}, &r); err != nil {
+			t.Fatal(err)
+		}
+		return len(r.Receipts) == 1 && r.Receipts[0].TurnID == blocked.Turn.ID
+	})
+	phone.Close()
+	replay, err := stop(client, "stop-b")
+	if err != nil || replay.Receipt.TurnID != blocked.Turn.ID || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
+		t.Fatalf("stop replay: %+v %v", replay, err)
+	}
+	var live appwire.MutationStatusResponse
+	if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"stop-b", "unknown", "start-b", "idle-stop", "stop-b"}}, &live); err != nil {
+		t.Fatal(err)
+	}
+	wantSend := blocked.Receipt
+	wantSend.Disposition = appwire.MutationDispositionReplayed
+	if want := []appwire.MutationReceipt{replay.Receipt, wantSend, replay.Receipt}; !reflect.DeepEqual(live.Receipts, want) {
+		t.Fatalf("live receipts = %+v, want %+v", live.Receipts, want)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "resume-reads"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "cancelled turn released", func() bool {
+		row := read()
+		if row.Evener.Failure != nil {
+			t.Fatalf("accepted stop retired the harness: %+v", row.Evener.Failure)
+		}
+		return row.Evener.Capabilities.Send
+	})
+	crashed, err := prompt("start-c", "crash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "harness loss leaves history available", func() bool {
+		row := read()
+		return !row.Evener.Capabilities.Send && row.Status.Type != appwire.ThreadStatusActive
+	})
+	checkArchive := func() {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(wd, "edited-before-exit"))
+		if err != nil || string(b) != "from-vendor" {
+			t.Fatalf("last workspace edit: %q %v", b, err)
+		}
+		retried, err := prompt("start-c", "crash")
+		if err != nil || retried.Turn.ID != crashed.Turn.ID || retried.Turn.Status != appwire.TurnStatusInterrupted || retried.Receipt.Disposition != appwire.MutationDispositionReplayed {
+			t.Fatalf("retry after unconfirmed edit: %+v %v", retried, err)
+		}
+		r, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := r.Thread
+		if row.Evener.Capabilities.Send || !row.Evener.Capabilities.WindowRead || row.Evener.Harness != "fixture" || row.Status.Type != appwire.ThreadStatusSystemError || row.Evener.Failure == nil {
+			t.Fatalf("lost harness: status=%s, controls=%+v, failure=%+v, harness=%s", row.Status.Type, row.Evener.Capabilities, row.Evener.Failure, row.Evener.Harness)
+		}
+		status := map[string]string{}
+		for _, turn := range row.Turns {
+			status[turn.ID] = turn.Status
+		}
+		if status[first.Turn.ID] != appwire.TurnStatusCompleted || status[blocked.Turn.ID] != appwire.TurnStatusInterrupted || status[crashed.Turn.ID] != appwire.TurnStatusInterrupted {
+			t.Fatalf("saved turn outcomes: %v", status)
+		}
+	}
+	checkArchive()
+	closeOwner()
+	client, _, closeOwner = boot("--resume", entry.SessionID)
+	defer closeOwner()
+	checkArchive()
+	var receipts appwire.MutationStatusResponse
+	if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"start-a", "stop-b", "start-c"}}, &receipts); err != nil || len(receipts.Receipts) != 3 {
+		t.Fatalf("recovered receipts: %+v %v", receipts, err)
+	}
+	bytes, err := os.ReadFile(filepath.Join(wd, "prompt-count"))
+	if err != nil || strings.Join(strings.Fields(string(bytes)), ",") != "sample,permission,hold,crash" {
+		t.Fatalf("vendor invocations: %q %v", bytes, err)
+	}
+}

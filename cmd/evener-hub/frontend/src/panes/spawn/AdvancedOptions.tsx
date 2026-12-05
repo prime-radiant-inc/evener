@@ -86,7 +86,7 @@ export interface AdvancedOptionsProps {
    * is used by an add when the caller's closure forwards it. */
   validatePath: (path: string, kind: string) => Promise<PathValidation>;
   createDirectory: (path: string) => Promise<void>;
-  resolveConfig: (overrides: LaunchConfigLayer) => Promise<LaunchConfigResolved>;
+  resolveConfig?: (overrides: LaunchConfigLayer) => Promise<LaunchConfigResolved>;
   /** Loads the model catalog for this panel's model-valued fields, scoped the
    * same way the top-level Model field is (harness + cwd). */
   loadCatalog: () => Promise<ModelCatalogEnvelope>;
@@ -211,6 +211,7 @@ export function AdvancedOptions({
   }
 
   async function showResolved(): Promise<void> {
+    if (!resolveConfig) return;
     setResolveError(null);
     try {
       // Resolve from the CURRENT draft values (readValues), not the render
@@ -253,13 +254,17 @@ export function AdvancedOptions({
                   />
                 </div>
               ))}
-              <div>
-                <Button variant="quiet" size="sm" onClick={() => void showResolved()}>
-                  Show resolved config
-                </Button>
-              </div>
-              {resolveError && <InlineNotice tone="danger">Couldn't resolve: {resolveError}</InlineNotice>}
-              {resolved !== null && (
+              {resolveConfig && (
+                <div>
+                  <Button variant="quiet" size="sm" onClick={() => void showResolved()}>
+                    Show resolved config
+                  </Button>
+                </div>
+              )}
+              {resolveConfig && resolveError && (
+                <InlineNotice tone="danger">Couldn't resolve: {resolveError}</InlineNotice>
+              )}
+              {resolveConfig && resolved !== null && (
                 // biome-ignore lint/a11y/useSemanticElements: a labeled group is the accessible-name host for the CodeBlock dump, which takes no aria-label of its own
                 <div role="group" aria-label="Resolved config">
                   <CodeBlock text={resolved} language="json" fold={false} />

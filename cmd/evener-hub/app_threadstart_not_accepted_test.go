@@ -226,7 +226,7 @@ func TestEveryThreadStartRefusalBeforeTheSpawnIsMarkedNotAccepted(t *testing.T) 
 			ctx: func(*testing.T) context.Context {
 				return withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge)
 			},
-			params: appwire.ThreadStartParams{Harness: "not-a-host", CWD: "/tmp"},
+			params: appwire.ThreadStartParams{Source: "not-a-host", CWD: "/tmp"},
 		},
 		{
 			name: "a model the launch harness doesn't report",

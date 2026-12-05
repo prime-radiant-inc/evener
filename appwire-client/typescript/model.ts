@@ -5,6 +5,7 @@
 
 import type { HistoryServingFacts } from "./historyServing";
 import type {
+  ACPPermission,
   CommandDescriptor,
   ConversationProvenanceState,
   EvenerDelegateInfo,
@@ -427,6 +428,15 @@ export function comparePositions(left: ThreadItemPosition | undefined, right: Th
  * `"unknown"` and `"none"` are sentinels the source never returns. */
 export type OlderFrontier = "unknown" | "none" | (string & {});
 
+export function hasForeignHarness(thread: Pick<ThreadModel, "harness">): boolean {
+  return !!thread.harness && thread.harness !== "evener";
+}
+
+/** A saved foreign thread must reconnect before either client may submit a prompt. */
+export function needsHarnessReconnect(thread: Pick<ThreadModel, "harness" | "resumeRequired">): boolean {
+  return hasForeignHarness(thread) && thread.resumeRequired === true;
+}
+
 export interface ThreadModel {
   ref: string;
   servingFacts?: HistoryServingFacts;
@@ -449,6 +459,8 @@ export interface ThreadModel {
   instanceId?: string;
   name: string;
   status: ThreadStatus;
+  /** Foreign runtime on the owning host. Native sessions omit it. */
+  harness?: string;
   // ResumeRequired is the hub's recovery fence, carried straight from
   // appwire.EvenerThread.ResumeRequired on the snapshot: recovery stopped this
   // session and every action waits for an explicit thread/resume, while saved
@@ -500,6 +512,7 @@ export interface ThreadModel {
   // model-visible projection." THREAD-level, never a turn item; always an
   // array (hydrateThread defaults an absent wire value to []).
   pendingEscalations: SandboxEscalationRequested[];
+  pendingAcpPermissions?: ACPPermission[];
   // The display structure every consumer reads. For a v6 read it is derived
   // from `history` and `overlay` (reducer.ts): recorded turns ordered by their
   // first item's position, tool state laid over in-progress items, notices at

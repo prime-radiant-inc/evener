@@ -1,0 +1,256 @@
+package acpinstall
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestCloseOutputPreservesWriteOrCloseFailure(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "artifact"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closeOutput(f, &err)
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("close error = %v", err)
+	}
+	err = syscall.ENOSPC
+	closeOutput(f, &err)
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("write error = %v", err)
+	}
+}
+
+func TestWrappedMissingExecutableIsRechecked(t *testing.T) {
+	_, err := snapshot(t.TempDir(), []artifact{{name: "absent"}})
+	if err == nil {
+		t.Fatal("snapshot accepted missing executable")
+	}
+	if observedDamage("", "", fmt.Errorf("inspect: %w", err)).unchanged() {
+		t.Fatal("missing executable damage was cached")
+	}
+}
+
+func TestKnownNestedDamageStaysCheapWhileBytesHold(t *testing.T) {
+	dst := t.TempDir()
+	bin := filepath.Join(dst, "bin")
+	if err := os.MkdirAll(filepath.Join(bin, "node_modules"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	adapter := artifact{name: "adapter", sha256: "component-pin"}
+	if err := os.WriteFile(filepath.Join(bin, "adapter"), []byte("adapter"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(bin, "node_modules", "lib.js")
+	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	if err := os.WriteFile(nested, []byte("one"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := json.Marshal(map[string]string{"@adapter": adapter.sha256, "adapter": sum("adapter"), "node_modules/lib.js": sum("one")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "receipt.json"), receipt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	arts := []artifact{adapter}
+	if ok, err := inspect(dst, arts); !ok || err != nil {
+		t.Fatalf("healthy fixture: %v %v", ok, err)
+	}
+
+	// Overwritten in place: the recorded name survives with different bytes.
+	if err := os.WriteFile(nested, []byte("two"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, changed := inspect(dst, arts)
+	held := observedDamage("", "", changed)
+	// Past the one-second window that once shared concurrent rechecks: known
+	// damage must stay blocked by its own cheap guard, not pay another full
+	// byte walk on every registry read.
+	time.Sleep(1100 * time.Millisecond)
+	if !held.unchanged() {
+		t.Fatal("changed-file damage lost its guard after the sharing window")
+	}
+	// The guard watches the bytes: once the file changes again, the full
+	// recheck is what decides.
+	if err := os.WriteFile(nested, []byte("three"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if held.unchanged() {
+		t.Fatal("changed-file guard held after the damaged bytes changed")
+	}
+
+	// Deleted: the recorded name is gone entirely, and the same discipline
+	// holds — absence itself is the guard.
+	if err := os.Remove(nested); err != nil {
+		t.Fatal(err)
+	}
+	_, absent := inspect(dst, arts)
+	missing := observedDamage("", "", absent)
+	time.Sleep(1100 * time.Millisecond)
+	if !missing.unchanged() {
+		t.Fatal("deleted-file damage lost its guard after the sharing window")
+	}
+	if err := os.WriteFile(nested, []byte("three"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if missing.unchanged() {
+		t.Fatal("deleted-file guard held after the recorded name returned")
+	}
+}
+
+func TestInstallPublishesOnlyCompleteVerifiedRecipe(t *testing.T) {
+	data := []byte("#!/bin/sh\nexit 0\n")
+	for _, format := range []string{"tgz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			var b bytes.Buffer
+			switch format {
+			case "tgz":
+				z := gzip.NewWriter(&b)
+				w := tar.NewWriter(z)
+				if err := w.WriteHeader(&tar.Header{Name: "release/adapter", Size: int64(len(data)), Mode: 0755}); err != nil {
+					t.Fatal(err)
+				}
+				_, _ = w.Write(data)
+				_ = w.Close()
+				_ = z.Close()
+			case "zip":
+				z := zip.NewWriter(&b)
+				w, err := z.Create("release/adapter")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = w.Write(data)
+				_ = z.Close()
+			}
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests++; _, _ = w.Write(b.Bytes()) }))
+			defer srv.Close()
+			root := t.TempDir()
+			a := artifact{name: "adapter", version: "1", url: srv.URL, sha256: fmt.Sprintf("%x", sha256.Sum256(b.Bytes())), format: format, member: "release/adapter"}
+			second := a
+			second.name = "runtime"
+			second.sha256 = "invalid"
+			dst := filepath.Join(root, "demo")
+			if err := install(t.Context(), dst, []artifact{a, second}); err == nil || FailureReason(err) != "verification" {
+				t.Fatalf("corrupted companion: %v", err)
+			}
+			if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			second.sha256 = a.sha256
+			arts := []artifact{a, second}
+			if err := install(t.Context(), dst, arts); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := inspect(dst, arts); !ok || err != nil {
+				t.Fatalf("verified=%v: %v", ok, err)
+			}
+			p := filepath.Join(dst, "bin", "runtime")
+			got, err := os.ReadFile(p)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("content=%q: %v", got, err)
+			}
+			count := requests
+			bin := filepath.Dir(p)
+			other := filepath.Join(root, "other")
+			if err := os.Rename(bin, other); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(other, bin); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := inspect(dst, arts); ok || err == nil {
+				t.Fatal("accepted redirected installation")
+			}
+			if err := os.Remove(bin); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(other, bin); err != nil {
+				t.Fatal(err)
+			}
+			if err := install(t.Context(), dst, arts); err != nil || requests != count {
+				t.Fatalf("replayed successful install: %v", err)
+			}
+			if err := os.WriteFile(p, []byte("manually modified"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := inspect(dst, arts); ok || RepairComponent(err) != second.name {
+				t.Fatal("accepted changed runtime")
+			}
+			if err := install(t.Context(), dst, arts); err == nil || requests != count {
+				t.Fatal("reinstalled over changed runtime")
+			}
+		})
+	}
+}
+
+func TestRuntimeVerificationRequiresExecutableLoader(t *testing.T) {
+	bin := t.TempDir()
+	p := filepath.Join(bin, "node")
+	if err := os.WriteFile(p, []byte("#!/nonexistent-interpreter\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := probeRuntimes(t.Context(), bin, t.TempDir(), []artifact{{name: "node"}}); RepairComponent(err) != "node" || FailureReason(err) != "verification" {
+		t.Fatalf("did not identify unusable runtime: %v", err)
+	}
+}
+
+func TestDownloadFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		truncated bool
+	}{{503, false}, {200, true}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.truncated {
+				w.Header().Set("Content-Length", "1000")
+			}
+			w.WriteHeader(tc.status)
+		}))
+		err := install(t.Context(), filepath.Join(t.TempDir(), "demo"), []artifact{{name: "adapter", url: srv.URL + "/private", sha256: "pin"}})
+		srv.Close()
+		if err == nil || FailureReason(err) != "download" {
+			t.Fatalf("status %d: %v", tc.status, err)
+		}
+	}
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{{syscall.ENOSPC, "disk_full"}, {syscall.EACCES, "other"}} {
+		err := fmt.Errorf("extract adapter: %w", &os.PathError{Op: "write", Path: "/private", Err: tc.cause})
+		if got := FailureReason(err); got != tc.want {
+			t.Errorf("wrapped %v: %s", tc.cause, got)
+		}
+	}
+}
+
+func TestInstallLeavesUnmanagedDirectoryAlone(t *testing.T) {
+	root := t.TempDir()
+	dst := filepath.Join(root, "demo")
+	if err := os.Mkdir(dst, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(t.Context(), dst, []artifact{{name: "adapter", url: "invalid"}}); err == nil || FailureReason(err) != "other" {
+		t.Fatalf("unmanaged directory: %v", err)
+	}
+	names, err := os.ReadDir(dst)
+	if err != nil || len(names) != 0 {
+		t.Fatal(names, err)
+	}
+}

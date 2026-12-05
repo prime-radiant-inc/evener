@@ -1,12 +1,14 @@
-// What takes the composer's place when a session can't take a message yet
-// (ruling 20): one that runs an older Evener and needs a restart. A
-// recovery-fenced session keeps its composer, because Send is how it resumes.
-// Plain text on the page with its one button beneath; no box.
+// A session that cannot accept a prompt offers its recovery action here.
 import { Pressable, Text, View } from "react-native";
 import { radius } from "../design/tokens";
 import { allowFontScaling, useColors, useTextScale } from "../ui";
 
 const COPY = {
+	reconnectHarness: {
+		text: "You can read this conversation now. Resume the harness to send a message.",
+		button: "Resume harness",
+		busy: "Resuming…",
+	},
 	restartNeeded: {
 		text: "This session runs an older Evener. Restart it to pick up the hub's update.",
 		button: "Restart session",
@@ -21,7 +23,7 @@ export function SessionNotice({
 	error = null,
 	onPress,
 }: {
-	kind: "restartNeeded";
+	kind: keyof typeof COPY;
 	busy: boolean;
 	/** Nothing could act on the press, such as while the hub is away. */
 	disabled?: boolean;

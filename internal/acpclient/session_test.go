@@ -1,0 +1,625 @@
+package acpclient
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"primeradiant.com/evener/internal/testfs"
+)
+
+func (s *Session) Prompt(ctx context.Context, text string) (acp.StopReason, error) {
+	completed, err := s.StartPrompt(ctx, text)
+	if err != nil {
+		return "", err
+	}
+	r := <-completed
+	return r.Reason, r.Err
+}
+
+// The peer is a separate executable speaking newline-delimited JSON on its
+// real pipes. Its request IDs are independent of the client's.
+func TestMain(m *testing.M) {
+	if mode := os.Getenv("EVENER_ACP_TEST_PEER"); mode != "" {
+		os.Exit(peer(mode))
+	}
+	os.Exit(m.Run())
+}
+
+type frame struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
+}
+
+func peer(mode string) int {
+	if mode == "descendant" {
+		time.Sleep(30 * time.Second)
+		return 0
+	}
+	cwd, _ := os.Getwd()
+	sid := "vendor-7"
+	in := bufio.NewScanner(os.Stdin)
+	var promptID json.RawMessage
+	response := func(id json.RawMessage, result string) {
+		fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", id, result)
+	}
+	update := func(id, body string) {
+		fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":%s}}`+"\n", id, body)
+	}
+	for in.Scan() {
+		var f frame
+		if json.Unmarshal(in.Bytes(), &f) != nil {
+			return 1
+		}
+		if mode == "reject:"+f.Method {
+			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"peer-message-canary","data":{"token":"peer-data-canary"}}}`+"\n", f.ID, os.Getenv("EVENER_ACP_TEST_CODE"))
+			continue
+		}
+		switch f.Method {
+		case "initialize":
+			var init acp.InitializeRequest
+			if json.Unmarshal(f.Params, &init) != nil || init.ProtocolVersion != 1 || init.ClientCapabilities.Terminal || init.ClientCapabilities.Elicitation != nil || init.ClientCapabilities.Fs.ReadTextFile || init.ClientCapabilities.Fs.WriteTextFile {
+				return 2
+			}
+			if mode == "stall" {
+				time.Sleep(30 * time.Second)
+				return 3
+			}
+			version := 1
+			if mode == "bad-version" {
+				version++
+			}
+			caps := `{"loadSession":true}`
+			if mode == "resume" || mode == "reject:session/resume" {
+				caps = `{"sessionCapabilities":{"resume":{}}}`
+			}
+			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"authMethods":[]}`, version, caps))
+		case "session/new", "session/resume", "session/load":
+			if err := os.WriteFile("binding", []byte(f.Method), 0600); err != nil {
+				return 4
+			}
+			var req struct {
+				Cwd, SessionId string
+				McpServers     []json.RawMessage
+			}
+			if json.Unmarshal(f.Params, &req) != nil || req.Cwd != cwd {
+				return 5
+			}
+			if mode == "resume" {
+				if f.Method != "session/resume" || req.SessionId != "saved-8" {
+					return 6
+				}
+				sid = req.SessionId
+				response(f.ID, `{}`)
+			} else {
+				if f.Method != "session/new" || req.McpServers == nil {
+					return 7
+				}
+				response(f.ID, `{"sessionId":"vendor-7"}`)
+			}
+		case "session/prompt":
+			var req acp.PromptRequest
+			if json.Unmarshal(f.Params, &req) != nil || string(req.SessionId) != sid || len(req.Prompt) != 1 || req.Prompt[0].Text == nil || req.Prompt[0].Text.Text != "question" {
+				return 8
+			}
+			promptID = f.ID
+			if mode == "final-exit" {
+				response(promptID, `{"stopReason":"max_tokens"}`)
+				// Ensure the SDK hands off the reply before the peer exits.
+				_, _ = io.Copy(io.Discard, os.NewFile(3, "release-exit"))
+				return 0
+			}
+			if mode == "unsupported" {
+				fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":"unsupported","method":"fs/read_text_file","params":{"sessionId":%q,"path":%q}}`+"\n", sid, filepath.Join(cwd, "binding"))
+				continue
+			}
+			if mode == "lost-update" {
+				update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}`)
+				response(promptID, `{"stopReason":"end_turn"}`)
+				continue
+			}
+			if mode == "dispatch" {
+				continue
+			}
+			if mode == "rpc-error" {
+				fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"sensitive-peer-diagnostic"}}`+"\n", f.ID)
+				continue
+			}
+			if mode == "invalid-stop" {
+				response(promptID, `{"stopReason":"sensitive-peer-diagnostic"}`)
+				continue
+			}
+			if mode == "crash" || mode == "orphan" {
+				if mode == "orphan" {
+					child := exec.Command(os.Args[0])
+					child.Env = []string{"EVENER_ACP_TEST_PEER=descendant"}
+					child.Stdout = os.Stdout
+					child.ExtraFiles = []*os.File{os.NewFile(3, "descendant-probe")}
+					if child.Start() != nil {
+						return 9
+					}
+				}
+				return 17
+			}
+			chunk := `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}`
+			update("different-session", chunk)
+			update(sid, chunk)
+			update(sid, `{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"inspect"}`)
+			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":%q,"options":[{"optionId":"only","name":"Once","kind":"allow_once"}],"toolCall":{"toolCallId":"tool-1"}}}`+"\n", sid)
+		case "session/cancel":
+			var req acp.CancelNotification
+			if promptID == nil || json.Unmarshal(f.Params, &req) != nil || string(req.SessionId) != sid {
+				return 10
+			}
+			response(promptID, `{"stopReason":"cancelled"}`)
+		case "":
+			if mode == "unsupported" {
+				var e struct{ Code int }
+				if string(f.ID) != `"unsupported"` || json.Unmarshal(f.Error, &e) != nil || e.Code != -32601 {
+					return 15
+				}
+				response(promptID, `{"stopReason":"end_turn"}`)
+				continue
+			}
+			if string(f.ID) != `"permission"` {
+				return 11
+			}
+			var r acp.RequestPermissionResponse
+			_ = json.Unmarshal(f.Result, &r)
+			if mode == "stream" || mode == "resume" {
+				if r.Outcome.Selected == nil || r.Outcome.Selected.OptionId != "only" {
+					return 12
+				}
+			} else if r.Outcome.Cancelled == nil && len(f.Error) == 0 {
+				return 13
+			}
+			if mode != "cancel" {
+				update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"last"}}`)
+				response(promptID, `{"stopReason":"end_turn"}`)
+			}
+		case "$/cancel_request":
+		default:
+			return 14
+		}
+	}
+	return 0
+}
+
+type capture struct {
+	updates  []acp.SessionNotification
+	ask      chan acp.RequestPermissionRequest
+	answer   chan acp.RequestPermissionResponse
+	canceled chan struct{}
+}
+
+func captureObserver() *capture {
+	return &capture{ask: make(chan acp.RequestPermissionRequest, 1), answer: make(chan acp.RequestPermissionResponse, 1), canceled: make(chan struct{})}
+}
+func (o *capture) Update(_ context.Context, v acp.SessionNotification) error {
+	o.updates = append(o.updates, v)
+	return nil
+}
+func (o *capture) Permission(ctx context.Context, r acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	o.ask <- r
+	select {
+	case ans := <-o.answer:
+		return ans, nil
+	case <-ctx.Done():
+		close(o.canceled)
+		return acp.RequestPermissionResponse{}, ctx.Err()
+	}
+}
+func command(t *testing.T, mode string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(exe)
+	c.Dir = testfs.CanonicalTempDir(t)
+	c.Env = []string{"EVENER_ACP_TEST_PEER=" + mode}
+	return c
+}
+func deadline(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+func receive[T any](ctx context.Context, t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+		var z T
+		return z
+	}
+}
+
+func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
+	for _, mode := range []string{"stream", "resume", "cancel", "unoffered"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := deadline(t)
+			cmd := command(t, mode)
+			o := captureObserver()
+			resume, want := "", "vendor-7"
+			if mode == "resume" {
+				resume, want = "saved-8", "saved-8"
+			}
+			s, err := Open(ctx, cmd, cmd.Dir, resume, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			if s.ID() != want {
+				t.Fatal(s.ID())
+			}
+			resultC, err := s.StartPrompt(ctx, "question")
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := receive(ctx, t, o.ask)
+			if string(req.SessionId) != want || req.ToolCall.ToolCallId != "tool-1" || len(req.Options) != 1 {
+				t.Fatal(req)
+			}
+			if len(o.updates) != 2 || o.updates[0].Update.AgentMessageChunk.Content.Text.Text != "answer" || o.updates[1].Update.ToolCall.ToolCallId != "tool-1" {
+				t.Fatalf("unexpected updates: %+v", o.updates)
+			}
+			if _, err := s.Prompt(ctx, "overlap"); err == nil {
+				t.Fatal("admitted overlapping turn")
+			}
+			wantReason := acp.StopReasonEndTurn
+			if mode == "cancel" {
+				wantReason = acp.StopReasonCancelled
+				if err := s.Cancel(ctx); err != nil {
+					t.Fatal(err)
+				}
+				receive(ctx, t, o.canceled)
+			} else {
+				id := acp.PermissionOptionId("only")
+				if mode == "unoffered" {
+					id = "elsewhere"
+				}
+				o.answer <- acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(id)}
+			}
+			r := receive(ctx, t, resultC)
+			if r.Reason != wantReason || r.Err != nil {
+				t.Fatalf("result %+v", r)
+			}
+			if mode != "cancel" && (len(o.updates) != 3 || o.updates[2].Update.AgentMessageChunk.Content.Text.Text != "last") {
+				t.Fatal("final update missing at prompt completion")
+			}
+		})
+	}
+}
+func TestBadInitializeAndUnsupportedResumeDoNotBind(t *testing.T) {
+	for _, tc := range []struct{ mode, resume string }{{"bad-version", ""}, {"load-only", "saved-8"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			cmd := command(t, tc.mode)
+			s, err := Open(deadline(t), cmd, cmd.Dir, tc.resume, nil)
+			if err == nil {
+				_ = s.Close()
+				t.Fatal("opened incompatible peer")
+			}
+			if _, err := os.Stat(filepath.Join(cmd.Dir, "binding")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("attempted binding: %v", err)
+			}
+			if cmd.ProcessState == nil {
+				t.Fatal("child not reaped")
+			}
+		})
+	}
+}
+
+func TestBindReportsAuthenticationWithoutVendorDiagnostics(t *testing.T) {
+	for _, method := range []string{"initialize", "session/new", "session/resume"} {
+		for _, code := range []string{"-32000", "-32055"} {
+			t.Run(method+"/"+code, func(t *testing.T) {
+				cmd := command(t, "reject:"+method)
+				cmd.Env = append(cmd.Env, "EVENER_ACP_TEST_CODE="+code)
+				resume := ""
+				if method == "session/resume" {
+					resume = "saved-8"
+				}
+				s, err := Open(deadline(t), cmd, cmd.Dir, resume, nil)
+				if err == nil {
+					_ = s.Close()
+					t.Fatal("bound rejected session")
+				}
+				if errors.Is(err, ErrAuthenticationRequired) != (code == "-32000") {
+					t.Fatalf("wrong authentication classification: %v", err)
+				}
+				if errors.Is(err, ErrStartAuthRequired) != (resume == "" && code == "-32000") {
+					t.Fatalf("wrong fresh admission classification: %v", err)
+				}
+				var raw *acp.RequestError
+				if errors.As(err, &raw) || strings.Contains(err.Error(), "peer-message-canary") || strings.Contains(err.Error(), "peer-data-canary") {
+					t.Fatal("returned private vendor diagnostics")
+				}
+			})
+		}
+	}
+}
+func TestCrashAndOrphanReleaseWaiters(t *testing.T) {
+	for _, mode := range []string{"crash", "orphan"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := command(t, mode)
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			cmd.ExtraFiles = []*os.File{w}
+			ctx := deadline(t)
+			s, err := Open(ctx, cmd, cmd.Dir, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			_ = w.Close()
+			if _, err := s.Prompt(ctx, "question"); err == nil {
+				t.Fatal("crash succeeded")
+			}
+			receive(ctx, t, s.Done())
+			if err := r.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+				t.Fatalf("descendant kept probe open: %v", err)
+			}
+		})
+	}
+}
+func TestHandshakeHonorsDeadlineAndReaps(t *testing.T) {
+	cmd := command(t, "stall")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := Open(ctx, cmd, cmd.Dir, "", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if cmd.ProcessState == nil {
+		t.Fatal("child not reaped")
+	}
+}
+func TestRejectInheritedEnvironment(t *testing.T) {
+	cmd := command(t, "stream")
+	cmd.Env = nil
+	if _, err := Open(deadline(t), cmd, cmd.Dir, "", nil); err == nil || cmd.Process != nil {
+		t.Fatalf("spawned with implicit environment: %v", err)
+	}
+}
+func TestPeerErrorsArePrivate(t *testing.T) {
+	for _, mode := range []string{"rpc-error", "invalid-stop"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := command(t, mode)
+			ctx := deadline(t)
+			s, err := Open(ctx, cmd, cmd.Dir, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if reason, err := s.Prompt(ctx, "question"); reason != "" || err == nil || strings.Contains(err.Error(), "sensitive-peer-diagnostic") {
+				t.Fatalf("unsanitized or missing error: %v", err)
+			} else if errors.Is(err, ErrAuthenticationRequired) != (mode == "rpc-error") {
+				t.Fatalf("wrong prompt error classification: %v", err)
+			}
+		})
+	}
+}
+func TestMissingObserverNeverGrants(t *testing.T) {
+	cmd := command(t, "deny")
+	ctx := deadline(t)
+	s, err := Open(ctx, cmd, cmd.Dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if r, err := s.Prompt(ctx, "question"); err != nil || r != acp.StopReasonEndTurn {
+		t.Fatalf("%s %v", r, err)
+	}
+}
+
+// Pause registration of the transport abort handler, after admission but before
+// the SDK writes the prompt, so a concurrent cancel can race that write.
+type pausedContext struct {
+	context.Context
+	entered, release chan struct{}
+	registrations    int
+}
+
+func (p *pausedContext) Value(any) any { return nil }
+func (p *pausedContext) AfterFunc(f func()) func() bool {
+	p.registrations++
+	if p.registrations == 2 {
+		close(p.entered)
+		<-p.release
+	}
+	return context.AfterFunc(p.Context, f)
+}
+func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
+	ctx := deadline(t)
+	c := command(t, "dispatch")
+	s, err := Open(ctx, c, c.Dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := &pausedContext{Context: ctx, entered: make(chan struct{}), release: make(chan struct{})}
+	result := make(chan acp.StopReason, 1)
+	go func() { r, _ := s.Prompt(p, "question"); result <- r }()
+	receive(ctx, t, p.entered)
+	// A cancel bounded by a short context must not go on the wire while this
+	// prompt is held. Retry once it can be dispatched.
+	limit, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	err = s.Cancel(limit)
+	cancel()
+	close(p.release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("undispatched cancellation: %v", err)
+	}
+	if err = s.Cancel(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := receive(ctx, t, result); r != acp.StopReasonCancelled {
+		t.Fatal(r)
+	}
+}
+
+func TestStartPromptAdmitsBeforeReturning(t *testing.T) {
+	c := command(t, "dispatch")
+	ctx := deadline(t)
+	s, err := Open(ctx, c, c.Dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for range 2 {
+		completed, err := s.StartPrompt(ctx, "question")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.StartPrompt(ctx, "overlap"); err == nil {
+			t.Fatal("admitted overlapping prompt")
+		}
+		if err = s.Cancel(ctx); err != nil {
+			t.Fatal(err)
+		}
+		r := receive(ctx, t, completed)
+		if r.Reason != acp.StopReasonCancelled || r.Err != nil {
+			t.Fatalf("%+v", r)
+		}
+	}
+}
+
+// Delay the caller's post-RPC cancellation check until the peer has been reaped.
+// A prompt goroutine can be descheduled here while the supervisor finishes.
+type afterExitContext struct {
+	context.Context
+	done    <-chan struct{}
+	release *os.File
+	checked atomic.Bool
+}
+
+func (c *afterExitContext) Err() error {
+	if c.checked.Swap(true) {
+		_ = c.release.Close()
+		select {
+		case <-c.done:
+		case <-c.Done():
+		}
+	}
+	return c.Context.Err()
+}
+
+func TestPromptPreservesFinalReplyAfterExit(t *testing.T) {
+	c := command(t, "final-exit")
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	defer wr.Close()
+	c.ExtraFiles = []*os.File{rd}
+	ctx := deadline(t)
+	s, err := Open(ctx, c, c.Dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r, err := s.Prompt(&afterExitContext{Context: ctx, done: s.Done(), release: wr}, "question")
+	if err != nil || r != acp.StopReasonMaxTokens {
+		t.Fatalf("final reply: reason %q, err %v", r, err)
+	}
+	if _, err = s.StartPrompt(ctx, "question"); err == nil {
+		t.Fatal("admitted another prompt after exit")
+	}
+}
+
+type failedAdmission struct{ *capture }
+
+func (failedAdmission) Update(context.Context, acp.SessionNotification) error {
+	return io.ErrShortWrite
+}
+
+func TestUpdateFailureCannotCompletePrompt(t *testing.T) {
+	c := command(t, "lost-update")
+	ctx := deadline(t)
+	s, err := Open(ctx, c, c.Dir, "", failedAdmission{captureObserver()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.Prompt(ctx, "question"); err == nil {
+		t.Fatal("completed a turn whose update was not admitted")
+	}
+	receive(ctx, t, s.Done())
+}
+
+func TestDirectUnadvertisedReadFails(t *testing.T) {
+	c := command(t, "unsupported")
+	ctx := deadline(t)
+	s, err := Open(ctx, c, c.Dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if r, err := s.Prompt(ctx, "question"); r != acp.StopReasonEndTurn || err != nil {
+		t.Fatalf("peer did not receive a refusal: %s %v", r, err)
+	}
+}
+
+func TestAbortedPromptReleasesWaiters(t *testing.T) {
+	for _, mode := range []string{"context", "close"} {
+		t.Run(mode, func(t *testing.T) {
+			c := command(t, "cancel")
+			ctx := deadline(t)
+			o := captureObserver()
+			s, err := Open(ctx, c, c.Dir, "", o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			pending, cancel := context.WithCancel(ctx)
+			defer cancel()
+			finished := make(chan error, 1)
+			go func() { _, err := s.Prompt(pending, "question"); finished <- err }()
+			receive(ctx, t, o.ask)
+			if mode == "context" {
+				cancel()
+			} else {
+				closed := make(chan error, 2)
+				for range 2 {
+					go func() { closed <- s.Close() }()
+				}
+				for range 2 {
+					if err := receive(ctx, t, closed); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := receive(ctx, t, finished); err == nil || (mode == "context" && !errors.Is(err, context.Canceled)) {
+				t.Fatal(err)
+			}
+			receive(ctx, t, s.Done())
+			receive(ctx, t, o.canceled)
+		})
+	}
+}

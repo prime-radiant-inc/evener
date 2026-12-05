@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/syncio"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/commitprovenance"
 	"primeradiant.com/evener/internal/plugins"
@@ -285,6 +286,15 @@ func run(ctx context.Context, cfg runConfig) error {
 	if meta != nil && cfg.resumeWith == "" {
 		if err := refuseBareDelegateResume(*meta, stateDir); err != nil {
 			return err
+		}
+	}
+	if meta != nil {
+		profile, err := acpbridge.ProfileForSession(stateDir, *meta)
+		if err != nil {
+			return fmt.Errorf("check owner of session %s: %w", meta.ID, err)
+		}
+		if profile != "" {
+			return fmt.Errorf("session %s belongs to ACP harness %q; use Resume harness in the hub to continue it", meta.ID, profile)
 		}
 	}
 
