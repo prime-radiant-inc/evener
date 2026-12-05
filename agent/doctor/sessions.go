@@ -397,6 +397,34 @@ func pairToolResults(entries []transcript.Entry) map[toolCallPosition]pairedTool
 	return results
 }
 
+// legacyCommunicateResult holds the fields older communicate tool results
+// carried in Content before typed ToolState existed.
+type legacyCommunicateResult struct {
+	Accepted    *bool  `json:"accepted"`
+	AwaitAnswer *bool  `json:"await_answer"`
+	EndTurn     *bool  `json:"end_turn"`
+	Next        string `json:"next"`
+	Quiet       *bool  `json:"quiet"`
+}
+
+func decodeLegacyCommunicateResult(content any) (legacyCommunicateResult, bool) {
+	var raw []byte
+	switch c := content.(type) {
+	case string:
+		raw = []byte(c)
+	case json.RawMessage:
+		raw = c
+	case map[string]any:
+		// Object content unmarshals into a map on transcript reload.
+		raw, _ = json.Marshal(c)
+	}
+	var legacy legacyCommunicateResult
+	if json.Unmarshal(raw, &legacy) != nil {
+		return legacyCommunicateResult{}, false
+	}
+	return legacy, true
+}
+
 // communicateResultAwaitsAnswer reports whether paired is an accepted
 // send_and_await_answer result. Such a reply ends the turn while leaving the
 // work unfinished pending the human partner's answer.
@@ -416,24 +444,8 @@ func communicateResultAwaitsAnswer(paired pairedToolResult) bool {
 			return false
 		}
 	}
-	var raw []byte
-	switch content := result.Content.(type) {
-	case string:
-		raw = []byte(content)
-	case json.RawMessage:
-		raw = content
-	case map[string]any:
-		raw, _ = json.Marshal(content)
-	}
-	var legacy struct {
-		Accepted    *bool  `json:"accepted"`
-		AwaitAnswer *bool  `json:"await_answer"`
-		Next        string `json:"next"`
-	}
-	if json.Unmarshal(raw, &legacy) != nil {
-		return false
-	}
-	if legacy.Accepted != nil && !*legacy.Accepted {
+	legacy, ok := decodeLegacyCommunicateResult(result.Content)
+	if !ok || (legacy.Accepted != nil && !*legacy.Accepted) {
 		return false
 	}
 	if legacy.AwaitAnswer != nil && *legacy.AwaitAnswer {
@@ -463,23 +475,8 @@ func communicateResultEndTurn(paired pairedToolResult) (endTurn *bool, recorded 
 		recorded = state.Accepted != nil || state.EndTurn != nil || state.Quiet != nil
 	}
 	// Older results carried their verdict in Content, not ToolState.
-	var raw []byte
-	switch content := result.Content.(type) {
-	case string:
-		raw = []byte(content)
-	case json.RawMessage:
-		raw = content
-	case map[string]any:
-		// Object content unmarshals into a map on transcript reload.
-		raw, _ = json.Marshal(content)
-	}
-	var legacy struct {
-		Accepted *bool  `json:"accepted"`
-		EndTurn  *bool  `json:"end_turn"`
-		Next     string `json:"next"`
-		Quiet    *bool  `json:"quiet"`
-	}
-	if json.Unmarshal(raw, &legacy) != nil {
+	legacy, ok := decodeLegacyCommunicateResult(result.Content)
+	if !ok {
 		return nil, recorded
 	}
 	if legacy.Quiet != nil && *legacy.Quiet {

@@ -833,7 +833,15 @@ func deriveRestoredAwaitingAnswer(entries []transcript.Entry, resultToolName str
 	if len(entries) == 0 {
 		return false, ""
 	}
-	acceptedCalls := collectAcceptedCommunicateCalls(entries)
+	var acceptedCalls acceptedCommunicateCallSet
+	var acceptedLoaded bool
+	isConfirmed := func(turnID, callID string) bool {
+		if !acceptedLoaded {
+			acceptedCalls = collectAcceptedCommunicateCalls(entries)
+			acceptedLoaded = true
+		}
+		return acceptedCalls.confirmed(turnID, callID)
+	}
 	boundaryStart := steeringOriginBoundary(divergenceTurn, len(entries))
 	for i := range slices.Backward(entries) {
 		turn := entries[i].Turn
@@ -844,7 +852,7 @@ func deriveRestoredAwaitingAnswer(entries []transcript.Entry, resultToolName str
 		if i < boundaryStart {
 			turnOrigins = nil
 		}
-		decided, awaiting := classifyRestoredAwaitingTurn(turn, resultToolName, turnOrigins, acceptedCalls)
+		decided, awaiting := classifyRestoredAwaitingTurn(turn, resultToolName, turnOrigins, isConfirmed)
 		if decided {
 			if awaiting {
 				return true, restoredAwaitingTurnIDFromEntries(entries, i, turn.TurnID)
@@ -855,7 +863,7 @@ func deriveRestoredAwaitingAnswer(entries []transcript.Entry, resultToolName str
 	return false, ""
 }
 
-func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnOrigins map[string]steeringOrigin, acceptedCalls acceptedCommunicateCallSet) (decided, awaiting bool) {
+func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnOrigins map[string]steeringOrigin, isConfirmed func(turnID, callID string) bool) (decided, awaiting bool) {
 	if turnResolvesAskBoundary(turn, turnOrigins) {
 		return true, false
 	}
@@ -883,7 +891,7 @@ func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnO
 			if state.IsAwaitAnswer() {
 				return true, true
 			}
-			if state.BoundaryPending && !acceptedCalls.confirmed(turn.TurnID, part.ToolResult.ToolCallID) {
+			if state.BoundaryPending && !isConfirmed(turn.TurnID, part.ToolResult.ToolCallID) {
 				continue
 			}
 			return true, false

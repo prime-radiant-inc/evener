@@ -142,19 +142,13 @@ class ThreadSubscriptions {
       direct.statusRevision += 1;
       direct.statusThreadId = threadId;
       const prior = direct.pendingStatus?.threadId === threadId ? direct.pendingStatus : undefined;
+      const nextAsk = askPending ?? prior?.askPending;
+      const nextAwaiting = awaitingAnswer ?? prior?.awaitingAnswer;
       direct.pendingStatus = {
         threadId,
         status: copyStatus(status),
-        ...(askPending !== undefined
-          ? { askPending }
-          : prior?.askPending !== undefined
-            ? { askPending: prior.askPending }
-            : {}),
-        ...(awaitingAnswer !== undefined
-          ? { awaitingAnswer }
-          : prior?.awaitingAnswer !== undefined
-            ? { awaitingAnswer: prior.awaitingAnswer }
-            : {}),
+        ...(nextAsk === undefined ? {} : { askPending: nextAsk }),
+        ...(nextAwaiting === undefined ? {} : { awaitingAnswer: nextAwaiting }),
       };
       if (askPending !== undefined) direct.askAuthoritative = true;
       if (awaitingAnswer !== undefined) direct.awaitingAnswerAuthoritative = true;

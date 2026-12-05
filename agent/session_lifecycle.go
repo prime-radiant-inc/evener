@@ -1863,11 +1863,12 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 					workErr == nil && !drainable
 				bareQuiet = !bareReply && ((workErr == nil && drainable) ||
 					(kind == EntryDelegateAttention && s.canQuietlyYield(roundCtx) == nil))
-			} else {
+			} else if kind == EntryUserInput && s.usesDefaultCommunicateOutputEnvelope() {
 				noteAckWhileAwaiting := queuedIdentity.SteeringCarrier && !carrierAnswersAsk && s.AwaitingAnswer()
-				bareReply = s.usesDefaultCommunicateOutputEnvelope() && kind == EntryUserInput && !noteAckWhileAwaiting
-				bareQuiet = (kind == EntryNotification && s.hasAcceptedTerminalCommunicate()) ||
-					(s.usesDefaultCommunicateOutputEnvelope() && kind == EntryUserInput && noteAckWhileAwaiting)
+				bareReply = !noteAckWhileAwaiting
+				bareQuiet = noteAckWhileAwaiting
+			} else {
+				bareQuiet = kind == EntryNotification && s.hasAcceptedTerminalCommunicate()
 			}
 		}
 		var bareStop hooks.StopResult

@@ -1696,20 +1696,14 @@ export class SessionActivityStore {
           return;
         this.statusRevision += 1;
         const prior = this.statusUpdate?.threadId === notification.params.threadId ? this.statusUpdate : null;
+        const nextAsk = notification.params.askPending ?? prior?.askPending;
+        const nextAwaiting = notification.params.awaitingAnswer ?? prior?.awaitingAnswer;
         this.statusUpdate = {
           revision: this.statusRevision,
           threadId: notification.params.threadId,
           status: notification.params.status,
-          ...(notification.params.askPending !== undefined
-            ? { askPending: notification.params.askPending }
-            : prior?.askPending !== undefined
-              ? { askPending: prior.askPending }
-              : {}),
-          ...(notification.params.awaitingAnswer !== undefined
-            ? { awaitingAnswer: notification.params.awaitingAnswer }
-            : prior?.awaitingAnswer !== undefined
-              ? { awaitingAnswer: prior.awaitingAnswer }
-              : {}),
+          ...(nextAsk === undefined ? {} : { askPending: nextAsk }),
+          ...(nextAwaiting === undefined ? {} : { awaitingAnswer: nextAwaiting }),
         };
         if (
           metadata &&

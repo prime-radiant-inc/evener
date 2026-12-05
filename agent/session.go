@@ -3357,27 +3357,10 @@ func (s *Session) acceptCommunicateTerminal(ctx context.Context, message, reply,
 // terminal capture that pauses the session on its human partner.
 func (s *Session) acceptCommunicateTerminalAs(ctx context.Context, message, reply, output string, structured any, awaitAnswer bool) bool {
 	s.mu.Lock()
-	// A Stop hook blocked an earlier send_and_end_turn this turn; the model then
-	// learned it must stop for its partner. The awaiting call replaces that
-	// blocked reply: a blocked terminal reply was never accepted, so it must not
-	// keep the session from flagging itself Needs you.
-	if s.comm.hasAccepted() && awaitAnswer && s.comm.phase == commBoundaryStopBlocked {
-		s.comm = communicateResult{
-			phase:        commBoundarySettled,
-			updated:      s.comm.updated,
-			awaitAnswer:  true,
-			text:         message,
-			reply:        reply,
-			output:       output,
-			structured:   structured,
-			roundVisible: true,
-		}
-		s.latestReport = s.comm
-		s.mu.Unlock()
-		s.recordDelegateTerminalSeen(ctx)
-		return true
-	}
-	if s.comm.hasAccepted() {
+	// A Stop hook blocked an earlier send_and_end_turn this turn; if the model
+	// then decides to stop for its partner, the awaiting call replaces that
+	// unaccepted blocked draft (and bypasses Stop hooks below).
+	if s.comm.hasAccepted() && !(awaitAnswer && s.comm.phase == commBoundaryStopBlocked) {
 		s.comm.roundVisible = true
 		s.mu.Unlock()
 		return false
