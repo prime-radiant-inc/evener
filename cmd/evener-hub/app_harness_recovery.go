@@ -46,7 +46,10 @@ func (h *harnessAdmin) recovery(root string, privateExecutable bool, r *appwire.
 	}
 	if !i.scanning && !time.Now().Before(i.nextScan) {
 		i.scanning = true
-		go h.inspect(root, r.ID, i)
+		go func(id string) {
+			// inspect records failures in i for the next inventory poll.
+			_, _ = h.inspect(root, id, i)
+		}(r.ID)
 	}
 	r.Inspecting = i.pending
 	r.RepairRequired = i.damaged

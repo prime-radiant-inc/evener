@@ -41,8 +41,8 @@ func TestLinuxRuntimeAdmission(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				for id, min := range map[string]int{"antigravity": 0, "opencode": 17, "claude": 26, "pi": 28, "codex": 28} {
-					supported := minor >= min
+				for id, minimum := range map[string]int{"antigravity": 0, "opencode": 17, "claude": 26, "pi": 28, "codex": 28} {
+					supported := minor >= minimum
 					r, known := h.describe(id)
 					if !known || r.Supported != supported {
 						t.Errorf("%s/%q: supported = %v, want %v", id, version, r.Supported, supported)
@@ -52,7 +52,7 @@ func TestLinuxRuntimeAdmission(t *testing.T) {
 						if minor == 0 {
 							observed = path
 						}
-						if !strings.Contains(r.UnsupportedReason, observed) || !strings.Contains(r.UnsupportedReason, fmt.Sprintf("2.%d", min)) {
+						if !strings.Contains(r.UnsupportedReason, observed) || !strings.Contains(r.UnsupportedReason, fmt.Sprintf("2.%d", minimum)) {
 							t.Errorf("%s: diagnostic omitted observed or required runtime: %s", id, r.UnsupportedReason)
 						}
 					}
@@ -69,7 +69,7 @@ func TestLinuxRuntimeAdmission(t *testing.T) {
 
 func TestInventorySharesLoaderObservation(t *testing.T) {
 	h := platform{os: "linux", arch: "amd64", root: t.TempDir()}
-	loader := filepath.Join(h.root, "lib64/ld-linux-x86-64.so.2")
+	loader := filepath.Join(h.root, "lib64", "ld-linux-x86-64.so.2")
 	if err := os.MkdirAll(filepath.Dir(loader), 0755); err != nil {
 		t.Fatal(err)
 	}

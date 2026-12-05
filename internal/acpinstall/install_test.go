@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,35 @@ import (
 	"syscall"
 	"testing"
 )
+
+func TestCloseOutputPreservesWriteOrCloseFailure(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "artifact"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closeOutput(f, &err)
+	if !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("close error = %v", err)
+	}
+	err = syscall.ENOSPC
+	closeOutput(f, &err)
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("write error = %v", err)
+	}
+}
+
+func TestWrappedMissingExecutableIsRechecked(t *testing.T) {
+	_, err := snapshot(t.TempDir(), []artifact{{name: "absent"}})
+	if err == nil {
+		t.Fatal("snapshot accepted missing executable")
+	}
+	if observedDamage("", "", fmt.Errorf("inspect: %w", err)).unchanged() {
+		t.Fatal("missing executable damage was cached")
+	}
+}
 
 func TestInstallPublishesOnlyCompleteVerifiedRecipe(t *testing.T) {
 	data := []byte("#!/bin/sh\nexit 0\n")

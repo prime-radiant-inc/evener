@@ -82,12 +82,12 @@ func recoverStage(dir string) error {
 	if err != nil {
 		return nil
 	}
-	defer marker.Close()
+	defer func() { _ = marker.Close() }()
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	st, err := root.Stat(".")
 	if err != nil {
 		return err

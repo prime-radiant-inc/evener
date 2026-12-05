@@ -4,6 +4,7 @@ package acpinstall
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,13 +125,13 @@ func observedDamage(root, id string, err error) damage {
 		if err == nil || time.Now().After(deadline) {
 			return false
 		}
-		if changed, ok := errors.AsType[*changedFile](err); ok {
+		if changed, ok := errors.AsType[*changedFileError](err); ok {
 			sum, e := fileDigest(changed.path)
 			return e == nil && sum == changed.actual
 		}
 		// A missing recipe executable already blocks the caller's presence check.
 		// Once it returns, verify its bytes before admitting the publication.
-		_, missingExecutable := err.(missingBinary)
+		_, missingExecutable := errors.AsType[missingBinaryError](err)
 		return !missingExecutable
 	}, sync.OnceValue(func() bool {
 		ok, _ := Inspect(root, id)
@@ -138,16 +139,16 @@ func observedDamage(root, id string, err error) damage {
 	})}
 }
 
-type changedFile struct {
+type changedFileError struct {
 	error
 	path, actual string
 }
 
-func (f *changedFile) Unwrap() error { return f.error }
+func (f *changedFileError) Unwrap() error { return f.error }
 
-type missingBinary struct{ repair }
+type missingBinaryError struct{ repair }
 
-func (m missingBinary) Unwrap() error { return m.repair }
+func (m missingBinaryError) Unwrap() error { return m.repair }
 
 func LaunchBlocked(stateDir, id string) bool {
 	dst, err := location(stateDir, id)
@@ -307,7 +308,7 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	}
 	for name, sum := range sums {
 		if got[name] != sum {
-			var mismatch error = fmt.Errorf("changed component: %s", name)
+			mismatch := fmt.Errorf("changed component: %s", name)
 			for _, a := range arts {
 				if name == a.name || (a.format == "npm-lock" && strings.HasPrefix(name, "node_modules/")) {
 					mismatch = repair(a.name)
@@ -315,7 +316,7 @@ func inspect(dst string, arts []artifact) (bool, error) {
 				}
 			}
 			if actual, ok := got[name]; ok && !strings.HasPrefix(name, "@") {
-				mismatch = &changedFile{mismatch, filepath.Join(bin, name), actual}
+				mismatch = &changedFileError{mismatch, filepath.Join(bin, name), actual}
 			}
 			return false, mismatch
 		}
@@ -331,7 +332,7 @@ func readReceipt(dst string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var sums map[string]string
 	err = json.NewDecoder(io.LimitReader(f, 4<<20)).Decode(&sums)
 	return sums, err
@@ -360,7 +361,7 @@ func RecordedFilesPresent(stateDir, id string) bool {
 	if err != nil {
 		return false
 	}
-	defer bin.Close()
+	defer func() { _ = bin.Close() }()
 	for name := range sums {
 		if st, err := bin.Lstat(name); err != nil || !st.Mode().IsRegular() {
 			return false
@@ -377,7 +378,7 @@ func snapshot(bin string, arts []artifact) (map[string]string, error) {
 	sums := map[string]string{}
 	for _, a := range arts {
 		if _, err := exec.LookPath(filepath.Join(bin, a.name)); err != nil {
-			return nil, missingBinary{repair(a.name)}
+			return nil, missingBinaryError{repair(a.name)}
 		}
 		sums["@"+a.name] = a.sha256
 	}
@@ -399,13 +400,19 @@ func fileDigest(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	h := sha256.New()
 	_, err = io.Copy(h, file)
-	return fmt.Sprintf("%x", h.Sum(nil)), err
+	return hex.EncodeToString(h.Sum(nil)), err
 }
 
 const maxArtifact = 1 << 30
+
+func closeOutput(f *os.File, result *error) {
+	if err := f.Close(); *result == nil {
+		*result = err
+	}
+}
 
 var (
 	errDownload  = errors.New("artifact download failed")
@@ -426,8 +433,8 @@ func FailureReason(err error) string {
 	}
 }
 
-func download(ctx context.Context, a artifact, path string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", a.url, nil)
+func download(ctx context.Context, a artifact, path string) (err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.url, nil)
 	if err != nil {
 		return err
 	}
@@ -436,7 +443,7 @@ func download(ctx context.Context, a artifact, path string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errDownload, err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: HTTP %d", errDownload, res.StatusCode)
 	}
@@ -444,7 +451,7 @@ func download(ctx context.Context, a artifact, path string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer closeOutput(f, &err)
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, maxArtifact+1))
 	if err != nil {
@@ -453,7 +460,7 @@ func download(ctx context.Context, a artifact, path string) error {
 		}
 		return fmt.Errorf("%w: %w", errDownload, err)
 	}
-	if n > maxArtifact || fmt.Sprintf("%x", h.Sum(nil)) != a.sha256 {
+	if n > maxArtifact || hex.EncodeToString(h.Sum(nil)) != a.sha256 {
 		return errIntegrity
 	}
 	return nil

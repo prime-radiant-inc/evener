@@ -171,7 +171,7 @@ func setEnabled(root, id string, enable bool) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	if err := lockRegistry(lock); err != nil {
 		return err
 	}

@@ -17,12 +17,12 @@ import (
 func extract(archive, bin string, a artifact) error {
 	dst := filepath.Join(bin, a.name)
 	remaining := int64(maxArtifact)
-	save := func(path string, r io.Reader, mode os.FileMode) error {
+	save := func(path string, r io.Reader, mode os.FileMode) (err error) {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
+		defer closeOutput(f, &err)
 		n, err := io.Copy(f, io.LimitReader(r, remaining+1))
 		remaining -= n
 		if err != nil {
@@ -38,19 +38,19 @@ func extract(archive, bin string, a artifact) error {
 		if err != nil {
 			return err
 		}
-		defer z.Close()
+		defer func() { _ = z.Close() }()
 		r, err := z.Open(a.member)
 		if err != nil {
 			return err
 		}
-		defer r.Close()
+		defer func() { _ = r.Close() }()
 		return save(dst, r, 0700)
 	}
 	f, err := os.Open(archive)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if a.format != "tgz" && a.format != "tgz-tree" {
 		return errors.New("unknown archive format")
 	}
@@ -58,7 +58,7 @@ func extract(archive, bin string, a artifact) error {
 	if err != nil {
 		return err
 	}
-	defer z.Close()
+	defer func() { _ = z.Close() }()
 	tr := tar.NewReader(z)
 	for {
 		h, err := tr.Next()

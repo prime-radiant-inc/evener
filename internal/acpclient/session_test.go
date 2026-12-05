@@ -523,7 +523,7 @@ func (c *afterExitContext) Err() error {
 		_ = c.release.Close()
 		select {
 		case <-c.done:
-		case <-c.Context.Done():
+		case <-c.Done():
 		}
 	}
 	return c.Context.Err()

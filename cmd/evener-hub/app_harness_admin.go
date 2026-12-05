@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/user"
+	"slices"
 	"sync"
 	"time"
 
@@ -123,10 +124,9 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 	if err != nil {
 		return result, appwire.Unavailable(errACPRegistryUnavailable.Error())
 	}
-	for _, e := range entries {
-		if e.ID != p.ID {
-			continue
-		}
+	unavailable := appwire.InvalidParams("This harness action is unavailable. Refresh the inventory.")
+	if idx := slices.IndexFunc(entries, func(e acpprofile.InventoryEntry) bool { return e.ID == p.ID }); idx >= 0 {
+		e := entries[idx]
 		r := harnessEntry(e)
 		h.recovery(root, e.PrivateExecutable, &r)
 		h.mu.Lock()
@@ -139,7 +139,7 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 			return result, nil
 		}
 		if !harnessActionAllowed(r, p.Action) {
-			break
+			return result, unavailable
 		}
 		op := appwire.HarnessOperation{ID: uuid.NewString(), Action: p.Action, Stage: "queued"}
 		if h.operations == nil {
@@ -153,7 +153,7 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 		appserver.RunAfterResponseWritten(ctx, func() { go h.run(root, r, op) })
 		return result, nil
 	}
-	return result, appwire.InvalidParams("This harness action is unavailable. Refresh the inventory.")
+	return result, unavailable
 }
 
 // Re-read manual overrides and PATH after dispatch; never overwrite an installation.

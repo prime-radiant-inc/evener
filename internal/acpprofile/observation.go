@@ -2,6 +2,7 @@ package acpprofile
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ func (p Profile) Fingerprint() string {
 	if info, err := os.Stat(p.Command); err == nil {
 		_, _ = fmt.Fprintf(h, "/%d/%d", info.Size(), info.ModTime().UnixNano())
 	}
-	return fmt.Sprintf("%x", h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // TurnObservation refers to the profile generation the vendor process actually opened.

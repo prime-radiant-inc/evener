@@ -69,23 +69,27 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					var entry struct {
-						LoginCommand string `json:"loginCommand"`
-					}
+					var entry map[string]json.RawMessage
 					if err := json.Unmarshal(data, &entry); err != nil {
 						t.Fatal(err)
 					}
+					var loginCommand string
+					if raw, ok := entry["loginCommand"]; ok {
+						if err := json.Unmarshal(raw, &loginCommand); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if source == "override" || source == "missing-cli" {
-						if entry.LoginCommand != "" {
-							t.Fatalf("unexpected vendor command: %q", entry.LoginCommand)
+						if loginCommand != "" {
+							t.Fatalf("unexpected vendor command: %q", loginCommand)
 						}
 						return
 					}
-					cmd := exec.Command("/bin/sh", "-c", entry.LoginCommand)
+					cmd := exec.Command("/bin/sh", "-c", loginCommand)
 					cmd.Env = []string{"PATH=" + terminal, "HOME=" + home}
 					cmd.Dir = home
 					if out, err := cmd.CombinedOutput(); err != nil || string(out) != tc.args {
-						t.Fatalf("inventory command %q: output %q, err %v", entry.LoginCommand, out, err)
+						t.Fatalf("inventory command %q: output %q, err %v", loginCommand, out, err)
 					}
 					return
 				}

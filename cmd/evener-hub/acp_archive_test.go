@@ -62,7 +62,7 @@ func savedACPThreadWithReceipts(t testing.TB, receipts int) (cfg hubcore.WebConf
 	}
 	indexPastTranscriptForTest(t, stateDir, id)
 	cfg = hubcore.WebConfig{StateDir: root, RunDir: t.TempDir(), Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")), ResumeLocks: hubcore.NewResumeLocks()}
-	return
+	return cfg, id, cwd
 }
 
 func indexedACPArchiveList(t testing.TB, receipts int) func() {
