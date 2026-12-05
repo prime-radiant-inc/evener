@@ -18,21 +18,30 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 		{"antigravity", "agy", "agy", "acp|--login"},
 		{"claude", "claude-agent-acp", "claude", "auth|login"},
 	} {
-		for _, source := range []string{"private", "external", "override"} {
+		for _, source := range []string{"private", "external", "missing-cli", "override"} {
+			if source == "missing-cli" && tc.cli == tc.adapter {
+				continue
+			}
 			t.Run(tc.id+"/"+source, func(t *testing.T) {
 				home := t.TempDir()
 				root := filepath.Join(home, "owner's $(exit 17); $HOME")
 				terminal := filepath.Join(home, "terminal")
-				bin := terminal
+				bin := filepath.Join(root, "service bin")
+				companions := filepath.Join(root, "service companions")
 				if source == "private" {
 					bin = filepath.Join(root, "harnesses", tc.id, "bin")
+					companions = bin
 				}
-				for _, dir := range []string{root, terminal, bin} {
+				for _, dir := range []string{root, terminal, bin, companions} {
 					if err := os.MkdirAll(dir, 0700); err != nil {
 						t.Fatal(err)
 					}
 				}
-				t.Setenv("PATH", terminal)
+				if source == "private" {
+					t.Setenv("PATH", terminal)
+				} else {
+					t.Setenv("PATH", bin+":"+companions)
+				}
 				write := func(path, body string) {
 					t.Helper()
 					if err := os.WriteFile(path, []byte(body), 0700); err != nil {
@@ -40,8 +49,11 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 					}
 				}
 				write(filepath.Join(bin, tc.adapter), "#!/bin/sh\nexit 21\n")
-				write(filepath.Join(bin, tc.cli), "#!/bin/sh\nexec fixture-companion \"$@\"\n")
-				write(filepath.Join(bin, "fixture-companion"), "#!/bin/sh\nIFS='|'\nprintf '%s' \"$*\"\n")
+				write(filepath.Join(terminal, tc.cli), "#!/bin/sh\nexit 23\n")
+				if source != "missing-cli" {
+					write(filepath.Join(bin, tc.cli), "#!/bin/sh\nexec fixture-companion \"$@\"\n")
+				}
+				write(filepath.Join(companions, "fixture-companion"), "#!/bin/sh\nIFS='|'\nprintf '%s' \"$*\"\n")
 				if source == "override" {
 					write(filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='"+tc.id+"'\ncommand='/bin/sh'\n")
 				}
@@ -63,9 +75,9 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 					if err := json.Unmarshal(data, &entry); err != nil {
 						t.Fatal(err)
 					}
-					if source == "override" {
+					if source == "override" || source == "missing-cli" {
 						if entry.LoginCommand != "" {
-							t.Fatal("manual override received vendor command")
+							t.Fatalf("unexpected vendor command: %q", entry.LoginCommand)
 						}
 						return
 					}

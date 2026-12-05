@@ -109,19 +109,22 @@ func (p Profile) loginCommand() string {
 	if p.Command == "" || len(args) == 0 {
 		return ""
 	}
-	if p.binDir == "" {
-		return shellquote.Args(args...)
-	}
-	// A directory containing the path separator cannot be one PATH entry.
-	if strings.ContainsRune(p.binDir, os.PathListSeparator) {
-		return ""
+	dirs := absolutePathEntries(os.Getenv("PATH"))
+	pathSuffix := ""
+	if p.binDir != "" {
+		// A directory containing the path separator cannot be one PATH entry.
+		if strings.ContainsRune(p.binDir, os.PathListSeparator) {
+			return ""
+		}
+		dirs = []string{p.binDir}
+		pathSuffix = `"${PATH:+:$PATH}"`
 	}
 	args = slices.Clone(args)
-	args[0] = resolveCommand(args[0], []string{p.binDir})
+	args[0] = resolveCommand(args[0], dirs)
 	if args[0] == "" {
 		return ""
 	}
-	return "PATH=" + shellquote.Literal(p.binDir) + `"${PATH:+:$PATH}" ` + shellquote.Args(args...)
+	return "PATH=" + shellquote.Literal(strings.Join(dirs, string(os.PathListSeparator))) + pathSuffix + " " + shellquote.Args(args...)
 }
 
 func Inventory(root string) ([]InventoryEntry, error) {
