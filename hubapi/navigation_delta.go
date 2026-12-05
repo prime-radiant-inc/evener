@@ -78,6 +78,76 @@ type NavigationSnapshot struct {
 	Containers []NavigationOrderContainer `json:"containers"`
 }
 
+// NavigationSectionMetadata is a section resource snapshot's metadata: the
+// read's generation and revision, the page the read asked for, and what lies
+// beyond it.
+type NavigationSectionMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Offset       uint32 `json:"offset"`
+	Limit        uint32 `json:"limit"`
+	Remaining    int    `json:"remaining"`
+	Truncated    bool   `json:"truncated"`
+}
+
+// NavigationPinSectionCatalogMetadata is a pin-section catalog snapshot's
+// metadata.
+type NavigationPinSectionCatalogMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Offset       uint32 `json:"offset"`
+	Limit        uint32 `json:"limit"`
+	Remaining    int    `json:"remaining"`
+}
+
+// NavigationProjectCatalogMetadata is a project catalog snapshot's metadata.
+type NavigationProjectCatalogMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Offset       uint32 `json:"offset"`
+	Limit        uint32 `json:"limit"`
+	Remaining    int    `json:"remaining"`
+}
+
+// NavigationProjectMetadata is a project resource snapshot's metadata: the
+// rows left beyond each tier's first page.
+type NavigationProjectMetadata struct {
+	GenerationID      string `json:"generation_id"`
+	Revision          uint64 `json:"revision"`
+	Key               string `json:"key"`
+	CurrentRemaining  int    `json:"current_remaining"`
+	RecentRemaining   int    `json:"recent_remaining"`
+	ArchivedRemaining int    `json:"archived_remaining"`
+	Truncated         bool   `json:"truncated"`
+}
+
+// NavigationProjectPageMetadata is a project page snapshot's metadata.
+type NavigationProjectPageMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Key          string `json:"key"`
+	Tier         string `json:"tier"`
+	Offset       uint32 `json:"offset"`
+	Limit        uint32 `json:"limit"`
+	Remaining    int    `json:"remaining"`
+	Truncated    bool   `json:"truncated"`
+}
+
+// NavigationSessionLocationMetadata is a session location snapshot's
+// metadata: NavigationSessionLocation without its session row, which the
+// snapshot carries as an entity.
+type NavigationSessionLocationMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Ref          string `json:"ref"`
+	TopLevelRef  string `json:"top_level_ref"`
+	Catalog      string `json:"catalog,omitempty"`
+	ProjectKey   string `json:"project_key,omitempty"`
+	TopLevel     bool   `json:"top_level"`
+	Tier         string `json:"tier,omitempty"`
+	PinSectionID string `json:"pin_section_id,omitempty"`
+}
+
 type NavigationDelta struct {
 	Metadata             json.RawMessage            `json:"metadata,omitempty"`
 	UpsertedEntities     []NavigationEntityRecord   `json:"upsertedEntities"`     //nolint:tagliatelle // Navigation v2 wire contract is camelCase

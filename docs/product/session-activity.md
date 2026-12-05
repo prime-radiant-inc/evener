@@ -1,5 +1,12 @@
 # Session activity
 
+The Swift iPhone client's Overview opens a child conversation by its own
+qualified reference. The child's thread provides its draft and input
+capabilities. An activity context for a different session identity keeps the
+dock hidden while the transcript resynchronizes. The session's watch details
+use the daemon's cadence and delivery timestamps, and task details retain the
+agent's dependency order, prompt and progress notes.
+
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,
@@ -258,6 +265,11 @@ state line, Board search marks, the browser's Cadence family and the
 notification level all read it. A pending approval never masks a failure, a
 restart need, an ended or not-loaded session; the hub states the same rule in
 `hubapi.AttentionState`, and both run the cases in `testdata/attention`.
+
+On iPhone, Live and Needs You can arrive separately. When a Needs You row
+identifies a pending approval, its tool and target travel together into the
+Board card and alert for that session. A newer Live row that has resolved
+the approval, or a different session at the same ref, takes precedence.
 
 The rail's title card is the one navigation surface that also consumes the
 [session pulse meter](pulse-meter.md). While the card is open on a working row,
@@ -904,6 +916,18 @@ See the [store tests](../../appwire-client/typescript/sessionActivityStore.test.
 [presentation tests](../../appwire-client/typescript/sessionActivityPresentation.test.ts)
 for these shared ownership contracts.
 
+## Swift iPhone session details
+
+In the Swift iPhone client, every transcript has a Session details button,
+including a read-only delegate opened from a transcript card or the Agents list.
+It opens details for the session being read. Tasks shows that session's checklist.
+Agents covers the selected session's delegate subtree. Jobs and Watches show
+activity owned by that session. Counts describe the requested scope independently
+of the number of rows loaded. Tasks, Links, Notes and About also open separately.
+Readers can switch categories from anywhere in a list. Opening a job or delegate
+from a list keeps that list in the sheet's navigation stack. Closing the sheet
+reveals the underlying transcript at its reading position with its unsent draft.
+
 ## Native activity histories
 
 The phone splits background jobs and subagents into two lists. Agents lists
@@ -1292,9 +1316,15 @@ tab while unresolved), a task opens the Overview Tasks tab and reveals the
 linked task once loaded, a watch opens the Overview Watches tab (with its hover
 card when loaded), a session opens its conversation beside (preserving mobile
 Back), and a served file opens the document pane beside. Standalone Markdown
-outside the transcript keeps explicit entity destinations inert. The iPhone's
-`HubWebView` renders that same hub transcript, so both viewports link
-identically, and stored transcripts keep the Markdown verbatim.
+outside the transcript keeps explicit entity destinations inert. Stored
+transcripts keep the Markdown verbatim.
+
+The [native Swift iPhone client](../../ios/README.md) resolves the same
+destinations with the session that owns the message. A task opens its native
+detail, a job opens its owner's log, and a served file opens the native file
+reader. Following a session link pushes a conversation onto the current
+navigation stack so Back returns to the source. A link in a waiting question
+can be followed before answering.
 
 The desktop session header carries Find in session alone, as the same icon-only
 secondary square as the closed Overview's Show chip. Below 900px the session

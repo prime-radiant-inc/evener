@@ -13,15 +13,22 @@ screenshots are not native evidence. See the [coverage limits](developing-evener
 
 If your organization supplies a signed build or a TestFlight invitation, use that distribution channel and confirm which source version it contains. A hub snapshot and an older phone build may not implement the same protocol.
 
-Otherwise, build from source on a Mac. The [iOS build and distribution guide](design/mobile/ios-build-distribution.md) owns the exact prerequisites and locked build procedure, including Node, Xcode, Ruby, Bundler, and CocoaPods versions. It covers dependency installation, native-project generation, and the `Evener` scheme in `mobile-native/ios/Evener.xcworkspace`.
-
-Use a standalone development or Release build. Expo Go is not the supported path for the current native dependencies. Simulator builds do not require a paid provisioning profile; physical-device signing and distribution have their own Apple requirements. Do not disable simulator code signing: secure credential storage needs the app entitlement.
-
-The [native contributor README](../mobile-native/README.md) describes development commands and current qualification limits. Automated source checks do not prove that a particular distributed build installs or behaves correctly on your phone.
+Evener runs on iPhones with iOS 27.1 or later. To build from source on a Mac,
+follow the [Swift client build instructions](../ios/README.md#build-and-run).
+The [distribution guide](design/mobile/ios-build-distribution.md) covers signing,
+archiving the Swift app and its share extension, and submitting them to TestFlight.
 
 ## Prepare a reachable hub
 
 First complete [browser setup and provider configuration](getting-started.md). Verify that the hub works from its own computer before adding a phone.
+
+The Swift app uses AppWire v7. Evener v0.3.7 is the first release with that
+protocol. Its project-page API distinguishes projects with the same key in
+the active, archived, and test-run catalogs. When building a hub from source,
+use a revision that supports catalog-scoped project pages.
+
+Workspace-wide file search and `@` filename suggestions require Evener v0.3.31
+or later. On earlier v7 hubs you can browse folders and type paths directly.
 
 A physical iPhone cannot reach your computer through `127.0.0.1`: that address means the phone itself. Give it a hub address reachable over your LAN or VPN. The default loopback-only hub listener must be configured appropriately; follow the [hub runbook](evener-hub.md) and [remote operations guide](evener-hub-remote-operations.md).
 
@@ -35,7 +42,7 @@ Keep the authenticated browser open on the computer. There are two pairing flows
 
 1. On the computer, open **Settings → Clients** in the browser. Check that the hub address is reachable from the phone.
 2. On the iPhone, choose **Scan pairing code**, grant camera access, and scan the browser's code.
-3. On the iPhone, review the hub address and name, then choose **Connect**. This direct-link flow has no separate approval step in the browser.
+3. The phone saves the connection and opens the Board for that hub.
 
 Keep the code and **Copy link** output private. They contain access to the hub and remain usable until its authentication token is rotated. On an untrusted network, use encrypted transport before displaying or transferring them.
 
@@ -44,9 +51,9 @@ Keep the code and **Copy link** output private. They contain access to the hub a
 If the browser offers **Use another Hub address** or **Enter Hub address**, use that control to supply an address the phone can reach. Review the connection choice and select **Create invitation** to display a QR invitation. This does not change the hub's listener or network configuration.
 
 1. Scan the invitation with **Scan pairing code** on the iPhone.
-2. The iPhone shows **Compare code** and waits. On the computer, the browser shows the device requesting access and its comparison code.
+2. The iPhone shows **Check this code**. On the computer, the browser shows the device requesting access and its comparison code.
 3. Compare the full code on both screens. If they match, use that code's approval button in the computer's browser. If they differ, do not approve; cancel pairing on the phone and start again with a new invitation.
-4. After approval, review the hub address and name on the iPhone, then choose **Connect**.
+4. After approval, the phone saves the connection and opens the Board.
 
 Invitations expire after ten minutes. If the phone reports expiry or that another device was approved, create a new invitation and scan it again. A device name alone is not proof that the request came from your phone.
 
@@ -54,9 +61,9 @@ Invitations expire after ten minutes. If the phone reports expiry or that anothe
 
 Open a known session and confirm that its recent conversation appears. Send a harmless follow-up to verify control as well as reading.
 
-The app also offers **Paste pairing link** and **Enter the address**. Manual entry needs the hub's base address, such as `https://hub.example.invalid:9180` (a schematic example, not a working server). Include the `http://` or `https://` scheme and any required port, but no session path. This base address is also called the hub's **origin**.
+You can also paste a pairing link or choose **Enter address**. Manual entry needs the hub's base address, such as `https://hub.example.invalid:9180`. Include the scheme and any required port. This base address is also called the hub's **origin**.
 
-Manual entry also needs the hub's **bearer token**, a secret that grants access to the hub. It is not a provider API key. The hub operator can obtain it from the `auth-token` file in the hub state root, `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` by default. A `hub_state_root` override in `hub.toml` relocates it. Transfer it privately, and keep it out of screenshots, prompts, and source control. The app stores credentials in the phone's secure credential storage, SecureStore.
+Manual entry also needs the hub's **bearer token**, a secret that grants access to the hub. The hub operator can obtain it from the `auth-token` file in the hub state root, `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` by default. A `hub_state_root` override in `hub.toml` relocates it. Transfer it privately. The app stores credentials in the iOS Keychain.
 
 Pairing grants access to the hub. It does not configure model credentials, make an unreachable address reachable, or start a stopped hub. The [device-pairing reference](device-pairing.md) defines invitation expiry, approval, and credential delivery for client authors.
 
@@ -70,31 +77,28 @@ Backgrounding the app is not a stop request to the agent. On returning, let it r
 
 For a code change, use the phone to inspect progress and ask questions, then review the actual diff and run the acceptance checks on the project host. A readable transcript is not proof that the change has been merged or deployed.
 
-## Share text into a session
+## Inspect an agent
 
-The app appears in the iOS share sheet for text and web links, so you can send a
-note or a page to Evener without switching apps first. Sharing writes nothing to
-a session on its own; it opens Evener with a **Share to Evener** sheet, and you
-choose the destination.
+Tap an agent in a transcript to open its conversation. Tap **ⓘ → Tasks** for
+that agent's checklist, or **ⓘ → Agents** to see the agents working beneath it.
+Back returns to the conversation or list you came from.
 
-- **New session** opens New session with the shared text already in the prompt.
-  The host, project, model, and effort this phone remembers still apply.
-- **Live** lists the active hub's sessions in attention order. **Search
-  sessions** queries the same grouped results the Board shows, including past
-  sessions.
+## Share into a session
 
-Choosing a destination writes the text into that session's saved draft; it does
-not send a message. Review and edit the draft in the composer, then send it
-yourself. An existing draft is appended to rather than replaced. If the share
-cannot be placed, the sheet says why and keeps the share; dismissing the sheet
-without choosing leaves the share available on the next launch or foreground.
-
-The share sheet uses the app's active hub and has no hub switcher. If no hub is
-ready, it says the session list is waiting for one; add or select the hub first,
-then share again. Only text and URLs are supported: images, files, and videos
-are not share targets in this version.
+Choose **Evener** in the iOS share sheet for text, links, photos or files.
+When you open Evener, **Add to a draft** lets you choose a hub and destination.
+Pick **New session** to start a draft, or search for an existing conversation.
+The app appends the shared material to the draft so you can edit it before
+sending. Choose **Later** to leave the item available on the Board.
 
 ## Update and recover
+
+**Updating from the WebKit-based iPhone app (0.3.36 or earlier).** Before
+installing the Swift update, send or copy any unsent drafts you want to keep,
+check pending sends on the hub, and finish placing items waiting in the share
+inbox. The Swift app starts with a fresh local workspace. Pair your hubs again
+to open their existing conversations. Sessions and work already on the hub
+remain available there.
 
 Update the app through the channel that supplied it. For a source build, rebuild and reinstall from the desired source revision using the locked build procedure. Internal TestFlight tooling requires distribution credentials and an available build; its presence in the repository is not a public update service.
 

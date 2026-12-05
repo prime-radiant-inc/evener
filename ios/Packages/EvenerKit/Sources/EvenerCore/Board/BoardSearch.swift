@@ -1,0 +1,256 @@
+import AppWireTypes
+import Foundation
+import Observation
+
+/// Session search from the Board: the hub's `evener/search` behind a
+/// debounce. Port of `createSearchController` in
+/// `mobile-native/src/board/boardSearch.ts`.
+///
+/// A changed query drops the last one's results and asks once typing has
+/// rested. Only the newest request's answer lands. A failed search asks
+/// again on the reconnect backoff while the query and connection stand
+/// still; a new query or connection starts the count over.
+@MainActor
+@Observable
+public final class BoardSearch {
+    public static let debounce: Duration = .milliseconds(250)
+
+    /// The trimmed query; empty when there is nothing to search for.
+    public private(set) var query = ""
+    /// The hub's answer for this query, nil until it lands.
+    public private(set) var results: SearchResponse?
+    /// This query's request is out.
+    public private(set) var searching = false
+    public private(set) var failed = false
+
+    public typealias Search = @MainActor (String) async throws -> SearchResponse
+
+    @ObservationIgnored private let search: Search
+    @ObservationIgnored private let clock: any SessionClock
+    @ObservationIgnored var projectSearchChanged: (() -> Void)?
+    @ObservationIgnored private var connected = false
+    @ObservationIgnored private var request = 0
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var pending: Task<Void, Never>?
+    /// `pending` is the wait for typing to rest, not a request.
+    @ObservationIgnored private var resting = false
+
+    init(search: @escaping Search, clock: any SessionClock) {
+        self.search = search
+        self.clock = clock
+    }
+
+    public convenience init(session: HubSession) {
+        self.init(search: { [weak session] query in
+            guard let session else { throw CancellationError() }
+            return try await session.call(.evenerSearch, SearchParams(query: query))
+        }, clock: session.clock)
+    }
+
+    /// The search field's text.
+    public func setQuery(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != query else { return }
+        let changedScope = query.isEmpty != trimmed.isEmpty
+        abandon()
+        query = trimmed
+        results = nil
+        searching = false
+        failed = false
+        if changedScope { projectSearchChanged?() }
+        guard !trimmed.isEmpty else { return }
+        askOnceTypingRests()
+    }
+
+    /// What the hub holds may have changed, as when it says its navigation
+    /// moved or a session was archived from here: ask for the same query
+    /// again once things rest. The results shown stay until the new answer
+    /// replaces them.
+    public func refresh() {
+        guard !query.isEmpty, !resting else { return }
+        askOnceTypingRests()
+    }
+
+    /// Asks for the query once `debounce` has passed with no new query. A
+    /// request still out is left to finish, and its answer is dropped once
+    /// the new one goes.
+    private func askOnceTypingRests() {
+        resting = true
+        pending = Task { [weak self, clock] in
+            do { try await clock.sleep(for: Self.debounce) } catch { return }
+            self?.ask()
+        }
+    }
+
+    /// The connection became ready (true) or went away (false). A new
+    /// connection asks for the current query at once; a failure belonged to
+    /// the old one.
+    public func connectionChanged(ready: Bool) {
+        connected = ready
+        abandon()
+        searching = false
+        failed = false
+        ask()
+    }
+
+    private func abandon() {
+        pending?.cancel()
+        pending = nil
+        resting = false
+        request += 1
+        failures = 0
+    }
+
+    private func ask() {
+        pending = nil
+        resting = false
+        guard connected, !query.isEmpty else { return }
+        request += 1
+        let request = request
+        let query = query
+        searching = true
+        failed = false
+        pending = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let answer = try await search(query)
+                guard request == self.request else { return }
+                results = answer
+                searching = false
+                failures = 0
+            } catch {
+                guard request == self.request else { return }
+                searching = false
+                failed = true
+                failures += 1
+                do { try await clock.sleep(for: RetryBackoff.delay(afterFailures: failures)) } catch { return }
+                guard request == self.request else { return }
+                ask()
+            }
+        }
+    }
+
+    // MARK: Results
+
+    /// The session results, grouped: live rows first, a matched live parent
+    /// followed by its ended subagent hits, then the past groups, each
+    /// matching subagent under its top-level session's row. A live session
+    /// shows once, as its live result. `liveOnly` keeps live rows alone.
+    ///
+    /// A live session the hub files as archived is not on the Board's Live
+    /// list, so it is listed with the past ones, ahead of them as the
+    /// newest, and its row says it is archived.
+    public func sessionResults(liveOnly: Bool = false) -> [SearchResultRow] {
+        guard let results else { return [] }
+        let live = results.live.filter { !$0.archived }
+        if liveOnly { return Self.group(live: live, past: []).live }
+        let archivedLive = results.live.filter(\.archived)
+        let liveRefs = Set(results.live.map(\.ref))
+        let grouped = Self.group(live: live, past: archivedLive + results.past.filter { !liveRefs.contains($0.ref) })
+        return grouped.live + grouped.past
+    }
+
+    /// The loaded projects whose name or working directory holds the query,
+    /// ignoring case, with exact hits first. The hub's search has no
+    /// project hits, so this reads the Board's own catalog.
+    public func projectResults(in projects: [NavigationProjectSummary]) -> [NavigationProjectSummary] {
+        let needle = query.lowercased()
+        guard !needle.isEmpty else { return [] }
+        var exact: [NavigationProjectSummary] = []
+        var partial: [NavigationProjectSummary] = []
+        for project in projects {
+            if isExactMatch(project) {
+                exact.append(project)
+            } else if project.name.lowercased().contains(needle) || project.workingDir.lowercased().contains(needle) {
+                partial.append(project)
+            }
+        }
+        return exact + partial
+    }
+
+    public func isExactMatch(_ project: NavigationProjectSummary) -> Bool {
+        !query.isEmpty && (project.name.caseInsensitiveCompare(query) == .orderedSame
+            || project.workingDir.caseInsensitiveCompare(query) == .orderedSame)
+    }
+
+    /// A result's state, in the Board's precedence. A result carries no
+    /// seen state, so it never carries the unread dot.
+    public static func state(of result: SearchResult) -> BoardState {
+        Attention.state(
+            result.state, AttentionFacts(askPending: result.askPending, approvalPending: result.approvalPending, awaitingAnswer: result.awaitingAnswer))
+    }
+
+    /// Orders a search response's rows for grouped rendering. Port of
+    /// `groupSearchResults` in `appwire-client/typescript/searchGrouping.ts`:
+    /// a subagent nests under its top-level session's own row when the
+    /// response carries it, else under an anchor made from the subagent's
+    /// `topLevel`. A group renders at its first member's place.
+    static func group(live: [SearchResult], past: [SearchResult]) -> (live: [SearchResultRow], past: [SearchResultRow]) {
+        let liveRefs = Set(live.map(\.ref))
+        var anchorRows: [String: SearchResult] = [:]
+        var childrenByAnchor: [String: [SearchResult]] = [:]
+        var liveChildren: [String: [SearchResult]] = [:]
+        for row in past {
+            guard let topLevel = row.topLevel else {
+                anchorRows[row.ref] = row
+                continue
+            }
+            if liveRefs.contains(topLevel.ref) {
+                liveChildren[topLevel.ref, default: []].append(row)
+            } else {
+                childrenByAnchor[topLevel.ref, default: []].append(row)
+            }
+        }
+        var liveRows: [SearchResultRow] = []
+        for row in live {
+            liveRows.append(SearchResultRow(result: row, nested: false, indirect: false, live: true))
+            for child in liveChildren[row.ref] ?? [] {
+                liveRows.append(SearchResultRow(result: child, nested: true, indirect: false))
+            }
+        }
+        var pastRows: [SearchResultRow] = []
+        var opened: Set<String> = []
+        func openGroup(_ ref: String, _ topLevel: SearchTopLevel?) {
+            guard opened.insert(ref).inserted else { return }
+            if let anchor = anchorRows[ref] {
+                pastRows.append(SearchResultRow(result: anchor, nested: false, indirect: false))
+            } else if let topLevel {
+                pastRows.append(SearchResultRow(result: anchorRow(topLevel), nested: false, indirect: true))
+            }
+            for child in childrenByAnchor[ref] ?? [] {
+                pastRows.append(SearchResultRow(result: child, nested: true, indirect: false))
+            }
+        }
+        for row in past {
+            if let topLevel = row.topLevel {
+                if liveRefs.contains(topLevel.ref) { continue }
+                openGroup(topLevel.ref, topLevel)
+            } else if childrenByAnchor[row.ref] != nil {
+                openGroup(row.ref, nil)
+            } else {
+                pastRows.append(SearchResultRow(result: row, nested: false, indirect: false))
+            }
+        }
+        return (liveRows, pastRows)
+    }
+
+    private static func anchorRow(_ topLevel: SearchTopLevel) -> SearchResult {
+        SearchResult(
+            id: topLevel.id, title: topLevel.title, project: topLevel.project, state: topLevel.state,
+            age: topLevel.age, ref: topLevel.ref, askPending: topLevel.askPending,
+            approvalPending: topLevel.approvalPending, awaitingAnswer: topLevel.awaitingAnswer)
+    }
+}
+
+/// One row of grouped search results.
+public struct SearchResultRow: Hashable, Sendable {
+    /// The session's own match row, or an anchor made from a subagent's
+    /// `topLevel` when the session has no row of its own.
+    public let result: SearchResult
+    /// A matching subagent, shown inside its group.
+    public let nested: Bool
+    /// An anchor whose own session did not match: its subagents did.
+    public let indirect: Bool
+    /// The session is on the Board's Live list: live and not archived.
+    public var live = false
+}

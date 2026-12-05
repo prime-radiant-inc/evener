@@ -181,42 +181,4 @@ func TestCacheDeleteScriptAgainstStubGH(t *testing.T) {
 			t.Errorf("no notice for a refused delete:\n%s", out)
 		}
 	})
-
-	iosScript := ""
-	for _, step := range readCacheWorkflow(t, ".github/workflows/ios-qualification.yml")["simulator-build"].Steps {
-		if step.Name == "Delete the DerivedData cache entry this save supersedes" {
-			iosScript = step.Run
-		}
-	}
-	if iosScript == "" {
-		t.Fatal("ios-qualification simulator-build has no delete step")
-	}
-	iosPrefix := "ios-deriveddata-macos26-xcode-26.6-"
-	iosBase := map[string]string{
-		"PREFIX":   iosPrefix,
-		"KEPT_KEY": iosPrefix + sha,
-		"GH_STUB_ENTRIES": strings.Join([]string{
-			"41 " + iosPrefix + newer,
-			"42 " + iosPrefix + sha,
-			"11 " + buildPrefix + newer,
-		}, "\n"),
-	}
-
-	t.Run("ios deletes the predecessor and keeps this commit's key", func(t *testing.T) {
-		out, calls := runCacheDeleteScript(t, iosScript, iosBase)
-		if got, want := strings.Join(deletedIDs(calls), ","), "41"; got != want {
-			t.Fatalf("deleted %q, want %q\n%s", got, want, out)
-		}
-	})
-	t.Run("ios with no prefix deletes nothing", func(t *testing.T) {
-		out, calls := runCacheDeleteScript(t, iosScript, map[string]string{
-			"GH_STUB_ENTRIES": iosBase["GH_STUB_ENTRIES"],
-		})
-		if len(calls) != 0 {
-			t.Fatalf("called gh with no prefix: %v\n%s", calls, out)
-		}
-		if !strings.Contains(out, "::warning::") {
-			t.Errorf("no warning for an unset prefix:\n%s", out)
-		}
-	})
 }

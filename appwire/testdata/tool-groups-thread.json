@@ -1,7 +1,9 @@
 {
   "id": "th_tool_groups",
   "sessionId": "sess_tool_groups",
-  "ref": "local:th_tool_groups",
+  "evener": {
+    "ref": "local:th_tool_groups"
+  },
   "source": "local",
   "status": {
     "type": "idle"

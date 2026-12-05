@@ -1,0 +1,757 @@
+import AppWireTypes
+import Foundation
+import Observation
+
+// The composer for one session: the draft (ported from native's draft
+// repository, minus multi-writer adoption), the send gate applied to it
+// (mobile-native/src/session/sendAction.ts), and the verbs it submits through
+// the mutation runtime.
+
+/// The draft as persisted: what the person typed and staged, kept as they
+/// type so a fold, a relaunch or a crash loses nothing.
+public struct ComposerDraft: Codable, Hashable, Sendable {
+    public var text: String
+    var catalog: [CatalogSelection]?
+    var adoptedForMutation: String?
+    var receivedShares: Set<UUID>?
+    var pendingSubmission: UUID?
+    struct Move: Codable, Hashable, Sendable {
+        var destinationKey: String
+        var receipt: String
+    }
+    var pendingMove: Move?
+    public var selections: [CatalogSelection] { catalog ?? [] }
+    public var attachments: [ComposerAttachment]
+    /// The next attachment marker; only grows, so a marker is never reused
+    /// within a draft.
+    public var nextMarker: Int
+    /// A refused message restored into this draft whose refusal left its
+    /// delivery uncertain; nil otherwise.
+    public var earlierCopy: EarlierCopy?
+
+    public init(text: String = "", attachments: [ComposerAttachment] = [], nextMarker: Int = 1) {
+        self.text = text
+        self.attachments = attachments
+        self.nextMarker = nextMarker
+    }
+
+    var isEmpty: Bool { text.isEmpty && attachments.isEmpty && selections.isEmpty }
+}
+
+/// A refused message the draft holds again, whose earlier copy the hub may
+/// already have delivered.
+///
+/// The rule, after the web outbox's wire inheritance: a resend of the same
+/// message goes out verbatim under the earlier copy's own id, so the hub's
+/// journal replays it if the earlier copy landed and it can never arrive
+/// twice. A draft the person changed, or one the message was merged into, is
+/// new work and goes under a fresh id; the composer says whether the earlier
+/// copy is known to have arrived so the person can decide.
+public struct EarlierCopy: Codable, Hashable, Sendable {
+    /// The refused message as it went out.
+    public var record: MutationRecord
+    /// The draft text and attachment markers the restore produced, when the
+    /// draft held nothing else; a draft still equal to them is the same
+    /// message. Nil when the restore merged into other text.
+    public var restoredText: String?
+    public var restoredMarkers: [Int]?
+}
+
+/// Whether the earlier copy of a restored message arrived.
+public enum EarlierCopyDelivery: Hashable, Sendable {
+    /// No read has named it yet; it may still have been delivered.
+    case uncertain
+    /// The thread names it: the session has it.
+    case delivered
+}
+
+/// Why the composer did not submit.
+public enum ComposerSubmitError: Error, Hashable, Sendable {
+    /// The thread has not been read yet, so there is no identity to fence on.
+    case threadUnknown
+    /// The action is not available now; the composer's `actions` say why.
+    case unavailable
+    /// The staged attachments break a limit.
+    case attachments(AttachmentRejection)
+}
+
+@MainActor
+@Observable
+public final class ComposerStore {
+    public let ref: String
+    public private(set) var draft = ComposerDraft()
+    public private(set) var readIssue: SavedWorkReadIssue? = .cannotRead
+
+    @ObservationIgnored private let runtime: MutationRuntime
+    @ObservationIgnored private let source: any MutationThreadSource
+    @ObservationIgnored private let persistence: any Persistence
+    @ObservationIgnored private let draftKey: String
+
+    /// The composer for `ref`, restoring the draft saved under `draftKey`
+    /// (unique per hub and session). A failed read leaves its bytes in place.
+    public init(
+        ref: String,
+        runtime: MutationRuntime,
+        source: any MutationThreadSource,
+        persistence: any Persistence,
+        draftKey: String
+    ) {
+        self.ref = ref
+        self.runtime = runtime
+        self.source = source
+        self.persistence = persistence
+        self.draftKey = draftKey
+        retryRead()
+    }
+
+    func retryRead() {
+        guard readIssue != nil else { return }
+        do {
+            var saved = try persistence.load(ComposerDraft.self, forKey: draftKey) ?? ComposerDraft()
+            if let move = saved.pendingMove,
+               let destination = try persistence.load(ComposerDraft.self, forKey: move.destinationKey),
+               destination.adoptedForMutation == move.receipt {
+                // The matching receipt already proves the destination saved this draft.
+                try? persistence.remove(forKey: draftKey)
+                saved = ComposerDraft()
+            }
+            let submitted = try saved.pendingSubmission.map { try runtime.store.hasSubmittedDraft($0, for: ref) } ?? false
+            draft = saved
+            readIssue = nil
+            if submitted { finishSubmission() }
+        } catch {
+            readIssue = error as? SavedWorkReadIssue ?? SavedWorkReadIssue(error)
+        }
+    }
+
+    private func requireLoadedDraft() throws {
+        if let readIssue {
+            // The caller may have prepared a replacement against the empty placeholder.
+            retryRead()
+            throw readIssue
+        }
+    }
+
+    // MARK: Editing
+
+    /// Replaces the draft's text and saves the draft.
+    public func setText(_ text: String) throws {
+        try save { $0.text = text }
+    }
+
+    /// Appends the selected words as Markdown, preserving the existing draft
+    /// and the whitespace inside the selection, including indented code.
+    public func appendQuote(_ passage: String) throws {
+        guard !passage.isEmpty else { return }
+        try save { draft in
+            if !draft.text.isEmpty && !draft.text.hasSuffix("\n\n") {
+                draft.text += draft.text.hasSuffix("\n") ? "\n" : "\n\n"
+            }
+            draft.text += "> " + passage.replacingOccurrences(of: "\n", with: "\n> ") + "\n\n"
+        }
+    }
+
+    func acceptShare(id: UUID, text: String, attachments: [ComposerAttachment], pending: Set<UUID> = []) throws {
+        if draft.receivedShares?.contains(id) == true { return }
+        var next = draft
+        try next.appendShare(text: text, attachments: attachments)
+        next.receivedShares = (draft.receivedShares ?? []).intersection(pending).union([id])
+        try save { $0 = next }
+    }
+
+    public func toggleSelection(_ selection: CatalogSelection, updatingText text: String? = nil) throws {
+        try save { draft in
+            var selected = draft.selections
+            if let index = selected.firstIndex(of: selection) { selected.remove(at: index) }
+            else { selected.append(selection) }
+            draft.catalog = selected.isEmpty ? nil : selected
+            if let text { draft.text = text }
+        }
+    }
+
+    /// Stages an attachment after checking the count and file budgets, and
+    /// returns it; the view places its `markerText` in the draft. An image
+    /// should already be prepared (`ImagePreparation`).
+    @discardableResult
+    public func addAttachment(kind: AttachmentKind, mediaType: String, data: Data, name: String?) throws -> ComposerAttachment {
+        let fileBytes = draft.attachments.filter { $0.kind == .file }.reduce(0) { $0 + $1.data.count }
+        let totalBytes = draft.attachments.reduce(0) { $0 + $1.data.count }
+        // The caller already chose the kind; a file is measured as a file
+        // whatever its media type, and an image by its prepared bytes.
+        if let rejection = AttachmentLimits.admissionRejection(
+            mediaType: kind == .image ? mediaType : "",
+            byteCount: data.count,
+            reservedCount: draft.attachments.count,
+            stagedFileBytes: fileBytes,
+            stagedTotalBytes: totalBytes
+        ) ?? AttachmentLimits.sizeRejection(byteCount: data.count, kind: kind) {
+            throw ComposerSubmitError.attachments(rejection)
+        }
+        let attachment = ComposerAttachment(marker: draft.nextMarker, kind: kind, mediaType: mediaType, data: data, name: name)
+        try save {
+            $0.attachments.append(attachment)
+            $0.nextMarker += 1
+        }
+        return attachment
+    }
+
+    /// Unstages an attachment and removes its anchors from the text.
+    public func removeAttachment(marker: Int) throws {
+        guard let attachment = draft.attachments.first(where: { $0.marker == marker }) else { return }
+        try save {
+            $0.attachments.removeAll { $0.marker == marker }
+            $0.text = $0.text.replacingOccurrences(of: attachment.markerText, with: "")
+        }
+    }
+
+    private func save(_ change: (inout ComposerDraft) -> Void) throws {
+        try requireLoadedDraft()
+        var next = draft
+        change(&next)
+        next.pendingMove = nil
+        next.pendingSubmission = nil
+        next.adoptedForMutation = next.adoptedForMutation ?? draft.adoptedForMutation
+        if next.isEmpty {
+            // An emptied draft let the restored message go.
+            next.earlierCopy = nil
+        }
+        next.receivedShares = next.receivedShares ?? draft.receivedShares
+        try persist(next)
+        draft = next
+    }
+
+    private func persist(_ next: ComposerDraft) throws {
+        if next.isEmpty && next.adoptedForMutation == nil && next.receivedShares == nil {
+            try persistence.remove(forKey: draftKey)
+        } else {
+            try persistence.save(next, forKey: draftKey)
+        }
+    }
+
+    /// A matching receipt in the queue proves ownership even after its row settles.
+    /// A failure before enqueue leaves editable work; a failure after it leaves only cleanup.
+    private func submitCurrentDraft(_ enqueue: (UUID) throws -> MutationRecord) throws -> MutationRecord {
+        try requireLoadedDraft()
+        let id = draft.pendingSubmission ?? UUID()
+        if draft.pendingSubmission == nil {
+            var prepared = draft
+            prepared.pendingSubmission = id
+            try persist(prepared)
+            draft = prepared
+        }
+        let record = try enqueue(id)
+        finishSubmission()
+        return record
+    }
+
+    private func finishSubmission() {
+        var cleared = ComposerDraft(nextMarker: draft.nextMarker)
+        cleared.receivedShares = draft.receivedShares
+        cleared.adoptedForMutation = draft.adoptedForMutation
+        draft = cleared
+        try? persist(cleared)
+    }
+
+    /// A move receipt distinguishes a copied draft from new typing if the
+    /// app closes between writing the destination and clearing the source.
+    func moveDraft(to destination: ComposerStore, target: MutationTarget, for sendID: String) throws {
+        try requireLoadedDraft()
+        try destination.requireLoadedDraft()
+        guard !draft.isEmpty, destination !== self else { return }
+        var incoming = draft
+        let move: ComposerDraft.Move
+        if let pending = incoming.pendingMove, pending.destinationKey == destination.draftKey {
+            move = pending
+        } else {
+            move = ComposerDraft.Move(destinationKey: destination.draftKey, receipt: sendID + "." + UUID().uuidString)
+        }
+        if incoming.pendingMove != move {
+            incoming.pendingMove = move
+            try persistence.save(incoming, forKey: draftKey)
+            draft = incoming
+        }
+        if destination.draft.adoptedForMutation != move.receipt {
+            try destination.save { next in
+                if next.isEmpty {
+                    next = incoming
+                } else {
+                    var anchors: [String: String] = [:]
+                    for var attachment in incoming.attachments {
+                        let old = "\(attachment.kind.rawValue):\(attachment.marker)"
+                        attachment.marker = next.nextMarker
+                        next.nextMarker += 1
+                        next.attachments.append(attachment)
+                        anchors[old] = attachment.markerText
+                    }
+                    let text = ComposerInput.remapMarkers(in: incoming.text, using: anchors)
+                    next.text = ComposerInput.mergeDraftText(next.text, adding: text)
+                    var selected = next.selections
+                    for item in incoming.selections where !selected.contains(item) { selected.append(item) }
+                    next.catalog = selected.isEmpty ? nil : selected
+                    next.earlierCopy = next.earlierCopy ?? incoming.earlierCopy
+                    next.earlierCopy?.restoredText = nil
+                }
+                if var copy = next.earlierCopy, copy.record.targetRef == ref {
+                    copy.record.targetRef = target.ref
+                    copy.record.threadId = target.threadId
+                    copy.record.instanceId = target.expectedInstanceId
+                    copy.record.payload.retarget(target)
+                    next.earlierCopy = copy
+                }
+                next.adoptedForMutation = move.receipt
+            }
+        }
+        draft = ComposerDraft()
+        try persistence.remove(forKey: draftKey)
+    }
+
+    // MARK: What is on offer
+
+    private var hasText: Bool { !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// The primary action and each action's availability, from the thread,
+    /// this phone's own pending sends, the connection and the draft.
+    public var actions: ComposerActions {
+        let thread = source.thread
+        var actions = ComposerActions(
+            statusType: thread?.status.type ?? "",
+            capabilities: thread?.capabilities ?? ThreadCapabilities(),
+            queueDepth: thread?.queue?.depth ?? 0,
+            hasPendingSend: runtime.hasPendingSend(to: ref),
+            connected: runtime.isConnected,
+            recovery: recovery,
+            policy: .native,
+            hasText: hasText,
+            hasAttachments: !draft.attachments.isEmpty,
+            hasSkills: !draft.selections.isEmpty
+        )
+        // Queueing offline needs an already identified destination. A readable
+        // disk window supplies no such authority, even when it has a draft.
+        guard let thread else {
+            let reason: SendQueueReason = runtime.isConnected ? .sendUnavailable : .offlineNoQueue
+            actions.sendDecision = SendQueueDecision(.none, reason)
+            actions.send = .unavailable(.gate(reason))
+            return actions
+        }
+        if let unsupported = unsupportedInput(for: thread.capabilities) {
+            actions.send = .unavailable(.unsupported(unsupported))
+            actions.steer = .unavailable(.unsupported(unsupported))
+        }
+        return actions
+    }
+
+    private func unsupportedInput(for capabilities: ThreadCapabilities) -> ComposerActions.UnsupportedInput? {
+        if !capabilities.fileInput && draft.attachments.contains(where: { $0.kind == .file }) { return .file }
+        guard let selection = draft.selections.first(where: { !$0.supported(by: capabilities) }) else { return nil }
+        switch selection {
+        case .skill: return .skill
+        case .command: return .command
+        }
+    }
+
+    /// Messages on their way, uncertain, or accepted and not yet shown.
+    public var pendingInputs: [PendingInput] { runtime.pendingInputs(for: ref) }
+    private var recovery: SendQueueRecovery {
+        guard let thread = source.thread, thread.resumeRequired else { return .none }
+        return thread.retainedByParent ? .blocked : .sendResumes
+    }
+    /// Messages a Stop held before they left the phone.
+    public var heldByStop: [MutationRecord] { runtime.heldByStop(for: ref) }
+    /// Messages the hub refused, with its reason.
+    public var refused: [MutationRecord] { runtime.refused(for: ref) }
+
+    /// For a restored message whose refusal left delivery uncertain, whether
+    /// the thread as read now names its earlier copy; nil when the draft
+    /// holds no such message.
+    public var earlierCopyDelivery: EarlierCopyDelivery? {
+        guard let copy = draft.earlierCopy else { return nil }
+        let id = copy.record.wireId
+        guard let thread = source.thread else { return .uncertain }
+        let named = thread.pendingMutations.contains { $0.clientMutationId == id }
+            || thread.queue?.clientMutationIds.contains(id) == true
+            || thread.turns.contains { $0.items.contains { $0.clientMutationId == id } }
+        return named ? .delivered : .uncertain
+    }
+
+    // MARK: Submitting
+
+    /// The primary Send: sends, queues behind a running turn, or (for a
+    /// shut-down session) sends the turn/start that resumes it. The draft
+    /// clears once the message is in the outbox; the outbox keeps the
+    /// composer's text until the hub accepts or refuses it.
+    ///
+    /// A draft that is still exactly a restored message whose delivery is
+    /// uncertain resends that message verbatim under its own id
+    /// (`EarlierCopy`).
+    @discardableResult
+    public func send() throws -> MutationRecord {
+        let barrier = runtime.stopBarrier(for: ref)
+        let actions = actions
+        guard actions.send.isAvailable else { throw ComposerSubmitError.unavailable }
+        if let copy = draft.earlierCopy, copy.restoredText == draft.text,
+            copy.restoredMarkers == draft.attachments.map(\.marker),
+            Set(copy.record.displayInput?.compactMap(CatalogSelection.from) ?? []) == Set(draft.selections)
+        {
+            return try submitCurrentDraft { id in
+                try runtime.resend(copy.record, barrier: barrier, resumeForSend: recovery == .sendResumes, submittedDraft: id)
+            }
+        }
+        return try submitDraft(verb: try verb(for: actions.sendDecision), barrier: barrier)
+    }
+
+    /// Steer: changes the work underway, draining the queue first when it
+    /// holds anything or when attachments are staged.
+    @discardableResult
+    public func steer() throws -> MutationRecord {
+        let barrier = runtime.stopBarrier(for: ref)
+        let actions = actions
+        guard actions.steer.isAvailable else { throw ComposerSubmitError.unavailable }
+        switch actions.steerRoute {
+        case .steer:
+            return try submitDraft(verb: .steer, barrier: barrier)
+        case .drain:
+            let revision = source.thread?.queue?.revision ?? 0
+            return try submitDraft(verb: .drain(expectedQueueRevision: revision), barrier: barrier)
+        case .none:
+            throw ComposerSubmitError.unavailable
+        }
+    }
+
+    /// Stop: cancels this session's messages that never left the phone and
+    /// interrupts the turn, in one durable step.
+    @discardableResult
+    public func stop() throws -> MutationRecord {
+        guard actions.stop.isAvailable else { throw ComposerSubmitError.unavailable }
+        guard let thread = source.thread else { throw ComposerSubmitError.threadUnknown }
+        return try runtime.stop(MutationTarget(thread))
+    }
+
+    /// Sends `text` as the person's own message without touching the draft:
+    /// how the question dock's composed answers go out, as the React Native
+    /// client sends them (screens.tsx sendAnswers). Connected, answers are a
+    /// plain send that needs the session's send control, whatever this
+    /// phone's own pending sends; offline they wait in the outbox through the
+    /// composer's Send or Queue decision.
+    @discardableResult
+    public func sendText(_ text: String) throws -> MutationRecord {
+        let barrier = runtime.stopBarrier(for: ref)
+        guard let thread = source.thread else { throw ComposerSubmitError.threadUnknown }
+        let verb: ComposerVerb
+        if runtime.isConnected && !thread.resumeRequired {
+            let controls = SessionControls(
+                statusType: thread.status.type, capabilities: thread.capabilities, queueDepth: thread.queue?.depth ?? 0
+            )
+            guard controls.send else { throw ComposerSubmitError.unavailable }
+            verb = .send
+        } else {
+            verb = try self.verb(for: sendQueueGate(
+                statusType: thread.status.type,
+                capabilities: thread.capabilities,
+                hasPendingSend: runtime.hasPendingSend(to: ref),
+                connected: runtime.isConnected,
+                recovery: recovery,
+                policy: .native
+            ))
+        }
+        let input = ComposerInput.build(text: text)
+        return try runtime.submit(verb, to: MutationTarget(thread), input: input, composerText: text, barrier: barrier)
+    }
+
+    private func verb(for decision: SendQueueDecision) throws -> ComposerVerb {
+        switch decision.action {
+        case .send:
+            return decision.reason == .recoverySend ? .resumeAndSend : .send
+        case .queue:
+            return .queue
+        case .resume:
+            return .send
+        case .none:
+            throw ComposerSubmitError.unavailable
+        }
+    }
+
+    private func submitDraft(verb: ComposerVerb, barrier: MutationStopBarrier) throws -> MutationRecord {
+        guard let thread = source.thread else { throw ComposerSubmitError.threadUnknown }
+        let current = draft
+        if let rejection = AttachmentLimits.capsRejection(current.attachments.map { ($0.kind, $0.data.count) }) {
+            throw ComposerSubmitError.attachments(rejection)
+        }
+        let input = ComposerInput.build(text: current.text, attachments: current.attachments)
+            + CatalogSelection.inputs(current.selections)
+        return try submitCurrentDraft { id in
+            try runtime.submit(
+                verb,
+                to: MutationTarget(thread),
+                input: input,
+                attachments: current.attachments.map {
+                    MutationAttachmentRef(marker: $0.marker, kind: $0.kind, name: $0.name ?? "", mediaType: $0.mediaType, size: $0.data.count)
+                },
+                composerText: current.text,
+                submittedDraft: id,
+                barrier: barrier
+            )
+        }
+    }
+
+    /// Puts a refused message back into the draft, after one blank line,
+    /// with its attachments restaged, and drops the refused row.
+    public func restoreRefused(_ clientMutationId: String) throws {
+        guard let record = runtime.store.recovery(clientMutationId), record.targetRef == ref else { return }
+        guard record.canRestoreDraft else { throw WaitingMessageError.unavailable }
+        let input = record.displayInput ?? []
+        var restored: [ComposerAttachment] = []
+        let refusedText = record.composerText ?? input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n")
+        var nextMarker = draft.nextMarker
+        // Old anchor ("kind:marker") to its renumbered attachment's anchor.
+        var renumbered: [String: String] = [:]
+        for item in input where item.type == InputItemTypeValue.image || item.type == InputItemTypeValue.file {
+            let kind: AttachmentKind = item.type == InputItemTypeValue.file ? .file : .image
+            let oldMarker = item.metadata[InputItemTypeValue.markerMetadataKey].flatMap(Int.init)
+            let attachment = ComposerAttachment(
+                marker: nextMarker,
+                kind: kind,
+                mediaType: item.mediaType,
+                data: item.data,
+                name: item.name.isEmpty ? nil : item.name
+            )
+            if let oldMarker { renumbered["\(kind.rawValue):\(oldMarker)"] = attachment.markerText }
+            restored.append(attachment)
+            nextMarker += 1
+        }
+        let text = ComposerInput.remapMarkers(in: refusedText, using: renumbered)
+        try save {
+            let alone = $0.isEmpty
+            $0.text = ComposerInput.mergeDraftText($0.text, adding: text)
+            var selections = $0.selections
+            for item in input.compactMap(CatalogSelection.from) where !selections.contains(item) { selections.append(item) }
+            $0.catalog = selections.isEmpty ? nil : selections
+            $0.attachments += restored
+            $0.nextMarker = nextMarker
+            if record.deliveryUncertain {
+                $0.earlierCopy = EarlierCopy(
+                    record: record,
+                    restoredText: alone ? $0.text : nil,
+                    restoredMarkers: alone ? $0.attachments.map(\.marker) : nil
+                )
+            }
+        }
+        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
+    }
+
+    // MARK: Waiting messages
+
+    public struct QueuedSteer: Equatable {
+        let target: MutationTarget
+        let revision: UInt
+        public let parked: Bool
+    }
+
+    /// A press drains only the session instance and queue revision the person saw.
+    public var queuedSteer: QueuedSteer? {
+        guard runtime.isConnected, let thread = source.thread, !thread.resumeRequired, !thread.retainedByParent,
+              let queue = thread.queue else { return nil }
+        let controls = SessionControls(statusType: thread.status.type, capabilities: thread.capabilities, queueDepth: queue.depth)
+        guard controls.drainQueue else { return nil }
+        let target = MutationTarget(thread)
+        func drainsThisQueue(_ record: MutationRecord) -> Bool {
+            guard case .drain(let params) = record.payload, record.state != .canceled else { return false }
+            return params.expectedInstanceId == target.expectedInstanceId && params.expectedQueueRevision == queue.revision
+        }
+        guard !runtime.store.outbox(for: ref).contains(where: drainsThisQueue),
+              !runtime.store.accepted(for: ref).contains(where: drainsThisQueue) else { return nil }
+        return QueuedSteer(target: target, revision: queue.revision, parked: !controls.steer)
+    }
+
+    @discardableResult
+    public func steerQueued(_ queue: QueuedSteer) throws -> MutationRecord {
+        guard queuedSteer == queue else { throw WaitingMessageError.unavailable }
+        return try runtime.submit(.drain(expectedQueueRevision: queue.revision), to: queue.target,
+                                  input: [], barrier: runtime.stopBarrier(for: ref))
+    }
+
+    // Ported from mobile-native/src/session/ghosts.ts (queueGhosts,
+    // whatCanActNow, ghostActionTarget) and the queued-message handlers of
+    // mobile-native/src/screens.tsx (queuedGhostAction). Left out: edit and
+    // remove of a message still in this phone's own outbox, which the
+    // mutation runtime does not offer yet.
+
+    /// What `row` can be asked to do now. A queued message's actions go to
+    /// the hub, so none are on offer while it is away, and none for an entry
+    /// the hub gave no id or that has left the queue. This phone's own
+    /// message can only be dropped, and only once its delivery is unknown.
+    public func actions(for row: PendingRow) -> Set<WaitingMessageAction> {
+        switch row.origin {
+        case .pending:
+            return row.state == .uncertain ? [.remove] : []
+        case .queue:
+            guard runtime.isConnected, let thread = source.thread, let entry = liveEntry(of: row, in: thread) else {
+                return []
+            }
+            var actions: Set<WaitingMessageAction> = [.remove]
+            let controls = SessionControls(
+                statusType: thread.status.type, capabilities: thread.capabilities, queueDepth: thread.queue?.depth ?? 0)
+            if controls.drain { actions.insert(.steerNow) }
+            if editableDraft(at: entry.index, in: thread) != nil { actions.insert(.edit) }
+            return actions
+        }
+    }
+
+    /// Where the message `row` showed sits in the queue now: the same entry
+    /// at its current place, or nil once it has left. A press never acts on
+    /// whatever now sits at the index the row was drawn with.
+    private func liveEntry(of row: PendingRow, in thread: ThreadModel) -> (index: Int, id: String)? {
+        guard case .queue(let index, let entryId) = row.origin, !entryId.isEmpty else { return nil }
+        let ids = thread.queue?.ids ?? []
+        if ids.indices.contains(index), ids[index] == entryId { return (index, entryId) }
+        return ids.firstIndex(of: entryId).map { ($0, entryId) }
+    }
+
+    /// The draft can restore typed catalog chips. It cannot reconstruct an attachment from its
+    /// display label or preserve another client's inline mention positions, so those entries stay queued.
+    private func editableDraft(at index: Int, in thread: ThreadModel) -> (text: String, selections: [CatalogSelection])? {
+        guard let queue = thread.queue, let id = queue.ids[safe: index] else { return nil }
+        let inputs = QueuedMessageInputs(thread.pendingMutations, local: pendingInputs)
+        let mutation = queue.clientMutationIds[safe: index]
+        let full = inputs.input(entry: id, mutation: mutation)
+        let hasQueueInputFacts = queue.skillNames.indices.contains(index) && queue.commandNames.indices.contains(index)
+            && queue.mentions.indices.contains(index) && queue.imageCounts.indices.contains(index)
+        guard !full.isEmpty || hasQueueInputFacts else { return nil }
+        guard (queue.imageCounts[safe: index] ?? 0) == 0, (queue.fileCounts[safe: index] ?? 0) == 0,
+              inputs.attachments(entry: id, mutation: mutation).isEmpty,
+              (queue.mentions[safe: index] ?? []).isEmpty,
+              full.allSatisfy({ ["text", "skill", "command"].contains($0.type) && $0.mentions.isEmpty && $0.voicePresentation == nil })
+        else { return nil }
+        let text = queue.texts[safe: index] ?? (full.isEmpty ? nil : full.filter { $0.type == "text" }.map(\.text).joined(separator: "\n"))
+        guard let text else { return nil }
+        var selections = full.compactMap(CatalogSelection.from)
+        selections += (queue.skillNames[safe: index] ?? []).map(CatalogSelection.skill)
+        selections += (queue.commandNames[safe: index] ?? []).map(CatalogSelection.command)
+        guard !text.trimmed.isEmpty || !selections.isEmpty else { return nil }
+        return (text, selections)
+    }
+
+    /// Steers a queued message into the work underway now, or sends one a
+    /// Stop parked. It goes through the outbox like any steer.
+    @discardableResult
+    public func steerNow(_ row: PendingRow) throws -> MutationRecord {
+        let barrier = runtime.stopBarrier(for: ref)
+        guard actions(for: row).contains(.steerNow), let thread = source.thread,
+            let entry = liveEntry(of: row, in: thread)
+        else { throw WaitingMessageError.unavailable }
+        let queue = thread.queue
+        let restorable = editableDraft(at: entry.index, in: thread)
+        let text = restorable?.text ?? queue?.texts[safe: entry.index] ?? queue?.preview[safe: entry.index] ?? ""
+        var attachments = QueuedMessageInputs(thread.pendingMutations, local: pendingInputs)
+            .attachments(entry: entry.id, mutation: queue?.clientMutationIds[safe: entry.index])
+        for (type, count) in [("image", queue?.imageCounts[safe: entry.index]), ("file", queue?.fileCounts[safe: entry.index])] {
+            let known = attachments.filter { $0.type == type }.count
+            let missing = min(count ?? 0, AttachmentLimits.maxAttachments) - known
+            if missing > 0 { attachments.append(contentsOf: repeatElement(InputItem(type: type), count: missing)) }
+        }
+        let display = (text.isEmpty ? [] : [InputItem(type: InputItemTypeValue.text, text: text)]) + attachments
+            + CatalogSelection.inputs(restorable?.selections ?? [])
+        return try runtime.submit(
+            .promote(index: entry.index, entryId: entry.id),
+            to: MutationTarget(thread),
+            input: [],
+            display: display,
+            composerText: restorable?.text,
+            barrier: barrier
+        )
+    }
+
+    /// Takes a queued message out of the queue, or drops this phone's own
+    /// message whose delivery is unknown.
+    public func remove(_ row: PendingRow) async throws {
+        guard actions(for: row).contains(.remove) else { throw WaitingMessageError.unavailable }
+        switch row.origin {
+        case .pending(let clientMutationId):
+            guard try runtime.discardUndelivered(clientMutationId, on: ref) else {
+                throw WaitingMessageError.unavailable
+            }
+        case .queue:
+            guard let thread = source.thread, let entry = liveEntry(of: row, in: thread) else {
+                throw WaitingMessageError.unavailable
+            }
+            do {
+                try await runtime.cancelQueued(index: entry.index, entryId: entry.id, on: MutationTarget(thread))
+            } catch {
+                throw WaitingMessageError.notRemoved
+            }
+        }
+    }
+
+    /// Brings a queued message's text back into the draft, after one blank
+    /// line, and takes the message out of the queue. The text is in the
+    /// draft before the message leaves, so a removal that fails never loses
+    /// it; it then throws `movedButStillQueued`.
+    public func edit(_ row: PendingRow) async throws {
+        guard actions(for: row).contains(.edit), let thread = source.thread,
+            let entry = liveEntry(of: row, in: thread),
+            let editable = editableDraft(at: entry.index, in: thread)
+        else { throw WaitingMessageError.unavailable }
+        try save { draft in
+            draft.text = ComposerInput.mergeDraftText(draft.text, adding: editable.text)
+            var selections = draft.selections
+            for item in editable.selections where !selections.contains(item) { selections.append(item) }
+            draft.catalog = selections.isEmpty ? nil : selections
+        }
+        do {
+            try await runtime.cancelQueued(index: entry.index, entryId: entry.id, on: MutationTarget(thread))
+        } catch {
+            throw WaitingMessageError.movedButStillQueued
+        }
+    }
+
+    /// Whether "Send now" can release a message a Stop held. A held steer
+    /// that drained the queue sends only the queue it saw: once that has
+    /// changed the hub would refuse it.
+    public func canSendHeld(_ record: MutationRecord) -> Bool {
+        guard record.state == .canceled else { return false }
+        if case .drain(let params) = record.payload {
+            return params.expectedQueueRevision == source.thread?.queue?.revision
+        }
+        return true
+    }
+
+    /// "Send now" on a message a Stop held before it left the phone. False
+    /// when the message is no longer held, or another Stop landed first.
+    @discardableResult
+    public func sendHeld(_ clientMutationId: String) throws -> Bool {
+        try runtime.releaseCanceled(clientMutationId, on: ref, barrier: runtime.stopBarrier(for: ref))
+    }
+
+    /// Drops a message a Stop held before it left the phone.
+    @discardableResult
+    public func discardHeld(_ clientMutationId: String) throws -> Bool {
+        try runtime.discardUndelivered(clientMutationId, on: ref)
+    }
+
+    /// Drops a message the hub refused.
+    public func discardRefused(_ clientMutationId: String) throws {
+        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
+    }
+}
+
+/// What a message waiting to reach the agent can be asked to do.
+public enum WaitingMessageAction: Hashable, Sendable {
+    /// Steer it into the work underway now; for a queue a Stop parked, send
+    /// it now.
+    case steerNow
+    /// Bring its text back into the draft and take it out of the queue.
+    case edit
+    /// Take it out of the queue, or drop it from this phone.
+    case remove
+}
+
+/// Why a waiting message's action did not complete.
+public enum WaitingMessageError: Error, Hashable, Sendable {
+    /// The action is not on offer now, or the message is no longer where
+    /// the row showed it.
+    case unavailable
+    /// The hub did not confirm that the message left the queue.
+    case notRemoved
+    /// The text is in the draft, and the hub did not confirm that the
+    /// message left the queue: it may still be queued as well.
+    case movedButStillQueued
+}
