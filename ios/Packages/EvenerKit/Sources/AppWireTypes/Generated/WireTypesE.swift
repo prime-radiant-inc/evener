@@ -1638,6 +1638,11 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// absent on old daemons and source-backed threads that omit the field,
     /// decoding as false.
     public var awaitingAnswer: Bool
+    /// AwaitingAnswerTurnID is the execution turn ID of the
+    /// send_and_await_answer call that paused this session, sampled atomically
+    /// with AwaitingAnswer. Snapshot-only: present on thread/read while
+    /// AwaitingAnswer is true and absent on older daemons or once cleared.
+    public var awaitingAnswerTurnId: String
     /// AttentionLevel and AttentionAsOf are the Manager roster's derived level
     /// and its Unix-millisecond observation moment. Discovery alone populates
     /// them, and rows outside the live top-level roster leave them absent.
@@ -1762,6 +1767,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         failedToolCalls: Int? = nil,
         askPending: Bool = false,
         awaitingAnswer: Bool = false,
+        awaitingAnswerTurnId: String = "",
         attentionLevel: String = "",
         attentionAsOf: Int = 0,
         pendingQuestion: PendingQuestion? = nil,
@@ -1821,6 +1827,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.failedToolCalls = failedToolCalls
         self.askPending = askPending
         self.awaitingAnswer = awaitingAnswer
+        self.awaitingAnswerTurnId = awaitingAnswerTurnId
         self.attentionLevel = attentionLevel
         self.attentionAsOf = attentionAsOf
         self.pendingQuestion = pendingQuestion
@@ -1882,6 +1889,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         case failedToolCalls
         case askPending
         case awaitingAnswer
+        case awaitingAnswerTurnId
         case attentionLevel
         case attentionAsOf
         case pendingQuestion
@@ -1948,6 +1956,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.failedToolCalls = try container.decodeIfPresent(Int.self, forKey: .failedToolCalls)
         self.askPending = try container.decodeIfPresent(Bool.self, forKey: .askPending) ?? false
         self.awaitingAnswer = try container.decodeIfPresent(Bool.self, forKey: .awaitingAnswer) ?? false
+        self.awaitingAnswerTurnId = try container.decodeIfPresent(String.self, forKey: .awaitingAnswerTurnId) ?? ""
         self.attentionLevel = try container.decodeIfPresent(String.self, forKey: .attentionLevel) ?? ""
         self.attentionAsOf = try container.decodeIfPresent(Int.self, forKey: .attentionAsOf) ?? 0
         self.pendingQuestion = try container.decodeIfPresent(PendingQuestion.self, forKey: .pendingQuestion)
@@ -2073,6 +2082,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         }
         if self.awaitingAnswer {
             try container.encode(self.awaitingAnswer, forKey: .awaitingAnswer)
+        }
+        if !self.awaitingAnswerTurnId.isEmpty {
+            try container.encode(self.awaitingAnswerTurnId, forKey: .awaitingAnswerTurnId)
         }
         if !self.attentionLevel.isEmpty {
             try container.encode(self.attentionLevel, forKey: .attentionLevel)
