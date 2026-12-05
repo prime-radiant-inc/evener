@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
@@ -274,6 +275,36 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	profile, err := acpprofile.Lookup(root, "fixture")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The worker durably claims the harness process group it spawned, so a
+	// later reaper can end that group when this worker dies without teardown.
+	// The claim must name the peer's own group and its leader's start time.
+	vendorPIDBytes, err := os.ReadFile(filepath.Join(wd, "peer-pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vendorPID, err := strconv.Atoi(strings.TrimSpace(string(vendorPIDBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionDir, err := schema.SessionDir(state, entry.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := os.ReadFile(filepath.Join(sessionDir, "acp-vendor-group.json"))
+	if err != nil {
+		t.Fatalf("vendor group claim: %v", err)
+	}
+	var group struct {
+		ProcessGroupID int       `json:"process_group_id"`
+		StartedAt      time.Time `json:"started_at"`
+	}
+	if err := json.Unmarshal(claim, &group); err != nil {
+		t.Fatal(err)
+	}
+	started, ok := procgroup.ProcessStartTime(group.ProcessGroupID)
+	if !ok || group.ProcessGroupID != vendorPID || !started.Equal(group.StartedAt) {
+		t.Fatalf("vendor group claim %+v vs peer pid %d (started %v ok=%t)", group, vendorPID, started, ok)
 	}
 	observation := profile.TurnObservation(root)
 	observation.RecordLoginRequired(true)

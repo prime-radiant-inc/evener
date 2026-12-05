@@ -61,6 +61,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return err
 		}
+		// The store's livelock proves the previous worker is gone: end the
+		// vendor it left running before this worker spawns its own.
+		acpbridge.ReapVendorGroup(stateDir, id)
 	}
 	open := func() (*acpclient.Session, error) {
 		root, err := userdirs.DefaultStateRoot()
@@ -94,7 +97,24 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return startErr
 	}
 	if child != nil {
-		defer func() { result = errors.Join(result, child.Close()) }()
+		defer func() {
+			closeErr := child.Close()
+			// The harness exited and its group was killed: the claim is spent.
+			// On a close that could not confirm exit the claim stays, so the
+			// hub's reap ends the group this worker is leaving behind anyway.
+			if closeErr == nil {
+				acpbridge.RetireVendorGroup(stateDir, id)
+			}
+			result = errors.Join(result, closeErr)
+		}()
+		// The worker durably claims the harness process group so the hub, or
+		// this thread's next worker, can end it if this worker dies without
+		// teardown.
+		if pgid, started, ok := child.ProcessIdentity(); ok {
+			if err := acpbridge.SaveVendorGroup(stateDir, id, pgid, started); err != nil {
+				return err
+			}
+		}
 	}
 	if resume == "" {
 		w.store, err = acpbridge.Open(stateDir, id, profileID, cwd)

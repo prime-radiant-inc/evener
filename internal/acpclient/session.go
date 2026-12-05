@@ -37,6 +37,8 @@ type Session struct {
 	id         acp.SessionId
 	turn       context.Context
 	cancelAsks context.CancelFunc
+	pgid       int
+	started    time.Time
 }
 
 // The SDK serializes writes, but marshals each request before taking its
@@ -110,6 +112,15 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 		_ = output.Close()
 		return nil, errors.New("ACP harness did not start")
 	}
+	// Capture the group's identity while the child is still unreaped: os/exec
+	// holds its pid until Wait, so this read cannot land on a recycled pid, and
+	// a later reap of a recorded claim never signals an unrelated group.
+	if procgroup.ProcessGroupsSupported {
+		s.pgid = cmd.Process.Pid
+		if started, ok := procgroup.ProcessStartTime(s.pgid); ok {
+			s.started = started
+		}
+	}
 	go s.supervise(cmd, output)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -175,6 +186,17 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 	close(s.done)
 }
 func (s *Session) Done() <-chan struct{} { return s.done }
+
+// ProcessIdentity reports the harness process group's id and its leader's
+// start time. ok is false where process groups are unsupported or the start
+// time could not be read; a worker that cannot claim the group cannot offer a
+// reaper anything to verify, so no claim is recorded.
+func (s *Session) ProcessIdentity() (pgid int, startedAt time.Time, ok bool) {
+	if !procgroup.ProcessGroupsSupported || s.pgid <= 0 || s.started.IsZero() {
+		return 0, time.Time{}, false
+	}
+	return s.pgid, s.started, true
+}
 func (s *Session) Close() error {
 	s.shutdown()
 	select {
