@@ -465,7 +465,9 @@ func TestSettledTurnAdvancesIndexedMetadata(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s = openStore(t, dir)
+	// The reopen itself settles the active receipt; its cleanup holds the
+	// livelock until the test ends.
+	openStore(t, dir)
 	meta, err = schema.LoadSessionMeta(dir, "thread")
 	if err != nil {
 		t.Fatal(err)
