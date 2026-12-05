@@ -142,7 +142,10 @@ export interface AppShellProps {
 }
 
 function startWorkspaceBackground() {
-  setOutlineArchivedReader((ref) => selectSessionSummary(ref, navigationStore.getState())?.archived);
+  setOutlineArchivedReader((ref) => {
+    const summary = selectSessionSummary(ref, navigationStore.getState());
+    return summary === null ? undefined : summary.archived === true;
+  });
   return startBackgroundTranscripts(navigationStore);
 }
 

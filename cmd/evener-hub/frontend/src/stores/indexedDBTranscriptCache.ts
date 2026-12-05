@@ -608,7 +608,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   }
 
   async setSessionArchived(hubScope: string, refs: readonly string[], archived: boolean): Promise<void> {
-    await this.#run(
+    const changed = await this.#run(
       [SESSION_REF_STORE, SESSION_META_STORE],
       "readwrite",
       TRANSCRIPT_CACHE_WRITE_DEADLINE_MS,
@@ -620,13 +620,19 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           const row = (await requestResult(refStore.get([hubScope, ref]))) as TranscriptSessionRefRow | undefined;
           if (row !== undefined) cacheKeys.add(row.cacheKey);
         }
+        let changed = false;
         for (const cacheKey of cacheKeys) {
           const meta = (await requestResult(metaStore.get(cacheKey))) as CachedSessionMeta | undefined;
-          if (meta !== undefined && meta.archived !== archived) metaStore.put({ ...meta, archived });
+          if (meta !== undefined && meta.archived !== archived) {
+            metaStore.put({ ...meta, archived });
+            changed = true;
+          }
         }
         await complete;
+        return changed;
       },
     );
+    if (changed) this.#notify();
   }
 
   async clear(hubScope: string): Promise<{ committed: boolean; epoch: number }> {
@@ -669,7 +675,9 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         )) as CachedSessionMeta[];
         const now = this.#now();
         let total = 0;
-        for (const row of rows) if (now - row.accessedAt <= this.#ttlMs) total += 1;
+        for (const row of rows) {
+          if (!(row.archived === true && now - row.accessedAt > this.#ttlMs)) total += 1;
+        }
         await complete;
         return total;
       });

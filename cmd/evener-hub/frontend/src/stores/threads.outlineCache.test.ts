@@ -619,7 +619,7 @@ describe("outline read commits", () => {
     expect(port.writes.at(-1)).toBe("delta");
   });
 
-  it("persists the navigation archive flag and keeps a stored decision across writes", async () => {
+  it("persists the navigation archive flag, keeps a stored decision, and clears it on an explicit unarchive", async () => {
     setOutlineArchivedReader((ref) => (ref === REF ? true : undefined));
     await commitResponse(
       responseFixture({
@@ -652,6 +652,23 @@ describe("outline read commits", () => {
       testThread(REF) as never,
     );
     expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(true);
+
+    // An explicit unarchive from another client clears the stored decision.
+    setOutlineArchivedReader(() => false);
+    await commitResponse(
+      responseFixture({
+        response: {
+          deltaOnly: true,
+          changes: {
+            turns: [],
+            items: [itemFixture({ id: "item_archived_3", turnId: "turn_1", position: { entry: 4, item: 0 } })],
+          },
+        },
+        snapshot: { incarnation: INCARNATION, length: 43 },
+      }),
+      testThread(REF) as never,
+    );
+    expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(false);
   });
 
   it("keeps a truncated outline incomplete when a delta read confirms the held snapshot", async () => {

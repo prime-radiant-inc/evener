@@ -372,12 +372,15 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
       const cacheKey = this.#refs.get(refKey(hubScope, ref));
       if (cacheKey !== undefined) cacheKeys.add(cacheKey);
     }
+    let changed = false;
     for (const cacheKey of cacheKeys) {
       const session = this.#sessions.get(cacheKey);
       if (session !== undefined && session.meta.archived !== archived) {
         session.meta = { ...session.meta, archived };
+        changed = true;
       }
     }
+    if (changed) this.#notify();
   }
 
   async clear(hubScope: string): Promise<{ committed: boolean; epoch: number }> {
@@ -394,7 +397,12 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const now = this.#now();
     let total = 0;
     for (const session of this.#sessions.values()) {
-      if (session.meta.hubScope === hubScope && now - session.meta.accessedAt <= this.#ttlMs) total += 1;
+      if (
+        session.meta.hubScope === hubScope &&
+        !(session.meta.archived === true && now - session.meta.accessedAt > this.#ttlMs)
+      ) {
+        total += 1;
+      }
     }
     return total;
   }
