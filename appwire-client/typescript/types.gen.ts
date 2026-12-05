@@ -1572,6 +1572,10 @@ export interface HarnessOperation {
   action: string;
   stage: string;
   failedStage?: string;
+  /**
+   * FailureReason is disk_full, download, verification, or other for a failed install action.
+   */
+  failureReason?: string;
 }
 
 export interface HarnessRecipe {

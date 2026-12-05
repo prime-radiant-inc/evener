@@ -13,6 +13,28 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
+func TestHarnessFailedInstallReceipt(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	deny := installDenyTransport(t)
+	h := harnessAdmin{operations: map[string]appwire.HarnessOperation{}}
+	h.run(root, appwire.HarnessEntry{ID: "antigravity"}, appwire.HarnessOperation{Action: "install"})
+	if len(deny.Attempts()) != 1 {
+		t.Fatalf("download attempts: %v", deny.Attempts())
+	}
+	b, err := json.Marshal(h.operations["antigravity"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var op map[string]string
+	if err := json.Unmarshal(b, &op); err != nil {
+		t.Fatal(err)
+	}
+	if op["failedStage"] != "installing" || op["failureReason"] != "download" {
+		t.Fatalf("receipt: %s", b)
+	}
+}
+
 func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	acpTestHost(t)
 	bin := t.TempDir()

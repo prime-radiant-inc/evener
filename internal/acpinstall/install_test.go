@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -47,8 +48,8 @@ func TestInstallPublishesOnlyCompleteVerifiedRecipe(t *testing.T) {
 			second.name = "runtime"
 			second.sha256 = "invalid"
 			dst := filepath.Join(root, "demo")
-			if err := install(t.Context(), dst, []artifact{a, second}); err == nil {
-				t.Fatal("accepted corrupted companion")
+			if err := install(t.Context(), dst, []artifact{a, second}); err == nil || FailureReason(err) != "verification" {
+				t.Fatalf("corrupted companion: %v", err)
 			}
 			if _, err := os.Lstat(dst); !os.IsNotExist(err) {
 				t.Fatal(err)
@@ -106,8 +107,36 @@ func TestRuntimeVerificationRequiresExecutableLoader(t *testing.T) {
 	if err := os.WriteFile(p, []byte("#!/nonexistent-interpreter\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := probeRuntimes(t.Context(), bin, t.TempDir(), []artifact{{name: "node"}}); RepairComponent(err) != "node" {
+	if err := probeRuntimes(t.Context(), bin, t.TempDir(), []artifact{{name: "node"}}); RepairComponent(err) != "node" || FailureReason(err) != "verification" {
 		t.Fatalf("did not identify unusable runtime: %v", err)
+	}
+}
+
+func TestDownloadFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		truncated bool
+	}{{503, false}, {200, true}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.truncated {
+				w.Header().Set("Content-Length", "1000")
+			}
+			w.WriteHeader(tc.status)
+		}))
+		err := install(t.Context(), filepath.Join(t.TempDir(), "demo"), []artifact{{name: "adapter", url: srv.URL + "/private", sha256: "pin"}})
+		srv.Close()
+		if err == nil || FailureReason(err) != "download" {
+			t.Fatalf("status %d: %v", tc.status, err)
+		}
+	}
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{{syscall.ENOSPC, "disk_full"}, {syscall.EACCES, "other"}} {
+		err := fmt.Errorf("extract adapter: %w", &os.PathError{Op: "write", Path: "/private", Err: tc.cause})
+		if got := FailureReason(err); got != tc.want {
+			t.Errorf("wrapped %v: %s", tc.cause, got)
+		}
 	}
 }
 
@@ -117,8 +146,8 @@ func TestInstallLeavesUnmanagedDirectoryAlone(t *testing.T) {
 	if err := os.Mkdir(dst, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := install(t.Context(), dst, []artifact{{name: "adapter", url: "invalid"}}); err == nil {
-		t.Fatal("replaced unmanaged directory")
+	if err := install(t.Context(), dst, []artifact{{name: "adapter", url: "invalid"}}); err == nil || FailureReason(err) != "other" {
+		t.Fatalf("unmanaged directory: %v", err)
 	}
 	names, err := os.ReadDir(dst)
 	if err != nil || len(names) != 0 {

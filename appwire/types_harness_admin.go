@@ -46,4 +46,6 @@ type HarnessOperation struct {
 	Action      string `json:"action"`
 	Stage       string `json:"stage"`
 	FailedStage string `json:"failedStage,omitempty"`
+	// FailureReason is disk_full, download, verification, or other for a failed install action.
+	FailureReason string `json:"failureReason,omitempty"`
 }

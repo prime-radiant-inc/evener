@@ -126,6 +126,41 @@ test("shows independent connection, turn refusal, manual override and operation 
   expect(document.body.textContent).not.toContain(secret);
 });
 
+test("failed installs offer distinct bounded recovery instructions", async () => {
+  const reasons = ["disk_full", "download", "verification", "other", secret, "disk_full", "other"];
+  const fake = start(false);
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: reasons.map((failureReason, i) => ({
+          ...pi,
+          id: `entry${i}`,
+          label: `entry${i}`,
+          operation: {
+            id: "op",
+            action: "install",
+            stage: "failed",
+            failedStage: i < 5 ? "installing" : "enabling",
+            failureReason,
+          },
+        })),
+      }) as never,
+  );
+  mount();
+  await screen.findByText("entry0");
+  const statuses = reasons.map(
+    (_, i) =>
+      within(document.querySelector<HTMLElement>(`[data-harness="entry${i}"]`)!).getByRole("status").textContent,
+  );
+  expect(new Set(statuses.slice(0, 4)).size).toBe(4);
+  expect(statuses[4]).toBe(statuses[3]);
+  expect(statuses[5]).not.toBe(statuses[6]);
+  expect(document.body.textContent).not.toContain(secret);
+});
+
 test("a late inventory cannot replace the selected host's rows", async () => {
   const fake = start(false);
   let resolve!: (reply: never) => void;

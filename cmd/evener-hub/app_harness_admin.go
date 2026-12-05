@@ -227,6 +227,9 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 		}
 	}
 	if err != nil {
+		if op.Action == "install" {
+			op.FailureReason = acpinstall.FailureReason(err)
+		}
 		op.FailedStage = op.Stage
 		stage("failed")
 		return
