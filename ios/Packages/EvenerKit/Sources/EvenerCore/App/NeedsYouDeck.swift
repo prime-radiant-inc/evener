@@ -22,7 +22,7 @@ public final class NeedsYouCard: Identifiable {
     @ObservationIgnored private var handle: SessionScopeHandle?
     /// The questions the person answered on this card, so several questions
     /// send only once each has been answered or seen here.
-    @ObservationIgnored private var chosen: Set<String> = []
+    @ObservationIgnored private var chosen: Set<AskQuestion.ID> = []
 
     public nonisolated var id: String { ref }
 

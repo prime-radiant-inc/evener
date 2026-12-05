@@ -348,6 +348,7 @@ public final class HubScope {
         alertBaseline = BoardAlertBaseline()
         if started { board.pause() }
         for entry in Array(scopes.values) { await entry.scope.finishSavingConversation() }
+        guard paused, !closed else { return }
         await session.suspend()
     }
 

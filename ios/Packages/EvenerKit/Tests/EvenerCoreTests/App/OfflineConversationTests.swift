@@ -36,7 +36,10 @@ import Testing
         try await settled("fresh permission after reconnect") { source.thread?.capabilities.send == true }
     }
 
-    @Test func backgroundingFinishesAReplacementWriteThatArrivedWhileSaving() async throws {
+    enum AfterBackground: CaseIterable { case staysInBackground, returnsToForeground, hubCloses }
+
+    @Test(arguments: AfterBackground.allCases)
+    func backgroundingFinishesAReplacementWriteAndHonorsTheCurrentScene(_ next: AfterBackground) async throws {
         let demo = DemoHub(clock: SteppedClock())
         let storage = HeldManifestWrites()
         defer { storage.permits.forEach { $0.signal() } }
@@ -45,7 +48,8 @@ import Testing
             keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]), persistence: storage,
             http: demo.http, client: ClientInfo(name: "evener-ios-tests", version: "1"), clock: ManualClock())
         dependencies.connect = { hub, client in
-            try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http, clock: ManualClock())
+            try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http,
+                clock: ManualClock(), connectionClock: ContinuousConnectionClock())
         }
         let app = AppModel(dependencies: dependencies)
         await app.start()
@@ -66,12 +70,28 @@ import Testing
         session.beganReading()
         storage.permits[0].signal()
         try await settled("the replacement is saving") { storage.entered == 2 }
-        // The reader launched by suspension can only see committed storage. Give it
-        // a turn on the executor while the replacement is still held at its manifest.
-        for _ in 0..<100 { await Task.yield() }
+        switch next {
+        case .returnsToForeground: await app.sceneChanged(to: .active)
+        case .hubCloses:
+            hub.shutDown()
+            try await settled("the hub connection closes") { hub.session.connectionState == .closed }
+        case .staysInBackground:
+            // Give the reader launched by suspension a turn while the
+            // replacement write is still held at its manifest.
+            for _ in 0..<100 { await Task.yield() }
+        }
         storage.permits[1].signal()
         let atSuspend = await suspension.value
         #expect(atSuspend == title)
+        switch next {
+        case .returnsToForeground:
+            let read = try await hub.session.call(.threadRead, ThreadReadParams(ref: ref), timeout: .seconds(5))
+            #expect(read.thread.name == title)
+        case .staysInBackground:
+            try await settled("the background socket suspends") { hub.session.connectionState == .suspended }
+        case .hubCloses:
+            #expect(hub.session.connectionState == .closed)
+        }
     }
 
     @Test func aColdOfflineLaunchReadsVisitedHistoryAndWaitsForFreshAuthority() async throws {

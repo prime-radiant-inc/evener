@@ -1,3 +1,4 @@
+import AppWireTypes
 import Foundation
 import Testing
 @testable import EvenerCore
@@ -18,11 +19,11 @@ import Testing
     }
 
     private func expectSameAsFresh(
-        _ cache: TranscriptTimelineCache, _ turns: [TurnModel], openAsks: Set<String> = [], cwd: String? = nil,
+        _ cache: TranscriptTimelineCache, _ turns: [TurnModel], openAsks: Set<PendingAskCall> = [], cwd: String? = nil,
         sourceLocation: SourceLocation = #_sourceLocation
     ) {
-        let cached = cache.timeline(turns: turns, openAskCallIds: openAsks, cwd: cwd)
-        let fresh = TranscriptRows.timeline(turns: turns, openAskCallIds: openAsks, cwd: cwd)
+        let cached = cache.timeline(turns: turns, openAskCalls: openAsks, cwd: cwd)
+        let fresh = TranscriptRows.timeline(turns: turns, openAskCalls: openAsks, cwd: cwd)
         #expect(cached == fresh, sourceLocation: sourceLocation)
         #expect(cached.map(\.key) == fresh.map(\.key), sourceLocation: sourceLocation)
     }
@@ -84,9 +85,9 @@ import Testing
     @Test func anAnsweredQuestionLeavesTheDockForTheTranscript() {
         let cache = TranscriptTimelineCache()
         let turn = makeTurn([ask("call-1", turn: "t1"), reply("r", turn: "t1", round: "r1", text: "ok")], id: "t1")
-        expectSameAsFresh(cache, [turn], openAsks: ["call-1"])
+        expectSameAsFresh(cache, [turn], openAsks: [PendingAskCall(turnId: turn.id, callId: "call-1")])
         expectSameAsFresh(cache, [turn], openAsks: [])
-        expectSameAsFresh(cache, [turn], openAsks: ["call-1", "elsewhere"])
+        expectSameAsFresh(cache, [turn], openAsks: [PendingAskCall(turnId: turn.id, callId: "call-1"), PendingAskCall(turnId: "t2", callId: "call-1")])
     }
 
     @Test func turnsThatLeaveAndReturnAreRebuiltCorrectly() {

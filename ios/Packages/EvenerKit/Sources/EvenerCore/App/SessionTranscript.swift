@@ -66,7 +66,7 @@ public final class SessionTranscript {
     private var recorded: Set<String> = []
     private var reading: ReadingRecord
     @ObservationIgnored private var projectedTurns: [TurnModel]?
-    @ObservationIgnored private var projectedAsks: Set<String> = []
+    @ObservationIgnored private var projectedAsks: Set<PendingAskCall> = []
     @ObservationIgnored private var projectedOlder = false
     @ObservationIgnored private var inFront = false
     /// The person's setting when the conversation last came to the front.
@@ -189,7 +189,7 @@ public final class SessionTranscript {
             DisplayIdentity(thread: $0.threadID, instance: $0.instanceID.nonEmpty,
                             session: $0.imageSessionID, history: $0.snapshot?.incarnation)
         }
-        let asks = model.map { Set(AskQuestions.live(in: $0).map(\.callId)) } ?? []
+        let asks = model.map { Set(AskQuestions.live(in: $0).map(\.key.call)) } ?? []
         let older = model.map { $0.olderFrontier != .none } ?? false
         if loaded, !changed, wasSaved == showingSavedHistory, displayInstance == instance,
            projectedTurns == turns, projectedAsks == asks, projectedOlder == older { return }
@@ -199,7 +199,7 @@ public final class SessionTranscript {
         projectedOlder = older
 
         let cwd = model?.cwd.nonEmpty ?? savedCheckpoint?.cwd.nonEmpty
-        let timeline = timelineCache.timeline(turns: turns, openAskCallIds: asks, cwd: cwd)
+        let timeline = timelineCache.timeline(turns: turns, openAskCalls: asks, cwd: cwd)
         // The dock and evidence always read the tools timeline, including
         // the active step when Chat hides a thought or a daemon steer.
         let visible: [TranscriptRow]
@@ -209,7 +209,7 @@ public final class SessionTranscript {
         } else {
             let cache = displayCache ?? TranscriptTimelineCache()
             displayCache = cache
-            visible = cache.timeline(turns: turns, openAskCallIds: asks, cwd: cwd, verbosity: verbosity)
+            visible = cache.timeline(turns: turns, openAskCalls: asks, cwd: cwd, verbosity: verbosity)
         }
         let rows = TranscriptRows.session(visible, turns: turns, olderToLoad: older, calendar: calendar, verbosity: verbosity)
         if let searchCache {
@@ -222,7 +222,7 @@ public final class SessionTranscript {
             detail.advanced.promptEvents = true
             detail.advanced.hookExits = .all
             detail.advanced.roundTimings = true
-            let timeline = searchCache.timeline(turns: turns, openAskCallIds: asks, cwd: cwd, verbosity: detail)
+            let timeline = searchCache.timeline(turns: turns, openAskCalls: asks, cwd: cwd, verbosity: detail)
             let candidates = TranscriptRows.session(timeline, turns: turns, olderToLoad: older, calendar: calendar, verbosity: detail)
             if searchRows != candidates { searchRows = candidates }
         }

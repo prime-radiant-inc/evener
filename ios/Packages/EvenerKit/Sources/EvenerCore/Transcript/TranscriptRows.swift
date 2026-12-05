@@ -406,7 +406,7 @@ private func informationalWarningNotice(_ item: ItemModel) -> Notice? {
 
 /// The row an item becomes, or nil for one with nothing to show.
 private func row(
-    for item: ItemModel, turnStatus: String?, openAskCallIds: Set<String>, cwd: String?, roundKey: String? = nil
+    for item: ItemModel, turnStatus: String?, openAskCalls: Set<PendingAskCall>, cwd: String?, roundKey: String? = nil
 ) -> TranscriptRow? {
     if item.type == "steering" && item.source == "user" && item.steeringKind == SteeringKind.humanNote.rawValue {
         return identified(item, .note(text: noteFromSteer(item.text)))
@@ -440,7 +440,7 @@ private func row(
             item, .activity(activity(item, family: .reasoning, state: state, cwd: cwd, thought: reasoningText(item), key: roundKey)))
     }
     // A still-answerable ask_user call belongs to the question dock.
-    if isAskUser(item), openAskCallIds.contains(item.callId ?? item.id) {
+    if isAskUser(item), openAskCalls.contains(PendingAskCall(item: item)) {
         return identified(item, .question(callId: item.callId ?? item.id))
     }
     if item.type == "commandExecution" {
@@ -465,7 +465,7 @@ private func row(
 }
 
 private func entryRow(
-    _ entry: ProjectedEntry, turnStatus: String, openAskCallIds: Set<String>, cwd: String?
+    _ entry: ProjectedEntry, turnStatus: String, openAskCalls: Set<PendingAskCall>, cwd: String?
 ) -> TranscriptRow? {
     let item = entry.item
     switch entry.kind {
@@ -474,7 +474,7 @@ private func entryRow(
         tool.intentOnly = true
         return identified(item, .activity(tool))
     case .item:
-        return row(for: item, turnStatus: turnStatus, openAskCallIds: openAskCallIds, cwd: cwd, roundKey: entry.displayKey)
+        return row(for: item, turnStatus: turnStatus, openAskCalls: openAskCalls, cwd: cwd, roundKey: entry.displayKey)
     case .thinking(let live):
         // The live thought stays a content-free placeholder; a settled one
         // carries its text.
@@ -502,7 +502,7 @@ private func entryRow(
                         item, family: .reasoning, state: .failed, cwd: cwd, thought: reasoningText(item),
                         key: entry.displayKey)))
         }
-        return row(for: item, turnStatus: turnStatus, openAskCallIds: openAskCallIds, cwd: cwd)
+        return row(for: item, turnStatus: turnStatus, openAskCalls: openAskCalls, cwd: cwd)
     }
 }
 
@@ -610,15 +610,15 @@ private func rowKeyCandidates(_ turn: TurnModel) -> Set<String> {
 }
 
 /// The ask_user calls a turn holds, by the id an open question names them by.
-private func askCallIds(_ turn: TurnModel) -> Set<String> {
-    Set(turn.items.filter(isAskUser).map { $0.callId ?? $0.id })
+private func askCalls(_ turn: TurnModel) -> Set<PendingAskCall> {
+    Set(turn.items.filter(isAskUser).map(PendingAskCall.init(item:)))
 }
 
 /// One turn's rows before clustering. `keyedRounds` and `keyedRows` hold the
 /// round and reply keys earlier turns took; the keys this turn takes are
 /// added to them.
 private func timelineEntries(
-    _ turn: TurnModel, openAskCallIds: Set<String>, cwd: String?, keyedRounds: inout Set<String>,
+    _ turn: TurnModel, openAskCalls: Set<PendingAskCall>, cwd: String?, keyedRounds: inout Set<String>,
     keyedRows: inout Set<String>, verbosity: TranscriptVerbosity
 ) -> [TimelineEntry] {
     var entries: [TimelineEntry] = []
@@ -626,7 +626,7 @@ private func timelineEntries(
         // A reload carries a failed turn's failure twice; the turn's own
         // failure row says it once.
         if echoesTurnError(entry.item, turn.error) { continue }
-        guard let built = entryRow(entry, turnStatus: turn.status, openAskCallIds: openAskCallIds, cwd: cwd)
+        guard let built = entryRow(entry, turnStatus: turn.status, openAskCalls: openAskCalls, cwd: cwd)
         else { continue }
         let row = withRowKey(built, item: entry.item, keyed: &keyedRows)
         let redactedThought: Bool
@@ -668,7 +668,7 @@ public final class TranscriptTimelineCache {
     /// What a turn's rows read from outside the turn.
     private struct Inputs: Equatable {
         var verbosity: TranscriptVerbosity
-        var openAsks: Set<String>
+        var openAsks: Set<PendingAskCall>
         var takenRounds: Set<String>
         var takenRows: Set<String>
     }
@@ -677,7 +677,7 @@ public final class TranscriptTimelineCache {
         var turn: TurnModel
         var cwd: String?
         // The ids and keys the turn could share with the outside, found once.
-        var askCalls: Set<String>
+        var askCalls: Set<PendingAskCall>
         var roundCandidates: Set<String>
         var rowCandidates: Set<String>
         // The inputs it was built with (nil before it is built), what it
@@ -695,7 +695,7 @@ public final class TranscriptTimelineCache {
     /// `TranscriptRows.timeline`, rebuilding only the turns whose inputs
     /// changed since the last call. Turns no longer present are forgotten.
     public func timeline(
-        turns: [TurnModel], openAskCallIds: Set<String> = [], cwd: String? = nil, verbosity: TranscriptVerbosity = .tools
+        turns: [TurnModel], openAskCalls: Set<PendingAskCall> = [], cwd: String? = nil, verbosity: TranscriptVerbosity = .tools
     ) -> [TranscriptRow] {
         var keyedRounds = Set<String>()
         var keyedRows = Set<String>()
@@ -707,12 +707,12 @@ public final class TranscriptTimelineCache {
                 entry = cached
             } else {
                 entry = Entry(
-                    turn: turn, cwd: cwd, askCalls: askCallIds(turn), roundCandidates: roundKeyCandidates(turn),
+                    turn: turn, cwd: cwd, askCalls: askCalls(turn), roundCandidates: roundKeyCandidates(turn),
                     rowCandidates: rowKeyCandidates(turn))
             }
             let inputs = Inputs(
                 verbosity: verbosity,
-                openAsks: openAskCallIds.intersection(entry.askCalls),
+                openAsks: openAskCalls.intersection(entry.askCalls),
                 takenRounds: keyedRounds.intersection(entry.roundCandidates),
                 takenRows: keyedRows.intersection(entry.rowCandidates)
             )
@@ -720,7 +720,7 @@ public final class TranscriptTimelineCache {
                 var rounds = inputs.takenRounds
                 var rows = inputs.takenRows
                 entry.entries = timelineEntries(
-                    turn, openAskCallIds: inputs.openAsks, cwd: cwd, keyedRounds: &rounds, keyedRows: &rows, verbosity: verbosity)
+                    turn, openAskCalls: inputs.openAsks, cwd: cwd, keyedRounds: &rounds, keyedRows: &rows, verbosity: verbosity)
                 entry.inputs = inputs
                 entry.roundsTaken = rounds.subtracting(inputs.takenRounds)
                 entry.rowsTaken = rows.subtracting(inputs.takenRows)
@@ -738,14 +738,14 @@ public final class TranscriptTimelineCache {
 /// Rows built from a thread's turns.
 public enum TranscriptRows {
     /// Every turn's rows, with consecutive activities of one family
-    /// clustered and each row's images after it. `openAskCallIds` names the
+    /// clustered and each row's images after it. `openAskCalls` names the
     /// ask_user calls still waiting for an answer (their rows become
     /// question rows); `cwd` is the session's directory. A view that
     /// rebuilds rows every frame keeps a `TranscriptTimelineCache` instead.
     public static func timeline(
-        turns: [TurnModel], openAskCallIds: Set<String> = [], cwd: String? = nil
+        turns: [TurnModel], openAskCalls: Set<PendingAskCall> = [], cwd: String? = nil
     ) -> [TranscriptRow] {
-        TranscriptTimelineCache().timeline(turns: turns, openAskCallIds: openAskCallIds, cwd: cwd)
+        TranscriptTimelineCache().timeline(turns: turns, openAskCalls: openAskCalls, cwd: cwd)
     }
 }
 

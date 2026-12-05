@@ -75,6 +75,7 @@ public final class SessionScope {
     @ObservationIgnored private var openedForReading = false
     @ObservationIgnored private var deleted = false
     @ObservationIgnored private var checkpointRead: Task<Void, Never>?
+    @ObservationIgnored private var questionBodyRead: Task<Void, Never>?
     @ObservationIgnored private var checkpointWrite: Task<Void, Never>?
     @ObservationIgnored private var lastCheckpoint: ConversationCheckpoint?
 
@@ -266,7 +267,9 @@ public final class SessionScope {
     }
 
     private func threadChanged() {
+        let previous = questions.missingBodies
         questions.reconcile()
+        if previous != questions.missingBodies { hydrateQuestionBodies(questions.missingBodies) }
         transcript.project(verbosity: context.display.effective)
         saveConversation()
         guard let model = thread.model else { return }
@@ -281,11 +284,30 @@ public final class SessionScope {
         if next != attention { attention = next }
     }
 
+    /// A pending question must be answerable even when its row is far from the viewport.
+    private func hydrateQuestionBodies(_ positions: [ThreadItemPosition]) {
+        questionBodyRead?.cancel()
+        questionBodyRead = nil
+        guard !positions.isEmpty else { return }
+        questionBodyRead = Task { [thread, clock = context.session.clock] in
+            var failures = 0
+            while !Task.isCancelled {
+                do {
+                    try await thread.hydrateBodies(at: positions)
+                    return
+                } catch {
+                    failures += 1
+                    do { try await clock.sleep(for: RetryBackoff.delay(afterFailures: failures)) } catch { return }
+                }
+            }
+        }
+    }
+
     private static func attention(
         _ model: ThreadModel, questions: QuestionStore, approvals: ApprovalStore
     ) -> SessionAttention {
         if model.runningTurnId == nil, model.turns.last?.error != nil { return .failed }
-        if !questions.questions.isEmpty { return .question }
+        if !questions.questions.isEmpty || !questions.missingBodies.isEmpty { return .question }
         if !approvals.pending.isEmpty { return .approval }
         if model.waitingForReply { return .awaitingAnswer }
         return .nothing
@@ -352,6 +374,7 @@ public final class SessionScope {
     func deletedFromHub() {
         deleted = true
         checkpointRead?.cancel()
+        questionBodyRead?.cancel()
         checkpointWrite?.cancel()
         lastCheckpoint = nil
     }
@@ -363,6 +386,7 @@ public final class SessionScope {
         saveConversation()
         closed = true
         checkpointRead?.cancel()
+        questionBodyRead?.cancel()
         leftFront()
         context.mutations.detach(ref)
         approvals.dispose()

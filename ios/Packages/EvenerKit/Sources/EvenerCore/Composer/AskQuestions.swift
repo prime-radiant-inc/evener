@@ -25,12 +25,21 @@ public struct AskOption: Hashable, Sendable {
     }
 }
 
-/// One individually answerable question. `key` is `"<callId>:<index>"`,
-/// re-derived from the transcript, so the same call always yields the same
-/// keys.
+extension PendingAskCall {
+    /// A recorded question without a provider call ID uses its transcript item ID.
+    init(item: ItemModel) {
+        self.init(turnId: item.turnId, callId: item.callId ?? item.id)
+    }
+}
+
+/// One individually answerable question within an execution turn's tool call.
 public struct AskQuestion: Hashable, Sendable, Identifiable {
-    public var key: String
-    public var callId: String
+    public struct ID: Hashable, Sendable {
+        public let call: PendingAskCall
+        public let index: Int
+    }
+
+    public let key: ID
     public var header: String
     public var question: String
     public var options: [AskOption]
@@ -40,11 +49,10 @@ public struct AskQuestion: Hashable, Sendable, Identifiable {
     /// "do your stated fallback".
     public var ifUnanswered: String?
 
-    public var id: String { key }
+    public var id: ID { key }
 
     public init(
-        key: String,
-        callId: String,
+        key: ID,
         header: String,
         question: String,
         options: [AskOption],
@@ -53,7 +61,6 @@ public struct AskQuestion: Hashable, Sendable, Identifiable {
         ifUnanswered: String? = nil
     ) {
         self.key = key
-        self.callId = callId
         self.header = header
         self.question = question
         self.options = options
@@ -169,24 +176,26 @@ public enum AskQuestions {
     /// question is pending; otherwise every acked ask_user call after the
     /// last resolution item, flattened in transcript order.
     public static func live(in thread: ThreadModel) -> [AskQuestion] {
-        guard thread.askPending else { return [] }
-        let items = thread.turns.flatMap(\.items)
-        let boundary = items.lastIndex(where: isResolution) ?? -1
-        var questions: [AskQuestion] = []
-        for (index, item) in items.enumerated() where index > boundary && isAckedAskUser(item) {
-            questions += self.questions(of: item)
-        }
-        return questions
+        pendingCalls(in: thread).flatMap(questions(of:))
     }
 
-    /// One ask_user item's questions as refs keyed `"<callId>:<index>"`; the
-    /// item id stands in for a missing call id.
+    static func pendingCalls(in thread: ThreadModel) -> [ItemModel] {
+        guard thread.askPending else { return [] }
+        var calls: [ItemModel] = []
+        for turn in thread.turns.reversed() {
+            for item in turn.items.reversed() {
+                if isResolution(item) { return calls.reversed() }
+                if isAckedAskUser(item) { calls.append(item) }
+            }
+        }
+        return calls.reversed()
+    }
+
     static func questions(of item: ItemModel) -> [AskQuestion] {
-        let callId = item.callId ?? item.id
+        let call = PendingAskCall(item: item)
         return (parse(argumentsJSON: item.argumentsJSON) ?? []).enumerated().map { index, parsed in
             AskQuestion(
-                key: "\(callId):\(index)",
-                callId: callId,
+                key: AskQuestion.ID(call: call, index: index),
                 header: parsed.header,
                 question: parsed.question,
                 options: parsed.options,
@@ -296,7 +305,7 @@ public enum AskQuestions {
     /// with several questions every one needs an answer, an option answer
     /// must name offered labels (one, unless multi-select, no repeats), and a
     /// fallback needs a question that states one.
-    public static func reply(to questions: [AskQuestion], answers: [String: AskAnswer]) -> String? {
+    public static func reply(to questions: [AskQuestion], answers: [AskQuestion.ID: AskAnswer]) -> String? {
         guard !questions.isEmpty else { return nil }
         for question in questions {
             guard let resolution = answers[question.key]?.resolution else {
@@ -325,7 +334,7 @@ public enum AskQuestions {
     /// Starts each question with no answer yet at its recommended options,
     /// so the person edits a default instead of building every answer.
     /// Never overwrites an answer, even a cleared one.
-    public static func seeded(_ answers: [String: AskAnswer], for questions: [AskQuestion]) -> [String: AskAnswer] {
+    public static func seeded(_ answers: [AskQuestion.ID: AskAnswer], for questions: [AskQuestion]) -> [AskQuestion.ID: AskAnswer] {
         var seeded = answers
         for question in questions where seeded[question.key] == nil {
             let labels = question.options.filter(\.recommended).map(\.label)

@@ -120,14 +120,18 @@ private func thread(_ turns: [(String, [ItemModel])], askPending: Bool = true) -
     return model
 }
 
+func askID(_ callId: String, _ index: Int = 0, turn: String = "t1") -> AskQuestion.ID {
+    AskQuestion.ID(call: PendingAskCall(turnId: turn, callId: callId), index: index)
+}
+
 struct LiveAskQuestionsTests {
     @Test func aThreadWithNoAskUserCallsHasNone() {
         #expect(AskQuestions.live(in: thread([("t1", [item("i1", "t1")])])).isEmpty)
     }
 
-    @Test func anAckedCallsQuestionsAreKeyedByCallIdAndIndex() {
+    @Test func anAckedCallsQuestionsAreKeyedByTurnCallAndIndex() {
         let live = AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: "call_1")])]))
-        #expect(live.map(\.key) == ["call_1:0"])
+        #expect(live.map(\.key) == [askID("call_1")])
         #expect(live.first?.header == "H1")
         #expect(live.first?.options == [AskOption(label: "A", detail: "d")])
     }
@@ -162,7 +166,7 @@ struct LiveAskQuestionsTests {
     @Test func flattensEveryQuestionAcrossCallsInOrder() {
         let two = askArgs([oneQuestion, ["question": "Q2?", "options": [["label": "B", "detail": "e"]]]])
         let live = AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: "c1", arguments: two), askItem("a2", "t1", callId: "c2")])]))
-        #expect(live.map(\.key) == ["c1:0", "c1:1", "c2:0"])
+        #expect(live.map(\.key) == [askID("c1"), askID("c1", 1), askID("c2")])
         // An omitted header takes its position's stable fallback.
         #expect(live[1].header == "Question 2")
     }
@@ -181,7 +185,7 @@ struct LiveAskQuestionsTests {
             steering("s", "t1", kind: SteeringKind.notification.rawValue),
         ] {
             let live = AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: "c1"), steer])]))
-            #expect(live.map(\.key) == ["c1:0"])
+            #expect(live.map(\.key) == [askID("c1")])
         }
     }
 
@@ -190,7 +194,7 @@ struct LiveAskQuestionsTests {
             ("t1", [askItem("a1", "t1", callId: "c1"), userMessage("u1", "t1")]),
             ("t2", [askItem("a2", "t2", callId: "c2")]),
         ]))
-        #expect(live.map(\.key) == ["c2:0"])
+        #expect(live.map(\.key) == [askID("c2", turn: "t2")])
     }
 
     @Test func askPendingFalseReturnsNothing() {
@@ -199,7 +203,7 @@ struct LiveAskQuestionsTests {
 
     @Test func unparseableArgumentsContributeNothingAndAMissingCallIdFallsBackToTheItemId() {
         #expect(AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: "c1", arguments: "{not json")])])).isEmpty)
-        #expect(AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: nil)])])).map(\.key) == ["a1:0"])
+        #expect(AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: nil)])])).map(\.key) == [askID("a1")])
     }
 
     @Test func theShorthandFormContributesItsQuestion() {
@@ -225,7 +229,7 @@ struct LiveAskQuestionsTests {
             ["question": "Q", "options": [["label": "A"], ["label": "B", "detail": "d"]]],
         ])
         let live = AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: "c1", arguments: arguments)])]))
-        #expect(live.map(\.key) == ["c1:0"])
+        #expect(live.map(\.key) == [askID("c1")])
         #expect(live.first?.question == "Q")
         #expect(live.first?.options.map(\.label) == ["B"])
     }
@@ -233,68 +237,68 @@ struct LiveAskQuestionsTests {
 
 // MARK: Batches
 
-private func question(_ key: String) -> AskQuestion {
-    AskQuestion(key: key, callId: String(key.split(separator: ":")[0]), header: key, question: key, options: [AskOption(label: "A", detail: "")])
+private func question(_ key: AskQuestion.ID) -> AskQuestion {
+    AskQuestion(key: key, header: "H", question: "?", options: [AskOption(label: "A", detail: "")])
 }
 
 struct AskBatchTests {
-    private func reconcile(_ batches: [AskBatch], _ live: [String]) -> [AskBatch] {
+    private func reconcile(_ batches: [AskBatch], _ live: [AskQuestion.ID]) -> [AskBatch] {
         AskBatch.reconcile(batches, live: live.map(question)) { "b\(batches.count + 1)" }
     }
 
     @Test func newQuestionsJoinTheOpenBatchOrMintOne() {
-        let first = reconcile([], ["c1:0"])
+        let first = reconcile([], [askID("c1")])
         #expect(first.map(\.id) == ["b1"])
-        let joined = reconcile(first, ["c1:0", "c2:0"])
-        #expect(joined.map { $0.questions.map(\.key) } == [["c1:0", "c2:0"]])
+        let joined = reconcile(first, [askID("c1"), askID("c2")])
+        #expect(joined.map { $0.questions.map(\.key) } == [[askID("c1"), askID("c2")]])
     }
 
     @Test func aSendingBatchIsFrozenAndLateQuestionsStartTheirOwn() {
-        var batches = reconcile([], ["c1:0"])
+        var batches = reconcile([], [askID("c1")])
         batches[0].sending = true
-        let next = reconcile(batches, ["c2:0"])
+        let next = reconcile(batches, [askID("c2")])
         #expect(next.map(\.id) == ["b1", "b2"])
-        #expect(next.map { $0.questions.map(\.key) } == [["c1:0"], ["c2:0"]])
+        #expect(next.map { $0.questions.map(\.key) } == [[askID("c1")], [askID("c2")]])
         #expect(next[0].sending && !next[1].sending)
     }
 
     @Test func anOpenBatchDropsQuestionsNoLongerLiveAndDisappearsWhenEmpty() {
-        let batches = reconcile([], ["c1:0", "c1:1"])
-        #expect(reconcile(batches, ["c1:1"]).map { $0.questions.map(\.key) } == [["c1:1"]])
+        let batches = reconcile([], [askID("c1"), askID("c1", 1)])
+        #expect(reconcile(batches, [askID("c1", 1)]).map { $0.questions.map(\.key) } == [[askID("c1", 1)]])
         #expect(reconcile(batches, []).isEmpty)
     }
 }
 
 struct AskReplyTests {
-    private let single = AskQuestion(key: "c:0", callId: "c", header: "Deploy?", question: "?", options: [AskOption(label: "Yes", detail: ""), AskOption(label: "No", detail: "")])
-    private let multi = AskQuestion(key: "c:1", callId: "c", header: "Regions", question: "?", options: [AskOption(label: "eu", detail: ""), AskOption(label: "us", detail: "")], multiSelect: true, ifUnanswered: "all")
+    private let single = AskQuestion(key: askID("c"), header: "Deploy?", question: "?", options: [AskOption(label: "Yes", detail: ""), AskOption(label: "No", detail: "")])
+    private let multi = AskQuestion(key: askID("c", 1), header: "Regions", question: "?", options: [AskOption(label: "eu", detail: ""), AskOption(label: "us", detail: "")], multiSelect: true, ifUnanswered: "all")
 
     @Test func aSingleQuestionMaySendUnanswered() {
         #expect(AskQuestions.reply(to: [single], answers: [:]) == "[answers]\n1. [Deploy?] → skipped (no answer)")
     }
 
     @Test func severalQuestionsNeedEveryAnswer() {
-        #expect(AskQuestions.reply(to: [single, multi], answers: ["c:0": answer(.option(labels: ["Yes"]))]) == nil)
-        #expect(AskQuestions.reply(to: [single, multi], answers: ["c:0": answer(.option(labels: ["Yes"])), "c:1": answer(.fallback)])
+        #expect(AskQuestions.reply(to: [single, multi], answers: [askID("c"): answer(.option(labels: ["Yes"]))]) == nil)
+        #expect(AskQuestions.reply(to: [single, multi], answers: [askID("c"): answer(.option(labels: ["Yes"])), askID("c", 1): answer(.fallback)])
             == "[answers]\n1. [Deploy?] → \"Yes\"\n2. [Regions] → do your stated fallback (\"all\")")
     }
 
     @Test func optionAnswersMustNameOfferedLabelsOnceAndOneUnlessMultiSelect() {
-        #expect(AskQuestions.reply(to: [single], answers: ["c:0": answer(.option(labels: ["Maybe"]))]) == nil)
-        #expect(AskQuestions.reply(to: [single], answers: ["c:0": answer(.option(labels: ["Yes", "No"]))]) == nil)
-        #expect(AskQuestions.reply(to: [multi], answers: ["c:1": answer(.option(labels: ["eu", "eu"]))]) == nil)
-        #expect(AskQuestions.reply(to: [multi], answers: ["c:1": answer(.option(labels: []))]) == nil)
-        #expect(AskQuestions.reply(to: [multi], answers: ["c:1": answer(.option(labels: ["eu", "us"]))]) != nil)
+        #expect(AskQuestions.reply(to: [single], answers: [askID("c"): answer(.option(labels: ["Maybe"]))]) == nil)
+        #expect(AskQuestions.reply(to: [single], answers: [askID("c"): answer(.option(labels: ["Yes", "No"]))]) == nil)
+        #expect(AskQuestions.reply(to: [multi], answers: [askID("c", 1): answer(.option(labels: ["eu", "eu"]))]) == nil)
+        #expect(AskQuestions.reply(to: [multi], answers: [askID("c", 1): answer(.option(labels: []))]) == nil)
+        #expect(AskQuestions.reply(to: [multi], answers: [askID("c", 1): answer(.option(labels: ["eu", "us"]))]) != nil)
     }
 
     @Test func aFallbackNeedsAQuestionThatStatesOne() {
-        #expect(AskQuestions.reply(to: [single], answers: ["c:0": answer(.fallback)]) == nil)
+        #expect(AskQuestions.reply(to: [single], answers: [askID("c"): answer(.fallback)]) == nil)
     }
 
     @Test func seedingFillsOnlyUntouchedQuestionsWithTheirRecommendations() {
-        let recommended = AskQuestion(key: "r:0", callId: "r", header: "H", question: "?", options: [AskOption(label: "A", detail: "", recommended: true), AskOption(label: "B", detail: "")])
-        let seeded = AskQuestions.seeded(["c:0": answer(nil)], for: [single, recommended])
-        #expect(seeded["r:0"] == answer(.option(labels: ["A"])))
-        #expect(seeded["c:0"] == answer(nil))
+        let recommended = AskQuestion(key: askID("r"), header: "H", question: "?", options: [AskOption(label: "A", detail: "", recommended: true), AskOption(label: "B", detail: "")])
+        let seeded = AskQuestions.seeded([askID("c"): answer(nil)], for: [single, recommended])
+        #expect(seeded[askID("r")] == answer(.option(labels: ["A"])))
+        #expect(seeded[askID("c")] == answer(nil))
     }
 }

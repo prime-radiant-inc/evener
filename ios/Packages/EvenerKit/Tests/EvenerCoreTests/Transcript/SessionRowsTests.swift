@@ -42,7 +42,7 @@ private func timedTurn(_ id: String, _ start: Date? = nil, _ end: Date? = nil) -
 /// pipeline.
 private func session(
     _ items: [ItemModel], turns: [TurnModel] = [timedTurn("turn_1")], status: String = "completed",
-    olderToLoad: Bool = false, openAsks: Set<String> = []
+    olderToLoad: Bool = false, openAsks: Set<PendingAskCall> = []
 ) -> [TranscriptRow] {
     var grouped: [TurnModel] = []
     for item in items {
@@ -52,7 +52,7 @@ private func session(
             grouped.append(makeTurn([item], id: item.turnId, status: status))
         }
     }
-    let rows = TranscriptRows.timeline(turns: grouped, openAskCallIds: openAsks)
+    let rows = TranscriptRows.timeline(turns: grouped, openAskCalls: openAsks)
     return TranscriptRows.session(rows, turns: turns, olderToLoad: olderToLoad, calendar: utc)
 }
 
@@ -88,7 +88,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
     @Test func aWaitingQuestionIsLeftToTheDock() {
         let rows = session(
             [user("u"), tool("ask", "ask_user") { $0.callId = "call_ask" }, makeItem("r", "agentMessage", turnId: "turn_1", text: "x")],
-            openAsks: ["call_ask"])
+            openAsks: [PendingAskCall(turnId: "turn_1", callId: "call_ask")])
         #expect(shape(rows) == ["u", "r"])
     }
 

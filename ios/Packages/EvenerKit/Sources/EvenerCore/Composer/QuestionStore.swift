@@ -1,10 +1,10 @@
+import AppWireTypes
 import Foundation
 import Observation
 
 // Ported from appwire-client/typescript/askDock.ts (createAskDockStore's
 // per-ref state: batches, answers, the visible question, the exclusion
-// memory and the send). Left out: retainedQuestions, which only matters when
-// a read omits item bodies; this app reads full bodies.
+// memory and the send).
 
 /// The questions a session waits on, the person's answers in progress, and
 /// sending them.
@@ -23,16 +23,17 @@ public final class QuestionStore {
     }
 
     public private(set) var batches: [AskBatch] = []
-    public private(set) var answers: [String: AskAnswer] = [:]
+    public private(set) var answers: [AskQuestion.ID: AskAnswer] = [:]
     /// The visible question per batch; a missing entry means the first.
-    public private(set) var activeKey: [String: String] = [:]
+    public private(set) var activeKey: [String: AskQuestion.ID] = [:]
 
     @ObservationIgnored private let source: any MutationThreadSource
+    private(set) var missingBodies: [ThreadItemPosition] = []
     @ObservationIgnored private let send: @MainActor (String) throws -> Void
     /// Keys whose answers this phone sent. They stay hidden even while the
     /// ask_user item is still the newest thing in the transcript, until the
     /// reply's echo moves the resolution boundary past them.
-    @ObservationIgnored private var sentKeys: Set<String> = []
+    @ObservationIgnored private var sentKeys: Set<AskQuestion.ID> = []
     @ObservationIgnored private var mintedBatches = 0
 
     /// `send` writes the composed reply as the person's own message; the
@@ -45,7 +46,14 @@ public final class QuestionStore {
     /// Folds the thread's live questions into the batches. Call it whenever
     /// the thread changes.
     public func reconcile() {
-        let live = source.thread.map(AskQuestions.live) ?? []
+        let calls = source.thread.map(AskQuestions.pendingCalls) ?? []
+        let missing = calls.compactMap { item in
+            item.bodyOmitted == true && (item.argumentsJSON ?? "").isEmpty ? item.position : nil
+        }
+        if missing != missingBodies { missingBodies = missing }
+        // The numbered reply follows transcript order, even if later calls' arguments arrived first.
+        guard missing.isEmpty else { return }
+        let live = calls.flatMap(AskQuestions.questions(of:))
         let visible = live.filter { !sentKeys.contains($0.key) }
         let next = AskBatch.reconcile(batches, live: visible) {
             mintedBatches += 1
@@ -66,7 +74,7 @@ public final class QuestionStore {
     /// Sets a question's resolution. A one-tap answer (a single-select
     /// option, a skip, a fallback) on the visible question moves on to the
     /// next unanswered one. Refused while the question's batch is sending.
-    public func setResolution(_ resolution: AskResolution?, for key: String) {
+    public func setResolution(_ resolution: AskResolution?, for key: AskQuestion.ID) {
         guard !isSending(key) else { return }
         let prior = answers[key] ?? AskAnswer()
         answers[key] = AskAnswer(resolution: resolution, note: prior.note)
@@ -80,19 +88,19 @@ public final class QuestionStore {
         activeKey[batch.id] = next
     }
 
-    public func setNote(_ note: String, for key: String) {
+    public func setNote(_ note: String, for key: AskQuestion.ID) {
         guard !isSending(key) else { return }
         answers[key, default: AskAnswer()].note = note
     }
 
-    public func setActive(_ key: String, in batchID: String) {
+    public func setActive(_ key: AskQuestion.ID, in batchID: String) {
         guard batches.first(where: { $0.id == batchID })?.questions.contains(where: { $0.key == key }) == true else { return }
         activeKey[batchID] = key
     }
 
     /// The reply this batch would send, or nil when it is not ready.
     public func reply(for batchID: String) -> String? {
-        guard let batch = batches.first(where: { $0.id == batchID }) else { return nil }
+        guard missingBodies.isEmpty, let batch = batches.first(where: { $0.id == batchID }) else { return nil }
         return AskQuestions.reply(to: batch.questions, answers: answers)
     }
 
@@ -102,7 +110,7 @@ public final class QuestionStore {
     @discardableResult
     public func send(_ batchID: String) -> SendOutcome {
         guard let index = batches.firstIndex(where: { $0.id == batchID }), !batches[index].sending else { return .stale }
-        guard let text = AskQuestions.reply(to: batches[index].questions, answers: answers) else { return .notReady }
+        guard let text = reply(for: batchID) else { return .notReady }
         batches[index].sending = true
         do {
             try send(text)
@@ -119,11 +127,11 @@ public final class QuestionStore {
         return .sent
     }
 
-    private func isSending(_ key: String) -> Bool {
+    private func isSending(_ key: AskQuestion.ID) -> Bool {
         batches.contains { $0.sending && $0.questions.contains { $0.key == key } }
     }
 
-    private func nextUnanswered(in batch: AskBatch, after index: Int) -> String? {
+    private func nextUnanswered(in batch: AskBatch, after index: Int) -> AskQuestion.ID? {
         let count = batch.questions.count
         for step in 1..<max(count, 1) {
             let question = batch.questions[(index + step) % count]

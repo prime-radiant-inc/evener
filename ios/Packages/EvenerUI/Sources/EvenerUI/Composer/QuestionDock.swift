@@ -15,7 +15,7 @@ struct QuestionDock: View {
 
     /// The question whose own-words field is open. An open field with
     /// nothing typed is not an answer, so the store does not know about it.
-    @State private var writingFor: String?
+    @State private var writingFor: AskQuestion.ID?
 
     var body: some View {
         let store = scope.questions
@@ -89,7 +89,7 @@ private enum QuestionAction {
     case written(String)
     case note(String)
     /// Show another question of the batch.
-    case show(key: String)
+    case show(key: AskQuestion.ID)
 }
 
 /// Send for the question on show, or the way on to the next question that
@@ -144,8 +144,8 @@ struct QuestionDockActions: View {
     /// The next question with no answer, once the one on show has one:
     /// where the primary button goes before it can send.
     private static func nextToAnswer(
-        after question: AskQuestion, in batch: AskBatch, answered: Bool, unanswered: [String]
-    ) -> String? {
+        after question: AskQuestion, in batch: AskBatch, answered: Bool, unanswered: [AskQuestion.ID]
+    ) -> AskQuestion.ID? {
         guard answered, !unanswered.isEmpty else { return nil }
         let keys = batch.questions.map(\.key)
         let index = keys.firstIndex(of: question.key) ?? 0
@@ -416,10 +416,10 @@ private extension View {
 private struct QuestionPrimaryButton: View {
     /// The next question to answer, when this one is answered and others
     /// are not.
-    let next: String?
+    let next: AskQuestion.ID?
     let canSend: Bool
     let count: Int
-    let show: (String) -> Void
+    let show: (AskQuestion.ID) -> Void
     let send: () -> Void
 
     var body: some View {

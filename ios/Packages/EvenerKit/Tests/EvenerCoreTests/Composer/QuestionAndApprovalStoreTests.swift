@@ -8,10 +8,10 @@ import Testing
 // batch, answer and send behavior) and mobile-native/src/approvals.test.ts.
 
 @MainActor
-private func askingThread(_ calls: [(callId: String, recommended: Bool)], resolvedAfter: Bool = false) -> ThreadModel {
+private func askingThread(_ calls: [(callId: String, recommended: Bool)], turnId: String = "t1", resolvedAfter: Bool = false) -> ThreadModel {
     var model = threadModel(status: ThreadStatusValue.awaiting, askPending: true)
     var items = calls.map { call -> ItemModel in
-        var ask = ItemModel(id: "item-\(call.callId)", turnId: "t1", type: ThreadItemTypeValue.commandExecution)
+        var ask = ItemModel(id: "item-\(call.callId)", turnId: turnId, type: ThreadItemTypeValue.commandExecution)
         ask.toolName = AskUserValue.toolName
         ask.callId = call.callId
         ask.status = AskUserValue.completedStatus
@@ -22,8 +22,8 @@ private func askingThread(_ calls: [(callId: String, recommended: Bool)], resolv
         ask.argumentsJSON = String(decoding: try! JSONEncoder().encode(JSONValue.object(["questions": [question]])), as: UTF8.self)
         return ask
     }
-    if resolvedAfter { items.append(ItemModel(id: "reply", turnId: "t1", type: ThreadItemTypeValue.userMessage)) }
-    model.turns = [TurnModel(id: "t1", status: "completed", items: items)]
+    if resolvedAfter { items.append(ItemModel(id: "reply", turnId: turnId, type: ThreadItemTypeValue.userMessage)) }
+    model.turns = [TurnModel(id: turnId, status: "completed", items: items)]
     return model
 }
 
@@ -35,9 +35,9 @@ struct QuestionStoreTests {
         source.thread = askingThread([("c1", true), ("c2", false)])
         let store = QuestionStore(source: source) { _ in }
         store.reconcile()
-        #expect(store.questions.map(\.key) == ["c1:0", "c2:0"])
-        #expect(store.answers["c1:0"]?.resolution == .option(labels: ["Yes"]))
-        #expect(store.answers["c2:0"] == nil)
+        #expect(store.questions.map(\.key) == [askID("c1"), askID("c2")])
+        #expect(store.answers[askID("c1")]?.resolution == .option(labels: ["Yes"]))
+        #expect(store.answers[askID("c2")] == nil)
     }
 
     @Test func aOneTapAnswerMovesToTheNextUnansweredQuestion() throws {
@@ -45,10 +45,10 @@ struct QuestionStoreTests {
         let store = QuestionStore(source: source) { _ in }
         store.reconcile()
         let batch = try #require(store.batches.first)
-        store.setResolution(.option(labels: ["No"]), for: "c1:0")
-        #expect(store.activeKey[batch.id] == "c2:0")
-        store.setResolution(.free(text: "maybe"), for: "c2:0")
-        #expect(store.activeKey[batch.id] == "c2:0")
+        store.setResolution(.option(labels: ["No"]), for: askID("c1"))
+        #expect(store.activeKey[batch.id] == askID("c2"))
+        store.setResolution(.free(text: "maybe"), for: askID("c2"))
+        #expect(store.activeKey[batch.id] == askID("c2"))
     }
 
     @Test func sendingComposesTheReplyAndHidesTheQuestionsUntilTheirEchoResolvesThem() throws {
@@ -58,8 +58,8 @@ struct QuestionStoreTests {
         store.reconcile()
         let batch = try #require(store.batches.first)
         #expect(store.send(batch.id) == .notReady)
-        store.setResolution(.option(labels: ["Yes"]), for: "c1:0")
-        store.setResolution(.skip, for: "c2:0")
+        store.setResolution(.option(labels: ["Yes"]), for: askID("c1"))
+        store.setResolution(.skip, for: askID("c2"))
         #expect(store.send(batch.id) == .sent)
         #expect(sent == ["[answers]\n1. [H-c1] → \"Yes\"\n2. [H-c2] → skipped (no answer)"])
         #expect(store.batches.isEmpty)
@@ -69,7 +69,19 @@ struct QuestionStoreTests {
         #expect(store.questions.isEmpty)
         source.thread = askingThread([("c1", false), ("c2", false), ("c3", false)])
         store.reconcile()
-        #expect(store.questions.map(\.key) == ["c3:0"])
+        #expect(store.questions.map(\.key) == [askID("c3")])
+
+        var afterEcho = askingThread([("c1", false), ("c2", false)], resolvedAfter: true)
+        afterEcho.turns += askingThread([("c1", false)], turnId: "t2").turns
+        source.thread = afterEcho
+        store.reconcile()
+        let reused = try #require(store.questions.first)
+        #expect(reused.key == askID("c1", turn: "t2"))
+        #expect(store.answers[reused.key] == nil)
+        let laterBatch = try #require(store.batches.first)
+        store.setResolution(.free(text: "a different answer"), for: reused.key)
+        #expect(store.send(laterBatch.id) == .sent)
+        #expect(sent.count == 2)
     }
 
     @Test func aFailedSendReopensTheBatch() throws {
@@ -80,7 +92,7 @@ struct QuestionStoreTests {
         let batch = try #require(store.batches.first)
         #expect(store.send(batch.id) == .failed)
         #expect(store.batches.first?.sending == false)
-        #expect(store.answers["c1:0"]?.resolution == .option(labels: ["Yes"]))
+        #expect(store.answers[askID("c1")]?.resolution == .option(labels: ["Yes"]))
         #expect(store.send("missing") == .stale)
     }
 
@@ -88,7 +100,15 @@ struct QuestionStoreTests {
         source.thread = askingThread([("c1", true)])
         let store = QuestionStore(source: source) { _ in }
         store.reconcile()
-        source.thread = askingThread([("c1", true)], resolvedAfter: true)
+        store.setNote("first question only", for: askID("c1"))
+        var answered = askingThread([("c1", true)], resolvedAfter: true)
+        answered.turns += askingThread([("c1", false)], turnId: "t2").turns
+        source.thread = answered
+        store.reconcile()
+        #expect(store.questions.map(\.key) == [askID("c1", turn: "t2")])
+        #expect(store.answers.isEmpty)
+
+        source.thread = askingThread([("c1", false)], turnId: "t2", resolvedAfter: true)
         store.reconcile()
         #expect(store.batches.isEmpty)
         #expect(store.answers.isEmpty)

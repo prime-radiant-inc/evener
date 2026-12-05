@@ -7,9 +7,9 @@ import Testing
 // clustering, turn failure rows, attachments and reply keys.
 
 private func timeline(_ items: [ItemModel], status: String = "completed", error: TurnError? = nil,
-    openAsks: Set<String> = []
+    openAsks: Set<PendingAskCall> = []
 ) -> [TranscriptRow] {
-    TranscriptRows.timeline(turns: [makeTurn(items, status: status, error: error)], openAskCallIds: openAsks)
+    TranscriptRows.timeline(turns: [makeTurn(items, status: status, error: error)], openAskCalls: openAsks)
 }
 
 private func activity(_ row: TranscriptRow?) -> Activity? {
@@ -183,7 +183,15 @@ private func kindName(_ row: TranscriptRow) -> String {
             $0.toolName = "ask_user"
             $0.callId = "call_ask"
         }
-        #expect(timeline([ask], openAsks: ["call_ask"]).first?.content == .question(callId: "call_ask"))
+        #expect(timeline([ask], openAsks: [PendingAskCall(turnId: ask.turnId, callId: "call_ask")]).first?.content == .question(callId: "call_ask"))
+        var earlier = ask
+        earlier.id = "prior"
+        earlier.turnId = "earlier"
+        let rows = TranscriptRows.timeline(
+            turns: [makeTurn([earlier], id: earlier.turnId), makeTurn([ask])],
+            openAskCalls: [PendingAskCall(turnId: ask.turnId, callId: "call_ask")])
+        #expect(activity(rows.first)?.toolName == "ask_user")
+        #expect(rows.last?.content == .question(callId: "call_ask"))
         #expect(activity(timeline([ask]).first)?.toolName == "ask_user")
     }
 
@@ -465,7 +473,7 @@ private func kindName(_ row: TranscriptRow) -> String {
     @Test func theRecordedToolCallsReplayIntoRows() throws {
         let wire = try ToolWire.load()
         let rows = TranscriptRows.timeline(
-            turns: [makeTurn(wire.folded.filter { $0.turnId == "turn_1" }, id: "turn_1")], openAskCallIds: [],
+            turns: [makeTurn(wire.folded.filter { $0.turnId == "turn_1" }, id: "turn_1")], openAskCalls: [],
             cwd: wire.cwd)
         let session = TranscriptRows.session(rows, turns: [], calendar: Calendar(identifier: .gregorian))
         let steps = session.flatMap { row -> [TranscriptRow] in
