@@ -29,6 +29,7 @@ type HarnessEntry struct {
 	TurnLoginRequired bool              `json:"turnLoginRequired,omitempty"`
 	RepairRequired    bool              `json:"repairRequired,omitempty"`
 	RepairComponent   string            `json:"repairComponent,omitempty"`
+	Inspecting        bool              `json:"inspecting,omitempty"`
 }
 
 type HarnessRecipe struct {

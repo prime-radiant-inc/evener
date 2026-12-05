@@ -1660,6 +1660,7 @@ Underlying Go kind: `string` (no struct fields).
 | `turnLoginRequired` | bool | yes |  |
 | `repairRequired` | bool | yes |  |
 | `repairComponent` | string | yes |  |
+| `inspecting` | bool | yes |  |
 
 
 ### `HarnessInventoryResponse`

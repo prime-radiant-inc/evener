@@ -1550,6 +1550,7 @@ export interface HarnessEntry {
   turnLoginRequired?: boolean;
   repairRequired?: boolean;
   repairComponent?: string;
+  inspecting?: boolean;
 }
 
 export interface HarnessInventoryResponse {
