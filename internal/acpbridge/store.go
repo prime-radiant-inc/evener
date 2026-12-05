@@ -84,12 +84,16 @@ func ProfileForSession(stateDir string, meta schema.SessionMeta) (string, error)
 	return j.Profile, nil
 }
 
+func journalPath(dir string) string {
+	return filepath.Join(dir, "acp.json")
+}
+
 func sessionJournal(stateDir string, meta schema.SessionMeta) (journal, error) {
 	dir, err := schema.SessionDir(stateDir, meta.ID)
 	if err != nil {
 		return journal{}, err
 	}
-	j, err := readJournal(stateDir, filepath.Join(dir, "acp.json"), meta.ID)
+	j, err := readJournal(stateDir, journalPath(dir), meta.ID)
 	if errors.Is(err, os.ErrNotExist) && meta.ACPHarness == "" {
 		return journal{}, nil
 	}
@@ -176,7 +180,7 @@ func Open(stateDir, threadID, profile, cwd string) (*Store, error) {
 	if !applied {
 		return nil, errors.New("ACP ownership lock unavailable")
 	}
-	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: filepath.Join(dir, "acp.json"), release: release}
+	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: journalPath(dir), release: release}
 	if err := s.open(stateDir, threadID, profile, cwd); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}

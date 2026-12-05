@@ -1,4 +1,4 @@
-import type { ACPPermission } from "@evener/appwire-client";
+import { type ACPPermission, errorText } from "@evener/appwire-client";
 import { useState } from "react";
 import { View } from "react-native";
 import { Button } from "../sheet/Grouped";
@@ -23,7 +23,7 @@ export function ACPPermissionDock({
 		try {
 			await decide(optionId);
 		} catch (err) {
-			setError(err instanceof Error ? err.message : String(err));
+			setError(errorText(err));
 			setSent(false);
 		}
 	}

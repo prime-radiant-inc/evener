@@ -26,6 +26,13 @@ func refuseACPArchiveMutation(entry hubcore.PastEntry) error {
 	return nil
 }
 
+func archivedCapabilities(foreignOwner bool) appwire.ThreadCapabilities {
+	if foreignOwner {
+		return savedACPCapabilities()
+	}
+	return pastThreadCapabilities()
+}
+
 func savedACPCapabilities() appwire.ThreadCapabilities {
 	return appwire.ThreadCapabilities{PageBefore: true}
 }

@@ -197,11 +197,11 @@ func relayGaveUpCapabilities(cfg hubcore.WebConfig, relayKey string, thread appw
 	if !strings.HasPrefix(relayKey, "local:") {
 		return nil
 	}
-	if thread.Evener.Harness != "" {
-		set := savedACPCapabilities()
+	foreignOwner := thread.Evener.Harness != ""
+	set := archivedCapabilities(foreignOwner)
+	if foreignOwner {
 		return &set
 	}
-	set := pastThreadCapabilities()
 	set.ForkFromTurn = applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn
 	set.VoiceArm = false
 	return &set
@@ -349,10 +349,7 @@ func stampStatusCapabilities(notification appwire.Notification, answers relayCap
 	if statusPresent && status.Type == appwire.ThreadStatusClosed {
 		// The one frame the daemon cannot describe: what a thread can still be
 		// asked to do once its daemon is gone is this hub's answer.
-		set := pastThreadCapabilities()
-		if answers.foreignOwner {
-			set = savedACPCapabilities()
-		}
+		set := archivedCapabilities(answers.foreignOwner)
 		encoded, err := json.Marshal(set)
 		if err != nil {
 			return notification

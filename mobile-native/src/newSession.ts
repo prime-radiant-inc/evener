@@ -103,6 +103,10 @@ interface Form {
 	retire(): void;
 }
 
+function emptyHarnessDiscovery(): Pick<Form, "harnesses" | "harnessError"> {
+	return { harnesses: [], harnessError: false };
+}
+
 export function creationHarnessUnavailable({ harness, harnesses, harnessError, images }: Form): boolean {
 	if (harness === "" || (harness === "evener" && harnessError && images.length === 0)) return false;
 	return !harnesses.some((candidate) => candidate.id === harness);
@@ -281,8 +285,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		},
 		source: LOCAL_HOST,
 		harness: "",
-		harnesses: [],
-		harnessError: false,
+		...emptyHarnessDiscovery(),
 		async loadHarnesses() {
 			const current = service;
 			if (!current) return;
@@ -365,8 +368,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			}
 			set({
 				movingHost: false,
-				harnesses: [],
-				harnessError: false,
+				...emptyHarnessDiscovery(),
 				projects: [],
 				models: [],
 				recentModels: [],
@@ -690,8 +692,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			set({
 				supportsStartIdempotency: targetSupportsIdempotency(host),
 				source: host,
-				harnesses: [],
-				harnessError: false,
+				...emptyHarnessDiscovery(),
 				hostNote: null,
 				movingHost: !!current,
 				projects: [],
@@ -728,7 +729,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				source: setup.host,
 				harness: setup.harness ?? "",
 				// Another host's recent projects are read below; the old host's go.
-				...(setup.host !== previous.source ? { projects: [], harnesses: [], harnessError: false } : {}),
+				...(setup.host !== previous.source ? { projects: [], ...emptyHarnessDiscovery() } : {}),
 				cwd: setup.cwd,
 				hostNote: null,
 				model: setup.model ? { provider: setup.model.provider, model: setup.model.model } : null,
@@ -780,7 +781,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		store.setState({
 			source: LOCAL_HOST,
 			harness: "",
-			...(store.getState().source !== LOCAL_HOST ? { harnesses: [], harnessError: false } : {}),
+			...(store.getState().source !== LOCAL_HOST ? emptyHarnessDiscovery() : {}),
 			supportsStartIdempotency: targetSupportsIdempotency(LOCAL_HOST),
 			hostNote: null,
 			cwd: "",
@@ -868,8 +869,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 					if (savedModel) pendingModelId = savedModel;
 					store.setState({
 						...fields,
-						harnesses: [],
-						harnessError: false,
+						...emptyHarnessDiscovery(),
 						manager: draft.manager ?? false,
 						...(savedModel ? { model: null } : {}),
 						...(savedEffort ? { reasoning: savedEffort } : {}),

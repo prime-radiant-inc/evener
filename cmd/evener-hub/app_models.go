@@ -76,7 +76,7 @@ func attachRecentModels(cfg hubcore.WebConfig, resp appwire.ModelListResponse) a
 
 func hubModelListInner(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ModelListParams) (appwire.ModelListResponse, error) {
 	harness := strings.TrimSpace(params.Harness)
-	if harness != "" && harness != "evener" && harness != "local" {
+	if foreignHarness(harness) {
 		source, sourceErr := sourceForModelHarness(sources, harness)
 		if sourceErr == nil {
 			sourceParams := params

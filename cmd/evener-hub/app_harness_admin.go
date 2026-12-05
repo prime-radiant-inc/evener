@@ -155,6 +155,20 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 	return result, appwire.InvalidParams("This harness action is unavailable. Refresh the inventory.")
 }
 
+// Re-read manual overrides and PATH after dispatch; never overwrite an installation.
+func installAvailableHarness(ctx context.Context, root, id string) error {
+	entries, err := acpprofile.Inventory(root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.ID == id && harnessActionAllowed(harnessEntry(entry), "install") {
+			return acpinstall.Install(ctx, root, id)
+		}
+	}
+	return appwire.InvalidParams("Installation is unavailable.")
+}
+
 func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.HarnessOperation) {
 	id := entry.ID
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -169,18 +183,7 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 	switch op.Action {
 	case "install":
 		stage("installing")
-		// Re-read manual overrides and PATH after dispatch; never overwrite an installation.
-		var entries []acpprofile.InventoryEntry
-		entries, err = acpprofile.Inventory(root)
-		if err == nil {
-			err = appwire.InvalidParams("Installation is unavailable.")
-			for _, e := range entries {
-				if e.ID == id && harnessActionAllowed(harnessEntry(e), "install") {
-					err = acpinstall.Install(ctx, root, id)
-					break
-				}
-			}
-		}
+		err = installAvailableHarness(ctx, root, id)
 		if err != nil {
 			break
 		}

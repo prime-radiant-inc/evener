@@ -40,8 +40,9 @@ function stageLabel(stage: string) {
   return Object.hasOwn(stages, stage) ? stages[stage] : "Setup";
 }
 function HarnessBody({ host, client }: { host: string; client: AppwireClientLike }) {
-  const [inventory, setInventory] = useState<Inventory | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  const [result, setResult] = useState<Inventory | "unavailable" | null>(null);
+  const unavailable = result === "unavailable";
+  const inventory = unavailable ? null : result;
   const [uncertain, setUncertain] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{
@@ -61,17 +62,15 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
     try {
       const reply = await hostRequest(client, host, "evener/harness/list", {});
       if (ticket !== seq.current) return;
-      setInventory(reply);
+      setResult(reply);
       setConfirm((current) => {
         if (!current || current.host !== reply.host || current.account !== reply.account) return null;
         const entry = reply.entries.find((row) => row.id === current.entry.id);
         return entry && JSON.stringify(entry) === JSON.stringify(current.entry) ? { ...current, entry } : null;
       });
-      setUnavailable(false);
     } catch {
       if (ticket !== seq.current) return;
-      setUnavailable(true);
-      setInventory(null);
+      setResult("unavailable");
     } finally {
       if (ticket === seq.current) reading.current = false;
     }
@@ -107,7 +106,7 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
     request.current = false;
     setBusy(false);
   }
-  const confirmed = inventory?.entries.find((entry) => entry === confirm?.entry);
+  const confirmed = confirm ? inventory?.entries.find((entry) => entry === confirm.entry) : undefined;
   return (
     <>
       <h2>External harnesses</h2>
