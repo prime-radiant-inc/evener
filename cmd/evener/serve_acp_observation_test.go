@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -71,6 +73,14 @@ func TestACPObservationPeer(t *testing.T) {
 			}
 			update(acp.UpdateAgentMessageText("echo:" + text))
 			result = acp.PromptResponse{StopReason: acp.StopReasonEndTurn}
+			if text == "final" {
+				send(map[string]any{"id": request.ID, "result": result})
+				testwait.Until(t, "release peer after confirmed answer", func() bool {
+					_, err := os.Stat("exit")
+					return err == nil
+				})
+				os.Exit(0)
+			}
 		default:
 			os.Exit(4)
 		}
@@ -78,18 +88,19 @@ func TestACPObservationPeer(t *testing.T) {
 	}
 }
 
-func TestServeACPWireConversationObservationProgress(t *testing.T) {
+func observationWorker(t *testing.T) (*acpWorker, acpprofile.Profile, string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
-	defer cancel()
+	t.Cleanup(cancel)
 	id, cwd, state := identifier.MustNewSessionID(), t.TempDir(), t.TempDir()
 	store, err := acpbridge.Open(state, id, "fixture", cwd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 	srv := server.NewServer(server.ServerConfig{ACPHarness: "fixture", StateDir: state})
-	defer srv.Close()
-	w := &acpWorker{ctx: ctx, id: id, store: store, srv: srv}
+	t.Cleanup(srv.Close)
+	w := &acpWorker{ctx: ctx, id: id, stateDir: state, store: store, srv: srv}
 	profile := acpprofile.Profile{ID: "fixture", Command: os.Args[0]}
 	w.turnObservation = profile.TurnObservation(state)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestACPObservationPeer$", "--", "observation-peer")
@@ -99,7 +110,13 @@ func TestServeACPWireConversationObservationProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.close()
+	t.Cleanup(w.close)
+	return w, profile, cwd
+}
+
+func TestServeACPWireConversationObservationProgress(t *testing.T) {
+	w, profile, _ := observationWorker(t)
+	store, state := w.store, w.stateDir
 	var lastText string
 	store.SetHistoryHooks(func(r transcript.Record) {
 		if r.Turn.Kind == schema.TurnAssistant {
@@ -130,5 +147,58 @@ func TestServeACPWireConversationObservationProgress(t *testing.T) {
 		if !ok || r.Status != acpbridge.StatusCompleted || r.TurnID != turn.Turn.ID || lastText != "echo:"+text {
 			t.Fatalf("prompt %s: receipt %+v, saved %d text bytes", text, r, len(lastText))
 		}
+	}
+}
+
+func TestACPConfirmedTurnOutlivesHarness(t *testing.T) {
+	w, _, cwd := observationWorker(t)
+	srv, store := w.srv, w.store
+	identity, err := server.PrepareAppIdentityForRef("local", w.id, "local:"+w.id, store.TranscriptPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := srv.TranscriptHistoryHooks(w.id)
+	store.SetHistoryHooks(hooks.Recorded, hooks.Published)
+	srv.ReplaceAppIdentity(identity.WithRecordedLength(store.RecordedLength()), nil)
+	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{Start: w.start, Interrupt: w.interrupt})
+	if !readServerThread(t, srv).Thread.Evener.Capabilities.Send {
+		t.Fatal("live harness cannot send")
+	}
+	r, _, err := store.Begin("key", "final", []byte("final"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &acpRun{id: r.TurnID, updates: newACPUpdates(r.TurnID, w.emit, store.Append), done: make(chan struct{})}
+	w.active = run
+	srv.SetProcessingTurn(run.id)
+	w.emit(events.New(events.ExecutionStartedData{TurnID: run.id}))
+	results, err := w.child.StartPrompt(w.ctx, "final")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := <-results
+	if result.Err != nil || result.Reason != acp.StopReasonEndTurn {
+		t.Fatalf("final response: %+v", result)
+	}
+	// Hold the confirmed result until the observer has handled process exit.
+	w.observeExit(w.child)
+	if err := os.WriteFile(filepath.Join(cwd, "exit"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.wg.Wait()
+	w.mu.Lock()
+	w.settleLocked(run, result)
+	w.mu.Unlock()
+	read := readServerThread(t, srv)
+	if !threadCarriesText(read, "echo:final") || len(read.Thread.Turns) != 1 || read.Thread.Turns[0].ID != run.id || read.Thread.Turns[0].Status != appwire.TurnStatusCompleted {
+		t.Fatalf("saved turn: %+v", read.Thread.Turns)
+	}
+	receipts, err := acpbridge.ReadMutationStatus(w.stateDir, schema.SessionMeta{ID: w.id, ACPHarness: "fixture"}, []string{"key"})
+	if err != nil || len(receipts) != 1 || receipts[0].TurnID != run.id || receipts[0].ClientMutationID != "key" || receipts[0].ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("saved receipt: %+v, %v", receipts, err)
+	}
+	caps := read.Thread.Evener.Capabilities
+	if caps.Send || caps.Interrupt || !caps.WindowRead || read.Thread.Status.Type != appwire.ThreadStatusSystemError || read.Thread.Evener.Failure == nil {
+		t.Fatalf("exited harness: status=%s controls=%+v failure=%+v", read.Thread.Status.Type, caps, read.Thread.Evener.Failure)
 	}
 }
