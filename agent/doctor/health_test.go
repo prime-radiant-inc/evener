@@ -739,6 +739,62 @@ func TestCallArgsEndTurn(t *testing.T) {
 	if callArgsEndTurn(json.RawMessage(`{"message":"waiting on job","next":"log_quietly_and_end_turn"}`)) {
 		t.Error("callArgsEndTurn(next=log_quietly_and_end_turn) = true, want false")
 	}
+	if callArgsEndTurn(json.RawMessage(`{"message":"Which db?","next":"send_and_await_answer"}`)) {
+		t.Error("callArgsEndTurn(next=send_and_await_answer) = true, want false")
+	}
+}
+
+func TestTranscriptHealth_AwaitAnswerNotificationWakeNotStale(t *testing.T) {
+	t.Parallel()
+	awaitState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_await_answer":true}`)
+	quietState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true}`)
+
+	awaitRes := healthToolResult("c-await", "communicate", `{"accepted":true,"await_answer":true,"next":"send_and_await_answer"}`, false)
+	awaitRes.ToolResult.ToolState = awaitState
+	quietRes := healthToolResult("c-quiet", "communicate", `{"accepted":true,"quiet":true,"next":"log_quietly_and_end_turn"}`, false)
+	quietRes.ToolResult.ToolState = quietState
+
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("deploy")}}),
+		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+			healthToolCall("c-await", "communicate", `{"message":"Which region?","next":"send_and_await_answer"}`),
+		}}),
+		schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{awaitRes}}),
+		steeringTurn("background job finished", events.SteeringKindNotification),
+		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+			healthToolCall("c-quiet", "communicate", `{"message":"still waiting on region","next":"log_quietly_and_end_turn"}`),
+		}}),
+		schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{quietRes}}),
+	}
+
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, "proj-await-health")
+	sid := "0351uS7IJIgwIWumd4RtmX"
+	writeSessionsFixtureSession(t, bucket, sid,
+		transcript.Header{CreatedAt: time.Unix(1, 0).UTC()},
+		turns,
+		schema.SessionMeta{TurnCount: len(turns)},
+		nil,
+		time.Unix(2, 0).UTC(),
+	)
+
+	h, err := TranscriptHealth(t.Context(), base, sid)
+	if err != nil {
+		t.Fatalf("TranscriptHealth: %v", err)
+	}
+	if h.StaleNotifications != 0 || h.UserCorrections != 0 {
+		t.Fatalf("post-await wake counted StaleNotifications=%d UserCorrections=%d, want 0, 0", h.StaleNotifications, h.UserCorrections)
+	}
+
+	// Unrecorded send_and_await_answer (argument fallback) is also unfinished work.
+	unrecorded := []transcript.Entry{
+		{Turn: schema.NewTurn(schema.TurnAssistant, llm.Message{Content: []llm.ContentPart{
+			healthToolCall("c-await", "communicate", `{"message":"Which region?","next":"send_and_await_answer"}`),
+		}})},
+	}
+	if got := finalEndTurnIndex(unrecorded, "communicate"); got != -1 {
+		t.Fatalf("finalEndTurnIndex(unrecorded send_and_await_answer) = %d, want -1", got)
+	}
 }
 
 // A steering turn with no recorded kind is counted under the unknown kind.

@@ -54,13 +54,7 @@ export interface SessionActivityCollectionState<Row> extends SessionActivityRead
   issues: readonly SessionActivityIssue[];
 }
 
-/** The shared thread metadata the activity runtime republishes, plus the
- * awaited-answer flag a live status frame carries. The flag is a turn-boundary
- * refresh of a snapshot field, so the store mirrors it beside the metadata it
- * already publishes; an absent flag (an older daemon, or a read that predates
- * one) means "no update", and consumers fall back to the row's own
- * awaiting_answer. */
-export type SessionActivityRuntime = ThreadSubscriptionMetadata & { readonly awaitingAnswer?: boolean };
+export type SessionActivityRuntime = ThreadSubscriptionMetadata;
 
 export interface SessionActivitySnapshot {
   ref: string;
@@ -190,7 +184,13 @@ export class SessionActivityStore {
   private generation = 0;
   private runtimeThreadId: string | null = null;
   private statusRevision = 0;
-  private statusUpdate: { revision: number; threadId: string; status: ThreadStatus } | null = null;
+  private statusUpdate: {
+    revision: number;
+    threadId: string;
+    status: ThreadStatus;
+    askPending?: boolean;
+    awaitingAnswer?: boolean;
+  } | null = null;
   /** The applied merge order per loaded delegate row: a frame is admitted over
    * it only by a strictly greater revision (the row itself carries the
    * independent latestActivityAt maximum). Keyed by the row's identity, because
@@ -847,7 +847,12 @@ export class SessionActivityStore {
     // read. A qualified live notification remains authoritative until its
     // connection or session identity retires, including on later summary polls.
     if (update && update.revision >= statusRevision && update.threadId === metadata.threadId)
-      return { ...metadata, status: update.status };
+      return {
+        ...metadata,
+        status: update.status,
+        ...(update.askPending === undefined ? {} : { askPending: update.askPending }),
+        ...(update.awaitingAnswer === undefined ? {} : { awaitingAnswer: update.awaitingAnswer }),
+      };
     return metadata;
   }
   private publishCollection(
@@ -1690,10 +1695,21 @@ export class SessionActivityStore {
         )
           return;
         this.statusRevision += 1;
+        const prior = this.statusUpdate?.threadId === notification.params.threadId ? this.statusUpdate : null;
         this.statusUpdate = {
           revision: this.statusRevision,
           threadId: notification.params.threadId,
           status: notification.params.status,
+          ...(notification.params.askPending !== undefined
+            ? { askPending: notification.params.askPending }
+            : prior?.askPending !== undefined
+              ? { askPending: prior.askPending }
+              : {}),
+          ...(notification.params.awaitingAnswer !== undefined
+            ? { awaitingAnswer: notification.params.awaitingAnswer }
+            : prior?.awaitingAnswer !== undefined
+              ? { awaitingAnswer: prior.awaitingAnswer }
+              : {}),
         };
         if (
           metadata &&
@@ -1704,10 +1720,10 @@ export class SessionActivityStore {
             runtime: this.seedEscalations({
               ...metadata,
               status: this.statusUpdate.status,
-              ...(notification.params.askPending === undefined ? {} : { askPending: notification.params.askPending }),
-              ...(notification.params.awaitingAnswer === undefined
+              ...(this.statusUpdate.askPending === undefined ? {} : { askPending: this.statusUpdate.askPending }),
+              ...(this.statusUpdate.awaitingAnswer === undefined
                 ? {}
-                : { awaitingAnswer: notification.params.awaitingAnswer }),
+                : { awaitingAnswer: this.statusUpdate.awaitingAnswer }),
             }),
           });
         return;

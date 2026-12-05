@@ -269,6 +269,18 @@ func (s *Session) awaitingAnswerTurnIDValue() string {
 	return s.awaitingAnswerTurnID
 }
 
+// awaitingAnswerOnlyTurnID returns the paused send_and_await_answer turn
+// identity when no ask_user question is pending. Notification wakes can resolve
+// a free-form awaited-answer pause, never a pending ask_user round.
+func (s *Session) awaitingAnswerOnlyTurnID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.awaitingAnswer || len(s.askPending) > 0 {
+		return ""
+	}
+	return s.awaitingAnswerTurnID
+}
+
 func appendAnswerTurnIDs(ids []string, more ...string) []string {
 	for _, id := range more {
 		if id != "" && !slices.Contains(ids, id) {

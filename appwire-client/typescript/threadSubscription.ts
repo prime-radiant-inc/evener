@@ -12,6 +12,8 @@ export interface ThreadSubscriptionMetadata {
   readonly status: ThreadStatus;
   /** A pending question is actionable attention even while the status rests. */
   readonly askPending?: boolean;
+  /** An accepted send_and_await_answer stop is actionable attention even while resting. */
+  readonly awaitingAnswer?: boolean;
   /** A pending sandbox escalation is actionable attention. */
   readonly approvalPending?: boolean;
   /** The escalations still pending, so multiple approvals clear one at a time. */
@@ -59,13 +61,15 @@ interface Membership {
   // snapshot and must not revert the shared status (issue #4878 PAR).
   statusRevision: number;
   statusThreadId: string;
-  // An askPending flag can arrive before the first read admits metadata. Keep
-  // the newest one, keyed by its thread, and apply it when that read lands.
-  pendingAsk?: { threadId: string; askPending: boolean; status: ThreadStatus };
-  // True while a live status frame's askPending is newer than snapshots. A
-  // resync or a replacement thread retires it so snapshots can seed the value;
-  // a status frame that explicitly carries askPending sets it again.
+  // askPending or awaitingAnswer flags can arrive before the first read admits
+  // metadata. Keep the newest ones, keyed by their thread, and apply them when
+  // that read lands.
+  pendingStatus?: { threadId: string; askPending?: boolean; awaitingAnswer?: boolean; status: ThreadStatus };
+  // True while a live status frame's flag is newer than snapshots. A resync or
+  // a replacement thread retires it so snapshots can seed the value; a status
+  // frame that explicitly carries the flag sets it again.
   askAuthoritative: boolean;
+  awaitingAnswerAuthoritative: boolean;
   // Reads started before the latest resync cannot admit their snapshots after
   // it; the recovery read is the one that gets to seed the retired answers.
   resyncRevision: number;
@@ -104,8 +108,9 @@ class ThreadSubscriptions {
         member.metadata = null;
         member.statusRevision = 0;
         member.statusThreadId = "";
-        member.pendingAsk = undefined;
+        member.pendingStatus = undefined;
         member.askAuthoritative = false;
+        member.awaitingAnswerAuthoritative = false;
         member.resyncRevision = 0;
         member.requestedEscalations.clear();
         member.resolvedEscalations.clear();
@@ -130,18 +135,33 @@ class ThreadSubscriptions {
   }
 
   private admitStatus(notification: Extract<AnyNotification, { method: "thread/status/changed" }>): void {
-    const { ref, threadId, status, askPending } = notification.params;
+    const { ref, threadId, status, askPending, awaitingAnswer } = notification.params;
     const direct = this.members.get(ref);
-    if (direct?.metadata) this.admitMemberStatus(direct, threadId, status, askPending);
-    else if (direct && askPending !== undefined) {
+    if (direct?.metadata) this.admitMemberStatus(direct, threadId, status, askPending, awaitingAnswer);
+    else if (direct && (askPending !== undefined || awaitingAnswer !== undefined)) {
       direct.statusRevision += 1;
       direct.statusThreadId = threadId;
-      direct.pendingAsk = { threadId, askPending, status: copyStatus(status) };
-      direct.askAuthoritative = true;
+      const prior = direct.pendingStatus?.threadId === threadId ? direct.pendingStatus : undefined;
+      direct.pendingStatus = {
+        threadId,
+        status: copyStatus(status),
+        ...(askPending !== undefined
+          ? { askPending }
+          : prior?.askPending !== undefined
+            ? { askPending: prior.askPending }
+            : {}),
+        ...(awaitingAnswer !== undefined
+          ? { awaitingAnswer }
+          : prior?.awaitingAnswer !== undefined
+            ? { awaitingAnswer: prior.awaitingAnswer }
+            : {}),
+      };
+      if (askPending !== undefined) direct.askAuthoritative = true;
+      if (awaitingAnswer !== undefined) direct.awaitingAnswerAuthoritative = true;
     }
     for (const member of this.members.values()) {
       if (member !== direct && member.metadata?.threadId === threadId)
-        this.admitMemberStatus(member, threadId, status, askPending);
+        this.admitMemberStatus(member, threadId, status, askPending, awaitingAnswer);
     }
   }
 
@@ -150,16 +170,19 @@ class ThreadSubscriptions {
     threadId: string,
     status: ThreadStatus,
     askPending: boolean | undefined,
+    awaitingAnswer: boolean | undefined,
   ): void {
     if (!member.metadata) return;
     member.statusRevision += 1;
     member.statusThreadId = threadId;
-    member.pendingAsk = undefined;
+    member.pendingStatus = undefined;
     if (askPending !== undefined) member.askAuthoritative = true;
+    if (awaitingAnswer !== undefined) member.awaitingAnswerAuthoritative = true;
     member.metadata = {
       ...member.metadata,
       status: copyStatus(status),
       ...(askPending === undefined ? {} : { askPending }),
+      ...(awaitingAnswer === undefined ? {} : { awaitingAnswer }),
     };
   }
 
@@ -205,8 +228,9 @@ class ThreadSubscriptions {
       // arriving after this resync overlays that read.
       member.requestedEscalations.clear();
       member.resolvedEscalations.clear();
-      member.pendingAsk = undefined;
+      member.pendingStatus = undefined;
       member.askAuthoritative = false;
+      member.awaitingAnswerAuthoritative = false;
       member.resyncRevision += 1;
     }
   }
@@ -226,8 +250,9 @@ class ThreadSubscriptions {
         metadata: null,
         statusRevision: 0,
         statusThreadId: "",
-        pendingAsk: undefined,
+        pendingStatus: undefined,
         askAuthoritative: false,
+        awaitingAnswerAuthoritative: false,
         resyncRevision: 0,
         requestedEscalations: new Set(),
         resolvedEscalations: new Set(),
@@ -365,20 +390,30 @@ class ThreadSubscriptions {
     // read's snapshot: keep it rather than letting the late read revert the
     // status a re-acquired store would see.
     const newer = member.statusRevision > readStatusRevision && member.statusThreadId === thread.id;
-    // The same rule protects the pending-question flag: a status frame that
-    // carried askPending (true or false) is newer than this read's snapshot.
-    // Once metadata has an explicit value, later snapshots cannot revert it;
-    // a fresh status frame is what changes the question state.
-    const pending = member.pendingAsk?.threadId === thread.id ? member.pendingAsk : undefined;
+    // The same rule protects the pending-question and awaiting-answer flags: a
+    // status frame that carried either flag (true or false) is newer than this
+    // read's snapshot. Once metadata has an explicit value, later snapshots
+    // cannot revert it; a fresh status frame is what changes the state.
+    const pending = member.pendingStatus?.threadId === thread.id ? member.pendingStatus : undefined;
     const earlyAsk = pending?.askPending;
-    member.pendingAsk = undefined;
-    if (member.metadata?.threadId !== thread.id && member.statusThreadId !== thread.id) member.askAuthoritative = false;
+    const earlyAwaitingAnswer = pending?.awaitingAnswer;
+    member.pendingStatus = undefined;
+    if (member.metadata?.threadId !== thread.id && member.statusThreadId !== thread.id) {
+      member.askAuthoritative = false;
+      member.awaitingAnswerAuthoritative = false;
+    }
     const askPending =
       earlyAsk !== undefined
         ? earlyAsk
         : member.askAuthoritative && member.metadata?.askPending !== undefined
           ? member.metadata.askPending
           : thread.evener?.askPending === true;
+    const awaitingAnswer =
+      earlyAwaitingAnswer !== undefined
+        ? earlyAwaitingAnswer
+        : member.awaitingAnswerAuthoritative && member.metadata?.awaitingAnswer !== undefined
+          ? member.metadata.awaitingAnswer
+          : thread.evener?.awaitingAnswer === true;
     // Seed from the snapshot, then overlay every escalation frame received
     // before this response. Keeping the frame facts also fences later stale
     // reads: a resolved id never comes back, and a requested id a snapshot
@@ -394,6 +429,7 @@ class ThreadSubscriptions {
       sessionId: thread.sessionId ?? thread.id,
       status: copyStatus((newer ? (member.metadata?.status ?? pending?.status) : undefined) ?? thread.status),
       askPending,
+      awaitingAnswer,
     };
     member.metadata =
       hadApprovals || member.pendingEscalations.size > 0 ? this.approvalMetadata(member, metadata) : metadata;

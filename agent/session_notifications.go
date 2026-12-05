@@ -108,7 +108,11 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 			_ = s.maybeAppendEnvironmentContext()
 		}
 		reminder = s.formatJobNotificationReminder(jobNotifs)
-		if err := errors.Join(s.appendSteeringTurnDurablyForOwner(reminder, events.SteeringKindNotification, turnID), sessionLifecycleFault(ctx, "append_notification")); err != nil {
+		var answerLinks []string
+		if awaitID := s.awaitingAnswerOnlyTurnID(); awaitID != "" && awaitID != turnID {
+			answerLinks = []string{awaitID}
+		}
+		if err := errors.Join(s.appendSteeringTurnDurablyWithAnswerLinks(reminder, events.SteeringKindNotification, turnID, answerLinks), sessionLifecycleFault(ctx, "append_notification")); err != nil {
 			s.requeueJobNotifications(jobNotifications(jobNotifs))
 			s.finishNotificationNoop()
 			return false

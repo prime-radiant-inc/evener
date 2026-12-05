@@ -397,6 +397,51 @@ func pairToolResults(entries []transcript.Entry) map[toolCallPosition]pairedTool
 	return results
 }
 
+// communicateResultAwaitsAnswer reports whether paired is an accepted
+// send_and_await_answer result. Such a reply ends the turn while leaving the
+// work unfinished pending the human partner's answer.
+func communicateResultAwaitsAnswer(paired pairedToolResult) bool {
+	result := paired.result
+	if result == nil || result.IsError {
+		return false
+	}
+	if state, ok := schema.DecodeCommunicateToolState(result.ToolState); ok {
+		if state.Accepted != nil && !*state.Accepted {
+			return false
+		}
+		if state.IsAwaitAnswer() {
+			return true
+		}
+		if state.Accepted != nil || state.EndTurn != nil || state.Quiet != nil {
+			return false
+		}
+	}
+	var raw []byte
+	switch content := result.Content.(type) {
+	case string:
+		raw = []byte(content)
+	case json.RawMessage:
+		raw = content
+	case map[string]any:
+		raw, _ = json.Marshal(content)
+	}
+	var legacy struct {
+		Accepted    *bool  `json:"accepted"`
+		AwaitAnswer *bool  `json:"await_answer"`
+		Next        string `json:"next"`
+	}
+	if json.Unmarshal(raw, &legacy) != nil {
+		return false
+	}
+	if legacy.Accepted != nil && !*legacy.Accepted {
+		return false
+	}
+	if legacy.AwaitAnswer != nil && *legacy.AwaitAnswer {
+		return true
+	}
+	return strings.TrimSpace(legacy.Next) == schema.CommunicateNextSendAndAwaitAnswer
+}
+
 // communicateResultEndTurn reports a visible reply's recorded end_turn. A
 // recorded verdict with no visible reply suppresses argument inference, as
 // does a pending Stop boundary until TurnCompletion or AcceptedReply settles it.
