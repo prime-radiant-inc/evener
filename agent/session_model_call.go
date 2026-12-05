@@ -1208,15 +1208,28 @@ func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages 
 	}
 	res := profile.Resolved()
 	dropImages := s.isNativeImageUnsupported(profile)
-	scope := s.toolResultMediaReplayScope(res, dropImages)
-	// Allocate the projected list only when a payload actually has to go: most
-	// turns carry no tool-result media at all, and this projection runs on every
-	// request, so a copy made up front is a whole message list paid for a walk
-	// that changes nothing (#6448). An unchanged list is handed straight back;
-	// nothing downstream writes its elements in place.
-	if !slices.ContainsFunc(messages, scope.dropsToolResultMediaFrom) {
+	// Check without allocating closures or a copied slice: most turns carry no
+	// tool-result media that drops (#6448). An unchanged list returns as-is.
+	needsCopy := false
+	for _, m := range messages {
+		for _, p := range m.Content {
+			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
+				continue
+			}
+			if dropsToolResultMediaForResolved(res, p.ToolResult.ImageMediaType, dropImages) ||
+				(llm.IsImageMediaType(p.ToolResult.ImageMediaType) && !llm.ToolResultImageEncodable(res.Protocol, p.ToolResult.ImageData, p.ToolResult.ImageMediaType)) {
+				needsCopy = true
+				break
+			}
+		}
+		if needsCopy {
+			break
+		}
+	}
+	if !needsCopy {
 		return messages
 	}
+	scope := s.toolResultMediaReplayScope(res, dropImages)
 	out := append([]llm.Message(nil), messages...)
 	for i := range out {
 		out[i] = scope.projectToolResultMedia(out[i])
