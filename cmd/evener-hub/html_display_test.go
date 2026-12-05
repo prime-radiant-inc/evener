@@ -130,3 +130,58 @@ func TestHTMLDisplayRemoteOwner(t *testing.T) {
 		t.Fatalf("mismatched remote response: %d", got)
 	}
 }
+
+func TestHTMLDisplayVersionsSurviveOwnerRebuild(t *testing.T) {
+	web, cwd, session := docServeTestServer(t)
+	root := sessionStateDir(t.Context(), web.cfg, session)
+	w, err := transcript.NewWriter(schema.SessionTranscriptPath(root, session), transcript.Header{SessionID: session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "chart.html"
+	sources := []string{"<style>svg{fill:blue}</style><svg></svg>", "<style>svg{fill:pink}</style><svg></svg>"}
+	var ids []string
+	for i, source := range sources {
+		if err := os.WriteFile(filepath.Join(cwd, path), []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		call := []string{"first", "second"}[i]
+		d, err := htmlapps.Publish(t.Context(), root, session, call, path, func(name string) (*os.File, error) { return os.Open(filepath.Join(cwd, name)) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := llm.ToolResultData{Name: "display_html", ToolCallID: call, ToolState: raw}
+		turn := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &result}}})
+		if _, err = w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, d.DisplayID)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(cwd, path)); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(cwd); err != nil {
+		t.Fatal(err)
+	}
+	cfg := web.cfg
+	cfg.Past = newRebuiltPastIndex(t, filepath.Join(filepath.Dir(root), "*"))
+	cfg.AuthToken = "snapshot-rebuild-test"
+	handler := NewWebServer(cfg).Handler()
+	for i, id := range ids {
+		req := httptest.NewRequest(http.MethodGet, "/api/html-displays/local:"+session+"/"+id, nil)
+		req.Host = cfg.HubAddr
+		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		if out.Code != http.StatusOK || out.Body.String() != sources[i] {
+			t.Fatalf("revision %d: status=%d body=%q", i, out.Code, out.Body.String())
+		}
+	}
+}
