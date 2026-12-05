@@ -171,7 +171,7 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 	case <-time.After(closeLimit / 2):
 	}
 	_ = output.Close()
-	s.shutdown()
+	// A peer exit ends admission, but does not invalidate a received reply.
 	close(s.done)
 }
 func (s *Session) Done() <-chan struct{} { return s.done }
@@ -200,6 +200,11 @@ func (s *Session) StartPrompt(ctx context.Context, text string) (<-chan PromptRe
 	}
 	if s.life.Err() != nil {
 		return nil, errors.New("ACP session is closing")
+	}
+	select {
+	case <-s.done:
+		return nil, errors.New("ACP harness exited")
+	default:
 	}
 	if s.turn != nil {
 		return nil, errors.New("ACP prompt already active")

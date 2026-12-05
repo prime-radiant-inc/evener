@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,6 +118,12 @@ func peer(mode string) int {
 				return 8
 			}
 			promptID = f.ID
+			if mode == "final-exit" {
+				response(promptID, `{"stopReason":"max_tokens"}`)
+				// Ensure the SDK hands off the reply before the peer exits.
+				_, _ = io.Copy(io.Discard, os.NewFile(3, "release-exit"))
+				return 0
+			}
 			if mode == "unsupported" {
 				fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":"unsupported","method":"fs/read_text_file","params":{"sessionId":%q,"path":%q}}`+"\n", sid, filepath.Join(cwd, "binding"))
 				continue
@@ -499,6 +506,50 @@ func TestStartPromptAdmitsBeforeReturning(t *testing.T) {
 		if r.Reason != acp.StopReasonCancelled || r.Err != nil {
 			t.Fatalf("%+v", r)
 		}
+	}
+}
+
+// Delay the caller's post-RPC cancellation check until the peer has been reaped.
+// A prompt goroutine can be descheduled here while the supervisor finishes.
+type afterExitContext struct {
+	context.Context
+	done    <-chan struct{}
+	release *os.File
+	checked atomic.Bool
+}
+
+func (c *afterExitContext) Err() error {
+	if c.checked.Swap(true) {
+		_ = c.release.Close()
+		select {
+		case <-c.done:
+		case <-c.Context.Done():
+		}
+	}
+	return c.Context.Err()
+}
+
+func TestPromptPreservesFinalReplyAfterExit(t *testing.T) {
+	c := command(t, "final-exit")
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	defer wr.Close()
+	c.ExtraFiles = []*os.File{rd}
+	ctx := deadline(t)
+	s, err := Open(ctx, c, c.Dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r, err := s.Prompt(&afterExitContext{Context: ctx, done: s.Done(), release: wr}, "question")
+	if err != nil || r != acp.StopReasonMaxTokens {
+		t.Fatalf("final reply: reason %q, err %v", r, err)
+	}
+	if _, err = s.StartPrompt(ctx, "question"); err == nil {
+		t.Fatal("admitted another prompt after exit")
 	}
 }
 
