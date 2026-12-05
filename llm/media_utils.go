@@ -20,6 +20,7 @@ import (
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // IsLocalPath reports whether s, after trimming surrounding whitespace, looks
@@ -179,6 +180,49 @@ func NormalizeImageForWire(data []byte, claimedMediaType string, accept func(for
 		return nil, "", &ConfigurationError{Message: refusalMessage, Cause: err}
 	}
 	return normalized, normalizedType, nil
+}
+
+// ToolResultImageEncodable reports whether a tool-result raster payload can be
+// wire-encoded for protocol without failing local image normalization. Direct
+// wire media types pass through unless their header exceeds
+// maxDecodedImagePixels (which Responses normalization rejects); non-wire
+// raster formats such as BMP and TIFF must pass NormalizeImageBlock.
+func ToolResultImageEncodable(protocol string, data []byte, claimedMediaType string) bool {
+	if len(data) == 0 {
+		return false
+	}
+	if protocol == registry.ProtocolOpenAIResponses {
+		if cfg, format, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+			if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodedImagePixels/cfg.Height {
+				return false
+			}
+			if format == "gif" {
+				if _, err := gif.DecodeAll(bytes.NewReader(data)); err != nil {
+					return false
+				}
+			}
+		}
+	}
+	if ImageBlockMediaType(claimedMediaType) != "" {
+		if protocol == registry.ProtocolGoogle && strings.EqualFold(strings.TrimSpace(claimedMediaType), "image/gif") {
+			_, _, err := NormalizeImage(data, func(f string) string {
+				if f == "gif" {
+					return ""
+				}
+				return ImageBlockMediaType(f)
+			})
+			return err == nil
+		}
+		return true
+	}
+	if protocol == registry.ProtocolGoogle {
+		switch strings.ToLower(strings.TrimSpace(claimedMediaType)) {
+		case "image/heic", "image/heif":
+			return true
+		}
+	}
+	_, _, err := NormalizeImageBlock(data)
+	return err == nil
 }
 
 // DataURI encodes data as a base64 data URI with the given MIME type. If

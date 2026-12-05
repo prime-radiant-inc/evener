@@ -379,7 +379,7 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 					path, _ = args["file_path"].(string)
 				}
 			}
-			if err := s.runVisionSideChannelForResult(ctx, path, r); err != nil {
+			if err := s.runVisionSideChannelForResult(ctx, path, r, false); err != nil {
 				return err
 			}
 		}

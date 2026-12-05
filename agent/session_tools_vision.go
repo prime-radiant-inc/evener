@@ -358,11 +358,11 @@ func (s *Session) isToolResultImageDescribed(callID string) bool {
 	return ok
 }
 
-// runVisionSideChannelForResult executes describeImageCall for one media-bearing
+// runVisionSideChannelForResult executes describeImageCallFor for one media-bearing
 // tool result and queues the resulting description or unavailable steering.
 // Shared between persistToolResults and native-image rejection recovery.
-func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string, r tool.ExecResult) error {
-	vision := s.describeImageCall(ctx, r)
+func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string, r tool.ExecResult, forRecovery bool) error {
+	vision := s.describeImageCallFor(ctx, r, forRecovery)
 	if vision.outcome == visionSideChannelOwnedTimeout || vision.outcome == visionSideChannelProviderFailure ||
 		vision.outcome == visionSideChannelUndeliverableDocument || vision.outcome == visionSideChannelUnsupportedImage {
 		s.markToolResultImageDescribed(r.CallID)
@@ -404,6 +404,10 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 }
 
 func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visionSideChannelResult {
+	return s.describeImageCallFor(ctx, r, false)
+}
+
+func (s *Session) describeImageCallFor(ctx context.Context, r tool.ExecResult, forRecovery bool) visionSideChannelResult {
 	if len(r.ImageData) == 0 {
 		return visionSideChannelResult{outcome: visionSideChannelSuccess}
 	}
@@ -444,9 +448,14 @@ func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visi
 	// so other protocols keep describing PDFs out of band. An explicitly
 	// configured vision model is a deliberate instruction to describe with
 	// that model and stays honored.
-	if visionSetting == "" && profile.Registry() == s.client.Registry() &&
-		sessionSeesToolResultMedia(profile, mt, sessionNativeImageUnsupported) {
-		return visionSideChannelResult{outcome: visionSideChannelSuccess}
+	if visionSetting == "" {
+		if forRecovery {
+			return visionSideChannelResult{outcome: visionSideChannelUnsupportedImage}
+		}
+		if profile.Registry() == s.client.Registry() &&
+			sessionSeesToolResultMedia(profile, mt, sessionNativeImageUnsupported) {
+			return visionSideChannelResult{outcome: visionSideChannelSuccess}
+		}
 	}
 
 	// Never loop a raster image back into a route whose provider already
@@ -531,7 +540,7 @@ func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) visi
 	resp, ranSessionModel, err := s.cheap.CompleteRouted(visionCtx, profile, routeProvider, routeModel, req)
 	if err != nil && !ranSessionModel && visionCtx.Err() == nil &&
 		sessionModelTakesRequestMedia(mediaPart, profile) &&
-		(!sessionNativeImageUnsupported || mediaPart.Kind != llm.ContentImage) {
+		((!forRecovery && !sessionNativeImageUnsupported) || mediaPart.Kind != llm.ContentImage) {
 		// The failed attempt never touched the session model — cheapmodel
 		// reroutes unservable routes and its own refusal fallback there, and
 		// both report it — the fixed deadline is not spent, and the session

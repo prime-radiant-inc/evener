@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -233,17 +237,23 @@ func TestNativeVisionTryOnce_RejectLatchesRecoversAndFreshOnModelSwitch(t *testi
 		withProfile(prof),
 		withDir(workDir),
 		withConfig(SessionConfig{
-			StateDir:       dir,
-			ResolveProfile: func(ref string) (*provider.Profile, error) { return provider.Resolve(r, ref) },
-			testOnly:       testConfig{skipGitSnapshot: true},
+			StateDir:              dir,
+			MaxToolRoundsPerInput: 2,
+			ResolveProfile:        func(ref string) (*provider.Profile, error) { return provider.Resolve(r, ref) },
+			testOnly:              testConfig{skipGitSnapshot: true},
 		}),
 	)
 
 	ctx := t.Context()
 
-	// Turn 1: tries image once -> 400 -> latches -> strips + steers unavailable -> retries -> succeeds.
-	if _, err := sess.ProcessInput(ctx, "read a.png", nil); err != nil {
+	// Turn 1: tries image once -> 400 -> latches -> strips + steers unavailable -> retries -> succeeds
+	// within the same round so MaxToolRoundsPerInput=2 is not exhausted by recovery.
+	reply1, err := sess.ProcessInput(ctx, "read a.png", nil)
+	if err != nil {
 		t.Fatalf("Turn 1 ProcessInput: %v", err)
+	}
+	if reply1 != "recovered turn 1" {
+		t.Fatalf("Turn 1 reply = %q, want recovered turn 1 (recovery must retry inside round 2 without tripping MaxToolRoundsPerInput)", reply1)
 	}
 	if got := rejectedModelImageCalls.Load(); got != 1 {
 		t.Fatalf("blind-unknown image calls after turn 1 = %d, want exactly 1 (must not loop into describeImageCall)", got)
@@ -702,5 +712,228 @@ func TestNativeVisionTryOnce_FallbackImageRejectLatchesFallbackNotPrimary(t *tes
 	}
 	if len(toolResultImages(fbReqs[1])) != 0 {
 		t.Fatal("retried fallback request still carried tool-result image bytes")
+	}
+	if len(fbReqs[1].Messages) <= len(fbReqs[0].Messages) {
+		t.Fatalf("retried fallback messages = %d, want > %d (unavailable steering notice must accompany stripped retry)", len(fbReqs[1].Messages), len(fbReqs[0].Messages))
+	}
+	sess.mu.Lock()
+	fallbackSteering := false
+	for _, turn := range sess.history {
+		if turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindImageDescription {
+			fallbackSteering = true
+			break
+		}
+	}
+	sess.mu.Unlock()
+	if !fallbackSteering {
+		t.Fatal("expected image-description unavailable steering turn when fallback rejects native image under automatic vision")
+	}
+	primaryCalls := 0
+	for _, req := range gwAdapter.Requests() {
+		if req.Model == "primary" {
+			primaryCalls++
+		}
+	}
+	if primaryCalls != 1 {
+		t.Fatalf("primary calls = %d, want 1 (recovery must not re-call unavailable primary)", primaryCalls)
+	}
+}
+
+func oversizedTIFFFixture(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	// Little-endian TIFF header + 2-entry IFD declaring a 5000x4000 (20 MP) raster.
+	buf.Write([]byte{'I', 'I', 42, 0})
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(8))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(2))
+	// Tag 256 (ImageWidth) = 5000, Tag 257 (ImageLength) = 4000.
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(256))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(4)) // LONG
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(5000))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(257))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(4)) // LONG
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(4000))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0)) // next IFD
+	data := buf.Bytes()
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || format != "tiff" || cfg.Width != 5000 || cfg.Height != 4000 {
+		t.Fatalf("oversizedTIFFFixture invalid: cfg=%+v format=%q err=%v", cfg, format, err)
+	}
+	return data
+}
+
+// TestNativeVisionTryOnce_UnencodableLegacyToolResultImageOmitted verifies that
+// resuming a session with an unencodable (>16 MP) legacy TIFF tool result on an
+// undeclared-modality Responses, Anthropic, or Google model omits the raster
+// payload cleanly instead of failing request assembly, while preserving the
+// transcript bytes on disk.
+func TestNativeVisionTryOnce_UnencodableLegacyToolResultImageOmitted(t *testing.T) {
+	t.Parallel()
+	bigTIFF := oversizedTIFFFixture(t)
+	cases := []struct {
+		name     string
+		provider registry.Provider
+		respBody func(t *testing.T) string
+	}{
+		{
+			name: "responses",
+			provider: registry.Provider{
+				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIResponses,
+				APIKey: "test", DefaultModel: "mystery-resp", InheritModels: new(false),
+				Transport: registry.Transport{
+					Auth:           registry.AuthBearer,
+					Endpoint:       "/responses",
+					StreamEndpoint: "/responses",
+				},
+				Models: map[string]registry.Model{"mystery-resp": {}},
+			},
+			respBody: func(t *testing.T) string {
+				completed := mustJSON(t, map[string]any{
+					"type": "response.completed",
+					"response": map[string]any{
+						"id": "resp_1", "status": "completed",
+						"output": []any{map[string]any{
+							"type": "message", "role": "assistant",
+							"content": []any{map[string]any{"type": "output_text", "text": "ok"}},
+						}},
+					},
+				})
+				return "event: response.completed\ndata: " + completed + "\n\n"
+			},
+		},
+		{
+			name: "anthropic",
+			provider: registry.Provider{
+				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolAnthropic,
+				APIKey: "test", DefaultModel: "mystery-anth", InheritModels: new(false),
+				Transport: registry.Transport{
+					Auth:           registry.AuthHeader,
+					AuthHeader:     "x-api-key",
+					Endpoint:       "/messages",
+					StreamEndpoint: "/messages",
+				},
+				Models: map[string]registry.Model{"mystery-anth": {}},
+			},
+			respBody: func(t *testing.T) string {
+				return strings.Join([]string{
+					`event: message_start`,
+					`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"mystery-anth","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}`,
+					``,
+					`event: content_block_start`,
+					`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+					``,
+					`event: content_block_delta`,
+					`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+					``,
+					`event: content_block_stop`,
+					`data: {"type":"content_block_stop","index":0}`,
+					``,
+					`event: message_delta`,
+					`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+					``,
+					`event: message_stop`,
+					`data: {"type":"message_stop"}`,
+					``,
+					``,
+				}, "\n")
+			},
+		},
+		{
+			name: "google",
+			provider: registry.Provider{
+				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolGoogle,
+				APIKey: "test", DefaultModel: "gemini-3-mystery", InheritModels: new(false),
+				Transport: registry.Transport{
+					Auth:           registry.AuthHeader,
+					AuthHeader:     "x-goog-api-key",
+					Endpoint:       "/interactions",
+					StreamEndpoint: "/interactions",
+				},
+				Models: map[string]registry.Model{"gemini-3-mystery": {}},
+			},
+			respBody: func(t *testing.T) string {
+				done := mustJSON(t, map[string]any{
+					"event_type": "interaction.completed",
+					"interaction": map[string]any{
+						"id": "int_1", "status": "completed",
+						"steps": []any{map[string]any{
+							"type":    "model_output",
+							"content": []any{map[string]any{"type": "text", "text": "ok"}},
+						}},
+					},
+				})
+				return "event: interaction.completed\ndata: " + done + "\n\ndata: [DONE]\n\n"
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotRequest atomic.Bool
+			var wireBody atomic.Value
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotRequest.Store(true)
+				b, _ := io.ReadAll(r.Body)
+				wireBody.Store(string(b))
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(tc.respBody(t)))
+			}))
+			t.Cleanup(srv.Close)
+
+			prov := tc.provider
+			prov.Transport.BaseURL = srv.URL
+			stateDir := t.TempDir()
+			client := registryClientAt(t, stateDir, map[string]registry.Provider{"gw": prov}, []string{"gw"})
+			prof := resolveClientProfile(t, client, "gw/"+prov.DefaultModel)
+			noRetry := llm.RetryPolicy{MaxRetries: 0}
+			sess := newSession(t,
+				withClient(client),
+				withProfile(prof),
+				withConfig(SessionConfig{StateDir: stateDir, LLMRetryPolicy: &noRetry}),
+			)
+			sess.appendTurn(schema.TurnAssistant, llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+					ID: "call_tiff", Name: "read_file", Type: "function", Arguments: json.RawMessage(`{}`),
+				}}},
+			})
+			sess.appendTurn(schema.TurnToolResults, llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "call_tiff", Name: "read_file", Content: "[image: scan.tiff]",
+					ImageData: bigTIFF, ImageMediaType: "image/tiff",
+				}}},
+			})
+
+			if _, err := sess.ProcessInput(t.Context(), "continue", nil); err != nil {
+				t.Fatalf("ProcessInput failed on legacy 20MP TIFF tool result: %v", err)
+			}
+			if !gotRequest.Load() {
+				t.Fatal("expected request to reach provider after omitting unencodable legacy TIFF")
+			}
+			body, _ := wireBody.Load().(string)
+			if !strings.Contains(body, "scan.tiff") || strings.Contains(body, "image/tiff") {
+				t.Fatalf("wire body must keep tool result text and omit unencodable image/tiff, got %q", body)
+			}
+			// Verify original transcript bytes stay intact.
+			sess.mu.Lock()
+			var preserved []byte
+			for _, turn := range sess.history {
+				if turn.Kind == schema.TurnToolResults {
+					for _, p := range turn.Message.Content {
+						if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.ToolCallID == "call_tiff" {
+							preserved = p.ToolResult.ImageData
+						}
+					}
+				}
+			}
+			sess.mu.Unlock()
+			if !bytes.Equal(preserved, bigTIFF) {
+				t.Fatalf("transcript ImageData len = %d, want preserved %d bytes", len(preserved), len(bigTIFF))
+			}
+		})
 	}
 }

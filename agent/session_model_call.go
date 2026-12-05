@@ -1034,11 +1034,7 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req, _ = llm.ApplyResponsesContinuationStoreOverride(req, plan.StoragePolicyLabel)
 		req.HistoryMode = llm.HistoryModeResponsesDelta
 		req.PreviousResponseID = strings.TrimSpace(candidate.Turn.ResponseID)
-		res := profile.Resolved()
-		dropImages := s.isNativeImageUnsupported(profile)
-		req.Messages = responsesContinuationDeltaMessages(req.Messages, candidate.Delta, func(mediaType string) bool {
-			return dropsToolResultMediaForResolved(res, mediaType, dropImages)
-		})
+		req.Messages = s.projectToolResultMediaFor(profile, responsesContinuationDeltaMessages(req.Messages, candidate.Delta, nil))
 		req.Continuation = &llm.ContinuationMetadata{
 			PreviousResponseIDHash:  candidate.Turn.ResponseIDHash,
 			AnchorTurnIndex:         candidate.TurnIndex,
@@ -1178,19 +1174,30 @@ func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dr
 	return !llm.RowSeesToolResultMedia(res, mediaType) || (dropImages && llm.IsImageMediaType(mediaType))
 }
 
+func toolResultMediaReplayScope(res registry.Resolved, dropImages, notesSelfEchoFiltered bool) replayScope {
+	return replayScope{
+		notesSelfEchoFiltered: notesSelfEchoFiltered,
+		dropsToolResultMedia: func(mediaType string) bool {
+			return dropsToolResultMediaForResolved(res, mediaType, dropImages)
+		},
+		dropsUnencodableToolResultImage: func(data []byte, mediaType string) bool {
+			return llm.IsImageMediaType(mediaType) && !llm.ToolResultImageEncodable(res.Protocol, data, mediaType)
+		},
+	}
+}
+
 // projectToolResultMediaFor returns messages with tool-result media bytes the
-// profile's row cannot see (or that this session latched unsupported) removed.
-// A fallback reuses the primary's built request, so it applies the fallback's
-// own delivery decision before dispatch and budgeting (#4217).
+// profile's row cannot see (or that this session latched unsupported, or that
+// cannot be wire-encoded) removed. A fallback reuses the primary's built
+// request, so it applies the fallback's own delivery decision before dispatch
+// and budgeting (#4217).
 func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages []llm.Message) []llm.Message {
 	if profile == nil {
 		return messages
 	}
 	res := profile.Resolved()
 	dropImages := s.isNativeImageUnsupported(profile)
-	scope := replayScope{dropsToolResultMedia: func(mediaType string) bool {
-		return dropsToolResultMediaForResolved(res, mediaType, dropImages)
-	}}
+	scope := toolResultMediaReplayScope(res, dropImages, false)
 	// Allocate the projected list only when a payload actually has to go: most
 	// turns carry no tool-result media at all, and this projection runs on every
 	// request, so a copy made up front is a whole message list paid for a walk
@@ -1394,13 +1401,6 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	// A document-stripped retry that still fails did not resolve the error, so
 	// its speculative suppression must not outlive it (#4465).
 	s.rollbackSpeculativeToolResultDocuments()
-	if retry, cancelErr := s.recoverUnsupportedNativeImages(ctx, err, req); retry || cancelErr != nil {
-		if cancelErr != nil {
-			s.settleInterruptedRound()
-			return false, cancelErr
-		}
-		return true, nil
-	}
 	// A provider that rejects a tool-result document fails the whole request.
 	// Omit those bytes and retry the round once (#4465); the transcript keeps
 	// them, and the warning says what happened. Only a rejection that names a
@@ -1738,7 +1738,7 @@ func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model s
 		if s.isToolResultImageDescribed(img.res.CallID) {
 			continue
 		}
-		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res); sideErr != nil {
+		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res, true); sideErr != nil {
 			return sideErr
 		}
 	}
@@ -2754,7 +2754,14 @@ type replayScope struct {
 	// request assembly never hands an image-blind model bytes it would reject
 	// or ignore (#4217); the result's text still reaches it.
 	dropsToolResultMedia func(mediaType string) bool
+	// dropsUnencodableToolResultImage reports whether a raster payload that the
+	// row would otherwise deliver cannot be wire-encoded (e.g. a legacy >16 MP
+	// TIFF). Such payloads are omitted on the outbound copy with a short note
+	// while the transcript keeps the original bytes intact.
+	dropsUnencodableToolResultImage func(data []byte, mediaType string) bool
 }
+
+const toolResultUnencodableImageOmissionNote = "[tool image omitted: unable to encode image for model request]"
 
 // active reports whether the scope enforces the N4 replay-provenance rules. An
 // empty protocol means "expand without filtering".
@@ -2766,11 +2773,15 @@ func (rs replayScope) dropsMedia(mediaType string) bool {
 	return rs.dropsToolResultMedia != nil && rs.dropsToolResultMedia(mediaType)
 }
 
+func (rs replayScope) dropsUnencodableImage(data []byte, mediaType string) bool {
+	return rs.dropsUnencodableToolResultImage != nil && rs.dropsUnencodableToolResultImage(data, mediaType)
+}
+
 // projectToolResultMedia returns msg with tool-result media bytes the target
-// cannot see removed; the result's text stays (#4217). It returns msg
-// unchanged when nothing drops.
+// cannot see or encode removed; the result's text stays (#4217). It returns
+// msg unchanged when nothing drops.
 func (rs replayScope) projectToolResultMedia(msg llm.Message) llm.Message {
-	if rs.dropsToolResultMedia == nil {
+	if rs.dropsToolResultMedia == nil && rs.dropsUnencodableToolResultImage == nil {
 		return msg
 	}
 	if !rs.dropsToolResultMediaFrom(msg) {
@@ -2779,11 +2790,23 @@ func (rs replayScope) projectToolResultMedia(msg llm.Message) llm.Message {
 	parts := make([]llm.ContentPart, len(msg.Content))
 	for i, p := range msg.Content {
 		parts[i] = p
-		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !rs.dropsMedia(p.ToolResult.ImageMediaType) {
+		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
+			continue
+		}
+		dropByCap := rs.dropsMedia(p.ToolResult.ImageMediaType)
+		dropUnencodable := !dropByCap && rs.dropsUnencodableImage(p.ToolResult.ImageData, p.ToolResult.ImageMediaType)
+		if !dropByCap && !dropUnencodable {
 			continue
 		}
 		tr := *p.ToolResult
 		tr.ImageData, tr.ImageMediaType = nil, ""
+		if dropUnencodable {
+			if content, ok := tr.Content.(string); ok && strings.TrimSpace(content) != "" {
+				tr.Content = strings.TrimRight(content, "\n") + "\n" + toolResultUnencodableImageOmissionNote
+			} else if tr.Content == nil || tr.Content == "" {
+				tr.Content = toolResultUnencodableImageOmissionNote
+			}
+		}
 		parts[i].ToolResult = &tr
 	}
 	msg.Content = parts
@@ -2791,15 +2814,16 @@ func (rs replayScope) projectToolResultMedia(msg llm.Message) llm.Message {
 }
 
 // dropsToolResultMediaFrom reports whether projectToolResultMedia would change
-// msg: it carries a tool-result media payload the target cannot see. It is the
-// same test the projection applies per part, so a caller deciding whether to
-// copy a whole message list and the projection itself cannot disagree.
+// msg: it carries a tool-result media payload the target cannot see or encode.
+// It is the same test the projection applies per part, so a caller deciding
+// whether to copy a whole message list and the projection itself cannot disagree.
 func (rs replayScope) dropsToolResultMediaFrom(msg llm.Message) bool {
-	if rs.dropsToolResultMedia == nil {
+	if rs.dropsToolResultMedia == nil && rs.dropsUnencodableToolResultImage == nil {
 		return false
 	}
 	for _, p := range msg.Content {
-		if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 && rs.dropsMedia(p.ToolResult.ImageMediaType) {
+		if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 &&
+			(rs.dropsMedia(p.ToolResult.ImageMediaType) || rs.dropsUnencodableImage(p.ToolResult.ImageData, p.ToolResult.ImageMediaType)) {
 			return true
 		}
 	}
