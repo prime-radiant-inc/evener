@@ -150,8 +150,12 @@ enum Attention {
     /// The rows of the needs_you section that are there for an approval: a
     /// hub that predates `approval_pending` promotes them without saying so,
     /// leaving their state active.
-    static func approvalRefs(_ needsYouSection: [NavigationSessionSummary]) -> Set<String> {
-        Set(needsYouSection.filter { !explained.contains($0.state) }.map(\.ref))
+    static func approvalRows(_ needsYouSection: [NavigationSessionSummary]) -> [String: NavigationSessionSummary] {
+        var requests: [String: NavigationSessionSummary] = [:]
+        for row in needsYouSection where boardState(row, approval: !explained.contains(row.state)) == .approval {
+            requests[row.ref] = row
+        }
+        return requests
     }
 
     /// The running subagents a row's tally shows: only a live root carries

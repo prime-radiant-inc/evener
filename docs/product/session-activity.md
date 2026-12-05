@@ -263,6 +263,11 @@ notification level all read it. A pending approval never masks a failure, a
 restart need, an ended or not-loaded session; the hub states the same rule in
 `hubapi.AttentionState`, and both run the cases in `testdata/attention`.
 
+On iPhone, Live and Needs You can arrive separately. When a Needs You row
+identifies a pending approval, its tool and target travel together into the
+Board card and alert for that session. A newer Live row that has resolved
+the approval, or a different session at the same ref, takes precedence.
+
 The rail's title card is the one navigation surface that also consumes the
 [session pulse meter](pulse-meter.md). While the card is open on a working row,
 the [rail activity hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)

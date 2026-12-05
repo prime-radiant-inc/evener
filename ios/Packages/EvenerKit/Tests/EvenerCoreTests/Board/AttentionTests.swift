@@ -183,7 +183,7 @@ import Testing
             row("c") { $0.state = "restartRequired" }, row("d") { $0.state = "errored" },
             row("e") { $0.state = "active" }, row("f") { $0.state = "idle" },
         ]
-        #expect(Attention.approvalRefs(section) == ["e", "f"])
+        #expect(Set(Attention.approvalRows(section).keys) == ["e", "f"])
     }
 
     // MARK: liveAttention.test.ts: bands
@@ -375,6 +375,34 @@ import Testing
         #expect(result.needsYou.count == 1)
         #expect(result.needsYou.first?.state == .approval)
         #expect(result.needsYou.first?.title == "live copy")
+    }
+
+    @Test func anImmediateAlertCarriesTheApprovalThatPromotedItsLiveRow() throws {
+        let working = row("local:worker") { $0.state = "active"; $0.updatedAt = at(1) }
+        var waiting = working
+        waiting.updatedAt = at(2)
+        waiting.approvalPending = true
+        waiting.approvalTool = "write_file"
+        waiting.approvalTarget = "/project/README.md"
+        var baseline = BoardAlertBaseline()
+        _ = baseline.update(bands([working]))
+        let alert = try #require(baseline.update(bands([working], [waiting])).first)
+        #expect(alert.state == .approval)
+        #expect(alert.approval == BoardApproval(tool: waiting.approvalTool, target: waiting.approvalTarget))
+
+        var resumed = working
+        resumed.updatedAt = at(3)
+        let afterResolution = bands([resumed], [waiting])
+        #expect(afterResolution.working.first?.ref == resumed.ref)
+        #expect(afterResolution.needsYou.isEmpty)
+        #expect(baseline.update(afterResolution).isEmpty)
+        #expect(!baseline.contains(alert))
+
+        var replacement = working
+        replacement.sessionId = "different-instance"
+        let reopened = bands([replacement], [waiting])
+        #expect(reopened.working.first?.summary.sessionId == replacement.sessionId)
+        #expect(reopened.needsYou.isEmpty)
     }
 
     @Test func liveKeepsUnavailableSessionsAndShowsBackgroundJobsAsWorking() {

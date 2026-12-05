@@ -94,7 +94,7 @@ public struct BoardBands: Hashable, Sendable {
 /// Turns the hub's rows into Board rows: the approvals the needs_you
 /// section implies, the seen state, and the activity read.
 struct BoardClassifier {
-    let approvals: Set<String>
+    private let approvals: [String: NavigationSessionSummary]
     let isSeen: (NavigationSessionSummary) -> Bool
     let movedSinceSeen: (NavigationSessionSummary) -> Bool
     /// A fresh activity read's entry for a ref, and how long ago it was read.
@@ -108,17 +108,34 @@ struct BoardClassifier {
         activity: @escaping (String) -> SessionActivity? = { _ in nil },
         sinceRead: Duration = .zero
     ) {
-        approvals = Attention.approvalRefs(needsYouSection)
+        approvals = Attention.approvalRows(needsYouSection)
         self.isSeen = isSeen
         self.movedSinceSeen = movedSinceSeen
         self.activity = activity
         self.sinceRead = sinceRead
     }
 
-    func row(_ summary: NavigationSessionSummary) -> BoardRow {
-        var state = Attention.boardState(summary, approval: approvals.contains(summary.ref))
+    /// Live and Needs You refresh independently. Use the request's tool and
+    /// target together, without letting an older request resurrect a resolved approval.
+    private func applySectionApproval(to summary: inout NavigationSessionSummary) -> Bool {
+        guard let request = approvals[summary.ref], request.sessionId == summary.sessionId else { return false }
+        let sourceDate = HubTimestamp.milliseconds(request.updatedAt)
+        let liveDate = HubTimestamp.milliseconds(summary.updatedAt)
+        if let sourceDate, let liveDate, sourceDate < liveDate { return false }
+        if !request.approvalTool.isEmpty || !request.approvalTarget.isEmpty,
+            (summary.approvalTool.isEmpty && summary.approvalTarget.isEmpty) || (sourceDate ?? 0) > (liveDate ?? 0) {
+            summary.approvalTool = request.approvalTool
+            summary.approvalTarget = request.approvalTarget
+        }
+        return true
+    }
+
+    func row(_ source: NavigationSessionSummary) -> BoardRow {
+        var summary = source
+        let sectionApproval = applySectionApproval(to: &summary)
+        var state = Attention.boardState(summary, approval: sectionApproval)
         if summary.runningJobCount > 0, state == .idle || state == .warning,
-            !summary.askPending, !summary.approvalPending, !summary.awaitingAnswer, !approvals.contains(summary.ref) {
+            !summary.askPending, !summary.approvalPending, !summary.awaitingAnswer, !sectionApproval {
             state = .working
         }
         let read = activity(summary.ref)
