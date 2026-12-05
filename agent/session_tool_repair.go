@@ -96,7 +96,7 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		res.PrevalErr = errText
 		return res
 	}
-	if errText := retiredResultToolShapeError(t.Definition.Name, resultToolName, args); errText != "" {
+	if errText := retiredResultToolShapeError(t.Definition.Name, resultToolName, t.Definition.Parameters, args); errText != "" {
 		res.PrevalErr = errText
 		return res
 	}
@@ -610,15 +610,23 @@ func retiredTaskListShapeError(toolName string, args map[string]any) string {
 
 // retiredResultToolShapeError prevents argument repair from silently dropping
 // the retired end_turn field (which would turn end_turn=false into send_and_end_turn).
-func retiredResultToolShapeError(toolName, resultToolName string, args map[string]any) string {
+func retiredResultToolShapeError(toolName, resultToolName string, parameters, args map[string]any) string {
 	if toolName != resultToolName {
 		return ""
 	}
 	if _, supplied := args["end_turn"]; !supplied {
 		return ""
 	}
-	return fmt.Sprintf("invalid_request: %s no longer takes end_turn; the call was not applied. Pass next=%q (default) to deliver and finish, next=%q for an update while keeping working, or next=%q with a brief wait/ack note to yield quietly.",
-		toolName, tool.CommunicateNextSendAndEndTurn, tool.CommunicateNextSendAndContinue, tool.CommunicateNextLogQuietlyAndEndTurn)
+	awaitClause := ""
+	if props, ok := parameters["properties"].(map[string]any); ok {
+		if nextProp, ok := props["next"].(map[string]any); ok {
+			if tool.SchemaEnumContains(nextProp["enum"], tool.CommunicateNextSendAndAwaitAnswer) {
+				awaitClause = fmt.Sprintf(", next=%q to stop and wait on your partner's answer", tool.CommunicateNextSendAndAwaitAnswer)
+			}
+		}
+	}
+	return fmt.Sprintf("invalid_request: %s no longer takes end_turn; the call was not applied. Pass next=%q (default) to deliver and finish%s, next=%q for an update while keeping working, or next=%q with a brief wait/ack note to yield quietly.",
+		toolName, tool.CommunicateNextSendAndEndTurn, awaitClause, tool.CommunicateNextSendAndContinue, tool.CommunicateNextLogQuietlyAndEndTurn)
 }
 
 // changeStrings encodes changes as "kind:field:detail" for the telemetry event.

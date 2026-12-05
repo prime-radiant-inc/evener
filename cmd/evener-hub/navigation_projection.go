@@ -1657,6 +1657,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		Rename:            p.projection.renameable(node.ID, ref.String()),
 		Live:              live,
 		AskPending:        node.AskPending,
+		AwaitingAnswer:    node.AwaitingAnswer,
 		ApprovalPending:   node.ApprovalPending,
 		ApprovalTool:      truncateNavigationBytes(node.ApprovalTool, maxNavigationIdentityBytes),
 		ApprovalTarget:    truncateNavigationRunes(node.ApprovalTarget, maxNavigationLabelRunes),

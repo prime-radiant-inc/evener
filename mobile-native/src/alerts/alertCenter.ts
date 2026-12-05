@@ -8,7 +8,14 @@
 import type { WhyLine } from "@evener/appwire-client/state/navigation";
 
 /** The Board states that put a session in Needs you (spec 13.2). */
-export type NeedsYouKind = "failed" | "question" | "needsYou" | "approval" | "warning" | "restartNeeded";
+export type NeedsYouKind =
+	| "failed"
+	| "question"
+	| "needsYou"
+	| "approval"
+	| "awaitingAnswer"
+	| "warning"
+	| "restartNeeded";
 
 export interface SessionAlert {
 	/** "started": a session you started opened while you were somewhere else
@@ -115,6 +122,7 @@ const NEEDS_YOU: Record<Alert["kind"], boolean> = {
 	question: true,
 	needsYou: true,
 	approval: true,
+	awaitingAnswer: true,
 	warning: true,
 	restartNeeded: true,
 	started: false,
@@ -341,7 +349,13 @@ export class AlertCenter {
 		if (alert.kind === "startFailed") return true;
 		const { failures, questions } = this.preferences;
 		if (alert.kind === "failed" && !failures) return false;
-		if ((alert.kind === "question" || alert.kind === "needsYou" || alert.kind === "approval") && !questions)
+		if (
+			(alert.kind === "question" ||
+				alert.kind === "needsYou" ||
+				alert.kind === "approval" ||
+				alert.kind === "awaitingAnswer") &&
+			!questions
+		)
 			return false;
 		// Nothing alerts about what is on screen: the session you're looking
 		// at, or a notice while the Board, which lists it, is up.

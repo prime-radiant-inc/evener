@@ -64,7 +64,7 @@ func TestHubSearchAnnotatesEndedSubagentWithItsParent(t *testing.T) {
 	if tl.Title != "Alpha root" || tl.State != "ended" || tl.Age != hubcore.AgeString(parentUpdated) {
 		t.Fatalf("topLevel=%+v, want the ended parent's title, state and age", tl)
 	}
-	if tl.AskPending || tl.ApprovalPending {
+	if tl.AskPending || tl.ApprovalPending || tl.AwaitingAnswer {
 		t.Fatalf("topLevel=%+v, want no pending flags on an ended parent", tl)
 	}
 }
@@ -96,6 +96,30 @@ func TestHubSearchAnnotatesSubagentOfALiveParent(t *testing.T) {
 	}
 	if tl.State != "active" || tl.Age != "now" {
 		t.Fatalf("topLevel=%+v, want the live state and now age", tl)
+	}
+}
+
+// A live parent waiting on the human's answer anchors its subagent's hit with
+// the wait, so the group's anchor renders the same needs-you mark its own
+// navigation row carries.
+func TestHubSearchAnchorCarriesTheAwaitingAnswerMark(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	parentID, childID := hubtest.SessionID(t), hubtest.SessionID(t)
+	resp := searchSubagentCase(t, []schema.SessionMeta{
+		{ID: parentID, UpdatedAt: now, Name: "Alpha root", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/alpha"}},
+		{ID: childID, UpdatedAt: now.Add(-time.Hour), Name: "delegate frobnitz", IsSubagent: true, ParentSessionID: parentID, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/alpha"}},
+	}, []hubcore.LiveEntry{{PID: 1, SessionID: parentID, WorkingDir: "/projects/alpha", Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true}}, "frobnitz", now)
+
+	tl := resp.Past[0].TopLevel
+	if tl == nil {
+		t.Fatalf("past[0].TopLevel=nil, want the live parent anchor")
+	}
+	if !tl.AwaitingAnswer {
+		t.Fatalf("topLevel=%+v, want the awaited-answer mark stamped", tl)
+	}
+	if tl.AskPending || tl.ApprovalPending {
+		t.Fatalf("topLevel=%+v, want no question or approval mark", tl)
 	}
 }
 

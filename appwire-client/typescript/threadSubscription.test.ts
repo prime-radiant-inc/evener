@@ -46,6 +46,7 @@ test("a status frame keeps shared metadata current across a closed and re-opened
     sessionId: "root-session",
     status: { type: "idle" },
     askPending: false,
+    awaitingAnswer: false,
   });
   reopened.release();
   transcript.release();
@@ -643,6 +644,59 @@ test("a read in flight across a resync cannot reseed stale ask metadata", async 
   lease.release();
 });
 
+test("awaitingAnswer hydrates from thread snapshots, tracks live status frames, and resets on resync", async () => {
+  const client = activityClient();
+  const awaitingSnap: ThreadReadResponse = {
+    thread: {
+      ...threadFixture().thread,
+      id: "wire-root",
+      sessionId: "root-session",
+      status: { type: "awaiting" },
+      evener: { ...threadFixture().thread.evener, awaitingAnswer: true },
+    },
+  };
+  const idleSnap: ThreadReadResponse = {
+    thread: {
+      ...awaitingSnap.thread,
+      status: { type: "idle" },
+      evener: { ...threadFixture().thread.evener, awaitingAnswer: false },
+    },
+  };
+  let response = awaitingSnap;
+  client.on("thread/read", () => response);
+  const lease = acquireThreadSubscription(client, activityRef);
+  await lease.ensure();
+  expect(lease.metadata?.()?.awaitingAnswer).toBe(true);
+
+  // Explicit false clear on a live status frame sticks across a stale snapshot.
+  client.emitNotification({
+    method: "thread/status/changed",
+    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" }, awaitingAnswer: false },
+  });
+  expect(lease.metadata?.()?.awaitingAnswer).toBe(false);
+  await lease.read({ includeTurns: true });
+  expect(lease.metadata?.()?.awaitingAnswer).toBe(false);
+
+  // Live true sticks across a stale false snapshot.
+  response = idleSnap;
+  client.emitNotification({
+    method: "thread/status/changed",
+    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, awaitingAnswer: true },
+  });
+  expect(lease.metadata?.()?.awaitingAnswer).toBe(true);
+  await lease.read({ includeTurns: true });
+  expect(lease.metadata?.()?.awaitingAnswer).toBe(true);
+
+  // Resync retires the live flag so the recovery read seeds fresh state.
+  client.emitNotification({
+    method: "evener/thread/resync",
+    params: { ref: activityRef, threadId: "wire-root" },
+  });
+  await lease.read({ includeTurns: true });
+  expect(lease.metadata?.()?.awaitingAnswer).toBe(false);
+  lease.release();
+});
+
 test("shared leases expose only admitted runtime metadata, including after a rich read", async () => {
   const client = activityClient(),
     removed = deferred<void>();
@@ -670,6 +724,7 @@ test("shared leases expose only admitted runtime metadata, including after a ric
     sessionId: "root-session",
     status: { type: "active", activeFlags: ["waitingOnTool"] },
     askPending: false,
+    awaitingAnswer: false,
   });
   expect(second.metadata?.()).toEqual(first.metadata?.());
   const rich: ThreadReadResponse = { thread: { ...response.thread, status: { type: "idle" } } };
@@ -680,6 +735,7 @@ test("shared leases expose only admitted runtime metadata, including after a ric
     sessionId: "root-session",
     status: { type: "idle" },
     askPending: false,
+    awaitingAnswer: false,
   });
   expect(client.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).toEqual([
     { ref: activityRef, includeTurns: false, subscribe: true, replaceSubscription: false },
@@ -707,6 +763,7 @@ test("metadata uses the thread identity when the resolved session id is absent",
     sessionId: "wire-only",
     status: { type: "idle" },
     askPending: false,
+    awaitingAnswer: false,
   });
   lease.release();
 });
@@ -739,6 +796,7 @@ test("disconnect clears metadata and fences a late rich read from the former gen
     sessionId: "replacement-session",
     status: { type: "idle" },
     askPending: false,
+    awaitingAnswer: false,
   });
   expect(callsTo(client, "thread/read")).toBe(3);
   lease.release();

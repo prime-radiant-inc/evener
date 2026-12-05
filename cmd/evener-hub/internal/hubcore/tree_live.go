@@ -140,6 +140,12 @@ func (lv *treeLive) askPendingFor(id string) bool {
 	return lv.liveMap[id].PendingAsk
 }
 
+// awaitingAnswerFor resolves the awaited-answer marker for a session ID from
+// the same live map, for the same reason askPendingFor does.
+func (lv *treeLive) awaitingAnswerFor(id string) bool {
+	return lv.liveMap[id].AwaitingAnswer
+}
+
 // approvalPendingFor resolves the pending-approval marker for a session ID
 // from the same live map, for the same reason askPendingFor does.
 func (lv *treeLive) approvalPendingFor(id string) bool {
@@ -312,6 +318,7 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 		Ref:             lv.liveRefMap[id],
 		State:           lv.stateFor(id),
 		AskPending:      lv.askPendingFor(id),
+		AwaitingAnswer:  lv.awaitingAnswerFor(id),
 		ApprovalPending: lv.approvalPendingFor(id),
 		ApprovalTool:    approval.Tool,
 		ApprovalTarget:  approval.DeniedPath,

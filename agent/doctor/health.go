@@ -324,7 +324,11 @@ func finalEndTurnIndex(entries []transcript.Entry, resultTool string) int {
 			if part.Kind != llm.ContentToolCall || part.ToolCall == nil || part.ToolCall.Name != resultTool {
 				continue
 			}
-			if endTurn, recorded := communicateResultEndTurn(results[toolCallPosition{i, j}]); recorded {
+			paired := results[toolCallPosition{i, j}]
+			if communicateResultAwaitsAnswer(paired) {
+				continue
+			}
+			if endTurn, recorded := communicateResultEndTurn(paired); recorded {
 				if endTurn != nil && *endTurn {
 					last = i
 				}
@@ -340,10 +344,20 @@ func finalEndTurnIndex(entries []transcript.Entry, resultTool string) int {
 }
 
 // callArgsEndTurn uses communicate's default for a valid object and refuses
-// to infer a boundary from malformed arguments.
+// to infer a completed-work boundary from malformed or send_and_await_answer
+// arguments.
 func callArgsEndTurn(rawArgs json.RawMessage) bool {
 	endTurn, _, ok := schema.CommunicateArgsOutcome(rawArgs)
-	return ok && endTurn
+	if !ok || !endTurn {
+		return false
+	}
+	var args struct {
+		Next string `json:"next"`
+	}
+	if json.Unmarshal(rawArgs, &args) == nil && strings.TrimSpace(args.Next) == schema.CommunicateNextSendAndAwaitAnswer {
+		return false
+	}
+	return true
 }
 
 // RenderHealth renders a HealthResult as a compact human table.

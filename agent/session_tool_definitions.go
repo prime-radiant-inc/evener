@@ -558,6 +558,9 @@ func (s *Session) rebuildToolDefsCache() {
 		}
 		if isResultToolDefinition(canonical, defs[i].Name, s.resultToolName()) {
 			defs[i] = tool.WithoutIntentParameter(defs[i])
+			if s.canAwaitAnswer() {
+				defs[i] = tool.WithCommunicateAwaitAnswer(defs[i])
+			}
 			if s.reportsToParent() {
 				defs[i] = tool.WithCommunicateDelegateUpdates(defs[i])
 			}

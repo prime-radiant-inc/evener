@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import {
   type AttentionClass,
@@ -25,10 +27,12 @@ test("a raw wire state classifies as its normalized twin", () => {
 const approval: AttentionFacts = { approvalPending: true };
 const ask: AttentionFacts = { askPending: true };
 const children: AttentionFacts = { runningChildren: true };
+const awaitingAnswer: AttentionFacts = { awaitingAnswer: true };
 
 test.each<[string, AttentionFacts, AttentionClass]>([
   ["errored", {}, "failed"],
   ["errored", { ...ask, ...approval, ...children }, "failed"],
+  ["errored", awaitingAnswer, "failed"],
   ["restartRequired", {}, "restartNeeded"],
   // A restart or an end outranks a pending approval and a question.
   ["restartRequired", approval, "restartNeeded"],
@@ -39,12 +43,24 @@ test.each<[string, AttentionFacts, AttentionClass]>([
   ["warning", {}, "warning"],
   ["warning", approval, "warning"],
   ["warning", ask, "warning"],
+  // A blocking warning outranks a live child.
+  ["warning", awaitingAnswer, "warning"],
+  ["warning", { ...awaitingAnswer, ...children }, "warning"],
   // Only a nonblocking warning yields to live child work.
   ["warning", children, "working"],
   ["warning", { ...approval, ...children }, "warning"],
   ["awaiting", ask, "question"],
   ["awaiting", { ...ask, ...approval }, "question"],
+  // A pending question outranks an awaited answer.
+  ["awaiting", { ...awaitingAnswer, ...ask }, "question"],
   ["awaiting", approval, "approval"],
+  ["awaiting", { ...awaitingAnswer, ...approval }, "approval"],
+  // An awaited answer blocks on a person like a question (#8280).
+  ["awaiting", awaitingAnswer, "awaitingAnswer"],
+  // Running children never demote an awaited answer out of Needs you.
+  ["awaiting", { ...awaitingAnswer, ...children }, "awaitingAnswer"],
+  ["active", awaitingAnswer, "working"],
+  ["idle", awaitingAnswer, "idle"],
   ["active", approval, "approval"],
   ["idle", approval, "approval"],
   // A question needs the session to be awaiting.
@@ -67,8 +83,40 @@ test.each<[string, AttentionFacts, AttentionClass]>([
 });
 
 test("the needs-you family is the classes someone has to look at", () => {
-  const family: AttentionClass[] = ["question", "approval", "warning", "restartNeeded"];
+  const family: AttentionClass[] = ["question", "approval", "awaitingAnswer", "warning", "restartNeeded"];
   const rest: AttentionClass[] = ["failed", "working", "idle", "shutDown"];
   expect(family.filter(attentionNeedsYou)).toEqual(family);
   expect(rest.filter(attentionNeedsYou)).toEqual([]);
+});
+
+// The hub's TestNeedsActionFixture reads this same fixture. needs_action and
+// needs_response are the hub's classification (hubapi.NeedsAction and
+// hubapi.NeedsResponse); attention_class is this client's display ladder,
+// including the child and reachability facts the hub never sees.
+const needsActionCases = JSON.parse(
+  readFileSync(fileURLToPath(new URL("../../testdata/attention/needs_action.json", import.meta.url).href), "utf8"),
+) as {
+  state: string;
+  ask_pending: boolean;
+  approval_pending: boolean;
+  awaiting_answer: boolean;
+  running_children: boolean;
+  offline: boolean;
+  attention_class: AttentionClass;
+}[];
+
+test("attentionState agrees with the hub's needs_action fixture", () => {
+  for (const c of needsActionCases) {
+    const facts: AttentionFacts = {
+      askPending: c.ask_pending,
+      approvalPending: c.approval_pending,
+      awaitingAnswer: c.awaiting_answer,
+      runningChildren: c.running_children,
+      offline: c.offline,
+    };
+    expect({ state: c.state, attention: attentionState(c.state, facts) }).toEqual({
+      state: c.state,
+      attention: c.attention_class,
+    });
+  }
 });

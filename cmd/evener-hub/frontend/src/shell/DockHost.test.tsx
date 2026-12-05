@@ -1100,6 +1100,7 @@ function fixtureThread(ref: string, overrides: Partial<ThreadModel> = {}): Threa
     model: "claude",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: null,

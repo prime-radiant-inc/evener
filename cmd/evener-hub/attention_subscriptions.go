@@ -147,7 +147,7 @@ func (b *attentionBroker) Publish(entries map[string]appwire.AttentionEntry, ide
 			switch {
 			case !existed || previous.RosterInstanceID != entry.RosterInstanceID:
 				kind = "new"
-			case entry.Level == "needs_you" && (previous.Level != entry.Level || previous.AskPending != entry.AskPending || previous.ApprovalPending != entry.ApprovalPending || previous.NeedsResponse != entry.NeedsResponse || previous.AskBootGeneration != entry.AskBootGeneration || previous.AskRevision != entry.AskRevision):
+			case entry.Level == "needs_you" && (previous.Level != entry.Level || previous.AskPending != entry.AskPending || previous.ApprovalPending != entry.ApprovalPending || previous.NeedsResponse != entry.NeedsResponse || previous.AwaitingAnswer != entry.AwaitingAnswer || previous.AskBootGeneration != entry.AskBootGeneration || previous.AskRevision != entry.AskRevision):
 				kind = "needs_you"
 			case entry.Level == "error" && previous.Level != entry.Level:
 				kind = "error"

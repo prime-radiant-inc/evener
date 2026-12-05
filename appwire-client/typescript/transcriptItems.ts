@@ -602,6 +602,7 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
     visionModel: thread.evener.visionModel ?? "",
     manager: thread.evener.manager ?? false,
     askPending: thread.evener.askPending ?? false,
+    awaitingAnswer: thread.evener.awaitingAnswer ?? false,
     // Go wire-nullable-array rule: omitempty absent means empty, not missing.
     pendingEscalations: thread.evener.pendingEscalations ?? [],
     activeTurnId: activeTurnIdFromThread(thread),

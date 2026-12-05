@@ -117,6 +117,26 @@ describe("session alerts (spec 13.3)", () => {
 		expect(away.alerts).toEqual([]);
 		expect(detectSessionAlerts(away.states, bands([asking]), none).alerts).toEqual([]);
 	});
+
+	it("alerts a turn that starts awaiting your reply, and retracts it when the wait ends", () => {
+		const offered: Alert[] = [];
+		const retracted: string[] = [];
+		const feed = new AlertFeed({ offer: (alert) => offered.push(alert), retract: (ref) => retracted.push(ref) });
+		feed.observeSessions(bands([row("a", { state: "active" })]), none);
+
+		const waiting = row("a", { state: "awaiting", awaiting_answer: true });
+		feed.observeSessions(bands([waiting]), none);
+		expect(
+			offered.map((alert) => (alert.kind === "awaitingAnswer" ? { kind: alert.kind, ref: alert.ref } : alert.kind)),
+		).toEqual([{ kind: "awaitingAnswer", ref: "a" }]);
+		expect(retracted).toEqual([]);
+
+		// Answering elsewhere resumes the turn; a later idle read retracts the
+		// alert that waited for the reply.
+		feed.observeSessions(bands([row("a", { state: "idle" })]), none);
+		expect(retracted).toEqual(["a"]);
+		expect(offered).toHaveLength(1);
+	});
 });
 
 describe("Warning alerts while children run", () => {
@@ -202,6 +222,29 @@ describe("Warning alerts while children run", () => {
 		expect(
 			detectSessionAlerts(back.states, bands([settled], [settled]), none).alerts.map((alert) => alert.kind),
 		).toEqual(["warning"]);
+	});
+
+	it("does not re-alert an awaitingAnswer session across a quiet background wake, and alerts again after clearing", () => {
+		const start = detectSessionAlerts(null, bands([row("a", { state: "active" })]), none).states;
+		const awaitingRow = row("a", { state: "awaiting", awaiting_answer: true });
+		const first = detectSessionAlerts(start, bands([awaitingRow], [awaitingRow]), none);
+		expect(first.alerts.map((alert) => alert.kind)).toEqual(["awaitingAnswer"]);
+
+		// Background wake runs as active while awaiting_answer stays true.
+		const wokenRow = row("a", { state: "active", awaiting_answer: true });
+		const working = detectSessionAlerts(first.states, bands([wokenRow]), none);
+		expect(working.alerts).toEqual([]);
+		expect(working.resolved).toEqual([]);
+
+		// Quiet yield returns to awaiting for the same unanswered request: no repeat alert.
+		const returned = detectSessionAlerts(working.states, bands([awaitingRow], [awaitingRow]), none);
+		expect(returned.alerts).toEqual([]);
+
+		// Clearing awaiting_answer resolves the alert so a later wait alerts again.
+		const cleared = detectSessionAlerts(returned.states, bands([row("a", { state: "idle" })]), none);
+		expect(cleared.resolved).toEqual(["a"]);
+		const second = detectSessionAlerts(cleared.states, bands([awaitingRow], [awaitingRow]), none);
+		expect(second.alerts.map((alert) => alert.kind)).toEqual(["awaitingAnswer"]);
 	});
 });
 

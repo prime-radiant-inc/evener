@@ -92,6 +92,7 @@ const REQUIRED_THREAD_MODEL_KEYS: Record<RequiredKeysOf<ThreadModel>, true> = {
   model: true,
   visionModel: true,
   askPending: true,
+  awaitingAnswer: true,
   pendingEscalations: true,
   turns: true,
   queue: true,

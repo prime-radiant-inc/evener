@@ -216,6 +216,10 @@ func (l liveThreadEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestion
 	return l.session().PendingAskSnapshot()
 }
 
+func (l liveThreadEnvelopeSource) AwaitingAnswer() bool {
+	return l.session().AwaitingAnswer()
+}
+
 func (l liveThreadEnvelopeSource) RestingFailure() *appwire.ThreadFailure {
 	return l.session().RestingFailure()
 }

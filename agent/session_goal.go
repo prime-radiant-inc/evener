@@ -65,6 +65,17 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	inTurn := s.goalInTurn
 	kick := s.kickFunc
 	pendingAsk := len(s.askPending) > 0
+	// An explicit objective is the partner's direction: it answers a
+	// send_and_await_answer pause, so clear that marker and the state it
+	// published. A pending ask_user question (including an unparseable
+	// restored ask round resting SessionAwaiting without awaitingAnswer)
+	// stays untouched.
+	if !pendingAsk && s.awaitingAnswer {
+		s.clearAwaitingAnswerLocked()
+		if s.state == SessionAwaiting {
+			s.setStateIfOpenLocked(SessionIdle)
+		}
+	}
 	// A fresh objective never waited on the old goal's dependents: void any
 	// pending hold so the settle cannot suppress this goal's kick with it.
 	s.goalDependentsHeld = false
@@ -370,15 +381,16 @@ func (s *Session) reportGoalEnded() {
 // The kick is issued outside the lock. Mutually exclusive on s.mu with
 // SetGoal's "set goal + read flag", so the goal is kicked exactly once.
 //
-// Arm, don't kick, while a question is pending (spec §5.3): goalInTurn still
-// clears — the turn genuinely finished — but the prompt is computed only when
-// the pending-ask set is empty (len(s.askPending) == 0, read directly under
-// the held lock — not via askPendingCount()/HasPendingAsk(), which self-lock
-// s.mu and would deadlock here), so an active goal is left armed in the store
-// instead of being kicked past the user's unanswered ask. The normal resume
-// fold (armGoalContinuation's non-continuation branch, folded at the reply
-// turn's own drain tail) picks it up once the reply resolves it. This method
-// reports whether it kicked a goal continuation.
+// Arm, don't kick, while a question is pending or a send_and_await_answer
+// reply waits on the partner (spec §5.3): goalInTurn still clears — the turn
+// genuinely finished — but the prompt is computed only when the pending-ask
+// set is empty (len(s.askPending) == 0, read directly under the held lock —
+// not via askPendingCount()/HasPendingAsk(), which self-lock s.mu and would
+// deadlock here) and s.awaitingAnswer is false, so an active goal is left
+// armed in the store instead of being kicked past the human it waits on. The
+// normal resume fold (armGoalContinuation's non-continuation branch, folded at
+// the reply turn's own drain tail) picks it up once the reply resolves it.
+// This method reports whether it kicked a goal continuation.
 func (s *Session) settleGoalOnIdle() bool {
 	// Probe the hold flag first so the delegate-tree snapshot is paid only when
 	// a hold actually stands. The flag can only transition true→false between
@@ -395,6 +407,10 @@ func (s *Session) settleGoalOnIdle() bool {
 	s.goalInTurn = false
 	kick := s.kickFunc
 	pendingAsk := len(s.askPending) > 0
+	// The same pause that suppresses an autonomous continuation for a pending
+	// question suppresses it for a send_and_await_answer reply: the model must
+	// not be driven past the partner it is waiting on.
+	awaiting := s.awaitingAnswer
 	// Consume a pending dependents hold: suppress the kick only while the
 	// dependents the gate waited on still pend. Recomputed now (not trusted
 	// from the gate's read) so a stale hold — the last delegate terminated and
@@ -407,7 +423,7 @@ func (s *Session) settleGoalOnIdle() bool {
 	// carrier the next external wake runs kicks it.
 	parked := s.steeringParked && s.hasPendingUserSteeringLocked()
 	var prompt string
-	if kick != nil && !pendingAsk && !parked && (!held || !wakePending) {
+	if kick != nil && !pendingAsk && !awaiting && !parked && (!held || !wakePending) {
 		if snap, ok := s.getOrCreateGoalStore().Snapshot(); ok && snap.Status == goal.StatusActive {
 			prompt = goal.Render(snap.Objective)
 		}
@@ -445,6 +461,12 @@ func (s *Session) terminateGoalOnError(ctx context.Context, err error) {
 		// genuine turn failure: leave the goal active so it resumes on the next load
 		// rather than being permanently blocked. This only matters now that A4
 		// persists terminal transitions (/par B3, surfaced once blocks are saved).
+		return
+	}
+	if s.AwaitingAnswer() {
+		// The goal is paused waiting on the partner's free-form answer; a
+		// failing background wake publishes its own failure without blocking
+		// the paused goal so answering resumes it.
 		return
 	}
 	if _, changed := s.setGoalTerminal(goal.StatusBlocked, err.Error()); changed {

@@ -685,6 +685,7 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 	s.mu.Lock()
 	quiet := s.quietBoundaryLocked()
 	delivered := s.comm.hasAccepted() && !quiet
+	awaitAnswer := delivered && s.comm.awaitAnswer
 	if delivered {
 		text = s.comm.reply
 	}
@@ -698,9 +699,9 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 		return false, "", nil
 	}
 	boundaryState := SessionIdle
-	if askedThisRound {
+	if askedThisRound || awaitAnswer {
 		boundaryState = SessionAwaiting
-	} else if !quiet && s.hookRunner != nil {
+	} else if !quiet && !awaitAnswer && s.hookRunner != nil {
 		// Stop hooks (communicate-only boundary; not consulted at an ask
 		// boundary — spec §5.1/§5.5).
 		stopResult := s.runReplyStopHook(ctx, text)
@@ -725,7 +726,7 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 			s.mu.Lock()
 			s.stopHookReplacedReply = true
 			s.mu.Unlock()
-			return s.finishReplyBoundary(ctx, boundaryState, delivered, text, &text)
+			return s.finishReplyBoundaryAwait(ctx, boundaryState, delivered, text, &text, awaitAnswer)
 		}
 		if stopResult.Blocked {
 			// Don't finish — keep looping. The next Stop dispatch in this turn
@@ -735,10 +736,14 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 			return false, "", nil
 		}
 	}
-	return s.finishReplyBoundary(ctx, boundaryState, delivered, text, nil)
+	return s.finishReplyBoundaryAwait(ctx, boundaryState, delivered, text, nil, awaitAnswer)
 }
 
 func (s *Session) finishReplyBoundary(ctx context.Context, state SessionState, delivered bool, text string, replacement *string) (bool, string, error) {
+	return s.finishReplyBoundaryAwait(ctx, state, delivered, text, replacement, false)
+}
+
+func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionState, delivered bool, text string, replacement *string, awaitAnswer bool) (bool, string, error) {
 	var settlePending bool
 	var quiet bool
 	if delivered {
@@ -746,6 +751,14 @@ func (s *Session) finishReplyBoundary(ctx context.Context, state SessionState, d
 	} else {
 		s.mu.Lock()
 		quiet = s.quietBoundaryLocked()
+		s.mu.Unlock()
+	}
+	if delivered {
+		// Mark or clear the answer pause before the state transition publishes
+		// it, so a boundary observer never sees SessionAwaiting without the
+		// marker (or the reverse).
+		s.mu.Lock()
+		s.applyAwaitingAnswerLocked(awaitAnswer, s.execution.turnID)
 		s.mu.Unlock()
 	}
 	if settlePending {

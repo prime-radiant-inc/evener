@@ -75,6 +75,20 @@ function onNavigationAttention(): void {
   for (const changed of state.attention.changed) {
     const level = changed.level === "error" || changed.level === "needs_you" ? changed.level : null;
     if (!level) {
+      // A background wake runs as working while the same awaitingAnswer wait
+      // stays open. Keep a clean wait baseline (clearing any resolved approval
+      // or structured ask) so detectFires stays quiet on a quiet-yield return
+      // while firing on any new approval, ask, or failure during the wake.
+      const prior = next.get(changed.threadId);
+      if (changed.awaitingAnswer === true && prior?.awaitingAnswer === true) {
+        next.set(changed.threadId, {
+          ...prior,
+          level: "needs_you",
+          approvalPending: false,
+          askPending: false,
+        });
+        continue;
+      }
       next.delete(changed.threadId);
       continue;
     }
@@ -85,6 +99,7 @@ function onNavigationAttention(): void {
       askPending: changed.askPending === true,
       approvalPending: changed.approvalPending === true,
       needsResponse: changed.needsResponse === true,
+      awaitingAnswer: changed.awaitingAnswer === true,
     });
   }
   if (prevNavigationAttention === null) {

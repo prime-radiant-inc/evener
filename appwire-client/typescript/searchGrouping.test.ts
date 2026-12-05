@@ -13,10 +13,21 @@ function pastRow(id: string, title = id): SearchResult {
 
 /** A matching subagent row naming its top-level session, as the hub
  * annotates past results (SearchResult.topLevel). */
-function childOf(parent: { id: string; title: string; state: string; age: string }, id: string): SearchResult {
+function childOf(
+  parent: { id: string; title: string; state: string; age: string },
+  id: string,
+  marks: { askPending?: boolean; approvalPending?: boolean; awaitingAnswer?: boolean } = {},
+): SearchResult {
   return {
     ...pastRow(id),
-    topLevel: { id: parent.id, ref: `local:${parent.id}`, title: parent.title, state: parent.state, age: parent.age },
+    topLevel: {
+      id: parent.id,
+      ref: `local:${parent.id}`,
+      title: parent.title,
+      state: parent.state,
+      age: parent.age,
+      ...marks,
+    },
   };
 }
 
@@ -81,6 +92,17 @@ describe("groupSearchResults", () => {
     expect(anchor?.result.state).toBe("active");
     expect(anchor?.result.age).toBe("now");
     expect(nested?.nested).toBe(true);
+  });
+
+  it("carries an awaited answer onto the synthesized anchor", () => {
+    const child = childOf({ id: "waiting", title: "Waiting root", state: "awaiting", age: "now" }, "sub", {
+      awaitingAnswer: true,
+    });
+    const grouped = groupSearchResults([], [child]);
+
+    expect(grouped.past[0]?.indirect).toBe(true);
+    expect(grouped.past[0]?.result.awaitingAnswer).toBe(true);
+    expect(grouped.past[1]?.result.ref).toBe(child.ref);
   });
 
   it("nests past children under a matched live anchor in the live section, keeping them out of past", () => {

@@ -22,6 +22,7 @@ function makeModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
     model: "claude-3-7-sonnet",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: null,
