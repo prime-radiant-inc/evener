@@ -1,3 +1,4 @@
+import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import SwiftUI
@@ -286,8 +287,11 @@ private struct ApprovalCard: View {
 
     var body: some View {
         let row = card.row
+        let request = card.approval
         CardSurface(row: row, open: open) {
-            if let approval = row.approval {
+            if let request {
+                ApprovalDetail(words: ApprovalWords(request))
+            } else if let approval = row.approval {
                 VStack(alignment: .leading, spacing: 6) {
                     Group {
                         if approval.tool.isEmpty {
@@ -310,44 +314,44 @@ private struct ApprovalCard: View {
                 CardReason(row: row)
             }
         } actions: {
-            VStack(alignment: .leading, spacing: 8) {
-                BoardAdaptiveRow {
-                    Button {
-                        decide(approve: false)
-                    } label: {
-                        Text("Deny", comment: "Button that denies an approval.")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.quiet)
-                    .accessibilityIdentifier("board.card.deny")
-                    Button {
-                        decide(approve: true)
-                    } label: {
-                        Text("Allow", comment: "Button that allows an approval.")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.ink)
-                    .accessibilityIdentifier("board.card.allow")
+            if let request { actions(for: request) }
+        }
+    }
+
+    private func actions(for request: SandboxEscalationRequested) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            BoardAdaptiveRow {
+                Button {
+                    decide(request, approve: false)
+                } label: {
+                    Text("Deny", comment: "Button that denies an approval.")
+                        .frame(maxWidth: .infinity)
                 }
-                .disabled(!card.isAnswerable)
-                if card.scope?.approvals.unconfirmed == true {
-                    Text(
-                        "The hub didn't confirm that. Allow or deny again.",
-                        comment: "Shown under Allow and Deny when the last decision's outcome is unknown.")
-                        .textStyle(.caption)
-                        .foregroundStyle(Theme.inkSecondary)
+                .buttonStyle(.quiet)
+                .accessibilityIdentifier("board.card.deny")
+                Button {
+                    decide(request, approve: true)
+                } label: {
+                    Text("Allow", comment: "Button that allows an approval.")
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.ink)
+                .accessibilityIdentifier("board.card.allow")
+            }
+            .disabled(!card.isAnswerable)
+            if card.scope?.approvals.unconfirmed == true {
+                Text(
+                    "The hub didn't confirm that. Allow or deny again.",
+                    comment: "Shown under Allow and Deny when the last decision's outcome is unknown.")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
             }
         }
     }
 
-    private func decide(approve: Bool) {
-        guard let approvals = card.scope?.approvals, let asked = card.approval else { return }
+    private func decide(_ request: SandboxEscalationRequested, approve: Bool) {
         Task {
-            await card.resolve(approve: approve)
-            // Resolved once the hub took the decision, which is when the
-            // approval stops being one of the session's pending ones.
-            if !approvals.pending.contains(where: { $0.escalationId == asked.escalationId }) { resolved() }
+            if await card.resolve(request, approve: approve) { resolved() }
         }
     }
 }

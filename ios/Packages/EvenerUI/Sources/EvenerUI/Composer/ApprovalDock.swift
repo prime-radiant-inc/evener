@@ -117,7 +117,7 @@ private struct ApprovalCard: View {
 }
 
 /// What the approval is for, as one block VoiceOver reads in one go.
-private struct ApprovalDetail: View {
+struct ApprovalDetail: View {
     let words: ApprovalWords
 
     var body: some View {

@@ -114,10 +114,13 @@ public final class NeedsYouCard: Identifiable {
         scope?.approvals.pending.first
     }
 
-    /// Allows or denies the approval on show.
-    public func resolve(approve: Bool) async {
-        guard let scope, let approval else { return }
-        await scope.approvals.resolve(approval, approve: approve)
+    /// Decides the displayed request while it is still at the front of this card.
+    /// Returns whether it left the session's pending requests.
+    @discardableResult
+    public func resolve(_ displayed: SandboxEscalationRequested, approve: Bool) async -> Bool {
+        guard let approvals = scope?.approvals, approvals.pending.first == displayed else { return false }
+        await approvals.resolve(displayed, approve: approve)
+        return !approvals.pending.contains { $0.escalationId == displayed.escalationId }
     }
 
     // MARK: A failed turn

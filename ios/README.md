@@ -74,6 +74,10 @@ A session link opens its conversation. Bare canonical job, delegate and watch
 IDs are also tappable. File references resolve against the source session’s
 working directory, artifacts or scratch directory and open in the file reader.
 
+An approval card on the Board previews the blocked tool while its session loads.
+**Allow** and **Deny** appear with the live request and apply to the tool and
+target shown. If another request replaces it, that request needs its own decision.
+
 Hold a Board row or open **Session settings** from the conversation menu to
 rename a session, pin it into a named section, or shut it down. Local
 sessions also offer force shutdown and, once stopped, permanent deletion.

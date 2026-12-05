@@ -581,7 +581,7 @@ struct AppModelTests {
         try await settled("the card becomes answerable") { card.isAnswerable }
         let approval = try #require(card.approval)
         #expect(approval.tool == card.row.approval?.tool)
-        await card.resolve(approve: true)
+        await card.resolve(approval, approve: true)
 
         try await settled("the card leaves the deck") { !hub.deck.cards.contains { $0.ref == card.ref } }
         let scope = hub.open(card.ref).scope
@@ -589,6 +589,63 @@ struct AppModelTests {
         try await settled("the Board row leaves Needs you") {
             !hub.board.bands.needsYou.contains { $0.ref == card.ref }
         }
+    }
+
+    @Test(arguments: [false, true])
+    func aBoardDecisionCannotActOnTheApprovalThatReplacedItsDisplayedRequest(_ approve: Bool) async throws {
+        let first = SandboxEscalationRequested(threadId: Kit.threadId, ref: Kit.ref, escalationId: "first",
+                                               tool: "read_file", deniedPath: "/outside/instructions.md")
+        let second = SandboxEscalationRequested(threadId: Kit.threadId, ref: Kit.ref, escalationId: "second",
+                                                tool: "write_file", deniedPath: "/outside/settings.json")
+        let summary = NavFixture.session(Kit.ref, state: "approval") {
+            $0.approvalTool = first.tool
+            $0.approvalTarget = first.deniedPath
+        }
+        let card = NeedsYouCard(row: BoardRow(summary: summary, state: .approval, unseen: false, reason: nil, pulse: nil))
+        #expect(card.approval == nil)
+        #expect(!card.isAnswerable)
+        let method = WireMethod.evenerSandboxEscalationResolve.name
+        let wire = try BoardHarness(results: [method: "{}"])
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        card.prepare { hub.open($0) }
+        defer { card.release(); hub.shutDown() }
+        func answerRead(pending: [SandboxEscalationRequested]) async throws {
+            let read = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+            let params = try read.params(as: ThreadReadParams.self)
+            var history = Kit.read([], requestGeneration: params.requestGeneration)
+            history.thread.evener.pendingEscalations = pending
+            wire.reply(read, history)
+        }
+        try await answerRead(pending: [first])
+        try await settled("the card displays the first live request") { card.approval == first && card.isAnswerable }
+        let displayed = try #require(card.approval)
+        wire.notify(.evenerSandboxEscalationRequested, second)
+        wire.notify(.evenerSandboxEscalationResolved, SandboxEscalationResolved(threadId: Kit.threadId, ref: Kit.ref,
+                                                                                 escalationId: displayed.escalationId))
+        try await settled("the live target changes before navigation refreshes") { card.approval == second }
+        #expect(card.row.approval?.target == displayed.deniedPath)
+
+        func decisions() throws -> [SandboxEscalationResolveParams] {
+            try (wire.socket?.sentFrames ?? []).compactMap(SentFrame.init).filter { $0.method == method }
+                .map { try $0.params(as: SandboxEscalationResolveParams.self) }
+        }
+        var staleResult: Bool?
+        Task { staleResult = await card.resolve(displayed, approve: approve) }
+        try await settled("the stale tap is handled") { staleResult != nil || (try? decisions().isEmpty) == false }
+        try #require(try decisions().isEmpty)
+        #expect(staleResult == false)
+        let replacement = try #require(card.approval)
+        #expect(replacement.tool == second.tool && replacement.deniedPath == second.deniedPath)
+        let fresh = Task { await card.resolve(replacement, approve: approve) }
+        _ = try #require(await wire.next(method))
+        wire.notify(.evenerSandboxEscalationResolved, SandboxEscalationResolved(threadId: Kit.threadId, ref: Kit.ref,
+                                                                                 escalationId: second.escalationId))
+        try await answerRead(pending: [])
+        #expect(await fresh.value)
+        #expect(try decisions() == [SandboxEscalationResolveParams(ref: Kit.ref, escalationId: second.escalationId, approve: approve)])
     }
 
     @Test func aCardAndAConversationShareOneScope() async throws {
@@ -660,7 +717,7 @@ struct AppModelTests {
             #expect(harness.app.alert == nil && harness.app.alertsRaised == 0)
             let approval = try #require(hub.deck.cards.first { $0.ref == ref })
             try await settled("approval is actionable") { approval.isAnswerable }
-            await approval.resolve(approve: true)
+            await approval.resolve(try #require(approval.approval), approve: true)
             try await settled("the Board has withdrawn the answered approval") {
                 !hub.board.bands.needsYou.contains { $0.ref == ref && $0.state == .approval }
             }
