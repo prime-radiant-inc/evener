@@ -207,11 +207,11 @@ pairings, drafts, pending input and incoming shares. It leaves the previous
 client’s local records in place. Before updating, reconnect the previous app
 and confirm queued messages in the hub transcript or daemon queue. A
 delivery-uncertain message may have reached the hub. Check there before
-resending. Copy remaining draft text and finish pending shares. Attachments in
-an ordinary unsent draft are held in memory, so send them or keep the original
-files before closing the previous app. Attachments in a persisted outbox record
-stay with that record. After updating,
-pair the same hub in the Swift app to access its recorded sessions.
+resending. Copy remaining draft text and finish pending shares. The New Session
+prompt and ordinary unsent attachments are held in memory, so copy the prompt
+and keep the original files before closing the previous app. Attachments in a
+persisted outbox record stay with that record. After updating, pair the same
+hub in the Swift app to access its recorded sessions.
 
 After an automatic update, testers who need the previous app’s local queue can
 open Evener in TestFlight and use **Previous Builds** to install the WebKit
