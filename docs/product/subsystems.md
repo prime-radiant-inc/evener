@@ -68,6 +68,8 @@ executable provides the commands that launch these processes. See
 
 ## Clients and interaction
 
+The hub owns the [HTML snapshot viewer policy](html-viewer.md). A client must not infer permission to execute HTML from permission to read the snapshot.
+
 The [Playdate client](playdate-client.md) is a small additional client surface.
 Its [separate C repository](https://github.com/prime-radiant-inc/evener-client-playdate) owns paged navigation,
 chat projection, scrolling, immediate microphone capture, recoverable audio,
