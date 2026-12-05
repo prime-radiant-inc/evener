@@ -4207,6 +4207,11 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		RoundID:                         s.roundIDForModelCall(),
 	}
 	t.Authorship = s.roundTranscriptAuthorship()
+	if !quietYield && !quietCompanion {
+		if origin := s.executionAwaitingAnswerOrigin(); origin != "" {
+			t.AnswerToTurnIDs = []string{origin}
+		}
+	}
 	if acceptedReply {
 		t.CausalKnown, t.Causal = true, s.activeCausalProvenance()
 	}

@@ -599,6 +599,163 @@ func TestManagerWatchAwaitAnswerNotificationWakeSettlesCompletion(t *testing.T) 
 	}
 }
 
+// TestManagerWatchAwaitAnswerDelegateAttentionWakeSettlesCompletion reproduces
+// the delegate-attention-only wake path: a worker delegates work and pauses
+// with send_and_await_answer, a delegate report wakes it via the attention rail
+// with no job notifications, a quiet wake keeps the watch open, a resolving
+// delegate wake settles the bound Manager completion watch once, and later
+// unrelated delegate work after the wait cleared carries no link.
+func TestManagerWatchAwaitAnswerDelegateAttentionWakeSettlesCompletion(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	workerAdapter := newFakeAdapter("openai",
+		awaitAnswerCall("await"),
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("quiet", `{"message":"delegate checked in; still waiting","next":"log_quietly_and_end_turn"}`)
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(rawCommunicateCall("finish", `{"message":"delegate finished and verified","next":"send_and_end_turn"}`))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(rawCommunicateCall("later", `{"message":"unrelated follow-up","next":"send_and_end_turn"}`))
+		},
+	)
+	worker := newSession(t, withAdapter(workerAdapter), withStateDir(stateDir))
+	ctx := tripwireCtx(t)
+
+	deliverDelegateReport := func(attentionID, body string) {
+		t.Helper()
+		if appended, err := worker.appendDelegateNotificationDurably(attentionID, body); err != nil || !appended {
+			t.Fatalf("appendDelegateNotificationDurably(%s): appended=%t err=%v", attentionID, appended, err)
+		}
+		if err := worker.armDelegateAttention(attentionID); err != nil {
+			t.Fatalf("armDelegateAttention(%s): %v", attentionID, err)
+		}
+	}
+
+	// Execution A: pause with send_and_await_answer.
+	if _, err := worker.ProcessInput(ctx, "delegate and check", nil); err != nil {
+		t.Fatalf("initial ProcessInput: %v", err)
+	}
+	requireAwaiting(t, worker)
+
+	// Execution B1: delegate-attention-only wake that yields quietly; wait stays set.
+	deliverDelegateReport("delegate:dlg_1/report/1", `<delegate-notification delegate_id="dlg_1" kind="update">progress</delegate-notification>`)
+	if _, err := worker.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+		t.Fatalf("quiet delegate wake: %v", err)
+	}
+	requireAwaiting(t, worker)
+
+	// Execution B2: delegate-attention-only wake that resolves with send_and_end_turn.
+	deliverDelegateReport("delegate:dlg_1/report/2", `<delegate-notification delegate_id="dlg_1" kind="report">done</delegate-notification>`)
+	if _, err := worker.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+		t.Fatalf("resolving delegate wake: %v", err)
+	}
+	if worker.AwaitingAnswer() || worker.State() != SessionIdle {
+		t.Fatalf("after resolving delegate wake: awaiting=%v state=%q, want cleared and idle", worker.AwaitingAnswer(), worker.State())
+	}
+
+	// Execution C: unrelated later delegate wake after wait cleared.
+	deliverDelegateReport("delegate:dlg_2/report/1", `<delegate-notification delegate_id="dlg_2" kind="report">unrelated</delegate-notification>`)
+	if _, err := worker.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+		t.Fatalf("unrelated later delegate wake: %v", err)
+	}
+
+	var awaitTurnID, finishTurnID, laterTurnID string
+	for _, turn := range transcriptTurnsOf(t, worker) {
+		if turn.Kind != schema.TurnCommunicate || turn.Communicate == nil {
+			continue
+		}
+		switch turn.Communicate.CallID {
+		case "await":
+			awaitTurnID = turn.TurnID
+		case "finish":
+			finishTurnID = turn.TurnID
+		case "later":
+			laterTurnID = turn.TurnID
+		}
+	}
+	if awaitTurnID == "" || finishTurnID == "" || laterTurnID == "" {
+		t.Fatalf("missing execution turn IDs: await=%q finish=%q later=%q", awaitTurnID, finishTurnID, laterTurnID)
+	}
+
+	path := worker.TranscriptPath()
+	worker.Close()
+
+	index, err := transcriptindex.Open(path, filepath.Join(t.TempDir(), "index"))
+	if err != nil {
+		t.Fatalf("transcriptindex.Open: %v", err)
+	}
+	defer index.Close()
+
+	unrelatedMatch, _, err := index.AnswerContinuation(ctx, awaitTurnID, laterTurnID, nil)
+	if err != nil {
+		t.Fatalf("AnswerContinuation(unrelated): %v", err)
+	}
+	if unrelatedMatch {
+		t.Fatalf("unrelated later delegate turn %q falsely linked back to paused turn %q", laterTurnID, awaitTurnID)
+	}
+
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	jm := root.jobManager
+	const ref, instance, generation = "local:worker", "instance", "7@worker"
+	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
+	if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Metadata: scope, Snapshot: &appwire.ThreadReadResponse{
+		BootGeneration: generation,
+		Thread:         appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: awaitTurnID}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(_, _, _, ancestor, candidate string) (bool, error) {
+		matches, _, err := index.AnswerContinuation(ctx, ancestor, candidate, nil)
+		return matches, err
+	}
+	window, err := index.Latest(40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawAwait, sawFinish := false, false
+	for _, candidate := range window.Candidates {
+		obs := candidate.Item.Observation
+		if obs == nil || obs.TerminalAccepted == nil || !*obs.TerminalAccepted || !obs.EndTurn {
+			continue
+		}
+		metadata := *obs
+		metadata.Ref, metadata.InstanceID, metadata.GenerationID, metadata.EntryID = ref, instance, generation, candidate.Item.TranscriptKey
+		if err := jm.onHubObservationLookup(watch.WatchID, appwire.SessionWatchUpdate{Event: "communicate", Metadata: metadata}, false, lookup); err != nil {
+			t.Fatal(err)
+		}
+		switch candidate.TurnID {
+		case awaitTurnID:
+			sawAwait = true
+			if !managerWatchActive(jm, watch.WatchID) {
+				t.Fatal("send_and_await_answer settled the completion watch instead of pausing it")
+			}
+		case finishTurnID:
+			sawFinish = true
+			if managerWatchActive(jm, watch.WatchID) {
+				t.Fatal("resolving delegate-attention wake did not settle the Manager completion watch")
+			}
+		}
+	}
+	if !sawAwait || !sawFinish {
+		t.Fatalf("projection saw await=%v finish=%v, want both", sawAwait, sawFinish)
+	}
+	completions := 0
+	for _, event := range loadJobStoreEvents(t, jm) {
+		if event.WatchSend != nil && event.WatchSend.Key.WatchID == watch.WatchID && !event.WatchSend.EndNotice {
+			completions++
+		}
+	}
+	if completions != 1 {
+		t.Fatalf("completions = %d, want 1", completions)
+	}
+}
+
 // send_and_await_answer ends its execution without being the reply the
 // Manager's completion watch is waiting for. The recorded observation says
 // await_answer, which keeps the watch live; the later reply's execution links

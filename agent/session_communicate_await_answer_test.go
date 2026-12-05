@@ -836,3 +836,75 @@ func TestAwaitAnswerRetiredEndTurnErrorOmitsAwaitAnswerWhenUnavailable(t *testin
 		t.Fatalf("exec error on subagent suggested unavailable %q: %s", schema.CommunicateNextSendAndAwaitAnswer, execRes.Output)
 	}
 }
+
+func TestAwaitAnswerRestorePreservesStopBlockedQuietWake(t *testing.T) {
+	t.Parallel()
+	t.Run("stop blocked then quiet yield preserves wait on restore", func(t *testing.T) {
+		t.Parallel()
+		s, dir := newAskStateSession(t,
+			awaitAnswerCall("await"),
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(rawCommunicateCall("blocked", `{"message":"draft reply","next":"send_and_end_turn"}`))
+			},
+			func(llm.Request) llm.Response {
+				return quietYieldResponse("quiet", `{"message":"still waiting on partner","next":"log_quietly_and_end_turn"}`)
+			},
+		)
+		var stops atomic.Int32
+		installCommunicateStopHook(s, func() string {
+			if stops.Add(1) == 1 {
+				return `{"decision":"block","reason":"do not finish yet"}`
+			}
+			return `{}`
+		})
+		ctx := tripwireCtx(t)
+		if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		requireAwaiting(t, s)
+
+		enqueueCompletedJobNotification(t, s, "job-stop-blocked")
+		if _, err := s.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("notification wake: %v", err)
+		}
+		// Live session preserved awaitingAnswer because Stop blocked the draft
+		// and round 2 yielded quietly.
+		requireAwaiting(t, s)
+
+		meta := s.Meta()
+		s.Close()
+		restored := restoreAskSession(t, meta, dir)
+		requireAwaiting(t, restored)
+	})
+
+	t.Run("stop approved end_turn clears wait on restore", func(t *testing.T) {
+		t.Parallel()
+		s, dir := newAskStateSession(t,
+			awaitAnswerCall("await"),
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(rawCommunicateCall("approved", `{"message":"all done","next":"send_and_end_turn"}`))
+			},
+		)
+		installCommunicateStopHook(s, func() string { return `{}` })
+		ctx := tripwireCtx(t)
+		if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		requireAwaiting(t, s)
+
+		enqueueCompletedJobNotification(t, s, "job-stop-approved")
+		if _, err := s.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("notification wake: %v", err)
+		}
+		if s.AwaitingAnswer() || s.State() != SessionIdle {
+			t.Fatalf("live after approved end_turn: awaiting=%v state=%q, want cleared and idle", s.AwaitingAnswer(), s.State())
+		}
+
+		meta := s.Meta()
+		s.Close()
+		restored := restoreAskSession(t, meta, dir)
+		if restored.AwaitingAnswer() || restored.State() != SessionIdle {
+			t.Fatalf("restored after approved end_turn: awaiting=%v state=%q, want cleared and idle", restored.AwaitingAnswer(), restored.State())
+		}
+	})
+}

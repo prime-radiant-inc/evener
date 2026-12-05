@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -772,6 +773,39 @@ func deriveRestoredState(history []schema.Turn, divergenceTurn int, origins map[
 	return SessionIdle, nil, false
 }
 
+type acceptedCommunicateKey struct {
+	turnID, callID string
+}
+
+// acceptedCommunicateCallSet indexes every Stop-gated communicate call whose
+// execution's TurnCompletion confirmed it as the accepted final reply.
+type acceptedCommunicateCallSet map[acceptedCommunicateKey]bool
+
+func collectAcceptedCommunicateCalls(entries []transcript.Entry) acceptedCommunicateCallSet {
+	var accepted acceptedCommunicateCallSet
+	for _, entry := range entries {
+		if entry.Turn.Kind != schema.TurnCompletion || entry.Turn.Completion == nil {
+			continue
+		}
+		c := entry.Turn.Completion
+		if c.Status != schema.TurnCompleted || c.AcceptedCommunicateCallID == "" {
+			continue
+		}
+		if accepted == nil {
+			accepted = make(acceptedCommunicateCallSet)
+		}
+		accepted[acceptedCommunicateKey{turnID: entry.Turn.TurnID, callID: c.AcceptedCommunicateCallID}] = true
+	}
+	return accepted
+}
+
+func (s acceptedCommunicateCallSet) confirmed(turnID, callID string) bool {
+	if len(s) == 0 || callID == "" {
+		return false
+	}
+	return s[acceptedCommunicateKey{turnID: turnID, callID: callID}]
+}
+
 // deriveRestoredAwaitingAnswer rebuilds the awaiting-answer pause — and the
 // turn whose reply it answers — from a restored history's tail, so a restored
 // session publishes the same Needs-you state the live one did. It walks
@@ -783,12 +817,15 @@ func deriveRestoredState(history []schema.Turn, divergenceTurn int, origins map[
 //     TurnCommunicate that did not await an answer) clears it.
 //   - A completed communicate tool result decides it: the persisted
 //     CommunicateToolState says whether the call ended the turn and awaited a
-//     free-form answer. Its turn identity is the paused turn a later reply
-//     links back to.
+//     free-form answer. A Stop-gated draft (BoundaryPending) clears the pause
+//     only when its execution's TurnCompletion confirmed that call ID, matching
+//     the live boundary (a blocked draft followed by a quiet yield preserves
+//     the wait). Its turn identity is the paused turn a later reply links back
+//     to.
 //   - Everything else, including a recorded turn failure, is bookkeeping: a
 //     failed wake leaves the session waiting on the partner, so the scan keeps
 //     going to the pause it rested on.
-func deriveRestoredAwaitingAnswer(history []schema.Turn, resultToolName string, divergenceTurn int, origins map[string]steeringOrigin) (bool, string) {
+func deriveRestoredAwaitingAnswer(history []schema.Turn, resultToolName string, divergenceTurn int, origins map[string]steeringOrigin, acceptedCalls acceptedCommunicateCallSet) (bool, string) {
 	boundaryStart := steeringOriginBoundary(divergenceTurn, len(history))
 	for i := range slices.Backward(history) {
 		turn := history[i]
@@ -826,6 +863,9 @@ func deriveRestoredAwaitingAnswer(history []schema.Turn, resultToolName string, 
 				}
 				if state.IsAwaitAnswer() {
 					return true, restoredAwaitingTurnID(history, i, turn.TurnID)
+				}
+				if state.BoundaryPending && !acceptedCalls.confirmed(turn.TurnID, part.ToolResult.ToolCallID) {
+					continue
 				}
 				return false, ""
 			}

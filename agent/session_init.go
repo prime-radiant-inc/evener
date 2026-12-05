@@ -1711,7 +1711,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	restoredState, restoredAskPending, isAskRound := deriveRestoredState(s.history, divergenceTurn, steeringProvenance)
 	// Only a turn that accepted send_and_await_answer (and no later reply)
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(s.history, s.resultToolName(), divergenceTurn, steeringProvenance)
+	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(s.history, s.resultToolName(), divergenceTurn, steeringProvenance, collectAcceptedCommunicateCalls(transcriptEntries))
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}
