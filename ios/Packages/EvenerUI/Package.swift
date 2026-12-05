@@ -34,7 +34,7 @@ let package = Package(
                 .product(name: "HubPairing", package: "EvenerKit"),
             ]
         ),
-        .testTarget(name: "EvenerViewTests", dependencies: ["EvenerUI"]),
+        .testTarget(name: "EvenerViewTests", dependencies: ["EvenerUI"], resources: [.copy("Fixtures/swatch.heic")]),
     ],
     swiftLanguageModes: [.v6]
 )

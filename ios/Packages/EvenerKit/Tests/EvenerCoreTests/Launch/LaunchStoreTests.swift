@@ -874,10 +874,12 @@ struct LaunchStoreTests {
         await hub.shutDown()
     }
 
-    @Test func takesTheHubsMostRecentProjectWhenNothingWasEverStartedHere() async throws {
+    @Test(arguments: [false, true])
+    func takesTheHubsMostRecentProjectWhenNothingWasEverStartedHere(shared: Bool) async throws {
         let hub = try LaunchHub()
         await hub.connect()
         let store = makeStore(hub)
+        if shared { try store.acceptShare(id: UUID(), text: "Review this", attachments: []) }
         await store.open()
         #expect(store.cwd == "")
         let metadata = Task { await store.loadMetadata() }

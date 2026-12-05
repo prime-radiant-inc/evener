@@ -30,6 +30,8 @@ struct SavedLaunchDraft: Codable, Hashable, Sendable {
     var clientMutationId: String?
     var attachmentsID: String? = nil
     var receivedShares: Set<UUID>? = nil
+    /// A share supplied the first message before the fresh form opened.
+    var needsInitialPlacement: Bool? = nil
     // An imported batch and its receipt must commit as one record. The next
     // ordinary edit returns these bytes to the normal attachment record.
     var importedAttachments: [ComposerAttachment]? = nil
@@ -249,6 +251,7 @@ public final class LaunchStore {
     private var lastStartBlocked = false
     private var lastSaved: SavedLaunchDraft?
     private var receivedShares: Set<UUID>?
+    private var needsInitialPlacement = false
     /// The attachment record on the device, as this store last read or
     /// wrote it.
     private var savedAttachments: SavedLaunchAttachments?
@@ -531,13 +534,10 @@ public final class LaunchStore {
 
     // MARK: Opening
 
-    /// Places the form as the sheet opens: a draft with a project, a prompt
-    /// or an attachment stays as it is; else the newest start remembered on
-    /// this hub; else the host's most recent project, once the hub lists it.
+    /// A fresh form takes this hub's remembered setup or its most recent project.
+    /// A share can supply the first message before the form first opens.
     public func open() async {
-        guard storageLoaded else { return }
-        let hasDraft = !trimmed(cwd).isEmpty || hasFirstMessage
-        if hasDraft { return }
+        guard storageLoaded, !hasLaunchChoices, !hasFirstMessage || needsInitialPlacement else { return }
         if let setup = memory.lastSetup {
             await applySetup(setup)
             return
@@ -547,6 +547,11 @@ public final class LaunchStore {
         } else {
             takesRecentProject = true
         }
+    }
+
+    private var hasLaunchChoices: Bool {
+        source != LaunchHost.local || !trimmed(cwd).isEmpty || model != nil || !reasoning.isEmpty ||
+            accessMode != nil || !harness.isEmpty || manager || enabledPlugins != nil || !advancedDrafts.isEmpty
     }
 
     // MARK: Editing
@@ -566,10 +571,12 @@ public final class LaunchStore {
         record.draft.prompt = message.text
         record.importedAttachments = message.attachments
         record.receivedShares = (receivedShares ?? []).intersection(pending).union([id])
+        if !hasLaunchChoices && !hasFirstMessage { record.needsInitialPlacement = true }
         try persistence.save(record, forKey: draftKey)
         prompt = message.text
         stagedAttachments = message.attachments
         receivedShares = record.receivedShares
+        needsInitialPlacement = record.needsInitialPlacement == true
         lastSaved = snapshot()
         storageProblem = nil
     }
@@ -1206,6 +1213,7 @@ public final class LaunchStore {
     /// stops placing the project.
     @discardableResult
     private func movePlacement() -> Int {
+        needsInitialPlacement = false
         advancedRevision += 1
         hostMoves += 1
         movingHost = false
@@ -1283,7 +1291,8 @@ public final class LaunchStore {
             draft: content,
             unconfirmed: unconfirmed,
             clientMutationId: unconfirmed ? clientMutationId : nil,
-            receivedShares: receivedShares
+            receivedShares: receivedShares,
+            needsInitialPlacement: needsInitialPlacement ? true : nil
         )
     }
 
@@ -1357,6 +1366,7 @@ public final class LaunchStore {
         do {
             let saved = try persistence.load(SavedLaunchDraft.self, forKey: draftKey)
             receivedShares = saved?.receivedShares
+            needsInitialPlacement = saved?.needsInitialPlacement == true
             let attachmentRecord = try persistence.load(SavedLaunchAttachments.self, forKey: attachmentsKey)
             let consistent = saved?.attachmentsID == attachmentRecord?.id
             savedAttachments = attachmentRecord

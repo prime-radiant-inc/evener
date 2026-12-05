@@ -39,6 +39,57 @@ struct IncomingShareTests {
         #expect(restored.stagedAttachments.map(\.name) == ["trace.txt"])
     }
 
+    @Test func aSharedLinkOpensANewSessionWithTheRememberedSetup() async throws {
+        let hub = try LaunchHub()
+        let persistence = FailingPersistence()
+        let setup = LaunchSetup(host: "workstation", cwd: "/work/repo", model: LaunchModelChoice(modelA),
+                                effort: "high", accessMode: .readOnly)
+        try LaunchMemory(hubID: hub.session.hub.id, persistence: persistence).recordStart(setup)
+        let id = UUID()
+        let link = "https://example.test/issue/42"
+        let launch = makeStore(hub, persistence: persistence)
+        persistence.failing = true
+        #expect(throws: FailingPersistence.Refused.self) { try launch.acceptShare(id: id, text: link, attachments: []) }
+        #expect(launch.prompt.isEmpty)
+        persistence.failing = false
+        try launch.acceptShare(id: id, text: link, attachments: [])
+
+        let reopened = makeStore(hub, persistence: persistence)
+        try reopened.acceptShare(id: id, text: link, attachments: [])
+        await hub.connect()
+        let opening = Task { await reopened.open() }
+        defer { opening.cancel() }
+        try await settled("the shared draft takes its remembered host") { reopened.source == setup.host }
+        let catalog = await hub.request("evener/host/request", forwarded: "model/list")
+        #expect(catalog.host == setup.host)
+        hub.reply(catalog, try modelList([modelA]))
+        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([setup.cwd]))
+        await opening.value
+        #expect(reopened.cwd == setup.cwd)
+        #expect(reopened.model.map(LaunchModelChoice.init) == setup.model)
+        #expect(reopened.reasoning == setup.effort)
+        #expect(reopened.accessMode == setup.accessMode)
+        #expect(reopened.prompt == link)
+        #expect(reopened.startBlockReason == nil)
+        await hub.shutDown()
+    }
+
+    @Test func aSharePreservesLaunchChoicesMadeBeforeThereIsAProjectOrMessage() async throws {
+        let hub = try LaunchHub()
+        let persistence = InMemoryPersistence()
+        try LaunchMemory(hubID: hub.session.hub.id, persistence: persistence).recordStart(
+            LaunchSetup(host: "workstation", cwd: "/other", model: nil, effort: "", accessMode: .readOnly))
+        let draft = makeStore(hub, persistence: persistence)
+        draft.setAccessMode(.restricted)
+        draft.setManager(true)
+        try draft.acceptShare(id: UUID(), text: "", attachments: [file])
+        let reopened = makeStore(hub, persistence: persistence)
+        await reopened.open()
+        #expect(reopened.source == LaunchHost.local && reopened.cwd.isEmpty)
+        #expect(reopened.accessMode == .restricted && reopened.manager)
+        #expect(reopened.stagedAttachments.map(\.data) == [file.data])
+    }
+
     @Test func aFailedDraftWriteAndAnInterruptedAcknowledgmentRemainRecoverable() throws {
         let hub = try LaunchHub()
         let persistence = FailingPersistence()

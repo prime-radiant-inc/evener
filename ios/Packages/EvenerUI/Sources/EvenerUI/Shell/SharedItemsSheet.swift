@@ -34,8 +34,11 @@ final class SharedItems {
     @concurrent static func attachments(for share: IncomingShare, in inbox: ShareInbox) async throws -> [ComposerAttachment] {
         try (share.files ?? []).map { file in
             let bytes = try inbox.bytes(of: file, in: share)
-            if AttachmentLimits.classify(mediaType: file.mediaType, byteCount: bytes.count) == .image,
-               let image = try? ImagePreparer.image(data: bytes, mediaType: file.mediaType, name: file.name) {
+            // The share extension also accepts Apple camera photos as bounded raster sources.
+            let mediaType = file.mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cameraPhoto = mediaType == "image/heic" || mediaType == "image/heif"
+            if cameraPhoto || AttachmentLimits.classify(mediaType: mediaType, byteCount: bytes.count) == .image,
+               let image = try? ImagePreparer.image(data: bytes, mediaType: mediaType, name: file.name) {
                 return ComposerAttachment(marker: 0, kind: .image, mediaType: image.mediaType, data: image.data, name: image.name)
             }
             return ComposerAttachment(marker: 0, kind: .file, mediaType: file.mediaType, data: bytes, name: file.name)

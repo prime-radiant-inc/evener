@@ -123,8 +123,9 @@ and preview the configuration the host will apply. The saved new-session
 draft keeps these choices. Project and hub defaults are edited in Settings.
 
 In Files, Photos or Safari, choose **Share → Evener**. Open Evener to add the
-saved items to a new session or an existing conversation. The destination draft
-keeps its existing text and attachments. Choose **Later** to keep the items
+saved items to a new session or an existing conversation. A fresh launch draft
+opens on the hub’s remembered setup, or its most recent project. An existing
+draft keeps its choices, text and attachments. Choose **Later** to keep the items
 in **Shared items** on the Board. You decide when to send the draft.
 
 Choose **… → Browse files** in a conversation, or tap the working directory
