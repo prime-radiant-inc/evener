@@ -29,16 +29,16 @@
 # trigger it, since on other pushes no run is expected and the watchdog
 # would dispatch one needlessly. Pass --workflow (repeatable) to check
 # different workflows instead of the default; only workflows with a
-# workflow_dispatch trigger can be re-dispatched (ci.yml has none: a missing
-# ci.yml run is reported with reason=dispatch-refused, not replaced, though
-# every run found on the head is listed, so it stays visible). The default
-# workflow file itself reaches main with the native journey PR (#5615);
-# until then, branches without it get reason=workflow-absent and are
-# neither waited on nor dispatched. The reverse split also exists: the base
-# branch can hold the workflow file while the PR branch does not, so GitHub
-# can still deliver a pull_request run from the merge ref. The watchdog
-# waits for that run, but no dispatch can cover the push, and a run that
-# never appears is reported as reason=undispatchable.
+# workflow_dispatch trigger can be re-dispatched. ci.yml has one, so
+# --workflow ci.yml replaces a CI run GitHub dropped for the PR's head. A
+# workflow without the trigger is reported with reason=dispatch-refused, not
+# replaced, though every run found on the head is listed, so it stays
+# visible. A workflow whose file is on neither the PR's branch nor the base
+# branch gets reason=workflow-absent and is neither waited on nor
+# dispatched. The base branch can also hold the workflow file while the PR
+# branch does not, so GitHub can still deliver a pull_request run from the
+# merge ref. The watchdog waits for that run, but no dispatch can cover the
+# push, and a run that never appears is reported as reason=undispatchable.
 #
 #   scripts/ops/pr-ci-watchdog.sh --pr N [--workflow FILE]... [--wait SECONDS]
 #                                 [--sha SHA] [--dry-run] [--repo OWNER/NAME]
