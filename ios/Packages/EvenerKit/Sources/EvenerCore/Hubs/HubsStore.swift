@@ -154,6 +154,7 @@ public final class HubsStore {
         defer { removingID = nil }
         do { try await credentials.remove(id) } catch { throw .credential(error) }
         do {
+            try LaunchStore.forget(hubID: id, persistence: persistence)
             try persistence.remove(forKey: MutationOutboxStore.key(for: id))
         } catch {
             // Keep the original pairing identity with the still-intact queue.

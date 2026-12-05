@@ -73,7 +73,12 @@ struct AppModelTests {
         #expect(attempted.deliveryUncertain)
         try hub.mutations.store.transferToRecovery(second.clientMutationId, kind: .rejected, deliveryUncertain: true)
         #expect(try app.hubs.removalWork(for: hub.hub.id) == attempted)
+        let launchKey = LaunchStore.draftKey(hubID: hub.hub.id)
+        hub.launch.setPrompt(UUID().uuidString)
+        try #require(try harness.persistence.load(SavedLaunchDraft.self, forKey: launchKey) != nil)
         try await app.hubs.remove(hub.hub.id, discarding: attempted)
+        hub.launch.setPrompt(UUID().uuidString)
+        #expect(try harness.persistence.load(SavedLaunchDraft.self, forKey: launchKey) == nil)
         #expect(try await harness.credentials.hubs().isEmpty)
         #expect(try harness.persistence.load(MutationOutboxStore.Snapshot.self, forKey: key) == nil)
         #expect(throws: MutationOutboxStore.StoreError.pairingBeingRemoved) {

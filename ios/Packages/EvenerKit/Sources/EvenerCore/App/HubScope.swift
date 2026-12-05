@@ -369,6 +369,7 @@ public final class HubScope {
     func shutDown() {
         guard !closed else { return }
         closed = true
+        launch.retire()
         notice?.cancel()
         notice = nil
         show(nil)
