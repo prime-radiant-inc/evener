@@ -64,6 +64,7 @@ var (
 	// EVENERHubAddr is retained only to diagnose use of the removed name;
 	// it is deliberately absent from All, Find and supported environment help.
 	EVENERHubAddr                     = Var{Name: "EVENER_HUB_ADDR"}
+	EVENERHTMLInteractive             = Var{Name: "EVENER_HTML_INTERACTIVE", Summary: "Set to 1 on the hub to enable experimental client-side HTML previews and inspections; otherwise show source only.", Visibility: Public}
 	EVENERHubListenAddr               = Var{Name: "EVENER_HUB_LISTEN_ADDR", Summary: "Hub server listener as host:port; overrides hub.toml addr.", Visibility: Public}
 	EVENERHubSpawned                  = Var{Name: "EVENER_HUB_SPAWNED", Summary: "Set by evener-hub for spawned evener serve daemons.", Visibility: Internal}
 	EVENERHubToken                    = Var{Name: "EVENER_HUB_TOKEN", Summary: "Per-hub bearer token passed to spawned evener serve daemons.", Secret: true, Visibility: Internal}
@@ -205,6 +206,7 @@ var allVars = []Var{
 	EVENERAllowedDecisions,
 	EVENERFluencyModel,
 	EVENERHostTempBases,
+	EVENERHTMLInteractive,
 	EVENERHubListenAddr,
 	EVENERHubSpawned,
 	EVENERHubToken,

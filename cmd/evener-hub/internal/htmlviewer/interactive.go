@@ -5,7 +5,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
-	"os"
+
+	"primeradiant.com/evener/envvars"
 )
 
 //go:embed envelope.js
@@ -15,7 +16,7 @@ const policy = "default-src 'none'; frame-src 'none'; script-src 'unsafe-inline'
 
 // Serve negotiates only after the caller has authorized the immutable snapshot.
 func Serve(w http.ResponseWriter, r *http.Request, source []byte) {
-	if os.Getenv("EVENER_HTML_INTERACTIVE") != "1" {
+	if envvars.EVENERHTMLInteractive.Getenv() != "1" {
 		Write(w, source)
 		return
 	}

@@ -61,6 +61,7 @@ import type { ComposerSourceState } from "./composer/sourceState";
 import { type ComposerSubmission, useBuiltinSubmission } from "./composer/useBuiltinSubmission";
 import { FindBar } from "./find/FindBar";
 import { useFindInSession } from "./find/useFindInSession";
+import { HTMLDebugClient } from "./htmlDebug/HTMLDebugClient";
 import { NOW_TICK_MS, SessionNowContext, useNowTick } from "./liveness";
 import { useMarkSessionSeenOnOpen } from "./markSeen";
 import { NextNeedsYou, useNextNeedsYouMount } from "./NextNeedsYou";
@@ -225,6 +226,7 @@ export function ConversationBody({
     });
   return (
     <SandboxEscalationOwner key={ref} sessionRef={ref}>
+      <HTMLDebugClient sessionRef={ref} />
       <StandardConversationBody ref={ref} seat={seat} render={renderParts} />
     </SandboxEscalationOwner>
   );
