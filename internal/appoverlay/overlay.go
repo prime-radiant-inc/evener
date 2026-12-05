@@ -589,6 +589,9 @@ func (o *Overlay) appendOutput(callID, text string) []Change {
 	if !ok {
 		return nil
 	}
+	if s.item.Item.ToolName == "display_html" {
+		return nil
+	}
 	s.output = append(s.output, text...)
 	if len(s.output) > maxRunningOutputBytes {
 		s.output = keepTail(s.output, trimmedRunningOutputBytes)
@@ -620,6 +623,14 @@ func (o *Overlay) endTool(data events.ToolCallEndData) []Change {
 	item.Error = data.Error
 	item.ArgumentsJSON = apptranscript.SettledToolArguments(item.ToolName, item.Status, item.Error, item.ArgumentsJSON)
 	item.PrevalOnly = data.PrevalOnly
+	if item.ToolName == "display_html" {
+		s.output = nil
+		item.Raw = nil
+		if data.Error == "" {
+			item.Raw = apptranscript.HTMLDisplayMetadata(data.ToolState)
+		}
+		return o.upsert(s)
+	}
 	item.Raw = data.ToolState
 	item.ExitCode = apptranscript.ExitCodeFromToolState(data.ToolState)
 	// A slot that watched the output stream already holds the tail, and the end

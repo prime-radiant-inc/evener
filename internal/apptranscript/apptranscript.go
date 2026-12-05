@@ -287,6 +287,23 @@ func lastTextRun(content []llm.ContentPart) string {
 	return ""
 }
 
+// HTMLDisplayMetadata projects the snapshot handle, never source or future private fields.
+func HTMLDisplayMetadata(raw json.RawMessage) json.RawMessage {
+	var display struct {
+		Version int    `json:"version"`
+		ID      string `json:"display_id"`
+		Ref     string `json:"snapshot_ref"`
+		Path    string `json:"path"`
+		OID     string `json:"blob_oid"`
+		Size    *int   `json:"size_bytes"`
+	}
+	if json.Unmarshal(raw, &display) != nil || display.Version != 1 || display.ID == "" || display.Ref == "" || display.Path == "" || display.OID == "" || display.Size == nil || *display.Size < 0 {
+		return nil
+	}
+	result, _ := json.Marshal(display)
+	return result
+}
+
 // ExitCodeFromToolState extracts a shell tool call's process exit code from
 // its raw ToolState JSON snapshot (the "exit_code" field of shellToolResult,
 // agent/session_tools_shell.go:483), so the live projector and transcript
@@ -1050,10 +1067,16 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
 			if part.ToolResult.IsError {
 				item.Error = StringifyToolContent(part.ToolResult.Content)
 				item.PrevalOnly = part.ToolResult.PrevalOnly
-			} else {
+			} else if name != "display_html" {
 				item.Output = StringifyToolContent(part.ToolResult.Content)
 			}
-			if outputImageProjector != nil {
+			if name == "display_html" {
+				item.Raw = nil
+				item.ExitCode = nil
+				if !part.ToolResult.IsError {
+					item.Raw = HTMLDisplayMetadata(part.ToolResult.ToolState)
+				}
+			} else if outputImageProjector != nil {
 				item.OutputImages = outputImageProjector(part.ToolResult)
 			}
 			items = append(items, item)

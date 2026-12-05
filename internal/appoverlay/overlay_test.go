@@ -991,3 +991,15 @@ func TestOverlayAccessorsStartCleanAndClosedIgnoresRecords(t *testing.T) {
 		t.Fatalf("a record after Close changed the snapshot: %d -> %d", len(before), len(after))
 	}
 }
+
+func TestDisplayHTMLOverlayProjectsOnlySnapshotMetadata(t *testing.T) {
+	o := newOverlay()
+	o.Event(events.New(events.RoundStartedData{RoundID: "r"}))
+	o.Event(events.New(events.ToolCallStartData{ToolName: "display_html", CallID: "c"}))
+	none(t, o.Event(events.New(events.ToolCallOutputDeltaData{CallID: "c", Delta: "private"})))
+	state := json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0,"source":"private"}`)
+	ended := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "display_html", CallID: "c", Output: "private", ToolState: state}))))
+	if ended.Item.Output != "" || string(ended.Item.Raw) != `{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0}` {
+		t.Fatalf("item = %+v", ended.Item)
+	}
+}

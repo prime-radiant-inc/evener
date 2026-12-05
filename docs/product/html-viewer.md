@@ -2,6 +2,8 @@
 
 Permission to read a snapshot does not grant permission to run it in the hub's origin. The [hub response writer](../../cmd/evener-hub/internal/htmlviewer/viewer.go) returns the original source as `text/plain` with `nosniff`, a sandbox CSP, no subresource loading, no referrer and no caching. Direct visits receive the same representation as embedded reads. Callers authorize snapshot access **before** writing the response, and must not reinterpret the response as markup.
 
+`display_html` transcript results carry only versioned snapshot metadata. The web transcript reads source from `GET /api/html-displays/{qualifiedSessionRef}/{displayID}` when its body is mounted and displays the response as text; it never resolves a tool-supplied path or URL.
+
 **No engine is qualified to run user snapshots.** This includes Chromium, Firefox, WebKit and native web views, independent of the session's network permissions. The original source remains available; there is no user-agent override. The chat CSP does not change.
 
 ## What the browser check establishes
