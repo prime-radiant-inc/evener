@@ -217,7 +217,9 @@ func (s sessionTaskEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestio
 	return nil, nil
 }
 
-func (s sessionTaskEnvelopeSource) AwaitingAnswer() bool { return s.sess.AwaitingAnswer() }
+func (s sessionTaskEnvelopeSource) AwaitingAnswerState() (bool, string) {
+	return s.sess.AwaitingAnswerState()
+}
 func (s sessionTaskEnvelopeSource) RestingFailure() *appwire.ThreadFailure {
 	return nil
 }

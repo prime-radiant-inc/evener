@@ -222,6 +222,14 @@ func TestEnvelopeSamplingUsesAtomicPendingAskSnapshot(t *testing.T) {
 			t.Errorf("EnvelopeSampling exposes separate %s read instead of the atomic pair", separate)
 		}
 	}
+	if _, ok := iface.MethodByName("AwaitingAnswerState"); !ok {
+		t.Fatal("EnvelopeSampling does not exercise the atomic awaiting-answer accessor")
+	}
+	for _, separate := range []string{"AwaitingAnswer", "AwaitingAnswerTurnID"} {
+		if _, ok := iface.MethodByName(separate); ok {
+			t.Errorf("EnvelopeSampling exposes separate %s read instead of the atomic pair", separate)
+		}
+	}
 }
 
 // TestEverySamplingRelevantMutexIsClassified is the completeness half. The test

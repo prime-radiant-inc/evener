@@ -529,10 +529,15 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 		if !cfg.hubTurnBound {
 			cfg.hubTurnID = read.Thread.Evener.ActiveTurnID
 			if cfg.hubTurnID == "" && read.Thread.Evener.AwaitingAnswer {
-				// A fresh watch bound after a quiet background wake must anchor
-				// on the accepted await_answer execution so the eventual reply
-				// (which links back to that paused turn) settles completion.
-				cfg.hubTurnID = latestAcceptedAwaitAnswerTurnID(read.Thread.Turns)
+				// A fresh watch bound after quiet background wakes must anchor
+				// on the paused send_and_await_answer execution so the eventual
+				// reply (which links back to that paused turn) settles completion.
+				cfg.hubTurnID = read.Thread.Evener.AwaitingAnswerTurnID
+				if cfg.hubTurnID == "" {
+					// Daemons built before 2026-12-05 set AwaitingAnswer without
+					// AwaitingAnswerTurnID; scan the snapshot page for them.
+					cfg.hubTurnID = latestAcceptedAwaitAnswerTurnID(read.Thread.Turns)
+				}
 			}
 			if cfg.hubTurnID == "" {
 				// The indexed read classifies execution spans independently of the
