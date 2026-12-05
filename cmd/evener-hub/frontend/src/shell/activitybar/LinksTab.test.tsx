@@ -41,6 +41,29 @@ test("LinksTab stays pending while the thread model is an unconfirmed cached pre
     threadsStore.setState((state) => ({
       threads: new Map(state.threads).set(REF, {
         ...confirmed,
+        status: { type: "" },
+        history: {
+          ...(confirmed.history ?? {
+            bootGeneration: "1",
+            epoch: 1,
+            length: 0,
+            appliedGeneration: 1,
+            issuedGeneration: 1,
+            deferredPages: [],
+            turns: [],
+          }),
+          failed: "history corrupt",
+        },
+      }),
+    }));
+  });
+
+  expect(screen.getByTestId("empty-state").getAttribute("data-reason")).toBe("unavailable");
+
+  await act(async () => {
+    threadsStore.setState((state) => ({
+      threads: new Map(state.threads).set(REF, {
+        ...confirmed,
         status: { type: "idle" },
         sessionUrls: [{ id: "url_1", url: "https://github.com/prime-radiant-inc/evener/pull/8322", label: "PR #8322" }],
       }),

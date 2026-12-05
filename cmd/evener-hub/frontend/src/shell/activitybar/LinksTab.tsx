@@ -1,6 +1,6 @@
 import { SessionLinksSection } from "../../panes/session/chrome/SessionLinksSection";
 import { useThreadModel } from "../../stores/useThreadModel";
-import { Skeleton } from "../../widgets";
+import { EmptyState, Skeleton } from "../../widgets";
 import { refParam } from "../routing";
 import type { ActivityScope } from "../statusbar/statusScope";
 import { useWorkspaceStore } from "../workspace";
@@ -14,6 +14,19 @@ export function LinksTab({ scope, now }: { scope: ActivityScope; now: number }) 
     if (focused && matches(focused)) return focused.id;
     return state.panes.find(matches)?.id;
   });
-  if (!model || model.status.type === "") return <Skeleton lines={2} />;
+  if (!model) return <Skeleton lines={2} />;
+  if (model.status.type === "") {
+    if (model.history?.failed !== undefined) {
+      return (
+        <EmptyState
+          size="compact"
+          title="Session metadata unavailable"
+          hint="Could not load saved links for this session."
+          reason="unavailable"
+        />
+      );
+    }
+    return <Skeleton lines={2} />;
+  }
   return <SessionLinksSection sessionRef={scope.leaf.ref} model={model} sourcePaneId={sourcePaneId} now={now} />;
 }

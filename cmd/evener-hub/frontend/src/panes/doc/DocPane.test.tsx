@@ -852,6 +852,60 @@ test.each([
   expect(screen.queryByTestId("empty-state")).toBeNull();
 });
 
+test("an unconfirmed preview with history.failed reports metadata unavailable without blocking later recovery", async () => {
+  client.on("thread/read", () => new Promise(() => {}));
+  const base = hydrateThreadForTest(cwd);
+  await act(async () => {
+    threadsStore.setState((state) => ({
+      threads: new Map(state.threads).set(ref, {
+        ...base,
+        status: { type: "" },
+        history: {
+          ...(base.history ?? {
+            bootGeneration: "1",
+            epoch: 1,
+            length: 0,
+            appliedGeneration: 1,
+            issuedGeneration: 1,
+            deferredPages: [],
+            turns: [],
+          }),
+          failed: "history corrupt",
+        },
+      }),
+    }));
+  });
+  respond("not read");
+  workspaceStore.getState().openPane("doc", {
+    session: ref,
+    path: "report.md",
+    root: "artifacts",
+    artifactTarget: "/state/a/sessions/s1/artifacts/report.md",
+    kind: "file",
+  });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected a document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(screen.getByTestId("empty-state").getAttribute("data-reason")).toBe("unavailable");
+
+  // A later confirming read clears history.failed and binds the document normally.
+  respond("recovered content");
+  await act(async () => {
+    threadsStore.setState((state) => ({
+      threads: new Map(state.threads).set(ref, {
+        ...base,
+        status: { type: "idle" },
+        artifactsDir: "/state/a/sessions/s1/artifacts",
+      }),
+    }));
+  });
+  await screen.findByText("recovered content");
+});
+
 // hydrateThreadForTest builds the model a cached shell publishes: no
 // artifacts root, and nothing authoritative behind it yet.
 function hydrateThreadForTest(at: string): ThreadModel {

@@ -356,7 +356,15 @@ export default function DocPane({ params, paneId, focused }: PaneProps<DocParams
   if (!reference)
     return (
       <PaneScaffold title={filenameOf(params.path)} paneId={paneId} focused={focused}>
-        <Skeleton />
+        {thread?.status.type === "" && thread.history?.failed !== undefined ? (
+          <EmptyState
+            title="Session metadata unavailable"
+            hint="Could not load session metadata for this file."
+            reason="unavailable"
+          />
+        ) : (
+          <Skeleton />
+        )}
       </PaneScaffold>
     );
   return (
