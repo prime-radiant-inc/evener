@@ -1,9 +1,9 @@
 import { htmlDisplayID } from "@evener/appwire-client";
-import { useEffect, useState } from "react";
-import { DisclosureHeading } from "../../../../widgets";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Button, DisclosureHeading } from "../../../../widgets";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
-
 import styles from "./displayHtml.module.css";
+import { useSnapshotWorkspace } from "./SnapshotWorkspace";
 
 function SnapshotSource({ url }: { url: string }) {
   const [source, setSource] = useState<string>();
@@ -28,15 +28,42 @@ function SnapshotSource({ url }: { url: string }) {
 }
 
 export function DisplayBody({ item, sessionRef }: ToolRenderProps) {
-  const [open, setOpen] = useState(true);
   const id = htmlDisplayID(item);
   if (!sessionRef || !id || sessionRef === "." || sessionRef === "..") return null;
   const url = `/api/html-displays/${encodeURIComponent(sessionRef)}/${id}`;
+  const name =
+    item.raw && typeof item.raw === "object" && "path" in item.raw && typeof item.raw.path === "string"
+      ? item.raw.path
+      : id.slice(0, 12);
+  return <Snapshot key={url} seatKey={`${item.id}:${url}`} url={url} name={name} />;
+}
+
+function Snapshot({ seatKey, url, name }: { seatKey: string; url: string; name: string }) {
+  const [open, setOpen] = useState(true);
+  const workspace = useSnapshotWorkspace();
+  const register = workspace?.register;
+  const slot = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (register && slot.current && trigger.current)
+      return register({
+        key: seatKey,
+        name,
+        source: <SnapshotSource url={url} />,
+        slot: slot.current,
+        trigger: trigger.current,
+      });
+  }, [register, seatKey, name, url]);
   return (
-    <div key={url}>
+    <div>
       <DisclosureHeading level={4} label="HTML source" open={open} onOpenChange={setOpen} />
-      <div hidden={!open} className={styles.source}>
-        <SnapshotSource url={url} />
+      {workspace && (
+        <Button ref={trigger} onClick={() => workspace.expand(seatKey)}>
+          Expand {name}
+        </Button>
+      )}
+      <div hidden={!open} className={styles.source} ref={slot}>
+        {!workspace && <SnapshotSource url={url} />}
       </div>
     </div>
   );

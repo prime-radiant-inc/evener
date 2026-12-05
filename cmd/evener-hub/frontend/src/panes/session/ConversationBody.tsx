@@ -86,6 +86,7 @@ import {
   transcriptSourceTurnRowIndexesForRows,
 } from "./transcript/TranscriptBody";
 import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
+import { SnapshotWorkspace } from "./transcript/tools/SnapshotWorkspace";
 import { SandboxEscalationOwner, SandboxEscalationRail } from "./transcript/tools/sandboxEscalation";
 import type { TranscriptReadView } from "./transcript/transcriptReadView";
 import { isDormantTranscript } from "./transcript/transcriptVisibility";
@@ -891,7 +892,7 @@ function LiveConversationBody({
     </div>
   );
 
-  return render({ state: "live", content, footer, cadence });
+  return <SnapshotWorkspace key={ref}>{render({ state: "live", content, footer, cadence })}</SnapshotWorkspace>;
 }
 
 function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {

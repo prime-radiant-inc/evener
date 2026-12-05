@@ -1,0 +1,119 @@
+import { createContext, type ReactNode, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useIsMobile } from "../../../../shell/useIsMobile";
+import { Button, Dialog } from "../../../../widgets";
+import styles from "./displayHtml.module.css";
+
+interface SnapshotSeat {
+  key: string;
+  name: string;
+  source: ReactNode;
+  slot: HTMLElement;
+  trigger: HTMLButtonElement;
+}
+const Workspace = createContext<{
+  register: (seat: SnapshotSeat) => () => void;
+  expand: (key: string) => void;
+} | null>(null);
+export const useSnapshotWorkspace = () => useContext(Workspace);
+
+// Only inert text lives in this container. Its React portal target stays the same even
+// when its virtual transcript row disappears while the source is expanded.
+function Surface({ seat, target }: { seat: SnapshotSeat; target: HTMLElement | null }) {
+  const [container] = useState(() => document.createElement("div"));
+  useLayoutEffect(() => {
+    target?.appendChild(container);
+    return () => container.remove();
+  }, [container, target]);
+  return createPortal(seat.source, container);
+}
+
+export function SnapshotWorkspace({ children }: { children: ReactNode }) {
+  const [seats, setSeats] = useState<Map<string, SnapshotSeat>>(() => new Map());
+  const [selected, select] = useState<SnapshotSeat>();
+  const [target, setTarget] = useState<HTMLDivElement | null>(null);
+  const focusClose = useCallback((node: HTMLButtonElement | null) => {
+    node?.focus({ preventScroll: true });
+  }, []);
+  const returning = useRef<SnapshotSeat>(undefined);
+  const restore = useRef<{ key: string; port?: HTMLElement; top?: number }>(undefined);
+  const pendingFocus = useRef<string>(undefined);
+  const mobile = useIsMobile();
+  const register = useCallback((seat: SnapshotSeat) => {
+    setSeats((old) => new Map(old).set(seat.key, seat));
+    return () =>
+      setSeats((old) => {
+        const next = new Map(old);
+        next.delete(seat.key);
+        return next;
+      });
+  }, []);
+  const expand = (key: string) => {
+    const seat = seats.get(key);
+    if (!seat) return;
+    let port: HTMLElement | null = seat.trigger.parentElement;
+    while (port && !/^(auto|scroll)$/.test(getComputedStyle(port).overflowY)) port = port.parentElement;
+    restore.current = { key, port: port ?? undefined, top: port?.scrollTop };
+    select(seat);
+  };
+  useLayoutEffect(() => {
+    if (selected) return;
+    if (restore.current) {
+      const { key, port, top } = restore.current;
+      if (port && top !== undefined) port.scrollTop = top;
+      pendingFocus.current = key;
+      restore.current = undefined;
+    }
+    const trigger = pendingFocus.current && seats.get(pendingFocus.current)?.trigger;
+    if (trigger) {
+      trigger.focus({ preventScroll: true });
+      pendingFocus.current = undefined;
+      returning.current = undefined;
+    }
+  }, [selected, seats]);
+  const active = new Map(seats);
+  if (selected && !active.has(selected.key)) active.set(selected.key, selected);
+  if (!selected && returning.current && !active.has(returning.current.key))
+    active.set(returning.current.key, returning.current);
+  const close = () => {
+    returning.current = selected;
+    select(undefined);
+  };
+  const controls = selected && (
+    <>
+      <Button key={selected.key} ref={focusClose} onClick={close}>
+        Return to conversation
+      </Button>
+      <div className={styles.expandedSource} ref={setTarget} />
+    </>
+  );
+  return (
+    <Workspace.Provider value={{ register, expand }}>
+      <div className={selected && !mobile ? styles.split : styles.transparent}>
+        <div className={selected && !mobile ? styles.conversation : styles.transparent}>{children}</div>
+        {selected &&
+          (mobile ? (
+            <Dialog open onClose={close} title={selected.name} motion="none" panelClassName={styles.phone}>
+              {controls}
+            </Dialog>
+          ) : (
+            <aside
+              aria-label={selected.name}
+              className={styles.pane}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  close();
+                }
+              }}
+            >
+              {controls}
+            </aside>
+          ))}
+      </div>
+      {Array.from(active.values(), (seat) => (
+        <Surface key={seat.key} seat={seat} target={selected?.key === seat.key ? target : seat.slot} />
+      ))}
+    </Workspace.Provider>
+  );
+}
