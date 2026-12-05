@@ -1693,6 +1693,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `action` | string |  |  |
 | `stage` | string |  |  |
 | `failedStage` | string | yes |  |
+| `failureReason` | string | yes |  |
 
 
 ### `HarnessRecipe`

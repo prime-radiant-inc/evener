@@ -39,6 +39,18 @@ function actions(entry: Entry): Action[] {
 function stageLabel(stage: string) {
   return Object.hasOwn(stages, stage) ? stages[stage] : "Setup";
 }
+function installRecovery(reason: string | undefined) {
+  switch (reason) {
+    case "disk_full":
+      return "Free space on the selected host, then retry.";
+    case "download":
+      return "The download did not finish. Check the selected host’s network connection and access to the package source, then retry.";
+    case "verification":
+      return "The package failed verification. If retrying does not help, report the harness and package version.";
+    default:
+      return "Retry. If setup fails again, ask the host administrator to check the installation.";
+  }
+}
 function HarnessBody({ host, client }: { host: string; client: AppwireClientLike }) {
   const [result, setResult] = useState<Inventory | "unavailable" | null>(null);
   const unavailable = result === "unavailable";
@@ -172,6 +184,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                       {operation.stage === "failed" && operation.failedStage
                         ? `: ${stageLabel(operation.failedStage)}`
                         : ""}
+                      {operation.stage === "failed" && operation.action === "install" && (
+                        <>. {installRecovery(operation.failureReason)}</>
+                      )}
                     </div>
                   )}
                   {needsLogin && instructions === entry.id && (

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"primeradiant.com/evener/execsupport/fsatomic"
@@ -324,6 +325,25 @@ func snapshot(bin string, arts []artifact) (map[string]string, error) {
 
 const maxArtifact = 1 << 30
 
+var (
+	errDownload  = errors.New("artifact download failed")
+	errIntegrity = errors.New("archive integrity check failed")
+)
+
+// FailureReason classifies install errors for Settings without disclosing host or vendor details.
+func FailureReason(err error) string {
+	switch {
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+		return "disk_full"
+	case errors.Is(err, errIntegrity), RepairComponent(err) != "":
+		return "verification"
+	case errors.Is(err, errDownload):
+		return "download"
+	default:
+		return "other"
+	}
+}
+
 func download(ctx context.Context, a artifact, path string) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", a.url, nil)
 	if err != nil {
@@ -332,11 +352,11 @@ func download(ctx context.Context, a artifact, path string) error {
 	client := http.Client{Timeout: 10 * time.Minute}
 	res, err := client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errDownload, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", res.StatusCode)
+		return fmt.Errorf("%w: HTTP %d", errDownload, res.StatusCode)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -346,10 +366,13 @@ func download(ctx context.Context, a artifact, path string) error {
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, maxArtifact+1))
 	if err != nil {
-		return err
+		if _, localWrite := errors.AsType[*os.PathError](err); localWrite {
+			return err
+		}
+		return fmt.Errorf("%w: %w", errDownload, err)
 	}
 	if n > maxArtifact || fmt.Sprintf("%x", h.Sum(nil)) != a.sha256 {
-		return errors.New("archive integrity check failed")
+		return errIntegrity
 	}
 	return nil
 }
