@@ -210,7 +210,7 @@ final class SettingsTests: EvenerUITestCase {
         let rows = list.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "settings.acknowledgement."))
         let identifiers = Set(rows.allElementsBoundByIndex.map(\.identifier))
-        XCTAssertEqual(identifiers.count, 3)
+        XCTAssertEqual(identifiers.count, 5)
         for identifier in identifiers.sorted() {
             tap(identifier)
             waitFor("settings.license")
