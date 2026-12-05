@@ -43,21 +43,43 @@ struct AppModelTests {
     }
 
     @Test func aRelaunchShowsTheBoardItLastHadBeforeTheHubAnswers() async throws {
-        let first = try AppHarness(saved: [.standard])
-        await first.app.start()
-        let shown = try #require(first.app.hub)
+        let wire = try BoardHarness()
+        let appClock = wire.clock
+        var dependencies = AppDependencies(
+            credentials: InMemoryHubCredentialStore(hubs: [wire.session.hub]),
+            keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]), persistence: InMemoryPersistence(),
+            http: RecordingHTTPClient(), client: ClientInfo(name: "evener-ios-tests", version: "1"), clock: appClock)
+        dependencies.connect = { _, _ in wire.session }
+        let first = AppModel(dependencies: dependencies)
+        await first.start()
+        let shown = try #require(first.hub)
+        try await wire.connect()
+        let live = NavigationResourceKey.section(.live, offset: 0, limit: NavigationResourceKey.sectionLimit)
+        let liveRows = [
+            NavFixture.session("local:working", state: "active") { $0.live = true },
+            NavFixture.session("local:asking", state: "awaiting") {
+                $0.live = true
+                $0.askPending = true
+            },
+            NavFixture.session("local:idle") { $0.live = true },
+        ]
+        wire.reply(await wire.read(live), NavFixture.response(live, sessions: liveRows))
         try await settled("the Board loads") {
             shown.board.loaded && !shown.board.bands.needsYou.isEmpty && !shown.board.bands.working.isEmpty
         }
+        // Live can populate every band before the independent Needs You read
+        // arrives. A row unique to that second read identifies the complete Board.
+        let needsYou = NavigationResourceKey.section(.needsYou, offset: 0, limit: NavigationResourceKey.sectionLimit)
+        let waiting = NavFixture.session("local:waiting", state: "awaiting") { $0.askPending = true }
+        wire.reply(await wire.read(needsYou), NavFixture.response(needsYou, sessions: [waiting]))
+        try await settled("the Needs You page joins the Board") { shown.board.bands.needsYou.contains { $0.ref == waiting.ref } }
         let bands = shown.board.bands
+        shown.shutDown()
+        await wire.close()
 
         // The next launch reads what the first one saved, from a hub that
         // has not answered yet.
         struct NoAnswerYet: Error {}
-        let appClock = ManualClock()
-        var dependencies = AppDependencies(
-            credentials: first.credentials, keyValues: first.keyValues, persistence: first.persistence,
-            http: RecordingHTTPClient(), client: ClientInfo(name: "evener-ios-tests", version: "1"), clock: appClock)
         dependencies.connect = { hub, client in
             try HubSession(
                 hub: hub, client: client, dial: { throw NoAnswerYet() }, http: RecordingHTTPClient(), clock: appClock)
