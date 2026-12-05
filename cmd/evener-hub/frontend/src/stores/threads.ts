@@ -786,9 +786,9 @@ export async function previewCachedThread(ref: string): Promise<void> {
     }
     const opened = await openCachedOutline(undefined, ref, { stillValid });
     if (opened?.model === undefined || !stillValid()) return;
-    // A row poisoned with identity-only shells is not a preview: painting it
-    // would show empty rows until the authoritative read answers.
-    if (hasPrunedIdentityRows(opened.model)) return;
+    // A poisoned cache with no displayable rows left is not a preview: painting
+    // it would show a blank pane until the authoritative read answers.
+    if (hasPrunedIdentityRows(opened.model) && !opened.model.turns.some((turn) => turn.items.length > 0)) return;
     const current = threadsStore.getState().threads.get(ref);
     if (current === undefined) {
       putThreadModel(ref, opened.model);
@@ -4034,7 +4034,6 @@ interface ThreadHydration {
   model: ThreadModel;
   response: ThreadReadResponse;
   fixtureNotifications: ReceivedTranscriptUpdate[];
-  discardHeldHistory?: true;
   // The source identity this read names for the ref, already filtered through
   // `liveBootGeneration`: a `daemonless` success is saved-history provenance
   // and names no source. The publication gates below adopt it, so a superseded
@@ -4163,9 +4162,6 @@ async function readThreadHydration(
   const releaseLease = () => lease.release();
   signal?.addEventListener("abort", releaseLease, { once: true });
   let held = discardHeldHistory ? undefined : heldSnapshotFor(pending.baseModel);
-  // A poisoned cached open publishes nothing before its read, so a terminal
-  // history failure still needs a model to carry the diagnostic.
-  let failureFallbackModel: ThreadModel | undefined;
   let poisonedOutline = false;
   // An outline peer can paint the fence-verified cached outline before the
   // network read answers. The read then names that cache as what it holds, so
@@ -4191,8 +4187,12 @@ async function readThreadHydration(
       if (poisonedOutline || refreshDiscardsBase) {
         held = undefined;
         discardHeldHistory = true;
-        if (poisonedOutline && stillOwned() && outlineOpen?.model !== undefined) {
-          failureFallbackModel = outlineOpen.model;
+        if (poisonedOutline && pending.baseModel === undefined && outlineOpen?.model !== undefined && stillOwned()) {
+          if (outlineOpen.model.turns.length > 0) {
+            if (tracked) putThreadModel(ref, outlineOpen.model);
+            else putWatchedThreadModel(ref, outlineOpen.model);
+          }
+          pending.baseModel = outlineOpen.model;
         }
       } else if (
         pending.baseModel === undefined &&
@@ -4278,16 +4278,20 @@ async function readThreadHydration(
     // read to succeed, never auto-retrying in a loop. Applied only against
     // this hydration's own base model (superseded generations are ignored by
     // applyHistoryReadFailure itself).
-    const failureBase = pending.baseModel ?? failureFallbackModel;
-    if (isTranscriptHistoryFailedError(err) && failureBase) {
+    if (isTranscriptHistoryFailedError(err) && pending.baseModel) {
       const ownsAttempt = hydrationAttemptOwnsRef(ref, pending, tracked);
       // A rejection from a superseded attempt may change no activity: the
       // replacement's resync already adopted the source now serving the ref,
       // and this read's own token names the daemon it was issued against.
       if (ownsAttempt) {
-        adoptThreadSourceBootGeneration(client, ref, readErrorBootGeneration(err), failureBase.history?.bootGeneration);
+        adoptThreadSourceBootGeneration(
+          client,
+          ref,
+          readErrorBootGeneration(err),
+          pending.baseModel.history?.bootGeneration,
+        );
       }
-      const failedModel = applyHistoryReadFailure(failureBase, errorText(err), pending.requestGeneration ?? 0);
+      const failedModel = applyHistoryReadFailure(pending.baseModel, errorText(err), pending.requestGeneration ?? 0);
       if (!tracked) {
         putWatchedThreadModel(ref, failedModel);
       } else {
@@ -4341,13 +4345,10 @@ async function readThreadHydration(
   const frontier = includeTurns ? frontierFromCursor(response) : "unknown";
   // A saved fallback window cannot erase the intact older rows a poisoned
   // cached open still holds; only an authoritative window replaces them.
-  const fallbackBase =
-    (poisonedOutline || refreshDiscardsBase) && historyFallback(response)
-      ? (pending.baseModel ?? failureFallbackModel)
-      : undefined;
+  const preserveFallback = (poisonedOutline || refreshDiscardsBase) && historyFallback(response);
   const model =
-    !discardHeldHistory && pending.baseModel?.history !== undefined
-      ? tracked
+    (!discardHeldHistory || preserveFallback) && pending.baseModel?.history !== undefined
+      ? tracked && !preserveFallback
         ? applyCacheGapRule(
             ref,
             pending.baseModel,
@@ -4357,9 +4358,7 @@ async function readThreadHydration(
             threadsStore.getState().threads.get(ref),
           )
         : applyReadResponse(pending.baseModel, response, now, frontier)
-      : fallbackBase?.history !== undefined
-        ? applyReadResponse(fallbackBase, response, now, frontier)
-        : hydrateThread(response, ref, now, frontier);
+      : hydrateThread(response, ref, now, frontier);
   // The response cut retires buffered input from the legacy hydrator because
   // its snapshot is authoritative for that route. The entry repository also
   // receives this input, but only comparable versions may supersede the read:
@@ -4397,7 +4396,6 @@ async function readThreadHydration(
     response,
     fixtureNotifications,
     sourceBootGeneration,
-    ...(discardHeldHistory && fallbackBase === undefined ? { discardHeldHistory: true } : {}),
   };
 }
 

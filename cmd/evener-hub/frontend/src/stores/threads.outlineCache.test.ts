@@ -173,6 +173,58 @@ async function seedCachedOutline(
   return fence;
 }
 
+async function seedMixedCachedOutline(port: TranscriptCachePort): Promise<CacheFence> {
+  const fence = await port.readFence(HUB, [REF]);
+  const cacheKey = outlineCacheKey(HUB, REF, INCARNATION);
+  const older = itemFixture({
+    id: "item_old",
+    turnId: "turn_0",
+    text: "older intact reply",
+    position: { entry: 1, item: 0 },
+  });
+  const poisoned = itemFixture({ id: "item_poisoned", turnId: "turn_1", position: { entry: 2, item: 0 } });
+  const write: OutlineCacheWrite = {
+    hubScope: HUB,
+    cacheKey,
+    mode: "replace",
+    fence,
+    sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength: 42 },
+    meta: metaFor(cacheKey, 42),
+    items: [
+      {
+        transcriptKey: "key_old",
+        position: { entry: 1, item: 0 },
+        version: 1,
+        item: {
+          ...wireItemToModel(older),
+          transcriptKey: "key_old",
+          position: { entry: 1, item: 0 },
+          version: 1,
+        },
+      },
+      {
+        transcriptKey: "key_poisoned",
+        position: { entry: 2, item: 0 },
+        version: 1,
+        textOmitted: true,
+        identityOnly: true,
+        item: {
+          ...wireItemToModel(poisoned),
+          transcriptKey: "key_poisoned",
+          position: { entry: 2, item: 0 },
+          version: 1,
+        },
+      },
+    ],
+    turns: [
+      { turnId: "turn_0", version: 1, metadata: {} as never },
+      { turnId: "turn_1", version: 1, metadata: {} as never },
+    ],
+  };
+  expect(await port.putOutline(write)).toBe("applied");
+  return fence;
+}
+
 function outlineFeatureInitialize(): {
   serverInfo: { name: string; version: string };
   protocolVersion: number;
@@ -460,62 +512,29 @@ describe("cached outline open", () => {
     releaseCachedThreadPreview(REF);
   });
 
+  it("previews the intact rows of a cached outline that also holds an identity-only placeholder", async () => {
+    await seedMixedCachedOutline(port);
+    await previewCachedThread(REF);
+    const preview = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(preview?.some((item) => item.text === "older intact reply")).toBe(true);
+    expect(preview?.some((item) => itemIsIdentityOnly(item))).toBe(false);
+    releaseCachedThreadPreview(REF);
+  });
+
   it("keeps intact older cached rows when a poisoned repair read answers from the saved index", async () => {
-    const fence = await port.readFence(HUB, [REF]);
-    const cacheKey = outlineCacheKey(HUB, REF, INCARNATION);
-    const older = itemFixture({
-      id: "item_old",
-      turnId: "turn_0",
-      text: "older intact reply",
-      position: { entry: 1, item: 0 },
-    });
-    const poisoned = itemFixture({ id: "item_poisoned", turnId: "turn_1", position: { entry: 2, item: 0 } });
-    const write: OutlineCacheWrite = {
-      hubScope: HUB,
-      cacheKey,
-      mode: "replace",
-      fence,
-      sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength: 42 },
-      meta: metaFor(cacheKey, 42),
-      items: [
-        {
-          transcriptKey: "key_old",
-          position: { entry: 1, item: 0 },
-          version: 1,
-          item: {
-            ...wireItemToModel(older),
-            transcriptKey: "key_old",
-            position: { entry: 1, item: 0 },
-            version: 1,
-          },
-        },
-        {
-          transcriptKey: "key_poisoned",
-          position: { entry: 2, item: 0 },
-          version: 1,
-          textOmitted: true,
-          identityOnly: true,
-          item: {
-            ...wireItemToModel(poisoned),
-            transcriptKey: "key_poisoned",
-            position: { entry: 2, item: 0 },
-            version: 1,
-          },
-        },
-      ],
-      turns: [
-        { turnId: "turn_0", version: 1, metadata: {} as never },
-        { turnId: "turn_1", version: 1, metadata: {} as never },
-      ],
-    };
-    expect(await port.putOutline(write)).toBe("applied");
+    await seedMixedCachedOutline(port);
 
     const readCalls: Array<{ heldSnapshot?: unknown }> = [];
     let authoritative = false;
+    let fallbackResponse: ThreadReadResponse | undefined;
+    const parked = deferred<ThreadReadResponse>();
     connectOutlineClient((client) => {
       client.on("thread/read", (params) => {
         readCalls.push({ heldSnapshot: params.heldSnapshot });
-        return responseFixture({
+        const response = responseFixture({
           snapshot: { incarnation: INCARNATION, length: authoritative ? 43 : 42 },
           turns: [
             turnFixture("turn_2", [
@@ -535,10 +554,29 @@ describe("cached outline open", () => {
                 bootGeneration: "daemonless",
               }) as never,
         });
+        if (!authoritative) fallbackResponse = response;
+        return authoritative ? response : parked.promise;
       });
     });
 
-    await threadsStore.getState().ensureThread(REF);
+    const ensuring = threadsStore.getState().ensureThread(REF);
+    await flushUntil(
+      () =>
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.turns.flatMap((turn) => turn.items)
+          .some((item) => item.text === "older intact reply") === true,
+      "the filtered cached preview",
+    );
+    const preview = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(preview?.some((item) => itemIsIdentityOnly(item))).toBe(false);
+    if (fallbackResponse === undefined) throw new Error("missing fallback response");
+    parked.resolve(fallbackResponse);
+    await ensuring;
     expect(readCalls).toHaveLength(1);
     expect(readCalls[0]?.heldSnapshot).toBeUndefined();
     const shown = threadsStore
