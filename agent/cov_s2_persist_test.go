@@ -21,10 +21,10 @@ func TestS2Cov_PersistToolResults_VisionSteering(t *testing.T) {
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("a red square")} }, func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("a signed invoice")} }, func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("   ")} })
 	c := llm.NewClient()
 	c.Register(adapter)
-	// The fixture is the text-only gpt-5.2-codex row: a session model that
-	// sees tool-result images natively skips image descriptions by default,
-	// and this test is about the steering plumbing, not that default.
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2-codex"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir, MaxSubagentDepth: 1})
+	// The fixture is the positively text-only o3-mini row: a session model
+	// that tries tool-result images natively skips image descriptions by
+	// default, and this test is about the steering plumbing, not that default.
+	sess, err := NewSession(c, NewOpenAIProfile("o3-mini"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir, MaxSubagentDepth: 1})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}

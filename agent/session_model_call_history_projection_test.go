@@ -285,9 +285,12 @@ func TestTargetProjectionsSkipUnchangedList(t *testing.T) {
 	}{
 		{
 			name: "tool-result media",
-			project: func(messages []llm.Message) []llm.Message {
-				return projectToolResultMediaFor(keepsEverything, messages)
-			},
+			project: func() func([]llm.Message) []llm.Message {
+				var empty Session
+				return func(messages []llm.Message) []llm.Message {
+					return empty.projectToolResultMediaFor(keepsEverything, messages)
+				}
+			}(),
 		},
 		{
 			name: "thinking",
@@ -318,8 +321,8 @@ func TestTargetProjectionsSkipUnchangedList(t *testing.T) {
 // retains the untrimmed list — so the laziness above must not remove it.
 func TestProjectToolResultMediaForCopiesWhenPayloadDrops(t *testing.T) {
 	t.Parallel()
-	// An OpenAI-chat row cannot see tool-result images.
-	profile := newOpenAICompatProfile("kimi", "kimi-k3", 0)
+	// A positively text-only OpenAI-chat row cannot see tool-result images.
+	profile := newOpenAICompatProfile("glm", "glm-4.6", 0)
 	if profile.SeesToolResultMedia("image/png") {
 		t.Fatal("test premise: the fixture target must not accept tool-result images")
 	}
@@ -335,7 +338,7 @@ func TestProjectToolResultMediaForCopiesWhenPayloadDrops(t *testing.T) {
 		llm.User("after"),
 	}
 
-	projected := projectToolResultMediaFor(profile, history)
+	projected := (&Session{}).projectToolResultMediaFor(profile, history)
 	if len(projected) != len(history) {
 		t.Fatalf("projected %d messages, want %d", len(projected), len(history))
 	}

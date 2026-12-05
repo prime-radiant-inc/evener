@@ -1670,6 +1670,17 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			for _, callID := range modelResp.CommunicatePreviewCallIDs {
 				communicatePreviewCalls[callID] = struct{}{}
 			}
+			// Recover from an unsupported-image 4xx within the same tool round
+			// so stripping the image and retrying does not spend MaxToolRoundsPerInput.
+			if err != nil {
+				if imgRetry, imgCancelErr := s.recoverUnsupportedNativeImages(ctx, err, req); imgCancelErr != nil {
+					s.settleInterruptedRound()
+					return "", progressed, imgCancelErr
+				} else if imgRetry {
+					s.resetCommunicatePreviews(communicatePreviewCalls)
+					continue
+				}
+			}
 			// The wait reports the retry group that met the limit — the last
 			// group the round ran, the one whose error this is — not the
 			// phase's: a fallback that hits quota after the primary failed is
