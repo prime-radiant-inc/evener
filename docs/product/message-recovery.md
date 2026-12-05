@@ -196,6 +196,8 @@ message. If clearing the draft fails, reopening recognizes the handoff even
 after the row settles. Typing the same message again starts a new submission.
 
 The share extension saves text, links, photos and files to the App Group.
+If another sheet is open, the destination chooser waits until the reader
+closes it. Choosing Later keeps the items available from the Board.
 The reader chooses a destination hub and a new or existing draft. The app
 appends the share to that draft and persists the result before clearing the
 inbox item. If the write fails, the share remains available for another attempt.

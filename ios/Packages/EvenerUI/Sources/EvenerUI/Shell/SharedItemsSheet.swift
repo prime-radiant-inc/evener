@@ -27,11 +27,16 @@ final class SharedItems {
 
     func offer(in app: AppModel) {
         refresh()
-        guard app.hub != nil, !app.isExploringDemo else { return }
+        offerPending(in: app)
+    }
+
+    func offerPending(in app: AppModel) {
+        guard app.hub != nil, !app.isExploringDemo,
+              app.router.sheet == nil || app.router.sheet == .sharedItems else { return }
         let available = Set(pending.map(\.id))
         let hasNewItems = !available.isSubset(of: offered)
         offered = available
-        if hasNewItems { app.router.present(.sharedItems) }
+        if hasNewItems, app.router.sheet == nil { app.router.present(.sharedItems) }
     }
 
     func place(_ share: IncomingShare, ref: String?, on hub: HubScope, in app: AppModel) async throws {

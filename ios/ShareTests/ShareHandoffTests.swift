@@ -46,9 +46,21 @@ struct ShareHandoffTests {
         let original = UUID().uuidString
         hub.launch.setPrompt(original)
         let shares = SharedItems(group: group)
+        app.router.present(.settings)
         shares.offer(in: app)
-        #expect(app.router.sheet == .sharedItems)
         let share = try #require(shares.pending.first)
+        #expect(app.router.sheet == .settings)
+
+        app.router.dismissSheet()
+        shares.offerPending(in: app)
+        #expect(app.router.sheet == .sharedItems)
+        app.router.dismissSheet()
+        shares.offerPending(in: app)
+        shares.offer(in: app)
+        #expect(app.router.sheet == nil)
+        #expect(try shares.inbox?.pending().map(\.id) == [share.id])
+
+        app.router.present(.sharedItems)
         try await shares.place(share, ref: nil, on: hub, in: app)
 
         let reopened = LaunchStore(session: hub.session, persistence: FilePersistence(directory: draftDirectory))

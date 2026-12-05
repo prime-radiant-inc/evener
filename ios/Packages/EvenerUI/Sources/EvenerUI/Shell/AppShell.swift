@@ -18,7 +18,10 @@ struct AppShell: View {
             .alertArrival(app: app)
             .unreachableAnnouncement(app: app)
             // A pairing left unfinished in a sheet does not wait behind it.
-            .sheet(item: $router.sheet, onDismiss: app.pairing.cancel) { sheet in
+            .sheet(item: $router.sheet, onDismiss: {
+                app.pairing.cancel()
+                if scenePhase == .active { sharedItems.offerPending(in: app) }
+            }) { sheet in
                 SheetContent(app: app, sheet: sheet)
                     .environment(app)
                     .environment(sharedItems)
