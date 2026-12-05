@@ -21,13 +21,6 @@ const stages: Record<string, string> = {
   complete: "Complete",
   failed: "Failed",
 };
-const login: Record<string, string> = {
-  opencode: "opencode auth login",
-  pi: "pi-acp --terminal-login",
-  antigravity: "agy acp --login",
-  claude: "claude auth login",
-  codex: "codex login",
-};
 function active(entry: Entry) {
   const stage = entry.operation?.stage;
   return entry.inspecting || (stage !== undefined && stage !== "complete" && stage !== "failed");
@@ -140,8 +133,6 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
         <PropertyList
           rows={inventory.entries.map((entry) => {
             const needsLogin = entry.connection === "loginRequired" || entry.turnLoginRequired;
-            const command =
-              entry.builtIn && !entry.manual && Object.hasOwn(login, entry.id) ? login[entry.id] : undefined;
             const operation = entry.operation;
             return {
               label: entry.label,
@@ -188,9 +179,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                     <p>
                       Sign in with the vendor as <strong>{inventory.account}</strong> on{" "}
                       <strong>{inventory.host}</strong>.{" "}
-                      {command && (
+                      {entry.loginCommand && (
                         <>
-                          Run <code>{command}</code> there.{" "}
+                          Run <code>{entry.loginCommand}</code> there.{" "}
                         </>
                       )}
                       Then check the connection again.

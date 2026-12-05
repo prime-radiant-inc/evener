@@ -30,6 +30,7 @@ type harnessCheck struct{ opID, profile, result string }
 
 func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r := appwire.HarnessEntry{ID: e.ID, Label: e.Label, BuiltIn: e.BuiltIn, Manual: e.Manual, Registered: e.Registered, Installed: e.Installed, ConfigPath: e.ConfigPath}
+	r.LoginCommand = e.LoginCommand
 	if recipe, ok := acpinstall.Describe(e.ID); ok && !e.Manual {
 		r.Recipe = &appwire.HarnessRecipe{
 			Packages: append([]string{}, recipe.Packages...), Versions: append([]string{}, recipe.Versions...),

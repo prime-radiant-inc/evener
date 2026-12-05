@@ -1544,6 +1544,7 @@ export interface HarnessEntry {
   registered: boolean;
   installed: boolean;
   configPath?: string;
+  loginCommand?: string;
   recipe?: HarnessRecipe;
   operation?: HarnessOperation;
   connection?: string;

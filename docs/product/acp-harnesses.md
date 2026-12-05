@@ -15,7 +15,7 @@ flowchart LR
 
 Open **Settings → Agent setup → External harnesses** and pick the host that owns the workspace. **Install and enable** installs a pinned adapter and its required runtimes under that host account, then offers it in New Session. If the executable is already installed, use **Enable** instead. The built-ins are OpenCode, Pi, Antigravity, Claude, and Codex. Settings keeps its selections separate from the manual registry. A manual entry takes precedence even if its executable is missing.
 
-**Check connection** opens an ACP session without sending a model prompt. A successful check proves the adapter can open a session; it does not prove the account can run a model. If the vendor requires sign-in, follow its instructions on the selected host under the account that runs the harness. Evener does not collect the vendor’s credentials.
+**Check connection** opens an ACP session without sending a model prompt. A successful check proves the adapter can open a session; it does not prove the account can run a model. If the vendor requires sign-in, follow its instructions on the selected host under the account that runs the harness. For a Settings installation, the displayed shell command runs its private login tool with its companion programs on `PATH`. For a manual override, Settings leaves the command to the operator. Evener does not collect the vendor’s credentials.
 
 **Stop offering** removes a Settings-managed selection from New Session. It leaves installed files, running sessions and saved history alone. A stopped session may need the selection enabled again before it can resume.
 

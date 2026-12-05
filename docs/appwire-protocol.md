@@ -1654,6 +1654,7 @@ Underlying Go kind: `string` (no struct fields).
 | `registered` | bool |  |  |
 | `installed` | bool |  |  |
 | `configPath` | string | yes |  |
+| `loginCommand` | string | yes |  |
 | `recipe` | \*[appwire.HarnessRecipe](#harnessrecipe) | yes |  |
 | `operation` | \*[appwire.HarnessOperation](#harnessoperation) | yes |  |
 | `connection` | string | yes |  |

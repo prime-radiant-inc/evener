@@ -81,6 +81,7 @@ test.each([false, true])(
 );
 
 test("shows independent connection, turn refusal, manual override and operation states", async () => {
+  const loginCommand = "'/srv/pi runtime/pi-acp' --terminal-login";
   const fake = start(false);
   fake.on(
     "evener/host/request",
@@ -89,7 +90,7 @@ test("shows independent connection, turn refusal, manual override and operation 
         host: "beta",
         account,
         entries: [
-          { ...pi, installed: true, registered: true, turnLoginRequired: true, connection: "opened" },
+          { ...pi, installed: true, registered: true, turnLoginRequired: true, connection: "opened", loginCommand },
           {
             ...pi,
             id: "manual",
@@ -111,7 +112,7 @@ test("shows independent connection, turn refusal, manual override and operation 
   expect(action("disable")).toBeTruthy();
   expect(action("instructions")).toBeTruthy();
   fireEvent.click(action("instructions")!);
-  await screen.findByText("pi-acp --terminal-login");
+  expect(document.querySelector(`[data-harness="${id}"] p code`)?.textContent).toBe(loginCommand);
   expect(document.querySelector('[data-connection="opened"]')).toBeTruthy();
   expect(screen.getByText("/srv/acp-harnesses.toml")).toBeTruthy();
   for (const name of ["manual", "busy", "repair", "unsupported"]) expect(action("install", name)).toBeNull();

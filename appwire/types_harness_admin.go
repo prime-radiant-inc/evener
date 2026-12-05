@@ -23,6 +23,7 @@ type HarnessEntry struct {
 	Registered        bool              `json:"registered"`
 	Installed         bool              `json:"installed"`
 	ConfigPath        string            `json:"configPath,omitempty"`
+	LoginCommand      string            `json:"loginCommand,omitempty"`
 	Recipe            *HarnessRecipe    `json:"recipe,omitempty"`
 	Operation         *HarnessOperation `json:"operation,omitempty"`
 	Connection        string            `json:"connection,omitempty"`

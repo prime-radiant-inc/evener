@@ -8,9 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/execsupport/shellquote"
 )
 
 const managedFile = "acp-harnesses-managed.toml"
@@ -90,8 +92,36 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 
 // InventoryEntry describes a harness without exposing its launch arguments or environment.
 type InventoryEntry struct {
-	ID, Label, ConfigPath                  string
+	ID, Label, ConfigPath, LoginCommand    string
 	BuiltIn, Manual, Registered, Installed bool
+}
+
+var loginCommands = map[string][]string{
+	"opencode":    {"opencode", "auth", "login"},
+	"pi":          {"pi-acp", "--terminal-login"},
+	"antigravity": {"agy", "acp", "--login"},
+	"claude":      {"claude", "auth", "login"},
+	"codex":       {"codex", "login"},
+}
+
+func (p Profile) loginCommand() string {
+	args := loginCommands[p.ID]
+	if p.Command == "" || len(args) == 0 {
+		return ""
+	}
+	if p.binDir == "" {
+		return shellquote.Args(args...)
+	}
+	// A directory containing the path separator cannot be one PATH entry.
+	if strings.ContainsRune(p.binDir, os.PathListSeparator) {
+		return ""
+	}
+	args = slices.Clone(args)
+	args[0] = resolveCommand(args[0], []string{p.binDir})
+	if args[0] == "" {
+		return ""
+	}
+	return "PATH=" + shellquote.Literal(p.binDir) + `"${PATH:+:$PATH}" ` + shellquote.Args(args...)
 }
 
 func Inventory(root string) ([]InventoryEntry, error) {
@@ -105,6 +135,8 @@ func Inventory(root string) ([]InventoryEntry, error) {
 		entry := InventoryEntry{ID: row.ID, Label: row.Label, BuiltIn: builtIn, Manual: row.manual, Registered: row.registered, Installed: row.Command != ""}
 		if row.manual {
 			entry.ConfigPath = filepath.Join(root, "acp-harnesses.toml")
+		} else {
+			entry.LoginCommand = row.loginCommand()
 		}
 		result = append(result, entry)
 	}
