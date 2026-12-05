@@ -26,6 +26,7 @@ function pause(ms: number, signal: AbortSignal) {
 // claim to a different session, or re-run JavaScript to retry result delivery.
 export async function serveInspections(sessionRef: string, signal: AbortSignal) {
   if (typeof MessageChannel === "undefined" || !globalThis.crypto?.randomUUID || !sessionRef) return;
+  if (navigator.userAgent.split(/\s+/).includes("EvenerNative/1")) return;
   const clientId = crypto.randomUUID();
   const base = `/api/html-debug/${encodeURIComponent(sessionRef)}`;
   const post = (suffix: string, body: unknown, opts: Pick<RequestInit, "signal" | "keepalive">) =>

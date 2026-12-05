@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"primeradiant.com/evener/envvars"
 )
@@ -16,7 +18,7 @@ const policy = "default-src 'none'; frame-src 'none'; script-src 'unsafe-inline'
 
 // Serve negotiates only after the caller has authorized the immutable snapshot.
 func Serve(w http.ResponseWriter, r *http.Request, source []byte) {
-	if envvars.EVENERHTMLInteractive.Getenv() != "1" {
+	if envvars.EVENERHTMLInteractive.Getenv() != "1" || slices.Contains(strings.Fields(r.UserAgent()), "EvenerNative/1") {
 		Write(w, source)
 		return
 	}

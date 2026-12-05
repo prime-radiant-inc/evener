@@ -55,3 +55,16 @@ func TestOperatorOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeWrapperRemainsInert(t *testing.T) {
+	t.Setenv("EVENER_HTML_INTERACTIVE", "1")
+	for _, path := range []string{"/display", "/display?viewer=1"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("User-Agent", "Mobile EvenerNative/1")
+		w := httptest.NewRecorder()
+		Serve(w, req, []byte(counter))
+		if w.Body.String() != counter || w.Header().Get("X-Evener-HTML-Interactive") != "" || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+			t.Fatalf("native response was active: %s", path)
+		}
+	}
+}
