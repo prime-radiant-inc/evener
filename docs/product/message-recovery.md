@@ -216,9 +216,10 @@ hub in the Swift app to access its recorded sessions.
 After an automatic update, testers who need the previous app’s local queue can
 open Evener in TestFlight and use **Previous Builds** to install the WebKit
 build over the Swift build while it remains available. Keep Evener installed
-through both updates so its app container stays on the phone. Open the same hub
-in the previous build to inspect the messages and attachments, then return to
-the current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
+through both updates so its app container stays on the phone. If the previous
+build opens to a blank screen, dismiss Evener in the App Switcher and reopen it.
+Open the same hub to inspect the messages and attachments, then return to the
+current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
 
 ## Android development client
 
