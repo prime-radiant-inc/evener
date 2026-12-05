@@ -87,16 +87,25 @@ func openCodeRow(t *testing.T, h *harnessAdmin) func() appwire.HarnessEntry {
 }
 
 func TestHarnessMissingExecutableDisallowsInstall(t *testing.T) {
-	h, bin, row := managedOpenCode(t)
-	if err := os.Remove(filepath.Join(bin, "opencode")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "opencode", Action: "install"}); err == nil {
-		t.Fatal("accepted install over a damaged publication")
-	}
-	testwait.Until(t, "missing executable inspection", func() bool { return !row().Inspecting })
-	if e := row(); e.Installed || !e.RepairRequired || e.RepairComponent != "opencode" {
-		t.Fatalf("missing executable: %+v", e)
+	for _, fallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fallback=%t", fallback), func(t *testing.T) {
+			h, bin, row := managedOpenCode(t)
+			if fallback {
+				if err := os.Symlink("/bin/sh", filepath.Join(os.Getenv("PATH"), "opencode")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Remove(filepath.Join(bin, "opencode")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "opencode", Action: "install"}); err == nil {
+				t.Fatal("accepted install over a damaged publication")
+			}
+			testwait.Until(t, "missing executable inspection", func() bool { return !row().Inspecting })
+			if e := row(); e.Installed != fallback || !e.RepairRequired || e.RepairComponent != "opencode" {
+				t.Fatalf("missing executable: %+v", e)
+			}
+		})
 	}
 }
 

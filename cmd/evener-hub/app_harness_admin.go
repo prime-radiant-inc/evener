@@ -71,7 +71,7 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 	result.Entries = make([]appwire.HarnessEntry, 0, len(entries))
 	for _, entry := range entries {
 		r := harnessEntry(entry)
-		h.recovery(root, &r)
+		h.recovery(root, entry.PrivateExecutable, &r)
 		h.mu.Lock()
 		op, hasOp := h.operations[r.ID]
 		check := h.checks[r.ID]
@@ -127,7 +127,7 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 			continue
 		}
 		r := harnessEntry(e)
-		h.recovery(root, &r)
+		h.recovery(root, e.PrivateExecutable, &r)
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if op, ok := h.operations[p.ID]; ok && op.Stage != "failed" && op.Stage != "complete" {
