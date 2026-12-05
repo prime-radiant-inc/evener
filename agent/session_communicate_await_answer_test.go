@@ -437,10 +437,23 @@ func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 		requireAwaiting(t, s)
 	}
 
+	preCompactLen := len(currentHistory(t, s))
 	if err := s.Compact(ctx); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
 	requireAwaiting(t, s)
+
+	// Older quiet wakes after the pause must leave model history rather than
+	// being pinned behind send_and_await_answer until context exhaustion.
+	postCompact := currentHistory(t, s)
+	if len(postCompact) >= preCompactLen {
+		t.Fatalf("Compact did not reclaim history: post=%d pre=%d", len(postCompact), preCompactLen)
+	}
+	for _, turn := range postCompact {
+		if turn.Kind == schema.TurnSteering && strings.Contains(turn.Message.Text(), "job-quiet-0") {
+			t.Fatalf("older quiet wake job-quiet-0 stayed pinned in model history after compaction (len %d -> %d)", preCompactLen, len(postCompact))
+		}
+	}
 
 	// Confirm a real compaction record landed in the transcript.
 	compactionRecords := 0
@@ -453,14 +466,22 @@ func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 		t.Fatal("Compact wrote no TurnSummary/TurnCheckpoint record; compaction retention path was not exercised")
 	}
 
-	// Reopen from disk after compaction: the session must still await a reply
-	// and link the next user answer to the original paused turn.
+	// Reopen from disk after compaction: the session must still await a reply,
+	// further compaction after reopen must still reclaim older quiet wakes
+	// (never pinning every turn from the pause onward), and the next user answer
+	// must link to the original paused turn.
 	meta := s.Meta()
 	s.Close()
 
-	restoredAdapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.FinalResponse("using postgres")
-	})
+	restoredSteps := []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nStill waiting on database choice after quiet wakes.\n[END SUMMARY]")}
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.FinalResponse("using postgres")
+		},
+	}
+	restoredAdapter := newFakeAdapter("openai", restoredSteps...)
 	c := llm.NewClient()
 	c.Register(restoredAdapter)
 	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
@@ -471,6 +492,38 @@ func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 	requireAwaiting(t, restored)
 	if !slices.Contains(restored.pendingAnswerTurnIDs(), awaitTurnID) {
 		t.Fatalf("restored pendingAnswerTurnIDs = %v, want original paused turn %q", restored.pendingAnswerTurnIDs(), awaitTurnID)
+	}
+	// Restored model history must NOT hold the older quiet wake (job-quiet-0)
+	// that the first compaction folded away.
+	for _, turn := range currentHistory(t, restored) {
+		if turn.Kind == schema.TurnSteering && strings.Contains(turn.Message.Text(), "job-quiet-0") {
+			t.Fatalf("post-compaction restore re-pinned older quiet wake job-quiet-0 into model history (len=%d)", len(currentHistory(t, restored)))
+		}
+	}
+
+	// Run a second compaction on the restored session (where TurnIDs are stamped
+	// on history): older quiet wakes must still be reclaimable.
+	restored.contextMgr.PreserveRecentTurns = 4
+	for i := range quietWakes {
+		enqueueCompletedJobNotification(t, restored, fmt.Sprintf("job-quiet-after-%d", i))
+		restoredAdapter.script.Reset([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return quietYieldResponse(fmt.Sprintf("quiet-after-%d", i), `{"message":"still waiting","next":"log_quietly_and_end_turn"}`)
+			},
+		})
+		if _, err := restored.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("post-restore quiet wake %d: %v", i, err)
+		}
+		requireAwaiting(t, restored)
+	}
+	restoredAdapter.script.Reset(restoredSteps)
+	if err := restored.Compact(ctx); err != nil {
+		t.Fatalf("second Compact on restored session: %v", err)
+	}
+	for _, turn := range currentHistory(t, restored) {
+		if turn.Kind == schema.TurnSteering && strings.Contains(turn.Message.Text(), "job-quiet-after-0") {
+			t.Fatalf("second compaction pinned older quiet wake job-quiet-after-0 in model history")
+		}
 	}
 
 	if _, err := restored.ProcessInput(ctx, "use postgres", nil); err != nil {

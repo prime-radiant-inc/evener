@@ -649,7 +649,8 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 	}
 
 	s.mu.Lock()
-	divergence := s.fork.divergence
+	rawDivergence := s.fork.divergence
+	divergence := rawDivergence
 	if restoredHistory != nil {
 		// Map the immutable full-transcript divergence into the resumed
 		// history's coordinates (retained window, skipped transcript-only
@@ -669,7 +670,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		return
 	}
 	state, pending, isAskRound := deriveRestoredState(restoredHistory, divergence, origins)
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(restoredHistory, s.resultToolName(), divergence, origins, collectAcceptedCommunicateCalls(restoredEntries))
+	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(restoredEntries, restoredHistory, s.resultToolName(), rawDivergence, divergence, origins)
 	if awaitingAnswer {
 		state = SessionAwaiting
 	}

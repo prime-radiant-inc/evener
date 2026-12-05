@@ -254,7 +254,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 			return false, fmt.Errorf("read retained compaction tail: %w", err)
 		}
 		retainedTail = retainedFoldReplayTail(entries, folded)
-		if ids := s.pendingAnswerTurnIDs(); len(ids) > 0 {
+		if ids := s.pendingAskTurnIDs(); len(ids) > 0 {
 			pendingAskTail, err = pendingAskReplayTail(entries, ids)
 		}
 		if err != nil {
@@ -1549,7 +1549,7 @@ func (s *Session) flushSteeringTurnRecords(records []steeringTurnRecord) {
 
 // buildCompactionMeta gathers session-level metadata for enriching compaction summaries.
 func (s *Session) buildCompactionMeta() contextmgr.CompactionMeta {
-	meta := contextmgr.CompactionMeta{PendingAskTurnIDs: s.pendingAnswerTurnIDs()}
+	meta := contextmgr.CompactionMeta{PendingAskTurnIDs: s.pendingAskTurnIDs()}
 	_, pending := s.PendingAskSnapshot()
 	for _, call := range pending.Calls {
 		meta.PendingAskCallIDs = append(meta.PendingAskCallIDs, call.CallID)

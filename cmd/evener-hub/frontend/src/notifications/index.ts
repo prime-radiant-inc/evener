@@ -75,6 +75,12 @@ function onNavigationAttention(): void {
   for (const changed of state.attention.changed) {
     const level = changed.level === "error" || changed.level === "needs_you" ? changed.level : null;
     if (!level) {
+      // A background wake runs as working while the same awaitingAnswer pause
+      // stays open. Keep the prior awaitingAnswer baseline so returning on a
+      // quiet yield does not re-alert; clearing awaitingAnswer drops it.
+      if (changed.awaitingAnswer === true && next.get(changed.threadId)?.awaitingAnswer === true) {
+        continue;
+      }
       next.delete(changed.threadId);
       continue;
     }

@@ -817,4 +817,131 @@ describe("reconnect re-baselines silently", () => {
     await tick();
     expect(fires()).toEqual({ os: 1, sound: 1 });
   });
+
+  test("a quiet background wake on an awaiting-answer session does not re-alert, while a new wait after clearing does", async () => {
+    armPrefs("asks");
+    const fake = new FakeClient("ready");
+    fake.scriptConnect(() => ({
+      serverInfo: { name: "fake", version: "1" },
+      protocolVersion: APPWIRE_PROTOCOL_VERSION,
+      sourceId: "fake",
+      features: {} as never,
+      navigation: navigationCapability(),
+    }));
+    connectionStore.getState().connect(fake);
+    scriptNavigationManifest(fake);
+    initNavigation(fake, navigationCapability());
+    initNotifications();
+    await flushMicrotasks();
+
+    // Seed baseline while working.
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [{ threadId: "local:a", title: "local:a", project: "", level: "working", prevLevel: "" }],
+        summary: { needsYou: 0, error: 0, working: 1 },
+      },
+    });
+    await tick();
+    expect(fires()).toEqual({ os: 0, sound: 0 });
+
+    // Initial send_and_await_answer fires once.
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "needs_you",
+            awaitingAnswer: true,
+            prevLevel: "working",
+          },
+        ],
+        summary: { needsYou: 1, error: 0, working: 0 },
+      },
+    });
+    await tick();
+    expect(fires()).toEqual({ os: 1, sound: 1 });
+
+    // Background wake runs as working while retaining awaitingAnswer.
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "working",
+            awaitingAnswer: true,
+            prevLevel: "needs_you",
+          },
+        ],
+        summary: { needsYou: 0, error: 0, working: 1 },
+      },
+    });
+    await tick();
+    expect(fires()).toEqual({ os: 1, sound: 1 });
+
+    // Quiet yield returns to needs_you for the same unanswered wait: no repeat alert.
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "needs_you",
+            awaitingAnswer: true,
+            prevLevel: "working",
+          },
+        ],
+        summary: { needsYou: 1, error: 0, working: 0 },
+      },
+    });
+    await tick();
+    expect(fires()).toEqual({ os: 1, sound: 1 });
+
+    // Wait clears on reply/end_turn, then a brand-new wait alerts again.
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "idle",
+            awaitingAnswer: false,
+            prevLevel: "needs_you",
+          },
+        ],
+        summary: { needsYou: 0, error: 0, working: 0 },
+      },
+    });
+    await tick();
+    expect(fires()).toEqual({ os: 1, sound: 1 });
+
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "needs_you",
+            awaitingAnswer: true,
+            prevLevel: "idle",
+          },
+        ],
+        summary: { needsYou: 1, error: 0, working: 0 },
+      },
+    });
+    await tick();
+    expect(fires()).toEqual({ os: 2, sound: 2 });
+  });
 });
