@@ -1,0 +1,285 @@
+// Package htmlapps retains immutable displays in the owning project's private Git store.
+package htmlapps
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/internal/apptranscript"
+)
+
+const MaxBytes = 1 << 20
+
+var (
+	ErrInvalid   = errors.New("invalid_input")
+	ErrOversized = errors.New("oversized_content")
+	ErrChanged   = errors.New("source_changed")
+	ErrOwner     = errors.New("unavailable_owner")
+	ErrStorage   = errors.New("storage_failure")
+)
+
+type Display struct {
+	Version     int    `json:"version"`
+	DisplayID   string `json:"display_id"`
+	SnapshotRef string `json:"snapshot_ref"`
+	Path        string `json:"path"`
+	BlobOID     string `json:"blob_oid"`
+	SizeBytes   int    `json:"size_bytes"`
+}
+
+var urlScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+
+func validPath(p string) bool {
+	return fs.ValidPath(p) && !strings.ContainsAny(p, "\\\x00") && !urlScheme.MatchString(p) && strings.EqualFold(filepath.Ext(p), ".html")
+}
+
+func git(ctx context.Context, repo string, in []byte, args ...string) ([]byte, error) {
+	base := []string{"--git-dir=" + repo, "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsync=all", "-c", "gc.auto=0"}
+	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
+	cmd.Dir = filepath.Dir(repo)
+	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1", "HOME=" + os.DevNull, "LC_ALL=C"}
+	cmd.Stdin = bytes.NewReader(in)
+	return cmd.Output()
+}
+
+func ensureRepo(ctx context.Context, repo string) error {
+	check := func() error {
+		fi, err := os.Lstat(repo)
+		if err == nil && (!fi.IsDir() || fi.Mode().Perm()&0077 != 0) {
+			return ErrStorage
+		}
+		return err
+	}
+	if err := check(); err == nil {
+		return fsatomic.SyncDir(filepath.Dir(repo))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(repo), ".html-apps-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if _, err = git(ctx, tmp, nil, "init", "--bare", "--template=", "--quiet"); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, repo); err != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return fsatomic.SyncDir(filepath.Dir(repo))
+}
+
+func location(root, session, id string) (string, string, error) {
+	if !filepath.IsAbs(root) || schema.ValidateSessionID(session) != nil {
+		return "", "", ErrOwner
+	}
+	if len(id) != 64 || strings.ToLower(id) != id {
+		return "", "", ErrInvalid
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return "", "", ErrInvalid
+	}
+	return filepath.Join(root, "html-apps.git"), "refs/evener/displays/" + session + "/" + id, nil
+}
+
+// Only ask Git to inflate a blob after checking its uncompressed size. The
+// full object name is resolved first so the size and data reads cannot race a ref.
+func blob(ctx context.Context, repo, name string, limit int) (string, []byte, error) {
+	raw, err := git(ctx, repo, nil, "rev-parse", "--verify", name)
+	if err != nil {
+		return "", nil, ErrStorage
+	}
+	oid := strings.TrimSpace(string(raw))
+	size, err := git(ctx, repo, nil, "cat-file", "-s", oid)
+	if err != nil {
+		return "", nil, ErrStorage
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(size)))
+	if err != nil || n < 0 || n > limit {
+		return "", nil, ErrStorage
+	}
+	b, err := git(ctx, repo, nil, "cat-file", "blob", oid)
+	if err != nil || len(b) != n {
+		return "", nil, ErrStorage
+	}
+	return oid, b, nil
+}
+
+// Read resolves only a display pinned for session, never an arbitrary object expression.
+func Read(ctx context.Context, root, session, id string) (Display, []byte, error) {
+	repo, ref, err := location(root, session, id)
+	if err != nil {
+		return Display{}, nil, err
+	}
+	_, raw, err := blob(ctx, repo, ref+":display.json", 64<<10)
+	if err != nil {
+		return Display{}, nil, ErrStorage
+	}
+	var d Display
+	if json.Unmarshal(raw, &d) != nil || d.Version != 1 || d.DisplayID != id || d.SnapshotRef != "html:"+id || !validPath(d.Path) || d.SizeBytes < 0 || d.SizeBytes > MaxBytes {
+		return Display{}, nil, ErrStorage
+	}
+	oid, data, err := blob(ctx, repo, ref+":source.html", MaxBytes)
+	if err != nil || oid != d.BlobOID || len(data) != d.SizeBytes {
+		return Display{}, nil, ErrStorage
+	}
+	return d, data, nil
+}
+
+// Publish records a create-only ref to a tree containing both the metadata and
+// source. A replay resolves the winner before asking the environment for bytes.
+func Publish(ctx context.Context, root, session, call, path string, open func(string) (*os.File, error)) (Display, error) {
+	if call == "" || !validPath(path) {
+		return Display{}, ErrInvalid
+	}
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(session+"\x00"+call)))
+	repo, ref, err := location(root, session, id)
+	if err != nil {
+		return Display{}, err
+	}
+	if err = ensureRepo(ctx, repo); err != nil {
+		return Display{}, ErrStorage
+	}
+	if _, err = git(ctx, repo, nil, "show-ref", "--verify", "--quiet", ref); err == nil {
+		d, _, err := Read(ctx, root, session, id)
+		return d, err
+	} else {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return Display{}, ErrStorage
+		}
+	}
+	f, err := open(path)
+	if err != nil {
+		return Display{}, err
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil {
+		return Display{}, err
+	}
+	if !before.Mode().IsRegular() {
+		return Display{}, ErrInvalid
+	}
+	if before.Size() > MaxBytes {
+		return Display{}, ErrOversized
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
+	if err != nil {
+		return Display{}, err
+	}
+	if len(data) > MaxBytes {
+		return Display{}, ErrOversized
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return Display{}, err
+	}
+	if int64(len(data)) != before.Size() || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || apptranscript.FileChangeIdentity(before) != apptranscript.FileChangeIdentity(after) {
+		return Display{}, ErrChanged
+	}
+	if !utf8.Valid(data) {
+		return Display{}, ErrInvalid
+	}
+	hash := func(b []byte) (string, error) {
+		v, err := git(ctx, repo, b, "hash-object", "-w", "--stdin", "--no-filters")
+		return strings.TrimSpace(string(v)), err
+	}
+	oid, err := hash(data)
+	if err != nil {
+		return Display{}, ErrStorage
+	}
+	d := Display{1, id, "html:" + id, path, oid, len(data)}
+	meta, _ := json.Marshal(d)
+	moid, err := hash(meta)
+	if err != nil {
+		return Display{}, ErrStorage
+	}
+	tree, err := git(ctx, repo, fmt.Appendf(nil, "100644 blob %s\tdisplay.json\n100644 blob %s\tsource.html\n", moid, oid), "mktree")
+	if err != nil {
+		return Display{}, ErrStorage
+	}
+	if _, err = git(ctx, repo, nil, "update-ref", ref, strings.TrimSpace(string(tree)), ""); err != nil {
+		winner, _, readErr := Read(ctx, root, session, id)
+		return winner, readErr
+	}
+	return d, nil
+}
+
+// Inherit gives a fork its own retention ref. The parent ref and tree metadata
+// must agree with the transcript before any editable bytes are returned.
+func Inherit(ctx context.Context, root, parent, child string, recorded Display) ([]byte, error) {
+	d, b, err := Read(ctx, root, parent, recorded.DisplayID)
+	if err != nil {
+		return nil, err
+	}
+	if d != recorded {
+		return nil, ErrInvalid
+	}
+	repo, src, _ := location(root, parent, d.DisplayID)
+	_, dst, err := location(root, child, d.DisplayID)
+	if err != nil {
+		return nil, err
+	}
+	oid, err := git(ctx, repo, nil, "rev-parse", "--verify", src+"^{tree}")
+	if err != nil {
+		return nil, ErrStorage
+	}
+	tree := strings.TrimSpace(string(oid))
+	if _, err = git(ctx, repo, nil, "update-ref", dst, tree, ""); err != nil {
+		saved, _, rerr := Read(ctx, root, child, d.DisplayID)
+		if rerr != nil || saved != recorded {
+			return nil, ErrStorage
+		}
+	}
+	return b, nil
+}
+
+// ReleaseSession is called after confirmed deletion has removed the resumable
+// session. Git's normal reachability rules preserve trees pinned by any fork.
+func ReleaseSession(ctx context.Context, root, session string) error {
+	if !filepath.IsAbs(root) || schema.ValidateSessionID(session) != nil {
+		return ErrOwner
+	}
+	repo := filepath.Join(root, "html-apps.git")
+	if _, err := os.Lstat(repo); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	refs, err := git(ctx, repo, nil, "for-each-ref", "--format=%(refname) %(objectname)", "refs/evener/displays/"+session+"/")
+	if err != nil {
+		return ErrStorage
+	}
+	var commands bytes.Buffer
+	for _, r := range strings.Split(strings.TrimSpace(string(refs)), "\n") {
+		if r != "" {
+			fmt.Fprintf(&commands, "delete %s\n", r)
+		}
+	}
+	if commands.Len() == 0 {
+		return nil
+	}
+	if _, err = git(ctx, repo, commands.Bytes(), "update-ref", "--stdin"); err != nil {
+		return ErrStorage
+	}
+	return nil
+}

@@ -865,7 +865,9 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 		persisted := llm.Message{Role: llm.RoleTool, Content: persistedParts}
 		if len(commits) != 0 {
 			persistErr = s.appendToolResultsWithDeliveryCommitsDurably(live, persisted, commits, skillState)
-		} else if hasTerminalJobResult(calls, results) {
+		} else if hasTerminalJobResult(calls, results) || slices.ContainsFunc(results, func(r tool.ExecResult) bool {
+			return r.ToolName == "display_html" && !r.IsError && len(r.ToolState) != 0
+		}) {
 			persistErr = s.appendToolResultsDurably(live, persisted, skillState)
 		} else if skillState != nil {
 			liveTurn := s.newToolResultsTurn(live)
