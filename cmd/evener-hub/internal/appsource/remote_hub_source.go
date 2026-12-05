@@ -2463,3 +2463,10 @@ type HostFacts struct {
 	OS, Arch        string
 	Features        appwire.FeatureSet
 }
+
+// FetchHTMLDisplay asks the session's owner for a recorded snapshot, never a workspace path.
+func (s *RemoteHubSource) FetchHTMLDisplay(ctx context.Context, params appwire.HTMLDisplayReadParams) (appwire.HTMLDisplayReadResponse, error) {
+	var out appwire.HTMLDisplayReadResponse
+	err := s.call(ctx, appwire.MethodEvenerHTMLDisplayRead, params, &out)
+	return out, err
+}

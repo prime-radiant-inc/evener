@@ -1536,6 +1536,9 @@ func registerThreadHandlers(
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionImage, func(ctx context.Context, params appwire.SessionImageParams) (appwire.SessionImageResponse, error) {
 		return sessionImageFromHub(ctx, cfg, sources, params)
 	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHTMLDisplayRead, func(ctx context.Context, params appwire.HTMLDisplayReadParams) (appwire.HTMLDisplayReadResponse, error) {
+		return localHTMLDisplay(ctx, cfg, params)
+	})
 	// evener/session/document is the AppWire counterpart of the raw /doc/file
 	// read, for the controller's /doc/file proxy (S7).
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionDocument, func(ctx context.Context, params appwire.SessionDocumentParams) (appwire.SessionDocumentResponse, error) {

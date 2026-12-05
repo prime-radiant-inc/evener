@@ -1443,3 +1443,15 @@ type ThreadVisionModelChangedParams struct {
 	Ref         string `json:"ref"`
 	VisionModel string `json:"visionModel"`
 }
+
+// HTMLDisplayReadParams names a published display in the recipient's local history.
+type HTMLDisplayReadParams struct {
+	SessionID string `json:"sessionId"`
+	DisplayID string `json:"displayId"`
+}
+
+// HTMLDisplayReadResponse carries immutable bytes only on an explicit read.
+type HTMLDisplayReadResponse struct {
+	DisplayID string `json:"displayId"`
+	Data      []byte `json:"data"`
+}

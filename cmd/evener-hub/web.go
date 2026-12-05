@@ -328,6 +328,7 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("/new", s.handleIndex)
 
 	// Document panes — read-only file/markdown viewer framed by a side pane.
+	mux.HandleFunc("GET /api/html-displays/{session}/{display}", s.handleHTMLDisplay)
 	mux.HandleFunc("/doc/file", s.handleDocFile)
 	mux.HandleFunc("/doc/image", s.handleDocImage)
 
