@@ -840,10 +840,10 @@ function displayTurns(
     }
     return buildDisplayTurn(id, source, imageSessionRoute);
   };
-  const turns = recorded.map((turn) => visible(display(turn.id, turn)));
+  const turns = recorded.map((turn) => display(turn.id, turn));
   const held = new Set(recorded.map((turn) => turn.id));
   for (const id of byTurn.keys()) {
-    if (!held.has(id)) turns.push(visible(display(id, undefined)));
+    if (!held.has(id)) turns.push(display(id, undefined));
   }
   return turns;
 }
