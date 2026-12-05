@@ -215,23 +215,20 @@ function isSuppressedEntry(entry: ProjectedEntry): boolean {
  * finalize rule, ThinkBlock's removed-empty-thought rule); a live one keeps
  * its placeholder row. */
 function isZeroRenderEntry(entry: ProjectedEntry, turnItems: readonly ItemModel[]): boolean {
+  // An outlined thought or reply carries a preview or no body at all; its row
+  // is the disclosure or hydration target that fetches the body, so it must
+  // survive the empty check.
+  if (entry.item.bodyOmitted === true) return false;
   if (entry.kind === "thinking") {
-    // An outlined thought carries no preview paragraphs; its row is the
-    // disclosure that fetches the body, so it must survive the empty check.
-    if (entry.item.bodyOmitted === true) return false;
     return !entry.live && joinedReasoningParagraphs(entry.item.reasoningSummaries).length === 0;
   }
   if (entry.kind !== "item") return false;
   const item = entry.item;
   if (item.type === "agentMessage") {
-    // An outlined reply carries a preview or no text at all; its row is the
-    // disclosure that fetches the body, so it must survive the empty check.
-    if (item.bodyOmitted === true) return false;
     if (item.status === "inProgress") return !item.pendingText || item.pendingText.length === 0;
     return !item.text;
   }
   if (item.type === "reasoning") {
-    if (item.bodyOmitted === true) return false;
     if (item.status === "inProgress" && isCurrentThought(item, turnItems)) return false;
     return joinedReasoningParagraphs(item.reasoningSummaries).length === 0;
   }

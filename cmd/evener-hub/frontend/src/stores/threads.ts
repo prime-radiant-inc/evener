@@ -159,6 +159,7 @@ import {
   commitOutlineRead,
   countOutlineCache,
   deleteOutlineCacheRefs,
+  hasIdentityOnlyRows,
   hasOutlineSession,
   hasTranscriptCachePort,
   hydrateOmittedAskUser,
@@ -611,7 +612,7 @@ function historyItemKey(item: HeldHistoryItem): string {
 }
 
 function hasPrunedIdentityRows(model: ThreadModel | undefined): boolean {
-  return model?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
+  return hasIdentityOnlyRows(model);
 }
 
 function hasOmittedBodyRows(model: ThreadModel | undefined): boolean {

@@ -552,10 +552,9 @@ function outlineRowOf(item: ItemModel): CachedOutlineItem | undefined {
   };
 }
 
-// A model still holding background-pruned placeholders cannot be committed:
-// every row in one durable write must be self-describing.
-function hasIdentityOnlyRows(model: ThreadModel): boolean {
-  return model.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
+/** True when a model's history still holds background-pruned identity-only placeholders. */
+export function hasIdentityOnlyRows(model: ThreadModel | undefined): boolean {
+  return model?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
 }
 
 function outlineItemsOfModel(model: ThreadModel): CachedOutlineItem[] {
@@ -1123,7 +1122,6 @@ async function commitOutlineReadNow(
   authorizedSession: OutlineSession | undefined,
 ): Promise<OutlineCommit | undefined> {
   if (outlineReadsDisabled(input.ref) || suppressionReader(input.ref)) return undefined;
-  if (hasIdentityOnlyRows(input.model)) return undefined;
   const fence = input.fence ?? (input.readFreshFence === true ? await readOutlineFenceNow(input.ref) : undefined);
   if ((input.readFreshFence === true && input.stillValid?.() === false) || suppressionReader(input.ref)) {
     return undefined;

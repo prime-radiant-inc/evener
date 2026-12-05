@@ -202,15 +202,12 @@ export function mergeTranscriptItemVersioned(
   // delivered it. A real outline row otherwise only gains a full body from a
   // full-body view: both projections share the item version, so the version
   // rule alone would keep the preview. A newer held version still wins.
-  if (
+  const incomingFillsHeld =
     held !== undefined &&
-    !supersedes(heldVersion, incomingVersion) &&
-    !(
-      heldVersion === incomingVersion &&
-      !itemIsIdentityOnly(incoming) &&
-      (itemIsIdentityOnly(held) || (fullBodyView && incoming.bodyOmitted !== true && held.bodyOmitted === true))
-    )
-  ) {
+    heldVersion === incomingVersion &&
+    !itemIsIdentityOnly(incoming) &&
+    (itemIsIdentityOnly(held) || (fullBodyView && incoming.bodyOmitted !== true && held.bodyOmitted === true));
+  if (held !== undefined && !supersedes(heldVersion, incomingVersion) && !incomingFillsHeld) {
     if (heldVersion === incomingVersion && fillsAskEvidence(held, incoming)) {
       return withAskEvidence(held, incoming);
     }
@@ -789,13 +786,17 @@ export function buildDisplayTurn(
   // pass reclaimed; they exist for history merging, never for the screen.
   // Filtering here, before the turn is registered, keeps displayTurnSources
   // pointing at the exact object a reader renders.
-  if (items.some(itemIsIdentityOnly)) items = items.filter((item) => !itemIsIdentityOnly(item));
+  items = withoutIdentityOnly(items);
   const turn: TurnModel = {
     ...(source.recorded ?? { id, status: "inProgress" }),
     items: trailing.length > 0 ? [...items, ...trailing] : items,
   };
   displayTurnSources.set(turn, source);
   return turn;
+}
+
+function withoutIdentityOnly(items: ItemModel[]): ItemModel[] {
+  return items.some(itemIsIdentityOnly) ? items.filter((item) => !itemIsIdentityOnly(item)) : items;
 }
 
 // The display turns for recorded turns and an overlay: recorded turns in
@@ -811,8 +812,8 @@ function displayTurns(
   transcriptStartLoaded: boolean,
 ): TurnModel[] {
   const visible = (turn: TurnModel): TurnModel => {
-    const items = turn.items.filter((item) => !itemIsIdentityOnly(item));
-    return items.length === turn.items.length ? turn : { ...turn, items };
+    const items = withoutIdentityOnly(turn.items);
+    return items === turn.items ? turn : { ...turn, items };
   };
   const byTurn = new Map<string, OverlayItem[]>();
   for (const overlayItem of Object.values(overlay)) {
