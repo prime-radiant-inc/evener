@@ -41,6 +41,7 @@ public struct HubsList: View {
                     HubRow(name: hub.name, address: hub.origin.serialized, isActive: hub.id == hubs.activeHub?.id) {
                         hubs.activate(hub.id)
                     }
+                    .accessibilityIdentifier("hubs.pairing." + hub.id.uuidString)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button {
                             beginRemoving(hub)
@@ -118,31 +119,29 @@ public struct HubsList: View {
                 Text("Cancel", comment: "Button that leaves a hub's name as it was.")
             }
         }
-        .confirmationDialog(
-            Text("Remove this hub?", comment: "Title of the confirmation for removing a saved hub."),
-            item: $removing,
-            titleVisibility: .visible
+        .alert(
+            LocalizedStringResource("Remove this hub?", comment: "Title of the confirmation for removing a saved hub."),
+            item: $removing
         ) { removal in
             if removal.work.count > 0 {
                 Button(role: .destructive) { remove(removal) } label: {
                     Text("Discard local work and remove hub")
                 }
-                Button(role: .cancel) { } label: { Text("Keep hub") }
             } else {
-                Button { remove(removal) } label: {
+                Button(role: .destructive) { remove(removal) } label: {
                     Text("Remove \(removal.hub.name)", comment: "Button that confirms removing a saved hub. The placeholder is the hub's name.")
                 }
             }
+            Button(role: .cancel) { } label: { Text("Keep hub") }
         } message: { removal in
             if removal.work.count > 0 {
                 if removal.work.deliveryUncertain {
-                    Text("Removing \(removal.hub.name) discards local submissions and their attachments. Some may already have reached the hub. Removing the pairing cannot undo those deliveries.")
+                    Text("Removing \(removal.hub.name) discards local submissions and their attachments. Some may already have reached the hub. You’ll also lose access to drafts and their attachments on this iPhone.")
                 } else {
-                    Text("Removing \(removal.hub.name) discards pending or recoverable submissions and their attachments from this iPhone. Pairing again cannot recover these local copies.")
+                    Text("Removing \(removal.hub.name) discards local submissions and their attachments. You’ll also lose access to drafts and their attachments on this iPhone, even if you pair again.")
                 }
             } else {
-                Text("This iPhone forgets \(removal.hub.name) and its credential. Nothing on the hub changes, and you can pair with it again.",
-                     comment: "Explains what removing a saved hub does. The placeholder is the hub's name.")
+                Text("This iPhone forgets \(removal.hub.name). You’ll lose access to its conversation drafts, new session drafts and their attachments, even if you pair again. Sessions on the hub stay available.")
             }
         }
         .alert(
@@ -168,7 +167,7 @@ public struct HubsList: View {
             PairingSheet(flow: flow) { isAdding = false }
         }
         #if DEBUG
-        .task(id: hubs.activeHub?.id) {
+        .task(id: hubs.activeHub != nil) {
             guard let opening = debugOpening else { return }
             switch (opening, hubs.activeHub) {
             case (.adding, _): isAdding = true

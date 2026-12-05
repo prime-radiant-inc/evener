@@ -2,6 +2,21 @@ import XCTest
 
 /// Pairing's first run and the hubs list, tapped through.
 final class PairingTests: EvenerUITestCase {
+    func testHubRemovalOffersBothKeepingAndRemovingThePairing() {
+        var remaining: [Int] = []
+        for index in 0..<2 {
+            launch("-screen", "hubs", "-pairingState", "removing")
+            let alert = waitFor(app.alerts.firstMatch)
+            XCTAssertEqual(alert.buttons.count, 2)
+            alert.buttons.element(boundBy: index).tap()
+            waitUntilGone(alert)
+            waitFor("hubs.add")
+            let pairings = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "hubs.pairing."))
+            remaining.append(pairings.count)
+        }
+        XCTAssertEqual(remaining.sorted(), [2, 3])
+    }
+
     func testFirstRunExploresWithoutAHub() {
         launch()
         waitFor("pairing.scan")

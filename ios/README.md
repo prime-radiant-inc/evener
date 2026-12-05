@@ -172,8 +172,10 @@ Plugins**, browse the selected host's marketplaces and manage its installed
 plugins.
 
 **Settings → Hubs** lists the hubs paired with this iPhone. Select one to
-switch hubs, or use Add to pair another. When removing a hub with pending or
-recoverable submissions, choose whether to keep the pairing or discard the
+switch hubs, or use Add to pair another. Conversation drafts, new session
+drafts and their staged attachments belong to this pairing. Choose **Keep hub**
+to return and finish or copy them before removal. When removing a hub with
+pending or recoverable submissions, choose whether to keep the pairing or discard the
 local submissions and their attachments. Removing a pairing cannot cancel a
 message the hub has already received. Under **Current hub**, **Manage hub**
 opens provider connections, credentials,
