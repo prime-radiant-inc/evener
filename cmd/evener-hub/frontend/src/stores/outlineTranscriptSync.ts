@@ -1549,8 +1549,12 @@ export async function markOutlineCacheArchived(refs: readonly string[], archived
 /** Reconciles cached archive state from settled navigation; an unconfirmed unarchive never clears it. */
 export async function syncOutlineCacheArchived(ref: string, requestedArchived: boolean): Promise<void> {
   const effective = archivedReader(ref) ?? (requestedArchived ? true : undefined);
+  if (effective !== undefined) await syncOutlineCacheArchivedValue(ref, effective);
+}
+
+export async function syncOutlineCacheArchivedValue(ref: string, archived: boolean): Promise<void> {
   const refs = ref.startsWith("local:") ? [ref, ref.slice(6)] : ref.includes(":") ? [ref] : [ref, `local:${ref}`];
-  if (effective !== undefined) await markOutlineCacheArchived(refs, effective);
+  await markOutlineCacheArchived(refs, archived);
 }
 
 /** Test-only: clears sessions, admission, port, and installed hooks. */
