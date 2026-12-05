@@ -193,13 +193,17 @@ func ToolResultImageEncodable(protocol string, data []byte, claimedMediaType str
 	}
 	if protocol == registry.ProtocolOpenAIResponses {
 		if cfg, format, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
-			if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodedImagePixels/cfg.Height {
-				return false
-			}
 			if format == "gif" {
-				if _, err := gif.DecodeAll(bytes.NewReader(data)); err != nil {
+				frames, derr := gif.DecodeAll(bytes.NewReader(data))
+				if derr != nil {
 					return false
 				}
+				if len(frames.Image) > 1 {
+					return true
+				}
+			}
+			if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodedImagePixels/cfg.Height {
+				return false
 			}
 		}
 	}

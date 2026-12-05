@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"golang.org/x/image/bmp"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func TestRasterMediaTypeDecodesFullyAndRejectsTruncatedImages(t *testing.T) {
@@ -320,5 +321,30 @@ func TestDataURI(t *testing.T) {
 				t.Errorf("DataURI = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestToolResultImageEncodable_ResponsesMultiframeGIFAbove16MP(t *testing.T) {
+	t.Parallel()
+	pal := color.Palette{color.Black, color.White}
+	frame := image.NewPaletted(image.Rect(0, 0, 4096, 4096), pal)
+
+	var anim bytes.Buffer
+	if err := gif.EncodeAll(&anim, &gif.GIF{
+		Image: []*image.Paletted{frame, frame},
+		Delay: []int{10, 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !ToolResultImageEncodable(registry.ProtocolOpenAIResponses, anim.Bytes(), "image/gif") {
+		t.Fatal("ToolResultImageEncodable rejected valid 4096x4096 animated GIF that Responses flattens to PNG")
+	}
+
+	var single bytes.Buffer
+	if err := gif.Encode(&single, frame, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ToolResultImageEncodable(registry.ProtocolOpenAIResponses, single.Bytes(), "image/gif") {
+		t.Fatal("ToolResultImageEncodable accepted single-frame >16MP GIF that Responses rejects")
 	}
 }
