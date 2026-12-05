@@ -20,6 +20,7 @@ const (
 // catalog; a cold hub catalog reads the same answer from persisted session
 // metadata.
 type SessionAvailability struct {
+	DisplayHTMLAvailable bool
 	// MemorySaveAvailable reports that the session serves memory_write,
 	// memory_edit and memory_delete.
 	MemorySaveAvailable bool
@@ -36,6 +37,8 @@ type SessionAvailability struct {
 // every other skill is available as its source controls say.
 func (a SessionAvailability) SkillAvailable(name string) bool {
 	switch name {
+	case "building-html-apps":
+		return a.DisplayHTMLAvailable
 	case GardeningMemorySkillName:
 		return a.MemorySaveAvailable
 	case RunningJobsSkillName:
