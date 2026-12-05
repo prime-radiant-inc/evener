@@ -135,6 +135,9 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 			h.operations = make(map[string]appwire.HarnessOperation)
 		}
 		h.operations[p.ID] = op
+		if p.Action == "check" {
+			delete(h.checks, p.ID)
+		}
 		result.Operation = op
 		appserver.RunAfterResponseWritten(ctx, func() { go h.run(root, r, op) })
 		return result, nil
