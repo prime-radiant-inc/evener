@@ -1305,6 +1305,43 @@ it.each([
 	},
 );
 
+it.each([false, true])(
+	"explicitly switches a saved ACP draft to Evener when discovery fails (photo: %s)",
+	async (photo) => {
+		const image = { id: "saved", marker: 1, mediaType: "image/png", data: "AQID" };
+		const draft = {
+			source: "rack",
+			cwd: "/repo",
+			prompt: photo ? "go[image 1]" : "go",
+			harness: "pi",
+			images: photo ? [image] : [],
+		};
+		const form = await mount({
+			hosts: [hostRow("rack", { attached: true })],
+			harnesses: { rack: new Error("offline") },
+			draft,
+		});
+		expect(form.drafts.get("hub-1")).toMatchObject(draft);
+		expect(form.header("headerRight").props.disabled).toBe(true);
+		expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+		const fallback = withTestID(form.tree, "harness:evener")[0];
+		expect(fallback).toBeDefined();
+		await act(async () => fallback.props.onPress());
+		expect(form.drafts.get("hub-1")).toMatchObject({ ...draft, harness: "evener" });
+		if (photo) {
+			expect(form.header("headerRight").props.disabled).toBe(true);
+			expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+			await act(async () => form.store.getState().removeImage(image.id));
+		}
+		expect(form.header("headerRight").props.disabled).toBe(false);
+		await act(async () => form.header("headerRight").props.onPress());
+		expect(form.calls.filter((c) => c.method === "thread/start").map((c) => c.params)).toEqual([
+			{ source: draft.source, cwd: draft.cwd, harness: "evener", input: [{ type: "text", text: "go" }] },
+		]);
+		form.dispose();
+	},
+);
+
 it("starts the advertised harness on its owner without sending hidden native settings", async () => {
 	const form = await mount({
 		hosts: [hostRow("rack", { attached: true })],

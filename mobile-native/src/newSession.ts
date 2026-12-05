@@ -107,6 +107,10 @@ function emptyHarnessDiscovery(): Pick<Form, "harnesses" | "harnessError"> {
 	return { harnesses: [], harnessError: false };
 }
 
+export function creationHarnessChoices({ harnessError, harnesses }: Form): HarnessDescriptor[] {
+	return harnessError ? [{ id: "evener", label: "Evener", kind: "evener" }] : harnesses;
+}
+
 export function creationHarnessUnavailable({ harness, harnesses, harnessError, images }: Form): boolean {
 	if (harness === "" || (harness === "evener" && harnessError && images.length === 0)) return false;
 	return !harnesses.some((candidate) => candidate.id === harness);
@@ -244,7 +248,9 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		if (isUnconfirmedDraft()) {
 			withoutSaving(() => store.setState(listed));
 			const afterContent = draftContent();
-			if (afterContent !== unconfirmedContent) {
+			const { harness, harnesses } = store.getState();
+			// Only an Evener start sends the model and effort that this read can change.
+			if (afterContent !== unconfirmedContent && harnessUsesEvenerModels(harness, harnesses)) {
 				clientMutationId = null;
 				lastStartBlocked = false;
 			}
@@ -300,7 +306,8 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			}
 		},
 		selectHarness(id) {
-			if (!get().submitting && get().harnesses.some((candidate) => candidate.id === id)) set({ harness: id });
+			if (!get().submitting && creationHarnessChoices(get()).some((candidate) => candidate.id === id))
+				set({ harness: id });
 		},
 		hostNote: null,
 		movingHost: false,

@@ -1502,6 +1502,52 @@ describe("idempotent thread/start with clientMutationId", () => {
 		}
 	});
 
+	it("retries an ACP start with its original wire input and key after hidden model and effort eviction", async () => {
+		const { storage } = memoryDrafts();
+		let models = [model];
+		const starts: Array<{ clientMutationId: string }> = [];
+		const service = createNewSessionService(
+			capableClient(async (method, params) => {
+				if (method === "model/list") return { data: models };
+				if (method === "evener/harnesses/list") return { data: [{ id: "pi", label: "Pi", kind: "acp" }] };
+				if (method === "thread/start") {
+					starts.push(params as { clientMutationId: string });
+					throw new Error("disconnected");
+				}
+				return { data: [] };
+			}),
+		);
+		const store = createNewSessionStore("hub-a", storage);
+		store.getState().bind(service);
+		await store.getState().setCwd("/project");
+		store.getState().selectModel(model);
+		store.getState().setReasoning("high");
+		await store.getState().loadHarnesses();
+		store.getState().selectHarness("pi");
+		store.getState().setPrompt("go");
+		await store.getState().submit();
+		const original = starts[0]?.clientMutationId;
+		expect(original).toBeTruthy();
+		models = [];
+		await store.getState().loadModels(true);
+		expect(storage().read("hub-a")).toMatchObject({ model: null, reasoning: "", unconfirmed: true });
+		const reopened = createNewSessionStore("hub-a", storage);
+		reopened.getState().bind(service);
+		await reopened.getState().loadHarnesses();
+		await reopened.getState().submit();
+		const request = {
+			cwd: "/project",
+			harness: "pi",
+			input: [{ type: "text", text: "go" }],
+			clientMutationId: original,
+		};
+		expect(starts).toEqual([request, request]);
+		reopened.getState().setPrompt("changed");
+		await reopened.getState().submit();
+		expect(starts[2]?.clientMutationId).toBeTruthy();
+		expect(starts[2]?.clientMutationId).not.toBe(original);
+	});
+
 	it("clears clientMutationId on draft edits, model-list changes, host switches, notAccepted, and blocked errors", async () => {
 		const { database, storage } = sqliteStorage();
 		try {

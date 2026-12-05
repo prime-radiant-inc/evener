@@ -19,7 +19,7 @@ import { useOptionalSnapshot } from "../hosts/useHubFleet";
 import { ImageAttachments } from "../ImageAttachments";
 import { ImageSelection } from "../imageSelection";
 import { nativeImagePicker } from "../nativeImagePicker";
-import { creationHarnessUnavailable, creationModel, startedSetup } from "../newSession";
+import { creationHarnessChoices, creationHarnessUnavailable, creationModel, startedSetup } from "../newSession";
 import { Group, GroupedPage, GroupFooter, Row, RowValue, Segmented } from "../sheet/Grouped";
 import { HeaderButton } from "../sheet/HeaderButton";
 import { SheetStatus } from "../sheet/SheetStatus";
@@ -49,6 +49,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 	const scale = useTextScale();
 	const form = useStore(store);
 	const { harness, harnesses, loadHarnesses, source } = form;
+	const harnessChoices = creationHarnessChoices(form);
 	const native = harnessUsesEvenerModels(harness, harnesses);
 	const showPlugins = harnessSupportsPluginSelection(harness, harnesses);
 	const missingHarness = creationHarnessUnavailable(form);
@@ -299,8 +300,8 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 			</Group>
 			{form.hostNote ? <GroupFooter>{form.hostNote}</GroupFooter> : null}
 			<Group label="Agent" section="agent">
-				{harnesses.length > 1 || harness || harnesses.some((h) => h.id !== "evener")
-					? harnesses.map((candidate) => (
+				{harnessChoices.length > 1 || harness || harnessChoices.some((h) => h.id !== "evener")
+					? harnessChoices.map((candidate) => (
 							<Row
 								key={candidate.id}
 								testID={`harness:${candidate.id}`}
