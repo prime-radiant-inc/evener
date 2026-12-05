@@ -206,7 +206,11 @@ public final class LaunchStore {
     /// A start of exactly this draft went out and was never confirmed.
     public private(set) var unconfirmedCreation = false
     /// Starts on the chosen host carry an idempotency key.
-    public private(set) var supportsStartIdempotency = false
+    public var supportsStartIdempotency: Bool {
+        guard !retired, session.features.threadStartIdempotency else { return false }
+        if LaunchHost.isLocal(source) { return true }
+        return sourcesGeneration == session.generation && sources?.first { $0.id == source }?.threadStartIdempotency == true
+    }
     public private(set) var storageLoaded = false
     public private(set) var storageProblem: LaunchStorageProblem?
     /// The hub was removed: nothing this store does lands or starts again.
@@ -247,6 +251,7 @@ public final class LaunchStore {
     /// only by the host's own fill-ins, never by the person's edits.
     private var unconfirmedContent: LaunchDraft?
     private var sources: [Source]?
+    private var sourcesGeneration: Int?
     private var clientMutationId: String?
     private var lastStartBlocked = false
     private var lastSaved: SavedLaunchDraft?
@@ -479,17 +484,15 @@ public final class LaunchStore {
         loadedContext = nil
         catalog += 1
         hostMoves += 1
-        let idempotent = targetSupportsIdempotency()
         let next: LaunchProblem? = uncertainCreation
             ? .uncertain(hubMessage: nil, retrySafe: clientMutationId != nil && !lastStartBlocked)
-            : reconciledRetryProblem(idempotent: idempotent)
+            : reconciledRetryProblem()
         update {
             movingHost = false
             projects = []
             modelCatalog = ModelListResponse()
             loadingModels = false
             submitting = false
-            supportsStartIdempotency = idempotent
             if let next { problem = next }
         }
     }
@@ -505,27 +508,17 @@ public final class LaunchStore {
     /// The hub's manifest sources, which say whether each remote host honors
     /// an idempotent start; nil until the manifest is read.
     public func setSources(_ next: [Source]?) {
+        guard next != sources || sourcesGeneration != session.generation else { return }
         sources = next
-        let idempotent = targetSupportsIdempotency()
-        let next = reconciledRetryProblem(idempotent: idempotent)
-        update {
-            supportsStartIdempotency = idempotent
-            if let next { problem = next }
-        }
-    }
-
-    private func targetSupportsIdempotency(_ target: String? = nil) -> Bool {
-        let target = target ?? source
-        guard !retired, session.features.threadStartIdempotency else { return false }
-        if LaunchHost.isLocal(target) { return true }
-        return sources?.first { $0.id == target }?.threadStartIdempotency == true
+        sourcesGeneration = session.generation
+        if let next = reconciledRetryProblem() { problem = next }
     }
 
     /// The problem an uncertain draft shows once it is known whether its key
     /// can be reused; nil leaves the problem as it is.
-    private func reconciledRetryProblem(idempotent: Bool) -> LaunchProblem? {
+    private func reconciledRetryProblem() -> LaunchProblem? {
         guard unconfirmedCreation, isUnconfirmedDraft(), !lastStartBlocked else { return nil }
-        if clientMutationId != nil, idempotent { return .uncertain(hubMessage: nil, retrySafe: true) }
+        if clientMutationId != nil, supportsStartIdempotency { return .uncertain(hubMessage: nil, retrySafe: true) }
         if problem == .uncertain(hubMessage: nil, retrySafe: true), LaunchHost.isLocal(source) || sources != nil {
             return .earlierUnconfirmed
         }
@@ -765,7 +758,6 @@ public final class LaunchStore {
         catalog += 1
         refreshingModels = false
         update {
-            supportsStartIdempotency = targetSupportsIdempotency(host)
             source = host
             harnessAnswer = nil
             harness = ""
@@ -803,7 +795,6 @@ public final class LaunchStore {
         let hostChanged = setup.host != source
         movePlacement()
         update {
-            supportsStartIdempotency = targetSupportsIdempotency(setup.host)
             source = setup.host
             advancedDrafts = []
             harness = ""
@@ -1095,7 +1086,7 @@ public final class LaunchStore {
 
         let currentContent = draftFields()
         var retryID: String?
-        if targetSupportsIdempotency(source) {
+        if supportsStartIdempotency {
             retryID = clientMutationId != nil && unconfirmedContent == currentContent
                 ? clientMutationId
                 : ClientMutationID.make()
@@ -1240,7 +1231,6 @@ public final class LaunchStore {
         }
         let change = {
             self.source = LaunchHost.local
-            self.supportsStartIdempotency = self.targetSupportsIdempotency(LaunchHost.local)
             self.hostMove = nil
             self.cwd = ""
             self.prompt = ""

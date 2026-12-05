@@ -57,6 +57,8 @@ public final class BoardStore {
     /// An archive choice admitted to the journal, including one whose hub
     /// confirmation is still pending.
     @ObservationIgnored var archiveRequested: ((String, Bool) -> Void)?
+    /// Only the current connection's manifest can authorize operations on a remote host.
+    @ObservationIgnored var manifestSourcesChanged: (([Source]?) -> Void)?
 
     // MARK: Dependencies and readers
 
@@ -602,7 +604,11 @@ public final class BoardStore {
                 identity: \.id,
                 onChange: { [weak self] in self?.publish() }
             ),
-            manifest: ManifestReader(read: read, onChange: { [weak self] in self?.publish() })
+            manifest: ManifestReader(read: read, onChange: { [weak self] in
+                guard let self, session.generation == generation else { return }
+                manifestSourcesChanged?(self.readers?.manifest.state.manifest?.sources)
+                publish()
+            })
         )
         self.readers = readers
         if projectsShown { attachCatalog(readers) }
@@ -630,6 +636,7 @@ public final class BoardStore {
     private func unbind() {
         guard let readers else { return }
         self.readers = nil
+        manifestSourcesChanged?(nil)
         for page in readers.pages { page.cancel() }
         for group in readers.groups.values { group.cancel() }
         readers.manifest.dispose()

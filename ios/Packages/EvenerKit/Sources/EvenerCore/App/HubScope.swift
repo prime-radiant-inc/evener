@@ -127,6 +127,7 @@ public final class HubScope {
                                        now: { [clock = session.clock] in clock.wallTime() }),
             connection: session, clock: session.clock)
         launch = LaunchStore(session: session, persistence: persistence)
+        board.manifestSourcesChanged = { [weak launch] sources in launch?.setSources(sources) }
         transcriptDisplay = TranscriptDisplayStore(session: session, settings: settings, persistence: persistence)
         deck.open = { [weak self] ref in self?.open(ref) }
         mutations.moveDraft = { [weak self] source, target, sendID in

@@ -9,6 +9,71 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(2)))
 struct AppModelTests {
+    @Test func aRemoteLaunchRecoversItsOriginalKeyFromTheHostsCurrentManifest() async throws {
+        let wire = try BoardHarness(results: ["evener/host/request": "{}"], features: idempotentHub)
+        var dependencies = AppDependencies(
+            credentials: InMemoryHubCredentialStore(hubs: [wire.session.hub]),
+            keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]), persistence: InMemoryPersistence(),
+            http: RecordingHTTPClient(), client: ClientInfo(name: "evener-ios-tests", version: "1"), clock: wire.clock)
+        dependencies.connect = { _, _ in wire.session }
+        let app = AppModel(dependencies: dependencies)
+        await app.start()
+        let hub = try #require(app.hub)
+        defer { hub.shutDown() }
+        try await wire.connect()
+        app.router.present(.newSession)
+        let form = hub.launch
+        await form.applySetup(LaunchSetup(host: "builder", cwd: "/repo", model: nil, effort: "", accessMode: nil))
+
+        func start() async throws -> (Task<LaunchOutcome, Never>, SentFrame, String) {
+            try #require(form.startBlockReason == nil)
+            let attempt = Task { await form.start() }
+            let frame = try #require(await wire.next("thread/start"))
+            let params = try frame.params(as: ThreadStartParams.self)
+            #expect(params.source == "builder")
+            return (attempt, frame, params.clientMutationId)
+        }
+
+        form.setPrompt("Before sources load")
+        let (unknown, first, unknownKey) = try await start()
+        #expect(unknownKey.isEmpty)
+        wire.fail(first)
+        _ = await unknown.value
+
+        let unsupported = Source(id: "builder", kind: "appwire", online: true)
+        let other = Source(id: "other", kind: "appwire", online: true, threadStartIdempotency: true)
+        wire.reply(await wire.read(.manifest), NavFixture.manifestResponse(revision: 1, sources: [unsupported, other]))
+        try await settled("the first manifest arrives") { hub.board.manifest?.revision == 1 }
+        form.setPrompt("Host without retry support")
+        let (unkeyed, second, unsupportedKey) = try await start()
+        #expect(unsupportedKey.isEmpty)
+        wire.fail(second)
+        _ = await unkeyed.value
+
+        var capable = unsupported
+        capable.threadStartIdempotency = true
+        wire.notify(.evenerNavigationInvalidated,
+                    NavFixture.invalidated(sequence: 1, NavigationInvalidationTarget(kind: .manifest, revision: 2)))
+        wire.reply(await wire.read(.manifest), NavFixture.manifestResponse(revision: 2, sources: [capable]))
+        try await settled("the manifest updates") { hub.board.manifest?.revision == 2 }
+        form.setPrompt("Recover this session")
+        let (interrupted, _, key) = try await start()
+        await wire.drop()
+        _ = await interrupted.value
+        try #require(!key.isEmpty)
+
+        try await wire.connect()
+        let freshRead = await wire.read(.manifest)
+        #expect(form.startMayRepeat)
+        wire.reply(freshRead, NavFixture.manifestResponse(revision: 1, sources: [capable]))
+        try await settled("the unchanged remote draft is safe to retry") { !form.startMayRepeat }
+        let (retried, retry, retryKey) = try await start()
+        #expect(retryKey == key)
+        let response = try JSONDecoder().decode(ThreadStartResponse.self, from: Data(startedThread("builder:one").utf8))
+        wire.reply(retry, response)
+        #expect(createdRef(await retried.value) == "builder:one")
+    }
+
     // MARK: Booting
 
     @Test func anAppWithNoHubStartsAtFirstRunAndTheDemoLoadsABoard() async throws {

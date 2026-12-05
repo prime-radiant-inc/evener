@@ -122,6 +122,11 @@ Under **Launch options → Advanced options**, edit settings for this session
 and preview the configuration the host will apply. The saved new-session
 draft keeps these choices. Project and hub defaults are edited in Settings.
 
+When the hub and selected remote host support retrying a launch, Start saves
+a key with the draft. If the reply is lost, retrying the unchanged draft uses
+that key to recover the original session. After reconnecting, the phone waits
+for the hub to confirm the host’s support before retrying.
+
 In Files, Photos or Safari, choose **Share → Evener**. Open Evener to add the
 saved items to a new session or an existing conversation. A fresh launch draft
 opens on the hub’s remembered setup, or its most recent project. An existing
