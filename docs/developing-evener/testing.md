@@ -1163,29 +1163,12 @@ What is cached, and where it is saved:
   `golangci-lint-tagged-…`, a few megabytes each, saved by the two lint lanes on
   main. With both it and the Go build cache warm, the whole golangci sweep takes
   seconds; with only the build cache, about four minutes.
-- **iOS DerivedData build tree**, `ios-deriveddata-…`, saved by the
-  `simulator-build` job of `ios-qualification.yml` on pushes to main (that
-  workflow's push trigger carries the same paths filter as its pull requests)
-  and restored by every run of that job. The key hashes the runner image, the
-  pinned Xcode version, `mobile-native/Podfile.lock` and
-  `mobile-native/package-lock.json`; a pull request that changes either lock
-  misses and builds cold, and one that leaves them alone restores main's newest
-  entry through Actions' base-branch fallback. It caches `DerivedData/Build`
-  only: 2.4GB raw, roughly 1GB compressed. `ModuleCache.noindex` (987MB raw)
-  stays out; if warm runs still spend material time in PrecompileModule,
-  measure it before adding the module cache, which would roughly double the
-  entry. A save also needs `xcodebuild-release.log`, which the runner creates
-  when xcodebuild starts, so a run that failed before the build does not
-  re-archive the restored tree under a new commit key. The products tarball
-  the journeys job downloads is unchanged.
 - **Nothing else.** setup-go's and setup-node's built-in caches stay off: they
   save from whichever ref first misses their key, pull requests and merge-queue
   branches included, an entry saved on a pull request's ref serves only that
   pull request, and a warm `~/.npm` does not make `npm ci` measurably faster
   here. `TestBuiltInToolchainCachesStayOff` pins this for every workflow that
-  runs on pull requests. A documented kind saved through an explicit
-  `actions/cache` step on main, such as the iOS DerivedData tree above, is not
-  one of those built-in toolchain caches.
+  runs on pull requests.
 
 The rules that keep the budget:
 
@@ -1260,22 +1243,7 @@ that compiles the most. If the job needs its own kind, read the size of a
 comparable kind's newest entry, add it to the current total, and keep the total
 under 6GB. Restore with go-cache-restore (or setup-toolchain's
 `go-cache-kind`), and save with go-cache-save after the job's last Go step.
-The iOS DerivedData kind is the exception to that shape: no Go kind holds what
-xcodebuild compiled, so it has its own explicit `actions/cache` steps in
-`ios-qualification.yml`, and it caches `Build` alone because the module cache
-would roughly double a 1GB entry. The 6GB target stands, and the fleet is above
-it: on 2026-11-20 the Go, module and lint kinds measured 8,315,126,220 bytes,
-and sharing `race-agent` projects them at 7,562,333,972 bytes once agent-2
-saves the shared kind; the iOS DerivedData tree adds about 605MB. Every kind in
-that total keeps a lane warm, so it does not shrink further without a lane
-building cold. With one generation live, a main push peaks at ~8.9GB: one
-generation's entries summed to 7,933MiB (8.32GB) in the 2026-11-21 cache list,
-plus about 605MB of iOS DerivedData, plus the push's own growth. Before the
-replace-on-save rule the same push peaked at 16,019,565,696B (16.02GB) and
-GitHub evicted the iOS entry before any run restored it (#7025). The 6GB
-target is still unmet; the difference is that the headroom above the steady
-state no longer has to hold a whole second generation. The arithmetic lives in
-the cache-budget issue (#6985).
+Swift qualification builds in the runner’s local DerivedData directory.
 
 To read the budget, list the entries and the total:
 
@@ -2014,7 +1982,6 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 | `make test-native` | The native iPhone app gate. | Metro bundles the real iOS entry point, the native Vitest suites plus strict native TypeScript compilation pass against the checked-in Expo/React Native sources, the `mobile-native/src` sources match the native Biome formatter config (`mobile-native/biome.jsonc`, the `npm run lint` step), and the hand-run scripts/*.mts tools still resolve their module graph under tsx. | Native CI; local pre-merge when native sources change. | Node 22.13+ and an already-installed mobile-native dependency tree; does not contact a hub or provider - script resolution is checked without loading anything, since every one of those scripts opens a socket the moment its body runs. | Bundling, native tests, native typechecking, formatting, or script module resolution fail. |
 | `make native-preflight` | Ensure the mobile-native dependency install is present, real, and lockfile-compatible before any native target runs. | mobile-native/node_modules exists as a real directory, matches package-lock.json, and holds an executable .bin/expo, so Metro bundles with the pinned Expo instead of whatever `npx` finds on PATH. | Setup prerequisite for the native gates. | Node 22.13+; never installs, refusing instead with the command to run. | node_modules is missing, is a symlink (the bundler resolves no module through one, whatever the lockfiles say), is older than package-lock.json, or has no executable .bin/expo; the message names `cd mobile-native && npm ci`. |
 | `make test-native-bundle` | The native app's Metro bundling gate. | Metro resolves every specifier the real iOS entry point reaches — the app's own sources, the frontend sources its resolveRequest redirects, and the AppWire client wherever that package lives — and the export writes an iOS bundle. | Native CI (via make test-native); local pre-merge when native sources or metro.config.js change. | Node 22.13+ and an already-installed mobile-native dependency tree; no device, simulator, packager, hub, or provider. Runs with a private process home plus temporary and XDG roots and passes --clear, so the verdict never comes from a warm Metro cache. ~10s on a developer Mac, bounded by `timeout 900` where coreutils provides it (the ubuntu runner, or a Mac with gtimeout); without it the run is unbounded and the CI step's timeout-minutes is the backstop. | Metro cannot resolve a module, the export fails, or the export writes no iOS bundle. |
-| `make check-podfile-lock` | Check that mobile-native/Podfile.lock locks exactly the iOS pods autolinking resolves. | every pod the Expo and React Native autolinking the generated Podfile runs would link, Expo's companion pods included, is in the lock's DEPENDENCIES under the same name and directory, and every autolinked pod the lock lists is still linked. | Native CI; local pre-merge when mobile-native/package.json, package-lock.json or Podfile.lock change. | Node 22.13+ and an already-installed, real (not symlinked) mobile-native dependency tree; no macOS, CocoaPods, Xcode or generated ios/ project. Expo's precompiled mode and extraPods are not handled. | an autolinked pod is not locked, or the lock lists an autolinked pod nothing links (a version change inside an already locked pod is not checked), or the script's own tests (check-podfile-lock.test.mjs) fail. |
 | `make api-package-preflight` | Ensure the appwire-client/typescript dependency install is present and healthy before the qualification runner starts. | node_modules carries every dependency package-lock.json declares (optional entries aside), including the pinned tsc and the ws the qualification runner imports, or is repaired with npm ci. | Setup prerequisite for test-api-package. | Node 22+; never runs npm ci through a symlinked node_modules. | node_modules is missing and npm ci fails, is a mismatched symlink, or is newer than the lockfile yet incomplete — lacking a working tsc, the ws, or any other declared dependency; on a real install the message names `cd appwire-client/typescript && npm ci`, and on a symlinked one it names the shared install instead. |
 | `make test-api-package` | The independently consumable AppWire package qualification gate. | A packed package installs outside the checkout, exposes ESM and CommonJS runtime/type entry points, and executes its shipped read-only example against a scripted local WebSocket server. | Package CI; local pre-merge when protocol sources change. | Node 22+ and the protocol package's installed development dependencies (installed by api-package-preflight); qualification makes no external network requests. | Build, pack, outside-checkout install, runtime import/require, declaration checking, example protocol exchange or output validation fails. |
 | `make test` | The default local test gate: Go modules (short mode) plus the frontend, run concurrently. | Root short-mode tests, other module tests, and frontend typecheck/Vitest/Biome all pass. | Local quick check; included by the merge gate. | Scripted/fake external boundaries for default tests; runs ZERO fuzz-family tests, even at reduced depth. WEB=0 skips the frontend stream. TEST_SCOPE picks the Go modules: all (default), root (the root module alone) or nonroot (every other module); CI runs root and nonroot on separate runners. | Any module, frontend stream, or setup failure is nonzero. |
