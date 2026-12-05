@@ -126,6 +126,17 @@ test("shows independent connection, turn refusal, manual override and operation 
   expect(document.body.textContent).not.toContain(secret);
 });
 
+test("only a blocked selection loses its availability indicator during repair", async () => {
+  const fake = start(false);
+  const external = { ...pi, installed: true, registered: true, repairRequired: true };
+  const entries = [external, { ...external, id: "blocked", label: "Blocked fixture", launchBlocked: true }];
+  fake.on("evener/host/request", () => ({ host: "beta", account, entries }) as never);
+  mount();
+  await waitFor(() => expect(action("check", "blocked")).toBeTruthy());
+  expect(document.querySelector(`[data-harness="${id}"] [data-launch-available]`)).toBeTruthy();
+  expect(document.querySelector('[data-harness="blocked"] [data-launch-available]')).toBeNull();
+});
+
 test("failed installs offer distinct bounded recovery instructions", async () => {
   const reasons = ["disk_full", "download", "verification", "other", secret, "disk_full", "other"];
   const fake = start(false);

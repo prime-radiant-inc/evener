@@ -1543,6 +1543,7 @@ export interface HarnessEntry {
   manual: boolean;
   registered: boolean;
   installed: boolean;
+  launchBlocked?: boolean;
   configPath?: string;
   loginCommand?: string;
   recipe?: HarnessRecipe;

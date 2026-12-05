@@ -1,21 +1,29 @@
 package hub
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/appwire/appwiretest"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpinstall"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/rendezvous"
 )
 
 func managedOpenCode(t *testing.T) (*harnessAdmin, string, func() appwire.HarnessEntry) {
@@ -89,7 +97,10 @@ func harnessRow(t *testing.T, h *harnessAdmin, id string) func() appwire.Harness
 	}
 }
 
-func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
+const piMain = "node_modules/pi-acp/dist/index.js"
+
+func managedPi(t *testing.T) (root, bin string) {
+	t.Helper()
 	acpTestHost(t)
 	t.Setenv("PATH", t.TempDir())
 	root, err := userdirs.DefaultStateRoot()
@@ -97,8 +108,7 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(root, "harnesses", "pi")
-	const main = "node_modules/pi-acp/dist/index.js"
-	entrypoint := filepath.Join(dir, "bin", main)
+	entrypoint := filepath.Join(dir, "bin", piMain)
 	if err := os.MkdirAll(filepath.Dir(entrypoint), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +122,7 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
 		t.Skip("no managed Pi distribution")
 	}
 	receipt := map[string]string{"@pi-acp": "c80baacb62975ab906a92063246eddfcfaa15d7b6bf7fe235a1ec40c8f3f709e", "@pi": pins[0], "@node": pins[1]}
-	for _, name := range []string{"pi-acp", "pi", "node", main} {
+	for _, name := range []string{"pi-acp", "pi", "node", piMain} {
 		if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte(name), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -125,6 +135,12 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "receipt.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	return root, filepath.Join(dir, "bin")
+}
+
+func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
+	_, bin := managedPi(t)
+	entrypoint := filepath.Join(bin, piMain)
 	synctest.Test(t, func(t *testing.T) {
 		row := harnessRow(t, new(harnessAdmin), "pi")
 		settled := func() appwire.HarnessEntry {
@@ -151,7 +167,7 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
 		if e := settled(); !e.RepairRequired || e.RepairComponent != "pi-acp" {
 			t.Fatalf("missing nested runtime: %+v", e)
 		}
-		if err := os.WriteFile(entrypoint, []byte(main), 0700); err != nil {
+		if err := os.WriteFile(entrypoint, []byte(piMain), 0700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chtimes(parent, st.ModTime(), st.ModTime()); err != nil {
@@ -161,6 +177,87 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
 			t.Fatalf("repaired publication: %+v", e)
 		}
 	})
+}
+
+func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
+	root, bin := managedPi(t)
+	if err := acpprofile.Enable(root, "pi"); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := hubtest.SessionID(t)
+	daemon, _ := startSkillInputHubDaemon(t, sessionID, appwire.ThreadCapabilities{Send: true}, nil)
+	runDir := t.TempDir()
+	entry := localEntry(daemon.URL, sessionID)
+	var spawns atomic.Int32
+	spawner := &fakeRPCSpawner{spawn: func(_ context.Context, req hubcore.SpawnRequest) (rendezvous.Entry, error) {
+		spawns.Add(1)
+		if req.ACPHarness != "pi" {
+			return rendezvous.Entry{}, fmt.Errorf("spawned harness %q, want pi", req.ACPHarness)
+		}
+		writeRendezvous(t, runDir, entry)
+		return entry, nil
+	}}
+	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
+		RunDir: runDir, LaunchConfigRoot: t.TempDir(), Spawner: spawner,
+		Roster: hubcore.NewRoster(runDir, fakeProber{sessionID: sessionID, status: appwire.ThreadStatusActive}),
+	}))
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	defer client.Close()
+	catalog := func(want ...string) {
+		t.Helper()
+		var list appwire.HarnessListResponse
+		if err := client.Request(t.Context(), appwire.MethodEvenerHarnessesList, appwire.HarnessListParams{}, &list); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, h := range list.Data {
+			ids = append(ids, h.ID)
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("catalog = %v, want %v", ids, want)
+		}
+	}
+	catalog("evener", "fixture", "pi")
+	node := filepath.Join(bin, "node")
+	if err := os.Remove(node); err != nil {
+		t.Fatal(err)
+	}
+	catalog("evener", "fixture")
+	if _, err := (&HubSpawner{EvenerBinary: "/bin/false", RunDir: runDir}).Resume(t.Context(), hubcore.ResumeRequest{ACPHarness: "pi", SessionID: sessionID, StateDir: root, WorkingDir: t.TempDir()}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resume owner admitted damaged Pi: %v", err)
+	}
+	params := appwire.ThreadStartParams{Harness: "pi", CWD: t.TempDir(), Input: []appwire.InputItem{{Type: "text", Text: "hello"}}}
+	t.Run("damaged start", func(t *testing.T) {
+		_, err := appwiretest.ThreadStart(t.Context(), client, params)
+		wire, data := wireErrorData(t, err)
+		if wire.Code != appwire.CodeUnavailable || data.MutationOutcome != appwire.MutationOutcomeNotAccepted || spawns.Load() != 0 {
+			t.Fatalf("refusal = %+v, data = %+v, spawns = %d", wire, data, spawns.Load())
+		}
+	})
+	testwait.Until(t, "Settings records repair without unregistering Pi", func() bool {
+		var inv appwire.HarnessInventoryResponse
+		if err := client.Request(t.Context(), appwire.MethodEvenerHarnessList, appwire.EmptyParams{}, &inv); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range inv.Entries {
+			if e.ID == "pi" && !e.Inspecting {
+				if !e.Registered || !e.Installed || !e.LaunchBlocked || !e.RepairRequired {
+					t.Fatalf("damaged Pi inventory: %+v", e)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	if err := os.WriteFile(node, []byte("node"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	started, err := appwiretest.ThreadStart(t.Context(), client, params)
+	if err != nil || started.Thread.ID != sessionID || spawns.Load() != 1 {
+		t.Fatalf("restored start: thread=%q spawns=%d err=%v", started.Thread.ID, spawns.Load(), err)
+	}
+	catalog("evener", "fixture", "pi")
 }
 
 func BenchmarkManagedPiInventory(b *testing.B) {
