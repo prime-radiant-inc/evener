@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
@@ -373,7 +372,6 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 
 	for i, r := range results {
 		if len(r.ImageData) > 0 {
-			vision := s.describeImageCall(ctx, r)
 			path := ""
 			if i < len(calls) {
 				var args map[string]any
@@ -381,40 +379,8 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 					path, _ = args["file_path"].(string)
 				}
 			}
-			if vision.outcome == visionSideChannelOwnedTimeout || vision.outcome == visionSideChannelProviderFailure ||
-				vision.outcome == visionSideChannelUndeliverableDocument {
-				owner := &struct{ _ byte }{}
-				if abortErr := s.withResponseSideEffects(ctx, func() {
-					s.trySteerTurnOwnedMessage(steeringMessage{Text: visionFailureSteering(path, vision), Kind: events.SteeringKindImageDescription}, owner)
-				}); abortErr != nil {
-					return abortErr
-				}
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-			} else if vision.outcome == visionSideChannelParentCanceled {
-				return ctx.Err()
-			} else if vision.description != "" {
-				desc := vision.description + "\n" + formatVisionSideChannelStats(vision)
-				// Include the file path so the agent can correlate descriptions to
-				// specific files when multiple images/documents are read in one round.
-				label := "Image description (from vision)"
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.ImageMediaType)), "application/pdf") {
-					label = "Document description (from content analysis)"
-				}
-				if path != "" {
-					label += " for " + path
-				}
-				var steerErr error
-				if abortErr := s.withResponseSideEffects(ctx, func() {
-					steerErr = s.steerKind(label+": "+desc+"\n"+systemReminder(visionConsumerReminder),
-						events.SteeringKindImageDescription)
-				}); abortErr != nil {
-					return abortErr
-				}
-				if steerErr != nil {
-					return steerErr
-				}
+			if err := s.runVisionSideChannelForResult(ctx, path, r, false); err != nil {
+				return err
 			}
 		}
 	}
@@ -685,6 +651,7 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 	s.mu.Lock()
 	quiet := s.quietBoundaryLocked()
 	delivered := s.comm.hasAccepted() && !quiet
+	awaitAnswer := delivered && s.comm.awaitAnswer
 	if delivered {
 		text = s.comm.reply
 	}
@@ -698,9 +665,9 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 		return false, "", nil
 	}
 	boundaryState := SessionIdle
-	if askedThisRound {
+	if askedThisRound || awaitAnswer {
 		boundaryState = SessionAwaiting
-	} else if !quiet && s.hookRunner != nil {
+	} else if !quiet && !awaitAnswer && s.hookRunner != nil {
 		// Stop hooks (communicate-only boundary; not consulted at an ask
 		// boundary — spec §5.1/§5.5).
 		stopResult := s.runReplyStopHook(ctx, text)
@@ -725,7 +692,7 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 			s.mu.Lock()
 			s.stopHookReplacedReply = true
 			s.mu.Unlock()
-			return s.finishReplyBoundary(ctx, boundaryState, delivered, text, &text)
+			return s.finishReplyBoundaryAwait(ctx, boundaryState, delivered, text, &text, awaitAnswer)
 		}
 		if stopResult.Blocked {
 			// Don't finish — keep looping. The next Stop dispatch in this turn
@@ -735,10 +702,14 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 			return false, "", nil
 		}
 	}
-	return s.finishReplyBoundary(ctx, boundaryState, delivered, text, nil)
+	return s.finishReplyBoundaryAwait(ctx, boundaryState, delivered, text, nil, awaitAnswer)
 }
 
 func (s *Session) finishReplyBoundary(ctx context.Context, state SessionState, delivered bool, text string, replacement *string) (bool, string, error) {
+	return s.finishReplyBoundaryAwait(ctx, state, delivered, text, replacement, false)
+}
+
+func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionState, delivered bool, text string, replacement *string, awaitAnswer bool) (bool, string, error) {
 	var settlePending bool
 	var quiet bool
 	if delivered {
@@ -746,6 +717,14 @@ func (s *Session) finishReplyBoundary(ctx context.Context, state SessionState, d
 	} else {
 		s.mu.Lock()
 		quiet = s.quietBoundaryLocked()
+		s.mu.Unlock()
+	}
+	if delivered {
+		// Mark or clear the answer pause before the state transition publishes
+		// it, so a boundary observer never sees SessionAwaiting without the
+		// marker (or the reverse).
+		s.mu.Lock()
+		s.applyAwaitingAnswerLocked(awaitAnswer, s.execution.turnID)
 		s.mu.Unlock()
 	}
 	if settlePending {

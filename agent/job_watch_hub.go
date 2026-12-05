@@ -325,6 +325,7 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 			AskPending      bool   `json:"askPending"`              //nolint:tagliatelle // The model-visible roster contract uses askPending.
 			ApprovalPending bool   `json:"approvalPending"`         //nolint:tagliatelle // The model-visible roster contract uses approvalPending.
 			NeedsResponse   bool   `json:"needsResponse"`           //nolint:tagliatelle // The model-visible roster contract uses needsResponse.
+			AwaitingAnswer  bool   `json:"awaitingAnswer"`          //nolint:tagliatelle // The model-visible roster contract uses awaitingAnswer.
 			TruncatedList   bool   `json:"truncatedList,omitempty"` //nolint:tagliatelle // Model-visible roster field.
 			ListReason      string `json:"listReason,omitempty"`    //nolint:tagliatelle // Model-visible roster field.
 		}
@@ -341,7 +342,7 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 					reason = "pageable"
 				}
 			}
-			encoded, err := json.Marshal(rosterChange{AttentionEntry: entry, Kind: event.Kind, AskPending: event.AskPending, ApprovalPending: event.ApprovalPending, NeedsResponse: event.NeedsResponse, TruncatedList: truncated, ListReason: reason})
+			encoded, err := json.Marshal(rosterChange{AttentionEntry: entry, Kind: event.Kind, AskPending: event.AskPending, ApprovalPending: event.ApprovalPending, NeedsResponse: event.NeedsResponse, AwaitingAnswer: event.AwaitingAnswer, TruncatedList: truncated, ListReason: reason})
 			if err != nil {
 				jm.mu.Unlock()
 				return err
@@ -457,6 +458,26 @@ func (jm *jobManager) configureHubWatchContext(ctx context.Context, ref, instanc
 	return result, nil
 }
 
+// latestAcceptedAwaitAnswerTurnID finds the newest recorded execution whose
+// accepted communicate observation paused with EndReason "await_answer".
+func latestAcceptedAwaitAnswerTurnID(turns []appwire.Turn) string {
+	for _, turn := range slices.Backward(turns) {
+		for _, item := range slices.Backward(turn.Items) {
+			obs := item.Observation
+			if obs == nil || obs.TerminalAccepted == nil || !*obs.TerminalAccepted || !obs.EndTurn || obs.EndReason != "await_answer" {
+				continue
+			}
+			if obs.TurnID != "" {
+				return obs.TurnID
+			}
+			if turn.ID != "" {
+				return turn.ID
+			}
+		}
+	}
+	return ""
+}
+
 func hubObservationIdentity(m appwire.SessionObservationMetadata) string {
 	if m.EntryID == "" {
 		return ""
@@ -507,6 +528,12 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 		}
 		if !cfg.hubTurnBound {
 			cfg.hubTurnID = read.Thread.Evener.ActiveTurnID
+			if cfg.hubTurnID == "" && read.Thread.Evener.AwaitingAnswer {
+				// A fresh watch bound after a quiet background wake must anchor
+				// on the accepted await_answer execution so the eventual reply
+				// (which links back to that paused turn) settles completion.
+				cfg.hubTurnID = latestAcceptedAwaitAnswerTurnID(read.Thread.Turns)
+			}
 			if cfg.hubTurnID == "" {
 				// The indexed read classifies execution spans independently of the
 				// item window, which may end with non-execution history turns.

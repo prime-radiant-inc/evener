@@ -1362,7 +1362,7 @@ describe("ConversationStore", () => {
 						question: oversized,
 						why: oversized,
 						if_unanswered: oversized,
-						options: [{ label: oversized, detail: oversized }],
+						options: [{ label: oversized, description: oversized }],
 						multi_select: false,
 					},
 				],
@@ -1378,7 +1378,14 @@ describe("ConversationStore", () => {
 			const shown = row.questions[0];
 			if (shown === undefined) throw new Error("no question");
 			const option = shown.options[0];
-			for (const text of [shown.header, shown.question, shown.why, shown.ifUnanswered, option?.label, option?.detail]) {
+			for (const text of [
+				shown.header,
+				shown.question,
+				shown.why,
+				shown.ifUnanswered,
+				option?.label,
+				option?.description,
+			]) {
 				if (text === undefined) throw new Error("prose field missing");
 				expect(bounded(text)).toBe(true);
 			}

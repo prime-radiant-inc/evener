@@ -46,6 +46,7 @@ function model(turns: TurnModel[], overrides: Partial<ThreadModel> = {}): Thread
     model: "anthropic/claude",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     turns,
     queue: null,
     tasks: null,

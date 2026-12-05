@@ -1,5 +1,6 @@
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { act, type ReactTestRenderer } from "react-test-renderer";
+import { Linking } from "react-native";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { DEFAULT_ALERT_PREFERENCES } from "../alerts/alertCenter";
 import { AlertCenter, type HoldKind } from "../alerts/alertCenter";
@@ -14,7 +15,10 @@ import { HubWebView } from "./HubWebView";
 import { SHARE_FILE_CHUNK_CHARS } from "./shareFilePrep";
 import type { HubTranscriptCacheBackend } from "./transcriptCacheBridge";
 
-vi.mock("react-native", async () => (await import("../renderNative.testkit")).nativeModuleMock());
+vi.mock("react-native", async () => {
+	const moduleMock = (await import("../renderNative.testkit")).nativeModuleMock();
+	return { ...moduleMock, Linking: { ...moduleMock.Linking, openURL: vi.fn(async () => {}) } };
+});
 vi.mock("expo-file-system", () => ({ Paths: { appleSharedContainers: {} }, File: class {}, Directory: class {} }));
 const native = vi.hoisted(() => ({
 	focused: true,
@@ -691,6 +695,30 @@ it("routes an explicit Download through the native whole-file share, while the i
 		path: "docs/chart.png",
 		namePath: "chart.png",
 	});
+});
+
+it.each([
+	"job:job_02wMz5TxvEMoJEDTDGOTil_000000000123",
+	"task:3",
+	"agent:dlg_02wMz5TxvEMoJEDTDGOTil",
+	"session:local:02wMz5TxvEMoJEDTDGOTil",
+])("ignores the %s entity link without opening it or leaving the workspace", (target) => {
+	const profile = { id: "desk", name: "Desk", origin: "https://desk.example" };
+	const tree = render(
+		<HubWebView profile={profile} token="saved" initialPath="/" onPath={vi.fn()} onHubMenu={vi.fn()} />,
+	);
+	const view = () => tree.root.findByType("WebView" as never);
+	const openURL = vi.mocked(Linking.openURL);
+	openURL.mockClear();
+	expect(view().props.onShouldStartLoadWithRequest({ url: target, isTopFrame: true, navigationType: "click" })).toBe(
+		false,
+	);
+	expect(openURL).not.toHaveBeenCalled();
+	expect(tree.root.findAllByType("WebView" as never)).toHaveLength(1);
+	view().props.onOpenWindow({ nativeEvent: { targetUrl: target } });
+	expect(openURL).not.toHaveBeenCalled();
+	expect(tree.root.findAllByType("WebView" as never)).toHaveLength(1);
+	act(() => tree.unmount());
 });
 
 it("routes the active native session controls back to their pane and gives the header back when it closes", async () => {

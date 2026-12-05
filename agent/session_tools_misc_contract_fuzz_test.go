@@ -74,7 +74,7 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 		t.Fatalf("fixture valid ask did not parse: questions=%#v err=%v", validArgs, err)
 	}
 
-	invalidRaw := json.RawMessage(`{"questions":[{"header":"bad","question":"bad","options":[{"label":"same","detail":"one"},{"label":"same","detail":"two"}]}]}`)
+	invalidRaw := json.RawMessage(`{"questions":[{"header":"bad","question":"bad","options":[{"label":"same","description":"one"},{"label":"same","description":"two"}]}]}`)
 	if r.bool() {
 		invalidRaw = json.RawMessage(`{`)
 	}
@@ -532,8 +532,8 @@ func stmAskArgs(r *stmReader) map[string]any {
 			"header":   "Choice",
 			"question": "Choose " + word,
 			"options": []any{
-				map[string]any{"label": "first", "detail": "first " + word, "recommended": true},
-				map[string]any{"label": "second", "detail": "second " + word},
+				map[string]any{"label": "first", "description": "first " + word, "recommended": true},
+				map[string]any{"label": "second", "description": "second " + word},
 			},
 		}},
 	}
@@ -596,10 +596,10 @@ func stmNewSession(t *testing.T, program []byte) (*Session, *agenttest.DenyEnv, 
 		minimalSystemPrompt: true,
 		noSyncJobStore:      true,
 	}
-	// The text-only gpt-5.2-codex row: a session model that sees tool-result
+	// The positively text-only o3-mini row: a session model that sees tool-result
 	// images natively skips image descriptions by default, and these
 	// contracts pin the describing call's own behavior.
-	s, err := NewSession(client, NewOpenAIProfile("gpt-5.2-codex"), env, cfg)
+	s, err := NewSession(client, NewOpenAIProfile("o3-mini"), env, cfg)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}

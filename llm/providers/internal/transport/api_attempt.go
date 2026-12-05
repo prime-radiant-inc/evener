@@ -90,6 +90,16 @@ func (c *APIAttemptCapture) captureCompletionEvidence(result llm.APIAttemptResul
 		result.ResponseBodyInexact = !observation.exact
 		responseTimedOut = observation.timeout
 	}
+	if result.Response != nil {
+		// The queued append runs on the drain goroutine, which nothing orders
+		// against the stream pipeline rewriting this same response after
+		// Complete returns — the finish event carries it, and the provider
+		// stamp rewrites its Provider. A shallow copy freezes the fields the
+		// record reads; the slices it shares stay unwritten because pipeline
+		// rewrites touch only value fields.
+		frozen := *result.Response
+		result.Response = &frozen
+	}
 	return result, freezeAPIAttemptContextOwnership(c.owner), responseTimedOut
 }
 

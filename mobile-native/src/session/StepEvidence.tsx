@@ -9,6 +9,7 @@ import {
 	isKnownTaskStatus,
 	lineCount,
 	splitDiffLines,
+	statedIntentOf,
 } from "@evener/appwire-client";
 import { type ReactNode, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -332,7 +333,7 @@ export function StepEvidence({
 	evidence: readonly Evidence[];
 	hubId: string;
 }) {
-	const title = step.detail.description || stepWords(step);
+	const title = statedIntentOf(step.detail) || stepWords(step);
 	return (
 		<View style={{ gap: 8 }}>
 			{evidence.map((item, index) => (

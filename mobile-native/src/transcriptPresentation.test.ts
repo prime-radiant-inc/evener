@@ -912,6 +912,7 @@ function systemEventModel(eventKind: string | undefined, exitCode: number | unde
 		model: "",
 		visionModel: "",
 		askPending: false,
+		awaitingAnswer: false,
 		pendingEscalations: [],
 		queue: null,
 		tasks: null,

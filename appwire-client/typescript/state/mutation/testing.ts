@@ -20,6 +20,7 @@ export function threadModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
     model: "",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: { revision: 1 },

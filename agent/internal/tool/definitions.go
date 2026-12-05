@@ -780,6 +780,7 @@ const DefaultResultToolName = "communicate"
 // CommunicateNext values select what happens after a communicate call.
 const (
 	CommunicateNextSendAndEndTurn       = schema.CommunicateNextSendAndEndTurn
+	CommunicateNextSendAndAwaitAnswer   = schema.CommunicateNextSendAndAwaitAnswer
 	CommunicateNextSendAndContinue      = schema.CommunicateNextSendAndContinue
 	CommunicateNextLogQuietlyAndEndTurn = schema.CommunicateNextLogQuietlyAndEndTurn
 )
@@ -876,6 +877,42 @@ func WithCommunicateDelegateUpdates(def llm.ToolDefinition) llm.ToolDefinition {
 		nextProp["description"] = communicateNextDescription(" your parent", "your report or readiness line", " without waking your parent")
 	}
 	def.Description = communicateDescription("your parent agent", "for your report or readiness line")
+	def.Parameters = params
+	return def
+}
+
+// SchemaEnumContains reports whether a JSON-schema enum property (whether
+// typed as []string in Go or []any after a JSON round-trip) contains target.
+func SchemaEnumContains(raw any, target string) bool {
+	switch enum := raw.(type) {
+	case []string:
+		return slices.Contains(enum, target)
+	case []any:
+		for _, v := range enum {
+			if s, ok := v.(string); ok && s == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// WithCommunicateAwaitAnswer returns a copy of a communicate definition for a
+// session with a human partner to ask, adding send_and_await_answer: it ends
+// the turn flagged for the partner's answer instead of finishing the work. The
+// output schema and every other next value stay as the caller built them.
+func WithCommunicateAwaitAnswer(def llm.ToolDefinition) llm.ToolDefinition {
+	params := CloneSchemaMap(def.Parameters)
+	props, _ := params["properties"].(map[string]any)
+	if nextProp, ok := props["next"].(map[string]any); ok {
+		if SchemaEnumContains(nextProp["enum"], schema.CommunicateNextSendAndAwaitAnswer) {
+			return def
+		}
+		nextProp["enum"] = slices.Clone(schema.CommunicateNextValuesWithAwaitAnswer)
+		nextProp["description"] = communicateNextDescription("", "your final reply", "") +
+			" `send_and_await_answer`: ENDS TURN and waits on your partner's answer or action."
+	}
+	def.Description += " Use next=\"send_and_await_answer\" when stopping because your partner must answer or act."
 	def.Parameters = params
 	return def
 }
@@ -1280,10 +1317,10 @@ func DefAskUserNamed(resultTool string) llm.ToolDefinition {
 									"type": "object",
 									"properties": map[string]any{
 										"label":       map[string]any{"type": "string", "description": "Unique label."},
-										"detail":      map[string]any{"type": "string", "description": "Option detail."},
+										"description": map[string]any{"type": "string", "description": "Option description."},
 										"recommended": map[string]any{"type": "boolean", "description": "Recommend at most one option (put it first)."},
 									},
-									"required": []string{"label", "detail"},
+									"required": []string{"label", "description"},
 								},
 							},
 							"multi_select": map[string]any{"type": "boolean", "default": false, "description": "Allow multiple selections."},

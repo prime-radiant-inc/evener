@@ -20,6 +20,7 @@ import (
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // IsLocalPath reports whether s, after trimming surrounding whitespace, looks
@@ -179,6 +180,76 @@ func NormalizeImageForWire(data []byte, claimedMediaType string, accept func(for
 		return nil, "", &ConfigurationError{Message: refusalMessage, Cause: err}
 	}
 	return normalized, normalizedType, nil
+}
+
+// GoogleInlineImageMediaType maps a Go image format name or MIME type to the
+// canonical MIME type accepted by Google's inline image input.
+func GoogleInlineImageMediaType(v string) string {
+	switch mt := ImageBlockMediaType(v); mt {
+	case "image/png", "image/jpeg", "image/webp":
+		return mt
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "heic", "image/heic":
+		return "image/heic"
+	case "heif", "image/heif":
+		return "image/heif"
+	default:
+		return ""
+	}
+}
+
+// NormalizeOpenAIImageInput re-encodes data so its media type is one OpenAI's
+// Responses image input accepts on the wire (image/png, image/jpeg, image/gif,
+// image/webp); a BMP or TIFF becomes PNG, and an animated GIF is flattened to
+// its first frame. claimedMediaType appears only in error text.
+func NormalizeOpenAIImageInput(data []byte, claimedMediaType string) ([]byte, string, error) {
+	// DecodeConfig reads only the header, so a non-GIF costs one header parse
+	// and the full decode happens once, inside NormalizeImageBlock.
+	if _, format, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && format == "gif" {
+		// image.Decode reads only a GIF's first frame, so a corrupt later frame
+		// slips past it; gif.DecodeAll is the full-file check. Its error must
+		// propagate: falling through would hand the malformed GIF to the
+		// provider, which would fail the whole request instead.
+		frames, derr := gif.DecodeAll(bytes.NewReader(data))
+		if derr != nil {
+			return nil, "", fmt.Errorf("decode OpenAI GIF input %q: %w", claimedMediaType, derr)
+		}
+		if len(frames.Image) > 1 {
+			var normalized bytes.Buffer
+			if err := png.Encode(&normalized, frames.Image[0]); err != nil {
+				return nil, "", fmt.Errorf("encode OpenAI image input as PNG: %w", err)
+			}
+			return normalized.Bytes(), "image/png", nil
+		}
+	}
+	normalized, mediaType, err := NormalizeImageBlock(data)
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid OpenAI image input %q: %w", claimedMediaType, err)
+	}
+	return normalized, mediaType, nil
+}
+
+// ToolResultImageEncodable reports whether a tool-result raster payload can be
+// wire-encoded for protocol without failing local image normalization.
+func ToolResultImageEncodable(protocol string, data []byte, claimedMediaType string) bool {
+	if len(data) == 0 {
+		return false
+	}
+	switch protocol {
+	case registry.ProtocolOpenAIResponses:
+		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil && ImageBlockMediaType(claimedMediaType) != "" {
+			return true
+		}
+		_, _, err := NormalizeOpenAIImageInput(data, claimedMediaType)
+		return err == nil
+	case registry.ProtocolGoogle:
+		_, _, err := NormalizeImageForWire(data, claimedMediaType, GoogleInlineImageMediaType, "unencodable google image")
+		return err == nil
+	default:
+		_, _, err := NormalizeImageForWire(data, claimedMediaType, ImageBlockMediaType, "unencodable image")
+		return err == nil
+	}
 }
 
 // DataURI encodes data as a base64 data URI with the given MIME type. If

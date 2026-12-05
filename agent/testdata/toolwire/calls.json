@@ -478,7 +478,7 @@
       "turnId": "turn_1",
       "toolName": "ask_user",
       "callId": "call_ask_user",
-      "argumentsJson": "{\"questions\":[{\"header\":\"Deploy\",\"options\":[{\"detail\":\"The fix is small and the drain test passes.\",\"label\":\"Ship tonight\",\"recommended\":true},{\"detail\":\"Let go test -race run overnight first.\",\"label\":\"Wait\"}],\"question\":\"Ship the settle fix tonight, or wait for the race run?\"}]}",
+      "argumentsJson": "{\"questions\":[{\"header\":\"Deploy\",\"options\":[{\"description\":\"The fix is small and the drain test passes.\",\"label\":\"Ship tonight\",\"recommended\":true},{\"description\":\"Let go test -race run overnight first.\",\"label\":\"Wait\"}],\"question\":\"Ship the settle fix tonight, or wait for the race run?\"}]}",
       "status": "inProgress",
       "startedAt": 1790625600000
     },
@@ -1266,12 +1266,12 @@
             "options": [
               {
                 "label": "Ship tonight",
-                "detail": "The fix is small and the drain test passes.",
+                "description": "The fix is small and the drain test passes.",
                 "recommended": true
               },
               {
                 "label": "Wait",
-                "detail": "Let go test -race run overnight first."
+                "description": "Let go test -race run overnight first."
               }
             ]
           }

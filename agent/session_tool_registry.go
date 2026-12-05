@@ -139,6 +139,13 @@ type toolDeps struct {
 	// call carried no explicit structured output; an explicit JSON null is
 	// passed as json.RawMessage("null"), which is non-nil and therefore present.
 	setCommunicateTerminal func(ctx context.Context, message, reply, output string, structured any) bool
+	// setCommunicateTerminalAwaitAnswer is setCommunicateTerminal carrying the
+	// call's await-answer verdict, so one atomic capture records both.
+	setCommunicateTerminalAwaitAnswer func(ctx context.Context, message, reply, output string, structured any, awaitAnswer bool) bool
+	// canAwaitAnswer reports whether this session has a human partner to wait
+	// on. It is fixed for a session's lifetime, keeping the advertised tool list
+	// KV-cache invariant.
+	canAwaitAnswer         func() bool
 	communicateStopPending func() bool
 
 	// runningJobIDs lists this session's own running (session-launched,
@@ -387,19 +394,21 @@ func newToolDeps(s *Session) *toolDeps {
 		web: webDeps{
 			fetch: s.webFetch,
 		},
-		requestSkillCompaction: s.requestSkillCompaction,
-		pressure:               s.contextPressure,
-		hasFoldableHistory:     s.hasFoldableHistory,
-		skillInventory:         s.skillInventorySnapshot,
-		setCommunicateTerminal: s.acceptCommunicateTerminal,
-		communicateStopPending: s.hasReplyStopHook,
-		runningJobIDs:          func() []string { return sessionRunningWorkIDs(s) },
-		canQuietlyYield:        s.canQuietlyYield,
-		recordQuietYield:       s.recordQuietYield,
-		turnEndsProcess:        s.cfg.TurnEndsProcess,
-		memoryToolsStripped:    memoryNamespaceUnavailable(s.cfg),
-		toolNameMap:            s.profile.ToolNameMap(),
-		nativeWebSearch:        s.providerWebSearchEnabled(s.profile) && protocolInjectsNativeWebSearch(s.profile.Protocol()),
+		requestSkillCompaction:            s.requestSkillCompaction,
+		pressure:                          s.contextPressure,
+		hasFoldableHistory:                s.hasFoldableHistory,
+		skillInventory:                    s.skillInventorySnapshot,
+		setCommunicateTerminal:            s.acceptCommunicateTerminal,
+		setCommunicateTerminalAwaitAnswer: s.acceptCommunicateTerminalAs,
+		canAwaitAnswer:                    s.canAwaitAnswer,
+		communicateStopPending:            s.hasReplyStopHook,
+		runningJobIDs:                     func() []string { return sessionRunningWorkIDs(s) },
+		canQuietlyYield:                   s.canQuietlyYield,
+		recordQuietYield:                  s.recordQuietYield,
+		turnEndsProcess:                   s.cfg.TurnEndsProcess,
+		memoryToolsStripped:               memoryNamespaceUnavailable(s.cfg),
+		toolNameMap:                       s.profile.ToolNameMap(),
+		nativeWebSearch:                   s.providerWebSearchEnabled(s.profile) && protocolInjectsNativeWebSearch(s.profile.Protocol()),
 		skill: func(name string) (skill.SkillMeta, bool) {
 			descriptor, ok := s.skills.Entries[name]
 			return descriptor.Meta, ok

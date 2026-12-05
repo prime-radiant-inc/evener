@@ -97,7 +97,7 @@ func TestE2E_ManagerLocalQuestionLoop(t *testing.T) {
 	if worker.Evener.Kind == "subagent" || worker.Evener.Manager || worker.Evener.ParentRef != "" || worker.Evener.Ref == managerRef {
 		t.Fatalf("worker is not an independent top-level session: %+v", worker.Evener)
 	}
-	workerFirst.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": question, "options": []any{map[string]any{"label": "Proceed", "detail": "Continue the task"}, map[string]any{"label": "Wait", "detail": "Do not continue"}}}}})
+	workerFirst.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": question, "options": []any{map[string]any{"label": "Proceed", "description": "Continue the task"}, map[string]any{"label": "Wait", "description": "Do not continue"}}}}})
 	awaitThread(ctx, t, client, workerRef, "worker question", func(thread appwire.Thread) bool {
 		return thread.Evener.AskPending && thread.Evener.PendingQuestion != nil && thread.Evener.PendingQuestion.Question == question
 	})

@@ -237,6 +237,11 @@ type NavigationSessionSummary struct {
 	Rename     bool   `json:"rename,omitempty"`
 	Live       bool   `json:"live"`
 	AskPending bool   `json:"ask_pending,omitempty"`
+	// AwaitingAnswer is true while the agent ended its turn on
+	// send_and_await_answer and the human's reply has not resumed it. It puts
+	// the row in NeedsYou like a question, but it is not one: AskPending stays
+	// false. Additive: an older hub omits it, decoding as false.
+	AwaitingAnswer bool `json:"awaiting_answer,omitempty"`
 	// ApprovalPending puts a session waiting on a native sandbox escalation
 	// or an ACP permission in Needs You without changing its State. The
 	// harness's permission options belong to the conversation, not this row.

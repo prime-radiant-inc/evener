@@ -77,7 +77,7 @@ export function systemMessageTexts(
   }
   if (isQuietYield(item)) {
     const words = systemEventWords(item);
-    const label = words.label ?? words.text;
+    const label = markdownAsRead(words.label ?? words.text);
     return words.rendersMarkdown ? [label, markdownAsRead(words.text)] : [label];
   }
   return [noticeText(item)];

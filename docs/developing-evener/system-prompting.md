@@ -91,7 +91,7 @@ Treat defensive prompt additions proposed during code review as unverified hypot
 Every prompt line, section, and environment block must reflect the session's actual capabilities at render time.
 
 - **Gate on registered and advertised tools:** [`agent/prompt_data.go`](../../agent/prompt_data.go) and [`agent/session_prompts.go`](../../agent/session_prompts.go) compute `promptData.CallableTools` from the intersection of registered tools and wire-advertised definitions, exposed to [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) via `HasTool`. Gate every tool reference and section on `HasTool` and explicit runtime flags:
-  - interactive versus non-interactive mode (`NonInteractive`, `HasAskUser`);
+  - interactive versus non-interactive mode (`NonInteractive`, `HasAskUser`, `InteractiveEntityLinks`);
   - persistent versus one-shot run lifetime (`TurnEndsProcess`, which omits ceremony tools such as `notes_agent_set`, `notes_read`, `urls_add`, and `urls_remove` via `omitOneShotCeremonyTools` in [`agent/session_tool_registry.go`](../../agent/session_tool_registry.go));
   - repository and process environment (`IsGitRepo`, `GitSnapshotFailed`, `DetachSupported`);
   - delegation allowance (`CanDelegate`, `DelegationAllowance`), memory (`MemoryRead`, `MemorySearch`, `MemorySaves`, `ProjectMemory`), shared notes, and session links (`urls_add`, `urls_remove`).

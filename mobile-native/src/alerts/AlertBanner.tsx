@@ -29,6 +29,7 @@ const MARK_STATE: Record<Exclude<Alert["kind"], "notice">, BoardState> = {
 	// became idle (#2629). It renders as idle rather than inventing attention.
 	needsYou: "idle",
 	approval: "approval",
+	awaitingAnswer: "awaitingAnswer",
 	warning: "warning",
 	restartNeeded: "restartNeeded",
 	started: "working",

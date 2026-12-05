@@ -227,7 +227,7 @@ func (p *readinessWorkerProvider) Complete(_ context.Context, request llm.Reques
 	defer p.mu.Unlock()
 	p.step++
 	if p.step == 1 {
-		return activityRelayTool("ask_user", map[string]any{"questions": []any{map[string]any{"question": "READINESS-QUESTION", "options": []any{map[string]any{"label": "Yes", "detail": "continue"}, map[string]any{"label": "No", "detail": "stop"}}}}}), nil
+		return activityRelayTool("ask_user", map[string]any{"questions": []any{map[string]any{"question": "READINESS-QUESTION", "options": []any{map[string]any{"label": "Yes", "description": "continue"}, map[string]any{"label": "No", "description": "stop"}}}}}), nil
 	}
 	return activityRelayTool("communicate", map[string]any{"message": "READINESS-DONE", "next": "send_and_end_turn"}), nil
 }

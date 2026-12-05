@@ -107,3 +107,92 @@ func TestRecordedStatusFrameCarriesAskPending(t *testing.T) {
 		t.Fatalf("recorded askPending=%v after the answer, want an explicit false", settled.AskPending)
 	}
 }
+
+// awaitingAnswer is snapshot-only like askPending, and its clears are turn
+// boundaries too, so the status frame carries it with an explicit value in
+// both directions. A client that kept a "waiting for you" row must stop
+// showing it when the human's reply resumes the session.
+func TestStatusChangeCarriesAwaitingAnswerWhileTheAgentWaits(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	seedStatus(srv, StatusInfo{SessionID: "s1", State: "awaiting"})
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.awaitingAnswer = true })
+
+	stamped, ok := srv.stampAwaitingAnswerOnStatusChange(appwire.NotifyThreadStatusChanged,
+		appwire.ThreadStatusChangedParams{ThreadID: "th_1"}).(appwire.ThreadStatusChangedParams)
+	if !ok {
+		t.Fatal("stamping a status change did not answer with status params")
+	}
+	if stamped.AwaitingAnswer == nil || !*stamped.AwaitingAnswer {
+		t.Fatalf("awaitingAnswer=%v, want the waiting agent announced", stamped.AwaitingAnswer)
+	}
+}
+
+func TestStatusChangeCarriesAwaitingAnswerClearedByTheReply(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	seedStatus(srv, StatusInfo{SessionID: "s1", State: "awaiting"})
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.awaitingAnswer = true })
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.awaitingAnswer = false })
+	seedStatus(srv, StatusInfo{SessionID: "s1", State: "working"})
+
+	stamped, ok := srv.stampAwaitingAnswerOnStatusChange(appwire.NotifyThreadStatusChanged,
+		appwire.ThreadStatusChangedParams{ThreadID: "th_1"}).(appwire.ThreadStatusChangedParams)
+	if !ok {
+		t.Fatal("stamping a status change did not answer with status params")
+	}
+	if stamped.AwaitingAnswer == nil {
+		t.Fatal("awaitingAnswer is absent, so a client cannot tell the wait ended")
+	}
+	if *stamped.AwaitingAnswer {
+		t.Fatal("awaitingAnswer=true after the reply, want the clear announced")
+	}
+}
+
+func TestStampAwaitingAnswerLeavesEverythingElseAlone(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	other := appwire.OverlayDeltaParams{ThreadID: "th_1"}
+	if got := srv.stampAwaitingAnswerOnStatusChange("some.other.method", other); got != other {
+		t.Fatal("a notification that is not a status change must pass through")
+	}
+	if got := srv.stampAwaitingAnswerOnStatusChange(appwire.NotifyThreadStatusChanged, "wrong type"); got != "wrong type" {
+		t.Fatal("params that are not status params must pass through")
+	}
+}
+
+// Drive a real session event through the server so both the recorded frame and
+// the thread snapshot read the same envelope value, and the clear reaches the
+// frame that goes with the resumed turn.
+func TestRecordedStatusFrameCarriesAwaitingAnswer(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "th_1")
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.awaitingAnswer = true })
+
+	startExecution(srv, "th_1", "t_go")
+
+	statuses := statusNotifications(t, srv, "th_1")
+	if len(statuses) == 0 {
+		t.Fatal("no thread/status/changed was recorded for the turn going active")
+	}
+	active := statuses[len(statuses)-1]
+	if active.AwaitingAnswer == nil || !*active.AwaitingAnswer {
+		t.Fatalf("recorded awaitingAnswer=%v, want the envelope's own value", active.AwaitingAnswer)
+	}
+	if !srv.appThread().Evener.AwaitingAnswer {
+		t.Fatal("thread snapshot lost the awaitingAnswer the status frame announced")
+	}
+
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.awaitingAnswer = false })
+	srv.RecordAppEvent(events.SessionEvent{
+		Kind:      events.EventSessionEnd,
+		SessionID: "th_1",
+		Data:      events.SessionEndData{Reason: "input_complete", State: "idle"},
+	})
+
+	statuses = statusNotifications(t, srv, "th_1")
+	settled := statuses[len(statuses)-1]
+	if settled.AwaitingAnswer == nil || *settled.AwaitingAnswer {
+		t.Fatalf("recorded awaitingAnswer=%v after the reply, want an explicit false", settled.AwaitingAnswer)
+	}
+	if srv.appThread().Evener.AwaitingAnswer {
+		t.Fatal("thread snapshot kept a wait the status frame cleared")
+	}
+}

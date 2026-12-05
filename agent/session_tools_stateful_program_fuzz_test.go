@@ -315,8 +315,8 @@ func stpAskArgs(word string) map[string]any {
 			"header":   "Choice",
 			"question": "Choose " + word,
 			"options": []any{
-				map[string]any{"label": "first", "detail": "first option", "recommended": true},
-				map[string]any{"label": "second", "detail": "second option"},
+				map[string]any{"label": "first", "description": "first option", "recommended": true},
+				map[string]any{"label": "second", "description": "second option"},
 			},
 		}},
 	}
@@ -328,8 +328,8 @@ func stpDuplicateAskArgs() map[string]any {
 			"header":   "Choice",
 			"question": "duplicate labels",
 			"options": []any{
-				map[string]any{"label": "same", "detail": "one"},
-				map[string]any{"label": "same", "detail": "two"},
+				map[string]any{"label": "same", "description": "one"},
+				map[string]any{"label": "same", "description": "two"},
 			},
 		}},
 	}

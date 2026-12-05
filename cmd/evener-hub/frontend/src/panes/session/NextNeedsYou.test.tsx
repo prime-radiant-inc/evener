@@ -715,3 +715,39 @@ test("the mount boolean isolates queue churn from its subscribing pane", async (
   await waitFor(() => expect(screen.getByTestId("mount-probe").textContent).toBe("false"));
   expect(renders.count).toBe(settled + 1);
 });
+
+test("a failed row retaining awaiting_answer reports the same failure reason as a failed-only row", () => {
+  const failedWithAwait: NavigationSessionSummary = {
+    ...row("local:b", "Failed while awaiting"),
+    state: "errored",
+    ask_pending: false,
+    awaiting_answer: true,
+    failure: { title: "Provider unavailable", cause_kind: "provider" },
+  };
+  const failedOnly: NavigationSessionSummary = {
+    ...row("local:c", "Failed only"),
+    state: "errored",
+    ask_pending: false,
+    awaiting_answer: false,
+    failure: { title: "Provider unavailable", cause_kind: "provider" },
+  };
+  const awaitingOnly: NavigationSessionSummary = {
+    ...row("local:d", "Awaiting only"),
+    state: "awaiting",
+    ask_pending: false,
+    awaiting_answer: true,
+  };
+  installRows([row("local:a"), failedWithAwait, failedOnly, awaitingOnly]);
+  seedSource();
+  render(controlTree());
+  fireEvent.click(screen.getByTestId("next-needs-you-more"));
+  const rows = screen.getAllByTestId("next-needs-you-row");
+  expect(rows).toHaveLength(3);
+  const metaText = (el: HTMLElement, title: string) => (el.textContent ?? "").replace(title, "").trim();
+  const failedWithAwaitMeta = metaText(rows[0] as HTMLElement, "Failed while awaiting");
+  const failedOnlyMeta = metaText(rows[1] as HTMLElement, "Failed only");
+  const awaitingOnlyMeta = metaText(rows[2] as HTMLElement, "Awaiting only");
+  expect(failedWithAwaitMeta).not.toBe("");
+  expect(failedWithAwaitMeta).toBe(failedOnlyMeta);
+  expect(failedWithAwaitMeta).not.toBe(awaitingOnlyMeta);
+});

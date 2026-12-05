@@ -561,11 +561,18 @@ function RailWhyTicking(props: RailWhyProps): ReactNode {
 
 function RailWhyLine({ session, state, host, showQuestionText, now }: RailWhyProps & { now: number }): ReactNode {
   const line = whyLine({ row: session, state }, undefined, 0, now);
-  // A pending question's own words are the row's useful second line on the
-  // flat layout and the compact phone/tablet rail. The question reads in
-  // ordinary ink; the dot names the state. With no usable text, the shared
-  // state word is the available attention cue.
-  const asked = showQuestionText && state === "question" ? session.question?.text.trim() || undefined : undefined;
+  // A pending question's own words, or the last message an awaited answer
+  // stopped on, are the row's useful second line on the flat layout and the
+  // compact phone/tablet rail. They read in ordinary ink; the dot names the
+  // state. With no usable text, the shared state word is the available
+  // attention cue.
+  const ownWords =
+    state === "question"
+      ? session.question?.text.trim()
+      : state === "awaitingAnswer"
+        ? session.last_message?.trim()
+        : undefined;
+  const asked = showQuestionText && ownWords ? ownWords : undefined;
   // A reason line's word names the attention; the sentence after it only
   // tells the reader to open the session, which the row already invites. The
   // bare state word repeats the band's own name.
@@ -613,7 +620,12 @@ function sessionStatusLabel(
   }
   if (state === "failed") return { kind: "failed", text: STATE_LABELS.failed };
   if (state === "working") return workingStatus(session, read);
-  const label = humanizeState(session.state, session.ask_pending === true, session.approval_pending === true);
+  const label = humanizeState(
+    session.state,
+    session.ask_pending === true,
+    session.approval_pending === true,
+    session.awaiting_answer === true,
+  );
   return { kind: "state", text: label.charAt(0).toUpperCase() + label.slice(1) };
 }
 
@@ -685,6 +697,7 @@ function SessionContextCard({
   const state = cadenceStateFor(effectiveState, {
     askPending: session.ask_pending === true,
     approvalPending: session.approval_pending === true,
+    awaitingAnswer: session.awaiting_answer === true,
   });
   // Only a working row asks the hub what the session is doing: every other
   // state word is already settled by the row's own fields.
@@ -953,10 +966,12 @@ function RailRowShell({
 function SessionRow({ node, info, actions }: { node: SessionRailNode; info: TreeRowInfo; actions: RailRowActions }) {
   const { session } = node;
   const effectiveState = effectiveSessionState(session);
-  const signalState = cadenceStateFor(effectiveState, {
+  const attentionFacts = {
     askPending: session.ask_pending === true,
     approvalPending: session.approval_pending === true,
-  });
+    awaitingAnswer: session.awaiting_answer === true,
+  };
+  const signalState = cadenceStateFor(effectiveState, attentionFacts);
   const hasSignal = SIGNAL_STATES.has(signalState);
   const notStarted = saysNotStarted(session, hasSignal);
   const isMobile = useIsMobile();
@@ -970,7 +985,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const detail =
     state !== undefined ? (
       <RailWhy session={session} state={state} host={flat ? undefined : host} showQuestionText={stacked} />
-    ) : cadenceStateFor(effectiveState) === "working" ? (
+    ) : cadenceStateFor(effectiveState, attentionFacts) === "working" ? (
       <RailQuotaWait session={session} />
     ) : null;
   // A newly created session has no elapsed work to report.

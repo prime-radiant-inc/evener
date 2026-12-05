@@ -130,8 +130,8 @@ func renderQuestionsForRespond(questions []schema.AskUserQuestion) string {
 		}
 		for _, o := range q.Options {
 			line := "  - " + o.Label
-			if o.Detail != "" {
-				line += ": " + o.Detail
+			if o.Description != "" {
+				line += ": " + o.Description
 			}
 			if o.Recommended {
 				line += " (recommended)"

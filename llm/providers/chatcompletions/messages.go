@@ -49,7 +49,32 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 	}
 
 	out := make([]map[string]any, 0, len(messages))
+	var pendingToolImages []llm.ContentPart
+	flushToolImages := func() {
+		if len(pendingToolImages) == 0 {
+			return
+		}
+		parts := make([]map[string]any, 0, len(pendingToolImages))
+		for _, imgPart := range pendingToolImages {
+			encoded, err := buildMultimodalParts([]llm.ContentPart{imgPart}, caps)
+			if err != nil {
+				parts = append(parts, map[string]any{
+					"type": "text",
+					"text": "[tool image omitted: unable to encode image for chat request]",
+				})
+				continue
+			}
+			parts = append(parts, encoded...)
+		}
+		pendingToolImages = pendingToolImages[:0]
+		if len(parts) > 0 {
+			out = append(out, map[string]any{"role": "user", "content": parts})
+		}
+	}
 	for _, m := range messages {
+		if m.Role != llm.RoleTool {
+			flushToolImages()
+		}
 		content := m.Content
 		if registry.BoolValue(caps.StripEmptyContent) {
 			filtered := make([]llm.ContentPart, 0, len(content))
@@ -184,10 +209,17 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 						}
 					}
 					out = append(out, toolMsg)
+					if len(p.ToolResult.ImageData) > 0 && llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+						pendingToolImages = append(pendingToolImages, llm.ContentPart{Kind: llm.ContentImage, Image: &llm.ImageData{
+							Data:      p.ToolResult.ImageData,
+							MediaType: p.ToolResult.ImageMediaType,
+						}})
+					}
 				}
 			}
 		}
 	}
+	flushToolImages()
 	if registry.BoolValue(caps.AssistantAfterToolResult) {
 		out = insertAssistantAfterToolResults(out)
 	}
@@ -400,10 +432,9 @@ func chatImageBytes(data []byte, claimedMediaType string) ([]byte, string, error
 }
 
 // requestWithoutToolResultImages returns a request whose tool-result image
-// fields have been removed from a private copy. Chat Completions has no
-// portable image-bearing tool-message representation, so buildBody uses this
-// whenever the row's MultimodalToolResults cap is off. The original request
-// remains suitable for a Responses attempt and for transcript/API logging.
+// fields have been removed from a private copy. buildBody uses this whenever
+// the row positively rules out image input. The original request remains
+// suitable for another protocol attempt and for transcript/API logging.
 func requestWithoutToolResultImages(req llm.Request) llm.Request {
 	needsCopy := false
 	for _, m := range req.Messages {

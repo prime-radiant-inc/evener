@@ -75,15 +75,15 @@ func toolResultImages(req llm.Request) [][]byte {
 }
 
 // TestChatTargetRequestDropsUnseenToolResultImages is the reproduced defect: a
-// chat-protocol target cannot see tool-result images, so the bytes must not be
-// sent to it. The result's text still reaches the model.
+// text-only chat-protocol target cannot see tool-result images, so the bytes
+// must not be sent to it. The result's text still reaches the model.
 func TestChatTargetRequestDropsUnseenToolResultImages(t *testing.T) {
 	t.Parallel()
-	profile := newOpenAICompatProfile("kimi", "kimi-k3", 0)
+	profile := newOpenAICompatProfile("glm", "glm-4.6", 0)
 	if profile.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: the chat fixture row must not see tool-result images")
+		t.Fatal("test premise: the text-only chat fixture row must not see tool-result images")
 	}
-	adapter := &fakeAdapter{name: "kimi"}
+	adapter := &fakeAdapter{name: "glm"}
 	sess := newSession(t, withProfile(profile), withAdapter(adapter))
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
@@ -141,7 +141,7 @@ func TestOrphanedToolResultMediaCount(t *testing.T) {
 	t.Parallel()
 	history := []schema.Turn{{Kind: schema.TurnToolResults, Message: imageToolResultMessage()}}
 	seeing := newAnthropicProfile("claude-opus-4-6")
-	blind := newOpenAICompatProfile("kimi", "kimi-k3", 0)
+	blind := newOpenAICompatProfile("glm", "glm-4.6", 0)
 	if !seeing.SeesToolResultMedia("image/png") || blind.SeesToolResultMedia("image/png") {
 		t.Fatal("test premise: one fixture must see tool-result images and the other must not")
 	}
@@ -166,7 +166,7 @@ func TestOrphanedToolResultMediaCount(t *testing.T) {
 // it; a zero count leaves the bare switch line.
 func TestModelSwitchMarkerCarriesTheOrphanCount(t *testing.T) {
 	t.Parallel()
-	from, to := newAnthropicProfile("claude-opus-4-6"), newOpenAICompatProfile("kimi", "kimi-k3", 0)
+	from, to := newAnthropicProfile("claude-opus-4-6"), newOpenAICompatProfile("glm", "glm-4.6", 0)
 	bare := buildModelSwitchMarkerText(modelSwitchMarkerParams{oldProfile: from, nextProfile: to})
 	one := buildModelSwitchMarkerText(modelSwitchMarkerParams{oldProfile: from, nextProfile: to, orphanedToolResultMedia: 1})
 	if one == bare {
@@ -191,13 +191,13 @@ func TestSetModel_ImageBlindSwitchCountsOrphanedMedia(t *testing.T) {
 	sess := newSession(t,
 		withProfile(profile),
 		withAdapter(&fakeAdapter{name: "anthropic"}),
-		withAdapter(&fakeAdapter{name: "kimi"}),
+		withAdapter(&fakeAdapter{name: "glm"}),
 		withConfig(SessionConfig{ResolveProfile: testResolver, testOnly: testConfig{skipGitSnapshot: true}}),
 	)
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
 	before := sess.currentProfile()
-	if err := sess.SetModel("", "kimi/kimi-k3"); err != nil {
+	if err := sess.SetModel("", "glm/glm-4.6"); err != nil {
 		t.Fatalf("SetModel: %v", err)
 	}
 	after := sess.currentProfile()
@@ -217,20 +217,20 @@ func TestSetModel_ImageBlindSwitchCountsOrphanedMedia(t *testing.T) {
 // second switch must not claim it orphaned anything.
 func TestSetModel_BlindToBlindSwitchReportsNoNewOrphans(t *testing.T) {
 	t.Parallel()
-	profile := newOpenAICompatProfile("kimi", "kimi-k3", 0)
+	profile := newOpenAICompatProfile("glm", "glm-4.6", 0)
 	if profile.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: the chat fixture row must be image-blind")
+		t.Fatal("test premise: the text-only chat fixture row must be image-blind")
 	}
 	sess := newSession(t,
 		withProfile(profile),
-		withAdapter(&fakeAdapter{name: "kimi"}),
 		withAdapter(&fakeAdapter{name: "glm"}),
+		withAdapter(&fakeAdapter{name: "minimax"}),
 		withConfig(SessionConfig{ResolveProfile: testResolver, testOnly: testConfig{skipGitSnapshot: true}}),
 	)
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
 	before := sess.currentProfile()
-	if err := sess.SetModel("", "glm/glm-4.6"); err != nil {
+	if err := sess.SetModel("", "minimax/MiniMax-M2.7"); err != nil {
 		t.Fatalf("SetModel: %v", err)
 	}
 	sess.mu.Lock()

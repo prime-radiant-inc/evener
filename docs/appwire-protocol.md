@@ -626,6 +626,7 @@ Underlying Go kind: `string` (no struct fields).
 | `askPending` | bool | yes |  |
 | `approvalPending` | bool | yes |  |
 | `needsResponse` | bool | yes |  |
+| `awaitingAnswer` | bool | yes |  |
 | `pendingQuestion` | \*[appwire.PendingQuestion](#pendingquestion) | yes |  |
 | `askBootGeneration` | string | yes |  |
 | `askRevision` | uint64 | yes |  |
@@ -1398,6 +1399,7 @@ Underlying Go kind: `string` (no struct fields).
 | `cost` | string | yes |  |
 | `failedToolCalls` | \*int | yes |  |
 | `askPending` | bool | yes |  |
+| `awaitingAnswer` | bool | yes |  |
 | `attentionLevel` | string | yes |  |
 | `attentionAsOf` | int64 | yes |  |
 | `pendingQuestion` | \*[appwire.PendingQuestion](#pendingquestion) | yes |  |
@@ -4147,6 +4149,7 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string |  |  |
 | `askPending` | bool | yes |  |
 | `approvalPending` | bool | yes |  |
+| `awaitingAnswer` | bool | yes |  |
 | `archived` | bool | yes |  |
 | `hits` | [][appwire.SearchHit](#searchhit) | yes |  |
 | `hitCount` | int | yes |  |
@@ -4172,6 +4175,7 @@ Underlying Go kind: `string` (no struct fields).
 | `state` | string |  |  |
 | `age` | string | yes |  |
 | `askPending` | bool | yes |  |
+| `awaitingAnswer` | bool | yes |  |
 | `approvalPending` | bool | yes |  |
 
 
@@ -5691,6 +5695,7 @@ Underlying Go kind: `string` (no struct fields).
 | `status` | [appwire.ThreadStatus](#threadstatus) |  |  |
 | `failedToolCalls` | \*int | yes |  |
 | `askPending` | \*bool | yes |  |
+| `awaitingAnswer` | \*bool | yes |  |
 | `capabilities` | \*[appwire.ThreadCapabilities](#threadcapabilities) | yes |  |
 | `activeTurnId` | string | yes |  |
 | `endedTurnId` | string | yes |  |

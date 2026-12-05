@@ -88,6 +88,7 @@ function DisclosureView({
         aria-disabled={disabled || undefined}
         tabIndex={disabled ? -1 : undefined}
         onClick={(event) => {
+          if ((event.target as Element | null)?.closest?.("a[href]")) return;
           event.preventDefault();
           if (!disabled) requestToggle();
         }}

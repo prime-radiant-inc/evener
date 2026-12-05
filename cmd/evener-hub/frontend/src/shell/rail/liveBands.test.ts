@@ -91,6 +91,31 @@ describe("railLiveBands", () => {
     expect(refsOf(bands.needsYou)).toEqual(["local:failed-job", "local:warn-ask-job", "local:warn"]);
   });
 
+  // Plan Review Focus #4: an awaited answer outranks running work, so a
+  // background job or subagent never demotes the row out of Needs you.
+  test("an awaited answer stays in Needs you while background work runs", () => {
+    const bands = railLiveBands(
+      [
+        row("local:answer-job", {
+          state: "awaiting",
+          awaiting_answer: true,
+          running_job_count: 1,
+          updated_at: at(1),
+        }),
+        row("local:answer-agent", {
+          state: "awaiting",
+          awaiting_answer: true,
+          subagents: { running: 1, failed: 0, done: 0 },
+          updated_at: at(2),
+        }),
+      ],
+      [],
+    );
+    expect(refsOf(bands.needsYou)).toEqual(["local:answer-job", "local:answer-agent"]);
+    expect(bands.needsYou.map((item) => item.state)).toEqual(["awaitingAnswer", "awaitingAnswer"]);
+    expect(bands.working).toEqual([]);
+  });
+
   test("an approval only the needs-you section reports stays in Needs you over a Live copy that reads as working", () => {
     const live = row("local:esc", { state: "active" });
     const queued = { ...live, row_id: "navigation:needs_you:local:esc" };

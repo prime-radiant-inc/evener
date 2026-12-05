@@ -1,4 +1,4 @@
-import type { ThreadReadResponse } from "@evener/appwire-client";
+import type { NavigationSessionSummary, ThreadReadResponse } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -48,7 +48,11 @@ stubSessionSlots();
 
 const NEEDS_YOU_PAGE_KEY = { kind: "section", section: "needs_you", offset: 0, limit: 50 } as const;
 
-function installNeedsYouRows(refs: string[], remaining = 0): void {
+function installNeedsYouRows(
+  refs: string[],
+  remaining = 0,
+  overrides: Record<string, Partial<NavigationSessionSummary>> = {},
+): void {
   const rows = refs.map((ref) => ({
     ref,
     host_id: "local",
@@ -59,6 +63,7 @@ function installNeedsYouRows(refs: string[], remaining = 0): void {
     kind: "session",
     live: true,
     children: [],
+    ...overrides[ref],
   }));
   const resources = new Map(navigationStore.getState().resources);
   resources.set(keyID(NEEDS_YOU_PAGE_KEY), {
@@ -1082,4 +1087,30 @@ test("live ACP choices submit the offered option to the viewed session", async (
   await waitFor(() => expect(choices).toEqual([{ ref, requestId: permission.requestId, optionId: selected.optionId }]));
   act(() => fake.emitNotification({ method: "evener/acp/permissions/changed", params: target }));
   await waitFor(() => expect(screen.queryByRole("button", { name: selected.name })).toBeNull());
+});
+
+// A turn stopped on send_and_await_answer is a session that needs you: the
+// Next control's list carries it with its own reason while the composer keeps
+// the reply surface.
+test("Next needs you lists an awaited answer as needing you", async ({ onTestFinished }) => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    stubSessionSlots();
+  });
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => attentionRead("ref_a"));
+  installNeedsYouRows(["ref_a", "ref_b"], 0, { ref_b: { awaiting_answer: true } });
+  const pane = attentionSession("awaited-answer-pane");
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  window.history.replaceState({}, "", "/s/ref_a");
+
+  renderAttentionSession(fake, pane);
+  await screen.findByRole("textbox", { name: "Message" });
+  await flushPendingTurnsProjectionForTests();
+  await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
+
+  fireEvent.click(screen.getByTestId("next-needs-you-more"));
+  const listed = screen.getAllByTestId("next-needs-you-row").find((item) => item.getAttribute("data-ref") === "ref_b");
+  expect(listed?.getAttribute("data-reason")).toBe("awaitingAnswer");
 });
