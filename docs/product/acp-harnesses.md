@@ -21,7 +21,7 @@ On Linux, Settings checks the host’s glibc loader and version before offering 
 
 If an installation fails, Settings distinguishes a full disk or quota, a download failure, and a verification failure. It shows a general failure for other causes. Raw installer errors stay out of the response.
 
-While Settings is open, the host checks that the files recorded for a private installation are still present. If a dependency disappears, Settings names the component that needs manual repair. After you restore the missing file, the host verifies the installation before clearing the warning.
+While Settings is open, the host checks the files recorded for a private installation. If a required executable is missing, or inspection finds damage, the host keeps the registration but stops offering that private installation in New Session. Settings identifies the component when possible and clears the previous connection check. Restore the missing or damaged file on that host. Once the installation passes its checks, it is available again without re-enabling it. Saved threads remain readable throughout.
 
 **Stop offering** removes a Settings-managed selection from New Session. It leaves installed files, running sessions and saved history alone. A stopped session may need the selection enabled again before it can resume.
 
@@ -151,9 +151,9 @@ When the harness asks permission, the session appears in **Needs You** on both t
 
 Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. The web and phone composers accept text only. They pass a leading slash through: `/goal inspect the project` is a prompt for the harness. Use the session menu for Evener actions. If a draft already contains an attachment, it stays visible until you remove it; then you can send the text. Native goals, steering, jobs, delegates, and Evener tools are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
 
-If a harness returns its final answer and then exits, that turn stays complete. The owner keeps the answer readable and disables Send for that session.
+If Evener receives a confirmed final answer and the harness then exits, the turn stays complete. The owner keeps the answer readable and disables Send for that session. If the ACP connection closes before the SDK confirms the result, the owner records the outcome as unknown and does not retry the prompt.
 
-On the phone, Stop takes the place of Send while the harness is working and the draft is empty. Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If the harness will not stop, the worker retires it and records that the outcome is unknown. After the worker exits, `evener/mutation/status` can still return receipts for accepted sends and Stops without starting the harness.
+On the phone, Stop takes the place of Send while the harness is working and the draft is empty. Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If Stop times out, the worker retires the harness and disables Send. It preserves a confirmed turn result and records an unknown outcome when no result was confirmed. After the worker exits, `evener/mutation/status` can still return receipts for accepted sends and Stops without starting the harness.
 
 If the owner cannot save the end of a turn, it shuts down the harness and keeps serving the saved thread. It returns receipts for earlier turns from the saved journal. It withholds receipts for the uncertain turn and never resends its prompt. The same applies when the owner cannot save a turn's admission before dispatch: the harness is retired, the prompt never reaches it, earlier receipts stay readable, and the uncertain send is withheld.
 
