@@ -350,6 +350,7 @@ func TestManagerLateCompletionWatchSettlesAfterQuietWakesPushAwaitAnswerPastWind
 	if len(armedBefore.Watches) != 1 || armedBefore.Watches[0].State != appwire.SessionWatchStateArmed {
 		t.Fatalf("expected 1 armed completion watch before reply, got %+v", armedBefore.Watches)
 	}
+	watchID := armedBefore.Watches[0].Watch.ID
 
 	// Human replies to the paused worker; worker delivers send_and_end_turn.
 	if _, err := worker.ProcessInput(ctx, "use postgres", nil); err != nil {
@@ -359,7 +360,8 @@ func TestManagerLateCompletionWatchSettlesAfterQuietWakesPushAwaitAnswerPastWind
 		t.Fatal("worker still awaitingAnswer after finishing the reply")
 	}
 
-	// The late-registered completion watch must settle and wake the Manager.
+	// The late-registered completion watch must complete cleanly (not end with
+	// an observation error) and wake the Manager.
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(50 * time.Millisecond)
@@ -369,24 +371,22 @@ func TestManagerLateCompletionWatchSettlesAfterQuietWakesPushAwaitAnswerPastWind
 		if err != nil {
 			t.Fatal(err)
 		}
-		settled := true
-		for _, w := range page.Watches {
-			if w.State == appwire.SessionWatchStateArmed {
-				settled = false
-				break
-			}
-		}
-		if settled {
+		if acceptanceWatchCompleted(page, watchID) {
 			select {
 			case <-woke:
 			case <-deadline.C:
-				t.Fatal("late completion watch settled without waking the Manager")
+				t.Fatal("late completion watch completed without waking the Manager")
 			}
 			return
 		}
+		for _, row := range page.Watches {
+			if row.Watch.ID == watchID && row.State == appwire.SessionWatchStateEnded {
+				t.Fatalf("late completion watch %q ended without completing: endReason=%q active=%v", watchID, row.Watch.EndReason, row.Watch.Active)
+			}
+		}
 		select {
 		case <-deadline.C:
-			t.Fatalf("late completion watch remained armed after reply to paused turn %q finished (watches=%+v)", pausedTurnID, page.Watches)
+			t.Fatalf("late completion watch %q did not complete after reply to paused turn %q finished (watches=%+v)", watchID, pausedTurnID, page.Watches)
 		case <-ticker.C:
 		}
 	}
