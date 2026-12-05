@@ -7,6 +7,7 @@ import { useSnapshotWorkspace } from "./SnapshotWorkspace";
 
 function SnapshotSource({ url }: { url: string }) {
   const [source, setSource] = useState<string>();
+  const [interactive, setInteractive] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
@@ -14,6 +15,14 @@ function SnapshotSource({ url }: { url: string }) {
       try {
         const res = await fetch(url, { credentials: "same-origin", redirect: "error", signal: controller.signal });
         if (!res.ok) throw new Error();
+        if (
+          res.headers.get("X-Evener-HTML-Interactive") === "1" &&
+          typeof Element.prototype.moveBefore === "function"
+        ) {
+          await res.body?.cancel();
+          if (!controller.signal.aborted) setInteractive(true);
+          return;
+        }
         const text = await res.text();
         if (!controller.signal.aborted) setSource(text);
       } catch {
@@ -23,6 +32,10 @@ function SnapshotSource({ url }: { url: string }) {
     void load();
     return () => controller.abort();
   }, [url]);
+  if (interactive)
+    return (
+      <iframe className={styles.preview} title="HTML preview" referrerPolicy="no-referrer" src={`${url}?viewer=1`} />
+    );
   if (failed) return <p>Snapshot unavailable.</p>;
   return source === undefined ? <p>Loading source…</p> : <pre>{source}</pre>;
 }
@@ -56,7 +69,7 @@ function Snapshot({ seatKey, url, name }: { seatKey: string; url: string; name: 
   }, [register, seatKey, name, url]);
   return (
     <div>
-      <DisclosureHeading level={4} label="HTML source" open={open} onOpenChange={setOpen} />
+      <DisclosureHeading level={4} label="HTML snapshot" open={open} onOpenChange={setOpen} />
       {workspace && (
         <Button ref={trigger} onClick={() => workspace.expand(seatKey)}>
           Expand {name}

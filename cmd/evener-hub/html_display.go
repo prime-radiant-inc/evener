@@ -57,5 +57,5 @@ func (s *WebServer) handleHTMLDisplay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid owner response", http.StatusBadGateway)
 		return
 	}
-	htmlviewer.Write(w, result.Data)
+	htmlviewer.Serve(w, r, result.Data)
 }

@@ -1,5 +1,5 @@
 import type { ItemModel } from "@evener/appwire-client";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { toolRendererFor } from "../toolRenderers";
 import "./index";
@@ -86,4 +86,28 @@ test("expansion preserves the selected source across new revisions, row recyclin
   expect(port.scrollTop).toBe(76);
   expect(fetch).toHaveBeenCalledTimes(2);
   vi.mocked(useIsMobile).mockReturnValue(false);
+});
+
+test("only an enabled response and a state-preserving browser select the trusted viewer", async () => {
+  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: vi.fn() });
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(new Response("<p>ignored source</p>", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+    );
+    const Body = toolRendererFor("display_html").body!;
+    const view = render(<Body item={item} sessionRef="remote:s" live={false} />);
+    await waitFor(() =>
+      expect(view.container.querySelector("iframe")?.getAttribute("src")).toBe(
+        `/api/html-displays/remote%3As/${id}?viewer=1`,
+      ),
+    );
+    expect(view.container.querySelector("pre")).toBeNull();
+  } finally {
+    if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+  }
 });

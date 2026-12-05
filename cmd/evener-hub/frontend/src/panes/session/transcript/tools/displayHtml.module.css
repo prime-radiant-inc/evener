@@ -38,3 +38,12 @@
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   background: var(--surface-0);
 }
+
+.preview {
+  inline-size: 100%;
+  block-size: min(28rem, 55vh);
+  border: 0;
+}
+.expandedSource .preview {
+  block-size: 80vh;
+}

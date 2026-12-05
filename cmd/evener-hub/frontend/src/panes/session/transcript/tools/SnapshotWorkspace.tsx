@@ -17,14 +17,14 @@ const Workspace = createContext<{
 } | null>(null);
 export const useSnapshotWorkspace = () => useContext(Workspace);
 
-// Only inert text lives in this container. Its React portal target stays the same even
-// when its virtual transcript row disappears while the source is expanded.
+// Atomic moves preserve a live iframe browsing context across layout changes.
 function Surface({ seat, target }: { seat: SnapshotSeat; target: HTMLElement | null }) {
   const [container] = useState(() => document.createElement("div"));
   useLayoutEffect(() => {
-    target?.appendChild(container);
-    return () => container.remove();
+    if (target?.isConnected && container.isConnected && target.moveBefore) target.moveBefore(container, null);
+    else target?.appendChild(container);
   }, [container, target]);
+  useLayoutEffect(() => () => container.remove(), [container]);
   return createPortal(seat.source, container);
 }
 
@@ -32,6 +32,15 @@ export function SnapshotWorkspace({ children }: { children: ReactNode }) {
   const [seats, setSeats] = useState<Map<string, SnapshotSeat>>(() => new Map());
   const [selected, select] = useState<SnapshotSeat>();
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
+  const parking = useRef<HTMLDivElement>(null);
+  const targetRef = useRef<HTMLDivElement | null>(null);
+  const attachTarget = useCallback((node: HTMLDivElement | null) => {
+    // Park the live document before React disconnects a pane or phone dialog.
+    const old = targetRef.current?.firstElementChild;
+    if (old?.isConnected && parking.current?.moveBefore) parking.current.moveBefore(old, null);
+    targetRef.current = node;
+    setTarget(node);
+  }, []);
   const focusClose = useCallback((node: HTMLButtonElement | null) => {
     node?.focus({ preventScroll: true });
   }, []);
@@ -84,11 +93,12 @@ export function SnapshotWorkspace({ children }: { children: ReactNode }) {
       <Button key={selected.key} ref={focusClose} onClick={close}>
         Return to conversation
       </Button>
-      <div className={styles.expandedSource} ref={setTarget} />
+      <div className={styles.expandedSource} ref={attachTarget} />
     </>
   );
   return (
     <Workspace.Provider value={{ register, expand }}>
+      <div hidden ref={parking} />
       <div className={selected && !mobile ? styles.split : styles.transparent}>
         <div className={selected && !mobile ? styles.conversation : styles.transparent}>{children}</div>
         {selected &&

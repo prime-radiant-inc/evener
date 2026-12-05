@@ -3,8 +3,8 @@ package htmlviewer
 
 import "net/http"
 
-// Write serves source, not an HTML document: no engine has qualified for active
-// rendering. This also protects direct visits that have no enclosing iframe.
+// Write serves source, not an HTML document. This default representation
+// remains readable without requiring script execution or an enclosing iframe.
 func Write(w http.ResponseWriter, source []byte) {
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
