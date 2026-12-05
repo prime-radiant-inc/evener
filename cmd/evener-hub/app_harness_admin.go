@@ -1,0 +1,219 @@
+package hub
+
+import (
+	"context"
+	"os"
+	"os/user"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpinstall"
+	"primeradiant.com/evener/internal/acpprofile"
+	"primeradiant.com/evener/internal/appserver"
+)
+
+// Each receiving hub owns its work. Closing a browser or a forwarding peer
+// does not cancel a started operation or remove its receipt from inventory.
+type harnessAdmin struct {
+	cfg         hubcore.WebConfig
+	mu          sync.Mutex
+	hashMu      sync.Mutex
+	inspections map[string]*harnessInspection
+	operations  map[string]appwire.HarnessOperation
+	checks      map[string]harnessCheck
+}
+type harnessCheck struct{ opID, profile, result string }
+
+func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
+	r := appwire.HarnessEntry{ID: e.ID, Label: e.Label, BuiltIn: e.BuiltIn, Manual: e.Manual, Registered: e.Registered, Installed: e.Installed, ConfigPath: e.ConfigPath}
+	if recipe, ok := acpinstall.Describe(e.ID); ok && !e.Manual {
+		r.Recipe = &appwire.HarnessRecipe{
+			Packages: append([]string{}, recipe.Packages...), Versions: append([]string{}, recipe.Versions...),
+			Sources: append([]string{}, recipe.Sources...), Supported: recipe.Supported,
+		}
+	}
+	return r
+}
+
+func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.HarnessInventoryResponse, error) {
+	var result appwire.HarnessInventoryResponse
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return result, appwire.Unavailable("Cannot locate the host state directory.")
+	}
+	entries, err := acpprofile.Inventory(root)
+	if err != nil {
+		return result, appwire.Unavailable(errACPRegistryUnavailable.Error())
+	}
+	result.Host = h.cfg.LocalHostName
+	if result.Host == "" {
+		result.Host, _ = os.Hostname()
+	}
+	acct, err := user.Current()
+	if err != nil {
+		return result, appwire.Unavailable("Cannot identify the host account.")
+	}
+	result.Account = acct.Username
+	result.Entries = make([]appwire.HarnessEntry, 0, len(entries))
+	for _, entry := range entries {
+		r := harnessEntry(entry)
+		h.recovery(root, &r)
+		h.mu.Lock()
+		op, hasOp := h.operations[r.ID]
+		check := h.checks[r.ID]
+		h.mu.Unlock()
+		if hasOp {
+			r.Operation = &op
+		}
+		if r.Installed && r.Registered {
+			if p, err := acpprofile.Lookup(root, r.ID); err == nil {
+				r.TurnLoginRequired = p.TurnObservation(root).LoginRequired()
+				if check.result != "" && p.Fingerprint() == check.profile {
+					r.Connection = check.result
+				}
+			}
+		}
+		if hasOp && op.ID == check.opID && r.Connection == "" {
+			r.Operation = nil
+		}
+		result.Entries = append(result.Entries, r)
+	}
+	return result, nil
+}
+
+func harnessActionAllowed(entry appwire.HarnessEntry, action string) bool {
+	if entry.Inspecting && action != "disable" {
+		return false
+	}
+	switch action {
+	case "install":
+		return !entry.Manual && !entry.Installed && !entry.RepairRequired && entry.Recipe != nil && entry.Recipe.Supported
+	case "enable":
+		return entry.BuiltIn && !entry.Manual && entry.Installed && !entry.Registered && !entry.RepairRequired
+	case "disable":
+		return !entry.Manual && entry.Registered
+	case "check":
+		return entry.RepairRequired || entry.Registered && entry.Installed
+	}
+	return false
+}
+
+func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams) (appwire.HarnessActionResponse, error) {
+	var result appwire.HarnessActionResponse
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return result, appwire.Unavailable("Cannot locate the host state directory.")
+	}
+	entries, err := acpprofile.Inventory(root)
+	if err != nil {
+		return result, appwire.Unavailable(errACPRegistryUnavailable.Error())
+	}
+	for _, e := range entries {
+		if e.ID != p.ID {
+			continue
+		}
+		r := harnessEntry(e)
+		h.recovery(root, &r)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if op, ok := h.operations[p.ID]; ok && op.Stage != "failed" && op.Stage != "complete" {
+			if op.Action != p.Action {
+				return result, appwire.HostBusyOperation(op.ID, "A harness action is running.")
+			}
+			result.Operation = op
+			return result, nil
+		}
+		if !harnessActionAllowed(r, p.Action) {
+			break
+		}
+		op := appwire.HarnessOperation{ID: uuid.NewString(), Action: p.Action, Stage: "queued"}
+		if h.operations == nil {
+			h.operations = make(map[string]appwire.HarnessOperation)
+		}
+		h.operations[p.ID] = op
+		result.Operation = op
+		appserver.RunAfterResponseWritten(ctx, func() { go h.run(root, r, op) })
+		return result, nil
+	}
+	return result, appwire.InvalidParams("This harness action is unavailable. Refresh the inventory.")
+}
+
+func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.HarnessOperation) {
+	id := entry.ID
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	stage := func(s string) {
+		op.Stage = s
+		h.mu.Lock()
+		h.operations[id] = op
+		h.mu.Unlock()
+	}
+	var err error
+	switch op.Action {
+	case "install":
+		stage("installing")
+		// Re-read manual overrides and PATH after dispatch; never overwrite an installation.
+		var entries []acpprofile.InventoryEntry
+		entries, err = acpprofile.Inventory(root)
+		if err == nil {
+			err = appwire.InvalidParams("Installation is unavailable.")
+			for _, e := range entries {
+				if e.ID == id && harnessActionAllowed(harnessEntry(e), "install") {
+					err = acpinstall.Install(ctx, root, id)
+					break
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+		fallthrough
+	case "enable":
+		stage("enabling")
+		var complete bool
+		complete, err = h.inspect(root, id, nil)
+		if op.Action == "install" && !complete && err == nil {
+			err = appwire.Unavailable("Installation requires repair.")
+		}
+		if err == nil {
+			err = acpprofile.Enable(root, id)
+		}
+	case "disable":
+		stage("disabling")
+		err = acpprofile.Disable(root, id)
+	case "check":
+		stage("checking")
+		if !entry.Manual {
+			_, err = h.inspect(root, id, nil)
+			if err != nil || !entry.Registered {
+				break
+			}
+		}
+		var p acpprofile.Profile
+		p, err = acpprofile.Lookup(root, id)
+		if err != nil {
+			break
+		}
+		key := p.Fingerprint()
+		outcome := probeResolvedHarness(ctx, h.cfg, p)
+		h.mu.Lock()
+		if h.checks == nil {
+			h.checks = make(map[string]harnessCheck)
+		}
+		h.checks[id] = harnessCheck{op.ID, key, outcome}
+		h.mu.Unlock()
+		if outcome != "opened" {
+			err = appwire.Unavailable("Connection did not open.")
+		}
+	}
+	if err != nil {
+		op.FailedStage = op.Stage
+		stage("failed")
+		return
+	}
+	stage("complete")
+}
