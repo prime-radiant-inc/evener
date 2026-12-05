@@ -224,6 +224,9 @@ function isZeroRenderEntry(entry: ProjectedEntry, turnItems: readonly ItemModel[
   if (entry.kind !== "item") return false;
   const item = entry.item;
   if (item.type === "agentMessage") {
+    // An outlined reply carries a preview or no text at all; its row is the
+    // disclosure that fetches the body, so it must survive the empty check.
+    if (item.bodyOmitted === true) return false;
     if (item.status === "inProgress") return !item.pendingText || item.pendingText.length === 0;
     return !item.text;
   }

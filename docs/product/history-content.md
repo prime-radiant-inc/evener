@@ -409,6 +409,16 @@ refetch from the server. The outline is written per snapshot while item bodies
 hydrate in batches, so a browser never rewrites a live session model to record
 one update.
 
+A background-held outline session keeps its slim outline in memory while the
+body hydrator reclaims heavy tool outputs, arguments, reasoning, and oversized
+prose on tab leave, so every Chat, Intent, and Tools summary survives and
+returning to the session is immediate. A legacy background session without an
+outline normalizes the same heavy payloads in place without dropping summaries,
+messages, or event kinds. A cached row written by an older build that held only
+identity-only placeholders never becomes a read baseline: the client fetches a
+full window and replaces that durable row, so the poisoned entry heals on the
+next open.
+
 Inside the iPhone app, `HubWebView` advertises `EvenerSQLiteCache/1` and
 answers cache frames through a chunked `(docNonce, id)` bridge. When the token
 is present, the outline sync selects

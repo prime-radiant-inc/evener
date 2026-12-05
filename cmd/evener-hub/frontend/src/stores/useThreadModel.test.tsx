@@ -7,7 +7,7 @@ import type {
   ThreadReadResponse,
   Turn,
 } from "@evener/appwire-client";
-import { itemIsIdentityOnly, WireError, wireItemToModel } from "@evener/appwire-client";
+import { itemIsIdentityOnly, pruneBackgroundHistoryBodies, WireError, wireItemToModel } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, render, waitFor } from "@testing-library/react";
@@ -32,6 +32,7 @@ import {
   installHydrationRetrySchedulerForTests,
   markCacheSessionsDeleted,
   previewCachedThread,
+  putThreadModel,
   releaseCachedThreadPreview,
   resetThreadsStoreForTests,
   threadsStore,
@@ -724,6 +725,14 @@ test("opening a background-pruned cached Live session before reconnect completes
     await settleOutlineWritesForTests();
     expect(backgroundHolds(ref)).toBe(1);
     expect(foregroundHolds(ref)).toBe(0);
+    const background = threadsStore.getState().threads.get(ref);
+    expect(background?.history?.turns[0]?.items[0] && itemIsIdentityOnly(background.history.turns[0].items[0])).toBe(
+      false,
+    );
+    // Seed the identity-only projection an earlier background pass left behind
+    // so the pre-ready cache recovery path stays covered.
+    if (background === undefined) throw new Error("missing background model");
+    putThreadModel(ref, pruneBackgroundHistoryBodies(background));
     const pruned = threadsStore.getState().threads.get(ref);
     expect(pruned?.history?.turns[0]?.items[0] && itemIsIdentityOnly(pruned.history.turns[0].items[0])).toBe(true);
     expect(pruned?.turns.flatMap((t) => t.items)).toHaveLength(0);

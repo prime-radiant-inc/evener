@@ -107,7 +107,7 @@ import {
   type WebInputAttachment,
 } from "./attachmentHydration";
 import { backgroundTranscriptOptions } from "./backgroundTranscriptOptions";
-import type { BodyHydrator } from "./bodyHydrator";
+import { type BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
 import { browserBroadcastChannelFactory } from "./browserBroadcastChannel";
 import {
   applyCacheGapRule,
@@ -614,6 +614,35 @@ function hasPrunedIdentityRows(model: ThreadModel | undefined): boolean {
   return model?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
 }
 
+function hasOmittedBodyRows(model: ThreadModel | undefined): boolean {
+  return model?.history?.turns.some((turn) => turn.items.some((item) => item.bodyOmitted === true)) === true;
+}
+
+// A background-normalized display cannot act as a held-snapshot baseline: an
+// empty delta from the source would leave its omitted bodies missing. An
+// outline session keeps a complete slim outline, so only a pruned display or a
+// legacy session's stripped bodies need a fresh window.
+function needsBackgroundBodyRefresh(ref: string, model: ThreadModel | undefined): boolean {
+  if (hasPrunedIdentityRows(model)) return true;
+  return !hasOutlineSession(ref) && hasOmittedBodyRows(model);
+}
+
+// A background session keeps a readable transcript resident. An outline
+// session's capture already normalized its rows and reclaims heavy bodies when
+// the tab leaves; a legacy session is normalized here so only heavy bodies
+// move out of memory, keeping every summary, message and event kind.
+function normalizeBackgroundHistoryBodies(ref: string, model: ThreadModel): ThreadModel {
+  if (hasOutlineSession(ref) || model.history === undefined) return model;
+  const history = {
+    ...model.history,
+    turns: model.history.turns.map((turn) => ({
+      ...turn,
+      items: turn.items.map((item) => normalizeItemToOutline(item)),
+    })),
+  };
+  return withDisplay(model, history, model.overlay ?? {});
+}
+
 function filterOverlayNotices(
   overlay: ThreadModel["overlay"] | undefined,
   keepNotice: boolean,
@@ -745,6 +774,9 @@ export async function previewCachedThread(ref: string): Promise<void> {
     }
     const opened = await openCachedOutline(undefined, ref, { stillValid });
     if (opened?.model === undefined || !stillValid()) return;
+    // A row poisoned with identity-only shells is not a preview: painting it
+    // would show empty rows until the authoritative read answers.
+    if (hasPrunedIdentityRows(opened.model)) return;
     const current = threadsStore.getState().threads.get(ref);
     if (current === undefined) {
       putThreadModel(ref, opened.model);
@@ -4130,7 +4162,16 @@ async function readThreadHydration(
         stillValid: () =>
           stillOwned() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
       });
-      if (
+      // A durable row poisoned by a build that pruned background bodies to
+      // identity-only shells is not a baseline: an empty delta would preserve
+      // the holes. Keep the session and its fence so this read's commit
+      // replaces the bad row, but discard the held snapshot and fetch a full
+      // window.
+      const poisonedOutline = outlineOpen?.model !== undefined && hasPrunedIdentityRows(outlineOpen.model);
+      if (poisonedOutline) {
+        held = undefined;
+        discardHeldHistory = true;
+      } else if (
         pending.baseModel === undefined &&
         outlineOpen?.model !== undefined &&
         outlineOpen.heldSnapshot !== undefined
@@ -6062,7 +6103,9 @@ function publishThreadHydration(
   // before background pruning strips them, matching the live-frame path so
   // captureOutlineHistory never composes display rows from a pruned model.
   const captured = captureOutlineHistory(ref, hydrated);
-  const outlineModel = isEntryTranscriptBackgroundOnly(ref) ? pruneBackgroundHistoryBodies(captured) : captured;
+  const outlineModel = isEntryTranscriptBackgroundOnly(ref)
+    ? normalizeBackgroundHistoryBodies(ref, captured)
+    : captured;
   // A frame buffered across this read's cut can invalidate the history it
   // replayed onto. The store's ordinary fold does not see a pending ref's
   // frames, so this publish is the one place that reacts: publish the
@@ -6790,7 +6833,7 @@ function handleNotification(n: AnyNotification): void {
   const nextThreads = applyThreadUpdates(threads, threadUpdates, (ref, model) => {
     const captured = liveHistory ? captureOutlineHistory(ref, model, threads.get(ref), true) : model;
     if (liveOverlay) captureOutlineOverlay(ref, captured);
-    const displayed = isEntryTranscriptBackgroundOnly(ref) ? pruneBackgroundHistoryBodies(captured) : captured;
+    const displayed = isEntryTranscriptBackgroundOnly(ref) ? normalizeBackgroundHistoryBodies(ref, captured) : captured;
     // A fresh foreground lifetime is restoring this display from the durable
     // outline; frames that land during the lookup keep their live bodies but
     // must not publish the held notices.
@@ -7291,7 +7334,15 @@ async function refreshTrackedThreadNow(
   if (threadsStore.getState().deletedRefs.has(ref)) return undefined;
   const previous = pendingThreadHydrations.get(ref);
   if (!targetedResync && previous?.client === client && previous.epoch === epoch) return undefined;
-  const pending = beginThreadHydration(ref, client, threadsStore.getState().threads.get(ref), epoch);
+  const existing = threadsStore.getState().threads.get(ref);
+  // A pruned or background-normalized display cannot be the held snapshot this
+  // read continues from; the source's delta would leave its holes.
+  const pending = beginThreadHydration(
+    ref,
+    client,
+    needsBackgroundBodyRefresh(ref, existing) ? undefined : existing,
+    epoch,
+  );
   const retirePending = () => retirePendingHydration(ref, pending, pendingThreadHydrations);
   signal?.addEventListener("abort", retirePending, { once: true });
   const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
@@ -7368,10 +7419,11 @@ async function refreshWatchedThread(
   const previous = pendingWatchedHydrations.get(ref);
   if (!targetedResync && previous?.client === client && previous.epoch === epoch) return;
   const includeTurns = watchIncludeTurns.get(ref) ?? false;
+  const existing = threadsStore.getState().watchedThreads.get(ref);
   const pending = beginWatchedHydration(
     ref,
     client,
-    threadsStore.getState().watchedThreads.get(ref),
+    hasPrunedIdentityRows(existing) ? undefined : existing,
     epoch,
     includeTurns,
   );
@@ -8082,9 +8134,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // cache-painted model carries no live status and cannot answer
       // live-only session fields such as skills.
       if (count > 0) return;
-      // A live-confirmed model needs no re-read unless background pruning
-      // stripped its recorded rows to identities (outline or legacy peer).
-      if (displayConfirmedLive(displayed) && !hasPrunedIdentityRows(displayed)) {
+      // A live-confirmed model needs no re-read unless a background pass
+      // stripped its recorded bodies (an outline peer's identity rows, or a
+      // legacy peer's omitted heavy bodies).
+      if (displayConfirmedLive(displayed) && !needsBackgroundBodyRefresh(ref, displayed)) {
         return;
       }
     }
@@ -8217,7 +8270,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     const currentBeforeRead = needsClearLifetimeReconciliation(ref)
       ? undefined
       : threadsStore.getState().threads.get(ref);
-    let cachedBase: ThreadModel | undefined = hasPrunedIdentityRows(currentBeforeRead) ? undefined : currentBeforeRead;
+    let cachedBase: ThreadModel | undefined = needsBackgroundBodyRefresh(ref, currentBeforeRead)
+      ? undefined
+      : currentBeforeRead;
 
     const startHydration = (
       hydrationClient: AppwireClientLike,
@@ -8227,7 +8282,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       const pending = beginThreadHydration(
         ref,
         hydrationClient,
-        cachedBase ?? (hasPrunedIdentityRows(storeModel) ? undefined : storeModel),
+        cachedBase ?? (needsBackgroundBodyRefresh(ref, storeModel) ? undefined : storeModel),
         hydrationEpoch,
       );
       const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
