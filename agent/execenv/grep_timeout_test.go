@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -124,8 +125,9 @@ func TestRipgrepDisclosureGrepTimesOutWithoutFailingCompletedSearch(t *testing.T
 	env := NewLocalExecutionEnvironment(root)
 	env.EnvPolicy = EnvPolicyNone
 	env.lookPath = func(string) (string, error) { return "/fixture/rg", nil }
-	env.commandFactory = &scriptedExitRuntime{code: 1}
 	budget := 25 * time.Millisecond
+	stepDelay := 15 * time.Millisecond
+	env.commandFactory = &scriptedExitRuntime{code: 1, delay: stepDelay}
 	env.grepTimeout = &budget
 	t.Cleanup(env.Cleanup)
 
@@ -134,7 +136,7 @@ func TestRipgrepDisclosureGrepTimesOutWithoutFailingCompletedSearch(t *testing.T
 
 	synctest.Test(t, func(t *testing.T) {
 		grepWalk = func(fsys fs.FS, name string, fn fs.WalkDirFunc) error {
-			time.Sleep(4 * budget)
+			time.Sleep(stepDelay)
 			return walk(fsys, name, fn)
 		}
 
@@ -175,19 +177,27 @@ func (scriptedExitError) Error() string { return "exit status" }
 
 type scriptedExitRuntime struct {
 	scriptedCommandRuntime
-	code int
+	code  int
+	delay time.Duration
 }
 
 func (r *scriptedExitRuntime) Shell(string) commandRuntime {
-	return &scriptedExitRuntime{code: r.code}
+	return &scriptedExitRuntime{code: r.code, delay: r.delay}
 }
 
-func (r *scriptedExitRuntime) Argv(string, ...string) commandRuntime {
-	return &scriptedExitRuntime{code: r.code}
+func (r *scriptedExitRuntime) Argv(_ string, args ...string) commandRuntime {
+	delay := r.delay
+	if slices.Contains(args, "--files") {
+		delay = 0
+	}
+	return &scriptedExitRuntime{code: r.code, delay: delay}
 }
 
 func (r *scriptedExitRuntime) Wait() error {
 	r.waitCalls++
+	if r.delay > 0 {
+		time.Sleep(r.delay)
+	}
 	if r.code == 0 {
 		return nil
 	}
