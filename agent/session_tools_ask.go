@@ -807,10 +807,10 @@ func (s acceptedCommunicateCallSet) confirmed(turnID, callID string) bool {
 }
 
 // deriveRestoredAwaitingAnswer rebuilds the awaiting-answer pause — and the
-// turn whose reply it answers — from the durable transcript entries (or from
-// history when no transcript entries exist), so a restored session publishes
-// the same Needs-you state the live one did even after compaction folds older
-// quiet wakes and the original paused turn out of model context.
+// turn whose reply it answers — from the durable transcript entries, so a
+// restored session publishes the same Needs-you state the live one did even
+// after compaction folds older quiet wakes and the original paused turn out of
+// model context.
 //
 // It walks backward to the newest decisive original entry (skipping compaction
 // replay copies where OriginalOrdinal != nil):
@@ -829,40 +829,25 @@ func (s acceptedCommunicateCallSet) confirmed(turnID, callID string) bool {
 //   - Everything else — including compaction markers (TurnSummary /
 //     TurnCheckpoint), quiet yields, and recorded turn failures — is
 //     bookkeeping, so the scan keeps going to the pause it rested on.
-func deriveRestoredAwaitingAnswer(entries []transcript.Entry, history []schema.Turn, resultToolName string, fullDivergence, historyDivergence int, origins map[string]steeringOrigin) (bool, string) {
-	if len(entries) > 0 {
-		acceptedCalls := collectAcceptedCommunicateCalls(entries)
-		boundaryStart := steeringOriginBoundary(fullDivergence, len(entries))
-		for i := range slices.Backward(entries) {
-			turn := entries[i].Turn
-			if turn.OriginalOrdinal != nil {
-				continue
-			}
-			turnOrigins := origins
-			if i < boundaryStart {
-				turnOrigins = nil
-			}
-			decided, awaiting := classifyRestoredAwaitingTurn(turn, resultToolName, turnOrigins, acceptedCalls, false)
-			if decided {
-				if awaiting {
-					return true, restoredAwaitingTurnIDFromEntries(entries, i, turn.TurnID)
-				}
-				return false, ""
-			}
-		}
+func deriveRestoredAwaitingAnswer(entries []transcript.Entry, resultToolName string, divergenceTurn int, origins map[string]steeringOrigin) (bool, string) {
+	if len(entries) == 0 {
 		return false, ""
 	}
-	boundaryStart := steeringOriginBoundary(historyDivergence, len(history))
-	for i := range slices.Backward(history) {
-		turn := history[i]
+	acceptedCalls := collectAcceptedCommunicateCalls(entries)
+	boundaryStart := steeringOriginBoundary(divergenceTurn, len(entries))
+	for i := range slices.Backward(entries) {
+		turn := entries[i].Turn
+		if turn.OriginalOrdinal != nil {
+			continue
+		}
 		turnOrigins := origins
 		if i < boundaryStart {
 			turnOrigins = nil
 		}
-		decided, awaiting := classifyRestoredAwaitingTurn(turn, resultToolName, turnOrigins, nil, true)
+		decided, awaiting := classifyRestoredAwaitingTurn(turn, resultToolName, turnOrigins, acceptedCalls)
 		if decided {
 			if awaiting {
-				return true, restoredAwaitingTurnID(history, i, turn.TurnID)
+				return true, restoredAwaitingTurnIDFromEntries(entries, i, turn.TurnID)
 			}
 			return false, ""
 		}
@@ -870,7 +855,7 @@ func deriveRestoredAwaitingAnswer(entries []transcript.Entry, history []schema.T
 	return false, ""
 }
 
-func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnOrigins map[string]steeringOrigin, acceptedCalls acceptedCommunicateCallSet, allowRawCommunicate bool) (decided, awaiting bool) {
+func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnOrigins map[string]steeringOrigin, acceptedCalls acceptedCommunicateCallSet) (decided, awaiting bool) {
 	if turnResolvesAskBoundary(turn, turnOrigins) {
 		return true, false
 	}
@@ -883,11 +868,6 @@ func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnO
 		if turn.AcceptedReply {
 			return true, false
 		}
-	case schema.TurnCommunicate:
-		if !allowRawCommunicate || turn.Communicate == nil || !turn.Communicate.EndTurn {
-			return false, false
-		}
-		return true, turn.Communicate.AwaitAnswer
 	case schema.TurnToolResults:
 		for _, part := range turn.Message.Content {
 			if part.Kind != llm.ContentToolResult || part.ToolResult == nil || part.ToolResult.IsError {
@@ -923,20 +903,6 @@ func restoredAwaitingTurnIDFromEntries(entries []transcript.Entry, i int, turnID
 		t := entries[j].Turn
 		if t.OriginalOrdinal == nil && t.Kind == schema.TurnAssistant && t.TurnID != "" {
 			return t.TurnID
-		}
-	}
-	return ""
-}
-
-// restoredAwaitingTurnID returns the pause's turn identity, falling back to the
-// nearest preceding assistant turn when a legacy entry recorded none.
-func restoredAwaitingTurnID(history []schema.Turn, i int, turnID string) string {
-	if turnID != "" {
-		return turnID
-	}
-	for j := i - 1; j >= 0; j-- {
-		if history[j].Kind == schema.TurnAssistant && history[j].TurnID != "" {
-			return history[j].TurnID
 		}
 	}
 	return ""

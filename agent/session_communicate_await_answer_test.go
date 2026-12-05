@@ -1168,3 +1168,67 @@ func TestAwaitAnswerHumanNoteBareReplyPreservesLiveAndRestore(t *testing.T) {
 		t.Fatalf("restored after explicit send_and_end_turn left awaiting=%v state=%q, want cleared and idle", restored2.AwaitingAnswer(), restored2.State())
 	}
 }
+
+func TestAwaitAnswerFailedWakePreservesPausedGoal(t *testing.T) {
+	t.Parallel()
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "openai",
+		Responder: func(llm.Request) llm.Response {
+			switch calls.Add(1) {
+			case 1:
+				return agenttest.ToolCallResponse(rawCommunicateCall("await", awaitAnswerArgs))
+			default:
+				return agenttest.FinalResponse("resumed after answer")
+			}
+		},
+		FaultResponder: func(llm.Request) error {
+			if calls.Load() == 1 {
+				calls.Add(1)
+				return errors.New("provider unavailable during background wake")
+			}
+			return nil
+		},
+	}
+	c := llm.NewClient()
+	c.Register(adapter)
+	s := newSession(t, withClient(c), withStateDir(t.TempDir()), withConfig(SessionConfig{LLMRetryPolicy: &policy}))
+	wireKickAndNotify(s)
+
+	ctx := tripwireCtx(t)
+	if started, err := s.SetGoal(ctx, "finish the migration"); err != nil || !started {
+		t.Fatalf("SetGoal started=%v err=%v", started, err)
+	}
+	if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
+		t.Fatalf("initial ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	// A background notification wake exhausts retries while awaitingAnswer is set.
+	enqueueCompletedJobNotification(t, s, "job-failed-wake")
+	if _, err := s.ProcessInputKind(ctx, "", nil, EntryNotification); err == nil {
+		t.Fatal("background notification wake unexpectedly succeeded")
+	}
+	if !s.AwaitingAnswer() {
+		t.Fatal("AwaitingAnswer() cleared after failed background wake, want preserved")
+	}
+	if got := s.WireState(); got != appwire.ThreadStatusSystemError {
+		t.Fatalf("WireState() = %q, want %q", got, appwire.ThreadStatusSystemError)
+	}
+	if snap := goalSnapshot(t, s); snap.Status != "active" {
+		t.Fatalf("paused goal status after failed background wake = %q, want active", snap.Status)
+	}
+
+	// Answering clears the wait and the still-active goal resumes driving
+	// continuation turns instead of staying blocked by the failed wake.
+	if _, err := s.ProcessInput(ctx, "use postgres", nil); err != nil {
+		t.Fatalf("answer ProcessInput: %v", err)
+	}
+	if s.AwaitingAnswer() {
+		t.Fatal("AwaitingAnswer() still true after answer")
+	}
+	if snap := goalSnapshot(t, s); snap.Iterations < 1 {
+		t.Fatalf("goal did not resume after answer: iterations=%d status=%q", snap.Iterations, snap.Status)
+	}
+}

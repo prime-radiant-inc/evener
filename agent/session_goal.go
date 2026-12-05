@@ -463,6 +463,12 @@ func (s *Session) terminateGoalOnError(ctx context.Context, err error) {
 		// persists terminal transitions (/par B3, surfaced once blocks are saved).
 		return
 	}
+	if s.AwaitingAnswer() {
+		// The goal is paused waiting on the partner's free-form answer; a
+		// failing background wake publishes its own failure without blocking
+		// the paused goal so answering resumes it.
+		return
+	}
 	if _, changed := s.setGoalTerminal(goal.StatusBlocked, err.Error()); changed {
 		// Record the block as a steering turn (user role, the channel the goal
 		// engine already speaks on): durable in the transcript and projected on

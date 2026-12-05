@@ -1713,7 +1713,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
 	// Read from the full durable transcript so compaction can reclaim later
 	// quiet wakes without losing the paused turn identity.
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(transcriptEntries, s.history, s.resultToolName(), meta.DivergenceTurn, divergenceTurn, steeringProvenance)
+	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(transcriptEntries, s.resultToolName(), meta.DivergenceTurn, steeringProvenance)
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}

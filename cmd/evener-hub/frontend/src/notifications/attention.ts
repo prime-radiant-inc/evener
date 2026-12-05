@@ -94,7 +94,8 @@ export function detectFires(
       before.level === "needs_you" &&
       before.awaitingAnswer &&
       !before.approvalPending &&
-      (entry.level === "error" || entry.approvalPending);
+      !before.askPending &&
+      (entry.level === "error" || entry.approvalPending || entry.askPending);
     if (before && isLoud(before, loudScope) && !awaitingEscalated) continue;
     fires.push(entry);
   }
