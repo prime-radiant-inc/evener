@@ -209,17 +209,19 @@ final class EvenerQualificationUITests: XCTestCase {
 	/// A cold-opened session has a Sessions drawer. A session reached through another
 	/// screen has Back until that parent screen can show the drawer.
 	private func showSessions(_ app: XCUIApplication) {
-		let hubSettings = app.buttons["Hubs on this iPhone"].firstMatch
+		// The loading overlay also offers Hubs. Only the loaded Sessions drawer
+		// advertises the workspace's new-session action.
+		let drawerAction = app.buttons["workspace-new-session"].firstMatch
 		let opener = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Sessions")).firstMatch
 		let back = app.buttons["Back"].firstMatch
 		let ready = expectation(for: NSPredicate { _, _ in
-			hubSettings.isHittable || opener.isHittable || back.isHittable
+			drawerAction.isHittable || opener.isHittable || back.isHittable
 		}, evaluatedWith: nil)
 		wait(for: [ready], timeout: tripwire)
-		if hubSettings.isHittable { return }
+		if drawerAction.isHittable { return }
 		if !opener.isHittable && back.isHittable { back.tap() }
-		if !hubSettings.isHittable { tap(opener, "the Sessions drawer was unreachable") }
-		XCTAssertTrue(hubSettings.waitForExistence(timeout: tripwire))
+		if !drawerAction.isHittable { tap(opener, "the Sessions drawer was unreachable") }
+		XCTAssertTrue(drawerAction.waitForExistence(timeout: tripwire))
 	}
 
 	/// Launches the app and, on a fresh install, saves the fixture hub
