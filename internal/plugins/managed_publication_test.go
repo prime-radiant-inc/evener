@@ -91,6 +91,166 @@ func TestManagedInstallRefusesCompanionLinkToGitConfig(t *testing.T) {
 	}
 }
 
+// TestCopyTreeKeepsDirectoryLinksAsLinks pins the copy of a source link that
+// names a directory: it is recreated with the source link's own target, the
+// way a cloned source publishes it, and a directory link reaching Git metadata
+// is still refused before anything is created for it.
+func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
+	src := t.TempDir()
+	writeTestFile(t, filepath.Join(src, "skills", "gmail", "SKILL.md"), "gmail skill")
+	if err := os.MkdirAll(filepath.Join(src, ".agents", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../skills/gmail", filepath.Join(src, ".agents", "skills", "gmail")); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "published")
+	if err := copyTree(src, dst); err != nil {
+		t.Fatalf("a source link to a directory failed the copy: %v", err)
+	}
+	link := filepath.Join(dst, ".agents", "skills", "gmail")
+	if target, err := os.Readlink(link); err != nil || target != "../../skills/gmail" {
+		t.Fatalf("copied directory link target = %q, %v; want the source link's own target", target, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(link, "SKILL.md")); err != nil || string(got) != "gmail skill" {
+		t.Fatalf("content through the copied directory link = %q, %v", got, err)
+	}
+
+	alias := t.TempDir()
+	writeTestFile(t, filepath.Join(alias, ".git", "config"), "token")
+	if err := os.Symlink(".git", filepath.Join(alias, "meta")); err != nil {
+		t.Fatal(err)
+	}
+	refused := filepath.Join(t.TempDir(), "refused")
+	if err := copyTree(alias, refused); err == nil {
+		t.Fatal("a source directory link reaching .git was copied")
+	}
+	if _, err := os.Lstat(filepath.Join(refused, "meta")); !os.IsNotExist(err) {
+		t.Fatalf("the refused directory link was created: %v", err)
+	}
+
+	// A source root that is itself a link to a directory is never republished
+	// as a link: only links below the root are kept as links.
+	rootLink := filepath.Join(t.TempDir(), "plugin")
+	if err := os.Symlink(src, rootLink); err != nil {
+		t.Fatal(err)
+	}
+	rootDst := filepath.Join(t.TempDir(), "published")
+	_ = copyTree(rootLink, rootDst)
+	if info, err := os.Lstat(rootDst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("a source root that is a link was published as a link")
+	}
+}
+
+// TestCopyTreeStopsAtNameCollisionWithLink pins that a copied directory or
+// file never lands behind a link already at its destination name. A
+// case-insensitive destination equates a source entry with a directory link
+// copied before it under a differently cased name, and a relative link can
+// name a file once it sits in the destination; the link placed here stands in
+// for that collision. The copy must fail before anything is written through
+// the link.
+func TestCopyTreeStopsAtNameCollisionWithLink(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source string // the copied entry's content file, below src
+		linkTo string // what the colliding link names, below outside
+	}{
+		{"directory", filepath.Join("skills", "SKILL.md"), "."},
+		{"file", "skills", "SKILL.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := t.TempDir()
+			writeTestFile(t, filepath.Join(src, tc.source), "copied")
+			outside := t.TempDir()
+			writeTestFile(t, filepath.Join(outside, "SKILL.md"), "outside")
+			dst := t.TempDir()
+			if err := os.Symlink(filepath.Join(outside, tc.linkTo), filepath.Join(dst, "skills")); err != nil {
+				t.Fatal(err)
+			}
+			if err := copyTree(src, dst); err == nil {
+				t.Fatal("an entry colliding with a link at its destination was copied")
+			}
+			if got, err := os.ReadFile(filepath.Join(outside, "SKILL.md")); err != nil || string(got) != "outside" {
+				t.Fatalf("the copy wrote through the colliding link: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// TestManagedInstallPublishesDirectoryLinkFromRelativeSource runs the real
+// marketplace clone, materializer and publication path over a relative source
+// whose checkout carries a link to a directory beside the content it names.
+// The install must succeed and publish the link alongside that content.
+func TestManagedInstallPublishesDirectoryLinkFromRelativeSource(t *testing.T) {
+	skipWithoutGit(t)
+	marketRepo := filepath.Join(t.TempDir(), "market")
+	writePlugin(t, marketRepo, "widget", map[string]string{
+		"skills/gmail/SKILL.md": "---\nname: gmail\ndescription: Reads mail.\n---\nRead the inbox.\n",
+	})
+	if err := os.MkdirAll(filepath.Join(marketRepo, ".agents", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../skills/gmail", filepath.Join(marketRepo, ".agents", "skills", "gmail")); err != nil {
+		t.Fatal(err)
+	}
+	writeSourceCatalog(t, marketRepo, "widget", `"./"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+
+	entry, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("a relative source carrying a directory link failed to install: %v", err)
+	}
+	link := filepath.Join(entry.InstallPath, ".agents", "skills", "gmail")
+	if target, err := os.Readlink(link); err != nil || target != "../../skills/gmail" {
+		t.Fatalf("published directory link target = %q, %v", target, err)
+	}
+	linked, err := os.ReadFile(filepath.Join(link, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("reading through the published directory link: %v", err)
+	}
+	direct, err := os.ReadFile(filepath.Join(entry.InstallPath, "skills", "gmail", "SKILL.md"))
+	if err != nil || !bytes.Equal(linked, direct) {
+		t.Fatalf("the published link does not name the published skill: %q vs %q, %v", linked, direct, err)
+	}
+}
+
+// TestManagedInstallKeepsFallbackManifestInStaging runs the real install path
+// over a relative source whose manifest-less plugin carries a .claude-plugin
+// link to a directory outside the source. The fallback manifest must not be
+// written through that link: the install fails, nothing lands in the outside
+// directory, and nothing is registered.
+func TestManagedInstallKeepsFallbackManifestInStaging(t *testing.T) {
+	skipWithoutGit(t)
+	outside := t.TempDir()
+	marketRepo := filepath.Join(t.TempDir(), "market")
+	writeTestFile(t, filepath.Join(marketRepo, "plugins", "widget", "README.md"), "widget")
+	if err := os.Symlink(outside, filepath.Join(marketRepo, "plugins", "widget", ".claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+
+	if entry, err := m.Install(ctx, "widget", "acme"); err == nil {
+		t.Fatalf("a fallback manifest was written through a link leaving the source: %+v", entry)
+	}
+	written, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(written) != 0 {
+		t.Fatalf("the install wrote outside staging: %v", written)
+	}
+	items, err := m.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("the refused install was registered: %+v", items)
+	}
+}
+
 func TestCopiedSourceAllowsOrdinaryLinkUnderGitNamespace(t *testing.T) {
 	src := filepath.Join(t.TempDir(), ".git", "acme", "revision")
 	writeTestFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
