@@ -221,13 +221,8 @@ func inspect(dst string, arts []artifact) (bool, error) {
 		return false, errors.New("unrecognized installation")
 	}
 	bin := filepath.Join(dst, "bin")
-	f, err := identifier.OpenRegularNoFollow(filepath.Join(dst, "receipt.json"))
+	sums, err := readReceipt(dst)
 	if err != nil {
-		return false, err
-	}
-	var sums map[string]string
-	defer f.Close()
-	if err := json.NewDecoder(io.LimitReader(f, 4<<20)).Decode(&sums); err != nil {
 		return false, err
 	}
 	got, err := snapshot(bin, arts)
@@ -248,6 +243,49 @@ func inspect(dst string, arts []artifact) (bool, error) {
 		return false, errors.New("unexpected installation files")
 	}
 	return true, nil
+}
+
+func readReceipt(dst string) (map[string]string, error) {
+	f, err := identifier.OpenRegularNoFollow(filepath.Join(dst, "receipt.json"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var sums map[string]string
+	err = json.NewDecoder(io.LimitReader(f, 4<<20)).Decode(&sums)
+	return sums, err
+}
+
+// RecordedFilesPresent checks receipt membership, without hashing file contents
+// or walking unrecorded directories. Only Inspect establishes byte integrity.
+func RecordedFilesPresent(stateDir, id string) bool {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return false
+	}
+	for _, dir := range []string{dst, filepath.Join(dst, "bin")} {
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			return false
+		}
+	}
+	sums, err := readReceipt(dst)
+	if err != nil {
+		return false
+	}
+	for _, a := range components(id) {
+		delete(sums, "@"+a.name)
+	}
+	bin, err := os.OpenRoot(filepath.Join(dst, "bin"))
+	if err != nil {
+		return false
+	}
+	defer bin.Close()
+	for name := range sums {
+		if st, err := bin.Lstat(name); err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 // snapshot records every shipped dependency, not just the entry point.
