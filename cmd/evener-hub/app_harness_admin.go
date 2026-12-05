@@ -20,6 +20,7 @@ import (
 // does not cancel a started operation or remove its receipt from inventory.
 type harnessAdmin struct {
 	cfg         hubcore.WebConfig
+	stagingOnce sync.Once
 	mu          sync.Mutex
 	hashMu      sync.Mutex
 	inspections map[string]*harnessInspection
@@ -46,6 +47,14 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 	if err != nil {
 		return result, appwire.Unavailable("Cannot locate the host state directory.")
 	}
+	h.stagingOnce.Do(func() {
+		log := hubLogFor(h.cfg)
+		go func() {
+			if err := acpinstall.RecoverStaging(root); err != nil {
+				log.Warn("Could not recover interrupted harness installs", "error", err)
+			}
+		}()
+	})
 	entries, err := acpprofile.Inventory(root)
 	if err != nil {
 		return result, appwire.Unavailable(errACPRegistryUnavailable.Error())
