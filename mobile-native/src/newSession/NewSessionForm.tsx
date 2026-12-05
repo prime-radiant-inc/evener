@@ -54,16 +54,20 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 	const showPlugins = harnessSupportsPluginSelection(harness, harnesses);
 	const missingHarness = creationHarnessUnavailable(form);
 	const missingProfile = missingHarness && harness !== "evener" && harnesses.length > 0;
-	const harnessBlock = missingHarness
-		? {
-				field: "harness",
-				message: missingProfile
-					? `${hostLabel(source)} didn't offer ${harness}. Check its installation and acp-harnesses.toml, then retry, or choose another harness.`
-					: `Choose an available harness on ${hostLabel(source)} to start this draft.`,
-			}
-		: !native && form.images.length > 0
-			? { field: "photos", message: "Remove the photos or choose a harness that accepts them." }
-			: null;
+	let harnessBlock = null;
+	if (missingProfile) {
+		harnessBlock = {
+			field: "harness",
+			message: `${hostLabel(source)} didn't offer ${harness}. Check its installation and acp-harnesses.toml, then retry, or choose another harness.`,
+		};
+	} else if (missingHarness) {
+		harnessBlock = {
+			field: "harness",
+			message: `Choose an available harness on ${hostLabel(source)} to start this draft.`,
+		};
+	} else if (!native && form.images.length > 0) {
+		harnessBlock = { field: "photos", message: "Remove the photos or choose a harness that accepts them." };
+	}
 	const imageDocument = useMemo(() => creationImageDraft(store), [store]);
 	const imageSelection = useMemo(() => new ImageSelection(imageDocument, nativeImagePicker), [imageDocument]);
 	const imageState = useSyncExternalStore(imageSelection.subscribe, imageSelection.getSnapshot);

@@ -260,13 +260,18 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 	}
 	tool := c.row.turn.Message.Content[0].ToolCall
 	tool.Name, tool.Arguments = name, input
+	status, _ := u.Status.Value()
+	terminal := status == acp.ToolCallStatusFailed || status == acp.ToolCallStatusCompleted
+	if !announce && !terminal {
+		return nil
+	}
+	args := string(input)
 	if announce {
-		start := events.New(events.ToolCallStartData{CallID: id, ToolName: name, Description: title, ArgumentsJSON: string(input)})
+		start := events.New(events.ToolCallStartData{CallID: id, ToolName: name, Description: title, ArgumentsJSON: args})
 		start.Timestamp = c.row.turn.Timestamp
 		p.emit(start)
 	}
-	status, _ := u.Status.Value()
-	if status != acp.ToolCallStatusFailed && status != acp.ToolCallStatusCompleted {
+	if !terminal {
 		return nil
 	}
 	p.sealText()
@@ -290,7 +295,7 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 	if err != nil {
 		return err
 	}
-	end := events.ToolCallEndData{CallID: id, ToolName: name, ArgumentsJSON: string(input), Output: output, ToolState: state}
+	end := events.ToolCallEndData{CallID: id, ToolName: name, ArgumentsJSON: args, Output: output, ToolState: state}
 	if failed {
 		end.Error = output
 		if end.Error == "" {
@@ -323,7 +328,11 @@ func (p *acpUpdates) drain() error {
 		}
 		p.emit(events.New(events.RoundEndedData{RoundID: r.turn.RoundID}))
 		p.rows[0] = nil
-		p.rows = p.rows[1:]
+		if len(p.rows) == 1 {
+			p.rows = p.rows[:0]
+		} else {
+			p.rows = p.rows[1:]
+		}
 	}
 	return p.writeErr
 }

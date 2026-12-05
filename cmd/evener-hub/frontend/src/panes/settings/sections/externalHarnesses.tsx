@@ -118,7 +118,6 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
     request.current = false;
     setBusy(false);
   }
-  const confirmed = confirm ? inventory?.entries.find((entry) => entry === confirm.entry) : undefined;
   return (
     <>
       <h2>External harnesses</h2>
@@ -236,26 +235,26 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
           })}
         />
       )}
-      {confirm && confirmed && inventory && (
+      {confirm && inventory?.entries.includes(confirm.entry) && (
         <ConfirmDialog
           open
-          title={`${verbs[confirm.action]} ${confirmed.label}?`}
+          title={`${verbs[confirm.action]} ${confirm.entry.label}?`}
           confirmLabel={verbs[confirm.action]}
           destructive={confirm.action === "disable"}
           onCancel={() => setConfirm(null)}
-          onConfirm={() => void run(confirmed, confirm.action)}
+          onConfirm={() => void run(confirm.entry, confirm.action)}
         >
           <p>
             Account: {inventory.account} · Host: {inventory.host}
           </p>
           {confirm.action === "install" ? (
-            confirmed.recipe && (
+            confirm.entry.recipe && (
               <PropertyList
                 layout="stacked"
                 rows={[
-                  { label: "Packages", value: confirmed.recipe.packages.join(", ") },
-                  { label: "Versions", value: confirmed.recipe.versions.join(", ") },
-                  { label: "Sources", value: confirmed.recipe.sources.join(", ") },
+                  { label: "Packages", value: confirm.entry.recipe.packages.join(", ") },
+                  { label: "Versions", value: confirm.entry.recipe.versions.join(", ") },
+                  { label: "Sources", value: confirm.entry.recipe.sources.join(", ") },
                 ]}
               />
             )

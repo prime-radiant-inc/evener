@@ -433,7 +433,7 @@ function SpawnForm({
       : undefined;
   // A custom ID is opaque until this host describes it. Only legacy and
   // native runtimes take Evener launch settings; ACP takes plain text.
-  const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harness === "" || harness === "evener";
+  const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harnessUsesEvenerModels(harness, []);
   const providerSetup = useProviderSetup(submittedSource, nativeSettings);
   // The generation of the attempt whose dialog is mounted, or null. It is the
   // attempt's generation rather than a bare flag so a revocation can close

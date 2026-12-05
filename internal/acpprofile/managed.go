@@ -110,7 +110,7 @@ func (p Profile) loginCommand() string {
 	if p.Command == "" || len(args) == 0 {
 		return ""
 	}
-	dirs := absolutePathEntries(os.Getenv("PATH"))
+	var dirs []string
 	pathSuffix := ""
 	if p.binDir != "" {
 		// A directory containing the path separator cannot be one PATH entry.
@@ -119,6 +119,8 @@ func (p Profile) loginCommand() string {
 		}
 		dirs = []string{p.binDir}
 		pathSuffix = `"${PATH:+:$PATH}"`
+	} else {
+		dirs = absolutePathEntries(os.Getenv("PATH"))
 	}
 	args = slices.Clone(args)
 	args[0] = resolveCommand(args[0], dirs)

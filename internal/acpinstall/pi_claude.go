@@ -59,7 +59,7 @@ func piClaude(id, goos, goarch string) []artifact {
 	case "pi":
 		a := piPackage(piAdapterPackages[0])
 		a.format = "npm-lock"
-		return []artifact{a, {name: "pi", version: "0.85.1", url: "https://github.com/earendil-works/pi/releases/download/v0.85.1/pi-" + platform + ".tar.gz", sha256: sums[0], member: "pi/", format: "tgz-tree"}, openCodex("codex", goos, goarch)[2]}
+		return []artifact{a, {name: "pi", version: "0.85.1", url: "https://github.com/earendil-works/pi/releases/download/v0.85.1/pi-" + platform + ".tar.gz", sha256: sums[0], member: "pi/", format: "tgz-tree"}, nodeArtifact(goos, arch)}
 	case "claude":
 		ext, format := ".tar.gz", "tgz"
 		if goos == "darwin" {
