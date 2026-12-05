@@ -1169,6 +1169,37 @@ func TestAwaitAnswerHumanNoteBareReplyPreservesLiveAndRestore(t *testing.T) {
 	}
 }
 
+func TestAwaitAnswerHumanNoteQuietYieldAllowedWithoutBackgroundWork(t *testing.T) {
+	t.Parallel()
+	s, dir := newAskStateSession(t,
+		awaitAnswerCall("await"),
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("quiet-note-ack", `{"message":"noted whiteboard update; still waiting on partner","next":"log_quietly_and_end_turn"}`)
+		},
+	)
+	ctx := tripwireCtx(t)
+	if _, err := s.ProcessInput(ctx, "which database?", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	if _, err := s.SetHumanNote("note-quiet-1", "also keep backups in mind"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	if _, ran, err := s.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
+		t.Fatalf("ProcessPendingUserInput(human note quiet ack) ran=%v err=%v", ran, err)
+	}
+	if res := communicateToolResult(t, s, "quiet-note-ack"); res == nil || res.IsError {
+		t.Fatalf("log_quietly_and_end_turn on human-note wake failed: %+v", res)
+	}
+	requireAwaiting(t, s)
+
+	meta := s.Meta()
+	s.Close()
+	restored := restoreAskSession(t, meta, dir)
+	requireAwaiting(t, restored)
+}
+
 func TestAwaitAnswerFailedWakePreservesPausedGoal(t *testing.T) {
 	t.Parallel()
 	policy := llm.RetryPolicy{MaxRetries: 0}

@@ -315,7 +315,7 @@ func (s *Session) hasWakeableWork() bool {
 			return true
 		}
 	}
-	return s.hasRunnableUserSteering() || s.autonomyInFlight() || s.HasPendingAsk()
+	return s.hasRunnableUserSteering() || s.autonomyInFlight() || s.hasPendingAskOrAnswer()
 }
 
 // hasOneShotWakeableWork reports whether anything can wake a one-shot
