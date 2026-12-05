@@ -14,6 +14,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../EvenerKit"),
+        .package(url: "https://github.com/appstefan/highlightswift.git", exact: "1.2.0"),
     ],
     targets: [
         // Theme, type, status marks, and Markdown rendering. Knows nothing
@@ -32,6 +33,7 @@ let package = Package(
                 .product(name: "AppWire", package: "EvenerKit"),
                 .product(name: "AppWireTypes", package: "EvenerKit"),
                 .product(name: "HubPairing", package: "EvenerKit"),
+                .product(name: "HighlightSwift", package: "highlightswift"),
             ]
         ),
         .testTarget(name: "EvenerViewTests", dependencies: ["EvenerUI"], resources: [.copy("Fixtures/swatch.heic")]),

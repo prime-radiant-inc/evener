@@ -14,4 +14,4 @@ runs:
         "$tools_dir/xcodegen/bin/xcodegen" generate --spec ios/project.yml
         resolution="ios/Evener.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
         mkdir -p "$resolution"
-        cp ios/Packages/EvenerKit/Package.resolved "$resolution/Package.resolved"
+        cp ios/Package.resolved "$resolution/Package.resolved"

@@ -2,6 +2,7 @@ import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import EvenerMarkdown
+import HighlightSwift
 import SwiftUI
 
 /// What one tool call did, shown so the person can check it: the diff, the
@@ -179,22 +180,12 @@ private struct PatchFileMenu: View {
 
 // MARK: Header
 
-/// The leading shell input to show above its output. Short commands stay in full.
-func shellCommandPreview(_ command: String) -> String? {
-    let prefix = command.prefix(80)
-    let lines = prefix.split(maxSplits: 2, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-    guard prefix.endIndex != command.endIndex || lines.count > 2 else { return nil }
-    return lines.prefix(2).joined(separator: "\n") + "…"
-}
-
 /// The top of the page: the call's state when it is not a plain success,
 /// what the agent said it was doing, what it acted on, and the facts.
 private struct EvidenceHeader: View {
     let activity: Activity
     let evidence: ToolEvidence
     let summary: ToolSummary
-    @State private var showsFullCommand = false
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let state {
@@ -214,43 +205,26 @@ private struct EvidenceHeader: View {
             // The heading says what kind of thing the call did.
             .accessibilityIdentifier("evidence.kind")
             if let subject = evidence.subject {
-                let fullSubject = Text(verbatim: subject)
-                    .textStyle(.code)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .contextMenu {
-                        CopyMenuItem(evidence.subjectCopyLabel, text: subject)
-                    }
-                    .accessibilityIdentifier("evidence.subject")
-                if case .command = evidence, let preview = shellCommandPreview(subject) {
-                    Button { showsFullCommand.toggle() } label: {
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Full command").textStyle(.caption)
-                                if !showsFullCommand {
-                                    Text(verbatim: preview)
-                                        .textStyle(.code)
-                                        .foregroundStyle(Theme.inkSecondary)
-                                        .lineLimit(2)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: showsFullCommand ? "chevron.down" : "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .accessibilityHidden(true)
+                if case .command = evidence {
+                    CodeText(subject)
+                        .highlightLanguage(.bash)
+                        .textStyle(.code)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contextMenu {
+                            CopyMenuItem(evidence.subjectCopyLabel, text: subject)
                         }
-                        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accentInk)
-                    .accessibilityValue(showsFullCommand ? Text("Expanded") : Text("Collapsed"))
-                    .accessibilityIdentifier("evidence.commandDisclosure")
-                    .contextMenu { CopyMenuItem(evidence.subjectCopyLabel, text: subject) }
-                    if showsFullCommand { fullSubject }
+                        .accessibilityIdentifier("evidence.subject")
                 } else {
-                    fullSubject
+                    Text(verbatim: subject)
+                        .textStyle(.code)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contextMenu {
+                            CopyMenuItem(evidence.subjectCopyLabel, text: subject)
+                        }
+                        .accessibilityIdentifier("evidence.subject")
                 }
             }
             if let facts {

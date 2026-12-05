@@ -12,6 +12,7 @@ public struct CommandOutputView: View {
     private let output: TerminalOutput
     private let command: String?
     private let exitStatus: Int?
+    private let surface: BlockSurfaceStyle
 
     @State private var isExpanded = false
     @Environment(\.blocksShowEveryLine) private var showsEveryLine
@@ -21,10 +22,11 @@ public struct CommandOutputView: View {
     ///   - command: The command line that printed it, shown in the header.
     ///   - exitStatus: The command's exit status, shown in the header when
     ///     given. Leave it nil while the command runs.
-    public init(_ output: TerminalOutput, command: String? = nil, exitStatus: Int? = nil) {
+    public init(_ output: TerminalOutput, command: String? = nil, exitStatus: Int? = nil, surface: BlockSurfaceStyle = .inset) {
         self.output = output
         self.command = command
         self.exitStatus = exitStatus
+        self.surface = surface
     }
 
     public var body: some View {
@@ -37,6 +39,7 @@ public struct CommandOutputView: View {
             hasLabel: command != nil || exitStatus != nil,
             hiddenLineCount: lineCount - shown.count,
             lineCount: lineCount,
+            style: surface,
             isExpanded: $isExpanded
         ) {
             CommandLabel(command: command, exitStatus: exitStatus)

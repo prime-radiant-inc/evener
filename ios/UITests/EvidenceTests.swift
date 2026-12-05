@@ -155,23 +155,19 @@ final class EvidenceTests: EvenerUITestCase {
         shot("evidence-command")
     }
 
-    func testALongCommandOpensInFullAndReturnsToItsOutputPreview() {
+    func testALongCommandAndItsOutputAreImmediatelyVisible() {
         // The demo query plan has a long, quoted SQL command and a short result.
         openEvidence("shell", in: "local:936664cd8e6709abe91f8a")
-        let disclosure = waitFor(app.buttons["evidence.commandDisclosure"].firstMatch)
+        let command = waitFor("evidence.subject")
         let output = waitFor("evidence.output")
-        let original = element("evidence.subject")
-        XCTAssertFalse(original.exists)
+        XCTAssertFalse(element("evidence.commandDisclosure").exists)
         XCTAssertTrue(app.windows.firstMatch.frame.contains(CGPoint(x: output.frame.midX, y: output.frame.minY)))
-        disclosure.tap()
-        waitFor(original)
         // The query's final predicate is present only in the complete command.
-        XCTAssertTrue(original.label.hasSuffix(#"'%acme%'""#))
-        XCTAssertGreaterThanOrEqual(disclosure.frame.height, 44)
-        XCTAssertLessThan(disclosure.frame.midY, original.frame.minY)
-        disclosure.tap()
-        waitUntilGone(original)
-        XCTAssertTrue(app.windows.firstMatch.frame.contains(CGPoint(x: output.frame.midX, y: output.frame.minY)))
+        XCTAssertTrue(command.label.hasSuffix(#"'%acme%'""#))
+        shot("evidence-command-expanded")
+        tap("evidence.copy")
+        waitFor("evidence.copyItem")
+        shot("evidence-command-copy")
     }
 
     func testAnAgentNotesMarkdownTableWrapsALongPathAndKeepsTheNextColumnOnscreen() throws {
@@ -215,6 +211,8 @@ final class EvidenceTests: EvenerUITestCase {
         openEvidence("read_file")
         waitFor("evidence.code")
         shot("evidence-file")
+        tap("evidence.copy")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)
     }
 
     func testASearchShowsWhatItLookedForAndFound() {
@@ -240,6 +238,8 @@ final class EvidenceTests: EvenerUITestCase {
         XCTAssertLessThan(result.frame.minY, input.frame.minY)
         XCTAssertEqual(result.scrollViews.count, 0)
         shot("evidence-recorded-fields")
+        tap("evidence.copy")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)
     }
 
     func testCopyOffersEachPartOfTheEvidence() {

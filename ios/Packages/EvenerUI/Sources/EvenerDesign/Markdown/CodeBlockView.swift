@@ -10,6 +10,7 @@ public struct CodeBlockView: View {
     private let code: String
     private let language: String?
     private let isStreaming: Bool
+    private let surface: BlockSurfaceStyle
 
     @State private var isExpanded = false
     @Environment(\.blocksShowEveryLine) private var showsEveryLine
@@ -18,10 +19,11 @@ public struct CodeBlockView: View {
     ///   - language: The language the code is in, as its fence named it.
     ///   - isStreaming: Whether the code is still being written. The
     ///     streaming caret then trails its last line.
-    public init(code: String, language: String? = nil, isStreaming: Bool = false) {
+    public init(code: String, language: String? = nil, isStreaming: Bool = false, surface: BlockSurfaceStyle = .inset) {
         self.code = code
         self.language = language
         self.isStreaming = isStreaming
+        self.surface = surface
     }
 
     public var body: some View {
@@ -36,6 +38,7 @@ public struct CodeBlockView: View {
             hasLabel: language != nil,
             hiddenLineCount: window.hiddenLineCount,
             lineCount: window.lineCount,
+            style: surface,
             isExpanded: $isExpanded
         ) {
             BlockLabel(text: language ?? "")

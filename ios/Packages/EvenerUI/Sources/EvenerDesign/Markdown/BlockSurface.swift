@@ -19,6 +19,7 @@ struct BlockSurface<Label: View, Content: View>: View {
     /// How many lines the block holds back, or zero when it shows them all.
     let hiddenLineCount: Int
     let lineCount: Int
+    var style: BlockSurfaceStyle = .inset
     @Binding var isExpanded: Bool
     @ViewBuilder let label: Label
     @ViewBuilder let content: Content
@@ -57,9 +58,19 @@ struct BlockSurface<Label: View, Content: View>: View {
                 ExpandButton(isExpanded: $isExpanded, lineCount: lineCount)
             }
         }
-        .background(Theme.inset)
-        .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
+        .background {
+            if style == .inset { Theme.inset }
+        }
+        .clipShape(style == .inset
+            ? AnyShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
+            : AnyShape(Rectangle()))
     }
+}
+
+/// The background treatment for a code or terminal reading.
+public enum BlockSurfaceStyle: Sendable, Equatable {
+    case inset
+    case plain
 }
 
 extension EnvironmentValues {

@@ -39,7 +39,7 @@ struct ToolResultContent: View {
                         let end = preview.lastIndex(where: { !$0.isNewline }).map { preview.index(after: $0) } ?? preview.startIndex
                         Text(verbatim: String(preview[..<end])).textStyle(.code).lineLimit(3)
                     } else {
-                        CodeBlockView(code: text)
+                        CodeBlockView(code: text, surface: .plain)
                     }
                 case .message(let role, let text):
                     VStack(alignment: .leading, spacing: 3) {
