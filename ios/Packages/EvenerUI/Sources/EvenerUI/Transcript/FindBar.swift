@@ -46,10 +46,10 @@ struct FindBar: View {
                 field(find)
                 HStack(spacing: 8) {
                     GlassIconButton("Previous match", systemImage: "chevron.up") { presentation.findPrevious() }
-                        .disabled((!hasMatches && (find?.query.isEmpty != false || !presentation.hasEarlierHistory)) || presentation.searchingEarlier)
+                        .disabled((!hasMatches && (find?.query.isEmpty != false || !presentation.canSearchEarlier)) || presentation.searchingEarlier)
                         .accessibilityIdentifier("find.previous")
                     GlassIconButton("Next match", systemImage: "chevron.down") { presentation.findNext() }
-                        .disabled((!hasMatches && !presentation.hasEarlierHistory) || find?.query.isEmpty != false || presentation.searchingEarlier)
+                        .disabled((!hasMatches && !presentation.canSearchEarlier) || find?.query.isEmpty != false || presentation.searchingEarlier)
                         .accessibilityIdentifier("find.next")
                     GlassIconButton("Close Find", systemImage: "xmark") { presentation.endFind() }
                         .accessibilityIdentifier("find.done")
@@ -62,10 +62,10 @@ struct FindBar: View {
         .sheet(isPresented: $showsResults) {
             NavigationStack {
                 List {
-                    if presentation.hasEarlierHistory || presentation.earlierSearchIncomplete {
+                    if presentation.canSearchEarlier || presentation.earlierSearchIncomplete {
                         if presentation.searchingEarlier {
                             HStack { ProgressView(); Text("Searching conversation…") }
-                        } else if presentation.hasEarlierHistory {
+                        } else if presentation.canSearchEarlier {
                             Button {
                                 presentation.searchEntireConversation()
                             } label: { Label("Search entire conversation", systemImage: "magnifyingglass") }
@@ -86,7 +86,7 @@ struct FindBar: View {
                     }
                 }
                 .overlay {
-                    if presentation.find?.results.isEmpty == true && !presentation.hasEarlierHistory && !presentation.earlierSearchIncomplete {
+                    if presentation.find?.results.isEmpty == true && !presentation.canSearchEarlier && !presentation.earlierSearchIncomplete {
                         ContentUnavailableView.search(text: presentation.find?.query ?? "")
                     }
                 }
@@ -95,8 +95,8 @@ struct FindBar: View {
                     get: { presentation.find?.query ?? "" },
                     set: { if $0 != presentation.find?.query { presentation.setFindQuery($0, near: near()) } }
                 ), prompt: "Find in conversation")
-                .task(id: presentation.find?.query) {
-                    guard presentation.hasEarlierHistory else { return }
+                .task(id: presentation.canSearchEarlier ? presentation.find?.query : nil) {
+                    guard presentation.canSearchEarlier else { return }
                     // The sheet searches the entire session. Let the reader
                     // finish typing before starting the next body sweep.
                     do { try await Task.sleep(for: .milliseconds(240)) }
@@ -162,8 +162,11 @@ struct FindBar: View {
         if presentation.searchingEarlier { return Text("Searching earlier…") }
         guard let current = find.current else {
             if presentation.earlierSearchIncomplete { return Text("Search incomplete") }
-            if presentation.hasEarlierHistory { return Text("Search earlier ↑") }
+            if presentation.canSearchEarlier { return Text("Search earlier ↑") }
             return Text("No matches", comment: "In Find's bar: nothing in the transcript holds the words.")
+        }
+        if presentation.earlierSearchIncomplete {
+            return Text("\(current + 1) of \(find.results.count) downloaded")
         }
         return Text(
             "\(current + 1) of \(find.results.count)",

@@ -156,8 +156,10 @@ Open **Find** (⌘F with a keyboard) and type to search downloaded text. Tap the
 result count beside the query to search the whole conversation, including older
 pages, thoughts and collapsed tool output. Each occurrence has its own location,
 even when several occur in one long result. Matches inside a recorded agent
-receipt show the field and matching value. Offline search covers the history
-saved on the phone.
+receipt show the field and matching value. Offline, Previous and Next cycle
+through downloaded matches. Find marks results as partial when more history
+or item text remains on the hub. The open results list searches the rest when
+the connection returns.
 To quote part of a message, touch and hold it, choose **Select text…**, select
 the passage, then tap **Quote in reply**. Evener appends it to that conversation’s
 draft. For a full block, choose **Quote in reply** directly from the message menu.

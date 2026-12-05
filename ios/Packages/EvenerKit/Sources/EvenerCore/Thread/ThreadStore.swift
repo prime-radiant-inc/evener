@@ -60,7 +60,8 @@ public final class ThreadStore {
     public let ref: String
     /// Nil until the first read lands.
     public var model: ThreadModel? { state?.model }
-    public var canReadBodies: Bool { wire.isConnectionReady && model?.history?.isLive == true }
+    var isConnectionReady: Bool { wire.isConnectionReady }
+    public var canReadBodies: Bool { isConnectionReady && model?.history?.isLive == true }
     /// Kept until a read shows another daemon instance serving the session.
     public private(set) var unplacedWarnings: [UnplacedWarning] = []
     /// Set while the newest read failed; cleared by the next success.

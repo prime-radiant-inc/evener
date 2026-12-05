@@ -44,9 +44,11 @@ public final class TranscriptPresentation {
     public private(set) var find: TranscriptFind?
     public private(set) var resultReveals = 0
     public private(set) var searchingEarlier = false
-    public var hasEarlierHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
+    private var hasUndownloadedHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
+    public var canSearchEarlier: Bool { thread.isConnectionReady && hasUndownloadedHistory }
     public var earlierSearchIncomplete: Bool {
         searchFailed || thread.model == nil || thread.model?.olderFrontier == .unknown
+            || (!thread.isConnectionReady && hasUndownloadedHistory)
     }
     private var searchFailed = false
     @ObservationIgnored private var releaseSearch: (@MainActor () -> Void)?
@@ -239,7 +241,7 @@ public final class TranscriptPresentation {
         searchDirection = direction
         seekingAll = all
         searchFailed = false
-        releaseSearch = thread.olderPages.activate("find")
+        if thread.isConnectionReady { releaseSearch = thread.olderPages.activate("find") }
         searchingEarlier = true
         continueSearchingEarlier()
     }
@@ -260,10 +262,18 @@ public final class TranscriptPresentation {
 
     private func continueSearchingEarlier() {
         guard searchingEarlier, var find else { return }
-        if bodySearch != nil { return }
         let boundary = searchBoundary.flatMap { id in find.results.firstIndex { $0.id == id } }
         let next = boundary.map { $0 + searchDirection } ?? (searchDirection < 0 ? find.results.count - 1 : 0)
         let candidate = find.results.indices.contains(next) ? find.results[next] : nil
+        if !thread.isConnectionReady {
+            if (!seekingAll || wrappingForward), !find.results.isEmpty {
+                find.current = candidate != nil ? next : (searchDirection > 0 ? 0 : find.results.count - 1)
+                self.find = find
+            }
+            stopSearchingEarlier()
+            return
+        }
+        if bodySearch != nil { return }
         func position(_ block: String?) -> ThreadItemPosition? {
             guard let block else { return nil }
             return blocks.first { $0.id == block }?.position
@@ -283,6 +293,7 @@ public final class TranscriptPresentation {
                 do { try await thread.hydrateBodies(at: batch) }
                 catch {
                     guard !Task.isCancelled else { return }
+                    if !thread.isConnectionReady { continueSearchingEarlier(); return }
                     searchFailed = true
                     stopSearchingEarlier()
                     return
@@ -389,6 +400,7 @@ public final class TranscriptPresentation {
             _ = transcript.displayInstance
             _ = transcript.pending
             _ = thread.unplacedWarnings
+            _ = thread.isConnectionReady
             _ = thread.model?.olderCursor
             _ = thread.olderPages.state.permanent
             // A streaming reply gains and loses rows as it is parsed.
@@ -396,7 +408,10 @@ public final class TranscriptPresentation {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, !self.closed else { return }
-                if self.searchingEarlier { self.transcript.project() }
+                if self.searchingEarlier {
+                    if !self.thread.isConnectionReady { self.continueSearchingEarlier() }
+                    self.transcript.project()
+                }
                 self.arrange()
                 self.follow()
             }

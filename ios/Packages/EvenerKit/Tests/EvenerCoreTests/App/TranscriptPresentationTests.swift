@@ -143,10 +143,10 @@ struct TranscriptPresentationTests {
         let presentation = scope.presentation
         presentation.beginFind()
         presentation.setFindQuery("cmd/harbor", near: nil)
-        #expect(!presentation.hasEarlierHistory)
+        #expect(!presentation.canSearchEarlier)
         presentation.findPrevious()
         #expect(!presentation.searchingEarlier)
-        try await settled("a known cursor enables search") { presentation.hasEarlierHistory }
+        try await settled("a known cursor enables search") { presentation.canSearchEarlier }
     }
 
     @Test func findReadsEarlierPagesAndLandsOnTheMatchingBlock() async throws {
@@ -163,6 +163,69 @@ struct TranscriptPresentationTests {
         let match = try #require(presentation.find?.currentBlockID)
         #expect(scope.thread.model?.olderCursor != before)
         #expect(presentation.blocks.contains { $0.id == match && $0.searchText.contains("cmd/harbor") })
+    }
+
+    @Test(arguments: [false, true])
+    func aDisconnectedFindWrapsDownloadedMatchesAndReleasesOnlyItsOwnPage(_ anotherReader: Bool) async throws {
+        let latest = Kit.turn("latest", 9, [Kit.item("latest", 5), Kit.item("latest", 8)])
+        let wire = try BoardHarness()
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(Kit.ref)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        func answerLatest() async throws {
+            let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+            let params = try frame.params(as: ThreadReadParams.self)
+            wire.reply(frame, Kit.read([latest], requestGeneration: params.requestGeneration, olderCursor: "previous"))
+        }
+        try await answerLatest()
+        try await settled("two downloaded items are ready") { presentation.isReady }
+        presentation.beginFind()
+        presentation.setFindQuery("entry", near: nil)
+        try #require(presentation.find?.results.count == 2)
+        let pages = scope.thread.olderPages
+        let leave = pages.activate("reader")
+        defer { leave() }
+        presentation.findNext()
+        let pageMethod = WireMethod.evenerThreadHistoryTurnsList.name
+        _ = try #require(await wire.next(pageMethod))
+        if anotherReader { pages.request("reader") }
+        await wire.drop()
+        try await settled("the disconnected search returns to its downloaded matches", within: .seconds(2)) {
+            !presentation.searchingEarlier && !pages.state.loading
+        }
+        #expect(pages.state.pending == anotherReader)
+        #expect(presentation.earlierSearchIncomplete)
+        #expect(!presentation.canSearchEarlier)
+        #expect(presentation.find?.current == 0)
+        presentation.findPrevious()
+        #expect(presentation.find?.current == 1)
+        presentation.findNext()
+        #expect(presentation.find?.current == 0)
+        presentation.setFindQuery("undownloaded phrase", near: nil)
+        presentation.searchEntireConversation()
+        #expect(presentation.find?.current == nil)
+        #expect(presentation.earlierSearchIncomplete)
+        #expect(!presentation.searchingEarlier)
+        #expect(pages.state.pending == anotherReader)
+
+        presentation.setFindQuery("entry", near: nil)
+        try await wire.connect()
+        try await answerLatest()
+        try await settled("whole conversation search is available again") { presentation.canSearchEarlier && !scope.thread.isReading }
+        presentation.searchEntireConversation()
+        wire.clock.advance(by: .seconds(30))
+        let page = try #require(await wire.next(pageMethod))
+        wire.reply(page, Kit.page([Kit.turn("older", 3, [Kit.item("older", 1)])]))
+        try await settled("the online search includes the earlier item") {
+            !presentation.searchingEarlier && presentation.find?.results.count == 3
+        }
+        #expect(!presentation.earlierSearchIncomplete)
+        #expect(!pages.state.pending)
     }
 
     @Test func findRevealsTheThoughtThatMatchedAndRestoresItsFold() async throws {
