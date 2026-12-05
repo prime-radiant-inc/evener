@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestCloseOutputPreservesWriteOrCloseFailure(t *testing.T) {
@@ -42,6 +44,74 @@ func TestWrappedMissingExecutableIsRechecked(t *testing.T) {
 	}
 	if observedDamage("", "", fmt.Errorf("inspect: %w", err)).unchanged() {
 		t.Fatal("missing executable damage was cached")
+	}
+}
+
+func TestKnownNestedDamageStaysCheapWhileBytesHold(t *testing.T) {
+	dst := t.TempDir()
+	bin := filepath.Join(dst, "bin")
+	if err := os.MkdirAll(filepath.Join(bin, "node_modules"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	adapter := artifact{name: "adapter", sha256: "component-pin"}
+	if err := os.WriteFile(filepath.Join(bin, "adapter"), []byte("adapter"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(bin, "node_modules", "lib.js")
+	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	if err := os.WriteFile(nested, []byte("one"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := json.Marshal(map[string]string{"@adapter": adapter.sha256, "adapter": sum("adapter"), "node_modules/lib.js": sum("one")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "receipt.json"), receipt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	arts := []artifact{adapter}
+	if ok, err := inspect(dst, arts); !ok || err != nil {
+		t.Fatalf("healthy fixture: %v %v", ok, err)
+	}
+
+	// Overwritten in place: the recorded name survives with different bytes.
+	if err := os.WriteFile(nested, []byte("two"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, changed := inspect(dst, arts)
+	held := observedDamage("", "", changed)
+	// Past the one-second window that once shared concurrent rechecks: known
+	// damage must stay blocked by its own cheap guard, not pay another full
+	// byte walk on every registry read.
+	time.Sleep(1100 * time.Millisecond)
+	if !held.unchanged() {
+		t.Fatal("changed-file damage lost its guard after the sharing window")
+	}
+	// The guard watches the bytes: once the file changes again, the full
+	// recheck is what decides.
+	if err := os.WriteFile(nested, []byte("three"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if held.unchanged() {
+		t.Fatal("changed-file guard held after the damaged bytes changed")
+	}
+
+	// Deleted: the recorded name is gone entirely, and the same discipline
+	// holds — absence itself is the guard.
+	if err := os.Remove(nested); err != nil {
+		t.Fatal(err)
+	}
+	_, absent := inspect(dst, arts)
+	missing := observedDamage("", "", absent)
+	time.Sleep(1100 * time.Millisecond)
+	if !missing.unchanged() {
+		t.Fatal("deleted-file damage lost its guard after the sharing window")
+	}
+	if err := os.WriteFile(nested, []byte("three"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if missing.unchanged() {
+		t.Fatal("deleted-file guard held after the recorded name returned")
 	}
 }
 

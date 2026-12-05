@@ -10,14 +10,16 @@ import (
 	"primeradiant.com/evener/internal/acpinstall"
 )
 
-// Polls share byte verification until publication identity or file presence
-// changes. Explicit actions always verify the current bytes before use.
+// Polls share byte verification until the publication's identity or its
+// recorded shape changes. Explicit actions always verify the current bytes
+// before use.
 type harnessInspection struct {
 	dir               os.FileInfo
 	privateExecutable bool
 	pending, damaged  bool
 	component         string
-	present, scanning bool
+	signal            string
+	scanning          bool
 	nextScan          time.Time
 }
 
@@ -62,7 +64,7 @@ func (h *harnessAdmin) recovery(root string, privateExecutable bool, r *appwire.
 func (h *harnessAdmin) inspect(root, id string, i *harnessInspection) (bool, error) {
 	h.hashMu.Lock()
 	defer h.hashMu.Unlock()
-	present := acpinstall.RecordedFilesPresent(root, id)
+	signal := acpinstall.RecordedFilesFingerprint(root, id)
 	if i != nil {
 		h.mu.Lock()
 		defer func() {
@@ -71,7 +73,7 @@ func (h *harnessAdmin) inspect(root, id string, i *harnessInspection) (bool, err
 			i.scanning = false
 			i.nextScan = time.Now().Add(5 * time.Second)
 		}()
-		if !i.pending && i.present == present {
+		if !i.pending && i.signal == signal {
 			h.mu.Unlock()
 			return false, nil
 		}
@@ -85,7 +87,7 @@ func (h *harnessAdmin) inspect(root, id string, i *harnessInspection) (bool, err
 		i = h.inspections[id]
 	}
 	if i != nil {
-		i.present = present
+		i.signal = signal
 		i.pending = false
 		i.damaged = err != nil
 		i.component = acpinstall.RepairComponent(err)

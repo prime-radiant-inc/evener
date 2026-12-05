@@ -179,6 +179,39 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
 	})
 }
 
+func TestHarnessInventoryDetectsInPlaceNestedDamage(t *testing.T) {
+	_, bin := managedPi(t)
+	entrypoint := filepath.Join(bin, piMain)
+	synctest.Test(t, func(t *testing.T) {
+		row := harnessRow(t, new(harnessAdmin), "pi")
+		settled := func() appwire.HarnessEntry {
+			t.Helper()
+			time.Sleep(10 * time.Second)
+			row()
+			synctest.Wait()
+			return row()
+		}
+		if e := settled(); !e.Installed || e.RepairRequired {
+			t.Fatalf("initial publication: %+v", e)
+		}
+		// Overwritten in place: the recorded name survives, the publication
+		// directory's own timestamps never move, and only the recorded
+		// shape changed. Ambient polls must still schedule the byte walk.
+		if err := os.WriteFile(entrypoint, []byte("tampered"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if e := settled(); !e.RepairRequired || e.RepairComponent != "pi-acp" {
+			t.Fatalf("in-place nested damage: %+v", e)
+		}
+		if err := os.WriteFile(entrypoint, []byte(piMain), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if e := settled(); !e.Installed || e.RepairRequired || e.RepairComponent != "" {
+			t.Fatalf("repaired publication: %+v", e)
+		}
+	})
+}
+
 func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
 	root, bin := managedPi(t)
 	if err := acpprofile.Enable(root, "pi"); err != nil {
@@ -274,7 +307,7 @@ func BenchmarkManagedPiInventory(b *testing.B) {
 	}
 	b.Run("background_presence", func(b *testing.B) {
 		for b.Loop() {
-			if !acpinstall.RecordedFilesPresent(root, "pi") {
+			if acpinstall.RecordedFilesFingerprint(root, "pi") == "" {
 				b.Fatal("incomplete installation")
 			}
 		}

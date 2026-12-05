@@ -8,13 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -122,17 +125,28 @@ type damage struct {
 func observedDamage(root, id string, err error) damage {
 	deadline := time.Now().Add(time.Second)
 	return damage{func() bool {
-		if err == nil || time.Now().After(deadline) {
+		if err == nil {
 			return false
 		}
+		// A changed or absent recorded file guards itself: its own bytes or
+		// its own absence decide, so known damage stays blocked without
+		// another byte walk until the file actually changes, and the one full
+		// recheck that follows a real change re-records with fresh guards. A
+		// missing recipe executable is guarded by the caller's own name
+		// check: once the name returns, its bytes must be verified before the
+		// publication is admitted again. Damage without a per-file guard — an
+		// unreadable receipt, an unrecognized installation — keeps only the
+		// brief window that shares concurrent rechecks.
 		if changed, ok := errors.AsType[*changedFileError](err); ok {
 			sum, e := fileDigest(changed.path)
 			return e == nil && sum == changed.actual
 		}
-		// A missing recipe executable already blocks the caller's presence check.
-		// Once it returns, verify its bytes before admitting the publication.
+		if absent, ok := errors.AsType[*absentFileError](err); ok {
+			_, e := os.Lstat(absent.path)
+			return errors.Is(e, os.ErrNotExist)
+		}
 		_, missingExecutable := errors.AsType[missingBinaryError](err)
-		return !missingExecutable
+		return !missingExecutable && time.Now().Before(deadline)
 	}, sync.OnceValue(func() bool {
 		ok, _ := Inspect(root, id)
 		return ok
@@ -145,6 +159,14 @@ type changedFileError struct {
 }
 
 func (f *changedFileError) Unwrap() error { return f.error }
+
+// absentFileError names a recorded file the installation no longer carries.
+type absentFileError struct {
+	error
+	path string
+}
+
+func (f *absentFileError) Unwrap() error { return f.error }
 
 type missingBinaryError struct{ repair }
 
@@ -317,11 +339,20 @@ func inspect(dst string, arts []artifact) (bool, error) {
 			}
 			if actual, ok := got[name]; ok && !strings.HasPrefix(name, "@") {
 				mismatch = &changedFileError{mismatch, filepath.Join(bin, name), actual}
+			} else if _, ok := got[name]; !ok && !strings.HasPrefix(name, "@") {
+				mismatch = &absentFileError{mismatch, filepath.Join(bin, name)}
 			}
 			return false, mismatch
 		}
 	}
 	if len(got) != len(sums) {
+		// Every recorded name matched above, so the extra length is an
+		// unrecorded file; guard on the first one's bytes like a change.
+		for _, name := range slices.Sorted(maps.Keys(got)) {
+			if _, recorded := sums[name]; !recorded {
+				return false, &changedFileError{errors.New("unexpected installation files"), filepath.Join(bin, name), got[name]}
+			}
+		}
 		return false, errors.New("unexpected installation files")
 	}
 	return true, nil
@@ -338,36 +369,44 @@ func readReceipt(dst string) (map[string]string, error) {
 	return sums, err
 }
 
-// RecordedFilesPresent checks receipt membership, without hashing file contents
-// or walking unrecorded directories. Only Inspect establishes byte integrity.
-func RecordedFilesPresent(stateDir, id string) bool {
+// RecordedFilesFingerprint summarizes an installation's recorded shape
+// without hashing file contents or walking unrecorded directories: every
+// receipt name with its size and change time. Only Inspect establishes byte
+// integrity; a changed fingerprint is the ambient hint that the bytes deserve
+// another full verification, so an in-place edit of a recorded file is
+// noticed without a byte walk on every poll. An empty fingerprint means the
+// shape cannot be read, which never equals a readable one.
+func RecordedFilesFingerprint(stateDir, id string) string {
 	dst, err := location(stateDir, id)
 	if err != nil {
-		return false
+		return ""
 	}
 	for _, dir := range []string{dst, filepath.Join(dst, "bin")} {
 		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-			return false
+			return ""
 		}
 	}
 	sums, err := readReceipt(dst)
 	if err != nil {
-		return false
+		return ""
 	}
 	for _, a := range components(id) {
 		delete(sums, "@"+a.name)
 	}
 	bin, err := os.OpenRoot(filepath.Join(dst, "bin"))
 	if err != nil {
-		return false
+		return ""
 	}
 	defer func() { _ = bin.Close() }()
-	for name := range sums {
-		if st, err := bin.Lstat(name); err != nil || !st.Mode().IsRegular() {
-			return false
+	h := fnv.New64a()
+	for _, name := range slices.Sorted(maps.Keys(sums)) {
+		st, err := bin.Lstat(name)
+		if err != nil || !st.Mode().IsRegular() {
+			return ""
 		}
+		_, _ = fmt.Fprintf(h, "%s|%d|%d\n", name, st.Size(), st.ModTime().UnixNano())
 	}
-	return true
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // snapshot records every shipped dependency, not just the entry point.
