@@ -4,11 +4,7 @@ import SwiftUI
 /// A piece of third-party code linked into the app, and the terms it ships
 /// under.
 ///
-/// The list is what the app links, read from
-/// ios/Packages/EvenerKit/Package.swift, its Package.resolved and the
-/// vendored sources: swift-markdown and the swift-cmark it builds on, and the
-/// vendored TweetNaCl. swift-markdown's other declared dependency, the DocC
-/// plugin, is a build tool and is not linked.
+/// The list includes dependencies linked into the application.
 struct ThirdPartyCode: Identifiable {
     let name: String
     let version: String
@@ -22,6 +18,14 @@ struct ThirdPartyCode: Identifiable {
     var id: String { name }
 
     static let all: [ThirdPartyCode] = [
+        ThirdPartyCode(
+            name: "HighlightSwift", version: "1.2.0", source: "github.com/appstefan/HighlightSwift",
+            license: LocalizedStringResource("MIT License"),
+            documents: [LicenseDocument(file: "LICENSE.md", text: LicenseTexts.highlightSwift)]),
+        ThirdPartyCode(
+            name: "highlight.js", version: "11.12.0", source: "github.com/highlightjs/highlight.js",
+            license: LocalizedStringResource("BSD 3-Clause License"),
+            documents: [LicenseDocument(file: "LICENSE.md", text: LicenseTexts.highlightJS)]),
         ThirdPartyCode(
             name: "swift-markdown", version: "0.9.0", source: "github.com/swiftlang/swift-markdown",
             license: LocalizedStringResource("Apache License 2.0", comment: "The kind of license a library ships under."),
