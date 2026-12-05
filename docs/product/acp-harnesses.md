@@ -19,6 +19,8 @@ On Linux, Settings checks the host’s glibc loader and version before offering 
 
 **Check connection** opens an ACP session without sending a model prompt. A successful check proves the adapter can open a session; it does not prove the account can run a model. If the vendor requires sign-in, follow its instructions on the selected host under the account that runs the harness. For a Settings installation, the displayed shell command runs its private login tool with its companion programs on `PATH`. For an external installation, Settings resolves the login tool and its companions on the host service’s `PATH`. If the login tool is missing or the operator configured a manual override, Settings leaves the command to the operator. Evener does not collect the vendor’s credentials.
 
+If an installation fails, Settings distinguishes a full disk or quota, a download failure, and a verification failure. It shows a general failure for other causes. Raw installer errors stay out of the response.
+
 While Settings is open, the host checks that the files recorded for a private installation are still present. If a dependency disappears, Settings names the component that needs manual repair. After you restore the missing file, the host verifies the installation before clearing the warning.
 
 **Stop offering** removes a Settings-managed selection from New Session. It leaves installed files, running sessions and saved history alone. A stopped session may need the selection enabled again before it can resume.
@@ -143,11 +145,13 @@ In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`
 
 If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start a native session, even if the optional ACP registry is malformed. A text-only draft with Evener already selected can start on the same host if the harness list fails to load. A draft with a different harness or an attachment still needs confirmation from the host.
 
-If the harness asks you to sign in before it creates a conversation, sign in on the workspace host and submit the draft again. If Evener cannot confirm whether the conversation was created, it keeps the outcome uncertain rather than creating a second thread automatically.
+If the harness asks you to sign in before it creates a conversation, sign in on the workspace host and submit the draft again. If Evener cannot confirm whether the conversation was created, it keeps the outcome uncertain rather than creating a second thread automatically. On Android, refreshing the Evener model catalog leaves an unchanged ACP draft’s retry ID intact: the harness never received those model settings.
 
 When the harness asks permission, the session appears in **Needs You** on both the workspace host and a connected hub. The connected session list says a decision is pending; open the conversation to see the harness's actual choices. The approval indicator clears on both hubs when no request remains.
 
 Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. The web and phone composers accept text only. They pass a leading slash through: `/goal inspect the project` is a prompt for the harness. Use the session menu for Evener actions. If a draft already contains an attachment, it stays visible until you remove it; then you can send the text. Native goals, steering, jobs, delegates, and Evener tools are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
+
+If a harness returns its final answer and then exits, that turn stays complete. The owner keeps the answer readable and disables Send for that session.
 
 On the phone, Stop takes the place of Send while the harness is working and the draft is empty. Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If the harness will not stop, the worker retires it and records that the outcome is unknown. After the worker exits, `evener/mutation/status` can still return receipts for accepted sends and Stops without starting the harness.
 
