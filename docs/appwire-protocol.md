@@ -1359,6 +1359,7 @@ Underlying Go kind: `string` (no struct fields).
 | `failedToolCalls` | \*int | yes |  |
 | `askPending` | bool | yes |  |
 | `awaitingAnswer` | bool | yes |  |
+| `awaitingAnswerTurnId` | string | yes |  |
 | `attentionLevel` | string | yes |  |
 | `attentionAsOf` | int64 | yes |  |
 | `pendingQuestion` | \*[appwire.PendingQuestion](#pendingquestion) | yes |  |

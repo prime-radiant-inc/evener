@@ -232,6 +232,11 @@ type EvenerThread struct {
 	// absent on old daemons and source-backed threads that omit the field,
 	// decoding as false.
 	AwaitingAnswer bool `json:"awaitingAnswer,omitempty"`
+	// AwaitingAnswerTurnID is the execution turn ID of the
+	// send_and_await_answer call that paused this session, sampled atomically
+	// with AwaitingAnswer. Snapshot-only: present on thread/read while
+	// AwaitingAnswer is true and absent on older daemons or once cleared.
+	AwaitingAnswerTurnID string `json:"awaitingAnswerTurnId,omitempty"`
 	// AttentionLevel and AttentionAsOf are the Manager roster's derived level
 	// and its Unix-millisecond observation moment. Discovery alone populates
 	// them, and rows outside the live top-level roster leave them absent.

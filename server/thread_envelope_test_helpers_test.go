@@ -28,6 +28,7 @@ type stubThreadEnvelopeSource struct {
 	failuresMeasured       bool
 	askPending             bool
 	awaitingAnswer         bool
+	awaitingAnswerTurnID   string
 	question               *appwire.PendingQuestion
 	failure                *appwire.ThreadFailure
 	escalations            []appwire.SandboxEscalationRequested
@@ -73,7 +74,9 @@ func (s *stubThreadEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestio
 	return s.PendingQuestion(), nil
 }
 
-func (s *stubThreadEnvelopeSource) AwaitingAnswer() bool { return s.awaitingAnswer }
+func (s *stubThreadEnvelopeSource) AwaitingAnswerState() (bool, string) {
+	return s.awaitingAnswer, s.awaitingAnswerTurnID
+}
 
 func (s *stubThreadEnvelopeSource) SessionMeta() schema.SessionMeta {
 	s.metaCalls++

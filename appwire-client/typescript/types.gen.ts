@@ -1161,6 +1161,13 @@ export interface EvenerThread {
    */
   awaitingAnswer?: boolean;
   /**
+   * AwaitingAnswerTurnID is the execution turn ID of the
+   * send_and_await_answer call that paused this session, sampled atomically
+   * with AwaitingAnswer. Snapshot-only: present on thread/read while
+   * AwaitingAnswer is true and absent on older daemons or once cleared.
+   */
+  awaitingAnswerTurnId?: string;
+  /**
    * AttentionLevel and AttentionAsOf are the Manager roster's derived level
    * and its Unix-millisecond observation moment. Discovery alone populates
    * them, and rows outside the live top-level roster leave them absent.

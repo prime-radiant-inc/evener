@@ -634,63 +634,34 @@ func TestManagerWatchAwaitAnswerWakeSettlesCompletion(t *testing.T) {
 }
 
 // TestManagerWatchFreshBindAfterQuietWakeUsesAwaitingTurn verifies that a
-// completion watch registered after a waiting worker ran a quiet background
-// wake binds to the accepted await_answer execution rather than the quiet wake,
-// so the human's eventual reply (which links to the paused turn) settles it.
+// completion watch registered after a waiting worker ran quiet background
+// wakes binds to the paused send_and_await_answer execution rather than the
+// latest quiet wake — both when the daemon reports AwaitingAnswerTurnID
+// directly (even after >40 quiet wakes push the paused turn past the initial
+// snapshot window) and when an older daemon omits AwaitingAnswerTurnID and the
+// paused turn still sits inside the snapshot window.
 func TestManagerWatchFreshBindAfterQuietWakeUsesAwaitingTurn(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	jm := root.jobManager
-	const ref, instance, generation = "local:worker", "instance", "7@worker"
-	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "worker.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: "worker"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	appendEntry := func(e schema.Turn) {
-		t.Helper()
-		e.Format = schema.TurnFormatIdentity
-		if _, err := w.Record(e, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A paused with send_and_await_answer; B was a quiet wake; C is the reply linking to A.
-	appendEntry(schema.Turn{TurnID: "A", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnCommunicate, CausalKnown: true,
-		Communicate: &schema.CommunicateInfo{CallID: "await-a", Message: "Which db?", EndTurn: true, AwaitAnswer: true}})
-	appendEntry(schema.Turn{TurnID: "A", Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "await-a", Name: "communicate", Content: `{"accepted":true,"end_turn":true}`}},
-	}}})
-	appendEntry(schema.Turn{TurnID: "B", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnSteering, SteeringKind: events.SteeringKindNotification, Message: llm.User("job tick"), AnswerToTurnIDs: []string{"A"}})
-	appendEntry(schema.Turn{TurnID: "C", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("postgres"), AnswerToTurnIDs: []string{"A"}})
-	appendEntry(schema.Turn{TurnID: "C", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnCommunicate, CausalKnown: true,
-		Communicate: &schema.CommunicateInfo{CallID: "done-c", Message: "done", EndTurn: true}})
-	appendEntry(schema.Turn{TurnID: "C", Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "done-c", Name: "communicate", Content: `{"accepted":true,"end_turn":true}`}},
-	}}})
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	index, err := transcriptindex.Open(path, filepath.Join(t.TempDir(), "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer index.Close()
-
 	accepted := true
-	scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
-	// Fresh watch binds after quiet wake B: ActiveTurnID is empty,
-	// LatestExecutionTurnID is B, AwaitingAnswer is true, and A's await_answer
-	// observation is in the snapshot turns.
-	if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Metadata: scope, Snapshot: &appwire.ThreadReadResponse{
-		BootGeneration:        generation,
-		LatestExecutionTurnID: "B",
-		Thread: appwire.Thread{
-			Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, AwaitingAnswer: true},
-			Turns: []appwire.Turn{{
+	cases := []struct {
+		name           string
+		awaitingAnswer bool
+		awaitingTurnID string
+		snapshotTurns  []appwire.Turn
+		wantSettled    bool
+	}{
+		{
+			name:           "authoritative_turn_id_past_snapshot_window",
+			awaitingAnswer: true,
+			awaitingTurnID: "A",
+			snapshotTurns:  nil, // Turn A fell off the initial 40-item window.
+			wantSettled:    true,
+		},
+		{
+			name:           "older_daemon_snapshot_window_fallback",
+			awaitingAnswer: true,
+			awaitingTurnID: "",
+			snapshotTurns: []appwire.Turn{{
 				ID: "A",
 				Items: []appwire.ThreadItem{{
 					Type: "agentMessage",
@@ -703,24 +674,95 @@ func TestManagerWatchFreshBindAfterQuietWakeUsesAwaitingTurn(t *testing.T) {
 					},
 				}},
 			}},
+			wantSettled: true,
 		},
-	}}); err != nil {
-		t.Fatal(err)
+		{
+			name:           "cleared_awaiting_ignores_stray_turn_id",
+			awaitingAnswer: false,
+			awaitingTurnID: "A",
+			snapshotTurns:  nil,
+			wantSettled:    false,
+		},
 	}
 
-	lookup := func(_, _, _, ancestor, candidate string) (bool, error) {
-		matches, _, err := index.AnswerContinuation(context.Background(), ancestor, candidate, nil)
-		return matches, err
-	}
-	doneMeta := appwire.SessionObservationMetadata{
-		Ref: ref, InstanceID: instance, GenerationID: generation, EntryID: "entry-c",
-		TurnID: "C", EndTurn: true, EndReason: "done", TerminalAccepted: &accepted, CausalKnown: true,
-	}
-	if err := jm.onHubObservationLookup(watch.WatchID, appwire.SessionWatchUpdate{Event: "communicate", Metadata: doneMeta}, false, lookup); err != nil {
-		t.Fatal(err)
-	}
-	if managerWatchActive(jm, watch.WatchID) {
-		t.Fatal("fresh watch bound after quiet wake did not settle when the reply to the paused turn finished")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+			jm := root.jobManager
+			const ref, instance, generation = "local:worker", "instance", "7@worker"
+			watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "worker.jsonl")
+			w, err := transcript.NewWriter(path, transcript.Header{SessionID: "worker"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			appendEntry := func(e schema.Turn) {
+				t.Helper()
+				e.Format = schema.TurnFormatIdentity
+				if _, err := w.Record(e, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A paused with send_and_await_answer; B was a quiet wake (not an
+			// answer to A); C is the reply linking to A.
+			appendEntry(schema.Turn{TurnID: "A", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnCommunicate, CausalKnown: true,
+				Communicate: &schema.CommunicateInfo{CallID: "await-a", Message: "Which db?", EndTurn: true, AwaitAnswer: true}})
+			appendEntry(schema.Turn{TurnID: "A", Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "await-a", Name: "communicate", Content: `{"accepted":true,"end_turn":true}`}},
+			}}})
+			appendEntry(schema.Turn{TurnID: "B", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnSteering, SteeringKind: events.SteeringKindNotification, Message: llm.User("job tick")})
+			appendEntry(schema.Turn{TurnID: "C", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("postgres"), AnswerToTurnIDs: []string{"A"}})
+			appendEntry(schema.Turn{TurnID: "C", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnCommunicate, CausalKnown: true,
+				Communicate: &schema.CommunicateInfo{CallID: "done-c", Message: "done", EndTurn: true}})
+			appendEntry(schema.Turn{TurnID: "C", Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "done-c", Name: "communicate", Content: `{"accepted":true,"end_turn":true}`}},
+			}}})
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			index, err := transcriptindex.Open(path, filepath.Join(t.TempDir(), "index"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer index.Close()
+
+			scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
+			if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Metadata: scope, Snapshot: &appwire.ThreadReadResponse{
+				BootGeneration:        generation,
+				LatestExecutionTurnID: "B",
+				Thread: appwire.Thread{
+					Evener: appwire.EvenerThread{
+						Ref:                  ref,
+						InstanceID:           instance,
+						AwaitingAnswer:       tc.awaitingAnswer,
+						AwaitingAnswerTurnID: tc.awaitingTurnID,
+					},
+					Turns: tc.snapshotTurns,
+				},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+
+			lookup := func(_, _, _, ancestor, candidate string) (bool, error) {
+				matches, _, err := index.AnswerContinuation(context.Background(), ancestor, candidate, nil)
+				return matches, err
+			}
+			doneMeta := appwire.SessionObservationMetadata{
+				Ref: ref, InstanceID: instance, GenerationID: generation, EntryID: "entry-c",
+				TurnID: "C", EndTurn: true, EndReason: "done", TerminalAccepted: &accepted, CausalKnown: true,
+			}
+			if err := jm.onHubObservationLookup(watch.WatchID, appwire.SessionWatchUpdate{Event: "communicate", Metadata: doneMeta}, false, lookup); err != nil {
+				t.Fatal(err)
+			}
+			settled := !managerWatchActive(jm, watch.WatchID)
+			if settled != tc.wantSettled {
+				t.Fatalf("watch settled = %v, want %v", settled, tc.wantSettled)
+			}
+		})
 	}
 }
 
