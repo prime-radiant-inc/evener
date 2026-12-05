@@ -2,17 +2,10 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The unselected conversation column. Reading the suggestion does not
-/// open its thread or mark anything seen. Only the person's tap does.
+/// The unselected conversation column. Layout changes own recent-session
+/// restoration.
 struct SessionLanding: View {
-    let hub: HubScope
     let router: AppRouter
-    let collapsed: Bool
-
-    private struct RestoreTarget: Equatable {
-        let ref: String?
-        let collapsed: Bool
-    }
 
     var body: some View {
         ScrollView {
@@ -34,11 +27,6 @@ struct SessionLanding: View {
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation.empty")
-        .task(id: RestoreTarget(ref: hub.recentConversations.first?.ref, collapsed: collapsed)) {
-            guard !collapsed, router.selectedSession == nil,
-                  let ref = hub.recentConversations.first?.ref else { return }
-            router.open(ref)
-        }
     }
 
     private func action(_ title: LocalizedStringResource, perform: @escaping () -> Void) -> some View {

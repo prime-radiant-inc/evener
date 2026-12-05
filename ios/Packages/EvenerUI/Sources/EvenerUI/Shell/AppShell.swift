@@ -280,7 +280,7 @@ private struct ConversationColumn: View {
                             if hub.conversation == nil { shown = nil }
                         }
                 } else {
-                    SessionLanding(hub: hub, router: app.router, collapsed: collapsed)
+                    SessionLanding(router: app.router)
                 }
             }
             .safeAreaBar(edge: .top, spacing: 0) { topBar }
@@ -297,7 +297,11 @@ private struct ConversationColumn: View {
                 shown = nil
             }
         }
-        .onChange(of: collapsed) {
+        .onChange(of: collapsed) { wasCollapsed, isCollapsed in
+            if wasCollapsed, !isCollapsed, app.router.selectedSession == nil,
+               let ref = hub.recentConversations.first?.ref {
+                app.router.open(ref)
+            }
             if !collapsed, hub.conversation == nil { shown = nil }
         }
     }

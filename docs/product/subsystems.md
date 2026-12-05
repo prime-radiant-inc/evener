@@ -209,8 +209,10 @@ workspace file browser and host settings use the paired hub's AppWire and file
 APIs. Directory listings run on the selected host, recursive file search uses
 the session reference, and preview, save and share use the session-owned document
 route. Its Session details sheet owns scoped activity navigation while the
-conversation retains the reader's place and draft. Session input and drafts
-persist per hub on the device. The Share extension saves incoming files, photos,
+conversation retains the reader's place and draft. Returning to the Board while
+wide stays on the Board; if the Board is selected when the window widens from
+compact, the most recent session reopens. Session input and drafts persist per
+hub on the device. The Share extension saves incoming files, photos,
 URLs and text until the user adds them to a draft. Recent conversations share a
 100 MB on-device history budget. With outline support the online subscription
 revalidates the saved history. Reading, opening details and searching fetch

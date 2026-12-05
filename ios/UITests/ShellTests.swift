@@ -2,6 +2,35 @@ import XCTest
 
 /// The app's frame, driven through the placeholders on the demo hub.
 final class ShellTests: EvenerUITestCase {
+    func testGoToBoardStaysOnTheBoardInWideLayout() {
+        launch("-demo", "-session", "long")
+        waitFor("transcript")
+
+        app.typeKey("k", modifierFlags: .command)
+        let query = waitFor("palette.query")
+        query.typeText("board")
+        tap("palette.board")
+
+        waitFor("board.title")
+        shot("shell-board-after-wide-back")
+        XCTAssertFalse(element("transcript").isHittable)
+    }
+
+    func testCompactGoToBoardLetsYouReopenTheSession() {
+        launch("-demo", "-session", "long")
+        waitFor("transcript")
+
+        app.typeKey("k", modifierFlags: .command)
+        let query = waitFor("palette.query")
+        query.typeText("board")
+        tap("palette.board")
+        waitFor("board.title")
+        XCTAssertFalse(element("transcript").isHittable)
+
+        waitFor(first("board.row.", in: waitFor("board.section.recent"))).tap()
+        waitFor("transcript")
+    }
+
     func testReturningFromAnotherSessionsDecisionRestoresTheDraft() {
         launch("-demo", "-session", "long")
         let draft = "Check the retry budget before shipping"
