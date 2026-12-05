@@ -17,6 +17,7 @@ import (
 // machine, rooted at RootDir and governed by EnvPolicy. It tracks the PIDs of
 // started processes so they can be terminated on cleanup.
 type LocalExecutionEnvironment struct {
+	apps        *os.File      // Pinned session authoring directory; never copied to a child environment.
 	RootDir     string        // directory that file operations and commands are rooted at
 	EnvPolicy   EnvVarPolicy  // which env vars child processes inherit
 	runningPIDs *sync.Map     // pid (int) → commandRuntime; legacy marker entries are tolerated by Cleanup
@@ -326,6 +327,9 @@ func (e *LocalExecutionEnvironment) overlaySessionEnv(extra map[string]string) m
 	}
 	// caller-supplied extra stays authoritative
 	maps.Copy(overlay, extra)
+	if e.apps != nil {
+		overlay[envvars.EVENERAppsDir.Name] = e.AppsDir()
+	}
 	return overlay
 }
 

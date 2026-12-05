@@ -500,6 +500,13 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := registerFileTools(reg, deps); err != nil {
 		return err
 	}
+	owner := ""
+	if s.cfg.Project.ID != "" {
+		owner = s.stateDir
+	}
+	if err := register(displayHTMLTool(owner, s.id)); err != nil {
+		return err
+	}
 	if err := registerMemoryTools(reg, s); err != nil {
 		return err
 	}

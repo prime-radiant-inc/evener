@@ -69,6 +69,16 @@ func NewConfinedFileEnvironment(stateRoot, relativeRoot string) (*LocalExecution
 	return root.Open(nil)
 }
 
+// NewPrivateConfinedFileEnvironment uses a private mode for every newly created directory.
+func NewPrivateConfinedFileEnvironment(stateRoot, relativeRoot string) (*LocalExecutionEnvironment, error) {
+	root, err := NewConfinedFileRoot(stateRoot, relativeRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.open(nil, 0700)
+}
+
 // ConfinedFileRoot retains host authority while memory storage is requalified.
 // Ordinary environments still retain their original scope fd for their lifetime.
 type ConfinedFileRoot struct {
@@ -110,6 +120,9 @@ func (r *ConfinedFileRoot) Close() {
 // still names the same directory. The caller owns previous's lifetime,
 // including admitted operations on it.
 func (r *ConfinedFileRoot) Open(previous *LocalExecutionEnvironment) (*LocalExecutionEnvironment, error) {
+	return r.open(previous, 0755)
+}
+func (r *ConfinedFileRoot) open(previous *LocalExecutionEnvironment, mode uint32) (*LocalExecutionEnvironment, error) {
 	r.mu.Lock()
 	host := r.host
 	if host == nil {
@@ -120,7 +133,7 @@ func (r *ConfinedFileRoot) Open(previous *LocalExecutionEnvironment) (*LocalExec
 	r.mu.Unlock()
 	defer host.release()
 	root := filepath.Join(r.stateRoot, r.relativeRoot)
-	if err := host.mkdirAll("memory", root); err != nil {
+	if err := host.mkdirAllMode("memory", root, mode); err != nil {
 		return nil, err
 	}
 	fd, err := openBeneathRoot(host.rootFds[r.stateRoot], filepath.ToSlash(r.relativeRoot), os.O_RDONLY, 0)

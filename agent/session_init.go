@@ -498,6 +498,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if cfg.spawn.parentSessionID == "" {
 		nameRootScratch(env, sessionID, sessionID)
 	}
+	env, err = bindSessionApps(env, cfg, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
@@ -1214,6 +1218,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// A restore without the parent's live tree carrier is a new root runtime.
 	// Persisted ancestor identity remains useful to durable history traversal,
 	// but must not route new lifecycle notifications to that old tree.
+	env, err = bindSessionApps(env, cfg, meta.ID)
+	if err != nil {
+		return nil, err
+	}
 	jobClock := cfg.bindJobActivityClock(meta.ID)
 	if jobClock != nil {
 		jobClock.ensureAtLeast(meta.JobTreeRevision)

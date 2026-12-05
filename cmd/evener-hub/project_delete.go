@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"primeradiant.com/evener/agent/htmlapps"
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
 
 	"primeradiant.com/evener/agent/schema"
@@ -764,6 +765,9 @@ func (s *WebServer) removeProjectDeletionArtifacts(stateDir, sessionID string) e
 	}
 	apiLogPath := schema.SessionAPILogPath(stateDir, sessionID)
 	if err := removeProjectSessionFile(apiLogPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := htmlapps.ReleaseSession(context.Background(), stateDir, sessionID); err != nil {
 		return err
 	}
 	// Last and best-effort, as on archive: the session is already gone, and an
