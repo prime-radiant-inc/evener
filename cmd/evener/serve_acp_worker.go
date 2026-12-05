@@ -126,7 +126,7 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 		return out, nil
 	}
 	w.wg.Go(func() {
-		result := w.awaitPrompt(results, stop)
+		result := w.awaitPrompt(results, stop, 5*time.Second)
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.settleLocked(run, result)
@@ -224,17 +224,17 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 
 // Only this run's waiter may send its cancel. The next prompt cannot start
 // until the waiter returns and settles this one, even if the peer finishes first.
-func (w *acpWorker) awaitPrompt(results <-chan acpclient.PromptResult, stop <-chan struct{}) acpclient.PromptResult {
+func (w *acpWorker) awaitPrompt(results <-chan acpclient.PromptResult, stop <-chan struct{}, stopGrace time.Duration) acpclient.PromptResult {
 	select {
 	case r := <-results:
 		return r
 	case <-stop:
 	}
-	timeout, cancel := context.WithTimeout(w.ctx, 5*time.Second)
+	timeout, cancel := context.WithTimeout(w.ctx, stopGrace)
 	err := w.child.Cancel(timeout)
 	cancel()
 	if err == nil {
-		timer := time.NewTimer(5 * time.Second)
+		timer := time.NewTimer(stopGrace)
 		defer timer.Stop()
 		select {
 		case r := <-results:
@@ -245,6 +245,7 @@ func (w *acpWorker) awaitPrompt(results <-chan acpclient.PromptResult, stop <-ch
 	}
 	w.mu.Lock()
 	w.dead = true
+	w.active.harnessExited = true
 	w.mu.Unlock()
 	_ = w.child.Close()
 	return <-results

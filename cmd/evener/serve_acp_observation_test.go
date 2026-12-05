@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"primeradiant.com/evener/agent/events"
@@ -151,6 +153,12 @@ func TestServeACPWireConversationObservationProgress(t *testing.T) {
 }
 
 func TestACPConfirmedTurnOutlivesHarness(t *testing.T) {
+	for _, mode := range []string{"exit", "forced-stop"} {
+		t.Run(mode, func(t *testing.T) { testACPConfirmedTurnOutlivesHarness(t, mode) })
+	}
+}
+
+func testACPConfirmedTurnOutlivesHarness(t *testing.T, mode string) {
 	w, _, cwd := observationWorker(t)
 	srv, store := w.srv, w.store
 	identity, err := server.PrepareAppIdentityForRef("local", w.id, "local:"+w.id, store.TranscriptPath())
@@ -164,7 +172,12 @@ func TestACPConfirmedTurnOutlivesHarness(t *testing.T) {
 	if !readServerThread(t, srv).Thread.Evener.Capabilities.Send {
 		t.Fatal("live harness cannot send")
 	}
-	r, _, err := store.Begin("key", "final", []byte("final"))
+	input := []appwire.InputItem{{Type: "text", Text: "final"}}
+	payload, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := store.Begin("key", "final", payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +195,19 @@ func TestACPConfirmedTurnOutlivesHarness(t *testing.T) {
 	}
 	// Hold the confirmed result until the observer has handled process exit.
 	w.observeExit(w.child)
-	if err := os.WriteFile(filepath.Join(cwd, "exit"), nil, 0600); err != nil {
+	if mode == "forced-stop" {
+		stop := make(chan struct{})
+		run.stop = stop
+		if _, err := w.interrupt(w.ctx, appwire.TurnInterruptParams{ClientMutationID: "stop"}); err != nil {
+			t.Fatal(err)
+		}
+		late := make(chan acpclient.PromptResult, 1)
+		go func() {
+			<-w.child.Done()
+			late <- result
+		}()
+		result = w.awaitPrompt(late, stop, time.Millisecond)
+	} else if err := os.WriteFile(filepath.Join(cwd, "exit"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	w.wg.Wait()
@@ -200,5 +225,19 @@ func TestACPConfirmedTurnOutlivesHarness(t *testing.T) {
 	caps := read.Thread.Evener.Capabilities
 	if caps.Send || caps.Interrupt || !caps.WindowRead || read.Thread.Status.Type != appwire.ThreadStatusSystemError || read.Thread.Evener.Failure == nil {
 		t.Fatalf("exited harness: status=%s controls=%+v failure=%+v", read.Thread.Status.Type, caps, read.Thread.Evener.Failure)
+	}
+	if mode == "forced-stop" {
+		replay, err := w.start(appwire.TurnStartParams{ClientMutationID: "key", Input: input})
+		if err != nil || replay.Receipt.Disposition != appwire.MutationDispositionReplayed || replay.Turn.ID != run.id || replay.Turn.Status != appwire.TurnStatusCompleted {
+			t.Fatalf("replayed start: %+v, %v", replay, err)
+		}
+		interrupted, err := w.interrupt(w.ctx, appwire.TurnInterruptParams{ClientMutationID: "stop"})
+		if err != nil || interrupted.Receipt.Disposition != appwire.MutationDispositionReplayed || interrupted.Receipt.TurnID != run.id {
+			t.Fatalf("replayed Stop: %+v, %v", interrupted, err)
+		}
+		_, err = w.start(appwire.TurnStartParams{ClientMutationID: "fresh", Input: input})
+		if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeUnavailable {
+			t.Fatalf("fresh send after retirement: %v", err)
+		}
 	}
 }
