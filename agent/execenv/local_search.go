@@ -291,6 +291,13 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 	if err != nil {
 		return "", err
 	}
+	// One budget bounds the whole search across both the rg subprocess and the
+	// native directory walk. Best-effort disclosure helpers on the rg arm still
+	// check the caller's ctx so an expired search budget omits the note rather
+	// than failing a completed search.
+	timeout := e.effectiveGrepTimeout()
+	grepCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	ctxLines := grepContextLines(contextLines)
 	dir := resolveGrepDir(path, e.RootDir)
 
@@ -303,18 +310,18 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		// read-only). Its kernel wrapping is M3 defense-in-depth, not something to
 		// rely on here: correctness over speed for a sandboxed session. grepNative
 		// policy-checks the base itself and skips masked subtrees.
-		return sfs.grepNative(ctx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.ignoreMatcherCacheFor(), e.RootDir)
+		return sfs.grepNative(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.ignoreMatcherCacheFor(), e.RootDir)
 	}
 
 	// Targets ripgrep cannot bound never reach it (see grepTakesNativeArm);
 	// the native walk applies the pseudo-root skip and the per-file read cap.
 	if grepTakesNativeArm(dir) {
-		return e.grepNativeSkipping(ctx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
+		return e.grepNativeSkipping(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
 	}
 	rg, err := e.findExecutable("rg")
 	if err != nil {
 		// Fallback to native Go regex search when ripgrep is absent
-		return e.grepNativeSkipping(ctx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
+		return e.grepNativeSkipping(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
 	}
 
 	args := buildRipgrepArgsWithFilters(outputMode, caseInsensitive, globFilters, pattern, dir, ctxLines)
@@ -337,7 +344,7 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 	// with the same formatter the native arm's lines go through, so the result
 	// keeps ripgrep's own exclusion rules by construction (rgCapture).
 	capture := newRgCapture(dir, filesOnly, grepRetainedBytes)
-	res, err := e.execPreparedCommandStdout(ctx, e.commands().Argv(rg, args...), 10_000, e.RootDir, nil, capture)
+	res, err := e.execPreparedCommandStdout(grepCtx, e.commands().Argv(rg, args...), max(1, int(timeout.Milliseconds())), e.RootDir, nil, capture)
 	if err == nil {
 		// Keep the first maxResults lines. In content mode that counts context
 		// lines and "--" separators too, which is what the grep tool's
@@ -378,7 +385,7 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		// rg skips over-cap files by --max-filesize without a trace in its
 		// output, so the same omission note the native walk's finishWalk
 		// composes is composed here, from ripgrep's own views of the tree.
-		oversized, cerr := e.grepRgOversizeCount(ctx, rg, dir, globFilters)
+		oversized, cerr := e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
 		if cerr != nil {
 			if cancelErr := ctx.Err(); cancelErr != nil {
 				return "", cancelErr
@@ -402,7 +409,7 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		// A directory whose only matching files were over-cap was not
 		// searched to its end: the empty says so rather than reading as
 		// "genuinely no matches".
-		oversized, cerr := e.grepRgOversizeCount(ctx, rg, dir, globFilters)
+		oversized, cerr := e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
 		if cerr != nil {
 			if cancelErr := ctx.Err(); cancelErr != nil {
 				return "", cancelErr
@@ -417,7 +424,7 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		// ripgrep's ignore rules differ (it honors .ignore and global
 		// excludes, and needs a git repository for .gitignore), so a count
 		// from rg's listings would not read the same as the fallback's.
-		ignored, ierr := e.countNativeExcluded(ctx, dir, globFilters)
+		ignored, ierr := e.countNativeExcluded(grepCtx, dir, globFilters)
 		if ierr != nil {
 			if cancelErr := ctx.Err(); cancelErr != nil {
 				return "", cancelErr
@@ -491,7 +498,7 @@ func (e *LocalExecutionEnvironment) grepRgListFiles(ctx context.Context, rg, dir
 	}
 	args = append(args, "--", dir)
 	over := &oversizePathCounter{ctx: ctx, base: e.RootDir}
-	res, err := e.execPreparedCommandStdout(ctx, e.commands().Argv(rg, args...), 10_000, e.RootDir, nil, over)
+	res, err := e.execPreparedCommandStdout(ctx, e.commands().Argv(rg, args...), max(1, int(e.effectiveGrepTimeout().Milliseconds())), e.RootDir, nil, over)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return 0, cerr
