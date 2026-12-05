@@ -477,8 +477,8 @@ export function displayState(node: Pick<NavigationSessionSummary, "state" | "app
 // displayState presents as awaiting), or a restart. A finished turn (awaiting
 // with neither a question nor an awaited answer) is not attention: running
 // work reads as working instead. A warning shares the amber dot family only
-// when it also blocks on a question; otherwise running jobs remain what is
-// happening.
+// when it also blocks on a question or awaited answer; otherwise running jobs
+// remain what is happening.
 export function effectiveSessionState(session: NavigationSessionSummary): string {
   const presented = displayState(session);
   const tally = isTopLevelSession(session) ? subagentTallyToShow(session) : null;
@@ -487,7 +487,7 @@ export function effectiveSessionState(session: NavigationSessionSummary): string
     (presented === "awaiting" && (session.ask_pending === true || session.awaiting_answer === true)) ||
     session.approval_pending === true ||
     presented === "restartRequired" ||
-    (presented === "warning" && session.ask_pending === true);
+    (presented === "warning" && (session.ask_pending === true || session.awaiting_answer === true));
   if (attentionOutranksWork) return presented;
   if (session.state === "active" || (session.running_job_count ?? 0) > 0 || (tally?.running ?? 0) > 0) {
     return "active";

@@ -377,8 +377,8 @@ func TestAwaitAnswerRestoreBackwardWalk(t *testing.T) {
 	restored.Close()
 	restored2 := restoreAskSession(t, meta2, dir2)
 	requireAwaiting(t, restored2)
-	if got, want := restored2.pendingAnswerTurnIDs(), restored2.pendingReplayTurnIDs(); !slices.Equal(got, want) || len(got) == 0 {
-		t.Fatalf("pendingAnswerTurnIDs = %v, pendingReplayTurnIDs = %v; want a non-empty shared paused turn", got, want)
+	if got := restored2.pendingAnswerTurnIDs(); len(got) == 0 {
+		t.Fatalf("pendingAnswerTurnIDs = %v; want a non-empty paused turn", got)
 	}
 }
 
@@ -395,7 +395,7 @@ func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 	requireAwaiting(t, s)
-	if len(s.pendingReplayTurnIDs()) == 0 {
+	if len(s.pendingAnswerTurnIDs()) == 0 {
 		t.Fatalf("compaction dropped the paused turn identity")
 	}
 }
@@ -689,5 +689,150 @@ func TestAwaitAnswerSameRoundAskFencedAnswerClearsPause(t *testing.T) {
 		if !slices.Contains(answerTurn.AnswerToTurnIDs, want) {
 			t.Fatalf("AnswerToTurnIDs = %v, want paused turns including %q", answerTurn.AnswerToTurnIDs, want)
 		}
+	}
+}
+
+func TestAwaitAnswerDrainsNotificationQueuedDuringTurn(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	var calls atomic.Int32
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			calls.Add(1)
+			enqueueCompletedJobNotification(t, s, "job-mid-turn")
+			return agenttest.ToolCallResponse(rawCommunicateCall("await", awaitAnswerArgs))
+		},
+		func(llm.Request) llm.Response {
+			calls.Add(1)
+			return quietYieldResponse("quiet", `{"message":"checked finished job","next":"log_quietly_and_end_turn"}`)
+		},
+	)
+	s = newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("provider calls = %d, want 2 (send_and_await_answer turn + drained notification turn)", got)
+	}
+	if got := s.peekNotifications(); got != 0 {
+		t.Fatalf("pending notifications = %d, want 0 after drain loop ran notification", got)
+	}
+	requireAwaiting(t, s)
+}
+
+func TestAwaitAnswerRestorePreservesAcrossKindlessHumanNoteSteer(t *testing.T) {
+	t.Parallel()
+	s, dir := newAskStateSession(t, awaitAnswerCall("await"))
+	if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	// Record a legacy kindless human-note steer whose note origin lives only in
+	// the client-mutation journal, then persist it onto the transcript.
+	const noteID = "cm-legacy-note"
+	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "watch ingest"})
+		snapshot.Journal[noteID] = clientMutationRecord{
+			ClientMutationID:  req.ClientMutationID,
+			Method:            req.Method,
+			Payload:           req.Payload,
+			PayloadHash:       req.PayloadHash,
+			OperationState:    clientMutationOperationTerminal,
+			ExecutionState:    "incorporated",
+			ProjectionState:   appwire.MutationProjectionReflected,
+			AttemptGeneration: 1,
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed client mutation journal: %v", err)
+	}
+	steerTurn := schema.NewTurn(schema.TurnSteering, llm.User("watch ingest"))
+	steerTurn.SteeringSource = events.SteeringSourceUser
+	steerTurn.ClientMutationID = noteID
+	if rec := s.recordTurn(steerTurn, steerTurn); !rec.Recorded {
+		t.Fatalf("recordTurn legacy kindless note steer did not record")
+	}
+
+	meta := s.Meta()
+	s.Close()
+	restored := restoreAskSession(t, meta, dir)
+	requireAwaiting(t, restored)
+}
+
+func TestSetGoalPreservesUnparseableAskAwaitingState(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withAdapter(newFakeAdapter("openai")), withStateDir(t.TempDir()))
+	// Mirror a restored session whose trailing ask_user round failed to parse:
+	// state is SessionAwaiting, while both askPending and awaitingAnswer are empty.
+	s.mu.Lock()
+	s.state = SessionAwaiting
+	s.mu.Unlock()
+
+	if _, err := s.SetGoal(tripwireCtx(t), "continue migrating"); err != nil {
+		t.Fatalf("SetGoal: %v", err)
+	}
+	if got := s.State(); got != SessionAwaiting {
+		t.Fatalf("state = %q after SetGoal on an unparseable ask round, want %q", got, SessionAwaiting)
+	}
+}
+
+func TestAwaitAnswerPromptUsesCustomResultToolName(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{
+		ResultToolName: "submit_report",
+		StateDir:       t.TempDir(),
+		testOnly: testConfig{
+			skipGitSnapshot: true,
+			noSyncJobStore:  true,
+		},
+	}))
+	prompt := stripToolInventory(s.cachedSystemPrompt)
+	mentions := toolMentionCounts(prompt, map[string]bool{
+		"communicate":   true,
+		"submit_report": true,
+	})
+	if mentions["communicate"] != 0 {
+		t.Fatalf("assembled prompt with custom ResultToolName named unregistered `communicate` %d time(s)", mentions["communicate"])
+	}
+	if mentions["submit_report"] == 0 {
+		t.Fatalf("assembled prompt did not name custom result tool `submit_report`")
+	}
+}
+
+func TestAwaitAnswerRetiredEndTurnErrorOmitsAwaitAnswerWhenUnavailable(t *testing.T) {
+	t.Parallel()
+	childCfg := SessionConfig{}
+	childCfg.spawn.depth = 1
+	childCfg.spawn.parentSessionID = "parent-session"
+
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(rawCommunicateCall("legacy", `{"message":"done","end_turn":true}`))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(rawCommunicateCall("fixed", `{"message":"done","next":"send_and_end_turn"}`))
+		},
+	)
+	s := newSession(t, withAdapter(adapter), withConfig(childCfg))
+	if _, err := s.ProcessInput(tripwireCtx(t), "go", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	// Pre-validation repair path (retiredResultToolShapeError) must not suggest
+	// send_and_await_answer on a session that refuses it.
+	res := communicateToolResult(t, s, "legacy")
+	if !res.IsError {
+		t.Fatalf("retired end_turn call succeeded unexpectedly: %s", res.Content)
+	}
+	if strings.Contains(fmt.Sprint(res.Content), schema.CommunicateNextSendAndAwaitAnswer) {
+		t.Fatalf("pre-validation error on subagent suggested unavailable %q: %s", schema.CommunicateNextSendAndAwaitAnswer, res.Content)
+	}
+	// Direct registry Exec path must likewise omit send_and_await_answer.
+	execRes := s.reg.ExecuteCall(tripwireCtx(t), execenv.NewLocalExecutionEnvironment(t.TempDir()), rawCommunicateCall("legacy-exec", `{"message":"done","end_turn":true}`))
+	if !execRes.IsError {
+		t.Fatalf("direct retired end_turn call succeeded unexpectedly: %s", execRes.Output)
+	}
+	if strings.Contains(execRes.Output, schema.CommunicateNextSendAndAwaitAnswer) {
+		t.Fatalf("exec error on subagent suggested unavailable %q: %s", schema.CommunicateNextSendAndAwaitAnswer, execRes.Output)
 	}
 }

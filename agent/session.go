@@ -3258,11 +3258,15 @@ func (s *Session) AwaitingAnswer() bool {
 	return s.awaitingAnswer
 }
 
-// hasAwaitingAnswer samples the awaiting-answer marker under mu.
-func (s *Session) hasAwaitingAnswer() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.awaitingAnswer
+// applyAwaitingAnswerLocked sets or clears the awaiting-answer pause; the
+// caller holds mu.
+func (s *Session) applyAwaitingAnswerLocked(awaiting bool, turnID string) {
+	if awaiting {
+		s.awaitingAnswer = true
+		s.awaitingAnswerTurnID = turnID
+		return
+	}
+	s.clearAwaitingAnswerLocked()
 }
 
 // clearAwaitingAnswerLocked drops the awaiting-answer pause; the caller holds
@@ -3544,12 +3548,12 @@ func (s *Session) communicateContractLine() string {
 	if name == "" {
 		return ""
 	}
+	awaitClause := ""
 	if s.canAwaitAnswer() {
-		return fmt.Sprintf(`%s uses required "message" and optional "next" (%q default, %q to stop and wait on your partner's answer, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
-			name, schema.CommunicateNextSendAndEndTurn, schema.CommunicateNextSendAndAwaitAnswer, schema.CommunicateNextSendAndContinue, schema.CommunicateNextLogQuietlyAndEndTurn)
+		awaitClause = fmt.Sprintf(`, %q to stop and wait on your partner's answer`, schema.CommunicateNextSendAndAwaitAnswer)
 	}
-	return fmt.Sprintf(`%s uses required "message" and optional "next" (%q default, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
-		name, schema.CommunicateNextSendAndEndTurn, schema.CommunicateNextSendAndContinue, schema.CommunicateNextLogQuietlyAndEndTurn)
+	return fmt.Sprintf(`%s uses required "message" and optional "next" (%q default%s, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
+		name, schema.CommunicateNextSendAndEndTurn, awaitClause, schema.CommunicateNextSendAndContinue, schema.CommunicateNextLogQuietlyAndEndTurn)
 }
 
 // appendEnvironmentContext can persist recovery context without publishing a

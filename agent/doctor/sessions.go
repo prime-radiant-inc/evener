@@ -444,10 +444,7 @@ func communicateResultEndTurn(paired pairedToolResult) (endTurn *bool, recorded 
 		switch strings.TrimSpace(legacy.Next) {
 		case schema.CommunicateNextLogQuietlyAndEndTurn:
 			return nil, true
-		case schema.CommunicateNextSendAndEndTurn:
-			v := true
-			legacy.EndTurn = &v
-		case schema.CommunicateNextSendAndAwaitAnswer:
+		case schema.CommunicateNextSendAndEndTurn, schema.CommunicateNextSendAndAwaitAnswer:
 			v := true
 			legacy.EndTurn = &v
 		case schema.CommunicateNextSendAndContinue:

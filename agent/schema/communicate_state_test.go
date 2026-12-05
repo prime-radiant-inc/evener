@@ -159,28 +159,6 @@ func TestCommunicateArgsOutcome(t *testing.T) {
 	}
 }
 
-func TestCommunicateArgsAwaitAnswer(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		raw  string
-		want bool
-	}{
-		{name: "empty", raw: ``, want: false},
-		{name: "malformed", raw: `{not json`, want: false},
-		{name: "omitted", raw: `{"message":"hi"}`, want: false},
-		{name: "send_and_end_turn", raw: `{"message":"hi","next":"send_and_end_turn"}`, want: false},
-		{name: "send_and_continue", raw: `{"message":"hi","next":"send_and_continue"}`, want: false},
-		{name: "log_quietly_and_end_turn", raw: `{"message":"waiting","next":"log_quietly_and_end_turn"}`, want: false},
-		{name: "send_and_await_answer", raw: `{"message":"Which db?","next":"send_and_await_answer"}`, want: true},
-		{name: "padded_send_and_await_answer", raw: `{"message":"Which db?","next":" send_and_await_answer "}`, want: true},
-	} {
-		if got := CommunicateArgsAwaitAnswer(json.RawMessage(tc.raw)); got != tc.want {
-			t.Errorf("%s: CommunicateArgsAwaitAnswer = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestCommunicateToolStateIsAwaitAnswer(t *testing.T) {
 	t.Parallel()
 	tr := true

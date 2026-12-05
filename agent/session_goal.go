@@ -67,10 +67,10 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	pendingAsk := len(s.askPending) > 0
 	// An explicit objective is the partner's direction: it answers a
 	// send_and_await_answer pause, so clear that marker and the state it
-	// published.
-	// A genuinely pending question keeps the pause; otherwise the objective
-	// answers it.
-	if !pendingAsk {
+	// published. A pending ask_user question (including an unparseable
+	// restored ask round resting SessionAwaiting without awaitingAnswer)
+	// stays untouched.
+	if !pendingAsk && s.awaitingAnswer {
 		s.clearAwaitingAnswerLocked()
 		if s.state == SessionAwaiting {
 			s.setStateIfOpenLocked(SessionIdle)

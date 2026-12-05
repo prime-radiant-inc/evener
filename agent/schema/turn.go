@@ -3,6 +3,7 @@ package schema
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,12 +36,9 @@ var CommunicateNextValues = []string{
 // CommunicateNextValuesWithAwaitAnswer lists every valid next value for a
 // session with a human partner to ask: the base values plus
 // send_and_await_answer, which ends the turn flagged for their answer.
-var CommunicateNextValuesWithAwaitAnswer = []string{
-	CommunicateNextSendAndEndTurn,
-	CommunicateNextSendAndAwaitAnswer,
-	CommunicateNextSendAndContinue,
-	CommunicateNextLogQuietlyAndEndTurn,
-}
+var CommunicateNextValuesWithAwaitAnswer = slices.Insert(
+	slices.Clone(CommunicateNextValues), 1, CommunicateNextSendAndAwaitAnswer,
+)
 
 // CommunicateArgsOutcome classifies a communicate tool call's arguments,
 // resolving next (defaulting omitted/empty to send_and_end_turn) and
@@ -73,21 +71,6 @@ func CommunicateArgsOutcome(raw json.RawMessage) (endTurn, quiet, ok bool) {
 	default:
 		return false, false, true
 	}
-}
-
-// CommunicateArgsAwaitAnswer reports whether a communicate tool call's
-// arguments asked the session to wait for a free-form human answer.
-func CommunicateArgsAwaitAnswer(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	var args struct {
-		Next string `json:"next"`
-	}
-	if json.Unmarshal(raw, &args) != nil {
-		return false
-	}
-	return strings.TrimSpace(args.Next) == CommunicateNextSendAndAwaitAnswer
 }
 
 // CommunicateToolState records the tool verdict independently of display output.

@@ -243,7 +243,8 @@ func (s *Session) pendingAskTurnIDsLocked() []string {
 	return ids
 }
 
-// pendingAnswerTurnIDs lists every turn a user reply answers: the pending ask
+// pendingAnswerTurnIDs lists every turn a user reply answers (and every turn
+// replay or compaction must preserve an answering link for): the pending ask
 // questions plus the turn whose communicate(next="send_and_await_answer")
 // reply paused the session.
 func (s *Session) pendingAnswerTurnIDs() []string {
@@ -251,12 +252,6 @@ func (s *Session) pendingAnswerTurnIDs() []string {
 	defer s.mu.Unlock()
 	ids := s.pendingAskTurnIDsLocked()
 	return appendAnswerTurnIDs(ids, s.awaitingAnswerTurnID)
-}
-
-// pendingReplayTurnIDs is the identity set a replay or compaction must keep a
-// turn-identifying link for: an answer may resolve either kind of pause.
-func (s *Session) pendingReplayTurnIDs() []string {
-	return s.pendingAnswerTurnIDs()
 }
 
 // awaitingAnswerTurnIDValue samples the paused turn identity under mu, for
@@ -769,10 +764,15 @@ func deriveRestoredState(history []schema.Turn, divergenceTurn int, origins map[
 //   - Everything else, including a recorded turn failure, is bookkeeping: a
 //     failed wake leaves the session waiting on the partner, so the scan keeps
 //     going to the pause it rested on.
-func deriveRestoredAwaitingAnswer(history []schema.Turn, resultToolName string) (bool, string) {
+func deriveRestoredAwaitingAnswer(history []schema.Turn, resultToolName string, divergenceTurn int, origins map[string]steeringOrigin) (bool, string) {
+	boundaryStart := steeringOriginBoundary(divergenceTurn, len(history))
 	for i := range slices.Backward(history) {
 		turn := history[i]
-		if turnResolvesAskBoundary(turn, nil) {
+		turnOrigins := origins
+		if i < boundaryStart {
+			turnOrigins = nil
+		}
+		if turnResolvesAskBoundary(turn, turnOrigins) {
 			return false, ""
 		}
 		switch turn.Kind {

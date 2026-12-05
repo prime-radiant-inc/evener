@@ -880,17 +880,18 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// priority decision over their results. Notification work is consulted only
 		// at its ladder rung and only for a non-notification, non-awaiting turn.
 		//
-		// awaiting reflects the boundary state the turn that just ran left behind
-		// (spec §5.3's drain-ladder gate). A steering-carrier entry whose steer does
-		// not answer the ask (a human-note update, steeringCarrierClaimAnswersAsk)
-		// skips the entry clear of askPending, so a round that merely acknowledges
-		// the note leaves askPending nonzero while deliverIfCommunicated settles it
-		// SessionIdle at this capture point. State alone would then read as not
-		// awaiting while ask1 sits unanswered, so askPendingCount() > 0 is checked
-		// alongside it; awaitingOrHasPendingAsk samples both under one lock so a
+		// awaiting reflects the ask_user boundary state the turn that just ran
+		// left behind (spec §5.3's drain-ladder gate), while awaitingAnswer
+		// tracks a communicate(next="send_and_await_answer") pause that holds
+		// goals without blocking notifications. A steering-carrier entry whose
+		// steer does not answer the ask (a human-note update,
+		// steeringCarrierClaimAnswersAsk) skips the entry clear of askPending,
+		// so a round that merely acknowledges the note leaves askPending nonzero
+		// while deliverIfCommunicated settles it SessionIdle at this capture
+		// point. awaitingDrainGates samples both gates under one lock so a
 		// concurrent state transition or askPending mutation can't land between
-		// the two reads.
-		awaiting := s.awaitingOrHasPendingAsk()
+		// them.
+		awaiting, awaitingAnswer := s.awaitingDrainGates()
 		var queued queuedInput
 		// The pop is durable and the turn it feeds runs on the next
 		// iteration, past the gate at the top of this loop. Refuse before
@@ -965,7 +966,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			QueuedCommands:       len(queued.CommandNames),
 			NotificationsPending: notificationsPending,
 			Awaiting:             awaiting,
-			AwaitingAnswer:       s.hasAwaitingAnswer(),
+			AwaitingAnswer:       awaitingAnswer,
 			QueuedCarrier:        queued.SteeringCarrier,
 			SteeringParked:       s.steeringParkedNow(),
 			HookStoppedInput:     hookStoppedInput,
@@ -1040,7 +1041,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// the continuation's acceptance drains steering, and the parked steer
 		// belongs to the carrier the next external wake runs; the goal is
 		// untouched in the store and the settle after that carrier kicks it.
-		if !awaiting && !s.hasAwaitingAnswer() && haveDeferredCont && !hookStoppedInput && !s.steeringParkedNow() {
+		if !awaiting && !awaitingAnswer && haveDeferredCont && !hookStoppedInput && !s.steeringParkedNow() {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the

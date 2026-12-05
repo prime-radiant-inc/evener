@@ -1711,7 +1711,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	restoredState, restoredAskPending, isAskRound := deriveRestoredState(s.history, divergenceTurn, steeringProvenance)
 	// Only a turn that accepted send_and_await_answer (and no later reply)
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(s.history, s.resultToolName())
+	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(s.history, s.resultToolName(), divergenceTurn, steeringProvenance)
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}
@@ -1725,12 +1725,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// replacement of askPending routed through the one helper that
 	// maintains the invariant, restore included.
 	s.setAskPendingLocked(restoredAskPending)
-	if awaitingAnswer {
-		s.awaitingAnswer = true
-		s.awaitingAnswerTurnID = awaitingAnswerTurnID
-	} else {
-		s.clearAwaitingAnswerLocked()
-	}
+	s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
 	s.mu.Unlock()
 	s.emitSessionStartEnvelope(events.SessionStartData{
 		Profile:           profile.ID(),

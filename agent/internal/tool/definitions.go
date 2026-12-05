@@ -881,6 +881,22 @@ func WithCommunicateDelegateUpdates(def llm.ToolDefinition) llm.ToolDefinition {
 	return def
 }
 
+// SchemaEnumContains reports whether a JSON-schema enum property (whether
+// typed as []string in Go or []any after a JSON round-trip) contains target.
+func SchemaEnumContains(raw any, target string) bool {
+	switch enum := raw.(type) {
+	case []string:
+		return slices.Contains(enum, target)
+	case []any:
+		for _, v := range enum {
+			if s, ok := v.(string); ok && s == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // WithCommunicateAwaitAnswer returns a copy of a communicate definition for a
 // session with a human partner to ask, adding send_and_await_answer: it ends
 // the turn flagged for the partner's answer instead of finishing the work. The
@@ -889,7 +905,7 @@ func WithCommunicateAwaitAnswer(def llm.ToolDefinition) llm.ToolDefinition {
 	params := CloneSchemaMap(def.Parameters)
 	props, _ := params["properties"].(map[string]any)
 	if nextProp, ok := props["next"].(map[string]any); ok {
-		if enum, _ := nextProp["enum"].([]string); slices.Contains(enum, schema.CommunicateNextSendAndAwaitAnswer) {
+		if SchemaEnumContains(nextProp["enum"], schema.CommunicateNextSendAndAwaitAnswer) {
 			return def
 		}
 		nextProp["enum"] = slices.Clone(schema.CommunicateNextValuesWithAwaitAnswer)

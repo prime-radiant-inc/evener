@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -1691,5 +1692,22 @@ func TestWithCommunicateAwaitAnswerExposesFourthNextValue(t *testing.T) {
 	delegate := WithCommunicateDelegateUpdates(base)
 	if slices.Contains(delegate.Parameters["properties"].(map[string]any)["next"].(map[string]any)["enum"].([]string), CommunicateNextSendAndAwaitAnswer) {
 		t.Errorf("delegate definition exposes %q", CommunicateNextSendAndAwaitAnswer)
+	}
+
+	// JSON round-trip turns enum from []string into []any (as profile overrides
+	// do); re-applying WithCommunicateAwaitAnswer must still be idempotent.
+	rawParams, err := json.Marshal(adapted.Parameters)
+	if err != nil {
+		t.Fatalf("marshal adapted parameters: %v", err)
+	}
+	var roundTripped map[string]any
+	if err := json.Unmarshal(rawParams, &roundTripped); err != nil {
+		t.Fatalf("unmarshal adapted parameters: %v", err)
+	}
+	reloaded := adapted
+	reloaded.Parameters = roundTripped
+	again := WithCommunicateAwaitAnswer(reloaded)
+	if again.Description != adapted.Description {
+		t.Errorf("WithCommunicateAwaitAnswer duplicated description after JSON round-trip:\n got: %q\nwant: %q", again.Description, adapted.Description)
 	}
 }

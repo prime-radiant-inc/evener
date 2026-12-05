@@ -80,7 +80,11 @@ func askResolutionTurnIDs(resolution *schema.AskResolution, exclude string) []st
 func (s *Session) setClientMutationAskEvidence(turn *schema.Turn, id, exclude string) {
 	turn.AskResolution = s.clientMutationAskResolution(id)
 	if turn.AskResolution != nil {
-		turn.AnswerToTurnIDs = appendAnswerTurnIDs(askResolutionTurnIDs(turn.AskResolution, exclude), s.awaitingAnswerTurnIDValue())
+		ids := askResolutionTurnIDs(turn.AskResolution, exclude)
+		if awaitID := s.awaitingAnswerTurnIDValue(); awaitID != "" && awaitID != exclude {
+			ids = appendAnswerTurnIDs(ids, awaitID)
+		}
+		turn.AnswerToTurnIDs = ids
 	} else {
 		turn.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
 	}

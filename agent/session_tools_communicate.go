@@ -101,8 +101,12 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			if err := deps.abort(ctx); err != nil {
 				return nil, err
 			}
+			canAwaitAnswer := deps.canAwaitAnswer != nil && deps.canAwaitAnswer()
 			if _, hasLegacy := args["end_turn"]; hasLegacy {
-				return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_await_answer", "send_and_continue", or "log_quietly_and_end_turn")`)
+				if canAwaitAnswer {
+					return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_await_answer", "send_and_continue", or "log_quietly_and_end_turn")`)
+				}
+				return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_continue", or "log_quietly_and_end_turn")`)
 			}
 			next := tool.CommunicateNextSendAndEndTurn
 			if rawNext, ok := args["next"]; ok && rawNext != nil {
@@ -115,7 +119,6 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 					next = s
 				}
 			}
-			canAwaitAnswer := deps.canAwaitAnswer != nil && deps.canAwaitAnswer()
 			if next == tool.CommunicateNextSendAndAwaitAnswer && !canAwaitAnswer {
 				return nil, errors.New(`communicate with next="send_and_await_answer" needs a human partner to answer; this session has none`)
 			}
@@ -236,12 +239,8 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 						capturedOutput = json.RawMessage(`null`)
 					}
 				}
-				if awaitAnswer {
-					if deps.setCommunicateTerminalAwaitAnswer != nil {
-						accepted = deps.setCommunicateTerminalAwaitAnswer(ctx, message, resultText, structuredText, capturedOutput, true)
-					} else if deps.setCommunicateTerminal != nil {
-						accepted = deps.setCommunicateTerminal(ctx, message, resultText, structuredText, capturedOutput)
-					}
+				if deps.setCommunicateTerminalAwaitAnswer != nil {
+					accepted = deps.setCommunicateTerminalAwaitAnswer(ctx, message, resultText, structuredText, capturedOutput, awaitAnswer)
 				} else if deps.setCommunicateTerminal != nil {
 					accepted = deps.setCommunicateTerminal(ctx, message, resultText, structuredText, capturedOutput)
 				}
