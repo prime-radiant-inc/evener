@@ -314,13 +314,14 @@ func isHexPair(name string) bool {
 	return true
 }
 
-// copyTree recursively copies src to dst (files, dirs, and symlink targets as
-// regular files), creating directories as needed and overwriting existing files.
-// Every entry named .git is skipped, and a symlink reaching Git metadata is
-// refused: those bytes must never enter a published plugin tree (#4768). The
-// opened descriptor is what gets copied, so a retarget cannot substitute Git
-// metadata. A named pipe or other non-regular entry fails the copy rather than
-// blocking on its open (#4847).
+// copyTree recursively copies src to dst, creating directories as needed and
+// overwriting existing files. A symlink to a file is copied as that file's
+// bytes; a symlink to a directory is recreated as the same link
+// (copyDirectoryLink). Every entry named .git is skipped, and a symlink
+// reaching Git metadata is refused: those bytes must never enter a published
+// plugin tree (#4768). The opened descriptor is what gets copied, so a
+// retarget cannot substitute Git metadata. A named pipe or other non-regular
+// entry fails the copy rather than blocking on its open (#4847).
 func copyTree(src, dst string) error {
 	info, err := sourceStat(src)
 	if err != nil {
@@ -352,6 +353,11 @@ func copyTree(src, dst string) error {
 		}
 		var in *os.File
 		if fi.Mode()&os.ModeSymlink != 0 {
+			// The walk root is the selected source itself, never a link to
+			// publish: only a link below it is kept as a link.
+			if linked, statErr := os.Stat(path); statErr == nil && linked.IsDir() && path != src {
+				return copyDirectoryLink(src, path, target)
+			}
 			in, err = openPluginSourceLink(src, path)
 		} else {
 			in, err = openRegularNoBlock(path)
@@ -362,6 +368,32 @@ func copyTree(src, dst string) error {
 		defer func() { _ = in.Close() }()
 		return copyOpenedFile(in, target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm())
 	})
+}
+
+// copyDirectoryLink recreates the source link at path, which names a
+// directory, as a link with the same target at dst. A cloned source publishes
+// such a link as it is, and so does a copy: the directory behind it is neither
+// walked nor duplicated, and a relative target resolves from the link's place
+// in the published tree. A target reaching Git metadata, by its text or by
+// where it resolves, is refused before anything is created, as for a
+// companion-file link. The text checked is the text written, so a retarget
+// after the check cannot publish a link nothing checked.
+func copyDirectoryLink(root, path, dst string) error {
+	text, err := os.Readlink(path)
+	if err != nil {
+		return err
+	}
+	named := text
+	if !filepath.IsAbs(named) {
+		named = filepath.Join(filepath.Dir(path), named)
+	}
+	if targetTouchesGit(root, named) {
+		return gitSymlinkError(root, path)
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && targetTouchesGit(resolvedOrSelf(root), resolved) {
+		return gitSymlinkError(root, path)
+	}
+	return os.Symlink(text, dst)
 }
 
 func gitSymlinkError(src, path string) error {

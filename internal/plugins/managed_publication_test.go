@@ -91,6 +91,95 @@ func TestManagedInstallRefusesCompanionLinkToGitConfig(t *testing.T) {
 	}
 }
 
+// TestCopyTreeKeepsDirectoryLinksAsLinks pins the copy of a source link that
+// names a directory: it is recreated with the source link's own target, the
+// way a cloned source publishes it, and a directory link reaching Git metadata
+// is still refused before anything is created for it.
+func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
+	src := t.TempDir()
+	writeTestFile(t, filepath.Join(src, "skills", "gmail", "SKILL.md"), "gmail skill")
+	if err := os.MkdirAll(filepath.Join(src, ".agents", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../skills/gmail", filepath.Join(src, ".agents", "skills", "gmail")); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "published")
+	if err := copyTree(src, dst); err != nil {
+		t.Fatalf("a source link to a directory failed the copy: %v", err)
+	}
+	link := filepath.Join(dst, ".agents", "skills", "gmail")
+	if target, err := os.Readlink(link); err != nil || target != "../../skills/gmail" {
+		t.Fatalf("copied directory link target = %q, %v; want the source link's own target", target, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(link, "SKILL.md")); err != nil || string(got) != "gmail skill" {
+		t.Fatalf("content through the copied directory link = %q, %v", got, err)
+	}
+
+	alias := t.TempDir()
+	writeTestFile(t, filepath.Join(alias, ".git", "config"), "token")
+	if err := os.Symlink(".git", filepath.Join(alias, "meta")); err != nil {
+		t.Fatal(err)
+	}
+	refused := filepath.Join(t.TempDir(), "refused")
+	if err := copyTree(alias, refused); err == nil {
+		t.Fatal("a source directory link reaching .git was copied")
+	}
+	if _, err := os.Lstat(filepath.Join(refused, "meta")); !os.IsNotExist(err) {
+		t.Fatalf("the refused directory link was created: %v", err)
+	}
+
+	// A source root that is itself a link to a directory is never republished
+	// as a link: only links below the root are kept as links.
+	rootLink := filepath.Join(t.TempDir(), "plugin")
+	if err := os.Symlink(src, rootLink); err != nil {
+		t.Fatal(err)
+	}
+	rootDst := filepath.Join(t.TempDir(), "published")
+	_ = copyTree(rootLink, rootDst)
+	if info, err := os.Lstat(rootDst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("a source root that is a link was published as a link")
+	}
+}
+
+// TestManagedInstallPublishesDirectoryLinkFromRelativeSource runs the real
+// marketplace clone, materializer and publication path over a relative source
+// whose checkout carries a link to a directory beside the content it names.
+// The install must succeed and publish the link alongside that content.
+func TestManagedInstallPublishesDirectoryLinkFromRelativeSource(t *testing.T) {
+	skipWithoutGit(t)
+	marketRepo := filepath.Join(t.TempDir(), "market")
+	writePlugin(t, marketRepo, "widget", map[string]string{
+		"skills/gmail/SKILL.md": "---\nname: gmail\ndescription: Reads mail.\n---\nRead the inbox.\n",
+	})
+	if err := os.MkdirAll(filepath.Join(marketRepo, ".agents", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../skills/gmail", filepath.Join(marketRepo, ".agents", "skills", "gmail")); err != nil {
+		t.Fatal(err)
+	}
+	writeSourceCatalog(t, marketRepo, "widget", `"./"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+
+	entry, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("a relative source carrying a directory link failed to install: %v", err)
+	}
+	link := filepath.Join(entry.InstallPath, ".agents", "skills", "gmail")
+	if target, err := os.Readlink(link); err != nil || target != "../../skills/gmail" {
+		t.Fatalf("published directory link target = %q, %v", target, err)
+	}
+	linked, err := os.ReadFile(filepath.Join(link, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("reading through the published directory link: %v", err)
+	}
+	direct, err := os.ReadFile(filepath.Join(entry.InstallPath, "skills", "gmail", "SKILL.md"))
+	if err != nil || !bytes.Equal(linked, direct) {
+		t.Fatalf("the published link does not name the published skill: %q vs %q, %v", linked, direct, err)
+	}
+}
+
 func TestCopiedSourceAllowsOrdinaryLinkUnderGitNamespace(t *testing.T) {
 	src := filepath.Join(t.TempDir(), ".git", "acme", "revision")
 	writeTestFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
