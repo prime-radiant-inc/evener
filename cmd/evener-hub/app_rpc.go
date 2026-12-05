@@ -1565,6 +1565,7 @@ func registerThreadHandlers(
 		operations.navigation, operations.resolve = owners[0].navigation, owners[0].resolve
 	}
 
+	registerHTMLDebugBrowser(server, operations.htmlDebug)
 	readThread := operations.Read
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, readThread)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadMetadataRead, operations.readMetadata)
