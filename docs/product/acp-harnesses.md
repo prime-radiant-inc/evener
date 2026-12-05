@@ -19,6 +19,8 @@ On Linux, Settings checks the host’s glibc loader and version before offering 
 
 **Check connection** opens an ACP session without sending a model prompt. A successful check proves the adapter can open a session; it does not prove the account can run a model. If the vendor requires sign-in, follow its instructions on the selected host under the account that runs the harness. For a Settings installation, the displayed shell command runs its private login tool with its companion programs on `PATH`. For an external installation, Settings resolves the login tool and its companions on the host service’s `PATH`. If the login tool is missing or the operator configured a manual override, Settings leaves the command to the operator. Evener does not collect the vendor’s credentials.
 
+While Settings is open, the host checks that the files recorded for a private installation are still present. If a dependency disappears, Settings names the component that needs manual repair. After you restore the missing file, the host verifies the installation before clearing the warning.
+
 **Stop offering** removes a Settings-managed selection from New Session. It leaves installed files, running sessions and saved history alone. A stopped session may need the selection enabled again before it can resume.
 
 ## Register a harness manually
@@ -150,6 +152,10 @@ Foreign threads support text turns, observed text and tool activity, Stop, and p
 On the phone, Stop takes the place of Send while the harness is working and the draft is empty. Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If the harness will not stop, the worker retires it and records that the outcome is unknown. After the worker exits, `evener/mutation/status` can still return receipts for accepted sends and Stops without starting the harness.
 
 If the owner cannot save the end of a turn, it shuts down the harness and keeps serving the saved thread. It returns receipts for earlier turns from the saved journal. It withholds receipts for the uncertain turn and never resends its prompt. The same applies when the owner cannot save a turn's admission before dispatch: the harness is retired, the prompt never reaches it, earlier receipts stay readable, and the uncertain send is withheld.
+
+If the journal write fails while handling Stop, the owner shuts down the harness. Earlier turns and their receipts stay readable; the owner withholds the uncertain turn and Stop receipts.
+
+If the owner exits after saving a send but before recording its text in history, the saved receipt stays pending. The client keeps its copy. Reopening the store restores the text from the journal, and retrying the same mutation ID does not dispatch another prompt.
 
 Long assistant replies are saved in segments. Tool fields larger than 256 KiB are shown as previews or marked as omitted; the harness still receives its original inputs and results. Once a completed tool is saved, it no longer counts against the buffer. If an unfinished tool holds up history, the worker can retain up to 128 tool calls and 384 rows while it waits. Crossing either limit interrupts the harness and preserves the history already written.
 
