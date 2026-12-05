@@ -204,8 +204,18 @@ removed, the reader can choose another destination after the saved hub list load
 
 The update from the WebKit-based iPhone app starts with fresh Swift stores for
 pairings, drafts, pending input and incoming shares. It leaves the previous
-client’s local records in place. Testers can finish or copy unsent work before
-updating, then pair the same hub to access its recorded sessions.
+client’s local records in place. Before updating, reconnect the previous app
+and confirm queued messages in the hub transcript or daemon queue. A
+delivery-uncertain message may have reached the hub. Check there before
+resending. Save any remaining draft text, attachments and pending shares, then
+pair the same hub in the Swift app to access its recorded sessions.
+
+After an automatic update, testers who need the previous app’s local queue can
+open Evener in TestFlight and use **Previous Builds** to install the WebKit
+build over the Swift build while it remains available. Keep Evener installed
+through both updates so its app container stays on the phone. Open the same hub
+in the previous build to inspect the messages and attachments, then return to
+the current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
 
 ## Android development client
 
