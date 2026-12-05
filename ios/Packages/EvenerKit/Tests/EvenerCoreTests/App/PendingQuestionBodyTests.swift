@@ -29,7 +29,14 @@ import Testing
         outline.argumentsJson = ""
         outline.bodyOmitted = true
         let shell = Kit.item(turn, 4) { $0.type = "commandExecution"; $0.toolName = "shell"; $0.bodyOmitted = true }
-        var history = Kit.read([Kit.turn(turn, 8, [past, reply, outline, intact, shell])], authoritative: true)
+        let instruction = Kit.item("next", 5) {
+            $0.type = "userMessage"
+            $0.authorship = TranscriptAuthorship(author: TranscriptAuthor(kind: .agent, sessionRef: "local:parent"))
+        }
+        var history = Kit.read([
+            Kit.turn(turn, 8, [past, reply, outline, intact, shell]),
+            Kit.turn("next", 9, [instruction]),
+        ], authoritative: true)
         history.thread.evener.ref = ref
         history.thread.evener.askPending = true
         history.thread.status = ThreadStatus(type: "awaiting")

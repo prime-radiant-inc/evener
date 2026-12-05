@@ -102,8 +102,10 @@ private func askItem(_ id: String, _ turnId: String, callId: String?, arguments:
     return ask
 }
 
-private func userMessage(_ id: String, _ turnId: String) -> ItemModel {
-    item(id, turnId, type: ThreadItemTypeValue.userMessage)
+private func userMessage(_ id: String, _ turnId: String, authorship: TranscriptAuthorship? = nil) -> ItemModel {
+    var message = item(id, turnId, type: ThreadItemTypeValue.userMessage)
+    message.authorship = authorship
+    return message
 }
 
 private func steering(_ id: String, _ turnId: String, kind: String? = nil, source: String? = nil) -> ItemModel {
@@ -172,19 +174,29 @@ struct LiveAskQuestionsTests {
     }
 
     @Test func resolutionItemsCloseEverythingBeforeThem() {
-        for resolver in [userMessage("r", "t1"), steering("r", "t1", kind: SteeringKind.interrupted.rawValue), steering("r", "t1", source: AskUserValue.userSource)] {
+        for resolver in [
+            userMessage("r", "t1"),
+            userMessage("r", "t1", authorship: TranscriptAuthorship(author: TranscriptAuthor(kind: .human))),
+            userMessage("r", "t1", authorship: TranscriptAuthorship(author: TranscriptAuthor(kind: .unknown), inherited: true)),
+            steering("r", "t1", kind: SteeringKind.interrupted.rawValue),
+            steering("r", "t1", source: AskUserValue.userSource),
+        ] {
             let live = AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: "c1"), resolver])]))
             #expect(live.isEmpty)
         }
     }
 
-    @Test func nonResolvingSteersLeaveTheAskLive() {
-        for steer in [
-            steering("s", "t1", kind: SteeringKind.interruptedSalvage.rawValue),
-            steering("s", "t1", kind: SteeringKind.humanNote.rawValue, source: AskUserValue.userSource),
-            steering("s", "t1", kind: SteeringKind.notification.rawValue),
+    @Test func agentInstructionsAndNonResolvingSteersLeaveTheAskLive() {
+        let agent = TranscriptAuthor(kind: .agent, sessionRef: "local:parent")
+        for instruction in [
+            userMessage("u", "t2", authorship: TranscriptAuthorship(author: agent)),
+            userMessage("u", "t2", authorship: TranscriptAuthorship(author: agent, inherited: true)),
+            steering("s", "t2", source: "parent"),
+            steering("s", "t2", kind: SteeringKind.interruptedSalvage.rawValue),
+            steering("s", "t2", kind: SteeringKind.humanNote.rawValue, source: AskUserValue.userSource),
+            steering("s", "t2", kind: SteeringKind.notification.rawValue),
         ] {
-            let live = AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: "c1"), steer])]))
+            let live = AskQuestions.live(in: thread([("t1", [askItem("a1", "t1", callId: "c1")]), ("t2", [instruction])]))
             #expect(live.map(\.key) == [askID("c1")])
         }
     }

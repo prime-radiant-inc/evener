@@ -163,10 +163,10 @@ public enum AskQuestions {
         item.source == AskUserValue.userSource && item.steeringKind != SteeringKind.humanNote.rawValue
     }
 
-    /// An item that resolves the whole pending set at once: a user message,
-    /// an interrupted turn's marker, or the person's own steer.
+    /// A person's reply or an interrupt resolves the pending questions.
+    /// Agent-authored instructions share the user message type.
     static func isResolution(_ item: ItemModel) -> Bool {
-        if item.type == ThreadItemTypeValue.userMessage { return true }
+        if item.type == ThreadItemTypeValue.userMessage { return item.authorship?.author.kind != .agent }
         guard item.type == ThreadItemTypeValue.steering else { return false }
         if item.steeringKind == SteeringKind.interrupted.rawValue { return true }
         return isUserAuthoredSteer(item)
