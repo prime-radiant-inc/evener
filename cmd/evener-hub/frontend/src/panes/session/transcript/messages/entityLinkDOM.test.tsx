@@ -5,17 +5,26 @@ import {
   buildEntityView,
   type ItemModel,
   QUIET_YIELD_EVENT_KIND,
+  type TaskListResponse,
   type ThreadModel,
   type TranscriptDisplayConfigV1,
 } from "@evener/appwire-client";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createNavigationStore } from "@evener/appwire-client/state/navigation";
+import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { memoryNavigationPersistence } from "@evener/appwire-client/testing/navigationPersistence";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { ActivityViewport } from "../../../../shell/activitybar/ActivityViewport";
 import {
   activitySidebarStore,
   resetActivitySidebarStoreForTests,
 } from "../../../../shell/activitybar/activitySidebarStore";
+import { TasksTab } from "../../../../shell/activitybar/TasksTab";
+import { deriveScope } from "../../../../shell/statusbar/statusScope";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
-import { resetTasksPanelStoreForTests, tasksPanelStore } from "../../../../stores/tasksPanel";
+import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
+import { resetTasksPanelStoreForTests } from "../../../../stores/tasksPanel";
+import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { ALL_CAPABILITIES } from "../../../../threadTestUtils";
 import { EntityViewsProvider } from "../../../../transcriptDisplay/entityViews";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
@@ -149,6 +158,8 @@ beforeEach(() => {
   resetActivitySidebarStoreForTests();
   resetDisclosureStoreForTests();
   resetTasksPanelStoreForTests();
+  resetThreadsStoreForTests();
+  resetConnectionStoreForTests();
 });
 
 afterEach(() => {
@@ -224,46 +235,88 @@ test("agent wikilink opens resolved child transcript or falls back to Agents tab
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: SESSION_REF, tab: "agents" });
 });
 
-test("task wikilink opens Tasks tab, expands task and settled group, and sets scroll anchor", () => {
-  tasksPanelStore.setState((state) => {
-    const entries = new Map(state.entries);
-    entries.set(SESSION_REF, {
-      rows: [
+test("task wikilink reveals a settled task even when Tasks fetches after click or viewport is already open", async () => {
+  let resolveList: ((value: TaskListResponse) => void) | undefined;
+  const client = new FakeClient("ready");
+  client.on(
+    "evener/tasks/list",
+    () =>
+      new Promise<TaskListResponse>((resolve) => {
+        resolveList = resolve;
+      }),
+  );
+  connectionStore.getState().connect(client);
+
+  const thread = makeThread();
+  threadsStore.setState((state) => ({ threads: new Map(state.threads).set(SESSION_REF, thread) }));
+  const scope = deriveScope(
+    createNavigationStore({ persistence: memoryNavigationPersistence() }).getState(),
+    SESSION_REF,
+    null,
+    null,
+  );
+
+  render(
+    <TranscriptRenderProvider sessionRef={SESSION_REF} sourcePaneId="pane_main" thread={thread}>
+      <AgentMarkdown source="Finish [task 7](task:7) and [task 2](task:2)." />
+      <ActivityViewport sessionRef={SESSION_REF} tab="tasks" className="tasks-vp">
+        <TasksTab scope={scope} now={1000} />
+      </ActivityViewport>
+    </TranscriptRenderProvider>,
+  );
+
+  const viewport = document.querySelector(".tasks-vp") as HTMLElement;
+  Object.defineProperty(viewport, "clientHeight", { value: 200, configurable: true });
+  Object.defineProperty(viewport, "scrollHeight", { value: 1000, configurable: true });
+  Object.defineProperty(viewport, "getBoundingClientRect", {
+    value: () => ({ top: 0, bottom: 200, left: 0, right: 200, width: 200, height: 200 }),
+  });
+
+  // 1. Click before Tasks has fetched any rows.
+  fireEvent.click(screen.getByRole("link", { name: "task 7" }));
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: SESSION_REF, tab: "tasks" });
+
+  // Rows arrive after click: TasksTab opens the settled fold so task 7 mounts and expands.
+  await waitFor(() => expect(resolveList).toBeDefined());
+  act(() => {
+    resolveList?.({
+      data: [
         {
           id: 7,
           type: "chore",
           status: "done",
-          description: "Settled task",
+          description: "Settled task seven",
+          prompt: "",
+          notes: ["Done note"],
+          depends_on: [],
+        },
+        {
+          id: 2,
+          type: "chore",
+          status: "open",
+          description: "Open task two",
           prompt: "",
           notes: [],
-          dependsOn: [],
+          depends_on: [],
         },
       ],
-      loading: false,
-      fetchID: 1,
-      unsupported: false,
-      daemonGone: false,
-      failure: null,
     });
-    return { entries };
   });
 
-  render(
-    <TranscriptRenderProvider sessionRef={SESSION_REF} sourcePaneId="pane_main" thread={makeThread()}>
-      <AgentMarkdown source="Finish [task 7](task:7)." />
-    </TranscriptRenderProvider>,
-  );
-
-  fireEvent.click(screen.getByRole("link", { name: "task 7" }));
-
-  const anchorId = taskDisclosureId(SESSION_REF, 7);
-  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: SESSION_REF, tab: "tasks" });
-  expect(activitySidebarStore.getState().views.get(SESSION_REF)?.categories.tasks?.anchor).toEqual({
-    id: anchorId,
-    offset: 0,
-  });
-  expect(isDisclosureOpenExplicitly(anchorId)).toBe(true);
+  await waitFor(() => expect(screen.getByText("Settled task seven")).toBeTruthy());
   expect(isDisclosureOpenExplicitly(`${SESSION_REF}\0settled-group`)).toBe(true);
+  expect(isDisclosureOpenExplicitly(taskDisclosureId(SESSION_REF, 7))).toBe(true);
+
+  // 2. While Tasks viewport is already open, clicking task 2 scrolls to its row.
+  const task2Anchor = [...document.querySelectorAll<HTMLElement>("[data-activity-anchor]")].find(
+    (el) => el.dataset.activityAnchor === taskDisclosureId(SESSION_REF, 2),
+  );
+  if (!task2Anchor) throw new Error("expected task 2 anchor element");
+  Object.defineProperty(task2Anchor, "getBoundingClientRect", {
+    value: () => ({ top: 340, bottom: 380, left: 0, right: 200, width: 200, height: 40 }),
+  });
+  fireEvent.click(screen.getByRole("link", { name: "task 2" }));
+  expect(viewport.scrollTop).toBe(340);
 });
 
 test("watch link opens Watches tab and malformed entity schemes degrade to inert text", () => {

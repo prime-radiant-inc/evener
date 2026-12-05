@@ -9,8 +9,6 @@ import { taskDisclosureId } from "../../chrome/TasksPanel";
 import { EntityHoverLink } from "../EntityRef";
 import { openTranscript } from "../openTranscript";
 
-const epochs = new WeakMap<HTMLElement, object>();
-
 function openTaskTarget(sessionRef: string, taskId: number): void {
   const anchorId = taskDisclosureId(sessionRef, taskId);
   activitySidebarStore.getState().openFor(sessionRef, "tasks");
@@ -32,8 +30,7 @@ function replaceWithInertSpan(
   owns: (node: Node) => boolean,
   cleanups: Array<() => void>,
 ): void {
-  const ownerDocument = link.ownerDocument;
-  const span = ownerDocument.createElement("span");
+  const span = link.ownerDocument.createElement("span");
   span.setAttribute("data-entity-link", "inert");
   const children = [...link.childNodes];
   for (const child of children) span.appendChild(child);
@@ -45,6 +42,30 @@ function replaceWithInertSpan(
   });
 }
 
+function activateDirectLink(
+  link: HTMLAnchorElement,
+  kind: "session" | "task",
+  onActivate: () => void,
+  owns: (node: Node) => boolean,
+  cleanups: Array<() => void>,
+): void {
+  link.setAttribute("data-entity-host", "");
+  link.setAttribute("data-entity-link", kind);
+  const onClick = (event: MouseEvent) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onActivate();
+  };
+  link.addEventListener("click", onClick);
+  cleanups.push(() => {
+    link.removeEventListener("click", onClick);
+    if (!owns(link)) return;
+    link.removeAttribute("data-entity-host");
+    link.removeAttribute("data-entity-link");
+  });
+}
+
 /** Enhances authored Markdown entity links (`job:`, `task:`, `agent:`,
  * `session:`, and scheme-less `job_...` / `dlg_...` / `watch_...`) before file
  * link resolution, and degrades malformed entity schemes to inert text. */
@@ -53,12 +74,9 @@ export function enhanceEntityLinks(
   sessionRef: string | undefined,
   routingRef?: string,
 ): { portals: ReactNode[]; cleanup(): void } {
-  const epoch = {};
-  epochs.set(root, epoch);
   const portals: ReactNode[] = [];
   const cleanups: Array<() => void> = [];
-  const ownerDocument = root.ownerDocument;
-  const owns = (node: Node) => epochs.get(root) === epoch && root.contains(node);
+  const owns = (node: Node) => root.contains(node);
 
   for (const link of [...root.querySelectorAll<HTMLAnchorElement>("a[href]")]) {
     if (link.closest(`pre, [data-entity-host], [${MERMAID_DIAGRAM_ATTR}]`)) continue;
@@ -73,25 +91,7 @@ export function enhanceEntityLinks(
     }
 
     if (entity.kind === "session") {
-      const prevHost = link.getAttribute("data-entity-host");
-      const prevKind = link.getAttribute("data-entity-link");
-      link.setAttribute("data-entity-host", "");
-      link.setAttribute("data-entity-link", "session");
-      const onClick = (event: MouseEvent) => {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        event.stopPropagation();
-        openTranscript(entity.ref, routingRef ?? sessionRef);
-      };
-      link.addEventListener("click", onClick);
-      cleanups.push(() => {
-        link.removeEventListener("click", onClick);
-        if (!owns(link)) return;
-        if (prevHost === null) link.removeAttribute("data-entity-host");
-        else link.setAttribute("data-entity-host", prevHost);
-        if (prevKind === null) link.removeAttribute("data-entity-link");
-        else link.setAttribute("data-entity-link", prevKind);
-      });
+      activateDirectLink(link, "session", () => openTranscript(entity.ref, routingRef ?? sessionRef), owns, cleanups);
       continue;
     }
 
@@ -101,29 +101,11 @@ export function enhanceEntityLinks(
     }
 
     if (entity.kind === "task") {
-      const prevHost = link.getAttribute("data-entity-host");
-      const prevKind = link.getAttribute("data-entity-link");
-      link.setAttribute("data-entity-host", "");
-      link.setAttribute("data-entity-link", "task");
-      const onClick = (event: MouseEvent) => {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        event.stopPropagation();
-        openTaskTarget(sessionRef, entity.id);
-      };
-      link.addEventListener("click", onClick);
-      cleanups.push(() => {
-        link.removeEventListener("click", onClick);
-        if (!owns(link)) return;
-        if (prevHost === null) link.removeAttribute("data-entity-host");
-        else link.setAttribute("data-entity-host", prevHost);
-        if (prevKind === null) link.removeAttribute("data-entity-link");
-        else link.setAttribute("data-entity-link", prevKind);
-      });
+      activateDirectLink(link, "task", () => openTaskTarget(sessionRef, entity.id), owns, cleanups);
       continue;
     }
 
-    const host = ownerDocument.createElement("span");
+    const host = root.ownerDocument.createElement("span");
     host.setAttribute("data-entity-host", "");
     host.setAttribute("data-entity-link", entity.kind);
     const label = link.textContent ?? rawHref;

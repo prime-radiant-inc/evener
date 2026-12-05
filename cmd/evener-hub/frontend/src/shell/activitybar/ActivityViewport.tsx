@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import type { ActivityTab } from "../statusbar/statusScope";
-import { type ActivityScrollAnchor, activitySidebarStore } from "./activitySidebarStore";
+import { type ActivityScrollAnchor, activitySidebarStore, useActivitySidebarStore } from "./activitySidebarStore";
 
 interface ActivityViewportState {
   isCurrent(): boolean;
@@ -45,7 +45,9 @@ export function ActivityViewport({
   children: ReactNode;
 }) {
   const element = useRef<HTMLDivElement>(null);
-  const pending = useRef(activitySidebarStore.getState().views.get(sessionRef)?.categories[tab]?.anchor);
+  const storeAnchor = useActivitySidebarStore((state) => state.views.get(sessionRef)?.categories[tab]?.anchor);
+  const pending = useRef(storeAnchor);
+  const lastCaptured = useRef<ActivityScrollAnchor | undefined>(undefined);
   const programmaticTop = useRef<number | null>(null);
   const mutations = useRef<MutationObserver | null>(null);
   const progress = useRef<readonly [readonly string[], boolean, boolean] | null>(null);
@@ -66,6 +68,7 @@ export function ActivityViewport({
       if (id) anchor = { id, offset: rect.top - top };
       break;
     }
+    lastCaptured.current = anchor;
     activitySidebarStore.getState().setCategoryView(sessionRef, tab, { anchor });
   }, [isCurrent, sessionRef, tab]);
 
@@ -114,14 +117,19 @@ export function ActivityViewport({
 
   useLayoutEffect(() => {
     const body = element.current;
-    if (!body || !pending.current) return;
+    if (!body) return;
+    if (storeAnchor && storeAnchor !== lastCaptured.current && storeAnchor !== pending.current) {
+      pending.current = storeAnchor;
+      if (progress.current) contentChanged(...progress.current);
+    }
+    if (!pending.current) return;
     const observer = new MutationObserver(() => {
       if (progress.current) contentChanged(...progress.current);
     });
     mutations.current = observer;
     observer.observe(body, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [contentChanged]);
+  }, [contentChanged, storeAnchor]);
 
   const cancel = () => {
     if (!isCurrent()) return;
