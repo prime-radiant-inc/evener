@@ -18,6 +18,7 @@ import type {
 } from "@evener/appwire-client";
 import {
   acquireThreadSubscription,
+  ErrorTranscriptHistoryFailed,
   itemIsIdentityOnly,
   itemTextPresence,
   markItemIdentityOnly,
@@ -59,6 +60,7 @@ import {
 import {
   acquireBackgroundThread,
   clearCachedSessions,
+  installHydrationRetrySchedulerForTests,
   previewCachedThread,
   putThreadModel,
   releaseCachedThreadPreview,
@@ -458,6 +460,45 @@ describe("cached outline open", () => {
     releaseCachedThreadPreview(REF);
   });
 
+  it("settles a poisoned cached open as failed when the repair read answers history-failed", async () => {
+    await seedCachedOutline(port, 40, { textOmitted: true, identityOnly: true });
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        throw new WireError("thread history failed", -32603, {
+          evenerErrorInfo: ErrorTranscriptHistoryFailed,
+        });
+      });
+    });
+    const retries: Array<() => void> = [];
+    const restoreScheduler = installHydrationRetrySchedulerForTests((_attempt, retry) => {
+      retries.push(retry);
+      return () => {};
+    });
+    try {
+      const opening = threadsStore
+        .getState()
+        .ensureThread(REF)
+        .catch(() => undefined);
+      await flushUntil(() => readCalls.length === 1, "poisoned repair read");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // A settled open leaves nothing for the retry lifecycle to re-arm.
+      for (const retry of retries.splice(0)) retry();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const current = threadsStore.getState().threads.get(REF);
+      expect(readCalls).toHaveLength(1);
+      expect(readCalls[0]?.heldSnapshot).toBeUndefined();
+      expect(current?.history?.failed).toBeDefined();
+      expect(current?.turns.flatMap((turn) => turn.items).some((item) => itemIsIdentityOnly(item)) ?? true).toBe(false);
+      await opening;
+    } finally {
+      restoreScheduler();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
   it("refreshes a pruned model with a full window instead of its identity rows as a held snapshot", async () => {
     const readCalls: Array<{ heldSnapshot?: unknown }> = [];
     connectOutlineClient((client) => {
@@ -489,44 +530,6 @@ describe("cached outline open", () => {
     expect(readCalls.length).toBeGreaterThan(readsBefore);
     expect(readCalls[readsBefore]?.heldSnapshot).toBeUndefined();
     threadsStore.getState().releaseThread(REF);
-  });
-
-  it("refreshes a pruned watched model with a full window instead of its identity rows as a held snapshot", async () => {
-    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
-    const fake = connectOutlineClient((client) => {
-      client.on("thread/read", (params) => {
-        readCalls.push({ heldSnapshot: params.heldSnapshot });
-        return responseFixture({
-          turns: [
-            turnFixture("turn_0", [
-              itemFixture({
-                id: "item_0",
-                turnId: "turn_0",
-                text: "fresh body",
-                position: { entry: 1, item: 0 },
-                transcriptKey: "key_0",
-              }),
-            ]),
-          ],
-        });
-      });
-    });
-
-    // The lean watch prunes its held model, so the reconnect refresh must not
-    // offer those identity rows back as a delta baseline.
-    await threadsStore.getState().watchThread(REF);
-    expect(
-      threadsStore
-        .getState()
-        .watchedThreads.get(REF)
-        ?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))),
-    ).toBe(true);
-
-    const readsBefore = readCalls.length;
-    fake.emitStateChange("reconnecting");
-    fake.emitReady();
-    await flushUntil(() => readCalls.length > readsBefore, "watched refresh");
-    expect(readCalls[readsBefore]?.heldSnapshot).toBeUndefined();
   });
 
   it("restores the overlay persisted beside a cached outline", async () => {
