@@ -561,6 +561,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if err != nil {
 			return fmt.Errorf("resolve project state: %w", err)
 		}
+	} else {
+		project = cmdutil.ProjectForExplicitStateDir(wd, sd)
 	}
 	// Rendezvous ownership must identify the same state files regardless of the
 	// hub's working directory, including when serve accepts a relative path.

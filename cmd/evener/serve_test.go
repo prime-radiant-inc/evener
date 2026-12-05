@@ -2363,3 +2363,37 @@ func TestBuildInitialProfileRosterMembership(t *testing.T) {
 		})
 	}
 }
+
+func TestServeHubProjectBucketCreatesHTMLAppsDir(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	wd, runDir := t.TempDir(), t.TempDir()
+	_, bucket, err := cmdutil.DefaultProjectStateDir(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := defaultServeDeps()
+	deps.newClient = func(string, io.Writer) (*llm.Client, func() error, error) {
+		client := llm.NewClient()
+		client.Register(serveLoggingAdapter{})
+		return client, func() error { return nil }, nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runServeWithDeps([]string{"--model", "openai/test", "--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", bucket, "--run-dir", runDir}, deps)
+	}()
+	entry := waitForServeTestRendezvous(t, runDir)
+	if err := shutdownServeTestDaemon(t.Context(), entry.Address, entry.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	dir, err := schema.SessionDir(bucket, entry.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "apps"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("missing session apps directory: %v", err)
+	}
+}

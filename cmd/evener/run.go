@@ -234,6 +234,8 @@ func run(ctx context.Context, cfg runConfig) error {
 		if err != nil {
 			return fmt.Errorf("resolve project state: %w", err)
 		}
+	} else {
+		project = cmdutil.ProjectForExplicitStateDir(cfg.workDir, stateDir)
 	}
 	// --list-sessions: print and exit.
 	if cfg.listSessions {
