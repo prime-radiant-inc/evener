@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths: &swift_paths
       - "ios/**"
+      - "go.mod"
+      - "go.sum"
+      - "go.work"
+      - "go.work.sum"
+      - "scripts/lib/e2e-lib.sh"
       - ".github/actions/ios-swift-project/**"
       - ".github/workflows/ios-swift.yml"
       - ".github/workflows/ios-testflight.yml"
@@ -37,7 +42,8 @@ jobs:
           # Queue candidates can span several PRs. Compare the two trees directly.
           git fetch --depth=1 --filter=blob:none --no-tags origin "$QUEUE_BASE"
           changes="$(git diff --name-only "$QUEUE_BASE" HEAD -- ios .github/actions/ios-swift-project \
-            .github/workflows/ios-swift.yml .github/workflows/ios-testflight.yml)"
+            .github/workflows/ios-swift.yml .github/workflows/ios-testflight.yml \
+            go.mod go.sum go.work go.work.sum scripts/lib/e2e-lib.sh)"
           if [[ -n "$changes" ]]; then echo changed=true; else echo changed=false; fi >> "$GITHUB_OUTPUT"
   qualification:
     needs: merge-scope
