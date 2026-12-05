@@ -15,8 +15,8 @@ var (
 	manifestReadFile      = readMetadataFile
 	manifestMarshal       = json.Marshal
 	manifestMarshalIndent = json.MarshalIndent
-	manifestMkdirAll      = os.MkdirAll
-	manifestWriteFile     = os.WriteFile
+	manifestMkdirAll      = (*os.Root).MkdirAll
+	manifestWriteFile     = (*os.Root).WriteFile
 )
 
 // hasPluginManifest reports whether dir already has a plugin.json under
@@ -98,11 +98,20 @@ func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note str
 	if err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
-	manifestDir := filepath.Join(dir, ".claude-plugin")
-	if err := manifestMkdirAll(manifestDir, 0o755); err != nil {
+	// A staged tree can carry a source's directory links, .claude-plugin
+	// included, so the manifest is written through a root on dir: a link
+	// that stays inside dir is followed as usual, and one that leaves it
+	// fails the write instead of placing the generated file outside the
+	// materialized tree.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
-	if err := manifestWriteFile(filepath.Join(manifestDir, "plugin.json"), data, 0o644); err != nil {
+	defer func() { _ = root.Close() }()
+	if err := manifestMkdirAll(root, ".claude-plugin", 0o755); err != nil {
+		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
+	}
+	if err := manifestWriteFile(root, filepath.Join(".claude-plugin", "plugin.json"), data, 0o644); err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
 	return note, nil

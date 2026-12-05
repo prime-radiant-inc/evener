@@ -180,6 +180,42 @@ func TestManagedInstallPublishesDirectoryLinkFromRelativeSource(t *testing.T) {
 	}
 }
 
+// TestManagedInstallKeepsFallbackManifestInStaging runs the real install path
+// over a relative source whose manifest-less plugin carries a .claude-plugin
+// link to a directory outside the source. The fallback manifest must not be
+// written through that link: the install fails, nothing lands in the outside
+// directory, and nothing is registered.
+func TestManagedInstallKeepsFallbackManifestInStaging(t *testing.T) {
+	skipWithoutGit(t)
+	outside := t.TempDir()
+	marketRepo := filepath.Join(t.TempDir(), "market")
+	writeTestFile(t, filepath.Join(marketRepo, "plugins", "widget", "README.md"), "widget")
+	if err := os.Symlink(outside, filepath.Join(marketRepo, "plugins", "widget", ".claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+
+	if entry, err := m.Install(ctx, "widget", "acme"); err == nil {
+		t.Fatalf("a fallback manifest was written through a link leaving the source: %+v", entry)
+	}
+	written, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(written) != 0 {
+		t.Fatalf("the install wrote outside staging: %v", written)
+	}
+	items, err := m.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("the refused install was registered: %+v", items)
+	}
+}
+
 func TestCopiedSourceAllowsOrdinaryLinkUnderGitNamespace(t *testing.T) {
 	src := filepath.Join(t.TempDir(), ".git", "acme", "revision")
 	writeTestFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
