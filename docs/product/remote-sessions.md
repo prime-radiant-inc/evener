@@ -67,6 +67,10 @@ then streams the bytes the browser reads as bounded chunks of at most 512 KiB,
 so a file larger than the preview cap arrives whole and an explicit download
 never fetches it just to enable the action.
 
+On iPhone, Save and Share use that whole-file transfer. If the owning host
+supports previews but needs an Evener update for transfers, the alert names
+the host to update and the preview stays open.
+
 Each chunk reports its offset, the file's size and a version built from the
 file object's identity, change time, size and nanosecond modification time.
 The controller refuses a chunk that is short, misaligned or from another

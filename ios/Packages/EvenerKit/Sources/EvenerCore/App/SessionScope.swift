@@ -152,6 +152,10 @@ public final class SessionScope {
         try verify(file)
         let status = try await context.session.download(path: "/doc/file",
             query: [("session", ref), ("path", file.path), ("format", "download"), ("name", file.name)], to: destination)
+        if status == 501 {
+            let owner = LaunchHost.isLocal(host) ? context.session.hub.name : host
+            throw WorkingFileError.exportNeedsHostUpdate(owner)
+        }
         guard status == 200 else { throw WorkingFileError.refused(status) }
         try verify(file)
     }

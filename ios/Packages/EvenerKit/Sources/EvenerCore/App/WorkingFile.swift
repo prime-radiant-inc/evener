@@ -159,6 +159,7 @@ public enum WorkingFileContent: Equatable, Sendable {
 public enum WorkingFileError: Error, Equatable, Sendable {
     case sessionChanged
     case refused(Int)
+    case exportNeedsHostUpdate(String)
 }
 
 extension HubSession {

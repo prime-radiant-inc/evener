@@ -22,6 +22,11 @@ archiving the Swift app and its share extension, and submitting them to TestFlig
 
 First complete [browser setup and provider configuration](getting-started.md). Verify that the hub works from its own computer before adding a phone.
 
+The Swift app uses AppWire v7. Evener v0.3.7 is the first release with that
+protocol. Its project-page API distinguishes projects with the same key in
+the active, archived, and test-run catalogs. When building a hub from source,
+use a revision that supports catalog-scoped project pages.
+
 A physical iPhone cannot reach your computer through `127.0.0.1`: that address means the phone itself. Give it a hub address reachable over your LAN or VPN. The default loopback-only hub listener must be configured appropriately; follow the [hub runbook](evener-hub.md) and [remote operations guide](evener-hub-remote-operations.md).
 
 Keep authentication enabled. Use HTTPS where transport encryption is needed, or a suitably protected private network. The app permits user-entered HTTP hubs; that permission does not make plaintext transport safe on an untrusted network. Do not expose the hub publicly just to make a pairing code work.

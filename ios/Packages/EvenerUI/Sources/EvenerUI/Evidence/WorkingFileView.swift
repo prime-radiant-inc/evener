@@ -17,7 +17,7 @@ struct WorkingFileView: View {
     @State private var choosingDestination = false
     @State private var sharing = false
     @State private var enlargedImage: UIImage?
-    @State private var saveFailure = false
+    @State private var exportFailure: (any Error)?
     @State private var reload = 0
 
     private var isMarkdown: Bool { ["md", "markdown", "mdown"].contains((file.name as NSString).pathExtension.lowercased()) }
@@ -119,12 +119,12 @@ struct WorkingFileView: View {
                 }
             } catch {
                 if let directory { try? FileManager.default.removeItem(at: directory) }
-                if !Task.isCancelled { saveFailure = true }
+                if !Task.isCancelled { exportFailure = error }
                 self.exporting = nil
             }
         }
         .fileMover(isPresented: $choosingDestination, file: exported) { result in
-            if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError { saveFailure = true }
+            if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError { exportFailure = error }
             discardExport()
         } onCancellation: { discardExport() }
         .sheet(isPresented: $sharing, onDismiss: discardExport) {
@@ -141,7 +141,16 @@ struct WorkingFileView: View {
             }
         }
         .onDisappear { if !sharing && !choosingDestination { discardExport() } }
-        .alert("Couldn’t export the file", isPresented: $saveFailure) { Button("OK") {} }
+        .alert("Couldn’t export the file", isPresented: Binding(
+            get: { exportFailure != nil },
+            set: { if !$0 { exportFailure = nil } }
+        ), presenting: exportFailure) { _ in
+            Button("OK") {}
+        } message: { error in
+            if case let WorkingFileError.exportNeedsHostUpdate(host) = error {
+                Text("Update Evener on \(host) to save or share this file.")
+            }
+        }
     }
 
     private func discardExport() {
