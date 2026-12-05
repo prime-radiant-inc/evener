@@ -63,12 +63,12 @@ type journal struct {
 }
 
 type Store struct {
-	mu                      sync.Mutex
-	disk                    journal
-	journalPath, path, boot string
-	release                 func()
-	writer                  *transcript.Writer
-	published               func(int64, *appwire.ConversationProvenanceState)
+	mu                                sync.Mutex
+	disk                              journal
+	stateDir, journalPath, path, boot string
+	release                           func()
+	writer                            *transcript.Writer
+	published                         func(int64, *appwire.ConversationProvenanceState)
 	// A failed write may already be visible but not proven durable. Only reopen,
 	// under sole ownership, may decide what crossed the boundary.
 	fault error
@@ -180,7 +180,7 @@ func Open(stateDir, threadID, profile, cwd string) (*Store, error) {
 	if !applied {
 		return nil, errors.New("ACP ownership lock unavailable")
 	}
-	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: journalPath(dir), release: release}
+	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: journalPath(dir), stateDir: stateDir, release: release}
 	if err := s.open(stateDir, threadID, profile, cwd); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -546,7 +546,42 @@ func (s *Store) settle(a *admission, terminal bool) error {
 		}
 	}
 	s.disk.Active = ""
-	return s.save()
+	if err := s.save(); err != nil {
+		return err
+	}
+	s.settleMeta()
+	return nil
+}
+
+// settleMeta advances the indexed session's turn count and activity time once
+// its turn is durably settled, so the rail and archive order the thread by the
+// history the journal and transcript record instead of its creation moment.
+// Identity fields stay as written at creation; readJournal validates those,
+// never the counters. Only settled turns are counted, because settle is the
+// one caller and clears the active turn first.
+//
+// The index is advisory: the settlement above already made the turn durable,
+// so a failed advance keeps the turn's real outcome — the native side holds
+// the same warn-only contract for non-mutation meta saves. A meta file that
+// is missing or unreadable stays as it is; open is what creates it.
+func (s *Store) settleMeta() {
+	if s.stateDir == "" {
+		return
+	}
+	meta, err := schema.LoadSessionMeta(s.stateDir, s.disk.ThreadID)
+	if err != nil {
+		return
+	}
+	turns := 0
+	for _, a := range s.disk.Receipts {
+		if a.Method == appwire.MethodTurnStart {
+			turns++
+		}
+	}
+	meta.TurnCount = turns
+	meta.AcceptedInputTurns = turns
+	meta.UpdatedAt = time.Now().UTC()
+	_ = schema.SaveSessionMeta(s.stateDir, meta)
 }
 
 func (s *Store) Close() error {

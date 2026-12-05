@@ -427,3 +427,75 @@ func TestInterruptRedeliveryNeverTargetsLaterPrompt(t *testing.T) {
 		})
 	}
 }
+
+func TestSettledTurnAdvancesIndexedMetadata(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	atBirth, err := schema.LoadSessionMeta(dir, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, send, err := s.Begin("m1", "hello", nil)
+	if err != nil || !send {
+		t.Fatalf("begin: %v %v", send, err)
+	}
+	if err := s.Append(r.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("final text"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(r.TurnID, StatusCompleted, "end_turn"); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := schema.LoadSessionMeta(dir, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.TurnCount != 1 || meta.AcceptedInputTurns != 1 || !meta.UpdatedAt.After(atBirth.UpdatedAt) {
+		t.Fatalf("indexed metadata after first turn: count=%d inputs=%d updated=%v (birth %v)", meta.TurnCount, meta.AcceptedInputTurns, meta.UpdatedAt, atBirth.UpdatedAt)
+	}
+	if meta.CreatedAt != atBirth.CreatedAt || meta.ProfileID != atBirth.ProfileID || meta.EnvInfo.WorkingDir != atBirth.EnvInfo.WorkingDir {
+		t.Fatalf("settlement rewrote identity: %+v", meta)
+	}
+
+	// A turn whose owner vanished settles on reopen; that recovery advances
+	// the index the same way, so a crashed first turn is never "Not started".
+	if _, send, err = s.Begin("m2", "second", nil); err != nil || !send {
+		t.Fatalf("begin second: %v %v", send, err)
+	}
+	settledAt := meta.UpdatedAt
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openStore(t, dir)
+	meta, err = schema.LoadSessionMeta(dir, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.TurnCount != 2 || meta.AcceptedInputTurns != 2 || !meta.UpdatedAt.After(settledAt) {
+		t.Fatalf("indexed metadata after recovery: count=%d inputs=%d updated=%v (settled %v)", meta.TurnCount, meta.AcceptedInputTurns, meta.UpdatedAt, settledAt)
+	}
+}
+
+func TestCompletedTurnSurvivesIndexWriteFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	r, send, err := s.Begin("m1", "hello", nil)
+	if err != nil || !send {
+		t.Fatalf("begin: %v %v", send, err)
+	}
+	if err := s.Append(r.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("final text"))); err != nil {
+		t.Fatal(err)
+	}
+	// The meta file lives beside the session directory, so a read-only
+	// sessions directory blocks only the index advance, not the journal or
+	// transcript writes the settlement itself needs.
+	if err := os.Chmod(schema.SessionsDir(dir), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(schema.SessionsDir(dir), 0o700) })
+	if err := s.Finish(r.TurnID, StatusCompleted, "end_turn"); err != nil {
+		t.Fatalf("completed turn reported failure because the index could not advance: %v", err)
+	}
+}
