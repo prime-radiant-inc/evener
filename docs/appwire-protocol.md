@@ -359,6 +359,7 @@ no router (reserved).
 | `evener/host/provision/run` | hub | [HostProvisionRunParams](#hostprovisionrunparams) | [HostProvisionRunResponse](#hostprovisionrunresponse) | Starts one durable provisioning run for a named host: validates the client operation ID, the intended (generation, incarnationId) pair, and the selected plan item IDs; dedups on the client operation ID first; fences an open teardown remnant and the per-host gate; writes one pending `provision` operation record under the gate; and answers with it while a worker under the controller-lifetime context executes the selections. Controller-local: it admits no remote origin. |
 | `evener/session/image` | hub | [SessionImageParams](#sessionimageparams) | [SessionImageResponse](#sessionimageresponse) | Fetches one image out of the recipient hub's own local session state for the controller's host-qualified image routes (component 05): SHA addresses a replayed transcript image and Path a relative file in the session's current working directory, or an absolute file in that directory or its retained artifacts directory; the sha branch enforces the 8 MiB bound while scanning, and the media type is re-derived from the bytes. Never an HTTP route. |
 | `evener/session/document` | hub | [SessionDocumentParams](#sessiondocumentparams) | [SessionDocumentResponse](#sessiondocumentresponse) | Reads one document out of the recipient hub's own local session state for the controller's host-qualified /doc/file proxy (S7): the path is resolved inside the session's working directory by the local route's rule and refused as pathOutsideSession when it leads out; the answer is the file's first 512 KiB, its true size, the sha256 of the whole file (up to 16 MiB) and its modification time. Never an HTTP route. |
+| `evener/htmlDisplay/read` | hub | [HTMLDisplayReadParams](#htmldisplayreadparams) | [HTMLDisplayReadResponse](#htmldisplayreadresponse) | Reads immutable HTML source only when the recipient owns a matching successful display in the named local session. |
 | `evener/session/documentDownloadChunk` | hub | [SessionDocumentChunkParams](#sessiondocumentchunkparams) | [SessionDocumentChunkResponse](#sessiondocumentchunkresponse) | Serves one bounded window of a document out of the recipient hub's own local session state for the controller's host-qualified format=download route: the path is resolved by the local route's rule and refused as pathOutsideSession when it leads out; each answer names its offset, the file's size, a version token that changes when the file does, and at most 512 KiB of bytes, and an owner that cannot read the whole window refuses instead of answering short. Never an HTTP route. |
 
 ## Notifications (server → client)
@@ -1572,6 +1573,22 @@ Underlying Go kind: `string` (no struct fields).
 | `threadId` | string |  |  |
 | `ref` | string |  |  |
 | `goal` | \*[appwire.GoalState](#goalstate) |  |  |
+
+
+### `HTMLDisplayReadParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `sessionId` | string |  |  |
+| `displayId` | string |  |  |
+
+
+### `HTMLDisplayReadResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `displayId` | string |  |  |
+| `data` | []uint8 |  |  |
 
 
 ### `HarnessDescriptor`
