@@ -1,0 +1,289 @@
+// Package acpinstall installs pinned ACP distributions under the workspace host's state root.
+package acpinstall
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/identifier"
+)
+
+type artifact struct{ name, version, url, sha256, member, format string }
+
+// Recipe lists each component to disclose before installing it on this host.
+type Recipe struct {
+	Packages, Versions, Sources []string
+	Supported                   bool
+}
+
+var catalogs = map[string]func(string, string, string) []artifact{
+	"opencode": openCodex, "codex": openCodex, "pi": piClaude, "claude": piClaude, "antigravity": antigravity,
+}
+
+func components(id string) []artifact { return catalogs[id](id, runtime.GOOS, runtime.GOARCH) }
+
+func Describe(id string) (Recipe, bool) {
+	if catalogs[id] == nil {
+		return Recipe{}, false
+	}
+	var r Recipe
+	arts := components(id)
+	if id == "pi" && len(arts) > 0 {
+		for _, p := range piAdapterPackages[1:] {
+			arts = append(arts, piPackage(p))
+		}
+	}
+	for _, a := range arts {
+		r.Packages = append(r.Packages, a.name)
+		r.Versions = append(r.Versions, a.version)
+		r.Sources = append(r.Sources, a.url)
+		r.Supported = true
+	}
+	return r, true
+}
+func location(stateDir, id string) (string, error) {
+	if !filepath.IsAbs(stateDir) {
+		return "", errors.New("expected absolute state root")
+	}
+	if catalogs[id] == nil {
+		return "", errors.New("unknown ACP recipe")
+	}
+	parent := filepath.Join(stateDir, "harnesses")
+	st, err := os.Lstat(parent)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err == nil && !st.IsDir() {
+		return "", errors.New("expected a managed harnesses directory")
+	}
+	return filepath.Join(parent, id), nil
+}
+
+// Inspect verifies installed bytes without starting a vendor process. An absent
+// installation returns false, nil; ambiguous files require manual inspection.
+func Inspect(stateDir, id string) (bool, error) {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return false, err
+	}
+	return inspect(dst, components(id))
+}
+
+// Install publishes a complete installation or leaves the destination untouched.
+func Install(ctx context.Context, stateDir, id string) error {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return err
+	}
+	return install(ctx, dst, components(id))
+}
+
+func install(ctx context.Context, dst string, arts []artifact) error {
+	if len(arts) == 0 {
+		return errors.New("unsupported installation platform")
+	}
+	if ok, err := inspect(dst, arts); ok || err != nil {
+		return err
+	}
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp(parent, ".install-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	stage := filepath.Join(work, "stage")
+	bin := filepath.Join(stage, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		return err
+	}
+	for _, a := range arts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if a.format == "npm-lock" {
+			if err := installLockedPi(ctx, bin); err != nil {
+				return fmt.Errorf("install %s: %w", a.name, err)
+			}
+			continue
+		}
+		archive := filepath.Join(work, a.sha256)
+		if _, err := os.Stat(archive); errors.Is(err, os.ErrNotExist) {
+			if err := download(ctx, a, archive); err != nil {
+				return fmt.Errorf("download %s: %w", a.name, err)
+			}
+		}
+		if err := extract(archive, bin, a); err != nil {
+			return fmt.Errorf("extract %s: %w", a.name, err)
+		}
+	}
+	if err := probeRuntimes(ctx, bin, work, arts); err != nil {
+		return err
+	}
+	sums, err := snapshot(bin, arts)
+	if err != nil {
+		return err
+	}
+	data, _ := json.Marshal(sums) // map[string]string is always JSON encodable.
+	if err := fsatomic.Write(filepath.Join(stage, "receipt.json"), data, 0600); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// os.Rename will not replace an existing directory on supported platforms.
+	if err := os.Rename(stage, dst); err != nil {
+		return err
+	}
+	return fsatomic.SyncDir(parent)
+}
+
+type repair string
+
+func (r repair) Error() string { return "verify component: " + string(r) }
+
+// RepairComponent returns only names originating in a shipped recipe, never a path from disk.
+func RepairComponent(err error) string {
+	r, _ := errors.AsType[repair](err)
+	return string(r)
+}
+
+func probeRuntimes(ctx context.Context, bin, home string, arts []artifact) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for _, a := range arts {
+		switch a.name {
+		case "node", "pi", "claude", "opencode", "agy", "codex":
+		default:
+			continue
+		}
+		cmd := exec.CommandContext(ctx, filepath.Join(bin, a.name), "--version")
+		cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + home}
+		if err := cmd.Run(); err != nil {
+			return repair(a.name)
+		}
+	}
+	return nil
+}
+
+func inspect(dst string, arts []artifact) (bool, error) {
+	st, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !st.IsDir() || len(arts) == 0 {
+		return false, errors.New("unrecognized installation")
+	}
+	bin := filepath.Join(dst, "bin")
+	f, err := identifier.OpenRegularNoFollow(filepath.Join(dst, "receipt.json"))
+	if err != nil {
+		return false, err
+	}
+	var sums map[string]string
+	defer f.Close()
+	if err := json.NewDecoder(io.LimitReader(f, 4<<20)).Decode(&sums); err != nil {
+		return false, err
+	}
+	got, err := snapshot(bin, arts)
+	if err != nil {
+		return false, err
+	}
+	for name, sum := range sums {
+		if got[name] != sum {
+			for _, a := range arts {
+				if name == a.name || (a.format == "npm-lock" && strings.HasPrefix(name, "node_modules/")) {
+					return false, repair(a.name)
+				}
+			}
+			return false, fmt.Errorf("changed component: %s", name)
+		}
+	}
+	if len(got) != len(sums) {
+		return false, errors.New("unexpected installation files")
+	}
+	return true, nil
+}
+
+// snapshot records every shipped dependency, not just the entry point.
+func snapshot(bin string, arts []artifact) (map[string]string, error) {
+	if st, err := os.Lstat(bin); err != nil || !st.IsDir() {
+		return nil, errors.New("expected an installed bin directory")
+	}
+	sums := map[string]string{}
+	for _, a := range arts {
+		if _, err := exec.LookPath(filepath.Join(bin, a.name)); err != nil {
+			return nil, repair(a.name)
+		}
+		sums["@"+a.name] = a.sha256
+	}
+	err := fs.WalkDir(os.DirFS(bin), ".", func(name string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			return nil
+		}
+		file, err := identifier.OpenRegularNoFollow(filepath.Join(bin, name))
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, file); err != nil {
+			return err
+		}
+		sums[name] = fmt.Sprintf("%x", h.Sum(nil))
+		return nil
+	})
+	return sums, err
+}
+
+const maxArtifact = 1 << 30
+
+func download(ctx context.Context, a artifact, path string) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", a.url, nil)
+	if err != nil {
+		return err
+	}
+	client := http.Client{Timeout: 10 * time.Minute}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", res.StatusCode)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, maxArtifact+1))
+	if err != nil {
+		return err
+	}
+	if n > maxArtifact || fmt.Sprintf("%x", h.Sum(nil)) != a.sha256 {
+		return errors.New("archive integrity check failed")
+	}
+	return nil
+}
