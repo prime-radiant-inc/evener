@@ -356,7 +356,12 @@ func (r Receipt) MutationReceipt(threadID, key string, replay bool) appwire.Muta
 	if replay {
 		disposition = appwire.MutationDispositionReplayed
 	}
-	return appwire.MutationReceipt{ClientMutationID: key, ThreadID: threadID, InstanceID: threadID, TurnID: r.TurnID, Disposition: disposition, ProjectionState: appwire.MutationProjectionReflected}
+	projection := appwire.MutationProjectionReflected
+	// Admission is durable before the user's transcript entry is.
+	if r.Status == statusAdmitted {
+		projection = appwire.MutationProjectionPending
+	}
+	return appwire.MutationReceipt{ClientMutationID: key, ThreadID: threadID, InstanceID: threadID, TurnID: r.TurnID, Disposition: disposition, ProjectionState: projection}
 }
 
 // SetHistoryHooks installs the native append-lock observer and the durable byte

@@ -183,10 +183,29 @@ func TestAdmittedButUnwrittenInputRecoversWithoutDispatch(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if win := indexed(t, s); len(win.Candidates) != 0 {
+		t.Fatalf("user already reflected: %+v", win.Candidates)
+	}
+	meta, err := schema.LoadSessionMeta(dir, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func(want appwire.MutationProjectionState) appwire.MutationReceipt {
+		t.Helper()
+		rows, err := ReadMutationStatus(dir, meta, []string{"m"})
+		if err != nil || len(rows) != 1 || rows[0].ClientMutationID != "m" || rows[0].ProjectionState != want {
+			t.Fatalf("cold receipt: %+v, %v; want %s", rows, err, want)
+		}
+		return rows[0]
+	}
+	pending := status(appwire.MutationProjectionPending)
 	s = openStore(t, dir)
 	r, send, err := s.Begin("m", "keep this", nil)
-	if err != nil || send || r.Status != "interrupted" {
+	if err != nil || send || r.Status != "interrupted" || r.TurnID != pending.TurnID {
 		t.Fatalf("redelivery: %+v %v %v", r, send, err)
+	}
+	if got := status(appwire.MutationProjectionReflected); got.TurnID != pending.TurnID {
+		t.Fatalf("recovery replaced turn: %+v", got)
 	}
 	win := indexed(t, s)
 	if len(win.Candidates) != 1 || win.Candidates[0].Item.Text != "keep this" {
