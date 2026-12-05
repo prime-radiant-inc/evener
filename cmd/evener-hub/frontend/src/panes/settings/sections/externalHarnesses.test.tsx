@@ -200,3 +200,39 @@ test("replacing a ready client fences a pending confirmation while new inventory
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(action("install")).toBeNull();
 });
+
+test("returning to an idle Settings view reads registration changes and ordinary-turn login refusals", async () => {
+  const fake = start(false);
+  let changed = false;
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: [
+          { ...pi, installed: true, registered: !changed },
+          {
+            ...pi,
+            id: "other",
+            label: "Other fixture",
+            registered: true,
+            installed: true,
+            connection: "opened",
+            turnLoginRequired: changed,
+          },
+        ],
+      }) as never,
+  );
+  mount();
+  await screen.findByText(pi.label);
+  expect(action("disable")).toBeTruthy();
+  expect(action("instructions", "other")).toBeNull();
+  changed = true;
+  for (const state of ["hidden", "visible"]) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    fireEvent(document, new Event("visibilitychange"));
+  }
+  await waitFor(() => expect(action("enable")).toBeTruthy());
+  expect(action("instructions", "other")).toBeTruthy();
+});

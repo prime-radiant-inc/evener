@@ -1,6 +1,7 @@
-import { type AppwireClientLike, hostRequest, type MethodTypes } from "@evener/appwire-client";
+import { type AppwireClientLike, HOST_POLL_MS, hostRequest, type MethodTypes } from "@evener/appwire-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConnectionStore } from "../../../stores/connection";
+import { OPERATION_POLL_MS } from "../../../stores/hostOps";
 import { useHostAttachEpoch } from "../../../stores/hosts";
 import { Button, ConfirmDialog, InlineNotice, PropertyList } from "../../../widgets";
 import styles from "./externalHarnesses.module.css";
@@ -90,8 +91,8 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
       request.current = false;
     };
   }, [refresh]);
-  useSettingsPoll(2000, () => {
-    if (!request.current && (unavailable || inventory?.entries.some(active))) void refresh();
+  useSettingsPoll(inventory?.entries.some(active) ? OPERATION_POLL_MS : HOST_POLL_MS, () => {
+    if (!request.current) void refresh();
   });
   async function run(entry: Entry, action: Action) {
     if (request.current || !actions(entry).includes(action)) return;
