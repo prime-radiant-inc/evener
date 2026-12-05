@@ -179,6 +179,27 @@ final class TranscriptTests: EvenerUITestCase {
         scrollBack(to: "transcript.step")
     }
 
+    func testChatVerbosityShowsConversationRowsInTheLongSession() {
+        openLongConversation()
+        tap("conversation.actions")
+        tap("conversation.verbosity")
+        let chat = waitFor("settings.verbosity.chat")
+        chat.tap()
+        waitUntil("Chat is selected") { chat.isSelected }
+        waitFor(app.buttons["Done"].firstMatch).tap()
+
+        scrollBack(to: "transcript.row.user")
+        XCTAssertNotNil(onScreen("transcript.row.assistant"))
+        let conversationRows: Set<String> = [
+            "transcript.row.user", "transcript.row.assistant", "transcript.row.note", "transcript.row.time",
+        ]
+        XCTAssertTrue(onScreen(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.row."))
+            .allSatisfy { conversationRows.contains($0.identifier) })
+        XCTAssertNil(onScreen("transcript.step"))
+        XCTAssertNil(onScreen("transcript.row.thought"))
+        shot("transcript-chat-only")
+    }
+
     func testAConversationWithNothingUnseenOpensAtTheLiveEnd() {
         // A fresh install has seen nothing of the session, so there is no
         // unseen reply to open at: it opens at the live end and stays there

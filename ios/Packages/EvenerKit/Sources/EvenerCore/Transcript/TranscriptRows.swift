@@ -640,7 +640,7 @@ private func timelineEntries(
                 row: row, clusterFamily: clusterFamily(row, itemType: entry.item.type),
                 images: redactedThought ? [] : itemImages(entry.item)))
     }
-    if let error = turn.error {
+    if !verbosity.chatOnly, let error = turn.error {
         entries.append(TimelineEntry(row: turnFailureRow(error, turnId: turn.id), clusterFamily: nil, images: []))
     }
     let flags = verbosity.advanced

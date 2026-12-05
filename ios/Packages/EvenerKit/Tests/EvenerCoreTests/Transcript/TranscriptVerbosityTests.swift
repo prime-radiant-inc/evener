@@ -18,9 +18,13 @@ import Testing
                 #expect(rows.first(where: { $0.id == thought.id })?.key == "round:round-1:reasoning")
             }
             #expect(rows.contains { $0.id == notification.id } == (level != .chat))
+            if level == .chat {
+                #expect(!rows.contains { $0.id == tool.id })
+                continue
+            }
             let call = try #require(rows.first { $0.id == tool.id })
             guard case .activity(let activity) = call.content else { Issue.record(); return }
-            #expect(activity.intentOnly == (level == .chat || level == .intent))
+            #expect(activity.intentOnly == (level == .intent))
         }
     }
 
@@ -48,6 +52,39 @@ import Testing
         }
         let terminal = makeTurn([report], status: "failed")
         #expect(projectTranscript([terminal], verbosity: .chat).flatMap(\.entries).isEmpty)
+    }
+
+    @Test func chatKeepsAuthoredConversationWhileHidingTranscriptMachinery() {
+        let user = makeItem("user", "userMessage", text: "Fix the parser")
+        let humanSteer = makeItem("human-steer", "steering", text: "Keep the change small") { $0.source = "user" }
+        let thought = makeItem("thought", "reasoning", text: "Inspect the parser")
+        let tool = makeItem("tool", "commandExecution") { $0.toolName = "shell"; $0.description = "Run the checks" }
+        let reply = makeItem("reply", "agentMessage", text: "The parser is fixed")
+        let question = makeItem("question", "commandExecution") { $0.toolName = "ask_user" }
+        let approval = makeItem("approval", "commandExecution") { $0.toolName = "approval" }
+        let notice = makeItem("notice", "systemMessage") { $0.eventKind = .pluginLoaded }
+        let daemonSteer = makeItem("daemon-steer", "steering") { $0.source = "daemon" }
+        let parentSteer = makeItem("parent-steer", "steering", text: "The parent found the parser") { $0.source = "parent" }
+        let turn = makeTurn(
+            [user, humanSteer, thought, tool, reply, question, approval, notice, daemonSteer, parentSteer])
+
+        #expect(projectTranscript([turn], verbosity: .chat).flatMap(\.entries).map(\.id)
+            == [user.id, humanSteer.id, reply.id, parentSteer.id])
+        let rows = TranscriptTimelineCache().timeline(turns: [turn], verbosity: .chat)
+        #expect(rows.map(\.id) == [user.id, humanSteer.id, reply.id, parentSteer.id])
+        #expect(rows.allSatisfy { row in
+            switch row.content {
+            case .user, .assistant: true
+            case .notice(let notice): notice.origin == .steering
+            default: false
+            }
+        })
+
+        let failed = makeTurn([reply], status: "failed", error: TurnError(message: "The turn failed"))
+        let failureRows = TranscriptTimelineCache().timeline(turns: [failed], verbosity: .chat)
+        #expect(failureRows.allSatisfy { row in
+            if case .failure = row.content { false } else { true }
+        })
     }
 
     @Test @MainActor func changingTheOpenConversationPreservesItsDraftAndResetsDisclosures() async throws {

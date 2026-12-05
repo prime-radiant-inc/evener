@@ -110,6 +110,11 @@ private func systemDecision(_ item: ItemModel, verbosity: TranscriptVerbosity) -
 }
 
 private func decision(for item: ItemModel, in turn: TurnModel, verbosity: TranscriptVerbosity) -> Decision {
+    if verbosity.chatOnly {
+        if item.type == "userMessage" || item.type == "agentMessage" { return .item }
+        if item.type == "steering", !isDaemonSteer(item) { return .critical }
+        return .hidden
+    }
     if item.type == "userMessage" || item.type == "agentMessage" { return .item }
     if item.type == "commandExecution" {
         if interactionToolNames.contains(item.toolName ?? "") { return .critical }
@@ -119,7 +124,6 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
         return item.description?.trimmed.nonEmpty == nil ? .critical : .hidden
     }
     if item.type == "reasoning" {
-        if verbosity.chatOnly { return .hidden }
         if verbosity.vector.reasoning { return .item }
         if isLiveCurrentReasoning(item, in: turn) { return .thinking }
         if hasFailureStatus(item) || isTerminalTurn(turn) { return .critical }
@@ -135,7 +139,7 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
         return systemDecision(item, verbosity: verbosity)
     }
     if item.type == "warning" { return isInformationalWarning(item) && !verbosity.showsInformational ? .hidden : .critical }
-    if item.type == "steering" { return verbosity.chatOnly && isDaemonSteer(item) ? .hidden : .critical }
+    if item.type == "steering" { return .critical }
     // Item types this build does not know render rather than disappear.
     return .item
 }
@@ -158,10 +162,11 @@ private func displayKey(for item: ItemModel, keyedRounds: inout Set<String>) -> 
 /// The entry a terminal turn shows when nothing else in it is visible, so a
 /// failed or interrupted turn never renders empty. It never resurrects an
 /// informational notice where the turn's error will render, nor a hidden
-/// shared-notes snapshot.
+/// shared-notes snapshot. Chat has no fallback, because it would revive the
+/// transcript machinery that its filter removed.
 private func terminalFallbackEntry(_ turn: TurnModel, verbosity: TranscriptVerbosity) -> ProjectedEntry? {
     guard isTerminalTurn(turn), let source = turn.items.last else { return nil }
-    if verbosity.chatOnly, source.type == "reasoning" || isDaemonSteer(source) { return nil }
+    if verbosity.chatOnly { return nil }
     if (isInformationalWarning(source) || isToolRepairNotice(source)) && turn.error != nil { return nil }
     if source.type == "systemMessage" && source.eventKind == .notesContext { return nil }
     return ProjectedEntry(
