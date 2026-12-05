@@ -147,8 +147,12 @@ struct WorkingFileView: View {
         ), presenting: exportFailure) { _ in
             Button("OK") {}
         } message: { error in
-            if case let WorkingFileError.exportNeedsHostUpdate(host) = error {
+            switch error as? WorkingFileError {
+            case .exportNeedsHostUpdate(let host):
                 Text("Update Evener on \(host) to save or share this file.")
+            case .exportUpdateTargetUnknown(let hub, let host):
+                Text("Saving and sharing require file downloads on both the paired hub (\(hub)) and the session’s host (\(host)). Check for updates on both.")
+            default: EmptyView()
             }
         }
     }

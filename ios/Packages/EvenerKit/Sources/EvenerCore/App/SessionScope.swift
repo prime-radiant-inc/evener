@@ -150,13 +150,19 @@ public final class SessionScope {
     /// Writes the whole file to a destination owned by the document view.
     public func export(_ file: WorkingFile, to destination: URL) async throws {
         try verify(file)
-        let status = try await context.session.download(path: "/doc/file",
+        let response = try await context.session.download(path: "/doc/file",
             query: [("session", ref), ("path", file.path), ("format", "download"), ("name", file.name)], to: destination)
-        if status == 501 {
-            let owner = LaunchHost.isLocal(host) ? context.session.hub.name : host
-            throw WorkingFileError.exportNeedsHostUpdate(owner)
+        if response.status == 501 {
+            let hub = context.session.hub.name
+            if LaunchHost.isLocal(host) { throw WorkingFileError.exportNeedsHostUpdate(hub) }
+            // The document route distinguishes its own refusal from the owner's missing chunk method.
+            switch String(decoding: response.body, as: UTF8.self).trimmingCharacters(in: .newlines) {
+            case "remote session not supported": throw WorkingFileError.exportNeedsHostUpdate(hub)
+            case "remote document unavailable": throw WorkingFileError.exportNeedsHostUpdate(host)
+            default: throw WorkingFileError.exportUpdateTargetUnknown(hub: hub, host: host)
+            }
         }
-        guard status == 200 else { throw WorkingFileError.refused(status) }
+        guard response.status == 200 else { throw WorkingFileError.refused(response.status) }
         try verify(file)
     }
 

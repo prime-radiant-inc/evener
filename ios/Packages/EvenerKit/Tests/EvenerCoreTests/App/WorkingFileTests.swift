@@ -104,15 +104,26 @@ struct WorkingFileTests {
         await #expect(throws: WorkingFileError.sessionChanged) { try await other.scope.preview(file) }
     }
 
-    @Test(arguments: [403, 404, 501, 503])
-    func exportRefusalKeepsThePreviewAndIdentifiesTheHostThatNeedsUpdating(_ status: Int) async throws {
-        let ref = "worker-east:task"
+    @Test(arguments: [
+        ("worker-east", 501, "remote session not supported\n", WorkingFileError.exportNeedsHostUpdate("Test hub")),
+        ("worker-east", 501, "remote document unavailable\n", .exportNeedsHostUpdate("worker-east")),
+        ("worker-east", 501, "", .exportUpdateTargetUnknown(hub: "Test hub", host: "worker-east")),
+        ("worker-east", 501, "Unsupported by gateway", .exportUpdateTargetUnknown(hub: "Test hub", host: "worker-east")),
+        ("local", 501, "", .exportNeedsHostUpdate("Test hub")),
+        ("worker-east", 403, "remote document unavailable\n", .refused(403)),
+        ("worker-east", 404, "", .refused(404)),
+        ("worker-east", 503, "remote document unavailable\n", .refused(503))
+    ])
+    func exportRefusalKeepsThePreviewAndIdentifiesTheUpdateTarget(
+        _ host: String, _ status: Int, _ body: String, _ expected: WorkingFileError
+    ) async throws {
+        let ref = "\(host):task"
         var history = Kit.read([])
         history.thread.evener.ref = ref
         history.thread.cwd = "/project"
         let wire = try BoardHarness(results: [
             "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
-        ], http: PreviewOnlyHTTP(exportStatus: status))
+        ], http: PreviewOnlyHTTP(exportStatus: status, exportBody: body))
         let storage = InMemoryPersistence()
         let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
                            settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
@@ -127,7 +138,6 @@ struct WorkingFileTests {
         #expect(content == .text("preview", truncated: false))
         let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: destination) }
-        let expected: WorkingFileError = status == 501 ? .exportNeedsHostUpdate("worker-east") : .refused(status)
         await #expect(throws: expected) { try await scope.export(file, to: destination) }
         #expect(!FileManager.default.fileExists(atPath: destination.path))
         #expect(try await scope.preview(file) == content)
@@ -137,11 +147,12 @@ struct WorkingFileTests {
 
 private struct PreviewOnlyHTTP: HubHTTPClient {
     let exportStatus: Int
+    let exportBody: String
 
     func send(_ request: HubHTTPRequest, responseLimit: Int) async throws(HubHTTPError) -> HubHTTPResponse {
         let query = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems
         if query?.contains(URLQueryItem(name: "format", value: "download")) == true {
-            return HubHTTPResponse(status: exportStatus, body: Data())
+            return HubHTTPResponse(status: exportStatus, body: Data(exportBody.utf8))
         }
         return HubHTTPResponse(status: 200, body: Data("preview".utf8), mediaType: "text/plain")
     }

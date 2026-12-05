@@ -160,6 +160,7 @@ public enum WorkingFileError: Error, Equatable, Sendable {
     case sessionChanged
     case refused(Int)
     case exportNeedsHostUpdate(String)
+    case exportUpdateTargetUnknown(hub: String, host: String)
 }
 
 extension HubSession {

@@ -384,7 +384,7 @@ public final class HubSession {
         return (url.port ?? defaultPort) == Int(origin.port)
     }
 
-    func download(path: String, query: [(name: String, value: String)], to destination: URL) async throws -> Int {
+    func download(path: String, query: [(name: String, value: String)], to destination: URL) async throws -> HubHTTPResponse {
         let url = hub.origin.url(path: path, query: query)
         let headers = hub.token.isEmpty ? [:] : ["Authorization": "Bearer \(hub.token)"]
         return try await http.download(HubHTTPRequest(method: .get, url: url, headers: headers), to: destination)

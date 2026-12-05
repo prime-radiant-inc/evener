@@ -42,6 +42,8 @@ final class StubHubProtocol: URLProtocol {
             respond(200, chunks: [try! JSONSerialization.data(withJSONObject: echo)])
         case "status.test":
             respond(Int(url.lastPathComponent)!, chunks: [Data("refused".utf8)])
+        case "large-refusal.test":
+            respond(501, chunks: [Data(repeating: 0x61, count: 4096)])
         case "chunks.test":
             respond(200, chunks: Array(repeating: Data(repeating: 0x20, count: 1024), count: 100))
         case "redirect.test":
@@ -84,6 +86,23 @@ final class StubHubProtocol: URLProtocol {
         let response = try await client.send(HubHTTPRequest(method: .get, url: URL(string: "http://status.test/429")!), responseLimit: 4096)
         #expect(response.status == 429)
         #expect(response.body.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("http://status.test/501", 501, Data("refused".utf8)),
+        ("http://large-refusal.test/", 501, Data()),
+        ("http://status.test/403", 403, Data())
+    ])
+    func fileDownloadsKeepOnlyShortUnsupportedResponsesAndLeaveTheFileUntouched(
+        _ url: String, _ status: Int, _ expected: Data
+    ) async throws {
+        let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data([42]).write(to: destination)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let response = try await client.download(.init(method: .get, url: #require(URL(string: url))), to: destination)
+        #expect(response.status == status)
+        #expect(response.body == expected)
+        #expect(try Data(contentsOf: destination) == Data([42]))
     }
 
     @Test func stopsReadingAnOversizedReply() async {

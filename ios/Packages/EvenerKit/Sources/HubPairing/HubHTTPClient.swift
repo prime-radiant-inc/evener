@@ -1,5 +1,7 @@
 import Foundation
 
+private let downloadRefusalLimit = 256
+
 /// A plain HTTP request to a hub's unauthenticated routes.
 public struct HubHTTPRequest: Sendable, Equatable {
     public enum Method: String, Sendable {
@@ -22,8 +24,7 @@ public struct HubHTTPRequest: Sendable, Equatable {
 
 public struct HubHTTPResponse: Sendable, Equatable {
     public var status: Int
-    /// The body of a 2xx reply. Empty for any other status: those bodies are
-    /// never read.
+    /// A successful in-memory reply or the short 501 refusal of a file download.
     public var body: Data
     public var mediaType: String?
     public var truncated: Bool
@@ -51,19 +52,20 @@ public enum HubHTTPError: Error, Equatable, Sendable {
 /// can script replies without a network.
 ///
 /// A conforming client sends no Origin header, no cookies and no credentials
-/// beyond the request's own headers, follows no redirects, bounds the whole
-/// exchange in time, reads a body only for a 2xx status, and stops reading
-/// (cancelling the request) once the body passes `responseLimit` bytes.
+/// beyond the request's own headers, follows no redirects, and bounds the
+/// whole exchange in time. The in-memory `send` reads only 2xx bodies and
+/// cancels once the body passes `responseLimit` bytes.
 public protocol HubHTTPClient: Sendable {
     func send(_ request: HubHTTPRequest, responseLimit: Int) async throws(HubHTTPError) -> HubHTTPResponse
-    func download(_ request: HubHTTPRequest, to destination: URL) async throws -> Int
+    func download(_ request: HubHTTPRequest, to destination: URL) async throws -> HubHTTPResponse
 }
 
 extension HubHTTPClient {
-    public func download(_ request: HubHTTPRequest, to destination: URL) async throws -> Int {
+    public func download(_ request: HubHTTPRequest, to destination: URL) async throws -> HubHTTPResponse {
         let response = try await send(request, responseLimit: Int.max)
         if (200..<300).contains(response.status) { try response.body.write(to: destination, options: .atomic) }
-        return response.status
+        let refusal = response.status == 501 && response.body.count <= downloadRefusalLimit ? response.body : Data()
+        return HubHTTPResponse(status: response.status, body: refusal)
     }
 }
 
@@ -154,7 +156,7 @@ public final class URLSessionHubHTTPClient: HubHTTPClient {
     }
 
     /// Whole files go directly to disk. A refused response leaves the destination untouched.
-    public func download(_ request: HubHTTPRequest, to destination: URL) async throws -> Int {
+    public func download(_ request: HubHTTPRequest, to destination: URL) async throws -> HubHTTPResponse {
         var urlRequest = URLRequest(url: request.url)
         urlRequest.allHTTPHeaderFields = request.headers
         urlRequest.httpShouldHandleCookies = false
@@ -162,8 +164,13 @@ public final class URLSessionHubHTTPClient: HubHTTPClient {
         guard let response = response as? HTTPURLResponse else { throw HubHTTPError.unreachable }
         if (200..<300).contains(response.statusCode) {
             try FileManager.default.moveItem(at: file, to: destination)
+        } else if response.statusCode == 501, let input = try? FileHandle(forReadingFrom: file) {
+            defer { try? input.close() }
+            if let body = try? input.read(upToCount: downloadRefusalLimit + 1), body.count <= downloadRefusalLimit {
+                return HubHTTPResponse(status: response.statusCode, body: body)
+            }
         }
-        return response.statusCode
+        return HubHTTPResponse(status: response.statusCode, body: Data())
     }
 }
 
