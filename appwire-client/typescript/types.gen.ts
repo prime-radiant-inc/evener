@@ -1578,6 +1578,7 @@ export interface HarnessRecipe {
   versions: string[];
   sources: string[];
   supported: boolean;
+  unsupportedReason?: string;
 }
 
 export interface HistoryChanges {

@@ -81,6 +81,7 @@ test.each([false, true])(
 );
 
 test("shows independent connection, turn refusal, manual override and operation states", async () => {
+  const unsupportedReason = "Host runtime fixture detail";
   const fake = start(false);
   fake.on(
     "evener/host/request",
@@ -101,7 +102,12 @@ test("shows independent connection, turn refusal, manual override and operation 
           },
           { ...pi, id: "busy", label: "Busy fixture", operation: { id: "op", action: "install", stage: "installing" } },
           { ...pi, id: "repair", label: "Repair fixture", repairRequired: true },
-          { ...pi, id: "unsupported", label: "Unsupported fixture", recipe: { ...pi.recipe, supported: false } },
+          {
+            ...pi,
+            id: "unsupported",
+            label: "Unsupported fixture",
+            recipe: { ...pi.recipe, supported: false, unsupportedReason },
+          },
         ],
       }) as never,
   );
@@ -115,6 +121,7 @@ test("shows independent connection, turn refusal, manual override and operation 
   expect(document.querySelector('[data-connection="opened"]')).toBeTruthy();
   expect(screen.getByText("/srv/acp-harnesses.toml")).toBeTruthy();
   for (const name of ["manual", "busy", "repair", "unsupported"]) expect(action("install", name)).toBeNull();
+  expect(screen.getByText(unsupportedReason)).toBeTruthy();
   expect(document.body.textContent).not.toContain(secret);
 });
 

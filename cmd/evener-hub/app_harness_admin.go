@@ -33,7 +33,7 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	if recipe, ok := acpinstall.Describe(e.ID); ok && !e.Manual {
 		r.Recipe = &appwire.HarnessRecipe{
 			Packages: append([]string{}, recipe.Packages...), Versions: append([]string{}, recipe.Versions...),
-			Sources: append([]string{}, recipe.Sources...), Supported: recipe.Supported,
+			Sources: append([]string{}, recipe.Sources...), Supported: recipe.Supported, UnsupportedReason: recipe.UnsupportedReason,
 		}
 	}
 	return r
