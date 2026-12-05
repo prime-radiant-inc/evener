@@ -414,20 +414,27 @@ func stage(
 	)
 }
 
-func loadItem(_ provider: NSItemProvider, _ type: String) async -> (Any?, Error?) {
-	await withCheckedContinuation { continuation in
+private enum SharedProviderValue: Sendable {
+	case url(URL), data(Data), text(String)
+}
+
+private func loadItem(_ provider: NSItemProvider, _ type: String) async throws -> SharedProviderValue {
+	try await withCheckedThrowingContinuation { continuation in
 		provider.loadItem(forTypeIdentifier: type, options: nil) { value, error in
-			continuation.resume(returning: (value, error))
+			if let url = value as? URL { continuation.resume(returning: .url(url)) }
+			else if let data = value as? Data { continuation.resume(returning: .data(data)) }
+			else if let text = value as? String { continuation.resume(returning: .text(text)) }
+			else { continuation.resume(throwing: error ?? ShareFailure.unreadable) }
 		}
 	}
 }
 
 func loadURL(_ provider: NSItemProvider, _ type: String) async throws -> URL {
-	let (value, error) = await loadItem(provider, type)
-	if let url = value as? URL { return url }
+	let value = try await loadItem(provider, type)
+	if case .url(let url) = value { return url }
 	// Providers hand URLs over either as NSItemProviderReading wire data
 	// (public.url uses a binary plist array) or raw UTF-8 URL bytes.
-	if let data = value as? Data {
+	if case .data(let data) = value {
 		if let url = try? NSURL.object(withItemProviderData: data, typeIdentifier: type) as URL {
 			return url
 		}
@@ -435,17 +442,17 @@ func loadURL(_ provider: NSItemProvider, _ type: String) async throws -> URL {
 			return url
 		}
 	}
-	throw error ?? ShareFailure.unreadable
+	throw ShareFailure.unreadable
 }
 
 func loadText(_ provider: NSItemProvider, _ type: String) async throws -> String {
-	let (value, error) = await loadItem(provider, type)
-	if let text = value as? String { return text }
+	let value = try await loadItem(provider, type)
+	if case .text(let text) = value { return text }
 	// NSItemProvider(object: NSString) hands text over as UTF-8 bytes when loaded via loadItem.
-	if let data = value as? Data, let text = String(data: data, encoding: .utf8) {
+	if case .data(let data) = value, let text = String(data: data, encoding: .utf8) {
 		return text
 	}
-	throw error ?? ShareFailure.unreadable
+	throw ShareFailure.unreadable
 }
 
 /// Collects every shared item into `container`, writes `share-<id>.json`
@@ -501,6 +508,7 @@ func stageShare(
 /// come forward. The share sheet dismisses only when the save and the open
 /// have both been attempted; if either fails the view stays with what
 /// happened, so the person can still get the content into Evener by hand.
+#if !EVENER_SWIFT_CLIENT
 final class ShareViewController: UIViewController {
 	private let status = UILabel()
 	private let spinner = UIActivityIndicatorView(style: .medium)
@@ -598,3 +606,4 @@ final class ShareViewController: UIViewController {
 		extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
 	}
 }
+#endif

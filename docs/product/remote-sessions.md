@@ -36,7 +36,7 @@ action the read path masked.
 
 ## Changing models
 
-The web composer's model chooser and `/model` command list the models on the
+The web and native iOS model choosers and their `/model` commands list the models on the
 hub that owns the session. Provider instance names are specific to that hub.
 The controller forwards `model/list` to the owning hub and addresses
 `thread/model/set` to the same session. Catalog updates invalidate only that

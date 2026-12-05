@@ -1,0 +1,132 @@
+import AppWireTypes
+import Testing
+@testable import EvenerCore
+
+@Suite struct TranscriptVerbosityTests {
+    @Test func cachedTurnsChangeDetailWithoutLosingTheConversation() throws {
+        let tool = try ToolWire.load(path: "agent/testdata/subagentwire/calls.json").step("call_delegate_1")
+        let notification = try notificationWire().item("delegate-reported")
+        let thought = makeItem("thought", "reasoning", text: "Check the existing call") { $0.roundId = "round-1" }
+        let reply = makeItem("reply", "agentMessage", text: "Ready to inspect")
+        let turn = makeTurn([thought, tool, notification, reply])
+        let cache = TranscriptTimelineCache()
+        for level in [TranscriptVerbosity.tools, .chat, .intent, .activity, .full, .tools] {
+            let rows = TranscriptRows.unrolled(cache.timeline(turns: [turn], verbosity: level))
+            #expect(rows.contains { $0.id == reply.id })
+            #expect(rows.contains { $0.id == thought.id } == (level != .chat))
+            if level != .chat {
+                #expect(rows.first(where: { $0.id == thought.id })?.key == "round:round-1:reasoning")
+            }
+            #expect(rows.contains { $0.id == notification.id } == (level != .chat))
+            let call = try #require(rows.first { $0.id == tool.id })
+            guard case .activity(let activity) = call.content else { Issue.record(); return }
+            #expect(activity.intentOnly == (level == .chat || level == .intent))
+        }
+    }
+
+    @Test @MainActor func thePhoneFollowsMobileDefaultsAndRetainsAnExplicitOverride() {
+        let persistence = InMemoryPersistence()
+        let settings = AppSettings(persistence: persistence)
+        #expect(settings.transcriptOverride == nil)
+        settings.transcriptOverride = .full
+        #expect(AppSettings(persistence: persistence).transcriptOverride == .full)
+    }
+
+    @Test func presetsKeepParentHandoffsAndSeparateRoutineDiagnosticsFromRepairs() throws {
+        let events = try systemEventWire()
+        let repair = try events.item("tool-repair")
+        let parent = try events.item("steer-from-parent")
+        let report = try notificationWire().item("delegate-reported")
+        let timing = makeItem("timing", "systemMessage") { $0.eventKind = .roundTimings }
+        let turn = makeTurn([repair, parent, report, timing])
+        for level in TranscriptVerbosity.allCases {
+            let ids = projectTranscript([turn], verbosity: level).flatMap(\.entries).map(\.id)
+            #expect(ids.contains(parent.id))
+            #expect(ids.contains(report.id) == (level != .chat))
+            #expect(ids.contains(repair.id) == (level == .full))
+            #expect(!ids.contains(timing.id))
+        }
+        let terminal = makeTurn([report], status: "failed")
+        #expect(projectTranscript([terminal], verbosity: .chat).flatMap(\.entries).isEmpty)
+    }
+
+    @Test @MainActor func changingTheOpenConversationPreservesItsDraftAndResetsDisclosures() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .long))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("demo conversation loaded") { presentation.isReady }
+        try scope.composer.setText("Check the next attempt")
+        func thoughts() -> [(id: String, open: Bool)] {
+            presentation.blocks.compactMap { block in
+                guard case .row(let row, let open) = block.content, case .activity(let item) = row.content,
+                      item.family == .reasoning else { return nil }
+                return (block.id, open)
+            }
+        }
+        let thought = try #require(thoughts().first)
+        #expect(!thought.open)
+        hub.transcriptDisplay.setLocal(.activity)
+        try await settled("the open conversation adopts Activity") { presentation.arrangedVerbosity == .activity }
+        #expect(thoughts().allSatisfy { !$0.open })
+        hub.transcriptDisplay.setLocal(.full)
+        try await settled("thought opens") { thoughts().contains { $0.id == thought.id && $0.open } }
+        presentation.toggle(thought.id)
+        #expect(thoughts().contains { $0.id == thought.id && !$0.open })
+        presentation.leftEnd()
+        presentation.settled(on: thought.id)
+        hub.transcriptDisplay.setLocal(.chat)
+        try await settled("chat hides the thought") { thoughts().isEmpty }
+        #expect(presentation.startBlockID != nil && presentation.startBlockID != thought.id)
+        #expect(scope.composer.draft.text == "Check the next attempt")
+    }
+
+    @Test func customCategoriesAndTurnAccountingChangeAnAlreadyProjectedTurn() throws {
+        let call = makeItem("call", "commandExecution") { $0.toolName = "shell"; $0.description = "test fixture" }
+        let hook = makeItem("hook", "systemMessage") { $0.eventKind = .hookCompleted; $0.exitCode = 0 }
+        let prompt = makeItem("prompt", "systemMessage") { $0.eventKind = .systemPrompt }
+        let notice = makeItem("env", "systemMessage") { $0.eventKind = .environment }
+        var turn = makeTurn([call, hook, prompt, notice])
+        turn.durationMs = 456
+        turn.usage = EvenerUsage(inputTokens: 72, outputTokens: 15)
+        turn.cost = "$0.001"
+        var detail = TranscriptVerbosity.tools
+        detail.content = .init(kind: .custom, custom: .init())
+        let cache = TranscriptTimelineCache()
+        #expect(cache.timeline(turns: [turn], verbosity: detail).isEmpty)
+        detail.content.custom?.toolIntent = true
+        detail.advanced = .init(roundTimings: true, tokenCounts: true, estimatedCost: true,
+                                systemEvents: true, promptEvents: true, hookExits: .successful)
+        let rows = cache.timeline(turns: [turn], verbosity: detail)
+        #expect(Set(rows.map(\.id)).isSuperset(of: [call.id, hook.id, prompt.id, notice.id]))
+        guard case let .metrics(duration, usage, cost) = rows.last?.content else { Issue.record(); return }
+        #expect(duration == turn.durationMs && usage == turn.usage && cost == turn.cost)
+        detail.advanced.tokenCounts = false
+        guard case let .metrics(_, hidden, _) = cache.timeline(turns: [turn], verbosity: detail).last?.content else {
+            Issue.record(); return
+        }
+        #expect(hidden == nil)
+    }
+
+    @Test @MainActor func aLongToolRunExpandsAtActivityAndCanStillBeFolded() throws {
+        let calls = (0...runFoldLimit).map { i in
+            makeItem("shell-\(i)", "commandExecution") {
+                $0.toolName = "shell"
+                $0.callId = $0.id
+            }
+        }
+        let turn = makeTurn(calls)
+        let rows = TranscriptRows.session(TranscriptRows.timeline(turns: [turn]), turns: [turn], calendar: .current)
+        func fold(_ level: TranscriptVerbosity, toggled: Set<String> = []) throws -> (id: String, open: Bool) {
+            let blocks = TranscriptBlock.arrange(rows: rows, opened: toggled, verbosity: level) { _ in nil }
+            for block in blocks {
+                if case .fold(let run) = block.content { return (block.id, run.isOpen) }
+            }
+            throw FixtureError.malformed("missing folded tool run")
+        }
+        let tools = try fold(.tools)
+        #expect(!tools.open)
+        #expect(try fold(.activity).open)
+        #expect(try !fold(.full, toggled: [tools.id]).open)
+    }
+}

@@ -141,6 +141,30 @@ regexTarget = "secret"
 paths = ['''^mobile-native/modules/evener-voice/core/WakeTrialLedger\.swift$''']
 regexes = ['''^evener\.voice\.wakeTrials\.v1$''']
 
+[[rules.allowlists]]
+description = "Swift demo project identifiers"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^ios/Packages/EvenerKit/Sources/EvenerCore/Demo/DemoContent\.swift$''']
+regexes = ['''^key: "proj-[0-9a-f]{10}"$''']
+
+[[rules.allowlists]]
+description = "CryptoKit private key type annotation"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^ios/Packages/EvenerKit/Sources/HubPairing/PairingClaim\.swift$''']
+regexes = ['''^privateKey: Curve25519\.KeyAgreement\.PrivateKey$''']
+
+[[rules.allowlists]]
+description = "Go-generated pairing test ciphertext and synthetic IPv6 test token"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^ios/Packages/EvenerKit/Tests/HubPairingTests/Fixtures/pairing-vectors\.json$''']
+regexes = [
+  '''^envelope_(spaced|oversized)_credential": "45565031[0-9a-f]+"$''',
+  '''^token": "c2VjcmV0LWNyZWRlbnRpYWw"$''',
+]
+
 # The migration regression seeds the wake-trial UserDefaults key independently.
 [[rules.allowlists]]
 description = "wake-trial UserDefaults storage key fixture"

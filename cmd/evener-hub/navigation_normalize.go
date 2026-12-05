@@ -19,24 +19,17 @@ func normalizeNavigationResource(key navigationResourceKey, object any) (hubapi.
 		b.rootContainer("manifest")
 	case hubapi.NavigationSectionResource:
 		b.generation, b.revision = value.GenerationID, value.Revision
-		b.metadata, _ = json.Marshal(struct {
-			GenerationID string `json:"generation_id"`
-			Revision     uint64 `json:"revision"`
-			Offset       uint32 `json:"offset"`
-			Limit        uint32 `json:"limit"`
-			Remaining    int    `json:"remaining"`
-			Truncated    bool   `json:"truncated"`
-		}{value.GenerationID, value.Revision, b.key.Offset, b.key.Limit, value.Remaining, value.Truncated})
+		b.metadata, _ = json.Marshal(hubapi.NavigationSectionMetadata{
+			GenerationID: value.GenerationID, Revision: value.Revision, Offset: b.key.Offset, Limit: b.key.Limit,
+			Remaining: value.Remaining, Truncated: value.Truncated,
+		})
 		b.addSessions("root", "sessions", value.Sessions)
 	case hubapi.NavigationPinSectionCatalog:
 		b.generation, b.revision = value.GenerationID, value.Revision
-		b.metadata, _ = json.Marshal(struct {
-			GenerationID string `json:"generation_id"`
-			Revision     uint64 `json:"revision"`
-			Offset       uint32 `json:"offset"`
-			Limit        uint32 `json:"limit"`
-			Remaining    int    `json:"remaining"`
-		}{value.GenerationID, value.Revision, b.key.Offset, b.key.Limit, value.Remaining})
+		b.metadata, _ = json.Marshal(hubapi.NavigationPinSectionCatalogMetadata{
+			GenerationID: value.GenerationID, Revision: value.Revision, Offset: b.key.Offset, Limit: b.key.Limit,
+			Remaining: value.Remaining,
+		})
 		children := make([]string, 0, len(value.PinSections))
 		for _, section := range value.PinSections {
 			entity := hubapi.NavigationEntityRecord{Key: navigationEntityKey(b.key, "pin_section", section.ID), Kind: "pin_section", Value: mustJSON(section)}
@@ -46,13 +39,10 @@ func normalizeNavigationResource(key navigationResourceKey, object any) (hubapi.
 		b.container(navigationRootContainerKey(b.key, "pin_sections"), hubapi.NavigationContainerOwner{Kind: "resource_root", Slot: "pin_sections"}, children)
 	case hubapi.NavigationProjectCatalog:
 		b.generation, b.revision = value.GenerationID, value.Revision
-		b.metadata, _ = json.Marshal(struct {
-			GenerationID string `json:"generation_id"`
-			Revision     uint64 `json:"revision"`
-			Offset       uint32 `json:"offset"`
-			Limit        uint32 `json:"limit"`
-			Remaining    int    `json:"remaining"`
-		}{value.GenerationID, value.Revision, b.key.Offset, b.key.Limit, value.Remaining})
+		b.metadata, _ = json.Marshal(hubapi.NavigationProjectCatalogMetadata{
+			GenerationID: value.GenerationID, Revision: value.Revision, Offset: b.key.Offset, Limit: b.key.Limit,
+			Remaining: value.Remaining,
+		})
 		children := make([]string, 0, len(value.Projects))
 		for _, project := range value.Projects {
 			entity := hubapi.NavigationEntityRecord{Key: navigationEntityKey(b.key, "project", project.Key), Kind: "project", Value: mustJSON(project)}
@@ -62,15 +52,11 @@ func normalizeNavigationResource(key navigationResourceKey, object any) (hubapi.
 		b.container(navigationRootContainerKey(b.key, "projects"), hubapi.NavigationContainerOwner{Kind: "resource_root", Slot: "projects"}, children)
 	case hubapi.NavigationProjectResource:
 		b.generation, b.revision = value.GenerationID, value.Revision
-		b.metadata, _ = json.Marshal(struct {
-			GenerationID      string `json:"generation_id"`
-			Revision          uint64 `json:"revision"`
-			Key               string `json:"key"`
-			CurrentRemaining  int    `json:"current_remaining"`
-			RecentRemaining   int    `json:"recent_remaining"`
-			ArchivedRemaining int    `json:"archived_remaining"`
-			Truncated         bool   `json:"truncated"`
-		}{value.GenerationID, value.Revision, value.Key, value.Current.Remaining, value.Recent.Remaining, value.Archived.Remaining, value.Truncated})
+		b.metadata, _ = json.Marshal(hubapi.NavigationProjectMetadata{
+			GenerationID: value.GenerationID, Revision: value.Revision, Key: value.Key,
+			CurrentRemaining: value.Current.Remaining, RecentRemaining: value.Recent.Remaining, ArchivedRemaining: value.Archived.Remaining,
+			Truncated: value.Truncated,
+		})
 		projectEntityKey := navigationEntityKey(b.key, "project", value.Key)
 		p := hubapi.NavigationEntityRecord{Key: projectEntityKey, Kind: "project", Value: mustJSON(navigationProjectAnchor{Key: value.Key})}
 		b.entities = append(b.entities, p)
@@ -79,30 +65,18 @@ func normalizeNavigationResource(key navigationResourceKey, object any) (hubapi.
 		b.addSessions(projectEntityKey, "archived", value.Archived.Sessions)
 	case hubapi.NavigationProjectPage:
 		b.generation, b.revision = value.GenerationID, value.Revision
-		b.metadata, _ = json.Marshal(struct {
-			GenerationID string `json:"generation_id"`
-			Revision     uint64 `json:"revision"`
-			Key          string `json:"key"`
-			Tier         string `json:"tier"`
-			Offset       uint32 `json:"offset"`
-			Limit        uint32 `json:"limit"`
-			Remaining    int    `json:"remaining"`
-			Truncated    bool   `json:"truncated"`
-		}{value.GenerationID, value.Revision, value.Key, value.Tier, b.key.Offset, b.key.Limit, value.Remaining, value.Truncated})
+		b.metadata, _ = json.Marshal(hubapi.NavigationProjectPageMetadata{
+			GenerationID: value.GenerationID, Revision: value.Revision, Key: value.Key, Tier: value.Tier,
+			Offset: b.key.Offset, Limit: b.key.Limit, Remaining: value.Remaining, Truncated: value.Truncated,
+		})
 		b.addSessions("root", "sessions", value.Sessions)
 	case hubapi.NavigationSessionLocation:
 		b.generation, b.revision = value.GenerationID, value.Revision
-		b.metadata, _ = json.Marshal(struct {
-			GenerationID string `json:"generation_id"`
-			Revision     uint64 `json:"revision"`
-			Ref          string `json:"ref"`
-			TopLevelRef  string `json:"top_level_ref"`
-			Catalog      string `json:"catalog,omitempty"`
-			ProjectKey   string `json:"project_key,omitempty"`
-			TopLevel     bool   `json:"top_level"`
-			Tier         string `json:"tier,omitempty"`
-			PinSectionID string `json:"pin_section_id,omitempty"`
-		}{value.GenerationID, value.Revision, value.Ref, value.TopLevelRef, value.Catalog, value.ProjectKey, value.TopLevel, value.Tier, value.PinSectionID})
+		b.metadata, _ = json.Marshal(hubapi.NavigationSessionLocationMetadata{
+			GenerationID: value.GenerationID, Revision: value.Revision, Ref: value.Ref, TopLevelRef: value.TopLevelRef,
+			Catalog: value.Catalog, ProjectKey: value.ProjectKey, TopLevel: value.TopLevel, Tier: value.Tier,
+			PinSectionID: value.PinSectionID,
+		})
 		if value.Session != nil {
 			b.addSessions("root", "session", hubapi.NavigationArray[hubapi.NavigationSessionSummary]{*value.Session})
 		} else {

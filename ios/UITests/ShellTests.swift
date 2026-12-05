@@ -1,0 +1,97 @@
+import XCTest
+
+/// The app's frame, driven through the placeholders on the demo hub.
+final class ShellTests: EvenerUITestCase {
+    func testReturningFromAnotherSessionsDecisionRestoresTheDraft() {
+        launch("-demo", "-session", "long")
+        let draft = "Check the retry budget before shipping"
+        type(draft, into: "dock.field")
+        tap("conversation.actions")
+        waitFor(first("conversation.needsYou.")).tap()
+        waitFor("dock.field")
+        XCTAssertNotEqual(element("dock.field").value as? String, draft)
+        tap("conversation.actions")
+        waitFor(first("conversation.recent.")).tap()
+        waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+    }
+
+    func testOpeningASessionAndSendingALine() {
+        launch("-demo")
+        waitFor("board.title")
+        shot("shell-board")
+
+        // A session at rest takes a message as a new turn.
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        row.tap()
+        waitFor("transcript")
+        waitFor(first("transcript.row."))
+        shot("shell-conversation")
+
+        // Plain words, so the keyboard has nothing to correct.
+        let message = "Please check the tests again"
+        type(message, into: "dock.field")
+        tap("dock.send")
+
+        // The message is in the transcript as the person's own, once: the
+        // row that showed it waiting is gone when the recorded one is there.
+        waitFor(element("transcript.row.user", holding: message))
+        waitUntilGone(element("transcript.pending", holding: message))
+        XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
+        shot("shell-conversation-sent")
+    }
+
+    func testEverySheetOpensAndCloses() {
+        launch("-demo")
+        tap("board.settings")
+        waitFor("settings.openAtUnread")
+        shot("shell-sheet-settings")
+        tap("sheet.settings.done")
+        waitUntilGone(element("settings.openAtUnread"))
+
+        tap("board.newSession")
+        waitFor("newSession.prompt")
+        shot("shell-sheet-new-session")
+        tap("sheet.newSession.cancel")
+        waitUntilGone(element("newSession.prompt"))
+
+        waitFor(first("board.row.", in: waitFor("board.section.working"))).tap()
+        tap("conversation.overview")
+        waitFor("overview.directory.agents")
+        shot("shell-sheet-overview")
+        tap("sheet.overview.done")
+        waitUntilGone(element("sheet.overview"))
+    }
+
+    func testAnInspectorRowReturnsToItsAgentList() {
+        launch("-demo", "-session", "working", "-sheet", "overview")
+        tap("overview.directory.agents")
+        tap("overview.agent")
+        waitFor(first("transcript.row.", in: element("sheet.overview")))
+        shot("shell-push-delegate")
+        tap("BackButton")
+        waitFor("overview.agent")
+    }
+
+    func testAToolCallsEvidenceIsPushed() {
+        launch("-demo", "-session", "long", "-push", "evidence")
+        waitFor("evidence.kind")
+        shot("shell-push-evidence")
+    }
+
+    func testAJobsLogIsPushed() {
+        launch("-demo", "-session", "working", "-push", "job")
+        waitFor("jobLog.output")
+        shot("shell-push-job")
+    }
+
+    func testAnAlertOpensTheSessionThatNeedsThePerson() {
+        launch("-demo", "-session", "long", "-alert")
+        let banner = waitFor("alert.banner")
+        shot("shell-alert")
+        banner.tap()
+        // The approval's session is the conversation now, and the banner
+        // has gone with the tap.
+        waitUntilGone(element("alert.banner"))
+        waitFor("dock.approval.allow")
+    }
+}

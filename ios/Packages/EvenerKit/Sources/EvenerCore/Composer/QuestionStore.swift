@@ -1,0 +1,142 @@
+import Foundation
+import Observation
+
+// Ported from appwire-client/typescript/askDock.ts (createAskDockStore's
+// per-ref state: batches, answers, the visible question, the exclusion
+// memory and the send). Left out: retainedQuestions, which only matters when
+// a read omits item bodies; this app reads full bodies.
+
+/// The questions a session waits on, the person's answers in progress, and
+/// sending them.
+@MainActor
+@Observable
+public final class QuestionStore {
+    public enum SendOutcome: Hashable, Sendable {
+        case sent
+        /// Some question still needs an answer, or an answer names an option
+        /// the question did not offer.
+        case notReady
+        /// The batch is gone or already sending.
+        case stale
+        /// The send was not written; the batch is open again.
+        case failed
+    }
+
+    public private(set) var batches: [AskBatch] = []
+    public private(set) var answers: [String: AskAnswer] = [:]
+    /// The visible question per batch; a missing entry means the first.
+    public private(set) var activeKey: [String: String] = [:]
+
+    @ObservationIgnored private let source: any MutationThreadSource
+    @ObservationIgnored private let send: @MainActor (String) throws -> Void
+    /// Keys whose answers this phone sent. They stay hidden even while the
+    /// ask_user item is still the newest thing in the transcript, until the
+    /// reply's echo moves the resolution boundary past them.
+    @ObservationIgnored private var sentKeys: Set<String> = []
+    @ObservationIgnored private var mintedBatches = 0
+
+    /// `send` writes the composed reply as the person's own message; the
+    /// composer's `sendText` is the production one.
+    public init(source: any MutationThreadSource, send: @escaping @MainActor (String) throws -> Void) {
+        self.source = source
+        self.send = send
+    }
+
+    /// Folds the thread's live questions into the batches. Call it whenever
+    /// the thread changes.
+    public func reconcile() {
+        let live = source.thread.map(AskQuestions.live) ?? []
+        let visible = live.filter { !sentKeys.contains($0.key) }
+        let next = AskBatch.reconcile(batches, live: visible) {
+            mintedBatches += 1
+            return "ask-batch-\(mintedBatches)"
+        }
+        guard next != batches else { return }
+        let tracked = Set(next.flatMap { $0.questions.map(\.key) })
+        answers = AskQuestions.seeded(answers.filter { tracked.contains($0.key) }, for: next.flatMap(\.questions))
+        activeKey = activeKey.filter { batchID, key in
+            next.first { $0.id == batchID }?.questions.contains { $0.key == key } ?? false
+        }
+        batches = next
+    }
+
+    /// The batches' questions in order: what the dock shows.
+    public var questions: [AskQuestion] { batches.flatMap(\.questions) }
+
+    /// Sets a question's resolution. A one-tap answer (a single-select
+    /// option, a skip, a fallback) on the visible question moves on to the
+    /// next unanswered one. Refused while the question's batch is sending.
+    public func setResolution(_ resolution: AskResolution?, for key: String) {
+        guard !isSending(key) else { return }
+        let prior = answers[key] ?? AskAnswer()
+        answers[key] = AskAnswer(resolution: resolution, note: prior.note)
+        guard let resolution, prior.resolution == nil,
+            let batch = batches.first(where: { $0.questions.contains { $0.key == key } }),
+            let index = batch.questions.firstIndex(where: { $0.key == key }),
+            activeKey[batch.id] == nil || activeKey[batch.id] == key,
+            Self.advancesOnAnswer(multiSelect: batch.questions[index].multiSelect, resolution: resolution),
+            let next = nextUnanswered(in: batch, after: index)
+        else { return }
+        activeKey[batch.id] = next
+    }
+
+    public func setNote(_ note: String, for key: String) {
+        guard !isSending(key) else { return }
+        answers[key, default: AskAnswer()].note = note
+    }
+
+    public func setActive(_ key: String, in batchID: String) {
+        guard batches.first(where: { $0.id == batchID })?.questions.contains(where: { $0.key == key }) == true else { return }
+        activeKey[batchID] = key
+    }
+
+    /// The reply this batch would send, or nil when it is not ready.
+    public func reply(for batchID: String) -> String? {
+        guard let batch = batches.first(where: { $0.id == batchID }) else { return nil }
+        return AskQuestions.reply(to: batch.questions, answers: answers)
+    }
+
+    /// Sends the batch's composed answers. The batch is frozen while the
+    /// send is written; once written, its questions leave the dock and stay
+    /// hidden until the reply's echo resolves them.
+    @discardableResult
+    public func send(_ batchID: String) -> SendOutcome {
+        guard let index = batches.firstIndex(where: { $0.id == batchID }), !batches[index].sending else { return .stale }
+        guard let text = AskQuestions.reply(to: batches[index].questions, answers: answers) else { return .notReady }
+        batches[index].sending = true
+        do {
+            try send(text)
+        } catch {
+            if let index = batches.firstIndex(where: { $0.id == batchID }) { batches[index].sending = false }
+            return .failed
+        }
+        let batch = batches[index]
+        let keys = Set(batch.questions.map(\.key))
+        sentKeys.formUnion(keys)
+        answers = answers.filter { !keys.contains($0.key) }
+        activeKey[batchID] = nil
+        batches.remove(at: index)
+        return .sent
+    }
+
+    private func isSending(_ key: String) -> Bool {
+        batches.contains { $0.sending && $0.questions.contains { $0.key == key } }
+    }
+
+    private func nextUnanswered(in batch: AskBatch, after index: Int) -> String? {
+        let count = batch.questions.count
+        for step in 1..<max(count, 1) {
+            let question = batch.questions[(index + step) % count]
+            if answers[question.key]?.resolution == nil { return question.key }
+        }
+        return nil
+    }
+
+    private static func advancesOnAnswer(multiSelect: Bool, resolution: AskResolution) -> Bool {
+        switch resolution {
+        case .skip, .fallback: true
+        case .option: !multiSelect
+        case .free, .decide: false
+        }
+    }
+}

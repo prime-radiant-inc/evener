@@ -1,0 +1,40 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+// The Evener iOS app's views. iOS only: build it through the app scheme with
+// scripts/build-app.sh, not with `swift build`.
+let package = Package(
+    name: "EvenerUI",
+    platforms: [
+        .iOS("27.1"),
+    ],
+    products: [
+        .library(name: "EvenerDesign", targets: ["EvenerDesign"]),
+        .library(name: "EvenerUI", targets: ["EvenerUI"]),
+    ],
+    dependencies: [
+        .package(path: "../EvenerKit"),
+    ],
+    targets: [
+        // Theme, type, status marks, and Markdown rendering. Knows nothing
+        // about hubs or sessions.
+        .target(
+            name: "EvenerDesign",
+            dependencies: [.product(name: "EvenerMarkdown", package: "EvenerKit")]
+        ),
+
+        // Board, Conversation, sheets, pairing.
+        .target(
+            name: "EvenerUI",
+            dependencies: [
+                "EvenerDesign",
+                .product(name: "EvenerCore", package: "EvenerKit"),
+                .product(name: "AppWire", package: "EvenerKit"),
+                .product(name: "AppWireTypes", package: "EvenerKit"),
+                .product(name: "HubPairing", package: "EvenerKit"),
+            ]
+        ),
+        .testTarget(name: "EvenerViewTests", dependencies: ["EvenerUI"]),
+    ],
+    swiftLanguageModes: [.v6]
+)

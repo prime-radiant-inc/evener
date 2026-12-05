@@ -1,0 +1,5 @@
+Evener’s iPhone app is now written in Swift and requires iOS 27.1 or later.
+
+Before updating, finish or copy drafts and pending shares you want to keep. This update starts fresh on the phone. After updating, pair your hubs again. Your sessions remain on their hubs.
+
+Open a session from the Board, follow a live reply, and inspect a tool result or an agent’s work. Try sharing a file into a draft, then background and reopen the app before sending it.

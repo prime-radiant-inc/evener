@@ -45,12 +45,15 @@ platform :ios do
     UI.user_error!("IPA identity does not match the requested iPhone build") unless info && expected.all? { |key, value| info[key] == value }
   end
 
-  def wait_for_internal_build(app, group)
+  def wait_for_internal_build(app, group, notes)
     timeout = Float(ENV.fetch("IOS_BUILD_READINESS_TIMEOUT_SECONDS", "120"))
     interval = Float(ENV.fetch("IOS_BUILD_READINESS_POLL_INTERVAL_SECONDS", "5"))
     TestflightReadiness.wait(timeout: timeout, interval: interval) do
       builds = Spaceship::ConnectAPI::Build.all(**requested_build_query(app))
       assigned = builds.length == 1 && group.fetch_builds.any? { |candidate| candidate.id == builds.first.id }
+      if assigned && notes
+        assigned = builds.first.get_beta_build_localizations.any? { |entry| entry.locale == "en-US" && entry.whats_new == notes }
+      end
       [builds, assigned]
     end
   rescue TestflightReadiness::AmbiguousError, TestflightReadiness::TerminalError, TestflightReadiness::TimeoutError => error
@@ -119,17 +122,20 @@ platform :ios do
 
     ipa_path = ENV.fetch("IOS_IPA_PATH", "build/Evener.ipa")
     ipa_identity(ipa_path)
+    notes = File.read(File.join(File.dirname(ipa_path), "what-to-test.txt")).strip
+    UI.user_error!("What to Test is empty") if notes.empty?
 
     upload_to_testflight(
       api_key: api_key,
       ipa: ipa_path,
+      localized_build_info: { "en-US" => { whats_new: notes } },
       skip_waiting_for_build_processing: false,
       distribute_external: false,
       notify_external_testers: false,
       submit_beta_review: false,
     )
 
-    build = wait_for_internal_build(app, group)
+    build = wait_for_internal_build(app, group, notes)
     write_testflight_receipt(group, build, ipa_path)
   end
 
@@ -141,7 +147,8 @@ platform :ios do
     group = internal_group(app)
     ipa_path = ENV.fetch("IOS_IPA_PATH", "build/Evener.ipa")
     ipa_identity(ipa_path)
-    build = wait_for_internal_build(app, group)
+    notes_path = File.join(File.dirname(ipa_path), "what-to-test.txt")
+    build = wait_for_internal_build(app, group, File.file?(notes_path) ? File.read(notes_path).strip : nil)
     write_testflight_receipt(group, build, ipa_path)
   end
 end

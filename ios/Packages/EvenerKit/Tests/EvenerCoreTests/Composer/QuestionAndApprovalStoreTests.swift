@@ -1,0 +1,302 @@
+import AppWire
+import AppWireTypes
+import Foundation
+import Testing
+@testable import EvenerCore
+
+// Translated from appwire-client/typescript/askDock.test.ts (the store's
+// batch, answer and send behavior) and mobile-native/src/approvals.test.ts.
+
+@MainActor
+private func askingThread(_ calls: [(callId: String, recommended: Bool)], resolvedAfter: Bool = false) -> ThreadModel {
+    var model = threadModel(status: ThreadStatusValue.awaiting, askPending: true)
+    var items = calls.map { call -> ItemModel in
+        var ask = ItemModel(id: "item-\(call.callId)", turnId: "t1", type: ThreadItemTypeValue.commandExecution)
+        ask.toolName = AskUserValue.toolName
+        ask.callId = call.callId
+        ask.status = AskUserValue.completedStatus
+        let question: JSONValue = [
+            "header": .string("H-\(call.callId)"), "question": "?",
+            "options": [["label": "Yes", "detail": "", "recommended": .bool(call.recommended)], ["label": "No", "detail": ""]],
+        ]
+        ask.argumentsJSON = String(decoding: try! JSONEncoder().encode(JSONValue.object(["questions": [question]])), as: UTF8.self)
+        return ask
+    }
+    if resolvedAfter { items.append(ItemModel(id: "reply", turnId: "t1", type: ThreadItemTypeValue.userMessage)) }
+    model.turns = [TurnModel(id: "t1", status: "completed", items: items)]
+    return model
+}
+
+@MainActor
+struct QuestionStoreTests {
+    let source = FakeThreadSource()
+
+    @Test func batchesTheLiveQuestionsAndSeedsRecommendations() {
+        source.thread = askingThread([("c1", true), ("c2", false)])
+        let store = QuestionStore(source: source) { _ in }
+        store.reconcile()
+        #expect(store.questions.map(\.key) == ["c1:0", "c2:0"])
+        #expect(store.answers["c1:0"]?.resolution == .option(labels: ["Yes"]))
+        #expect(store.answers["c2:0"] == nil)
+    }
+
+    @Test func aOneTapAnswerMovesToTheNextUnansweredQuestion() throws {
+        source.thread = askingThread([("c1", false), ("c2", false)])
+        let store = QuestionStore(source: source) { _ in }
+        store.reconcile()
+        let batch = try #require(store.batches.first)
+        store.setResolution(.option(labels: ["No"]), for: "c1:0")
+        #expect(store.activeKey[batch.id] == "c2:0")
+        store.setResolution(.free(text: "maybe"), for: "c2:0")
+        #expect(store.activeKey[batch.id] == "c2:0")
+    }
+
+    @Test func sendingComposesTheReplyAndHidesTheQuestionsUntilTheirEchoResolvesThem() throws {
+        source.thread = askingThread([("c1", false), ("c2", false)])
+        var sent: [String] = []
+        let store = QuestionStore(source: source) { sent.append($0) }
+        store.reconcile()
+        let batch = try #require(store.batches.first)
+        #expect(store.send(batch.id) == .notReady)
+        store.setResolution(.option(labels: ["Yes"]), for: "c1:0")
+        store.setResolution(.skip, for: "c2:0")
+        #expect(store.send(batch.id) == .sent)
+        #expect(sent == ["[answers]\n1. [H-c1] → \"Yes\"\n2. [H-c2] → skipped (no answer)"])
+        #expect(store.batches.isEmpty)
+
+        // The transcript still shows the asks until the echo lands.
+        store.reconcile()
+        #expect(store.questions.isEmpty)
+        source.thread = askingThread([("c1", false), ("c2", false), ("c3", false)])
+        store.reconcile()
+        #expect(store.questions.map(\.key) == ["c3:0"])
+    }
+
+    @Test func aFailedSendReopensTheBatch() throws {
+        source.thread = askingThread([("c1", true)])
+        struct Refused: Error {}
+        let store = QuestionStore(source: source) { _ in throw Refused() }
+        store.reconcile()
+        let batch = try #require(store.batches.first)
+        #expect(store.send(batch.id) == .failed)
+        #expect(store.batches.first?.sending == false)
+        #expect(store.answers["c1:0"]?.resolution == .option(labels: ["Yes"]))
+        #expect(store.send("missing") == .stale)
+    }
+
+    @Test func questionsAnsweredElsewhereLeaveTheDock() {
+        source.thread = askingThread([("c1", true)])
+        let store = QuestionStore(source: source) { _ in }
+        store.reconcile()
+        source.thread = askingThread([("c1", true)], resolvedAfter: true)
+        store.reconcile()
+        #expect(store.batches.isEmpty)
+        #expect(store.answers.isEmpty)
+    }
+
+    @Test func theAnswersGoOutAsAPlainSendThroughTheComposer() throws {
+        let connection = FakeHubConnection()
+        source.thread = askingThread([("c1", true)])
+        let runtime = MutationRuntime(
+            store: MutationOutboxStore(persistence: InMemoryPersistence(), key: "outbox", now: { Date() }),
+            connection: connection,
+            clock: ManualClock()
+        )
+        let composer = ComposerStore(ref: testTarget.ref, runtime: runtime, source: source, persistence: InMemoryPersistence(), draftKey: "d")
+        let store = QuestionStore(source: source) { try composer.sendText($0) }
+        store.reconcile()
+        #expect(store.send(try #require(store.batches.first).id) == .sent)
+        let record = try #require(runtime.store.outbox(for: testTarget.ref).first)
+        guard case .start(let params) = record.payload else {
+            Issue.record("answers did not go out as a turn/start")
+            return
+        }
+        #expect(params.input.first?.text == "[answers]\n1. [H-c1] → \"Yes\"")
+        #expect(params.expectedAskRevision == nil)
+        #expect(params.expectedAskBootGeneration.isEmpty)
+    }
+}
+
+// MARK: Approvals
+
+private let pendingApproval: SandboxEscalationRequested = {
+    var value = SandboxEscalationRequested()
+    value.threadId = testTarget.threadId
+    value.ref = testTarget.ref
+    value.escalationId = "approval"
+    value.tool = "exec"
+    value.mode = "workspace"
+    value.kind = "read"
+    value.deniedPath = "/outside"
+    value.command = "cat /outside"
+    value.partiallyRan = true
+    value.outputSoFar = "partial"
+    return value
+}()
+
+@MainActor
+struct PendingApprovalsTests {
+    @Test func hydratesThenAppliesOnlyMatchingLiveFrames() {
+        var model = threadModel(status: ThreadStatusValue.active)
+        model.pendingEscalations = [pendingApproval]
+        let elsewhere = SandboxEscalationResolved(threadId: "other", ref: "other:s", escalationId: "approval")
+        model = PendingApprovals.applying(elsewhere, to: model)
+        #expect(model.pendingEscalations.count == 1)
+
+        var updated = pendingApproval
+        updated.deniedPath = "/updated"
+        model = PendingApprovals.applying(updated, to: model)
+        #expect(model.pendingEscalations == [updated])
+
+        model = PendingApprovals.applying(SandboxEscalationResolved(threadId: pendingApproval.threadId, ref: pendingApproval.ref, escalationId: "approval"), to: model)
+        #expect(model.pendingEscalations.isEmpty)
+    }
+
+    @Test func aFrameWithoutARefRoutesByThreadId() {
+        let model = threadModel(status: ThreadStatusValue.active)
+        var frame = pendingApproval
+        frame.ref = ""
+        #expect(PendingApprovals.applying(frame, to: model).pendingEscalations.count == 1)
+        frame.threadId = "another-thread"
+        #expect(PendingApprovals.applying(frame, to: model).pendingEscalations.isEmpty)
+    }
+}
+
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct ApprovalStoreTests {
+    let connection = FakeHubConnection()
+    let source = FakeThreadSource()
+
+    init() {
+        var model = threadModel(status: ThreadStatusValue.active)
+        model.pendingEscalations = [pendingApproval]
+        source.thread = model
+    }
+
+    private func store() -> ApprovalStore {
+        ApprovalStore(ref: testTarget.ref, source: source, transport: connection)
+    }
+
+    @Test func sendsTheDisplayedCurrentApprovalOnceThenRereads() async throws {
+        let reply = Gate()
+        connection.on(.evenerSandboxEscalationResolve) { _ in
+            await reply.wait()
+            return EmptyResponse()
+        }
+        let approvals = store()
+        let first = Task { await approvals.resolve(pendingApproval, approve: true) }
+        #expect(await settled { reply.arrivals == 1 })
+        #expect(approvals.inFlight == "approval")
+        await approvals.resolve(pendingApproval, approve: false)
+        await approvals.refresh()
+        #expect(source.rereads == 0)
+        reply.open()
+        await first.value
+        #expect(source.rereads == 1)
+        #expect(approvals.inFlight == nil)
+        #expect(!approvals.unconfirmed)
+        let sent = try connection.params(of: .evenerSandboxEscalationResolve)
+        #expect(sent == [SandboxEscalationResolveParams(ref: testTarget.ref, escalationId: "approval", approve: true)])
+    }
+
+    @Test func anAcknowledgedCardHidesUntilAReadAfterTheDecisionStillListsIt() async throws {
+        let reply = Gate()
+        connection.on(.evenerSandboxEscalationResolve) { _ in
+            await reply.wait()
+            return EmptyResponse()
+        }
+        let reread = Gate()
+        source.onReread = { await reread.wait() }
+        let approvals = store()
+        let decision = Task { await approvals.resolve(pendingApproval, approve: true) }
+        #expect(await settled { reply.arrivals == 1 })
+        reply.open()
+        #expect(await settled { reread.arrivals == 1 })
+        // Acknowledged: hidden while the read that can confirm it runs.
+        #expect(approvals.pending.isEmpty)
+        reread.open()
+        await decision.value
+        // The read after the decision still lists it: the hub is the truth.
+        #expect(approvals.pending == [pendingApproval])
+    }
+
+    @Test func anAcknowledgedCardTheRereadDropsStaysGone() async throws {
+        connection.on(.evenerSandboxEscalationResolve) { _ in EmptyResponse() }
+        source.onReread = { [source] in source.thread?.pendingEscalations = [] }
+        let approvals = store()
+        await approvals.resolve(pendingApproval, approve: true)
+        #expect(approvals.pending.isEmpty)
+        #expect(!approvals.unconfirmed)
+    }
+
+    @Test func refusesAChangedResolvedOrStaleCardBeforeSending() async {
+        connection.on(.evenerSandboxEscalationResolve) { _ in EmptyResponse() }
+        let approvals = store()
+        var changed = pendingApproval
+        changed.deniedPath = "/different"
+        source.thread?.pendingEscalations = [changed]
+        await approvals.resolve(pendingApproval, approve: true)
+        source.thread?.pendingEscalations = []
+        await approvals.resolve(pendingApproval, approve: false)
+        source.thread?.pendingEscalations = [pendingApproval]
+        source.thread?.ref = "local:other"
+        await approvals.resolve(pendingApproval, approve: true)
+        source.thread?.ref = testTarget.ref
+        approvals.dispose()
+        await approvals.resolve(pendingApproval, approve: true)
+        #expect(connection.calls.isEmpty)
+    }
+
+    @Test func aFailureIsUnconfirmedAndANewPressTriesAgain() async {
+        connection.handlers["evener/sandbox/escalation/resolve"] = { _ in throw HubConnectionError.connectionLost }
+        let approvals = store()
+        await approvals.resolve(pendingApproval, approve: false)
+        #expect(approvals.unconfirmed)
+        #expect(approvals.inFlight == nil)
+        #expect(source.rereads == 0)
+        await approvals.resolve(pendingApproval, approve: true)
+        #expect(connection.calls.count == 2)
+    }
+
+    @Test func aFailedRereadStaysUnconfirmedUntilARereadSucceeds() async {
+        connection.on(.evenerSandboxEscalationResolve) { _ in EmptyResponse() }
+        source.failure = HubConnectionError.timedOut
+        let approvals = store()
+        await approvals.resolve(pendingApproval, approve: true)
+        #expect(approvals.unconfirmed)
+        await approvals.refresh()
+        #expect(approvals.unconfirmed)
+        source.failure = nil
+        await approvals.refresh()
+        #expect(!approvals.unconfirmed)
+    }
+
+    @Test func aCardTheRereadRemovedIsNotSent() async {
+        connection.handlers["evener/sandbox/escalation/resolve"] = { _ in throw HubConnectionError.connectionLost }
+        let approvals = store()
+        await approvals.resolve(pendingApproval, approve: true)
+        source.onReread = { [source] in source.thread?.pendingEscalations = [] }
+        await approvals.refresh()
+        #expect(!approvals.unconfirmed)
+        await approvals.resolve(pendingApproval, approve: false)
+        #expect(connection.calls.count == 1)
+    }
+
+    @Test func lateAnswersAfterDisposalChangeNothing() async {
+        let reply = Gate()
+        connection.on(.evenerSandboxEscalationResolve) { _ in
+            await reply.wait()
+            return EmptyResponse()
+        }
+        let approvals = store()
+        let request = Task { await approvals.resolve(pendingApproval, approve: true) }
+        #expect(await settled { reply.arrivals == 1 })
+        approvals.dispose()
+        reply.open()
+        await request.value
+        await approvals.refresh()
+        #expect(source.rereads == 0)
+        #expect(approvals.inFlight == "approval")
+    }
+}

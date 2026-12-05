@@ -1,0 +1,1045 @@
+import AppWire
+import AppWireTypes
+import Foundation
+import Testing
+@testable import EvenerCore
+
+/// The thread store and its registry: the first-window read, shared stores
+/// and subscriptions, and every reason a store rereads on its own.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct ThreadStoreTests {
+    typealias K = Kit
+    let historyRead = WireMethod<ThreadReadParams, ThreadHistoryReadResponse>.evenerThreadHistoryRead
+    let turnsList = WireMethod<ThreadTurnsListParams, ThreadHistoryTurnsListResponse>.evenerThreadHistoryTurnsList
+    let unsubscribe = WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe
+
+    let wire = FakeThreadWire()
+    let clock = ManualClock()
+    let stores: ThreadStores
+    let diagnostics = DiagnosticLog()
+
+    @MainActor
+    final class DiagnosticLog {
+        var entries: [ThreadSyncDiagnostic] = []
+    }
+
+    init() {
+        let diagnostics = diagnostics
+        stores = ThreadStores(wire: wire, clock: clock, diagnose: { diagnostics.entries.append($0) })
+        stores.receive(.connected(generation: 1))
+        wire.respond(to: unsubscribe) { _ in EmptyResponse() }
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+    }
+
+    /// Answers every history read with `turns`, echoing the request
+    /// generation as the hub does.
+    private func serve(
+        _ turns: [Turn],
+        bootGeneration: String = "1",
+        incarnation: String = "inc_a",
+        olderCursor: String = "",
+        activeTurnId: String? = nil
+    ) {
+        wire.respond(to: historyRead) { call in
+            let params = try? call.decoded(ThreadReadParams.self)
+            return K.read(
+                turns, bootGeneration: bootGeneration, incarnation: incarnation,
+                requestGeneration: params?.requestGeneration ?? 0, olderCursor: olderCursor,
+                activeTurnId: activeTurnId)
+        }
+    }
+
+    private var reads: [ThreadReadParams] {
+        wire.calls(to: historyRead.name).compactMap { try? $0.decoded(ThreadReadParams.self) }
+    }
+
+    private func opened(_ ref: String = Kit.ref) async -> ThreadStoreHandle {
+        let handle = stores.open(ref)
+        await eventually { handle.store.model != nil && !handle.store.isReading }
+        return handle
+    }
+
+    private func settled(_ store: ThreadStore, reads count: Int) async {
+        await eventually { self.reads.count == count && !store.isReading }
+    }
+
+    // MARK: Opening
+
+    @Test func unchangedReopenSubscribesWithTheSavedCutAndReceivesNoTranscriptBodies() async throws {
+        let first = await opened()
+        let saved = try #require(first.store.conversationCheckpoint)
+        first.release()
+        await eventually { self.wire.calls(to: self.unsubscribe.name).count == 1 }
+        wire.respond(to: historyRead) { call in
+            guard let request = try? call.decoded(ThreadReadParams.self) else { return nil }
+            #expect(request.itemsView == "outline")
+            #expect(request.heldSnapshot == saved.snapshot)
+            var answer = K.read([], requestGeneration: request.requestGeneration)
+            answer.snapshot = saved.snapshot
+            answer.deltaOnly = true
+            answer.changes = HistoryChanges()
+            return answer
+        }
+        let reopened = stores.open(K.ref, checkpoint: Task { saved })
+        await eventually { reopened.store.model != nil && !reopened.store.isReading }
+        #expect(reopened.store.model?.history?.turns == saved.turns)
+        #expect(reads.count == 2)
+        reopened.release()
+    }
+
+    @Test func changedReopenFetchesOnlyMissingBodiesAndOrdersLaterStreamingFramesAfterTheRead() async throws {
+        serve([K.turn("t1", 1, [K.item("t1", 0)])], olderCursor: "earlier")
+        let first = await opened()
+        let saved = try #require(first.store.conversationCheckpoint)
+        first.release()
+        await eventually { self.wire.calls(to: self.unsubscribe.name).count == 1 }
+        let newItem = K.item("t1", 1) { $0.text = String(repeating: "long reply ", count: 500) }
+        let fetch = WireMethod<ThreadHistoryItemsFetchParams, ThreadHistoryItemsFetchResponse>.evenerThreadHistoryItemsFetch
+        wire.respond(to: fetch) { _ in nil }
+        wire.respond(to: historyRead) { call in
+            guard let request = try? call.decoded(ThreadReadParams.self) else { return nil }
+            var answer = K.read([], length: 101, requestGeneration: request.requestGeneration)
+            answer.deltaOnly = true
+            var outline = newItem
+            outline.bodyOmitted = true
+            outline.text = ""
+            let alreadyHere = K.item("t1", 0) { $0.bodyOmitted = true; $0.text = "" }
+            answer.changes = HistoryChanges(items: [alreadyHere, outline])
+            return answer
+        }
+        let reopened = stores.open(K.ref, checkpoint: Task { saved })
+        await eventually { self.wire.calls(to: fetch.name).count == 1 }
+        let request = try #require(wire.calls(to: fetch.name).first).decoded(ThreadHistoryItemsFetchParams.self)
+        #expect(request.positions == [try #require(newItem.position)])
+        stores.receive(.notification(.nameChanged(ThreadNameChangedParams(threadId: K.threadId, ref: K.ref, name: "new title"))))
+        let held = try #require(wire.calls.firstIndex(where: { $0.method == fetch.name }))
+        try wire.resolve(held, with: ThreadHistoryItemsFetchResponse(
+            items: [newItem], snapshot: SnapshotIdentity(incarnation: "inc_a", length: 101), bootGeneration: "1"))
+        await eventually { !reopened.store.isReading }
+        #expect(reopened.store.model?.turns.first?.items.map(\.text) == [K.item("t1", 0).text, newItem.text])
+        #expect(reopened.store.model?.olderCursor == "earlier")
+        #expect(reopened.store.model?.name == "new title")
+        #expect(reads.count == 2)
+        reopened.release()
+    }
+
+    @Test func deltaForAnotherHistoryStartsAFreshWindowWithoutMixingTheTwoHistories() async throws {
+        let first = await opened()
+        let saved = try #require(first.store.conversationCheckpoint)
+        first.release()
+        await eventually { self.wire.calls(to: self.unsubscribe.name).count == 1 }
+        wire.respond(to: historyRead) { call in
+            guard let request = try? call.decoded(ThreadReadParams.self) else { return nil }
+            var answer = K.read(
+                request.heldSnapshot == nil ? [K.turn("replacement", 1, [K.item("replacement", 0)])] : [],
+                incarnation: "different", requestGeneration: request.requestGeneration)
+            answer.deltaOnly = request.heldSnapshot != nil
+            answer.changes = answer.deltaOnly ? HistoryChanges() : nil
+            return answer
+        }
+        let reopened = stores.open(K.ref, checkpoint: Task { saved })
+        await eventually { reopened.store.model != nil && !reopened.store.isReading }
+        #expect(reads.map(\.itemsView) == ["full", "outline", "full"])
+        #expect(reopened.store.model?.turns.map(\.id) == ["replacement"])
+        reopened.release()
+    }
+
+    @Test func bodyChangingDuringHydrationRereadsAndKeepsAnInterveningWarning() async throws {
+        let first = await opened()
+        let saved = try #require(first.store.conversationCheckpoint)
+        first.release()
+        await eventually { self.wire.calls(to: self.unsubscribe.name).count == 1 }
+        var body = K.item("t1", 1)
+        body.version += 1
+        let changed = body
+        wire.respond(to: historyRead) { call in
+            guard let request = try? call.decoded(ThreadReadParams.self) else { return nil }
+            if request.heldSnapshot == nil {
+                return K.read([K.turn("t1", 2, [changed])], length: 102, requestGeneration: request.requestGeneration)
+            }
+            var answer = K.read([], length: 101, requestGeneration: request.requestGeneration)
+            answer.deltaOnly = true
+            answer.changes = HistoryChanges(items: [K.item("t1", 1) { $0.bodyOmitted = true }])
+            return answer
+        }
+        let fetch = WireMethod<ThreadHistoryItemsFetchParams, ThreadHistoryItemsFetchResponse>.evenerThreadHistoryItemsFetch
+        wire.respond(to: fetch) { _ in nil }
+        let reopened = stores.open(K.ref, checkpoint: Task { saved })
+        await eventually { self.wire.calls(to: fetch.name).count == 1 }
+        stores.receive(.notification(.warning(WarningParams(threadId: K.threadId, ref: K.ref, message: "diagnostic"))))
+        let call = try #require(wire.calls(to: fetch.name).first)
+        try wire.resolve(call.index, with: ThreadHistoryItemsFetchResponse(
+            items: [changed], snapshot: SnapshotIdentity(incarnation: "inc_a", length: 102), bootGeneration: "1"))
+        await eventually { !reopened.store.isReading }
+        #expect(reopened.store.model?.history?.turns.first?.items.first?.version == changed.version)
+        #expect(reopened.store.unplacedWarnings.count == 1)
+        #expect(reads.map(\.itemsView) == ["full", "outline", "full"])
+        reopened.release()
+    }
+
+    @Test func leavingDuringABodyTransferDoesNotFetchItsRemainingPages() async throws {
+        let first = K.item("t1", 0)
+        let second = K.item("t1", 1)
+        let pending = try #require(second.position)
+        var current = true
+        let snapshot = SnapshotIdentity(incarnation: "inc_a", length: 2)
+        let fetch = WireMethod<ThreadHistoryItemsFetchParams, ThreadHistoryItemsFetchResponse>.evenerThreadHistoryItemsFetch
+        wire.respond(to: fetch) { _ in
+            current = false
+            return ThreadHistoryItemsFetchResponse(
+                items: [first], remainingPositions: [pending], snapshot: snapshot, bootGeneration: "1")
+        }
+        let outlines = [first, second].map { item in
+            var outline = item
+            outline.bodyOmitted = true
+            return outline
+        }
+        let result = try await ThreadHistoryWire(wire: wire).hydratedItems(
+            outlines, ref: K.ref, snapshot: snapshot, bootGeneration: "1", epoch: 0, whileCurrent: { current })
+        #expect(result == nil)
+        #expect(wire.calls(to: fetch.name).count == 1)
+    }
+
+    @Test func openingReadsTheFirstWindowWithFullBodiesAndSubscribes() async throws {
+        let handle = await opened()
+        let first = try #require(reads.first)
+        #expect(first.ref == K.ref)
+        #expect(first.includeTurns)
+        #expect(first.itemsView == TurnItemsView.full.rawValue)
+        #expect(first.itemLimit == 40)
+        #expect(first.subscribe)
+        #expect(!first.replaceSubscription)
+        #expect(first.requestGeneration == 1)
+        #expect(first.heldSnapshot == nil)
+        #expect(handle.store.model?.turns.map(\.id) == ["t1"])
+        #expect(handle.store.model?.history?.appliedGeneration == 1)
+        handle.release()
+    }
+
+    @Test func openingASessionTwiceSharesOneStoreAndOneSubscription() async throws {
+        let conversation = await opened()
+        let card = stores.open(K.ref)
+        #expect(card.store === conversation.store)
+        #expect(reads.count == 1)
+        conversation.release()
+        #expect(wire.calls(to: unsubscribe.name).isEmpty)
+        #expect(stores.store(for: K.ref) === card.store)
+        card.release()
+        await eventually { self.wire.calls(to: self.unsubscribe.name).count == 1 }
+        #expect(stores.store(for: K.ref) == nil)
+        // A released handle releasing again changes nothing.
+        card.release()
+        #expect(wire.calls(to: unsubscribe.name).count == 1)
+    }
+
+    @Test func aStoreOpenedAgainAfterItsLastReleaseReadsAndSubscribesAgain() async throws {
+        let first = await opened()
+        first.release()
+        await eventually { self.wire.calls(to: self.unsubscribe.name).count == 1 }
+        let second = await opened()
+        #expect(second.store !== first.store)
+        #expect(reads.count == 2)
+        #expect(reads[1].subscribe)
+        second.release()
+    }
+
+    @Test func notificationsReachOnlyTheStoreTheyName() async throws {
+        let mine = await opened()
+        let other = await opened("ref_other")
+        stores.receive(.notification(.nameChanged(ThreadNameChangedParams(threadId: K.threadId, ref: K.ref, name: "mine"))))
+        #expect(mine.store.model?.name == "mine")
+        #expect(other.store.model?.name != "mine")
+        mine.release()
+        other.release()
+    }
+
+    @Test func framesBeforeTheFirstReadLandsAreNotFolded() async throws {
+        wire.respond(to: historyRead) { _ in nil }
+        let handle = stores.open(K.ref)
+        await wire.waitUntilHeld(0)
+        stores.receive(.notification(.nameChanged(ThreadNameChangedParams(threadId: K.threadId, ref: K.ref, name: "x"))))
+        #expect(handle.store.model == nil)
+        try wire.resolve(0, with: K.read([], requestGeneration: 1))
+        await eventually { handle.store.model != nil }
+        handle.release()
+    }
+
+    @Test func aHandleDroppedWithoutReleaseGivesUpItsShare() async throws {
+        var conversation: ThreadStoreHandle? = await opened()
+        let card = stores.open(K.ref)
+        #expect(conversation?.store === card.store)
+        conversation = nil
+        // The other holder keeps the store and its subscription.
+        #expect(stores.store(for: K.ref) === card.store)
+        #expect(wire.calls(to: unsubscribe.name).isEmpty)
+        card.release()
+        await eventually { self.wire.calls(to: self.unsubscribe.name).count == 1 }
+
+        var only: ThreadStoreHandle? = await opened()
+        #expect(only?.store.model != nil)
+        only = nil
+        await eventually { self.wire.calls(to: self.unsubscribe.name).count == 2 }
+        #expect(stores.store(for: K.ref) == nil)
+    }
+
+    // MARK: The hub's order
+
+    @Test func aReadIsFoldedBeforeTheFrameThatFollowsItsAnswer() async throws {
+        let handle = await opened()
+        wire.respond(to: historyRead) { _ in nil }
+        stores.receive(.notification(K.resync()))
+        await wire.waitUntilHeld(1)
+        var read = K.read([K.turn("t1", 1, [K.item("t1", 0)])], requestGeneration: 2)
+        read.thread.name = "from the read"
+        read.thread.evener.pendingEscalations = [
+            SandboxEscalationRequested(threadId: K.threadId, ref: K.ref, escalationId: "esc_1", tool: "read_file")
+        ]
+        // The hub answers, then resolves the approval its answer still lists
+        // and renames the session.
+        try wire.resolve(1, with: read)
+        stores.receive(
+            .notification(
+                .escalationResolved(SandboxEscalationResolved(threadId: K.threadId, ref: K.ref, escalationId: "esc_1"))))
+        stores.receive(.notification(.nameChanged(ThreadNameChangedParams(threadId: K.threadId, ref: K.ref, name: "renamed"))))
+        #expect(handle.store.model?.history?.appliedGeneration == 2)
+        #expect(handle.store.model?.pendingEscalations.isEmpty == true)
+        #expect(handle.store.model?.name == "renamed")
+        handle.release()
+    }
+
+    @Test func anOlderPageIsMergedBeforeTheFrameThatFollowsIt() async throws {
+        serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c1")
+        let handle = await opened()
+        wire.respond(to: turnsList) { _ in nil }
+        let leave = handle.store.olderPages.activate("reader")
+        let request = handle.store.olderPages.request()
+        await wire.waitUntilHeld(1)
+        // The page holds entry 1 at version 2; the update that follows it
+        // carries the same item at a higher version.
+        try wire.resolve(1, with: K.page([K.turn("t1", 2, [K.item("t1", 1)])], nextCursor: "c0"))
+        #expect(handle.store.model?.turns.map(\.id) == ["t1", "t5"])
+        stores.receive(
+            .notification(K.updated([K.item("t1", 1) { $0.version = 9; $0.text = "newer" }], [K.turn("t1", 3, status: "inProgress")])))
+        #expect(handle.store.model?.turns.first?.items.map(\.text) == ["newer"])
+        try await request.value
+        #expect(handle.store.model?.turns.first?.items.map(\.text) == ["newer"])
+        leave()
+        handle.release()
+    }
+
+    // MARK: The cost of a streamed token
+
+    /// Where the store's display turns are stored now. Reading it holds the
+    /// model only for the length of the call.
+    private func turnsStorage(of store: ThreadStore) -> UnsafeRawPointer? {
+        store.model?.turns.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) }
+    }
+
+    @Test func aStreamedDeltaChangesTheTurnsInPlaceHoweverManyThereAre() async throws {
+        let turns = (0..<50).map { K.turn("t\($0)", UInt($0) + 1, [K.item("t\($0)", UInt($0))]) }
+        let stream = K.streamOverlay("t49", "r1", 0, "")
+        wire.respond(to: historyRead) { call in
+            K.read(
+                turns, requestGeneration: (try? call.decoded(ThreadReadParams.self))?.requestGeneration ?? 0,
+                overlay: [stream], activeTurnId: "t49")
+        }
+        let handle = await opened()
+        let store = handle.store
+        let storage = try #require(turnsStorage(of: store))
+        for _ in 0..<3 {
+            stores.receive(.notification(K.delta(stream.key, "token ")))
+            // The same storage: the delta did not copy fifty turns to change
+            // one item.
+            #expect(turnsStorage(of: store) == storage)
+        }
+        #expect(store.model?.turns.last?.items.last?.text == "token token token ")
+        #expect(!store.isReading)
+        handle.release()
+    }
+
+    @Test func aRunningToolsOutputDeltaChangesTheTurnsInPlace() async throws {
+        let key = K.itemKey("t1", 1)
+        let turns = [
+            K.turn("t0", 1, [K.item("t0", 0)]),
+            K.turn("t1", 2, [K.item("t1", 1) { $0.type = "commandExecution"; $0.status = "inProgress" }], status: "inProgress"),
+        ]
+        let tool = K.toolOverlay("t1", "r1", historyKey: key, output: "")
+        wire.respond(to: historyRead) { call in
+            K.read(
+                turns, requestGeneration: (try? call.decoded(ThreadReadParams.self))?.requestGeneration ?? 0,
+                overlay: [tool], activeTurnId: "t1")
+        }
+        let handle = await opened()
+        let store = handle.store
+        let storage = try #require(turnsStorage(of: store))
+        stores.receive(.notification(K.delta(tool.key, "line 1\n", field: .output)))
+        #expect(turnsStorage(of: store) == storage)
+        stores.receive(.notification(K.delta(tool.key, "line 2\n", field: .output)))
+        #expect(turnsStorage(of: store) == storage)
+        #expect(store.model?.turns.last?.items.last?.output == "line 1\nline 2\n")
+        #expect(!store.isReading)
+        handle.release()
+    }
+
+    @Test func aFrameThatLeavesTheTurnsAsTheyWereIsStillAGapAfterFramesThatChangedThem() async throws {
+        let stream = K.streamOverlay("t1", "r1", 0, "")
+        wire.respond(to: historyRead) { call in
+            K.read(
+                [K.turn("t1", 1, [K.item("t1", 0)], status: "inProgress")],
+                requestGeneration: (try? call.decoded(ThreadReadParams.self))?.requestGeneration ?? 0,
+                overlay: [stream], activeTurnId: "t1")
+        }
+        let handle = await opened()
+        stores.receive(.notification(K.delta(stream.key, "x")))
+        #expect(!handle.store.isReading)
+        // An empty delta appends nothing: the frame was about something the
+        // held view does not show.
+        stores.receive(.notification(K.delta(stream.key, "")))
+        #expect(handle.store.isReading)
+        await settled(handle.store, reads: 2)
+        handle.release()
+    }
+
+    // MARK: Reading on demand
+
+    @Test func readingTheLatestWindowReturnsTheAnswerAlreadyFolded() async throws {
+        let handle = await opened()
+        serve([K.turn("t9", 3, [K.item("t9", 2)])], incarnation: "inc_b")
+        let response = try await handle.store.readLatestWindow()
+        #expect(response.requestGeneration == 2)
+        #expect(response.thread.turns.map(\.id) == ["t9"])
+        #expect(handle.store.model?.turns.map(\.id) == ["t9"])
+        handle.release()
+    }
+
+    @Test func readingTheLatestWindowWaitsForAReadStartedAfterTheCall() async throws {
+        let handle = await opened()
+        let store = handle.store
+        wire.respond(to: historyRead) { _ in nil }
+        stores.receive(.notification(K.resync()))
+        await wire.waitUntilHeld(1)
+        // Read 2 is out: its answer may have been cut before this call.
+        let asked = Task { try await store.readLatestWindow() }
+        for _ in 0..<20 { await Task.yield() }
+        try wire.resolve(1, with: K.read([K.turn("t1", 1, [K.item("t1", 0)])], requestGeneration: 2))
+        await wire.waitUntilHeld(2)
+        try wire.resolve(2, with: K.read([K.turn("t1", 1, [K.item("t1", 0)])], requestGeneration: 3))
+        #expect(try await asked.value.requestGeneration == 3)
+        #expect(reads.count == 3)
+        handle.release()
+    }
+
+    @Test func readingTheLatestWindowThrowsWhatTheReadThrew() async throws {
+        let handle = await opened()
+        wire.fail(historyRead, with: HubConnectionError.timedOut)
+        await #expect(throws: HubConnectionError.timedOut) { try await handle.store.readLatestWindow() }
+        handle.release()
+    }
+
+    @Test func aClosedStoreEndsAndRefusesReadsOfTheLatestWindow() async throws {
+        let handle = await opened()
+        let store = handle.store
+        wire.respond(to: historyRead) { _ in nil }
+        let asked = Task { try await store.readLatestWindow() }
+        await wire.waitUntilHeld(1)
+        handle.release()
+        await #expect(throws: ThreadSubscriptionError.released) { try await asked.value }
+        await #expect(throws: ThreadSubscriptionError.released) { try await store.readLatestWindow() }
+    }
+
+    // MARK: A hub at the protocol floor
+
+    private var plainRead: WireMethod<ThreadReadParams, ThreadReadResponse> { .threadRead }
+    private var plainTurnsList: WireMethod<ThreadTurnsListParams, ThreadTurnsListResponse> { .threadTurnsList }
+
+    /// `response` as a hub without the history methods answers: the same
+    /// members, minus the serving facts only the history methods carry.
+    private func plain<Plain: Decodable>(_ response: some Encodable, as type: Plain.Type = Plain.self) -> Plain? {
+        try? JSONValue(encoding: response).decode(Plain.self)
+    }
+
+    /// A hub that has only the plain read and page methods.
+    private func serveOnlyPlainMethods(_ turns: [Turn], olderCursor: String = "") throws {
+        wire.fail(historyRead, with: try hubError(.methodNotFound))
+        wire.fail(turnsList, with: try hubError(.methodNotFound))
+        wire.respond(to: plainRead) { call in
+            let params = try? call.decoded(ThreadReadParams.self)
+            return self.plain(
+                K.read(turns, requestGeneration: params?.requestGeneration ?? 0, olderCursor: olderCursor))
+        }
+    }
+
+    @Test func aHubWithoutTheHistoryReadIsReadWithThePlainOne() async throws {
+        try serveOnlyPlainMethods([K.turn("t1", 1, [K.item("t1", 0)])])
+        let handle = await opened()
+        #expect(handle.store.model?.turns.map(\.id) == ["t1"])
+        #expect(handle.store.model?.history?.appliedGeneration == 1)
+        #expect(handle.store.readFailure == nil)
+        // The plain read carries exactly what the history read asked.
+        let asked = try #require(reads.first)
+        let fallback = try #require(wire.calls(to: plainRead.name).first).decoded(ThreadReadParams.self)
+        #expect(fallback == asked)
+        #expect(fallback.subscribe)
+        // A plain answer names no serving source.
+        #expect(handle.store.model?.servingFacts == nil)
+        handle.release()
+    }
+
+    @Test func onceAHubLacksTheHistoryMethodsTheyAreNotTriedAgain() async throws {
+        try serveOnlyPlainMethods([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c1")
+        let handle = await opened()
+        stores.receive(.notification(K.resync()))
+        await eventually { self.wire.calls(to: self.plainRead.name).count == 2 && !handle.store.isReading }
+        #expect(reads.count == 1)
+        #expect(try wire.calls(to: plainRead.name)[1].decoded(ThreadReadParams.self).requestGeneration == 2)
+
+        wire.respond(to: plainTurnsList) { _ in
+            self.plain(K.page([K.turn("t1", 2, [K.item("t1", 1)])], nextCursor: "c0"))
+        }
+        let leave = handle.store.olderPages.activate("reader")
+        try await handle.store.olderPages.request().value
+        #expect(wire.calls(to: turnsList.name).isEmpty)
+        let page = try #require(wire.calls(to: plainTurnsList.name).first).decoded(ThreadTurnsListParams.self)
+        #expect(page.cursor == "c1")
+        #expect(handle.store.model?.turns.map(\.id) == ["t1", "t5"])
+        #expect(handle.store.model?.olderCursor == "c0")
+        leave()
+        handle.release()
+    }
+
+    @Test func anyOtherRefusalOfTheHistoryReadIsNotAFallback() async throws {
+        wire.fail(historyRead, with: try hubError(.invalidParams))
+        wire.respond(to: plainRead) { _ in self.plain(K.read([])) }
+        let handle = stores.open(K.ref)
+        await eventually { handle.store.readFailure != nil && !handle.store.isReading }
+        #expect(wire.calls(to: plainRead.name).isEmpty)
+        #expect(handle.store.model == nil)
+        handle.release()
+    }
+
+    // MARK: Rereads
+
+    @Test func aResyncRereadsTheLatestWindowWithoutResubscribing() async throws {
+        let handle = await opened()
+        stores.receive(.notification(K.resync()))
+        #expect(handle.store.isReading)
+        await settled(handle.store, reads: 2)
+        #expect(reads[1].requestGeneration == 2)
+        #expect(!reads[1].subscribe)
+        handle.release()
+    }
+
+    @Test func aNewConnectionInvalidatesResubscribesAndReplacesHistory() async throws {
+        let handle = await opened()
+        serve([K.turn("t9", 3, [K.item("t9", 2)])])
+        stores.receive(.connected(generation: 2))
+        #expect(handle.store.model?.history?.invalidatedAtGeneration == 1)
+        await settled(handle.store, reads: 2)
+        #expect(reads[1].subscribe)
+        #expect(reads[1].requestGeneration == 2)
+        #expect(handle.store.model?.turns.map(\.id) == ["t9"])
+        #expect(handle.store.model?.history?.invalidatedAtGeneration == nil)
+        handle.release()
+    }
+
+    @Test func theSameConnectionAnnouncedAgainChangesNothing() async throws {
+        let handle = await opened()
+        stores.receive(.connected(generation: 1))
+        #expect(!handle.store.isReading)
+        handle.release()
+    }
+
+    @Test func missedNotificationsInvalidateAndReread() async throws {
+        let handle = await opened()
+        serve([K.turn("t9", 3, [K.item("t9", 2)])])
+        stores.receive(.missed)
+        await settled(handle.store, reads: 2)
+        #expect(handle.store.model?.turns.map(\.id) == ["t9"])
+        handle.release()
+    }
+
+    @Test func anInvalidatingUpdateIssuesTheReadThatReplacesHistory() async throws {
+        let handle = await opened()
+        serve([K.turn("t9", 3, [K.item("t9", 2)])], bootGeneration: "2")
+        stores.receive(.notification(K.updated([K.item("t1", 4)], bootGeneration: "2")))
+        #expect(handle.store.isReading)
+        await settled(handle.store, reads: 2)
+        #expect(handle.store.model?.history?.bootGeneration == "2")
+        #expect(handle.store.model?.turns.map(\.id) == ["t9"])
+        handle.release()
+    }
+
+    @Test func aTranscriptFrameThatChangesNothingShownIsAGap() async throws {
+        let handle = await opened()
+        stores.receive(.notification(K.delta("stream:unknown", "x")))
+        #expect(handle.store.isReading)
+        await settled(handle.store, reads: 2)
+        stores.receive(.notification(.other(method: "evener/thread/futureFrame", routing: ThreadUnsubscribeParams(ref: K.ref))))
+        #expect(handle.store.isReading)
+        await settled(handle.store, reads: 3)
+        handle.release()
+    }
+
+    @Test func aTranscriptFrameThatChangedTheTurnsIsNoGap() async throws {
+        let handle = await opened()
+        stores.receive(.notification(K.upserted(K.streamOverlay("t1", "r1", 0, "hi"))))
+        #expect(handle.store.model?.turns.last?.items.last?.overlayKey == "stream:r1/0:agentMessage")
+        #expect(!handle.store.isReading)
+        stores.receive(.notification(K.updated([K.item("t1", 1)], [K.turn("t1", 2, status: "inProgress")])))
+        #expect(!handle.store.isReading)
+        handle.release()
+    }
+
+    @Test func scalarFramesNeverReread() async throws {
+        let handle = await opened()
+        stores.receive(.notification(K.status("active", activeTurnId: "t1")))
+        stores.receive(.notification(.nameChanged(ThreadNameChangedParams(threadId: K.threadId, ref: K.ref, name: "n"))))
+        stores.receive(
+            .notification(.queueChanged(ThreadQueueChangedParams(threadId: K.threadId, ref: K.ref, queue: QueueState(depth: 1)))))
+        #expect(!handle.store.isReading)
+        #expect(reads.count == 1)
+        handle.release()
+    }
+
+    @Test func aFrameThatSettlesATurnRereads() async throws {
+        let handle = await opened()
+        stores.receive(.notification(K.updated([K.item("t1", 1)], [K.turn("t1", 2, status: "completed")])))
+        #expect(handle.store.isReading)
+        await settled(handle.store, reads: 2)
+        handle.release()
+    }
+
+    @Test func aJobsTreeUpdateRereads() async throws {
+        let handle = await opened()
+        stores.receive(.notification(.jobsTreeUpdated(JobsTreeUpdatedParams(threadId: K.threadId, ref: K.ref, revision: 1))))
+        #expect(handle.store.isReading)
+        await settled(handle.store, reads: 2)
+        handle.release()
+    }
+
+    @Test func aWarningNoTurnCanHoldIsKeptApartAndOwesNoRead() async throws {
+        let handle = await opened()
+        stores.receive(.notification(.warning(WarningParams(threadId: K.threadId, ref: K.ref, message: "careful", title: "T"))))
+        #expect(!handle.store.isReading)
+        let warning = try #require(handle.store.unplacedWarnings.first)
+        #expect(warning.text == "careful")
+        #expect(warning.warning.title == "T")
+        #expect(warning.afterItem == K.itemKey("t1", 0))
+        handle.release()
+    }
+
+    @Test func unplacedWarningsLastUntilAReadComesFromAnotherDaemonInstance() async throws {
+        func serve(instance: String) {
+            wire.respond(to: historyRead) { call in
+                var response = K.read(
+                    [K.turn("t1", 1, [K.item("t1", 0)])],
+                    requestGeneration: (try? call.decoded(ThreadReadParams.self))?.requestGeneration ?? 0)
+                response.thread.evener.instanceId = instance
+                return response
+            }
+        }
+        serve(instance: "inst_a")
+        let handle = await opened()
+        stores.receive(.notification(.warning(WarningParams(threadId: K.threadId, ref: K.ref, message: "careful"))))
+        #expect(handle.store.unplacedWarnings.count == 1)
+        // A reread of the same instance keeps what it raised.
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 2)
+        #expect(handle.store.unplacedWarnings.count == 1)
+        // A new instance behind the ref did not raise them.
+        serve(instance: "inst_b")
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 3)
+        #expect(handle.store.model?.instanceId == "inst_b")
+        #expect(handle.store.unplacedWarnings.isEmpty)
+        handle.release()
+    }
+
+    @Test func aReadThatSucceedsCancelsTheRetryAFailedOneScheduled() async throws {
+        let handle = await opened()
+        wire.fail(historyRead, with: HubConnectionError.timedOut)
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 2)
+        await clock.waitForSleeper()
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 3)
+        #expect(handle.store.readFailure == nil)
+        clock.advance(by: .seconds(60))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(!handle.store.isReading)
+        #expect(reads.count == 3)
+        handle.release()
+    }
+
+    @Test func triggersWhileAReadIsInFlightCoalesceIntoOneMoreRead() async throws {
+        let handle = await opened()
+        wire.respond(to: historyRead) { _ in nil }
+        stores.receive(.notification(K.resync()))
+        await wire.waitUntilHeld(1)
+        stores.receive(.notification(K.resync()))
+        stores.receive(.notification(K.resync()))
+        #expect(reads.count == 2)
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+        try wire.resolve(1, with: K.read([K.turn("t1", 1, [K.item("t1", 0)])], requestGeneration: 2))
+        await settled(handle.store, reads: 3)
+        #expect(reads.map(\.requestGeneration) == [1, 2, 3])
+        handle.release()
+    }
+
+    // MARK: Failures
+
+    @Test func aHistoryFailedReadMarksHistoryFailedOnceAndDoesNotLoop() async throws {
+        let handle = await opened()
+        let error = try hubError(.transcriptHistoryFailed)
+        wire.fail(historyRead, with: error)
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 2)
+        #expect(handle.store.model?.history?.failed?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue)
+        #expect(handle.store.readFailure?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue)
+        clock.advance(by: .seconds(120))
+        #expect(!handle.store.isReading)
+        #expect(reads.count == 2)
+        // The shown transcript stays; a later event reads again and recovers.
+        #expect(handle.store.model?.turns.map(\.id) == ["t1"])
+        serve([K.turn("t1", 2, [K.item("t1", 0), K.item("t1", 1)])])
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 3)
+        #expect(handle.store.model?.history?.failed == nil)
+        #expect(handle.store.readFailure == nil)
+        handle.release()
+    }
+
+    @Test func aTransportFailureWhileConnectedRetriesWithBackoff() async throws {
+        let handle = await opened()
+        wire.fail(historyRead, with: HubConnectionError.timedOut)
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 2)
+        #expect(handle.store.readFailure == ThreadReadFailure(errorInfo: nil, permanent: false))
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+        await clock.waitForSleeper()
+        clock.advance(by: .milliseconds(999))
+        #expect(reads.count == 2)
+        clock.advance(by: .milliseconds(1))
+        await settled(handle.store, reads: 3)
+        #expect(handle.store.readFailure == nil)
+        handle.release()
+    }
+
+    @Test func aDeletedSessionStopsReading() async throws {
+        let handle = await opened()
+        wire.fail(historyRead, with: try hubError(outcome: .targetDeleted))
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 2)
+        #expect(handle.store.readFailure?.permanent == true)
+        clock.advance(by: .seconds(120))
+        #expect(reads.count == 2)
+        handle.release()
+    }
+
+    @Test func aStoreOpenedBeforeTheConnectionIsReadyReadsWhenItIs() async throws {
+        let fresh = ThreadStores(wire: wire, clock: clock)
+        wire.isConnectionReady = false
+        let handle = fresh.open(K.ref)
+        await eventually { !handle.store.isReading }
+        #expect(reads.isEmpty)
+        #expect(handle.store.model == nil)
+        // Waiting for a connection is not a failed read.
+        #expect(handle.store.readFailure == nil)
+        wire.isConnectionReady = true
+        fresh.receive(.connected(generation: 1))
+        await eventually { handle.store.model != nil }
+        #expect(reads.first?.subscribe == true)
+        handle.release()
+    }
+
+    @Test func aStoreWhoseFirstReadWasNotRefusedReadsOnceWhenTheConnectionIsAnnounced() async throws {
+        let fresh = ThreadStores(wire: wire, clock: clock)
+        // Opened on a ready connection whose announcement arrives a moment
+        // later, before the first read has gone out: that read is not
+        // waiting for a connection, so the announcement owes no second one.
+        let handle = fresh.open(K.ref)
+        fresh.receive(.connected(generation: 1))
+        await eventually { handle.store.model != nil && !handle.store.isReading }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(reads.count == 1)
+        #expect(!handle.store.isReading)
+        handle.release()
+    }
+
+    @Test func aReadWithoutASnapshotReplacesTheThreadWholeAndIsReported() async throws {
+        wire.respond(to: historyRead) { _ in
+            var response = K.read([K.turn("legacy", 0, [K.item("legacy", 0)])])
+            response.snapshot = nil
+            return response
+        }
+        let handle = await opened()
+        #expect(handle.store.model?.history == nil)
+        #expect(handle.store.model?.turns.map(\.id) == ["legacy"])
+        #expect(diagnostics.entries == [.readWithoutSnapshot(ref: K.ref)])
+        handle.release()
+    }
+
+    // MARK: Older pages
+
+    @Test func aNoticePassageRestoresToTheSameSourceAfterPrependingOlderNotices() async throws {
+        func notice(_ turn: String, _ position: Int) -> ThreadItem {
+            K.item(turn, UInt(position)) {
+                $0.type = "systemMessage"
+                $0.eventKind = .quietYield
+                $0.text = "Yield"
+                $0.raw = .object(["commentary": .string("observation \(position)")])
+            }
+        }
+        let target = notice("recent", 70)
+        serve([K.turn("recent", 90, [target, notice("recent", 75)])], olderCursor: "prior")
+        let handle = await opened()
+        defer { handle.release() }
+        let memory = InMemoryPersistence()
+        func reader() -> SessionTranscript {
+            SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: memory, readingKey: "notice-place")
+        }
+        let first = reader()
+        first.project()
+        let presentation = TranscriptPresentation(transcript: first, thread: handle.store)
+        presentation.beginFind()
+        presentation.setFindQuery("observation 70", near: nil)
+        let selected = try #require(presentation.find?.selected)
+        presentation.leftEnd()
+        presentation.settled(on: selected.anchor)
+        #expect(presentation.startBlockID == selected.anchor)
+        wire.respond(to: turnsList) { _ in K.page([K.turn("earlier", 50, [notice("earlier", 42), notice("earlier", 46)])]) }
+        let endReading = handle.store.olderPages.activate("reader")
+        defer { endReading() }
+        try await handle.store.olderPages.request().value
+        first.project()
+        await eventually { presentation.blocks.contains { $0.turnId == "earlier" } }
+        #expect(presentation.startBlockID == selected.anchor)
+        presentation.endFind()
+        #expect(presentation.startBlockID == selected.id.block)
+        presentation.close()
+        let second = reader()
+        second.project()
+        let reopened = TranscriptPresentation(transcript: second, thread: handle.store)
+        defer { reopened.close() }
+        let restored = try #require(reopened.blocks.first { $0.id == reopened.startBlockID })
+        #expect(restored.position == target.position)
+    }
+
+    @Test(arguments: [TranscriptVerbosity.tools, .chat])
+    func searchingAcrossPagesFindsEveryOccurrenceInAnOmittedToolOutput(_ preset: TranscriptVerbosity) async throws {
+        wire.offersHistoryOutlines = true
+        let recent = K.turn("recent", 90, [K.item("recent", 89)])
+        serve([recent], olderCursor: "earlier")
+        let body = K.item("archive", 12) {
+            $0.type = "commandExecution"
+            $0.toolName = "shell"
+            $0.output = "one zx-probe\n" + String(repeating: "build step\n", count: 250) + "two ZX-PROBE"
+        }
+        var outline = body
+        outline.bodyOmitted = true
+        outline.output = ""
+        let thought = K.item("archive", 13) { $0.type = "reasoning"; $0.text = "Inspect a stalled checkpoint" }
+        wire.respond(to: turnsList) { _ in K.page([K.turn("archive", 14, [outline, thought])]) }
+        let fetch = WireMethod<ThreadHistoryItemsFetchParams, ThreadHistoryItemsFetchResponse>.evenerThreadHistoryItemsFetch
+        wire.respond(to: fetch) { _ in
+            ThreadHistoryItemsFetchResponse(items: [body], snapshot: .init(incarnation: "inc_a", length: 100), bootGeneration: "1")
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        reader.project(verbosity: preset)
+        let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
+        defer { presentation.close() }
+        presentation.beginFind()
+        presentation.setFindQuery("zx-probe", near: nil)
+        #expect(presentation.find?.results.isEmpty == true)
+        presentation.findNext()
+        await eventually { handle.store.model?.olderCursor == nil }
+        reader.project()
+        await eventually { !presentation.searchingEarlier }
+        let matches = try #require(presentation.find?.results)
+        try #require(matches.count == 2)
+        #expect(matches[0].id.block == matches[1].id.block)
+        #expect(matches[0].id != matches[1].id)
+        #expect(matches[1].line - matches[0].line == 251)
+        presentation.selectMatch(matches[0].id)
+        #expect(presentation.find?.selected?.before == "one ")
+        presentation.findNext()
+        #expect(presentation.find?.selected?.before == "two ")
+        presentation.setFindQuery("build step", near: nil)
+        presentation.searchEntireConversation()
+        #expect(presentation.find?.results.count == 250)
+        #expect(wire.calls(to: fetch.name).count == 1)
+        presentation.setFindQuery("stalled checkpoint", near: nil)
+        let thoughtBlock = try #require(presentation.find?.selected?.id.block)
+        #expect(presentation.blocks.contains { $0.id == thoughtBlock })
+        presentation.endFind()
+        #expect(reader.verbosity == preset)
+        if preset == .chat { #expect(!presentation.blocks.contains { $0.id == thoughtBlock }) }
+    }
+
+    @Test func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion() async throws {
+        wire.offersHistoryOutlines = true
+        let body = K.item("t", 5) { $0.type = "commandExecution"; $0.toolName = "shell"; $0.output = "body-only needle" }
+        var outline = body
+        outline.bodyOmitted = true
+        outline.output = ""
+        let other = K.item("t", 6) { $0.bodyOmitted = true }
+        serve([K.turn("t", 9, [outline, other])])
+        let fetch = WireMethod<ThreadHistoryItemsFetchParams, ThreadHistoryItemsFetchResponse>.evenerThreadHistoryItemsFetch
+        wire.respond(to: fetch) { _ in ThreadHistoryItemsFetchResponse(items: [body], snapshot: .init(incarnation: "inc_a", length: 100), bootGeneration: "1") }
+        let handle = await opened()
+        defer { handle.release() }
+        #expect(try wire.calls(to: historyRead.name).first?.decoded(ThreadReadParams.self).itemsView == "outline")
+        #expect(wire.calls(to: fetch.name).isEmpty)
+        let position = try #require(body.position)
+        try await handle.store.hydrateBodies(at: [position])
+        try await handle.store.hydrateBodies(at: [position])
+        #expect(try wire.calls(to: fetch.name).map { try $0.decoded(ThreadHistoryItemsFetchParams.self).positions } == [[position]])
+        let items = try #require(handle.store.conversationCheckpoint?.turns.first?.items)
+        #expect(items.first?.output == body.output)
+        #expect(items.first?.bodyOmitted != true)
+        #expect(items.last?.bodyOmitted == true)
+        let saved = try #require(handle.store.conversationCheckpoint)
+        handle.release()
+        let reopened = stores.open(K.ref, checkpoint: Task { saved })
+        defer { reopened.release() }
+        await eventually { reopened.store.model != nil && !reopened.store.isReading }
+        try await reopened.store.hydrateBodies(at: [position])
+        #expect(reopened.store.model?.turns.first?.items.first?.output == body.output)
+        #expect(wire.calls(to: fetch.name).count == 1)
+    }
+
+    @Test func aVerifiedColdResumeRetainsWhatAnOlderPageOmitted() async throws {
+        serve([K.turn("latest", 91, [K.item("latest", 90)])], olderCursor: "older")
+        let handle = await opened()
+        var page = K.page([K.turn("old", 21, [K.item("old", 10), K.item("old", 20)])], length: 120)
+        page.servedFrom = ThreadWireValues.ServedFrom.liveDaemon
+        wire.respond(to: turnsList) { _ in page }
+        let leave = handle.store.olderPages.activate("reader")
+        try await handle.store.olderPages.request().value
+        let record = try #require(handle.store.conversationCheckpoint)
+        let saved = try JSONDecoder().decode(ConversationCheckpoint.self, from: JSONEncoder().encode(record))
+        leave()
+        handle.release()
+        wire.respond(to: historyRead) { call in
+            guard let request = try? call.decoded(ThreadReadParams.self) else { return nil }
+            var answer = K.read([], requestGeneration: request.requestGeneration)
+            answer.deltaOnly = true
+            return answer
+        }
+        let reopened = stores.open(K.ref, checkpoint: Task { saved })
+        defer { reopened.release() }
+        await eventually { reopened.store.model != nil && !reopened.store.isReading }
+        let old = K.item("old", 15)
+        let new = K.item("latest", 91)
+        stores.receive(.notification(K.updated([old, new], length: 110)))
+        let items = reopened.store.model?.turns.flatMap(\.items).map(\.id) ?? []
+        #expect(!items.contains(old.id))
+        #expect(items.contains(new.id))
+        #expect(items.contains(K.itemKey("old", 10)))
+    }
+
+    @Test func olderPagesReadFromTheCursorAndMergeBehindTheWindow() async throws {
+        serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c1")
+        let handle = await opened()
+        wire.respond(to: turnsList) { _ in K.page([K.turn("t1", 2, [K.item("t1", 1)])], nextCursor: "c0") }
+        let leave = handle.store.olderPages.activate("reader")
+        try await handle.store.olderPages.request().value
+        let params = try #require(wire.calls(to: turnsList.name).first).decoded(ThreadTurnsListParams.self)
+        #expect(params.ref == K.ref)
+        #expect(params.cursor == "c1")
+        #expect(params.itemsView == TurnItemsView.full.rawValue)
+        #expect(params.itemLimit == 40)
+        #expect(handle.store.model?.turns.map(\.id) == ["t1", "t5"])
+        #expect(handle.store.model?.olderCursor == "c0")
+        #expect(!handle.store.olderPages.state.pending)
+        leave()
+        handle.release()
+    }
+
+    @Test func theEndOfOlderHistoryReadsNothing() async throws {
+        let handle = await opened()
+        #expect(handle.store.model?.olderFrontier == OlderFrontier.none)
+        let leave = handle.store.olderPages.activate("reader")
+        try await handle.store.olderPages.request().value
+        #expect(wire.calls(to: turnsList.name).isEmpty)
+        #expect(!handle.store.olderPages.state.pending)
+        leave()
+        handle.release()
+    }
+
+    @Test func aStaleCursorRereadsTheLatestWindowOnce() async throws {
+        serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c1")
+        let handle = await opened()
+        wire.fail(turnsList, with: try hubError(.transcriptItemCursorStale))
+        serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c2")
+        let leave = handle.store.olderPages.activate("reader")
+        try await handle.store.olderPages.request().value
+        await settled(handle.store, reads: 2)
+        #expect(handle.store.model?.olderCursor == "c2")
+        // The page is still wanted; the paced retry reads the fresh cursor.
+        #expect(handle.store.olderPages.state.pending)
+        wire.respond(to: turnsList) { _ in K.page([K.turn("t1", 2, [K.item("t1", 1)])]) }
+        await clock.waitForSleeper()
+        clock.advance(by: .seconds(1))
+        await eventually { handle.store.model?.turns.map(\.id) == ["t1", "t5"] }
+        let cursors = try wire.calls(to: turnsList.name).map { try $0.decoded(ThreadTurnsListParams.self).cursor }
+        #expect(cursors == ["c1", "c2"])
+        #expect(reads.count == 2)
+        leave()
+        handle.release()
+    }
+
+    @Test func aClosedStoreReadsNoOlderPages() async throws {
+        serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c1")
+        let handle = await opened()
+        wire.respond(to: turnsList) { _ in K.page([K.turn("t1", 2, [K.item("t1", 1)])], nextCursor: "c0") }
+        let store = handle.store
+        let leave = store.olderPages.activate("find")
+        handle.release()
+        try await store.olderPages.request("find").value
+        #expect(wire.calls(to: turnsList.name).isEmpty)
+        leave()
+    }
+
+    @Test func closingAStoreStopsEveryConsumersPaging() async throws {
+        serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c1")
+        let handle = await opened()
+        let store = handle.store
+        wire.fail(turnsList, with: HubConnectionError.timedOut)
+        let leave = store.olderPages.activate("find")
+        await #expect(throws: HubConnectionError.timedOut) { try await store.olderPages.request("find").value }
+        // The failed page is still wanted, so its retry is timed.
+        await clock.waitForSleeper()
+        #expect(store.olderPages.state.pending)
+        handle.release()
+        #expect(clock.sleeperCount == 0)
+        #expect(!store.olderPages.state.pending)
+        #expect(store.olderPages.state.failure == nil)
+        clock.advance(by: .seconds(120))
+        try await store.olderPages.retryNow("find").value
+        #expect(wire.calls(to: turnsList.name).count == 1)
+        #expect(clock.sleeperCount == 0)
+        leave()
+    }
+
+    @Test func aPageThatLandsAfterTheCursorMovedIsDropped() async throws {
+        serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c1")
+        let handle = await opened()
+        wire.respond(to: turnsList) { _ in nil }
+        let leave = handle.store.olderPages.activate("reader")
+        let request = handle.store.olderPages.request()
+        await wire.waitUntilHeld(1)
+        serve([K.turn("t5", 6, [K.item("t5", 5)])], olderCursor: "c9")
+        stores.receive(.notification(K.resync()))
+        await settled(handle.store, reads: 2)
+        try wire.resolve(1, with: K.page([K.turn("t1", 2, [K.item("t1", 1)])]))
+        try await request.value
+        #expect(handle.store.model?.turns.map(\.id) == ["t5"])
+        leave()
+        handle.release()
+    }
+}

@@ -1,0 +1,358 @@
+import AppWireTypes
+import Foundation
+import Testing
+@testable import EvenerCore
+
+// Translated from the queue cases of mobile-native/src/session/ghosts.test.ts
+// (queueGhosts, whatCanActNow, ghostActionTarget) and the queued-message
+// handlers of mobile-native/src/screens.tsx (queuedGhostAction).
+
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct WaitingMessageTests {
+    let connection = FakeHubConnection()
+    let persistence = InMemoryPersistence()
+    let source = FakeThreadSource()
+
+    init() {
+        source.thread = working(queue: ["entry-1": "first", "entry-2": "second"])
+    }
+
+    /// A working session whose queue holds `queue`, in the order given.
+    func working(
+        queue: KeyValuePairs<String, String>, status: String = ThreadStatusValue.active, images: [Int] = []
+    ) -> ThreadModel {
+        var model = threadModel(status: status, queueDepth: queue.count)
+        let emptyNames = Array(repeating: [String](), count: queue.count)
+        model.queue = QueueState(
+            depth: queue.count, revision: 9, ids: queue.map(\.key), texts: queue.map(\.value),
+            skillNames: emptyNames, commandNames: emptyNames, mentions: Array(repeating: [], count: queue.count),
+            imageCounts: images.isEmpty ? Array(repeating: 0, count: queue.count) : images)
+        return model
+    }
+
+    func makeComposer() throws -> (ComposerStore, MutationRuntime) {
+        let runtime = MutationRuntime(
+            store: MutationOutboxStore(persistence: persistence, key: "outbox", now: { Date() }),
+            connection: connection,
+            clock: ManualClock()
+        )
+        let composer = ComposerStore(
+            ref: testTarget.ref, runtime: runtime, source: source, persistence: persistence, draftKey: "draft:local:s1")
+        return (composer, runtime)
+    }
+
+    /// The rows a view would hold for the thread as it is now.
+    var rows: [PendingRow] {
+        PendingRows(queue: source.thread?.queue, statusType: source.thread?.status.type ?? "", pending: []).shown
+    }
+
+    func answerCancels() {
+        connection.on(.turnCancelQueued) { params in
+            var value = receipt(params.clientMutationId, projection: .removed, queueEntryIds: [params.expectedEntryId])
+            value.instanceId = "instance-1"
+            return TurnCancelQueuedResponse(removedText: "gone", receipt: value)
+        }
+    }
+
+    // MARK: What is on offer
+
+    @Test func steeringTheObservedQueueUsesItsRevisionOnceAndLeavesTheDraftAlone() throws {
+        let (composer, runtime) = try makeComposer()
+        let shown = try #require(composer.queuedSteer)
+        #expect(composer.draft.isEmpty && composer.actions.primary == .stop)
+        source.thread?.instanceId = UUID().uuidString
+        #expect(throws: WaitingMessageError.unavailable) { try composer.steerQueued(shown) }
+        source.thread?.instanceId = testTarget.instanceId
+        source.thread?.queue?.revision += 1
+        #expect(throws: WaitingMessageError.unavailable) { try composer.steerQueued(shown) }
+        let current = try #require(composer.queuedSteer)
+        let draft = UUID().uuidString
+        try composer.setText(draft)
+        let record = try composer.steerQueued(current)
+        guard case .drain(let params) = record.payload else { Issue.record("Expected a queue drain"); return }
+        #expect(params.input.isEmpty && params.expectedQueueRevision == 10)
+        #expect(params.expectedInstanceId == testTarget.expectedInstanceId)
+        #expect(composer.draft.text == draft)
+        #expect(!record.canRestoreDraft)
+        #expect(composer.queuedSteer == nil)
+        #expect(throws: WaitingMessageError.unavailable) { try composer.steerQueued(current) }
+        #expect(runtime.store.outbox(for: testTarget.ref).map(\.clientMutationId) == [record.clientMutationId])
+    }
+
+    @Test func aQueuedMessageOffersSteerNowEditAndRemoveWhileTheTurnRuns() throws {
+        let (composer, _) = try makeComposer()
+        #expect(composer.actions(for: rows[0]) == [.steerNow, .edit, .remove])
+    }
+
+    @Test func aQueueAStopParkedStillOffersAllThree() throws {
+        source.thread = working(queue: ["entry-1": "first"], status: ThreadStatusValue.idle)
+        let (composer, _) = try makeComposer()
+        #expect(rows[0].state == .held)
+        #expect(composer.actions(for: rows[0]) == [.steerNow, .edit, .remove])
+        #expect(composer.queuedSteer?.parked == true)
+    }
+
+    @Test func aMessageCarryingAnAttachmentOrNoTextCannotBeEdited() throws {
+        source.thread = working(queue: ["entry-1": "with a picture", "entry-2": "  "], images: [1, 0])
+        let (composer, _) = try makeComposer()
+        #expect(composer.actions(for: rows[0]) == [.steerNow, .remove])
+        #expect(composer.actions(for: rows[1]) == [.steerNow, .remove])
+    }
+
+    @Test func aHarnessThatCannotSteerOffersNoSteerNow() throws {
+        source.thread?.capabilities.steer = false
+        let (composer, _) = try makeComposer()
+        #expect(composer.actions(for: rows[0]) == [.edit, .remove])
+        #expect(composer.queuedSteer == nil)
+    }
+
+    @Test func nothingIsOfferedWhileTheHubIsAway() throws {
+        let (composer, _) = try makeComposer()
+        let row = rows[0]
+        connection.isConnected = false
+        #expect(composer.actions(for: row).isEmpty)
+        #expect(composer.queuedSteer == nil)
+    }
+
+    @Test func anEntryTheHubGaveNoIdOffersNothing() throws {
+        source.thread?.queue = QueueState(depth: 1, revision: 9, texts: ["anonymous"])
+        let (composer, _) = try makeComposer()
+        #expect(composer.actions(for: rows[0]).isEmpty)
+    }
+
+    @Test func aMessageThatLeftTheQueueOffersNothing() throws {
+        let (composer, _) = try makeComposer()
+        let row = rows[1]
+        source.thread = working(queue: ["entry-1": "first"])
+        #expect(composer.actions(for: row).isEmpty)
+    }
+
+    @Test func thisPhonesOwnMessageOffersOnlyRemovalAndOnlyWhenItsDeliveryIsUnknown() throws {
+        let (composer, _) = try makeComposer()
+        let sending = PendingRows(
+            queue: nil, statusType: "", pending: [PendingInput(id: "m1", text: "x", attachmentCount: 0, delivery: .sending)]
+        ).shown[0]
+        let uncertain = PendingRows(
+            queue: nil, statusType: "",
+            pending: [PendingInput(id: "m2", text: "x", attachmentCount: 0, delivery: .uncertain)]
+        ).shown[0]
+        #expect(composer.actions(for: sending).isEmpty)
+        #expect(composer.actions(for: uncertain) == [.remove])
+        // Dropping it is this phone's own business, so it needs no hub.
+        connection.isConnected = false
+        #expect(composer.actions(for: uncertain) == [.remove])
+    }
+
+    // MARK: Steer now
+
+    @Test func anIncompleteQueueRequiresItsOwningInputBeforeEdit() async throws {
+        source.thread?.queue?.skillNames = []
+        let (composer, _) = try makeComposer()
+        let touched = rows[0]
+        await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(touched) }
+        #expect(connection.calls(to: .turnCancelQueued).isEmpty)
+        #expect(composer.draft.isEmpty)
+        source.thread?.pendingMutations = [
+            PendingMutation(clientMutationId: "m1", method: "turn/queue",
+                            input: [InputItem(type: "text", text: "first"), InputItem(type: "skill", name: "review")],
+                            queueEntryIds: ["entry-1"])
+        ]
+        answerCancels()
+        try await composer.edit(touched)
+        #expect(composer.draft.selections == [.skill("review")])
+        #expect(try connection.params(of: .turnCancelQueued).map(\.expectedEntryId) == ["entry-1"])
+    }
+
+    @Test func editRestoresSkillsAndCommandsButLeavesInlineMentionsInTheQueue() async throws {
+        source.thread?.queue?.skillNames = [["review"], ["build"]]
+        source.thread?.queue?.commandNames = [["check"], []]
+        source.thread?.queue?.mentions = [[], [InputMention(kind: "skill", name: "build", offset: 1)]]
+        answerCancels()
+        let (composer, _) = try makeComposer()
+        let touched = rows
+        #expect(!composer.actions(for: touched[1]).contains(.edit))
+        await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(touched[1]) }
+        try await composer.edit(touched[0])
+        #expect(composer.draft.selections == [.skill("review"), .command("check")])
+        #expect(try connection.params(of: .turnCancelQueued).map(\.expectedEntryId) == ["entry-1"])
+    }
+
+    @Test func aRefusedPromotionRestoresItsSelectionsAndKeepsAnUnrestorableCopy() throws {
+        source.thread?.queue?.skillNames = [["review"], []]
+        source.thread?.queue?.commandNames = [["check"], ["run"]]
+        source.thread?.queue?.mentions = [[], [InputMention(kind: "command", name: "run", offset: 0)]]
+        let (composer, runtime) = try makeComposer()
+        let selected = try composer.steerNow(rows[0]).clientMutationId
+        let mentioned = try composer.steerNow(rows[1]).clientMutationId
+        try runtime.store.transferToRecovery(selected, kind: .rejected)
+        try runtime.store.transferToRecovery(mentioned, kind: .rejected)
+        let (reopened, restoredRuntime) = try makeComposer()
+        try reopened.restoreRefused(selected)
+        #expect(reopened.draft.text == "first")
+        #expect(reopened.draft.selections == [.skill("review"), .command("check")])
+        #expect(restoredRuntime.store.recovery(selected) == nil)
+        let draft = reopened.draft
+        #expect(throws: WaitingMessageError.unavailable) { try reopened.restoreRefused(mentioned) }
+        #expect(reopened.draft == draft)
+        #expect(restoredRuntime.store.recovery(mentioned) != nil)
+        #expect(connection.calls(to: .turnCancelQueued).isEmpty)
+    }
+
+    @Test func aPromotionKeepsAnotherClientsFileAndImageInItsDurableDisplay() throws {
+        let image = InputItem(type: "image", mediaType: "image/png", data: Data([1, 2, 3]), name: "diagram.png")
+        let file = InputItem(type: "file", mediaType: "text/plain", name: "trace.txt", metadata: ["size": "32768"])
+        source.thread?.queue?.clientMutationIds = ["m1", "m2"]
+        source.thread?.pendingMutations = [
+            PendingMutation(clientMutationId: "m1", method: "turn/queue", input: [InputItem(type: "file", name: "other")]),
+            PendingMutation(clientMutationId: "m2", method: "turn/queue", input: [file, image], queueEntryIds: ["entry-2"])
+        ]
+        let (composer, runtime) = try makeComposer()
+        let promoted = try composer.steerNow(rows[1])
+        let saved = try #require(runtime.store.outbox(promoted.clientMutationId))
+        #expect(saved.displayInput?.filter { $0.type != "text" } == [file, image])
+        #expect(composer.pendingInputs.first?.attachmentCount == 2)
+        let relaunched = MutationOutboxStore(persistence: persistence, key: "outbox", now: { Date() })
+        #expect(relaunched.outbox(promoted.clientMutationId)?.displayInput == saved.displayInput)
+        try runtime.store.transferToRecovery(promoted.clientMutationId, kind: .rejected)
+        #expect(throws: WaitingMessageError.unavailable) { try composer.restoreRefused(promoted.clientMutationId) }
+        #expect(composer.draft.isEmpty)
+        #expect(runtime.store.recovery(promoted.clientMutationId) != nil)
+    }
+
+    @Test func steerNowPromotesTheMessageWhereItSitsNow() throws {
+        let (composer, runtime) = try makeComposer()
+        let row = rows[1]
+        // The entry ahead of it left the queue after the row was drawn, and
+        // another message now sits where the row was.
+        source.thread = working(queue: ["entry-2": "second", "entry-3": "third"])
+        let record = try composer.steerNow(row)
+        guard case .promote(let params) = record.payload else {
+            Issue.record("not a promote")
+            return
+        }
+        #expect(params.index == 0)
+        #expect(params.expectedEntryId == "entry-2")
+        #expect(params.expectedInstanceId == "instance-1")
+        #expect(runtime.store.outbox(record.clientMutationId) != nil)
+        // The words it steers with show while it is on its way.
+        #expect(composer.pendingInputs.map(\.text) == ["second"])
+    }
+
+    @Test func steerNowOnAMessageThatLeftTheQueueWritesNothing() throws {
+        let (composer, runtime) = try makeComposer()
+        let row = rows[1]
+        source.thread = working(queue: ["entry-1": "first"])
+        #expect(throws: WaitingMessageError.unavailable) { try composer.steerNow(row) }
+        #expect(runtime.store.targetRefs().isEmpty)
+    }
+
+    // MARK: Remove
+
+    @Test func removeCancelsExactlyThatEntryWhereItSitsNow() async throws {
+        answerCancels()
+        let (composer, _) = try makeComposer()
+        let row = rows[1]
+        source.thread = working(queue: ["entry-2": "second", "entry-3": "third"])
+        try await composer.remove(row)
+        let sent = try #require(try connection.params(of: .turnCancelQueued).first)
+        #expect(sent.index == 0)
+        #expect(sent.expectedEntryId == "entry-2")
+    }
+
+    @Test func aRemovalTheHubDoesNotConfirmSaysSo() async throws {
+        let (composer, _) = try makeComposer()
+        await #expect(throws: WaitingMessageError.notRemoved) { try await composer.remove(rows[0]) }
+    }
+
+    @Test func removingThisPhonesUncertainMessageDropsItFromTheOutbox() async throws {
+        source.thread = threadModel(status: ThreadStatusValue.idle)
+        let (composer, runtime) = try makeComposer()
+        try composer.setText("did this arrive")
+        let record = try composer.send()
+        #expect(try runtime.store.markAttempted(record.clientMutationId))
+        #expect(try runtime.store.markUnknown(record.clientMutationId, onlyAttempted: true))
+        let row = try #require(
+            PendingRows(queue: nil, statusType: "", pending: composer.pendingInputs).shown.first)
+        #expect(row.state == .uncertain)
+        try await composer.remove(row)
+        #expect(composer.pendingInputs.isEmpty)
+        #expect(runtime.store.outbox(record.clientMutationId) == nil)
+    }
+
+    // MARK: Edit
+
+    @Test func editPutsTheTextInTheDraftBeforeTheMessageLeavesTheQueue() async throws {
+        let (composer, _) = try makeComposer()
+        try composer.setText("already typing")
+        var draftAtCancel: String?
+        connection.on(.turnCancelQueued) { [composer] params in
+            draftAtCancel = composer.draft.text
+            var value = receipt(params.clientMutationId, projection: .removed, queueEntryIds: [params.expectedEntryId])
+            value.instanceId = "instance-1"
+            return TurnCancelQueuedResponse(removedText: "second", receipt: value)
+        }
+        try await composer.edit(rows[1])
+        #expect(draftAtCancel == "already typing\n\nsecond")
+        #expect(composer.draft.text == "already typing\n\nsecond")
+        #expect(try connection.params(of: .turnCancelQueued).first?.expectedEntryId == "entry-2")
+    }
+
+    @Test func anEditWhoseRemovalFailsKeepsTheTextAndSaysItIsStillQueued() async throws {
+        let (composer, _) = try makeComposer()
+        await #expect(throws: WaitingMessageError.movedButStillQueued) { try await composer.edit(rows[0]) }
+        #expect(composer.draft.text == "first")
+    }
+
+    @Test func aMessageThatCannotBeEditedIsLeftWhereItIs() async throws {
+        source.thread = working(queue: ["entry-1": "with a picture"], images: [1])
+        let (composer, _) = try makeComposer()
+        await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(rows[0]) }
+        #expect(composer.draft.text.isEmpty)
+        #expect(connection.calls(to: .turnCancelQueued).isEmpty)
+    }
+
+    // MARK: Held by a Stop, and refused
+
+    @Test func aMessageAStopHeldIsSentNowOrDropped() throws {
+        source.thread = threadModel(status: ThreadStatusValue.active)
+        let (composer, runtime) = try makeComposer()
+        try composer.setText("one")
+        let one = try composer.send()
+        try composer.setText("two")
+        let two = try composer.send()
+        try composer.stop()
+        #expect(composer.heldByStop.map(\.clientMutationId) == [one.clientMutationId, two.clientMutationId])
+        #expect(composer.heldByStop.allSatisfy(composer.canSendHeld))
+
+        #expect(try composer.sendHeld(one.clientMutationId))
+        #expect(runtime.store.outbox(one.clientMutationId)?.state == .submitting)
+        #expect(try composer.discardHeld(two.clientMutationId))
+        #expect(runtime.store.outbox(two.clientMutationId) == nil)
+        #expect(composer.heldByStop.isEmpty)
+    }
+
+    @Test func aHeldSteerThatDrainedAQueueThatHasSinceChangedCannotBeSent() throws {
+        source.thread = threadModel(status: ThreadStatusValue.active, queueDepth: 2)
+        let (composer, _) = try makeComposer()
+        try composer.setText("and these")
+        let drain = try composer.steer()
+        try composer.stop()
+        let held = try #require(composer.heldByStop.first { $0.clientMutationId == drain.clientMutationId })
+        #expect(composer.canSendHeld(held))
+        source.thread?.queue?.revision = 10
+        #expect(!composer.canSendHeld(held))
+    }
+
+    @Test func aRefusedMessageCanBeDropped() throws {
+        source.thread = threadModel(status: ThreadStatusValue.idle)
+        let (composer, runtime) = try makeComposer()
+        try composer.setText("no thanks")
+        let record = try composer.send()
+        try runtime.store.transferToRecovery(record.clientMutationId, kind: .rejected, reason: "turn is already active")
+        #expect(composer.refused.map(\.clientMutationId) == [record.clientMutationId])
+        try composer.discardRefused(record.clientMutationId)
+        #expect(composer.refused.isEmpty)
+        #expect(composer.draft.text.isEmpty)
+    }
+}

@@ -1,6 +1,54 @@
-# Building and distributing the iPhone checkpoint
+# Building and distributing Evener for iPhone
 
-The app and share extension require iOS 17 or later. The app uses Expo SDK 58, React Native 0.88.1 and React 19.3.0. The build requires Node 22.13.x or newer and Xcode 26.4 or newer. [Expo SDK 58 requirements](https://docs.expo.dev/versions/v58.0.0/).
+## Swift client and TestFlight
+
+The shipping iPhone app builds from [the Swift project](../../../ios/project.yml).
+It requires Xcode 27.2 and targets iPhones on iOS 27.1 or later. Release uses
+the existing App Store Connect record `com.primeradiant.evener.native`.
+Its embedded `EvenerShareExtension` has bundle ID
+`com.primeradiant.evener.native.ShareExtension`. Both distribution profiles
+must grant `group.com.primeradiant.evener.native`. Debug builds use the
+separate `com.primeradiant.evener.ios` app and group for side-by-side testing.
+
+The [PR qualification workflow](../../../.github/workflows/ios-swift.yml)
+generates the Xcode project with a pinned XcodeGen, uses the committed Swift
+package resolution, runs the core tests, inspects an unsigned device archive,
+and exercises a conversation in an iOS 27.1 simulator. From the repository
+root, run `ios/scripts/test-kit.sh` and `ios/scripts/ui-test.sh` for local
+qualification. The [iOS development guide](../../../ios/README.md) covers
+device builds and simulator setup.
+
+The [TestFlight workflow](../../../.github/workflows/ios-testflight.yml)
+accepts a numeric release tag on main, or a manual dispatch from main.
+The tag sets the marketing version. On a manual dispatch, specify
+`marketing_version` or use the value in `ios/Config/Base.xcconfig`. Leave
+`build_number` blank to query App Store Connect for the next build in that
+version train. Update [What to Test](../../../ios/TestFlight.txt) for the
+release. The Swift client starts with an empty device profile. Before updating,
+testers should finish or copy any drafts and pending shares they wish to keep,
+then pair their hubs again after the update.
+
+The workflow retains the existing Fastlane bundle in `mobile-native`, signing
+team, distribution certificate, separate app and extension profiles and
+internal TestFlight group. The code being archived is `ios/Evener.xcodeproj`
+scheme `Evener` in Release. Export uses `app-store-connect` with manual
+signing and keeps the requested version/build in both bundles. The exported IPA
+check verifies the identities, signed App Group and share service before
+upload. The lane records a receipt when Apple processes the exact build, the
+configured internal group can see it, and the English (US) What to Test text
+matches the archived release notes. A dispatch with `recovery_run_id` checks
+the original artifact and Apple receipt without uploading another build.
+
+Apple associates uploads with an existing record using the app's bundle ID
+and version. [Apple's build upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+
+## Hosted workspace build
+
+The hosted-workspace iOS source under `mobile-native` remains buildable for
+qualifying the previous client. That app and share extension target iOS 17,
+use Expo SDK 58, React Native 0.88.1 and React 19.3.0, and require Node
+22.13.x or newer and Xcode 26.4 or newer. Android also builds from
+`mobile-native`. [Expo SDK 58 requirements](https://docs.expo.dev/versions/v58.0.0/)
 
 The committed Ruby bundle pins CocoaPods 1.16.2 and Fastlane 2.228.0. Use Ruby 3.3.6 and Bundler 2.7.2 for the distribution toolchain.
 
@@ -67,9 +115,8 @@ reserved side gutter when the status area moves to the side. See the
 
 Simulator qualification uses the `iPhone Duo` device type on the iOS 27.1
 runtime, captures the outer display, the empty split and an open conversation,
-and rotates the inner display. The TestFlight workflow runs on the `xcode-27`
-runner with Xcode 27.1, so the release extends under the status bar and camera.
-An Xcode 26 build still runs on both displays but is inset.
+and rotates the inner display. Building with Xcode 27 lets the hosted
+workspace extend under the status bar and camera on Duo.
 
 Run `node --test scripts/native/scene-lifecycle.test.mjs` from the repository root
 for generated configuration and repeatability checks against the installed Expo
@@ -194,11 +241,7 @@ git diff Podfile.lock
 bundle _2.7.2_ exec pod install --deployment --project-directory=ios
 ```
 
-`pod install` without `--deployment` writes the new resolution to the generated, ignored `ios/Podfile.lock`, and the copy back is what makes it a change to commit. The diff should add or remove only the dependency's own pods; if other pods move, stop and find out why before committing. The last command proves the new lock installs the way the Release and TestFlight builds install it. Commit only `Podfile.lock`.
-
-[PR #1039](https://github.com/prime-radiant-inc/evener/pull/1039) owns registration of the manual TestFlight workflow. It depends on this app, the protocol package and the Make gates existing on the selected source branch. The workflow must not be treated as usable until those dependencies and its hosted run are verified.
-
-The local Fastlane lanes authenticate with an App Store Connect API key, reject an existing exact version/build, validate signed IPA identity, upload to internal TestFlight and verify Apple processing plus group availability. Credentials remain outside Git. A processed TestFlight build is distribution evidence; physical install/update and app-data preservation require their own [acceptance checks](acceptance.md).
+`pod install` without `--deployment` writes the new resolution to the generated, ignored `ios/Podfile.lock`, and the copy back is what makes it a change to commit. The diff should add or remove only the dependency's own pods; if other pods move, stop and find out why before committing. The last command verifies the lock used by the hosted-workspace qualification build. Commit only `Podfile.lock`.
 
 ### Share extension checks
 

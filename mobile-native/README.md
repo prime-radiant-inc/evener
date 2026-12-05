@@ -1,4 +1,12 @@
-# Evener native mobile
+# Evener hosted mobile client
+
+The shipping iPhone app is the [native Swift client](../ios/README.md).
+For its TestFlight build and signing instructions, see the
+[iPhone distribution guide](../docs/design/mobile/ios-build-distribution.md).
+This directory documents the Expo client used by earlier iPhone builds and
+contains the shared TestFlight distribution tooling.
+
+## Hosted iPhone workspace
 
 The delivery scope is full iPhone functionality. iPad and dedicated accessibility
 work are paused; preserve their requirements and historical evidence. The

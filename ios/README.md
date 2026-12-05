@@ -1,0 +1,441 @@
+# Evener for iPhone
+
+The native iOS client for an Evener hub, written in Swift and SwiftUI. It
+speaks AppWire to the hub directly. There is no web view.
+
+On the Board, tap a section count under the hub name to jump to its sessions.
+In a conversation, the actions menu opens another waiting decision, returns
+to a recently opened session on this hub, or starts a new session. Switching
+keeps each session's draft and reading position. On an open Duo, the detail
+column previews a finished reply beside the Board. It also offers a return
+to a conversation you left. A preview counts as a visit when you open it.
+
+A waiting question shows its formatted prompt, answer choices and any reason
+or fallback the agent provided. You can answer from the Board or conversation.
+Open the recorded question in the transcript to reread its prompt and choices.
+
+**Settings → Appearance** controls the Board, conversations, session details,
+hub settings and editors on this iPhone. Choose System, Light or Dark. Text
+size follows iPhone Dynamic Type by default. Adjust it for Evener, or size
+code separately for commands, files, diffs and logs. Compact and Comfortable
+spacing change how much room reading and browsing use. These appearance choices
+stay on the phone across launches and hub changes. **Settings → Transcript
+verbosity** edits the hub's mobile and desktop defaults, including custom
+reasoning, tool and diagnostic visibility. Choose a phone override to use a
+different view here. **Settings → Keyboard shortcuts** edits the paired hub's
+shared bindings and the hardware keyboard's Return behavior on this phone.
+With the default bindings, press **⌘K** to switch sessions, browse the current
+workspace's files or open a command. **⌘F** searches the active transcript.
+When Return sends the draft, **Shift-Return** inserts a line break at the caret.
+**Settings → Session alerts** controls failure alerts, questions and approvals,
+haptics, and whether alerts wait while you read a document or edit a message.
+
+Opening a conversation saves the recorded messages and tool results you loaded,
+including earlier pages you read. Recently opened conversations across all hubs
+share 100 MB on this iPhone. When the hub is unreachable, **On this iPhone** on
+the Board opens saved conversations and you can keep writing a draft. On
+reconnect, Evener subscribes to live updates with the saved snapshot identity.
+An unchanged transcript needs no message bodies. On a hub with outline support,
+the phone reads the outline first. Scrolling, opening evidence and searching
+fetch the bodies those actions need. Unchanged items keep their existing files
+on the phone when a new message arrives. If the hub replaces the history or
+can no longer supply the intervening changes, the phone reads a fresh window.
+An older saved response cannot restore messages that a more recent page omitted.
+Under **Settings → Storage**, **Clear downloaded history** removes saved
+transcripts across paired hubs. The conversation you have open stays readable.
+Drafts and pending messages stay on the phone. Reopening a conversation online
+downloads its history again.
+
+On a paired hub, **Session details → About → Share web link** opens the system
+share sheet with the conversation's web address. **Saved links** holds URLs
+the session collected, such as pull requests and documentation.
+
+Tap a tool step to read its request and result. Commands, file contents and
+diffs wrap within the reading column. A long shell command opens as a short
+preview above its output. Expand it to read the full invocation.
+Structured results show fields, lists, messages and attachments above the
+recorded arguments. Copy retains the original recorded inputs and output.
+Tap an agent in a tool result or a report preview to open that child's transcript
+on the host that ran it. Report previews render the opening Markdown blocks. A recorded
+job list shows its first three agents inline. Open its details to browse the rest
+and return with Back. If a report names only a delegate ID, Evener looks for its
+transcript in the source session’s agent roster, including older pages. When the
+hub cannot identify one child, the roster shows which ID couldn’t be opened.
+
+Markdown can link directly to the work a message describes. A job link opens
+its log under the session that owns the job. A task link such as
+`[release checklist](task:3)` opens that task in the source session.
+An agent link opens the known child or the source session’s agent roster.
+A session link opens its conversation. Bare canonical job, delegate and watch
+IDs are also tappable. File references resolve against the source session’s
+working directory, artifacts or scratch directory and open in the file reader.
+
+Hold a Board row or open **Session settings** from the conversation menu to
+rename a session, pin it into a named section, or shut it down. Local
+sessions also offer force shutdown and, once stopped, permanent deletion.
+Use the menu beside **Projects** to browse test runs and archived projects
+or choose host grouping on a multi-host hub. Hold a project for its favorite,
+archive and deletion actions. Expand a project to browse its archived sessions.
+Board search finds sessions and ordinary projects by name or project directory.
+Hold a session row to preview its notes and task progress. Manager sessions carry
+a marker on the Board. Project session lists can be ordered by recent activity.
+An exact project name or directory appears above the matching sessions.
+Closing search returns to the project catalog and expanded projects you were browsing.
+
+Hold a passage in an assistant reply and choose **Quote in reply** to append
+it to your draft. At the live end, the activity line above the composer opens
+the tool the agent is using or the delegates it is waiting for. In a multi-file
+patch, **Changed files** jumps to the chosen diff.
+
+Tap **ⓘ Session details** to see the session's agents, jobs, watches, tasks,
+saved links, notes and identifying information. Each opens its own list. The
+same ⓘ appears in a read-only subagent transcript. Open **Tasks** there for
+that agent’s checklist or **Agents** for the agents beneath it. The section
+menu switches lists from the current scroll position. Open a delegate
+or job there and Back returns to its list. Done returns to the passage and
+draft you left in the conversation.
+
+**Session settings** shows the current model, reasoning effort and goal.
+Open it from the conversation’s **…** menu or by holding a Board row. Choose
+a setting to edit it. The same screen offers compaction, clear and a side fork
+when the host supports them. In the composer, `/model`, `/effort` and
+`/goal` open the same editors or accept a value directly. Touch and hold a
+sent message to fork at that point and edit its original text in the child.
+
+The model picker groups the host’s catalog by provider instance. Search by name,
+model ID, or full `provider/model` identity. Recent entries use the current
+catalog’s metadata. Each row shows the capabilities, context window, pricing,
+and warnings the host reports. A provider notice leaves the rest of the catalog
+available. New session, a conversation’s model command, and launch defaults
+use the same picker.
+
+Both message fields complete `@file` references and offer the target’s skills
+and plugin commands under `/`. Selected skills and commands stay in the
+draft as removable items. In New session, attach photos or files to the
+first turn and use **Launch options** to choose a harness, enable plugins or
+start as Manager. Start waits for pending picks and sends them in selection order.
+Inspect a launch plugin to see the components and diagnostics the host reports.
+Under **Launch options → Advanced options**, edit settings for this session
+and preview the configuration the host will apply. The saved new-session
+draft keeps these choices. Project and hub defaults are edited in Settings.
+
+In Files, Photos or Safari, choose **Share → Evener**. Open Evener to add the
+saved items to a new session or an existing conversation. The destination draft
+keeps its existing text and attachments. Choose **Later** to keep the items
+in **Shared items** on the Board. You decide when to send the draft.
+
+Choose **… → Browse files** in a conversation, or tap the working directory
+under **Session details → About**. Tap a folder to browse it, tap the eye to
+include hidden files, or search by filename or path across the workspace.
+Matches show their enclosing folder. Search returns up to 50 ranked entries.
+Folder listings and file reads come from the session’s host and need a
+connection. The phone does not download the working directory for offline use.
+
+Tap a file to read its current contents. The same reader opens paths in
+replies, delivered attachments and recorded tool calls. Markdown can switch
+between rendered text and source. Tap an image to zoom. **Share file** and
+**Save file** export the full file even when its preview is truncated. An
+unfolded Duo can keep the file beside its source. Back on a narrow screen
+returns to the folder, search results or message you opened it from.
+
+Open **Find** (⌘F with a keyboard) and type to search downloaded text. Tap the
+result count beside the query to search the whole conversation, including older
+pages, thoughts and collapsed tool output. Each occurrence has its own location,
+even when several occur in one long result. Matches inside a recorded agent
+receipt show the field and matching value. Offline search covers the history
+saved on the phone.
+To quote part of a message, touch and hold it, choose **Select text…**, select
+the passage, then tap **Quote in reply**. Evener appends it to that conversation’s
+draft. For a full block, choose **Quote in reply** directly from the message menu.
+Notes, link changes and compaction requests have native evidence views showing
+the recorded text, additional arguments and diagnostics.
+
+Tap a task to read its dependencies, prompt and progress notes, or a watch
+to see its recipient, schedule and recent deliveries. A live delegate opens
+its own conversation and draft. About includes token usage, estimated cost
+and the launch settings the hub reports. Under **Settings → Manage hub →
+Plugins**, browse the selected host's marketplaces and manage its installed
+plugins.
+
+**Settings → Hubs** lists the hubs paired with this iPhone. Select one to
+switch hubs, or use Add to pair another. Under **Current hub**, **Manage hub**
+opens provider connections, credentials,
+remote hosts, MCP servers, AGENTS.md and launch defaults. Choose the
+machine before editing its settings. The hub supplies the editable launch
+options. The paired hub supports model overrides and MCP discovery. When
+configuring a remote host through that hub, you can inspect its advertised
+models and edit its MCP configuration.
+For launch paths, MCP configuration files and project overrides, **Browse**
+lists folders on the machine you selected. You can also type a path.
+**Manage hub → Hub details** shows the controller’s build, storage locations,
+session index and available agent definitions.
+**Hub updates** checks a release channel, installs a build and shows which
+build is running after a restart. **Resident daemons** lists running processes
+and shows their sessions, retirement eligibility and process identity.
+**Settings → Pair another client** creates an invitation. Scan its QR code on
+the receiver or play the setup sound, compare all four lines, and approve the
+matching device. The direct sign-in link in that screen grants immediate access.
+Session details shows the repository when supplied. Recognized GitHub,
+GitLab and Bitbucket repositories open from that row.
+On a controller with provisioning support, open a remote host to inspect its
+plan, select resources, apply them and return to the saved operation report.
+
+The phone rereads AGENTS.md or the current launch layer before saving. A
+launch field edit preserves the other fields in that read. The hub accepts
+whole-document and whole-layer writes, so two clients saving at the same
+instant can still overwrite one another.
+
+Queued messages show the names and sizes the hub supplies for staged files.
+Open the waiting list to steer the running turn with all queued messages.
+This leaves any text you are composing in place.
+Available photo previews stay with a message through **Steer now**.
+**Edit** restores the full text and its skill and command selections to the
+draft before removing the queue entry. Entries with attachments, inline
+mentions or incomplete input information remain available to steer or remove.
+If the hub refuses **Steer now**, the phone can restore a complete text and
+selection copy after relaunch. When it only holds a preview, the refused
+entry stays available for review.
+
+**Send and resume** saves the message on the phone before reconnecting to
+the hub. If the daemon returns a replacement session, the conversation and
+the draft follow it. A Stop received while resuming holds the pending input.
+
+It needs Xcode 27.2 or newer, iOS 27.1 or newer, and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+## Build and run
+
+From the repository root:
+
+```sh
+ios/scripts/build-app.sh --launch
+```
+
+That generates `ios/Evener.xcodeproj` from `ios/project.yml`, builds the app,
+and launches it in the `Evener Native Pro` simulator. Pass `--simulator` to
+choose another. Run `ios/scripts/build-app.sh --help` for the rest.
+
+To open the project in Xcode, generate it first:
+
+```sh
+xcodegen generate --spec ios/project.yml
+```
+
+## Run on a phone
+
+Create `ios/Config/Local.xcconfig` with your team:
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+```
+
+The app and share extension use the same App Group to deliver files after
+the system share sheet closes. Use `group.com.primeradiant.evener.ios` for
+Debug profiles and `group.com.primeradiant.evener.native` for Release profiles.
+
+Then build for the device by its identifier (`xcrun devicectl list devices`):
+
+```sh
+ios/scripts/build-app.sh --device 00008160-000000000000000A --launch
+```
+
+## Test
+
+```sh
+ios/scripts/test-kit.sh
+```
+
+This runs the `EvenerKit` unit tests on the Mac. The views in `EvenerUI` are
+checked by running the app, by eye and with the UI tests below.
+
+Tests that need a hub are skipped unless they are given one. This builds a
+disposable hub from the checkout, with a HOME of its own under
+`ios/build/hub/`, runs those tests against it, stops it, and checks that
+nothing of it is left running:
+
+```sh
+ios/scripts/test-live.sh
+```
+
+Swift CI runs the pairing and empty-Board cases from this suite. They exercise
+credential approval, the AppWire handshake and the navigation manifest against
+the Go hub from the same checkout, using the repository's pinned Go toolchain.
+
+## Run it on the demo hub
+
+A debug build opens on any screen without pairing and without tapping there.
+The demo hub lives inside the app and speaks the real protocol, so every
+store behind the screen is the real one.
+
+```sh
+ios/scripts/build-app.sh --launch -- -demo
+ios/scripts/build-app.sh --launch -- -demo -session question
+ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo -session working -sheet overview
+```
+
+| Argument | What it does |
+|---|---|
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle` or `empty`. |
+| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can). |
+| `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
+| `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. Without `-session` the demo's `working` session is opened. |
+| `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
+| `-fresh` | Runs as a fresh install that keeps nothing: no saved hubs, and nothing read from or written to the Keychain, user defaults or disk. Without `-demo` this is first run. |
+| `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
+| `-transcriptMeasure YES` | A transcript measures its own scrolling: for twelve seconds after each message sent it records when every frame is delivered, then says how they went over the top of the transcript (`transcript.measure`) and on standard output. `TranscriptTests/testScrollingWhileAReplyStreamsIsMeasured` flicks the transcript meanwhile. |
+
+The arguments combine, and `-screen` (below) still stands in for the whole
+app when it is given.
+
+## Drive it with UI tests
+
+The UI tests in `ios/UITests` launch the app with the arguments above, find
+elements by accessibility identifier, wait for them without sleeping, and
+save screenshots to the Mac:
+
+```sh
+ios/scripts/ui-test.sh
+ios/scripts/ui-test.sh --only ShellTests/testEverySheetOpensAndCloses
+ios/scripts/ui-test.sh --simulator "Evener Native Duo" --shots ios/build/screenshots/ui
+```
+
+A test is a subclass of `EvenerUITestCase`:
+
+```swift
+final class OverviewTests: EvenerUITestCase {
+    func testAJobOpensItsLog() {
+        launch("-demo", "-session", "working", "-sheet", "overview")
+        tap("overview.directory.jobs")
+        tap("overview.job")
+        waitFor("jobLog.output")
+        shot("overview-job-log")
+    }
+}
+```
+
+`launch` always adds `-fresh`, so nothing an earlier run left on the
+simulator changes what a test sees. `waitFor`, `tap`, `type(_:into:)`,
+`first(_:in:)` and `waitUntilGone` take identifiers; `shot(_:)` saves
+`<name>.png` under the `--shots` directory.
+
+Tests never look for an element by what it says. Every element a test needs
+carries an identifier: a dotted path, area first, in lower camel case.
+
+| Identifier | Element |
+|---|---|
+| `board`, `board.title`, `board.settings`, `board.newSession` | The Board, its heading, and its toolbar buttons |
+| `board.section.needsYou`, `.working`, `.recent` | A section of the Board, as a container |
+| `board.row.<ref>` | A session's row; `first("board.row.", in:)` finds one in a section |
+| `board.jump.needsYou`, `.working`, `.recent`, `.projects`, `board.jump.menu` | Section shortcuts, grouped into a menu when space is tight |
+| `board.section.projects`, `board.section.pin.<id>`, `board.project.<key>` | Projects, a pinned section, and a project's row |
+| `board.card.<ref>`, `board.card.option`, `.send`, `.somethingElse`, `.allow`, `.deny`, `.retry` | A Needs-you card and its buttons; `board.deck.empty` is the line when there are none |
+| `board.rowAction.archive`, `board.rowAction.markRead` | A row's swipe and context-menu actions |
+| `board.search.results`, `board.search.row.<ref>`, `board.search.note` | Search results |
+| `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |
+| `board.hubMenu.add`, `board.hubMenu.leaveDemo` | The hub menu |
+| `transcript` | The transcript, as a container |
+| `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
+| `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
+| `transcript.step`, `transcript.fold`, `transcript.opened` | A tool call's line; the line a long run folds to; the text a thought or a notice opens to |
+| `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry under a failed turn |
+| `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |
+| `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
+| `transcript.jumpToLatest`, `transcript.newBelow` | The control that leads back to the live end, and the same control once something arrived there |
+| `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
+| `imageViewer`, `imageViewer.done` | An image opened to the full screen |
+| `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.newSession`, `conversation.manage` | Conversation tools and session actions |
+| `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
+| `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
+| `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
+| `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
+| `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
+| `dock.field`, `dock.send`, `dock.stop`, `dock.steer`, `dock.notice` | The composer, its actions, and the line above it |
+| `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
+| `dock.facts` | The liveness line |
+| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
+| `dock.approval`, `dock.approval.allow`, `dock.approval.deny` | The approval dock |
+| `dock.decisions` | Allow and Deny, and a question's Send, which stay in sight below the part of the dock that scrolls |
+| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question dock |
+| `dock.next` | "Next: <session>" after something is resolved |
+| `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |
+| `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
+| `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |
+| `overview.note`, `overview.note.count`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
+| `overview.about.goal`, `.context`, `.directory`, `.host`, `.branch`, `.model`, `.effort` | Overview's About facts |
+| `overview.copy` | Copy in the long-press menu of a fact or the agent's note |
+| `conversation.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | Workspace folders, recursive search and hidden files |
+| `file.contents`, `file.save`, `file.share`, `file.closeBeside` | Current contents, full-file exports and closing the companion reader |
+| `settings.launchField.browse`, `hostPath.parent`, `hostPath.entry.<name>`, `hostPath.useFolder` | Choosing a configuration path on its host |
+| `sheet.newSession.cancel`, `newSession.keepDraft`, `.deleteDraft`, `newSession.prompt`, `.host`, `.project`, `.model`, `.access`, `.start`, `.problem`, `.storageProblem`, `.starting` | New session |
+| `newSession.project.path`, `.use`, `.create`, `.createFailure`, `.suggestion`, `.recent`; `newSession.model.default`, `.option`, `.recent`, `.provider` (the Recent and provider group headers); `newSession.effort`, `.default`, `.option.<level>`; `newSession.access.default`, `.option`; `newSession.host.option` | New session's pickers |
+| `session.model.option`, `.recent`, `.provider`; `settings.launchField.chooseModel`, `settings.model.option`, `.recent`, `.provider` | Model choice in a conversation or launch default |
+| `sheet.settings.done`, `settings.openAtUnread`, `settings.alertHaptics`, `settings.hubs`, `settings.leaveDemo` | Settings |
+| `settings.hub`, `settings.hub.reach`, `settings.hub.address`, `settings.hub.version`, `settings.appVersion` | Settings: the hub in use, and this app's version |
+| `settings.acknowledgements`, `settings.acknowledgements.list`, `settings.acknowledgement.<name>`, `settings.license`, `settings.license.end` | Settings: the third-party code and its licenses |
+| `evidence`, `evidence.kind`, `evidence.header`, `evidence.subject`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call's evidence: the page, its heading, what it acted on, its facts, its state word when it failed or runs, a returned error, a line saying what there is not |
+| `evidence.commandDisclosure` | Expand or collapse the full shell command above its recorded output |
+| `evidence.files`, `evidence.jump.file.<index>` | A multi-file patch's changed files and their diff destinations |
+| `evidence.diff`, `evidence.diff.file.<index>`, `evidence.output`, `evidence.code`, `evidence.parameters`, `evidence.page`, `evidence.arguments`, `evidence.image`, `evidence.openPage` | The edit diff, each file in a patch, tool output and evidence actions |
+| `evidence.copy`, `evidence.copyItem`, `evidence.share`, `evidence.missing` | The Copy menu and its items; Share; the line shown when the call is gone |
+| `jobLog`, `jobLog.output`, `jobLog.header`, `jobLog.command`, `jobLog.line`, `jobLog.caption`, `jobLog.jumpToEnd`, `jobLog.copy` | A job's log: everything in it, the scroll view that holds it, the command and state, one line of output, a note under or between lines, the button back to the end, the Copy menu |
+| `alert.banner`, `connection.line` | The alert banner; the line that says the hub is out of reach |
+| `takeover.credentialRefused`, `.appNeedsUpdate`, `.hubNeedsUpdate`, `takeover.pairAgain`, `takeover.otherHubs` | The screen that says why the hub cannot be talked to |
+| `pairing.scan`, `pairing.explore`, `pairing.enterAddress`, `pairing.sheet.cancel` | Pairing |
+| `pairing.address.field`, `.token`, `.cancel`, `.connect` | The address sheet |
+| `hubs.add` | The hubs list |
+
+A screen that replaces a placeholder keeps the identifiers other tests use
+and adds its own under the same first word.
+
+## Look at the design
+
+A debug build carries a gallery of everything in `EvenerDesign`: a mock
+Board, a mock conversation, and each part on its own with the palette's
+measured contrast.
+
+```sh
+ios/scripts/build-app.sh --launch -- -screen gallery
+```
+
+Add `-galleryPage conversation` or `-galleryPage parts` to open on another
+page, and `-galleryPart contrast` (or any other part) to open the Parts page
+there. To save what a screen looks like:
+
+```sh
+ios/scripts/capture-screen.sh --appearance dark --out ios/build/screenshots/board.png -- -screen gallery
+```
+
+Run `ios/scripts/capture-screen.sh --help` for text sizes, the Duo's two
+displays, and capturing without relaunching.
+
+## Look at pairing
+
+A debug build opens each pairing screen directly in a scripted state:
+`-screen pairing` (the first screen), `pairing-code` (waiting for approval,
+with a sample code), `pairing-manual` (address entry), `pairing-scanner`, and
+`hubs` (the hubs list with sample hubs). `-pairingState <name>` picks a
+variant, such as `expired` or `unreachable`; `PairingDebugScreen` lists them.
+To capture them all, in light and dark and at the default and the largest
+text size:
+
+```sh
+ios/scripts/capture-pairing-screens.sh --simulator "Evener Native Pro"
+```
+
+`-screen pairing-live` is the real thing: it pairs with a hub over the
+network, saves it in the Keychain, and lists the saved hubs afterwards.
+
+## Render the app icon
+
+```sh
+swift ios/scripts/render-app-icon.swift
+```
+
+This writes the light, dark and tinted icons into the asset catalog's
+`AppIcon.appiconset`. Pass a directory to write them there instead.
+
+## Where things are
+
+See [AGENTS.md](AGENTS.md) for the module layout and the rules the code
+follows, and [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
+for what the app is and why.

@@ -48,8 +48,9 @@ changes; keep implementation history in Git and pull requests.
 - [Compatibility](#compatibility): which direction of version skew each boundary tolerates.
 - [Code architecture](../architecture.md): module and process structure.
 - [Web design system](../web-ui/design-system.md): shared visual and interaction
-  contracts. [Native development](../../mobile-native/README.md) describes the
-  phone client's implementation and qualification.
+  contracts. The [Swift iPhone client](../../ios/README.md) owns the native
+  Board, conversations and device integrations. The [iOS distribution guide](../design/mobile/ios-build-distribution.md)
+  covers its TestFlight release.
 - [Developing Evener](../developing-evener/README.md): how to build and verify a
   change.
 
@@ -67,10 +68,9 @@ than an error state. The direction of the skew decides who adapts:
 | Local hub and remote hub over SSH | The local hub works with an older remote hub. | Remote-side code carries no fallback for a newer local hub. |
 | On-disk state | Every persisted format stays readable and every migration stays, because users skip versions. | Nothing is dropped on a time window alone. |
 
-The iPhone checks the selected hub workspace for incoming share and grouped
-Needs You support when those actions are used. An older workspace remains
-usable and the phone explains which hub to update. A share stays pending until
-its destination saves it. See [iPhone workspace recovery](message-recovery.md#iphone-workspace).
+The iPhone checks the paired hub's capabilities when offering an action.
+Shared items stay on the phone until their destination draft saves them.
+See [iPhone workspace recovery](message-recovery.md#iphone-workspace).
 
 Document Download requires Evener on the session's host to serve whole files:
 an older remote hub still previews a file, and the pane says to update that

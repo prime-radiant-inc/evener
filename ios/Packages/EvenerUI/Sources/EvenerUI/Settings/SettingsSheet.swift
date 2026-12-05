@@ -1,0 +1,411 @@
+import EvenerCore
+import EvenerDesign
+import SwiftUI
+import UIKit
+
+/// On-device preferences, the active hub and its host-scoped settings.
+struct SettingsSheet: View {
+    @Environment(AppModel.self) private var app
+    @State private var showsShortcuts = false
+
+    var body: some View {
+        @Bindable var settings = app.settings
+        NavigationStack {
+            PaperForm {
+                Section {
+                    NavigationLink {
+                        HubsList(hubs: app.hubs, flow: app.pairing)
+                    } label: {
+                        LabeledContent {
+                            if app.hubs.hubs.count > 1 { Text(app.hubs.hubs.count, format: .number) }
+                        } label: {
+                            Label("Hubs", systemImage: "network")
+                        }
+                    }
+                    .accessibilityIdentifier("settings.hubs")
+                    NavigationLink {
+                        AppearanceView()
+                    } label: {
+                        Label("Appearance", systemImage: "textformat.size")
+                    }
+                    .accessibilityIdentifier("settings.appearance")
+                    NavigationLink {
+                        KeyboardSettings()
+                    } label: { Label("Keyboard shortcuts", systemImage: "keyboard") }
+                    .accessibilityIdentifier("settings.keyboard")
+                    NavigationLink {
+                        TranscriptDisplaySettings(settings: settings, store: app.hub?.transcriptDisplay)
+                    } label: {
+                        LabeledContent {
+                            Text((app.hub?.transcriptDisplay.effective ?? settings.transcriptOverride ?? .intent).displayName)
+                        } label: {
+                            Label("Transcript verbosity", systemImage: "text.justify.left")
+                        }
+                    }
+                    .accessibilityIdentifier("settings.verbosity")
+                    SettingToggle(isOn: $settings.openAtUnread, identifier: "settings.openAtUnread") {
+                        Text("Open at unread", comment: "Setting: a conversation opens at the first reply not yet seen.")
+                    } explanation: {
+                        Text("A conversation opens at the first reply you haven't seen rather than at the latest message.",
+                             comment: "What the Open at unread setting does.")
+                    }
+                    NavigationLink {
+                        SessionAlertSettings(settings: settings)
+                    } label: { Label("Session alerts", systemImage: "bell") }
+                    .accessibilityIdentifier("settings.alerts")
+                }
+                if let hub = app.hub {
+                    CurrentHubSection(app: app, hub: hub)
+                    DownloadedHistorySection(hub: hub)
+                }
+                AboutSection()
+            }
+            .navigationTitle(Text("Settings", comment: "Title of the Settings sheet."))
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        app.router.dismissSheet()
+                    } label: {
+                        Label {
+                            Text("Done", comment: "Button that closes a sheet.")
+                        } icon: {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                    .accessibilityIdentifier("sheet.settings.done")
+                    .cancelShortcut(.closeSettings, in: app.hub?.keyboardShortcuts)
+                }
+            }
+        }
+        .accessibilityIdentifier("sheet.settings")
+        .shortcutCommands(showsShortcuts ? [:] : [.closeSettings: { app.router.dismissSheet() },
+                                                 .shortcuts: { showsShortcuts = true }])
+        .sheet(isPresented: $showsShortcuts) { KeyboardShortcutSheet() }
+    }
+}
+
+private struct SessionAlertSettings: View {
+    @Bindable var settings: AppSettings
+
+    var body: some View {
+        PaperForm {
+            Section {
+                Toggle("Session failures", isOn: $settings.failureAlerts)
+                    .accessibilityIdentifier("settings.failureAlerts")
+                Toggle("Questions, replies and approvals", isOn: $settings.questionAlerts)
+                    .accessibilityIdentifier("settings.questionAlerts")
+            } footer: {
+                Text("Evener shows a banner when another conversation needs you while the app is open.")
+                    .settingsCaption()
+            }
+            Section {
+                SettingToggle(isOn: $settings.holdAlerts, identifier: "settings.holdAlerts") {
+                    Text("Hold alerts while reading or typing")
+                } explanation: {
+                    Text("Alerts wait until you leave the document or finish editing.")
+                }
+                Toggle("Alert haptics", isOn: $settings.alertHaptics)
+                    .accessibilityIdentifier("settings.alertHaptics")
+            }
+        }
+        .tint(Theme.accentFill)
+        .navigationTitle("Session alerts")
+    }
+}
+
+private struct DownloadedHistorySection: View {
+    let hub: HubScope
+    @State private var confirming = false
+    @State private var cleared = false
+    @State private var operation = SettingsOperation()
+
+    var body: some View {
+        Section {
+            Button("Clear downloaded history", systemImage: "trash", role: .destructive) { confirming = true }
+                .disabled(operation.busy)
+                .accessibilityIdentifier("settings.storage.clear")
+                .confirmationDialog("Clear downloaded history?", isPresented: $confirming, titleVisibility: .visible) {
+                    Button("Clear downloads", role: .destructive) {
+                        Task {
+                            cleared = false
+                            await operation.perform {
+                                try await hub.clearDownloadedHistory()
+                                cleared = true
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings.storage.confirmClear")
+                } message: {
+                    Text("You’ll need a connection to download these conversations again.")
+                }
+            if operation.busy {
+                ProgressView("Clearing downloads")
+            } else if operation.error != nil {
+                SettingsStatus(operation: operation)
+            } else if cleared {
+                Label("Downloaded history cleared", systemImage: "checkmark")
+                    .foregroundStyle(Theme.inkSecondary)
+                    .accessibilityIdentifier("settings.storage.cleared")
+            }
+        } header: {
+            Text("Storage").settingsCaption()
+        } footer: {
+            if hub.isDemo {
+                Text("Clears the demo’s downloaded conversations.").settingsCaption()
+            } else {
+                Text("Removes this iPhone’s copies of conversations from all paired hubs. Your drafts and queued messages stay here.")
+                    .settingsCaption()
+            }
+        }
+    }
+}
+
+/// A switch with a title and one plain sentence under it that says what it
+/// does.
+private struct SettingToggle<Title: View, Explanation: View>: View {
+    @Binding var isOn: Bool
+    let identifier: String
+    let title: Title
+    let explanation: Explanation
+
+    init(
+        isOn: Binding<Bool>, identifier: String, @ViewBuilder title: () -> Title,
+        @ViewBuilder explanation: () -> Explanation
+    ) {
+        _isOn = isOn
+        self.identifier = identifier
+        self.title = title()
+        self.explanation = explanation()
+    }
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        // At the accessibility sizes the switch moves under its words, so
+        // the sentence keeps the row's whole width.
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 10) {
+                words
+                    .accessibilityHidden(true)
+                toggle
+                    .labelsHidden()
+            }
+            .padding(.vertical, 4)
+        } else {
+            toggle
+        }
+    }
+
+    private var toggle: some View {
+        Toggle(isOn: $isOn) { words }
+            .toggleStyle(.switch)
+            .tint(Theme.accentFill)
+            .accessibilityIdentifier(identifier)
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            title
+                .textStyle(.message)
+                .foregroundStyle(Theme.ink)
+            explanation
+                .textStyle(.supporting)
+                .foregroundStyle(Theme.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+// MARK: Hubs
+
+
+/// Configuration and connection details for the selected hub.
+private struct CurrentHubSection: View {
+    let app: AppModel
+    let hub: HubScope
+
+    var body: some View {
+        Section {
+            ActiveHubRow(name: app.hubName ?? hub.hub.name, reach: hub.reach)
+            NavigationLink {
+                AdministrationView(hub: hub)
+            } label: {
+                Label("Manage hub", systemImage: "server.rack")
+            }
+            .accessibilityIdentifier("settings.administration")
+            NavigationLink {
+                PairClientView(hub: hub).id(hub.hub.id)
+            } label: {
+                Label("Pair another client", systemImage: "qrcode")
+            }
+            .accessibilityIdentifier("settings.pairClient")
+            if hub.isDemo {
+                Text("The demo hub runs inside this app, with sessions made up to show what Evener does.",
+                     comment: "Explains the demo hub in Settings.")
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                HubFact(
+                    Text("Address", comment: "Label of the hub's address in Settings."),
+                    value: hub.hub.origin.serialized)
+                    .accessibilityIdentifier("settings.hub.address")
+            }
+            if let version = hub.session.initializeResult?.serverInfo.version, !version.isEmpty {
+                HubFact(
+                    Text("Version", comment: "Label of the version of Evener the hub runs, in Settings."),
+                    value: version)
+                    .accessibilityIdentifier("settings.hub.version")
+            }
+            if app.isExploringDemo {
+                Button {
+                    app.router.dismissSheet()
+                    app.leaveDemo()
+                } label: {
+                    Text("Leave the demo", comment: "Settings button that ends the demo.")
+                        .textStyle(.message)
+                        .foregroundStyle(Theme.ink)
+                }
+                .accessibilityIdentifier("settings.leaveDemo")
+            }
+        } header: {
+            Text("Current hub", comment: "Settings for the hub this iPhone is using.")
+                .settingsCaption()
+        }
+    }
+}
+
+/// The hub's name, and under it how the app stands with it, in words.
+private struct ActiveHubRow: View {
+    let name: String
+    let reach: HubReach
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: name)
+                .textStyle(.sectionTitle)
+                .foregroundStyle(Theme.ink)
+            reach.words
+                .textStyle(.supporting)
+                .foregroundStyle(Theme.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settings.hub.reach")
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings.hub")
+    }
+}
+
+/// A fact about the hub: its label, and the value in SF Mono, which the
+/// person can select and copy. At large text sizes the value moves under
+/// its label instead of being cut short.
+private struct HubFact: View {
+    let label: Text
+    let value: String
+
+    init(_ label: Text, value: String) {
+        self.label = label
+        self.value = value
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                labelText
+                Spacer(minLength: 0)
+                valueText.lineLimit(1)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                labelText
+                valueText.fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var labelText: some View {
+        label
+            .textStyle(.message)
+            .foregroundStyle(Theme.ink)
+    }
+
+    private var valueText: some View {
+        Text(verbatim: value)
+            .textStyle(.code)
+            .foregroundStyle(Theme.inkSecondary)
+            .textSelection(.enabled)
+    }
+}
+
+extension HubReach {
+    /// How the app stands with its hub, in a few words.
+    fileprivate var words: Text {
+        switch self {
+        case .connecting:
+            Text("Connecting", comment: "Settings: the app is connecting to its hub.")
+        case .connected:
+            Text("Connected", comment: "Settings: the app is connected to its hub.")
+        case .unreachable:
+            Text("Can't reach it. Trying again.",
+                 comment: "Settings: the hub does not answer and the app keeps retrying.")
+        case .paused:
+            Text("Paused while Evener is in the background",
+                 comment: "Settings: the app holds no connection while it is in the background.")
+        case .credentialRefused:
+            Text("Refused this iPhone's credential", comment: "Settings: the hub refused the saved credential.")
+        case .appNeedsUpdate:
+            Text("Needs a newer Evener on this iPhone",
+                 comment: "Settings: the hub needs a newer version of this app.")
+        case .hubNeedsUpdate:
+            Text("Needs an update on your computer. Evener checks again by itself.",
+                 comment: "Settings: the hub runs a version of Evener too old for this app; the app retries.")
+        }
+    }
+}
+
+// MARK: About
+
+/// This app's version and build, and the code it is built on.
+private struct AboutSection: View {
+    var body: some View {
+        Section {
+            HubFact(Text("Version", comment: "Label of this app's version in Settings."), value: AppVersion.text)
+                .accessibilityIdentifier("settings.appVersion")
+            NavigationLink {
+                AcknowledgementsList()
+            } label: {
+                Text("Acknowledgements", comment: "Settings row that opens the list of third-party code.")
+                    .textStyle(.message)
+                    .foregroundStyle(Theme.ink)
+            }
+            .accessibilityIdentifier("settings.acknowledgements")
+        } header: {
+            Text("About Evener", comment: "Header of the section about the app in Settings.")
+                .settingsCaption()
+        }
+    }
+}
+
+/// This build's version and build number, as its Info.plist states them.
+private enum AppVersion {
+    static let text: String = {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? ""
+        let build = info?["CFBundleVersion"] as? String ?? ""
+        return build.isEmpty ? version : "\(version) (\(build))"
+    }()
+}
+
+// MARK: Shared look
+
+extension View {
+    /// A section's header or footer. The system's own gray falls below 4.5:1
+    /// on the app's paper; the secondary ink clears it in both appearances.
+    func settingsCaption() -> some View {
+        foregroundStyle(Theme.inkSecondary)
+    }
+}

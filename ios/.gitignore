@@ -1,0 +1,8 @@
+# The Xcode project is generated from project.yml by scripts/build-app.sh.
+*.xcodeproj/
+build/
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+Config/Local.xcconfig

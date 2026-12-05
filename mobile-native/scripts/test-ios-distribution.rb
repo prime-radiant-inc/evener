@@ -70,7 +70,6 @@ def test_configure_helper(tmpdir)
   project_path = File.join(tmpdir, "Evener.xcodeproj")
   project = Xcodeproj::Project.new(project_path)
   app = project.new_target(:application, "Evener", :ios, "17.0")
-  # The share extension target prebuild generates from targets/share.
   extension = project.new_target(:app_extension, "EvenerShareExtension", :ios, "17.0")
   library = project.new_target(:framework, "Unrelated", :ios, "16.0")
   project.save
@@ -142,6 +141,10 @@ def test_configure_helper(tmpdir)
     File.join(tmpdir, "build", "RefusedExportOptions.plist"),
   )
   assert(!expected_failure, "helper signed the extension with the app's profile")
+  extension_target = after.targets.find { |target| target.name == "EvenerShareExtension" }
+  extension_target.remove_from_project
+  after.save
+  assert(!system(env, RbConfig.ruby, helper, project_path, export_options), "helper accepted an archive project without its share target")
 end
 
 def test_readiness_waiter
@@ -197,12 +200,17 @@ end
 # API-key action, IPA reader and lane runner execute below it.
 class DistributionStore
   class << self
-    attr_accessor :app, :group, :builds, :uploads, :assign_build, :internal_build_state, :queries, :build_sequence, :group_assignment_sequence, :group_fetches
+    attr_accessor :app, :group, :builds, :uploads, :assign_build, :internal_build_state, :queries, :build_sequence, :group_assignment_sequence, :group_fetches, :notes
   end
 
   App = Struct.new(:id)
   BuildBetaDetail = Struct.new(:internal_build_state)
+  Localization = Struct.new(:locale, :whats_new)
   Build = Struct.new(:id, :processing_state, :build_beta_detail) do
+    def get_beta_build_localizations
+      [Localization.new("en-US", DistributionStore.notes)]
+    end
+
     def ready_for_internal_testing?
       build_beta_detail && build_beta_detail.internal_build_state == "READY_FOR_BETA_TESTING"
     end
@@ -222,6 +230,7 @@ class DistributionStore
     self.group = Group.new("group-1", "Internal", true, true, [])
     self.builds = []
     self.uploads = []
+    self.notes = nil
     self.queries = []
     self.assign_build = true
     self.internal_build_state = "READY_FOR_BETA_TESTING"
@@ -262,6 +271,7 @@ Fastlane::Actions::UploadToTestflightAction.define_singleton_method(:run) do |co
   raise "external distribution requested" unless config[:distribute_external] == false && config[:submit_beta_review] == false
   raise "external tester notification requested" unless config[:notify_external_testers] == false
   DistributionStore.uploads << config[:ipa]
+  DistributionStore.notes = config[:localized_build_info].fetch("en-US").fetch(:whats_new)
   build = DistributionStore::Build.new("build-7", "VALID", DistributionStore::BuildBetaDetail.new(DistributionStore.internal_build_state))
   DistributionStore.builds = [build]
   DistributionStore.group.builds = [build] if DistributionStore.assign_build
@@ -277,6 +287,8 @@ def test_lanes(tmpdir)
   ENV["IOS_INTERNAL_TESTFLIGHT_GROUP"] = "Internal"
   ENV["IOS_RECEIPT_PATH"] = File.join(tmpdir, "receipt.json")
   ENV["IOS_IPA_PATH"] = File.join(tmpdir, "good.ipa")
+  notes = "notes-#{File.basename(tmpdir)}"
+  File.write(File.join(tmpdir, "what-to-test.txt"), "#{notes}\n")
   ENV["IOS_BUILD_READINESS_TIMEOUT_SECONDS"] = "0"
   ENV["IOS_BUILD_READINESS_POLL_INTERVAL_SECONDS"] = "0"
   lane = Fastlane::FastFile.new(File.join(ROOT, "fastlane", "Fastfile"))
@@ -360,6 +372,9 @@ def test_lanes(tmpdir)
   expect_failure("verify missing group membership") { lane.runner.execute(:verify_testflight, :ios) }
   assert(!File.exist?(ENV["IOS_RECEIPT_PATH"]), "verify wrote a receipt without exact group membership")
   DistributionStore.group.builds = [existing]
+  expect_failure("verify missing What to Test on Apple") { lane.runner.execute(:verify_testflight, :ios) }
+  assert(!File.exist?(ENV["IOS_RECEIPT_PATH"]), "verify wrote a receipt before the release notes were visible")
+  DistributionStore.notes = notes
   lane.runner.execute(:verify_testflight, :ios)
   assert(DistributionStore.uploads.empty?, "verify-only lane uploaded an IPA")
   assert(JSON.parse(File.read(ENV["IOS_RECEIPT_PATH"])) == receipt, "verify-only lane did not write the exact ready build receipt")

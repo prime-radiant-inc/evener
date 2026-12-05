@@ -1,0 +1,672 @@
+import AppWire
+import AppWireTypes
+import Foundation
+import HubPairing
+import Synchronization
+import Testing
+@testable import EvenerCore
+
+/// A hub session over a scripted socket whose navigation reads the test
+/// answers one at a time.
+@MainActor
+final class BoardHarness {
+    let clock = ManualClock()
+    let hub: ScriptedHub
+    let session: HubSession
+    private(set) var socket: ScriptedTransport?
+    /// Frames the client sent that no test has asked for yet.
+    private var unclaimed: [SentFrame] = []
+
+    final class Switch: Sendable {
+        let on: Mutex<Bool>
+        init(_ on: Bool) { self.on = Mutex(on) }
+    }
+
+    /// Whether the next handshake declares navigation.
+    let servesNavigation: Switch
+
+    /// A harness for `saved`, a new hub unless given.
+    init(navigation: Bool = true, saved: SavedHub? = nil, results: [String: String] = [:], features: String = "{}") throws {
+        let serves = Switch(navigation)
+        servesNavigation = serves
+        let navigationAnswer = #"{"version":1,"generationId":"nav","sequence":0,"readVersions":[3]}"#
+        hub = ScriptedHub(autoReply: { sent in
+            guard let frame = SentFrame(sent), let id = frame.id else { return [] }
+            if let method = frame.method, let result = results[method] { return [#"{"id":\#(id),"result":\#(result)}"#] }
+            guard frame.method == "initialize" else { return [] }
+            let answer = initializeAnswer(features: features, navigation: serves.on.withLock { $0 } ? navigationAnswer : nil)
+            return [#"{"id":\#(id),"result":\#(answer)}"#]
+        })
+        session = try HubSession(
+            hub: saved ?? savedHub(), client: ClientInfo(name: "evener-ios", version: "0.1.0"), dial: hub.dialer,
+            http: RecordingHTTPClient(), clock: clock)
+    }
+
+    /// Connects, or reconnects after a drop, and takes the new socket.
+    func connect() async throws {
+        if socket == nil { await session.start() } else { await session.resume() }
+        socket = try await hub.nextConnection()
+        unclaimed = []
+    }
+
+    func drop() async {
+        socket?.dropFromHub()
+        await eventually {
+            if case .waitingToRetry = self.session.connectionState { return true }
+            return false
+        }
+    }
+
+    /// The next frame the client sent for `method` that `matches` accepts.
+    func next(_ method: String, where matches: (SentFrame) -> Bool = { _ in true }) async -> SentFrame? {
+        if let index = unclaimed.firstIndex(where: { $0.method == method && matches($0) }) {
+            return unclaimed.remove(at: index)
+        }
+        while let text = await socket?.nextSent() {
+            guard let frame = SentFrame(text) else { continue }
+            if frame.method == method, matches(frame) { return frame }
+            unclaimed.append(frame)
+        }
+        return nil
+    }
+
+    /// The next navigation read of `key`.
+    func read(_ key: NavigationResourceKey) async -> SentFrame? {
+        let params = key.readParams()
+        return await next(WireMethod.evenerNavigationRead.name) {
+            (try? $0.params(as: NavigationReadParams.self)) == params
+        }
+    }
+
+    func reply<R: Encodable>(_ frame: SentFrame?, _ result: R) {
+        guard let id = frame?.id, let data = try? JSONEncoder().encode(result) else {
+            Issue.record("nothing to answer")
+            return
+        }
+        socket?.deliver(#"{"id":\#(id),"result":\#(String(decoding: data, as: UTF8.self))}"#)
+    }
+
+    func fail(_ frame: SentFrame?, code: Int = -32603) {
+        guard let id = frame?.id else {
+            Issue.record("nothing to answer")
+            return
+        }
+        socket?.deliver(#"{"id":\#(id),"error":{"code":\#(code),"message":"failed"}}"#)
+    }
+
+    func notify<P: Codable & Sendable>(_ notification: WireNotification<P>, _ params: P) {
+        guard let data = try? JSONEncoder().encode(params) else { return }
+        socket?.deliver(#"{"method":"\#(notification.name)","params":\#(String(decoding: data, as: UTF8.self))}"#)
+    }
+
+    /// Answers the boot reads: Live, Needs you, the pin catalog, and the
+    /// manifest.
+    func answerBoot(
+        live: [NavigationSessionSummary] = [],
+        needsYou: [NavigationSessionSummary] = [],
+        pins: [NavigationPinSectionDescriptor] = [],
+        revision: UInt = 1
+    ) async {
+        let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
+        let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
+        let pinKey = NavigationResourceKey.pinCatalog(offset: 0, limit: 100)
+        reply(await read(liveKey), NavFixture.response(liveKey, sessions: live, revision: revision))
+        reply(await read(needsYouKey), NavFixture.response(needsYouKey, sessions: needsYou, revision: revision))
+        reply(await read(pinKey), NavFixture.response(pinKey, pinSections: pins, revision: revision))
+        reply(await read(.manifest), NavFixture.manifestResponse(revision: revision))
+    }
+
+    /// Every frame the client sent before a probe call made now, that no
+    /// test has asked for yet: what went out, with nothing still on its way.
+    func sentBeforeProbe() async -> [SentFrame] {
+        let probe = Task { [session] in
+            _ = try? await session.call(.threadUnsubscribe, ThreadUnsubscribeParams(ref: "probe"))
+        }
+        if let id = await next(WireMethod.threadUnsubscribe.name)?.id {
+            socket?.deliver(#"{"id":\#(id),"result":{}}"#)
+        }
+        await probe.value
+        return unclaimed
+    }
+
+    func close() async {
+        await session.close()
+    }
+}
+
+extension SentFrame {
+    /// The navigation read this frame sends, if it is one.
+    var navigationRead: NavigationReadParams? {
+        method == WireMethod.evenerNavigationRead.name ? try? params(as: NavigationReadParams.self) : nil
+    }
+}
+
+/// Port of `mobile-native/src/board/boardData.test.ts` and the Board's
+/// seen, activity, and project behavior, over a real hub session and a
+/// scripted socket.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct BoardStoreTests {
+    let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
+    let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
+
+    func started(features: String = "{}") async throws -> (BoardHarness, BoardStore) {
+        let harness = try BoardHarness(features: features)
+        let store = BoardStore(session: harness.session)
+        store.start()
+        try await harness.connect()
+        return (harness, store)
+    }
+
+    func row(_ ref: String, state: String = "idle", _ edit: (inout NavigationSessionSummary) -> Void = { _ in })
+        -> NavigationSessionSummary
+    {
+        NavFixture.session(ref, state: state) { row in
+            row.live = true
+            edit(&row)
+        }
+    }
+
+    @Test func readsTheBoardWhenTheSessionIsReady() async throws {
+        let (harness, store) = try await started()
+        let observation = store.observe()
+        defer { observation.end() }
+        await harness.answerBoot(
+            live: [row("local:work", state: "active"), row("local:done")],
+            needsYou: [row("local:ask", state: "awaiting") { $0.askPending = true }])
+        await until { store.loaded && !store.reading }
+        #expect(store.servesNavigation == true)
+        #expect(store.bands.needsYou.map(\.ref) == ["local:ask"])
+        #expect(store.bands.working.map(\.ref) == ["local:work"])
+        #expect(store.bands.idle.map(\.ref) == ["local:done"])
+        #expect(store.manifest != nil)
+        #expect(!store.retained && !store.failed)
+        // The pulse is polled once the Board reads.
+        #expect(await harness.next(WireMethod.evenerActivityRead.name) != nil)
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func aHubWithoutNavigationReadsNothing() async throws {
+        let harness = try BoardHarness(navigation: false)
+        let store = BoardStore(session: harness.session)
+        store.start()
+        try await harness.connect()
+        await until { store.servesNavigation == false }
+        #expect(!store.loaded)
+        store.stop()
+        await harness.close()
+    }
+
+    // A hub that stops serving navigation leaves the Board with what it last
+    // read, said to be from an earlier connection, as across a reconnect.
+    @Test func aHubThatStopsServingNavigationKeepsTheRowsAsRetained() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot(live: [row("local:old")])
+        await until { store.loaded && !store.reading }
+        #expect(!store.retained)
+        harness.servesNavigation.on.withLock { $0 = false }
+        await harness.drop()
+        try await harness.connect()
+        await until { store.servesNavigation == false }
+        #expect(store.retained)
+        #expect(store.bands.idle.map(\.ref) == ["local:old"])
+        #expect(store.manifest != nil)
+
+        // Served again, the fresh reads replace them.
+        harness.servesNavigation.on.withLock { $0 = true }
+        await harness.drop()
+        try await harness.connect()
+        await harness.answerBoot(live: [row("local:new")])
+        await until { !store.retained && !store.reading }
+        #expect(store.bands.idle.map(\.ref) == ["local:new"])
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func readsNeedsYouToCompletion() async throws {
+        let (harness, store) = try await started()
+        let first = (0..<50).map { row("local:n\($0)", state: "errored") }
+        harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: []))
+        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey, sessions: first, remaining: 1))
+        let second = needsYouKey.at(offset: 50)
+        harness.reply(
+            await harness.read(second), NavFixture.response(second, sessions: [row("local:last", state: "errored")]))
+        await until { store.bands.needsYou.count == 51 }
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func pagesLiveOnRequest() async throws {
+        let (harness, store) = try await started()
+        let page = (0..<50).map { row("local:l\($0)") }
+        harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: page, remaining: 3))
+        await until { store.live.rows.count == 50 }
+        #expect(store.live.remaining == 3)
+        Task { await store.loadMoreLive() }
+        let next = liveKey.at(offset: 50)
+        harness.reply(await harness.read(next), NavFixture.response(next, sessions: [row("local:more")]))
+        await until { store.live.rows.count == 51 }
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func readsEachPinnedSectionTheCatalogLists() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot(pins: [NavFixture.pinSection("release", count: 1)])
+        let section = NavigationResourceKey.pinSection(id: "release", offset: 0, limit: 50)
+        harness.reply(await harness.read(section), NavFixture.response(section, sessions: [row("local:pinned")]))
+        await until { store.pinSections.first?.page.loaded == true }
+        #expect(store.pinSections.map(\.id) == ["release"])
+        #expect(store.pinSections.first?.page.rows.map(\.ref) == ["local:pinned"])
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func rereadsWhatTheHubInvalidates() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot(live: [row("local:a")])
+        await until { store.loaded && !store.reading }
+        harness.notify(.evenerNavigationInvalidated, NavFixture.invalidated(sequence: 1, NavFixture.liveTarget(revision: 2)))
+        harness.reply(
+            await harness.read(liveKey), NavFixture.response(liveKey, sessions: [row("local:b")], revision: 2))
+        await until { store.bands.idle.map(\.ref) == ["local:b"] }
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func savesAnUnchangedBoardAfterTheDiskRecovers() async throws {
+        let persistence = FlakyPersistence()
+        persistence.failSaves(true)
+        let harness = try BoardHarness()
+        let store = BoardStore(session: harness.session, persistence: persistence)
+        store.start()
+        try await harness.connect()
+        let rows = [row("local:saved")]
+        await harness.answerBoot(live: rows)
+        try await settled("initial live board") { store.loaded && !store.reading }
+        persistence.failSaves(false)
+        await harness.drop()
+        try await harness.connect()
+        await harness.answerBoot(live: rows)
+        try await settled("the unchanged board has been refreshed") { !store.retained && !store.reading }
+        let reopened = BoardStore(session: harness.session, persistence: persistence)
+        #expect(reopened.bands.idle.map(\.ref) == rows.map(\.ref))
+        store.stop()
+        await harness.close()
+    }
+
+    // The rows stay until the new connection's read of them lands.
+    @Test func keepsTheRowsAcrossAReconnectUntilTheNewReadsLand() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot(live: [row("local:old")])
+        await until { store.loaded && !store.reading }
+        await harness.drop()
+        try await harness.connect()
+        let read = await harness.read(liveKey)
+        await until { store.retained }
+        #expect(store.bands.idle.map(\.ref) == ["local:old"])
+        #expect(store.reading)
+        harness.reply(read, NavFixture.response(liveKey, sessions: [row("local:new")]))
+        await until { store.bands.idle.map(\.ref) == ["local:new"] }
+        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey))
+        harness.reply(await harness.read(.pinCatalog(offset: 0, limit: 100)), NavFixture.response(.pinCatalog(offset: 0, limit: 100)))
+        harness.reply(await harness.read(.manifest), NavFixture.manifestResponse())
+        await until { !store.retained }
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func anEmptyFreshReadReplacesTheKeptRows() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot(live: [row("local:old")])
+        await until { store.loaded && !store.reading }
+        await harness.drop()
+        try await harness.connect()
+        harness.reply(await harness.read(liveKey), NavFixture.response(liveKey))
+        await until { store.bands.idle.isEmpty }
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func pauseDropsTheReadsAndResumeReadsAgain() async throws {
+        let (harness, store) = try await started()
+        _ = await harness.read(liveKey)
+        store.pause()
+        await until { !store.reading }
+        store.resume()
+        harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: [row("local:a")]))
+        await until { store.loaded }
+        #expect(store.bands.idle.map(\.ref) == ["local:a"])
+        store.stop()
+        await harness.close()
+    }
+
+    // Nothing else would retry a failed read on an idle hub.
+    @Test func retriesAFailedReadAfterTheBackoff() async throws {
+        let (harness, store) = try await started()
+        harness.fail(await harness.read(liveKey))
+        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey))
+        harness.reply(await harness.read(.pinCatalog(offset: 0, limit: 100)), NavFixture.response(.pinCatalog(offset: 0, limit: 100)))
+        harness.reply(await harness.read(.manifest), NavFixture.manifestResponse())
+        await until { store.failed && !store.reading }
+        // Let the retry go to sleep on the clock before moving it.
+        await settle()
+        harness.clock.advance(by: RetryBackoff.delay(afterFailures: 1))
+        harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: [row("local:a")]))
+        await until { store.loaded && !store.failed }
+        #expect(store.bands.idle.map(\.ref) == ["local:a"])
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func readsProjectsWhenShownAndAProjectsSessionsWhenExpanded() async throws {
+        let (harness, store) = try await started()
+        store.showProjects()
+        let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: BoardStore.projectCatalogLimit)
+        harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: [NavFixture.project("evener")]))
+        await until { store.projects.rows.map(\.key) == ["evener"] }
+        store.expand(projectKey: "evener")
+        let current = NavigationResourceKey.projectPage(projectKey: "evener", tier: .current, offset: 0, limit: 20, catalog: .projects)
+        let recent = NavigationResourceKey.projectPage(projectKey: "evener", tier: .recent, offset: 0, limit: 20, catalog: .projects)
+        harness.reply(await harness.read(current), NavFixture.response(current, sessions: [row("local:today")]))
+        harness.reply(
+            await harness.read(recent), NavFixture.response(recent, sessions: [row("local:today"), row("local:older")]))
+        await until { store.projectGroups.first?.recent.loaded == true }
+        let group = try #require(store.projectGroups.first)
+        #expect(group.expanded)
+        #expect(group.sessions.map(\.ref) == ["local:today", "local:older"])
+        store.collapse(projectKey: "evener")
+        #expect(store.projectGroups.first?.expanded == false)
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func projectSearchFindsMatchesPastTheFirstCatalogPage() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot()
+        let limit = BoardStore.projectCatalogLimit
+        let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: limit)
+        let first = (0..<limit).map { NavFixture.project("project-\($0)") }
+        store.showProjects()
+        harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: first, remaining: 1))
+        try await settled("first catalog page loaded") { store.projects.loaded }
+        store.search.setQuery("orchard")
+        try await settled("search requests the next catalog page", within: .seconds(5)) { store.projects.loading }
+        let next = catalog.at(offset: limit)
+        harness.fail(await harness.read(next))
+        try await settled("only the project search needs retrying") { store.projects.failed && !store.reading }
+        await settle()
+        harness.clock.advance(by: RetryBackoff.delay(afterFailures: 1))
+        harness.reply(await harness.read(next), NavFixture.response(next, projects: [NavFixture.project("orchard")]))
+        try await settled("the second-page project is searchable") {
+            store.search.projectResults(in: store.projects.rows).map(\.key) == ["orchard"]
+        }
+        store.stop()
+        await harness.close()
+    }
+
+    /// Shows Projects, reads the catalog with one project, and expands it
+    /// with one session in each tier.
+    func expandedProject(_ harness: BoardHarness, _ store: BoardStore) async {
+        store.showProjects()
+        let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: BoardStore.projectCatalogLimit)
+        harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: [NavFixture.project("evener")]))
+        await until { store.projects.loaded }
+        store.expand(projectKey: "evener")
+    }
+
+    let currentKey = NavigationResourceKey.projectPage(projectKey: "evener", tier: .current, offset: 0, limit: 20, catalog: .projects)
+    let recentKey = NavigationResourceKey.projectPage(projectKey: "evener", tier: .recent, offset: 0, limit: 20, catalog: .projects)
+
+    @Test func changingProjectOrderReadsBothTiersInThatOrderAndKeepsExpansion() async throws {
+        let (harness, store) = try await started(features: #"{"navigationProjectSort":true}"#)
+        await harness.answerBoot()
+        await expandedProject(harness, store)
+        let newestCreation = row("local:new") { $0.createdAt = "2026-12-01T00:00:00Z"; $0.updatedAt = $0.createdAt }
+        let latestActivity = row("local:active") { $0.createdAt = "2026-11-01T00:00:00Z"; $0.updatedAt = "2026-12-02T00:00:00Z" }
+        harness.reply(await harness.read(currentKey), NavFixture.response(currentKey, sessions: [latestActivity]))
+        harness.reply(await harness.read(recentKey), NavFixture.response(recentKey, sessions: [newestCreation]))
+        await until { store.projectGroups.first?.sessions.map(\.ref) == [newestCreation.ref, latestActivity.ref] }
+
+        store.selectProjectOrder(.lastActivity)
+        let current = NavigationResourceKey.projectPage(projectKey: "evener", tier: .current, offset: 0, limit: 20, catalog: .projects, order: .lastActivity)
+        let recent = NavigationResourceKey.projectPage(projectKey: "evener", tier: .recent, offset: 0, limit: 20, catalog: .projects, order: .lastActivity)
+        harness.reply(await harness.read(current), NavFixture.response(current, sessions: [latestActivity]))
+        harness.reply(await harness.read(recent), NavFixture.response(recent, sessions: [newestCreation]))
+        await until { store.projectGroups.first?.sessions.map(\.ref) == [latestActivity.ref, newestCreation.ref] }
+        #expect(store.projectGroups.first?.expanded == true)
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func aHubWithoutSortedPagesReordersTheLoadedSessionsWithoutASortRequest() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot()
+        await expandedProject(harness, store)
+        let new = row("local:new") { $0.createdAt = "2026-12-01T00:00:00Z" }
+        let active = row("local:active") { $0.createdAt = "2026-11-01T00:00:00Z"; $0.updatedAt = "2026-12-02T00:00:00Z" }
+        harness.reply(await harness.read(currentKey), NavFixture.response(currentKey, sessions: [active]))
+        harness.reply(await harness.read(recentKey), NavFixture.response(recentKey, sessions: [new]))
+        await until { store.projectGroups.first?.sessions.map(\.ref) == [new.ref, active.ref] }
+        store.selectProjectOrder(.lastActivity)
+        #expect(store.projectGroups.first?.sessions.map(\.ref) == [active.ref, new.ref])
+        #expect(await harness.sentBeforeProbe().allSatisfy { $0.navigationRead == nil })
+        store.stop()
+        await harness.close()
+    }
+
+    // A failed project read is the project browser's to retry: the Board
+    // does not reread everything for it.
+    @Test func aFailedProjectCatalogReadIsRetriedOnItsOwn() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot()
+        await until { store.loaded && !store.reading }
+        store.showProjects()
+        let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: BoardStore.projectCatalogLimit)
+        harness.fail(await harness.read(catalog))
+        await until { store.projects.failed && !store.reading }
+        #expect(!store.failed)
+        await settle()
+        harness.clock.advance(by: RetryBackoff.delay(afterFailures: 1))
+        await settle()
+        #expect(await harness.sentBeforeProbe().allSatisfy { $0.navigationRead == nil })
+
+        store.pause()
+        store.resume()
+        harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: [NavFixture.project("evener")]))
+        await until { store.projects.loaded && !store.projects.failed }
+        #expect(store.projects.rows.map(\.key) == ["evener"])
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func aFailedProjectTierReadIsRetriedOnItsOwn() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot()
+        await expandedProject(harness, store)
+        harness.fail(await harness.read(currentKey))
+        harness.reply(await harness.read(recentKey), NavFixture.response(recentKey, sessions: [row("local:older")]))
+        await until { store.projectGroups.first?.current.failed == true && !store.reading }
+        #expect(!store.failed)
+        await settle()
+        harness.clock.advance(by: RetryBackoff.delay(afterFailures: 1))
+        await settle()
+        #expect(await harness.sentBeforeProbe().allSatisfy { $0.navigationRead == nil })
+
+        store.pause()
+        store.resume()
+        harness.reply(await harness.read(currentKey), NavFixture.response(currentKey, sessions: [row("local:today")]))
+        await until { store.projectGroups.first?.current.loaded == true }
+        #expect(store.projectGroups.first?.sessions.map(\.ref) == ["local:today", "local:older"])
+        store.stop()
+        await harness.close()
+    }
+
+    // A project the person collapsed before a reconnect is not read again
+    // by the new connection, so nothing it showed may hold the Board in
+    // its retained state.
+    @Test func aCollapsedProjectDoesNotHoldTheBoardRetainedAfterAReconnect() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot()
+        await expandedProject(harness, store)
+        harness.reply(await harness.read(currentKey), NavFixture.response(currentKey, sessions: [row("local:today")]))
+        harness.reply(await harness.read(recentKey), NavFixture.response(recentKey, sessions: [row("local:older")]))
+        await until { store.projectGroups.first?.recent.loaded == true }
+        store.collapse(projectKey: "evener")
+        await until { !store.reading }
+
+        await harness.drop()
+        try await harness.connect()
+        await harness.answerBoot()
+        let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: BoardStore.projectCatalogLimit)
+        harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: [NavFixture.project("evener")]))
+        await until { !store.retained && !store.reading }
+        #expect(!store.retained)
+        store.stop()
+        await harness.close()
+    }
+
+    // Returning to the app reads what a pause cut off, without the person
+    // having to collapse and expand the project again.
+    @Test func resumeReadsAProjectsTiersThatAPauseCutOff() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot()
+        await expandedProject(harness, store)
+        _ = await harness.read(currentKey)
+        _ = await harness.read(recentKey)
+        store.pause()
+        store.resume()
+        harness.reply(await harness.read(currentKey), NavFixture.response(currentKey, sessions: [row("local:today")]))
+        harness.reply(await harness.read(recentKey), NavFixture.response(recentKey, sessions: [row("local:older")]))
+        await until { store.projectGroups.first?.recent.loaded == true && store.projectGroups.first?.current.loaded == true }
+        #expect(store.projectGroups.first?.sessions.map(\.ref) == ["local:today", "local:older"])
+        store.stop()
+        await harness.close()
+    }
+
+    // The Board retrying its own failed read is not a new connection: a
+    // search already out keeps its request and its answer lands.
+    @Test func aBoardRetryLeavesASearchInFlightAlone() async throws {
+        let (harness, store) = try await started()
+        harness.fail(await harness.read(liveKey))
+        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey))
+        harness.reply(
+            await harness.read(.pinCatalog(offset: 0, limit: 100)), NavFixture.response(.pinCatalog(offset: 0, limit: 100)))
+        harness.reply(await harness.read(.manifest), NavFixture.manifestResponse())
+        await until { store.failed && !store.reading }
+        store.search.setQuery("evener")
+        await settle()
+        harness.clock.advance(by: BoardSearch.debounce)
+        let search = await harness.next(WireMethod.evenerSearch.name)
+        #expect(search != nil)
+        // The Board's retry rebinds its readers.
+        harness.clock.advance(by: RetryBackoff.delay(afterFailures: 1))
+        _ = await harness.read(liveKey)
+        await settle()
+        harness.reply(search, SearchResponse(live: [], past: []))
+        await until { store.search.results != nil }
+        #expect(!store.search.searching)
+        store.stop()
+        await harness.close()
+    }
+
+    // MARK: Activity
+
+    func activityReads(_ frames: [SentFrame]) -> Int {
+        frames.filter { $0.method == WireMethod.evenerActivityRead.name }.count
+    }
+
+    @Test func pollsActivityOnlyWhileSomethingObservesTheBoard() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot()
+        await until { store.loaded && !store.reading }
+        #expect(activityReads(await harness.sentBeforeProbe()) == 0)
+        #expect(!store.pollingActivity)
+
+        let first = store.observe()
+        let second = store.observe()
+        harness.reply(await harness.next(WireMethod.evenerActivityRead.name), ActivityReadResponse(sessions: []))
+        first.end()
+        first.end()
+        #expect(store.pollingActivity)
+        second.end()
+        #expect(!store.pollingActivity)
+        await settle()
+        harness.clock.advance(by: ActivityPoll.interval)
+        await settle()
+        #expect(activityReads(await harness.sentBeforeProbe()) == 0)
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func pollsActivityOnlyWhileTheConnectionIsReady() async throws {
+        let (harness, store) = try await started()
+        let observation = store.observe()
+        defer { observation.end() }
+        await harness.answerBoot()
+        harness.reply(await harness.next(WireMethod.evenerActivityRead.name), ActivityReadResponse(sessions: []))
+        #expect(store.pollingActivity)
+        await harness.drop()
+        await until { !store.pollingActivity }
+
+        try await harness.connect()
+        await harness.answerBoot()
+        await until { store.pollingActivity }
+        #expect(await harness.next(WireMethod.evenerActivityRead.name) != nil)
+        store.stop()
+        await harness.close()
+    }
+
+    // MARK: Seen
+
+    let turnEnd = "2026-09-26T12:00:00Z"
+    let turnEndMs = 1_790_424_000_000
+
+    func seenMarks(_ frame: SentFrame?) throws -> [String] {
+        try #require(frame).params(as: SessionSeenSetParams.self).sessions.map { "\($0.ref)@\($0.seenThrough)" }
+    }
+
+    @Test func openingARowMarksItSeenAtOnceAndOnTheHub() async throws {
+        let (harness, store) = try await started()
+        await harness.answerBoot(live: [row("local:a") { $0.turnEndedAt = turnEnd; $0.unseen = true }])
+        await until { store.loaded && !store.reading }
+        #expect(store.bands.idle.first?.unseen == true)
+        store.opened(ref: "local:a")
+        #expect(store.bands.idle.first?.unseen == false)
+        let call = await harness.next(WireMethod.evenerSessionSeenSet.name)
+        #expect(try seenMarks(call) == ["local:a@\(turnEndMs)"])
+        harness.reply(call, SessionSeenSetResponse(ok: true))
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func aVisitMarksTheTurnItLoadsOnceAndTheMotionItSawWhenItLeaves() async throws {
+        let (harness, store) = try await started()
+        let observation = store.observe()
+        defer { observation.end() }
+        let earlierMark = "2026-09-26T11:59:00Z"
+        await harness.answerBoot(live: [row("local:a", state: "active") { $0.seenThrough = earlierMark }])
+        await until { store.loaded && !store.reading }
+        harness.reply(
+            await harness.next(WireMethod.evenerActivityRead.name),
+            ActivityReadResponse(sessions: [
+                SessionActivity(ref: "local:a", minutes: [1], runningSubagents: 0, lastMovedAt: turnEndMs + 5000)
+            ]))
+        await until { store.movedSinceSeen(row("local:a") { $0.seenThrough = earlierMark }) }
+        #expect(store.bands.working.first?.unseen == true)
+        let visit = store.visit(ref: "local:a")
+        visit.conversationLoaded(lastTurnEndedAt: Date(timeIntervalSince1970: Double(turnEndMs) / 1000))
+        let first = await harness.next(WireMethod.evenerSessionSeenSet.name)
+        #expect(try seenMarks(first) == ["local:a@\(turnEndMs)"])
+        harness.reply(first, SessionSeenSetResponse(ok: true))
+        // The same turn end again marks nothing.
+        visit.conversationLoaded(lastTurnEndedAt: Date(timeIntervalSince1970: Double(turnEndMs) / 1000))
+        visit.leave()
+        let second = await harness.next(WireMethod.evenerSessionSeenSet.name)
+        #expect(try seenMarks(second) == ["local:a@\(turnEndMs + 5000)"])
+        harness.reply(second, SessionSeenSetResponse(ok: true))
+        store.stop()
+        await harness.close()
+    }
+}

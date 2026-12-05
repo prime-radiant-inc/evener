@@ -1,0 +1,554 @@
+import AppWireTypes
+import EvenerMarkdown
+import Foundation
+import Observation
+
+/// What Find holds while it is open: the words, the blocks that show them in
+/// reading order, and the one the person is on.
+public struct TranscriptFind: Hashable, Sendable {
+    public var query: String
+    /// The ids of the blocks whose text holds the query.
+    public var results: [TranscriptMatch]
+    public var matches: [String] { results.map(\.id.block) }
+    /// The match the person is on, as an index into `matches`.
+    public var current: Int?
+
+    /// The block the person is on.
+    public var currentBlockID: String? {
+        selected?.id.block
+    }
+    public var selected: TranscriptMatch? { current.map { results[$0] } }
+}
+
+/// One session's transcript arranged for a screen: its blocks, what the
+/// person opened and searched for, and where they are reading.
+///
+/// It follows the session's transcript and arranges it whenever that
+/// changes, so a view's body does no work. A reply's Markdown is parsed away
+/// from the main actor as it arrives, and an arrangement is published only
+/// once every settled reply in it is parsed, so a block never appears at one
+/// height and settles at another.
+///
+/// Text streaming into a reply changes no block. `blocks` changes when a
+/// block comes, goes or folds, and a view of a reply's row reads the row
+/// from the reply itself, so a streaming reply draws its own last row again
+/// and nothing else.
+@MainActor
+@Observable
+public final class TranscriptPresentation {
+    /// The transcript, top to bottom. Empty until `isReady`.
+    public private(set) var blocks: [TranscriptBlock] = []
+    /// The thread has been read and its first arrangement is in `blocks`.
+    public private(set) var isReady = false
+    /// Find, while it is open.
+    public private(set) var find: TranscriptFind?
+    public private(set) var resultReveals = 0
+    public private(set) var searchingEarlier = false
+    public var hasEarlierHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
+    public var earlierSearchIncomplete: Bool {
+        searchFailed || thread.model == nil || thread.model?.olderFrontier == .unknown
+    }
+    private var searchFailed = false
+    @ObservationIgnored private var releaseSearch: (@MainActor () -> Void)?
+    @ObservationIgnored private var searchedCursor: String?
+    @ObservationIgnored private var searchBoundary: TranscriptMatch.ID?
+    @ObservationIgnored private var bodySearch: Task<Void, Never>?
+    @ObservationIgnored private var seekingAll = false
+    @ObservationIgnored private var searchDirection = -1
+    @ObservationIgnored private var wrappingForward = false
+    /// The person is at the live end, which the view then keeps in sight.
+    public private(set) var isFollowing: Bool
+    /// Something arrived at the end since the person left it.
+    public private(set) var hasNewBelow = false
+    /// Rises each time the person sends a message from this phone. A view
+    /// away from the live end goes there when it does.
+    public private(set) var sends = 0
+
+    @ObservationIgnored private let transcript: SessionTranscript
+    @ObservationIgnored private let thread: ThreadStore
+    @ObservationIgnored private var replies: [String: Reply] = [:]
+    @ObservationIgnored private var summaries: [String: (steps: [TranscriptRow], summary: RunSummary)] = [:]
+    /// Disclosures the person toggled away from the preset's default.
+    @ObservationIgnored private var opened: Set<String> = []
+    public private(set) var arrangedVerbosity: TranscriptVerbosity?
+    /// The block the person settled on, while this session stays open: finer
+    /// than the row the transcript saves.
+    @ObservationIgnored private var place: String?
+    /// The last block when the person left the end.
+    @ObservationIgnored private var endWhenLeft: String?
+    /// This phone's own messages that waited in the last arrangement.
+    @ObservationIgnored private var ownWaiting: Set<String> = []
+    @ObservationIgnored private var closed = false
+    @ObservationIgnored private var arrangedInstance: SessionTranscript.DisplayIdentity?
+
+    /// One reply's Markdown and how far its parsing has come.
+    @MainActor
+    private final class Reply {
+        let content = MarkdownContent()
+        var source: String?
+        var streaming = false
+        /// Parses of a settled source that have not landed yet.
+        var parsing = 0
+    }
+
+    init(transcript: SessionTranscript, thread: ThreadStore) {
+        self.transcript = transcript
+        self.thread = thread
+        // A place saved up the transcript is where the person still is.
+        isFollowing = transcript.readingAnchor == nil
+        arrange()
+        follow()
+    }
+
+    // MARK: Folds
+
+    /// Reading a collapsed tool or thought only needs its outline. The
+    /// expanded evidence or thought and visible conversation prose need bodies.
+    public struct BodyDemand: Hashable, Sendable {
+        let position: ThreadItemPosition
+        let version: UInt?
+    }
+    private var viewportBodies: [String: BodyDemand] = [:]
+    public func visibleDemand(for blockIDs: [String]) -> [BodyDemand] {
+        guard find == nil, thread.canReadBodies else { return [] }
+        return blockIDs.compactMap { viewportBodies[$0] }
+    }
+
+    public func hydrateVisible(_ demand: [BodyDemand]) async {
+        try? await thread.hydrateBodies(at: demand.map(\.position))
+    }
+
+    /// Opens what the block folds, or folds it again: a long run, a thought,
+    /// a notice that holds text.
+    public func toggle(_ blockID: String) {
+        if opened.remove(blockID) == nil { opened.insert(blockID) }
+        arrange()
+    }
+
+    // MARK: Where the person is reading
+
+    /// The block a view that has just appeared opens at; nil is the live
+    /// end. It is the block the person settled on, else the block the
+    /// transcript saved, else the first block of the row it saved, else the first reply they have not seen
+    /// when the transcript says to open there.
+    public var startBlockID: String? {
+        if let selected = find?.selected, place == selected.id.block { return selected.anchor }
+        if let place, blocks.contains(where: { $0.id == place }) { return place }
+        if let key = transcript.readingAnchor {
+            let saved = transcript.readingBlock
+            if let saved, blocks.contains(where: { $0.id == saved && $0.rowKey == key }) { return saved }
+            if let block = blocks.first(where: { $0.rowKey == key }) { return block.id }
+        }
+        if let turn = transcript.opening?.turnId, let block = blocks.first(where: { $0.turnId == turn }) {
+            return block.id
+        }
+        return nil
+    }
+
+    /// The person reached the live end.
+    public func reachedEnd() {
+        place = nil
+        transcript.readingAnchor = nil
+        endWhenLeft = nil
+        if !isFollowing { isFollowing = true }
+        if hasNewBelow { hasNewBelow = false }
+    }
+
+    /// The person scrolled away from the live end.
+    public func leftEnd() {
+        guard isFollowing else { return }
+        isFollowing = false
+        endWhenLeft = blocks.last?.id
+    }
+
+    /// The person stopped scrolling with this block at the top, away from
+    /// the live end. The place is saved, so it outlives the session's scope.
+    public func settled(on blockID: String) {
+        if let selected = find?.selected, blockID == selected.anchor || blockID == selected.anchor + "-after" {
+            settled(on: selected.id.block)
+            return
+        }
+        guard let index = blocks.firstIndex(where: { $0.id == blockID }) else { return }
+        place = blockID
+        // A block no row stands behind is saved as the row above it.
+        if let above = blocks[...index].last(where: { $0.rowKey != nil }) {
+            transcript.setReadingPlace(row: above.rowKey, block: above.id)
+        }
+    }
+
+    // MARK: Find
+
+    /// Opens Find with no words yet.
+    public func beginFind() {
+        if find == nil { find = TranscriptFind(query: "", results: [], current: nil) }
+    }
+
+    /// Searches the arranged transcript for `query`, ignoring case and
+    /// accents. The current match is the first at or after `blockID`, where
+    /// the person is reading, else the last one before it.
+    public func setFindQuery(_ query: String, near blockID: String?) {
+        guard find != nil else { return }
+        stopSearchingEarlier()
+        searchFailed = false
+        find = TranscriptFind(query: query, results: [], current: nil)
+        transcript.enableFullSearch(!query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        arrange()
+        let matches = matches(for: query)
+        var current: Int?
+        if !matches.isEmpty {
+            current = matches.count - 1
+            if let blockID, let from = blocks.firstIndex(where: { $0.id == blockID }) {
+                let later = Set(blocks[from...].map(\.id))
+                current = matches.firstIndex(where: { later.contains($0.id.block) }) ?? current
+            }
+        }
+        find = TranscriptFind(query: query, results: matches, current: current)
+    }
+
+    public func selectMatch(_ id: TranscriptMatch.ID) {
+        guard var find, let index = find.results.firstIndex(where: { $0.id == id }) else { return }
+        find.current = index
+        self.find = find
+        resultReveals += 1
+    }
+
+    public func searchEntireConversation() { startSearch(direction: -1, all: true) }
+
+    /// Moves to the next match, and from the last one round to the first.
+    public func findNext() {
+        startSearch(direction: 1)
+    }
+
+    /// Moves to the match before, and from the first one round to the last.
+    public func findPrevious() {
+        startSearch(direction: -1)
+    }
+
+    /// Closes Find.
+    public func endFind() {
+        stopSearchingEarlier()
+        find = nil
+        transcript.enableFullSearch(false)
+        arrange()
+    }
+
+    private func startSearch(direction: Int, all: Bool = false) {
+        guard let find, !find.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !searchingEarlier else { return }
+        searchBoundary = find.selected?.id
+        searchDirection = direction
+        seekingAll = all
+        searchFailed = false
+        releaseSearch = thread.olderPages.activate("find")
+        searchingEarlier = true
+        continueSearchingEarlier()
+    }
+
+    public func stopSearchingEarlier() {
+        guard searchingEarlier else { return }
+        thread.olderPages.cancel("find")
+        releaseSearch?()
+        releaseSearch = nil
+        searchedCursor = nil
+        searchBoundary = nil
+        bodySearch?.cancel()
+        bodySearch = nil
+        seekingAll = false
+        wrappingForward = false
+        searchingEarlier = false
+    }
+
+    private func continueSearchingEarlier() {
+        guard searchingEarlier, var find else { return }
+        if bodySearch != nil { return }
+        let boundary = searchBoundary.flatMap { id in find.results.firstIndex { $0.id == id } }
+        let next = boundary.map { $0 + searchDirection } ?? (searchDirection < 0 ? find.results.count - 1 : 0)
+        let candidate = find.results.indices.contains(next) ? find.results[next] : nil
+        func position(_ block: String?) -> ThreadItemPosition? {
+            guard let block else { return nil }
+            return blocks.first { $0.id == block }?.position
+        }
+        let start = position(searchBoundary?.block)
+        let finish = position(candidate?.id.block)
+        let outside = searchDirection < 0 ? ComparisonResult.orderedDescending : .orderedAscending
+        let unread = seekingAll ? unreadBodyPositions : unreadBodyPositions.filter {
+            if let start, comparePositions($0, start) == outside { return false }
+            if let finish, comparePositions(finish, $0) == outside { return false }
+            return true
+        }
+        if !unread.isEmpty {
+            let batch = searchDirection < 0 ? Array(unread.suffix(24).reversed()) : Array(unread.prefix(24))
+            bodySearch = Task { [weak self] in
+                guard let self else { return }
+                do { try await thread.hydrateBodies(at: batch) }
+                catch {
+                    guard !Task.isCancelled else { return }
+                    searchFailed = true
+                    stopSearchingEarlier()
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                bodySearch = nil
+                transcript.project()
+                arrange()
+            }
+        } else if candidate != nil, !seekingAll {
+            find.current = next
+            self.find = find
+            stopSearchingEarlier()
+        } else if !seekingAll, searchDirection > 0, thread.model?.olderCursor != nil {
+            // The next hit after the newest is the oldest hit in the whole
+            // conversation, which may still be several outline pages away.
+            wrappingForward = true
+            seekingAll = true
+            continueSearchingEarlier()
+        } else if thread.model?.olderCursor == nil || thread.olderPages.state.permanent {
+            searchFailed = thread.olderPages.state.permanent
+            if (!seekingAll || wrappingForward), !find.results.isEmpty {
+                find.current = searchDirection > 0 ? 0 : find.results.count - 1
+                self.find = find
+            }
+            stopSearchingEarlier()
+        } else if let cursor = thread.model?.olderCursor, cursor != searchedCursor {
+            searchedCursor = cursor
+            thread.olderPages.request("find")
+        }
+    }
+
+    private var unreadBodyPositions: [ThreadItemPosition] = []
+
+    private func updateBodyDemand(rows: [TranscriptRow], blocks: [TranscriptBlock]) {
+        let omitted = Dictionary((thread.model?.history?.turns ?? []).lazy.flatMap(\.items).compactMap {
+            item -> (ThreadItemPosition, BodyDemand)? in
+            guard item.bodyOmitted == true, let position = item.position else { return nil }
+            return (position, BodyDemand(position: position, version: item.version))
+        }, uniquingKeysWith: { _, latest in latest })
+        var unread: [ThreadItemPosition] = []
+        var viewport: [String: BodyDemand] = [:]
+        if !omitted.isEmpty {
+            for row in rows {
+                if case .run(let run) = row.content {
+                    unread += run.steps.compactMap { $0.position }.filter { omitted[$0] != nil }
+                } else if let position = row.position, omitted[position] != nil {
+                    unread.append(position)
+                }
+            }
+            for block in blocks {
+                guard let position = block.position, let body = omitted[position] else { continue }
+                switch block.content {
+                case .prose: viewport[block.id] = body
+                case .row(let row, let open):
+                    switch row.content {
+                    case .activity where !open: break
+                    case .activity, .user, .notice, .note, .failure: viewport[block.id] = body
+                    default: break
+                    }
+                default: break
+                }
+            }
+        }
+        if unreadBodyPositions != unread { unreadBodyPositions = unread }
+        if viewportBodies != viewport { viewportBodies = viewport }
+    }
+
+    private func matches(for query: String) -> [TranscriptMatch] {
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return [] }
+        return blocks.flatMap { TranscriptMatch.occurrences(of: words, in: $0) }
+    }
+
+    /// Finds again after the blocks changed, staying on the match the person
+    /// was on while it still matches.
+    private func refreshFind() {
+        guard var find, !find.query.isEmpty else { return }
+        let was = find.selected?.id
+        let matches = matches(for: find.query)
+        guard matches != find.results else { return }
+        find.results = matches
+        find.current = was.flatMap { id in matches.firstIndex { $0.id == id } } ?? (matches.isEmpty ? nil : matches.count - 1)
+        self.find = find
+    }
+
+    // MARK: Following the transcript
+
+    /// The scope closed: nothing is arranged from now on.
+    func close() {
+        stopSearchingEarlier()
+        closed = true
+    }
+
+    /// Runs `arrange()` after every change to what an arrangement reads.
+    private func follow() {
+        withObservationTracking {
+            _ = transcript.rows
+            _ = transcript.searchRows
+            _ = transcript.verbosity
+            _ = transcript.liveRunID
+            _ = transcript.opening
+            _ = transcript.loaded
+            _ = transcript.displayInstance
+            _ = transcript.pending
+            _ = thread.unplacedWarnings
+            _ = thread.model?.olderCursor
+            _ = thread.olderPages.state.permanent
+            // A streaming reply gains and loses rows as it is parsed.
+            for reply in replies.values where reply.streaming { _ = reply.content.rows }
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.closed else { return }
+                if self.searchingEarlier { self.transcript.project() }
+                self.arrange()
+                self.follow()
+            }
+        }
+    }
+
+    private func arrange() {
+        if arrangedInstance != transcript.displayInstance || (isReady && !transcript.loaded) {
+            arrangedInstance = transcript.displayInstance
+            blocks = []
+            replies = [:]
+            isReady = false
+        }
+        guard transcript.loaded else { return }
+        let rows = rowsForDisplay()
+        let changesDetail = arrangedVerbosity != transcript.verbosity
+        if changesDetail { opened.removeAll() }
+        parseReplies(of: rows)
+        // A settled reply still being parsed has no rows to show yet. The
+        // arrangement on screen stands until it has; its parse arranges again.
+        guard replies.values.allSatisfy({ $0.streaming || $0.parsing == 0 }) else { return }
+
+        let arranged = TranscriptBlock.arrange(
+            rows: rows,
+            liveRunID: transcript.liveRunID,
+            opened: opened,
+            matchingFind: foldsMatchingFind(in: rows),
+            verbosity: transcript.verbosity,
+            dividerTurnId: transcript.opening?.boundary.dividerTurnId,
+            pending: transcript.pending,
+            warnings: thread.unplacedWarnings,
+            summary: { [self] in summary(of: $0) },
+            reply: { [replies] in replies[$0]?.content })
+        // If the preset hides the passage itself, keep the nearest surviving
+        // passage. This work is only needed when the person changes presets.
+        var nextPlace: String?
+        if changesDetail, !isFollowing, let anchor = startBlockID, !arranged.contains(where: { $0.id == anchor }),
+           let old = blocks.firstIndex(where: { $0.id == anchor }) {
+            let remaining = Set(arranged.map(\.id))
+            nextPlace = blocks[old...].first(where: { remaining.contains($0.id) })?.id
+                ?? blocks[..<old].last(where: { remaining.contains($0.id) })?.id
+        }
+        if arranged != blocks { blocks = arranged }
+        updateBodyDemand(rows: transcript.searchRows ?? rows, blocks: arranged)
+        if let nextPlace { settled(on: nextPlace) }
+        if changesDetail { arrangedVerbosity = transcript.verbosity }
+        noticeSends(firstArrangement: !isReady)
+        if !isReady {
+            isReady = true
+            // A person who comes back to a saved place left the end here.
+            if !isFollowing { endWhenLeft = blocks.last?.id }
+        }
+        let news = !isFollowing && endWhenLeft != nil && blocks.last?.id != endWhenLeft
+        if news != hasNewBelow { hasNewBelow = news }
+        refreshFind()
+        continueSearchingEarlier()
+    }
+
+    /// Keep the reading preset's normal rows. Find can temporarily reveal a
+    /// matching thought, notice or tool that the preset otherwise leaves out.
+    private func rowsForDisplay() -> [TranscriptRow] {
+        guard let all = transcript.searchRows, let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines),
+              !query.isEmpty else { return transcript.rows }
+        var shown = Set<String>()
+        for row in transcript.rows {
+            shown.insert(row.key)
+            if case .run(let run) = row.content { shown.formUnion(run.steps.map(\.key)) }
+        }
+        func visible(_ row: TranscriptRow) -> Bool {
+            shown.contains(row.key) || row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        return all.compactMap { row in
+            guard case .run(var run) = row.content else { return visible(row) ? row : nil }
+            run.steps = run.steps.filter(visible)
+            guard !run.steps.isEmpty else { return nil }
+            var row = row
+            row.content = .run(run)
+            return row
+        }
+    }
+
+    /// Only folds containing the query open for Find. Clearing the query restores
+    /// the folds the reader opened personally.
+    private func foldsMatchingFind(in rows: [TranscriptRow]) -> Set<String> {
+        guard let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty else { return [] }
+        func matches(_ row: TranscriptRow) -> Bool {
+            row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        var result = Set<String>()
+        for row in rows {
+            switch row.content {
+            case .run(let run):
+                if run.steps.count > runFoldLimit && run.steps.contains(where: matches) { result.insert("fold:\(run.key)") }
+            case .activity, .failure, .notice:
+                if matches(row) { result.insert(row.key) }
+            default: break
+            }
+        }
+        return result
+    }
+
+    /// Counts a message of this phone's own that just began to wait: the
+    /// person sent it, and wants to see it go.
+    private func noticeSends(firstArrangement: Bool) {
+        var waiting = Set<String>()
+        for block in blocks {
+            if case .pending(let row) = block.content, case .pending = row.origin { waiting.insert(row.id) }
+        }
+        if !firstArrangement, !waiting.isSubset(of: ownWaiting) { sends += 1 }
+        ownWaiting = waiting
+    }
+
+    /// Gives each reply's newest source to its parser, and forgets the
+    /// replies the transcript no longer holds.
+    private func parseReplies(of rows: [TranscriptRow]) {
+        var held = Set<String>()
+        for row in rows {
+            guard case .assistant(let message) = row.content else { continue }
+            let key = row.key
+            held.insert(key)
+            let reply: Reply
+            if let known = replies[key] {
+                reply = known
+            } else {
+                reply = Reply()
+                replies[key] = reply
+            }
+            guard reply.source != message.markdown || reply.streaming != message.streaming else { continue }
+            reply.source = message.markdown
+            reply.streaming = message.streaming
+            let parse = reply.content.update(message.markdown, isStreaming: message.streaming)
+            guard !message.streaming else { continue }
+            reply.parsing += 1
+            Task { [weak self] in
+                await parse.value
+                reply.parsing -= 1
+                guard let self, !self.closed, reply.parsing == 0 else { return }
+                self.arrange()
+            }
+        }
+        if held.count != replies.count { replies = replies.filter { held.contains($0.key) } }
+        // A transcript holds at most a run a row; more summaries than that
+        // are runs long gone.
+        if summaries.count > rows.count { summaries.removeAll(keepingCapacity: true) }
+    }
+
+    /// A run's summary, read from its calls' arguments once and kept while
+    /// the run's calls stay the same.
+    private func summary(of run: Run) -> RunSummary {
+        if let known = summaries[run.key], known.steps == run.steps { return known.summary }
+        let summary = run.summary
+        summaries[run.key] = (run.steps, summary)
+        return summary
+    }
+}

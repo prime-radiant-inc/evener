@@ -1,0 +1,234 @@
+import XCTest
+
+/// The session inspector over the demo's working conversation.
+final class OverviewTests: EvenerUITestCase {
+    private func openOverview(_ section: String? = nil) {
+        launch("-demo", "-session", "working", "-sheet", "overview")
+        waitFor("overview.directory.agents")
+        if let section { scrollTo("overview.directory.\(section)").tap() }
+    }
+
+    /// The sheet's list, which scrolls.
+    private var list: XCUIElement {
+        element("sheet.overview").collectionViews.firstMatch
+    }
+
+    /// SwiftUI can report an offscreen row as hittable behind the sheet's
+    /// navigation bar. Bring its center into the visible list before tapping.
+    @discardableResult
+    private func scrollTo(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let target = element(identifier)
+        let bar = element("sheet.overview").navigationBars.firstMatch
+        for _ in 0..<24 {
+            let frame = list.frame
+            let top = bar.exists ? max(frame.minY, bar.frame.maxY) : frame.minY
+            let center = target.exists ? target.frame.midY : .infinity
+            if center > top + 4, center < frame.maxY - 16, target.isHittable { return target }
+            let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.46))
+            let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
+            let earlier = center < top + 4
+            (earlier ? upper : lower).press(forDuration: 0.04, thenDragTo: earlier ? lower : upper,
+                                            withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        XCTFail("never scrolled into view: \(identifier)", file: file, line: line)
+        return target
+    }
+
+    func testEverySectionShowsOnTheWorkingSession() {
+        openOverview()
+        shot("overview-directory")
+        for (section, content) in [
+            ("agents", "overview.agent"), ("jobs", "overview.job"), ("watches", "overview.watch"),
+            ("tasks", "overview.task"), ("links", "overview.link"), ("notes", "overview.note"),
+            ("about", "overview.about.directory")
+        ] {
+            scrollTo("overview.directory.\(section)").tap()
+            scrollTo(content)
+            tap("BackButton")
+            waitFor("overview.directory.agents")
+        }
+    }
+
+    func testADelegatePushesItsTranscript() {
+        openOverview("agents")
+        tap("overview.agent")
+        waitFor(first("transcript.row.", in: element("sheet.overview")))
+        tap("BackButton")
+        waitFor("overview.agent")
+    }
+
+    func testReadOnlyAgentInfoKeepsItsTasksAndSubtreeInScope() {
+        launch("-demo", "idle", "-session", "long", "-sheet", "overview")
+        let sheet = waitFor("sheet.overview")
+        tap("overview.directory.agents")
+        let audit = waitFor("overview.agent")
+        let agentName = audit.label
+        audit.tap()
+        let prompt = waitFor(sheet.descendants(matching: .any)["transcript.row.user"].firstMatch).label
+        XCTAssertFalse(sheet.descendants(matching: .any)["dock.field"].exists)
+        waitFor(sheet.buttons["conversation.overview"].firstMatch).tap()
+
+        let agents = waitFor("overview.directory.agents")
+        // The sole child of the parent has no agents of its own.
+        waitUntil("the child's delegate count is loaded") { agents.label.hasSuffix(0.formatted()) }
+        agents.tap()
+        waitFor("overview.sections")
+        waitUntil("the empty child roster has finished loading") {
+            self.list.cells.staticTexts.firstMatch.exists && !self.list.activityIndicators.firstMatch.exists
+        }
+        XCTAssertFalse(list.descendants(matching: .any)["overview.agent"].exists)
+        tap("BackButton")
+        scrollTo("overview.directory.tasks").tap()
+        scrollTo("overview.task").tap()
+        let task = waitFor("overview.task.detail")
+        waitFor(task.staticTexts.matching(NSPredicate(format: "%@ ENDSWITH label AND label != ''", prompt)).firstMatch)
+        shot("read-only-child-task")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        waitFor(task)
+        shot("read-only-child-task-rotated", wholeScreen: true)
+        tap("BackButton")
+        waitFor("overview.task")
+        tap("BackButton")
+        waitFor("overview.directory.tasks")
+        tap("BackButton")
+        waitFor(sheet.descendants(matching: .any)["transcript.row.user"].firstMatch)
+        tap("BackButton")
+        XCTAssertEqual(waitFor("overview.agent").label, agentName)
+    }
+
+    func testSwitchingCategoryAndClosingDetailsRestoresTheDraft() {
+        launch("-demo", "-session", "working")
+        let draft = "Check the oldest delivery"
+        type(draft, into: "dock.field")
+        tap("conversation.overview")
+        tap("overview.directory.agents")
+        waitFor("overview.agent")
+        tap("overview.sections")
+        tap("overview.jump.notes")
+        waitFor("overview.note")
+        tap("BackButton")
+        waitFor("overview.directory.notes")
+        tap("sheet.overview.done")
+        waitUntilGone(element("sheet.overview"))
+        XCTAssertEqual(waitFor("dock.field").value as? String, draft)
+    }
+
+    func testTaskAndWatchDetailsKeepTheOverviewOpen() {
+        openOverview("tasks")
+        scrollTo("overview.task").tap()
+        waitFor("overview.task.detail")
+        tap("BackButton")
+        waitFor("overview.task")
+        tap("BackButton")
+        scrollTo("overview.directory.watches").tap()
+        scrollTo("overview.watch").tap()
+        waitFor("overview.watch.detail")
+    }
+
+    func testAJobOpensItsLog() {
+        openOverview("jobs")
+        scrollTo("overview.job").tap()
+        waitFor("jobLog.output")
+        shot("overview-job-log")
+        tap("BackButton")
+        waitFor("overview.job")
+    }
+
+    func testTheNoteIsKeptWhenTheSheetCloses() {
+        openOverview("notes")
+        let note = scrollTo("overview.note")
+        note.tap()
+        note.typeText(" Ping me first.")
+        shot("overview-note-editing")
+        tap("sheet.overview.done")
+        waitUntilGone(element("sheet.overview"))
+        tap("conversation.overview")
+        scrollTo("overview.directory.notes").tap()
+        let reopened = scrollTo("overview.note")
+        XCTAssertTrue((reopened.value as? String ?? "").contains("Ping me first."))
+        XCTAssertFalse(element("overview.note.count").exists)
+    }
+
+    func testStoppingARunningAgentAsksFirst() {
+        openOverview("agents")
+        let running = element("overview.agent")
+        running.swipeLeft()
+        tap("overview.agent.stop")
+        let confirm = waitFor("overview.agent.stop.confirm")
+        shot("overview-stop-confirm")
+        confirm.tap()
+        waitUntilGone(confirm)
+        // A running agent no longer offers Stop once its run ended.
+        running.swipeLeft()
+        XCTAssertFalse(element("overview.agent.stop").waitForExistence(timeout: 2))
+        shot("overview-after-stop")
+    }
+
+    func testALinkIsRemovedWithASwipe() {
+        openOverview("links")
+        let link = scrollTo("overview.link")
+        link.swipeLeft()
+        tap("overview.link.remove")
+        waitUntilGone(element("overview.link"))
+    }
+
+    func testTheNoteStopsAtItsLimitAndCountsNearIt() {
+        openOverview("notes")
+        let note = scrollTo("overview.note")
+        let before = note.value as? String ?? ""
+        note.tap()
+        XCTAssertFalse(element("overview.note.count").exists)
+        // Past the limit: the note already holds a sentence.
+        note.typeText(String(repeating: "abcdefghi ", count: 100))
+        waitFor("overview.note.count")
+        let after = note.value as? String ?? ""
+        XCTAssertEqual(after.unicodeScalars.count, 1000)
+        // Wherever the caret was, what the note held before is all still
+        // there, in order: typing at the limit never eats the note's end.
+        var rest = Substring(after)
+        for character in before {
+            guard let found = rest.firstIndex(of: character) else { return XCTFail("lost \(character)") }
+            rest = rest[rest.index(after: found)...]
+        }
+        shot("overview-note-at-limit")
+    }
+
+    func testANoteBeingTypedSurvivesARotation() {
+        openOverview("notes")
+        let note = scrollTo("overview.note")
+        note.tap()
+        note.typeText(" Turned ")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        shot("overview-note-rotated")
+        // The field keeps the keyboard and the text, and typing goes on.
+        note.typeText("sideways.")
+        XCTAssertTrue((note.value as? String ?? "").contains(" Turned sideways."))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue((element("overview.note").value as? String ?? "").contains(" Turned sideways."))
+        shot("overview-note-unrotated")
+    }
+
+    func testALongPressOnAPathOffersCopy() {
+        openOverview("about")
+        let directory = scrollTo("overview.about.directory")
+        directory.press(forDuration: 1)
+        let copy = waitFor("overview.copy")
+        shot("overview-copy-menu")
+        copy.tap()
+        waitUntilGone(copy)
+        // The menu closed without taking the sheet with it.
+        XCTAssertTrue(element("overview.about.directory").exists)
+    }
+
+    func testTheSheetSurvivesARotation() {
+        openOverview("about")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        waitFor("overview.about.goal")
+        shot("overview-landscape")
+        scrollTo("overview.about.directory")
+        shot("overview-landscape-about")
+        XCUIDevice.shared.orientation = .portrait
+        waitFor("sheet.overview.done")
+    }
+}
