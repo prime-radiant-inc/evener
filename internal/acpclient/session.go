@@ -66,7 +66,7 @@ var ErrAuthenticationRequired = errors.New("ACP authentication required: sign in
 var ErrStartAuthRequired = fmt.Errorf("new session refused: %w", ErrAuthenticationRequired)
 
 // Preserve the recovery action without returning the peer's error message or data.
-func bindError(err error, fallback string) error {
+func rpcError(err error, fallback string) error {
 	var rpc *acp.RequestError
 	if errors.As(err, &rpc) && rpc.Code == acp.NewAuthRequired(nil).Code {
 		return ErrAuthenticationRequired
@@ -129,7 +129,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
 	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
-		return bindError(err, "ACP initialization failed")
+		return rpcError(err, "ACP initialization failed")
 	}
 	if init.ProtocolVersion != acp.ProtocolVersionNumber {
 		return errors.New("incompatible ACP protocol version")
@@ -140,13 +140,13 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
 		}
 		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd})
 		if err != nil {
-			return bindError(err, "ACP resume failed")
+			return rpcError(err, "ACP resume failed")
 		}
 		return nil
 	}
 	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
 	if err != nil || r.SessionId == "" {
-		return bindError(err, "ACP new session failed")
+		return rpcError(err, "ACP new session failed")
 	}
 	s.mu.Lock()
 	s.id = r.SessionId
@@ -229,7 +229,7 @@ func (s *Session) prompt(ctx context.Context, text string) (acp.StopReason, erro
 			return r.StopReason, nil
 		}
 	}
-	return "", errors.New("ACP prompt failed")
+	return "", rpcError(err, "ACP prompt failed")
 }
 
 func (s *Session) Cancel(ctx context.Context) error {

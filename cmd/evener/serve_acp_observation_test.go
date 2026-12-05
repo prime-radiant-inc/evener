@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/server"
 )
@@ -56,6 +57,10 @@ func TestACPObservationPeer(t *testing.T) {
 				os.Exit(3)
 			}
 			text := prompt.Prompt[0].Text.Text
+			if text == "signed-out" {
+				send(map[string]any{"id": request.ID, "error": map[string]any{"code": -32000, "message": "vendor private data"}})
+				continue
+			}
 			if text == "large" {
 				payload := strings.Repeat("界", 100000)
 				update(acp.UpdateAgentMessageText(payload))
@@ -85,6 +90,8 @@ func TestServeACPWireConversationObservationProgress(t *testing.T) {
 	srv := server.NewServer(server.ServerConfig{ACPHarness: "fixture", StateDir: state})
 	defer srv.Close()
 	w := &acpWorker{ctx: ctx, id: id, store: store, srv: srv}
+	profile := acpprofile.Profile{ID: "fixture", Command: os.Args[0]}
+	w.turnObservation = profile.TurnObservation(state)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestACPObservationPeer$", "--", "observation-peer")
 	cmd.Dir = cwd
 	cmd.Env = []string{}
@@ -99,13 +106,27 @@ func TestServeACPWireConversationObservationProgress(t *testing.T) {
 			lastText = r.Turn.Message.Text()
 		}
 	}, nil)
-	for _, text := range []string{"large", "ordinary"} {
+	for _, text := range []string{"large", "signed-out", "ordinary"} {
 		turn, err := w.start(appwire.TurnStartParams{ClientMutationID: text, Input: []appwire.InputItem{{Type: "text", Text: text}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		w.wg.Wait()
 		r, ok := store.Lookup(text)
+		if got := profile.TurnObservation(state).LoginRequired(); got != (text == "signed-out") {
+			t.Fatalf("after %s: login required = %t", text, got)
+		}
+		if text == "signed-out" {
+			if !ok || r.Status != acpbridge.StatusFailed || r.TurnID != turn.Turn.ID {
+				t.Fatalf("refused turn: %+v", r)
+			}
+			changed := profile
+			changed.Args = []string{"different-account"}
+			if changed.TurnObservation(state).LoginRequired() {
+				t.Fatal("refusal leaked to changed profile")
+			}
+			continue
+		}
 		if !ok || r.Status != acpbridge.StatusCompleted || r.TurnID != turn.Turn.ID || lastText != "echo:"+text {
 			t.Fatalf("prompt %s: receipt %+v, saved %d text bytes", text, r, len(lastText))
 		}

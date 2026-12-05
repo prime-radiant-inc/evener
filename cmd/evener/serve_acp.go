@@ -5,8 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -73,6 +71,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return nil, err
 		}
+		w.turnObservation = profile.TurnObservation(root)
 		vendorID := ""
 		if resume != "" {
 			vendorID = w.store.VendorID()
@@ -80,9 +79,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				return nil, errors.New("no recorded vendor session ID")
 			}
 		}
-		cmd := exec.CommandContext(ctx, profile.Command, profile.Args...)
-		cmd.Dir = cwd
-		cmd.Env = profile.Environment(os.Environ())
+		cmd := profile.NewCommand(ctx, cwd)
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
 		return acpclient.Open(startup, cmd, cwd, vendorID, w)
