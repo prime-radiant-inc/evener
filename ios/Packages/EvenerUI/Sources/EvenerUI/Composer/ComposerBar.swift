@@ -525,15 +525,22 @@ private struct ComposerNotice: View {
         let kind = kind
         ZStack(alignment: .leading) {
             if let kind {
-                Text(ComposerWords.notice(kind))
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.ink)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("dock.notice")
-                    .padding(.bottom, ConversationDock.gap)
+                HStack(spacing: 8) {
+                    if case .loading = kind {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityHidden(true)
+                    }
+                    Text(ComposerWords.notice(kind))
+                        .textStyle(.caption)
+                        .foregroundStyle(Theme.ink)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier(isLoading(kind) ? "dock.loading" : "dock.notice")
+                .padding(.bottom, ConversationDock.gap)
             }
         }
         // VoiceOver hears the line when it arrives and when it changes.
@@ -546,6 +553,9 @@ private struct ComposerNotice: View {
         if let problem { return .problem(problem) }
         let composer = scope.composer
         if let delivery = composer.earlierCopyDelivery { return .earlierCopy(delivery) }
+        if scope.thread.model == nil {
+            return scope.thread.isReading ? .loading : nil
+        }
         let actions = composer.actions
         if case .unavailable(.unsupported(let input)) = actions.send { return .unsupported(input) }
         if case .unavailable(.gate(let reason)) = actions.send { return .blocked(reason) }
@@ -555,6 +565,11 @@ private struct ComposerNotice: View {
             return .blocked(actions.sendDecision.reason)
         }
         return nil
+    }
+
+    private func isLoading(_ kind: ComposerNoticeKind) -> Bool {
+        if case .loading = kind { return true }
+        return false
     }
 }
 

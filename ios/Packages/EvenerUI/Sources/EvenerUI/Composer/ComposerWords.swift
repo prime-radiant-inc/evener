@@ -4,6 +4,7 @@ import SwiftUI
 /// What the composer has to say above itself, as the fact behind the words,
 /// so a change of fact can be told from a redraw.
 enum ComposerNoticeKind: Hashable {
+    case loading
     case problem(ComposerProblem)
     case earlierCopy(EarlierCopyDelivery)
     /// Send is unavailable for this reason.
@@ -61,6 +62,9 @@ enum ComposerWords {
 
     static func notice(_ kind: ComposerNoticeKind) -> LocalizedStringResource {
         switch kind {
+        case .loading:
+            LocalizedStringResource(
+                "Still loading this session", comment: "Above the composer: input waits for the session's first read.")
         case .problem(let problem): self.problem(problem)
         case .earlierCopy(let delivery): earlierCopy(delivery)
         case .blocked(let reason): blocked(reason)

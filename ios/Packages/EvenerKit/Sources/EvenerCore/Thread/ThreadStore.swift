@@ -302,7 +302,7 @@ public final class ThreadStore {
     // MARK: Latest-window reads
 
     /// Whether a latest-window read is on the wire or about to be.
-    var isReading: Bool { readInFlight }
+    public var isReading: Bool { readInFlight }
 
     /// Reads the latest window, now or after the read in flight.
     func requestRead() {

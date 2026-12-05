@@ -53,9 +53,9 @@ struct TranscriptView: View {
     }
 }
 
-/// What stands in for a transcript that has not been read yet. A read that
-/// takes a moment shows nothing; one that takes longer shows that the app
-/// is still at it. The read is the app's to retry, so nothing here asks.
+/// What stands in for a transcript that has not been read yet. A slow read
+/// shows progress; a failed read explains that the app will resume on retry
+/// or reconnect. The read is the app's to retry, so nothing here asks.
 private struct TranscriptWaiting: View {
     let scope: SessionScope
     @Environment(AppModel.self) private var app
@@ -76,6 +76,10 @@ private struct TranscriptWaiting: View {
                 ContentUnavailableView("Conversation isn’t saved on this iPhone", systemImage: "wifi.slash",
                                        description: Text("It will open when the hub reconnects."))
                     .accessibilityIdentifier("transcript.uncached")
+            } else if scope.thread.readFailure != nil {
+                ContentUnavailableView("Conversation couldn’t load", systemImage: "arrow.clockwise",
+                                       description: Text("Evener will try again when the hub is ready."))
+                    .accessibilityIdentifier("transcript.readFailure")
             } else if isSlow {
                 ProgressView()
                     .accessibilityLabel(Text("Loading the conversation", comment: "VoiceOver label of the progress mark shown while a transcript loads slowly."))

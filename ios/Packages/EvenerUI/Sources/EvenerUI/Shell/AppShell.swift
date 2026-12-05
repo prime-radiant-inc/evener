@@ -280,7 +280,7 @@ private struct ConversationColumn: View {
                             if hub.conversation == nil { shown = nil }
                         }
                 } else {
-                    SessionLanding(hub: hub, router: app.router)
+                    SessionLanding(hub: hub, router: app.router, collapsed: collapsed)
                 }
             }
             .safeAreaBar(edge: .top, spacing: 0) { topBar }

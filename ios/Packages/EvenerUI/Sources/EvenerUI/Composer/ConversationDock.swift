@@ -34,7 +34,7 @@ struct ConversationDock: View {
         let hasQuestion = !scope.questions.batches.isEmpty
         let deciding = hasApproval || hasQuestion
         GlassEffectContainer(spacing: Self.gap) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Self.gap) {
                 // Everything above the composer scrolls as one once it is
                 // taller than the room left: with the keyboard up on a
                 // small window, or at the largest text sizes, no part is
