@@ -189,6 +189,15 @@ func LaunchBlocked(stateDir, id string) bool {
 			return true
 		}
 	}
+	// A first launch can arrive before Settings has ever inspected the
+	// installation, and intact executable names do not make it launchable:
+	// a receipt-recorded file the vendor needs at startup — the Pi adapter's
+	// entrypoint — must still be present, or the start dies mid-launch and
+	// the keyed draft stays blocked after the file is restored. The check
+	// is the same stat-only recorded shape the ambient scan compares.
+	if RecordedFilesFingerprint(stateDir, id) == "" {
+		return true
+	}
 	if !known {
 		return false
 	}

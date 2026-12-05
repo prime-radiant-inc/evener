@@ -115,6 +115,51 @@ func TestKnownNestedDamageStaysCheapWhileBytesHold(t *testing.T) {
 	}
 }
 
+const piEntryPoint = "node_modules/pi-acp/dist/index.js"
+
+func TestLaunchBlockedRequiresRecordedFilesBeforeFirstScan(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "harnesses", "pi", "bin")
+	entry := filepath.Join(bin, piEntryPoint)
+	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	receipt := map[string]string{"@pi-acp": "pin", "@pi": "pin", "@node": "pin"}
+	for _, name := range []string{"pi-acp", "pi", "node", piEntryPoint} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		receipt[name] = sum(name)
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "receipt.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if LaunchBlocked(root, "pi") {
+		t.Fatal("healthy managed Pi blocked before any scan")
+	}
+	// The executables survive but the recorded entrypoint is gone: a first
+	// launch that arrives before Settings has scanned the installation must
+	// not be admitted, or the vendor dies mid-start and the keyed draft stays
+	// blocked after the file is restored.
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
+	if !LaunchBlocked(root, "pi") {
+		t.Fatal("first launch admitted without the recorded entrypoint")
+	}
+	if err := os.WriteFile(entry, []byte(piEntryPoint), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if LaunchBlocked(root, "pi") {
+		t.Fatal("blocked after repair")
+	}
+}
+
 func TestInstallPublishesOnlyCompleteVerifiedRecipe(t *testing.T) {
 	data := []byte("#!/bin/sh\nexit 0\n")
 	for _, format := range []string{"tgz", "zip"} {
