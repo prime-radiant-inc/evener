@@ -18,6 +18,7 @@ type Profile struct {
 	ID, Label, Command string
 	Args               []string
 	env                []string
+	binDir             string
 }
 
 var recipes = map[string]Profile{
@@ -33,6 +34,20 @@ var profileID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // Load lists installed profiles without starting any process. An uninstalled
 // executable removes only its own profile from the host's catalog.
 func Load(stateDir string) ([]Profile, error) {
+	rows, _, err := registry(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []Profile
+	for _, row := range rows {
+		if row.registered && row.Command != "" {
+			out = append(out, row.Profile)
+		}
+	}
+	return out, nil
+}
+
+func manualProfiles(stateDir string) ([]Profile, error) {
 	if !filepath.IsAbs(stateDir) {
 		return nil, errors.New("ACP profile registry requires an absolute host state directory")
 	}
@@ -74,19 +89,12 @@ func Load(stateDir string) ([]Profile, error) {
 			if p.Label == "" {
 				p.Label = recipe.Label
 			}
-			for _, dir := range absolutePathEntries(os.Getenv("PATH")) {
-				if path, err := exec.LookPath(filepath.Join(dir, recipe.Command)); err == nil {
-					p.Command = path
-					break
-				}
-			}
+			p.Command = resolveCommand(recipe.Command, absolutePathEntries(os.Getenv("PATH")))
 		}
 		if p.Label == "" {
 			p.Label = h.ID
 		}
-		if p.Command != "" {
-			out = append(out, p)
-		}
+		out = append(out, p)
 	}
 	return out, nil
 }
@@ -112,6 +120,7 @@ func absolutePathEntries(path string) []string {
 // bearer and internal configuration stay with its AppWire owner.
 func (p Profile) Environment(parent []string) []string {
 	out := []string{}
+	hasPath := false
 	for _, entry := range parent {
 		key, value, ok := strings.Cut(entry, "=")
 		if !ok || strings.HasPrefix(strings.ToUpper(key), "EVENER_") {
@@ -119,9 +128,13 @@ func (p Profile) Environment(parent []string) []string {
 		}
 		switch key {
 		case "PATH":
+			hasPath = true
 			dirs := absolutePathEntries(value)
 			if len(dirs) == 0 {
 				dirs = []string{"/usr/bin", "/bin"}
+			}
+			if p.binDir != "" {
+				dirs = append([]string{p.binDir}, dirs...)
 			}
 			entry = "PATH=" + strings.Join(dirs, string(os.PathListSeparator))
 		case "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR":
@@ -135,6 +148,12 @@ func (p Profile) Environment(parent []string) []string {
 			}
 		}
 		out = append(out, entry)
+	}
+	if !hasPath && p.binDir != "" {
+		out = append(out, "PATH="+p.binDir+":/usr/bin:/bin")
+	}
+	if p.ID == "codex" && p.binDir != "" {
+		out = append(out, "CODEX_PATH="+filepath.Join(p.binDir, "codex"))
 	}
 	return out
 }
