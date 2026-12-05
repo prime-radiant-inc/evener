@@ -616,6 +616,10 @@ function hasPrunedIdentityRows(model: ThreadModel | undefined): boolean {
   return hasIdentityOnlyRows(model);
 }
 
+function hasDisplayableItems(model: ThreadModel): boolean {
+  return model.turns.some((turn) => turn.items.length > 0);
+}
+
 function hasOmittedBodyRows(model: ThreadModel | undefined): boolean {
   return model?.history?.turns.some((turn) => turn.items.some((item) => item.bodyOmitted === true)) === true;
 }
@@ -788,7 +792,7 @@ export async function previewCachedThread(ref: string): Promise<void> {
     if (opened?.model === undefined || !stillValid()) return;
     // A poisoned cache with no displayable rows left is not a preview: painting
     // it would show a blank pane until the authoritative read answers.
-    if (hasPrunedIdentityRows(opened.model) && !opened.model.turns.some((turn) => turn.items.length > 0)) return;
+    if (hasPrunedIdentityRows(opened.model) && !hasDisplayableItems(opened.model)) return;
     const current = threadsStore.getState().threads.get(ref);
     if (current === undefined) {
       putThreadModel(ref, opened.model);
@@ -4188,7 +4192,7 @@ async function readThreadHydration(
         held = undefined;
         discardHeldHistory = true;
         if (poisonedOutline && pending.baseModel === undefined && outlineOpen?.model !== undefined && stillOwned()) {
-          if (outlineOpen.model.turns.length > 0) {
+          if (hasDisplayableItems(outlineOpen.model)) {
             if (tracked) putThreadModel(ref, outlineOpen.model);
             else putWatchedThreadModel(ref, outlineOpen.model);
           }
