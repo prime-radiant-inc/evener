@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -47,36 +48,55 @@ func TestSandboxedGrepTimesOutWhenWalkStalls(t *testing.T) {
 	})
 }
 
-// TestUnsandboxedGrepTimesOutWhenWalkStalls covers the off-sandbox native
-// fallback arm on a re-rooted child environment, pinning both the fallback walk
-// bound and WithWorkingDirectory preserving grepTimeout. Not parallel: swaps grepWalk.
+// TestUnsandboxedGrepTimesOutWhenWalkStalls covers both off-sandbox native
+// walk routes (grepTakesNativeArm with rg installed, and the rg-absent
+// fallback) on a re-rooted child environment, pinning WithWorkingDirectory
+// preserving grepTimeout as well. Not parallel: swaps grepWalk and pseudoFsRoots.
 func TestUnsandboxedGrepTimesOutWhenWalkStalls(t *testing.T) {
 	root := realTempDir(t)
 	if err := os.WriteFile(filepath.Join(root, "match.txt"), []byte("needle\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	parent := NewLocalExecutionEnvironment(filepath.Dir(root))
-	parent.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
-	budget := 25 * time.Millisecond
-	parent.grepTimeout = &budget
-	env := parent.WithWorkingDirectory(root)
-	t.Cleanup(env.Cleanup)
-
 	walk := grepWalk
 	t.Cleanup(func() { grepWalk = walk })
 
-	synctest.Test(t, func(t *testing.T) {
-		grepWalk = func(fsys fs.FS, name string, fn fs.WalkDirFunc) error {
-			time.Sleep(4 * budget)
-			return walk(fsys, name, fn)
-		}
+	for _, tc := range []struct {
+		name       string
+		pseudoRoot bool
+		hasRg      bool
+	}{
+		{name: "rg absent fallback"},
+		{name: "pseudo-root native route with rg installed", pseudoRoot: true, hasRg: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.pseudoRoot {
+				stubPseudoFsRoots(t, root)
+			}
+			parent := NewLocalExecutionEnvironment(filepath.Dir(root))
+			if tc.hasRg {
+				parent.lookPath = func(string) (string, error) { return "/fixture/rg", nil }
+			} else {
+				parent.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
+			}
+			budget := 25 * time.Millisecond
+			parent.grepTimeout = &budget
+			env := parent.WithWorkingDirectory(root)
+			t.Cleanup(env.Cleanup)
 
-		assertWalkTimesOutAndHonorsCancel(t, func(ctx context.Context) error {
-			_, err := env.Grep(ctx, "needle", root, "", false, 100, "files_with_matches")
-			return err
+			synctest.Test(t, func(t *testing.T) {
+				grepWalk = func(fsys fs.FS, name string, fn fs.WalkDirFunc) error {
+					time.Sleep(4 * budget)
+					return walk(fsys, name, fn)
+				}
+
+				assertWalkTimesOutAndHonorsCancel(t, func(ctx context.Context) error {
+					_, err := env.Grep(ctx, "needle", root, "", false, 100, "files_with_matches")
+					return err
+				})
+			})
 		})
-	})
+	}
 }
 
 // TestConfinedGrepTimesOutWhenWalkStalls covers GrepConfinedFiles (backing
@@ -109,10 +129,11 @@ func TestConfinedGrepTimesOutWhenWalkStalls(t *testing.T) {
 }
 
 // TestRipgrepDisclosureGrepTimesOutWithoutFailingCompletedSearch verifies that
-// when ripgrep finishes with no matches (exit 1) and the best-effort exclusion
-// walk stalls past the grep budget, the search stops walking and returns its
-// completed empty result rather than failing, while caller cancellation still
-// returns context.Canceled. Not parallel: swaps grepWalk.
+// when ripgrep finishes within the grep budget and a best-effort post-search
+// disclosure step (either rg --files oversize counting or the native exclusion
+// walk) exceeds the remaining shared budget, Grep preserves its completed
+// search result with the timed-out disclosure omitted while caller cancellation
+// still returns context.Canceled. Not parallel: swaps grepWalk.
 func TestRipgrepDisclosureGrepTimesOutWithoutFailingCompletedSearch(t *testing.T) {
 	root := realTempDir(t)
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("ignored.txt\n"), 0o644); err != nil {
@@ -121,35 +142,94 @@ func TestRipgrepDisclosureGrepTimesOutWithoutFailingCompletedSearch(t *testing.T
 	if err := os.WriteFile(filepath.Join(root, "ignored.txt"), []byte("needle\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	matchPath := filepath.Join(root, "match.txt")
+	if err := os.WriteFile(matchPath, []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oversizedPath := filepath.Join(root, "oversized.txt")
+	oversizedFile, err := os.Create(oversizedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oversizedFile.Truncate(int64(grepMaxFileBytes) + 1); err != nil {
+		_ = oversizedFile.Close()
+		t.Fatal(err)
+	}
+	if err := oversizedFile.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	env := NewLocalExecutionEnvironment(root)
-	env.EnvPolicy = EnvPolicyNone
-	env.lookPath = func(string) (string, error) { return "/fixture/rg", nil }
 	budget := 25 * time.Millisecond
 	stepDelay := 15 * time.Millisecond
-	env.commandFactory = &scriptedExitRuntime{code: 1, delay: stepDelay}
-	env.grepTimeout = &budget
-	t.Cleanup(env.Cleanup)
 
 	walk := grepWalk
 	t.Cleanup(func() { grepWalk = walk })
 
-	synctest.Test(t, func(t *testing.T) {
-		grepWalk = func(fsys fs.FS, name string, fn fs.WalkDirFunc) error {
-			time.Sleep(stepDelay)
-			return walk(fsys, name, fn)
-		}
+	for _, tc := range []struct {
+		name         string
+		exitCode     int
+		searchStdout string
+		filesDelay   time.Duration
+		filesStdout  string
+		walkDelay    time.Duration
+		wantOut      string
+	}{
+		{
+			name:         "matches preserved when rg --files exceeds remaining budget",
+			exitCode:     0,
+			searchStdout: matchPath + "\x00",
+			filesDelay:   stepDelay,
+			filesStdout:  oversizedPath + "\x00",
+			wantOut:      "match.txt",
+		},
+		{
+			name:        "empty result preserved when rg --files exceeds remaining budget",
+			exitCode:    1,
+			filesDelay:  stepDelay,
+			filesStdout: oversizedPath + "\x00",
+			wantOut:     "",
+		},
+		{
+			name:      "empty result preserved when exclusion walk exceeds remaining budget",
+			exitCode:  1,
+			walkDelay: stepDelay,
+			wantOut:   "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := NewLocalExecutionEnvironment(root)
+			env.EnvPolicy = EnvPolicyNone
+			env.lookPath = func(string) (string, error) { return "/fixture/rg", nil }
+			env.commandFactory = &scriptedExitRuntime{
+				code:         tc.exitCode,
+				delay:        stepDelay,
+				searchStdout: tc.searchStdout,
+				filesDelay:   tc.filesDelay,
+				filesStdout:  tc.filesStdout,
+			}
+			env.grepTimeout = &budget
+			t.Cleanup(env.Cleanup)
 
-		out, err := env.Grep(context.Background(), "needle", root, "", false, 100, "files_with_matches")
-		if err != nil || out != "" {
-			t.Fatalf("Grep = (%q, %v), want empty result with timed-out disclosure note omitted", out, err)
-		}
+			synctest.Test(t, func(t *testing.T) {
+				grepWalk = func(fsys fs.FS, name string, fn fs.WalkDirFunc) error {
+					if tc.walkDelay > 0 {
+						time.Sleep(tc.walkDelay)
+					}
+					return walk(fsys, name, fn)
+				}
 
-		assertCanceledSearch(t, func(ctx context.Context) error {
-			_, err := env.Grep(ctx, "needle", root, "", false, 100, "files_with_matches")
-			return err
+				out, err := env.Grep(context.Background(), "needle", root, "", false, 100, "files_with_matches")
+				if err != nil || out != tc.wantOut {
+					t.Fatalf("Grep = (%q, %v), want (%q, nil) with timed-out disclosure omitted", out, err, tc.wantOut)
+				}
+
+				assertCanceledSearch(t, func(ctx context.Context) error {
+					_, err := env.Grep(ctx, "needle", root, "", false, 100, "files_with_matches")
+					return err
+				})
+			})
 		})
-	})
+	}
 }
 
 func assertWalkTimesOutAndHonorsCancel(t *testing.T, search func(context.Context) error) {
@@ -177,26 +257,56 @@ func (scriptedExitError) Error() string { return "exit status" }
 
 type scriptedExitRuntime struct {
 	scriptedCommandRuntime
-	code  int
-	delay time.Duration
+	code         int
+	delay        time.Duration
+	searchStdout string
+	filesDelay   time.Duration
+	filesStdout  string
+	terminated   chan struct{}
+	stopOnce     sync.Once
 }
 
 func (r *scriptedExitRuntime) Shell(string) commandRuntime {
-	return &scriptedExitRuntime{code: r.code, delay: r.delay}
+	return &scriptedExitRuntime{code: r.code, delay: r.delay, terminated: make(chan struct{})}
 }
 
 func (r *scriptedExitRuntime) Argv(_ string, args ...string) commandRuntime {
-	delay := r.delay
 	if slices.Contains(args, "--files") {
-		delay = 0
+		return &scriptedExitRuntime{
+			delay:        r.filesDelay,
+			searchStdout: r.filesStdout,
+			terminated:   make(chan struct{}),
+		}
 	}
-	return &scriptedExitRuntime{code: r.code, delay: delay}
+	return &scriptedExitRuntime{
+		code:         r.code,
+		delay:        r.delay,
+		searchStdout: r.searchStdout,
+		terminated:   make(chan struct{}),
+	}
+}
+
+func (r *scriptedExitRuntime) Terminate() {
+	r.terminateCalls++
+	r.stopOnce.Do(func() { close(r.terminated) })
+}
+
+func (r *scriptedExitRuntime) Kill() {
+	r.killCalls++
+	r.Terminate()
 }
 
 func (r *scriptedExitRuntime) Wait() error {
 	r.waitCalls++
 	if r.delay > 0 {
-		time.Sleep(r.delay)
+		select {
+		case <-time.After(r.delay):
+		case <-r.terminated:
+			return scriptedExitError(143)
+		}
+	}
+	if r.searchStdout != "" && r.config.Stdout != nil {
+		_, _ = r.config.Stdout.Write([]byte(r.searchStdout))
 	}
 	if r.code == 0 {
 		return nil
