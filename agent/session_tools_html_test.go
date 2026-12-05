@@ -6,7 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/appwire"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
@@ -80,16 +82,36 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
+	hub := debugToolHub{invoke: func(p appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+		if err := p.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		req := p.HTMLDebug
+		if req.CallID != "inspect" || req.SnapshotRef != d.SnapshotRef || req.Javascript != "return 1" || req.Viewport.Width != 1280 || req.Viewport.Height != 800 || req.DeadlineMS <= time.Now().UnixMilli() || req.DeadlineMS > time.Now().Add(15*time.Second).UnixMilli() {
+			t.Fatal(req)
+		}
+		return appwire.SessionOperationResponse{HTMLDebug: &appwire.HTMLDebugResult{SnapshotRef: req.SnapshotRef, OK: true, Value: json.RawMessage("1")}}, nil
+	}}
+	out, err := debugHTMLTool(&Session{stateDir: root, id: parent, hubClient: hub}).Exec(context.WithValue(t.Context(), ctxToolCallID, "inspect"), nil, map[string]any{"snapshot_ref": d.SnapshotRef, "javascript": "return 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := out.(tool.StateResult)
+	var observation appwire.HTMLDebugResult
+	if state.IsError || json.Unmarshal([]byte(state.Output), &observation) != nil || !observation.OK || string(observation.Value) != "1" {
+		t.Fatal(state)
+	}
+
 	for _, tc := range []struct {
 		session, ref string
 		timeout      int
 		want         string
 	}{
-		{parent, d.SnapshotRef, 15000, "no_compatible_browser"},
+		{parent, d.SnapshotRef, 15000, "browser_unavailable"},
 		{child, d.SnapshotRef, 15000, "snapshot_unavailable"},
 		{parent, d.SnapshotRef, 60001, "invalid_input"},
 	} {
-		out, err := debugHTMLTool(root, tc.session).Exec(t.Context(), nil, map[string]any{"snapshot_ref": tc.ref, "javascript": "return 1", "timeout_ms": tc.timeout})
+		out, err := debugHTMLTool(&Session{stateDir: root, id: tc.session}).Exec(t.Context(), nil, map[string]any{"snapshot_ref": tc.ref, "javascript": "return 1", "timeout_ms": tc.timeout})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,4 +145,13 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 	if _, b, err := htmlapps.Read(t.Context(), root, child, d.DisplayID); err != nil || string(b) != "blue" {
 		t.Fatal(string(b), err)
 	}
+}
+
+type debugToolHub struct {
+	SessionHubClient
+	invoke func(appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
+}
+
+func (h debugToolHub) Invoke(_ context.Context, p appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	return h.invoke(p)
 }

@@ -18,8 +18,9 @@ import (
 )
 
 type sessionOperations struct {
-	cfg     hubcore.WebConfig
-	sources *appsource.Registry
+	htmlDebug *htmlDebugBroker
+	cfg       hubcore.WebConfig
+	sources   *appsource.Registry
 	// hubID is this hub's durable nonsecret identity, from the identity
 	// store. It names the hub in session-tools bindings and the bridge
 	// identify exchange; it carries no authority.
@@ -275,8 +276,8 @@ func (o *sessionOperations) install() {
 func (o *sessionOperations) installSource(source appsource.Source) {
 	if local, ok := source.(*appsource.LocalDaemonSource); ok {
 		local.SetSessionTools(func(binding appwire.SessionBinding) (appwire.SessionHubClient, error) {
-			// Ordinary workers need a binding to authenticate incoming Manager
-			// input. Outbound operations still check the caller's Manager bit.
+			// Both workers and Managers can inspect their own recorded snapshots.
+			// Fleet operations still require the caller’s start-time Manager bit.
 			_, err := local.SessionToolsThread(binding)
 			if err != nil {
 				return nil, err
@@ -425,6 +426,17 @@ func (b *boundSessionOperations) localCaller() (appwire.ManagerView, error) {
 }
 
 func (b *boundSessionOperations) Invoke(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	if p := request.HTMLDebug; p != nil {
+		if err := request.Validate(); err != nil {
+			return appwire.SessionOperationResponse{}, err
+		}
+		thread, err := b.local.SessionToolsThread(b.binding)
+		if err != nil {
+			return appwire.SessionOperationResponse{}, err
+		}
+		result := b.owner.htmlDebug.run(ctx, thread.ID, b.binding.InstanceID, *p)
+		return appwire.SessionOperationResponse{HTMLDebug: &result}, nil
+	}
 	view, err := b.State(ctx)
 	if err != nil {
 		return appwire.SessionOperationResponse{}, err

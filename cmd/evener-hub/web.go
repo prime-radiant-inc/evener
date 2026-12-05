@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 
 // WebServer wires routes and middleware.
 type WebServer struct {
+	htmlDebug  *htmlDebugBroker
 	pairings   *devicePairings
 	voice      *voiceService
 	cfg        hubcore.WebConfig
@@ -217,7 +219,10 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	}
 	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg)})
 	web.navigation.deleteSession = web.sessionDelete
-	server, hostAdmin, hostManage, notices, auth, pairings := newHubAppServerWithNavigationAndTrace(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
+	if os.Getenv("EVENER_HTML_INTERACTIVE") == "1" && cfg.AuthToken != "" {
+		web.htmlDebug = newHTMLDebugBroker()
+	}
+	server, hostAdmin, hostManage, notices, auth, pairings := newHubAppServerWithNavigationAndTrace(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace, web.htmlDebug)
 	web.appRPC = server
 	web.pairings = pairings
 	web.voice = &voiceService{web: web}
@@ -328,6 +333,7 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("/new", s.handleIndex)
 
 	// Document panes — read-only file/markdown viewer framed by a side pane.
+	mux.HandleFunc("POST /api/html-debug/{session}/{action}", s.handleHTMLDebug)
 	mux.HandleFunc("GET /api/html-displays/{session}/{display}", s.handleHTMLDisplay)
 	mux.HandleFunc("/doc/file", s.handleDocFile)
 	mux.HandleFunc("/doc/image", s.handleDocImage)
