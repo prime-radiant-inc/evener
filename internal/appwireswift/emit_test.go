@@ -355,53 +355,6 @@ func TestFieldRulesMirrorGoTags(t *testing.T) {
 	}
 }
 
-type cycleNode struct {
-	Name     string         `json:"name"`
-	Next     *cycleNode     `json:"next,omitempty"`
-	Children []cycleNode    `json:"children"`
-	Partner  *cyclePartner  `json:"partner"`
-	Leaf     *flatLeaf      `json:"leaf"`
-	ByName   map[string]int `json:"by_name"`
-}
-
-type cyclePartner struct {
-	Back *cycleNode `json:"back"`
-}
-
-// Only a pointer that closes a cycle of value types is boxed; arrays already
-// store out of line and a pointer to an unrelated type needs nothing.
-func TestBoxCyclesBoxesOnlyCycleEdges(t *testing.T) {
-	reg := newRegistry()
-	reg.addStruct(reflect.TypeFor[cycleNode]())
-	reg.boxCycles()
-	boxed := map[string]bool{}
-	for _, name := range []string{"cycleNode", "cyclePartner"} {
-		for _, f := range reg.structs[name].fields {
-			if f.boxed {
-				boxed[name+"."+f.jsonName] = true
-			}
-		}
-	}
-	want := map[string]bool{"cycleNode.next": true, "cycleNode.partner": true, "cyclePartner.back": true}
-	if !reflect.DeepEqual(boxed, want) {
-		t.Fatalf("boxed fields = %v, want %v", boxed, want)
-	}
-	source := emitStruct(reg.structs["cycleNode"])
-	if !strings.Contains(source, "private var _next: WireBox<cycleNode>?") {
-		t.Fatalf("boxed field has no box storage:\n%s", source)
-	}
-	if !reg.anyBoxed() {
-		t.Fatal("anyBoxed is false with boxed fields")
-	}
-}
-
-func TestCatalogGeneratesNoBoxForTodaysTypes(t *testing.T) {
-	model := buildCatalog()
-	if _, ok := sourceFiles(model)["WireBox.swift"]; ok != model.reg.anyBoxed() {
-		t.Fatal("WireBox.swift is emitted exactly when a field is boxed")
-	}
-}
-
 // Every catalog entry has a typed handle whose member keeps every segment of
 // the wire name, and no two handles share a member.
 func TestCatalogHandlesCoverEveryEntry(t *testing.T) {

@@ -132,15 +132,10 @@ type fieldModel struct {
 	// and empty values mean different things on the wire.
 	optional bool
 	omit     omitRule
-	// boxed fields close a cycle of value types and are stored in a WireBox.
-	boxed bool
-	doc   string
+	doc      string
 	// zeroOverride replaces typ.zero() when a custom Go marshaler writes
 	// something other than the plain zero for this field.
 	zeroOverride string
-	// target is the Go struct type this field holds inline, for cycle
-	// detection; nil for every other field.
-	target reflect.Type
 }
 
 func (f fieldModel) zero() string {
@@ -236,7 +231,7 @@ var shadowingNames = map[string]bool{
 // the generated ones.
 var handwrittenSwiftNames = map[string]bool{
 	"JSONValue": true, "NoParams": true, "WireMethod": true, "WireNotification": true,
-	"WireCodingKey": true, "WireBox": true, "WireProtocol": true,
+	"WireCodingKey": true, "WireProtocol": true,
 }
 
 // swiftTypeName is the Swift name for a Go type name: the same name, unless a
@@ -497,9 +492,6 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 			optional: optional,
 			doc:      appwiregen.FieldDoc(jf.owner.PkgPath(), jf.owner.Name(), jf.field.Name),
 		}
-		if ft.Kind() == reflect.Struct && ft != timeTimeType {
-			field.target = ft
-		}
 		switch {
 		case optional && (omitempty || omitzero):
 			field.omit = omitEmpty
@@ -752,90 +744,4 @@ func swiftStringLiteral(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
-}
-
-// boxCycles marks every optional field whose struct type lies in the same
-// strongly connected component of the inline-containment graph as the struct
-// holding it. Swift stores an Optional struct inline, so such a field would
-// make the type infinitely large; Go only allows the cycle through a pointer,
-// so boxing the optional edges breaks every cycle, and nothing else is boxed.
-func (r *registry) boxCycles() {
-	component := r.components()
-	for _, model := range r.structs {
-		for i := range model.fields {
-			f := &model.fields[i]
-			if f.target == nil || !f.optional {
-				continue
-			}
-			targetName, ok := r.byType[f.target]
-			if !ok {
-				continue
-			}
-			if component[targetName] == component[model.name] {
-				f.boxed = true
-			}
-		}
-	}
-}
-
-// components returns each struct's strongly connected component in the graph
-// whose edges are fields holding another struct inline (not through an array
-// or dictionary). Tarjan's algorithm, over names visited in sorted order so the
-// result is deterministic.
-func (r *registry) components() map[string]int {
-	names := make([]string, 0, len(r.structs))
-	for name := range r.structs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	edges := map[string][]string{}
-	for _, name := range names {
-		for _, f := range r.structs[name].fields {
-			if f.target == nil {
-				continue
-			}
-			if target, ok := r.byType[f.target]; ok && r.structs[target] != nil {
-				edges[name] = append(edges[name], target)
-			}
-		}
-	}
-	index := map[string]int{}
-	low := map[string]int{}
-	onStack := map[string]bool{}
-	var stack []string
-	component := map[string]int{}
-	next, nextComponent := 0, 0
-	var connect func(string)
-	connect = func(v string) {
-		index[v], low[v] = next, next
-		next++
-		stack = append(stack, v)
-		onStack[v] = true
-		for _, w := range edges[v] {
-			if _, seen := index[w]; !seen {
-				connect(w)
-				low[v] = min(low[v], low[w])
-			} else if onStack[w] {
-				low[v] = min(low[v], index[w])
-			}
-		}
-		if low[v] == index[v] {
-			for {
-				w := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				onStack[w] = false
-				component[w] = nextComponent
-				if w == v {
-					break
-				}
-			}
-			nextComponent++
-		}
-	}
-	for _, name := range names {
-		if _, seen := index[name]; !seen {
-			connect(name)
-		}
-	}
-	return component
 }

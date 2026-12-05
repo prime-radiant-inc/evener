@@ -164,41 +164,5 @@ func sourceFiles(model *catalogModel) map[string]string {
 	files["WireConstants.swift"] = constants.String()
 
 	files["WireCatalog.swift"] = emitCatalogFile(model)
-	if reg.anyBoxed() {
-		files["WireBox.swift"] = generatedHeader + "\n" + wireBoxSource
-	}
 	return files
 }
-
-func (r *registry) anyBoxed() bool {
-	for _, model := range r.structs {
-		for _, f := range model.fields {
-			if f.boxed {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// wireBoxSource is emitted only when some field is boxed.
-const wireBoxSource = `/// Holds a value out of line so a wire type can contain itself through an
-/// Optional, which Swift would otherwise store inline and size infinitely.
-/// A box is never mutated in place: setting the field makes a new box, so the
-/// containing struct keeps value semantics.
-final class WireBox<Value: Hashable & Sendable>: Hashable, Sendable {
-    let value: Value
-
-    init(_ value: Value) {
-        self.value = value
-    }
-
-    static func == (lhs: WireBox<Value>, rhs: WireBox<Value>) -> Bool {
-        lhs.value == rhs.value
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(value)
-    }
-}
-`

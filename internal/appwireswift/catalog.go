@@ -177,7 +177,6 @@ func buildCatalog() *catalogModel {
 		model.constants = append(model.constants, buildConstantGroup(group))
 	}
 	reg.checkCustomJSON()
-	reg.boxCycles()
 	return model
 }
 

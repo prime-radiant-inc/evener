@@ -32,11 +32,6 @@ func propertyType(f fieldModel) string {
 	return f.typ.decl()
 }
 
-// storageName is the stored property behind a boxed field.
-func storageName(f fieldModel) string {
-	return "_" + f.property
-}
-
 // emitStruct renders one Go struct as a Swift value type whose decoding
 // follows encoding/json's leniency and whose encoding writes what Go would.
 func emitStruct(model *structModel) string {
@@ -45,29 +40,7 @@ func emitStruct(model *structModel) string {
 
 	for _, f := range model.fields {
 		writeDoc(&b, "    ", f.doc)
-		if f.boxed {
-			fmt.Fprintf(&b, "    public var %s: %s {\n", escaped(f.property), propertyType(f))
-			if f.optional {
-				fmt.Fprintf(&b, "        get { %s?.value }\n", storageName(f))
-				fmt.Fprintf(&b, "        set { %s = newValue.map { WireBox($0) } }\n", storageName(f))
-			} else {
-				fmt.Fprintf(&b, "        get { %s.value }\n", storageName(f))
-				fmt.Fprintf(&b, "        set { %s = WireBox(newValue) }\n", storageName(f))
-			}
-			b.WriteString("    }\n")
-			continue
-		}
 		fmt.Fprintf(&b, "    public var %s: %s\n", escaped(f.property), propertyType(f))
-	}
-	for _, f := range model.fields {
-		if !f.boxed {
-			continue
-		}
-		optionalMark := ""
-		if f.optional {
-			optionalMark = "?"
-		}
-		fmt.Fprintf(&b, "    private var %s: WireBox<%s>%s\n", storageName(f), f.typ.decl(), optionalMark)
 	}
 	if len(model.fields) > 0 {
 		b.WriteString("\n")
@@ -87,7 +60,7 @@ func emitStruct(model *structModel) string {
 		}
 		b.WriteString("    ) {\n")
 		for _, f := range model.fields {
-			fmt.Fprintf(&b, "        %s\n", assignment(f, escaped(f.property)))
+			fmt.Fprintf(&b, "        self.%s = %s\n", escaped(f.property), escaped(f.property))
 		}
 		b.WriteString("    }\n")
 	}
@@ -130,7 +103,7 @@ func emitStruct(model *structModel) string {
 			if !f.optional {
 				decoded += " ?? " + f.zero()
 			}
-			fmt.Fprintf(&b, "        %s\n", assignment(f, decoded))
+			fmt.Fprintf(&b, "        self.%s = %s\n", escaped(f.property), decoded)
 		}
 	}
 	b.WriteString("    }\n\n")
@@ -147,18 +120,6 @@ func emitStruct(model *structModel) string {
 	b.WriteString("    }\n")
 	b.WriteString("}\n")
 	return b.String()
-}
-
-// assignment stores value into f, through its box when it has one.
-func assignment(f fieldModel, value string) string {
-	switch {
-	case !f.boxed:
-		return fmt.Sprintf("self.%s = %s", escaped(f.property), value)
-	case f.optional:
-		return fmt.Sprintf("self.%s = (%s).map { WireBox($0) }", storageName(f), value)
-	default:
-		return fmt.Sprintf("self.%s = WireBox(%s)", storageName(f), value)
-	}
 }
 
 // encodeStatement writes f the way encoding/json writes the Go field.
