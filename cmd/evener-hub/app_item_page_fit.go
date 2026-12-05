@@ -931,7 +931,7 @@ func packItemCandidates[T any](
 			preparedTurn := transcriptWindowPreparedTurn{turn: candidateTurn.turn}
 			var selectedCandidates []appitempaging.TranscriptItemCandidate
 			for _, candidate := range candidateTurn.candidates {
-				if !transcriptWindowIncludesItem(windowOptions.Params.ItemTypes, candidate.Item) {
+				if _, keep := candidate.Item.WindowItem(windowOptions.Params.ItemTypes); !keep {
 					if preparedTurn.excluded == nil {
 						preparedTurn.excluded = make(map[string]int)
 					}
@@ -958,7 +958,8 @@ func packItemCandidates[T any](
 						return zero, fmt.Errorf("retain transcript item canonical bytes: %w", err)
 					}
 				}
-				item, bodyBytes, truncated := transcriptWindowBoundItem(candidate.Item, previewBytes, messageBytes)
+				selected, _ := candidate.Item.WindowItem(windowOptions.Params.ItemTypes)
+				item, bodyBytes, truncated := transcriptWindowBoundItem(selected, previewBytes, messageBytes)
 				preparedTurn.selected = append(preparedTurn.selected, transcriptWindowSelectedItem{
 					candidate: candidate, item: item, bodyBytes: bodyBytes, boundTruncated: truncated,
 				})
@@ -1503,28 +1504,6 @@ func packItemCandidates[T any](
 		return zero, probeErr
 	}
 	return serve(final, lo)
-}
-
-func transcriptWindowIncludesItem(itemTypes []string, item appwire.ThreadItem) bool {
-	if len(itemTypes) == 0 {
-		return true
-	}
-	for _, itemType := range itemTypes {
-		if itemType == item.Type {
-			return true
-		}
-		if itemType == "messages" {
-			switch item.Type {
-			case "agentMessage", "userMessage":
-				return true
-			case "steering":
-				if item.Source == "user" {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func transcriptWindowBoundItem(item appwire.ThreadItem, previewBytes, messageBytes int) (appwire.ThreadItem, int, bool) {

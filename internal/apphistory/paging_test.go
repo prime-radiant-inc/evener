@@ -814,3 +814,22 @@ func TestOutlineListPassesViewAndLimitThrough(t *testing.T) {
 		t.Fatalf("outline list served %d turns, want 1", len(page.Data))
 	}
 }
+
+func TestConversationReadIncludesPublishedDisplay(t *testing.T) {
+	f := fixtureHistory()
+	item := &f.candidates[len(f.candidates)-1].Item
+	item.ToolName = "display_html"
+	item.Status = appwire.TurnStatusCompleted
+	item.Raw = json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0}`)
+	r, err := Read(t.Context(), appwire.ThreadReadParams{ThreadContentParams: conversationParams(), Ref: "local:thread", IncludeTurns: true, ItemLimit: 1}, f.read, f.list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Thread.Turns) != 1 || len(r.Thread.Turns[0].Items) != 1 {
+		t.Fatalf("turns = %+v", r.Thread.Turns)
+	}
+	got := r.Thread.Turns[0].Items[0]
+	if string(got.Raw) != string(item.Raw) || got.Output != "" || got.Text != "" || got.ID != item.ID {
+		t.Fatalf("display = %+v", got)
+	}
+}

@@ -1094,6 +1094,7 @@ export {
   ACTION_SUMMARY_UNAVAILABLE,
   createTranscriptProjector,
   entryDisplayKey,
+  htmlDisplayID,
   isLiveCurrentReasoning,
   PROMPT_EVENT_KINDS,
   projectThread,

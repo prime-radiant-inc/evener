@@ -1,0 +1,5 @@
+.source {
+  max-block-size: min(32rem, 60vh);
+  max-inline-size: 100%;
+  overflow: auto;
+}

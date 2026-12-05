@@ -1125,7 +1125,7 @@ func localDaemonWindowSelectedBytes(turns []appwire.Turn, params appwire.ThreadW
 	total := 0
 	for _, turn := range turns {
 		for _, item := range turn.Items {
-			if !localDaemonWindowIncludesItem(params.ItemTypes, item) {
+			if _, keep := item.WindowItem(params.ItemTypes); !keep {
 				continue
 			}
 			size := len(item.Text) + len(item.Delta) + len(item.ArgumentsJSON) + len(item.Description) + len(item.Output) + len(item.Error) + len(item.Raw)
@@ -1139,32 +1139,6 @@ func localDaemonWindowSelectedBytes(turns []appwire.Turn, params appwire.ThreadW
 		}
 	}
 	return total
-}
-
-// localDaemonWindowIncludesItem mirrors the packer's item type predicate,
-// including the source-aware "messages" alias, because the source decides how
-// far to walk a transfer page before the packer sees it.
-func localDaemonWindowIncludesItem(itemTypes []string, item appwire.ThreadItem) bool {
-	if len(itemTypes) == 0 {
-		return true
-	}
-	for _, itemType := range itemTypes {
-		if itemType == item.Type {
-			return true
-		}
-		if itemType != "messages" {
-			continue
-		}
-		switch item.Type {
-		case "agentMessage", "userMessage":
-			return true
-		case "steering":
-			if item.Source == "user" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // ReadThreadAtEntry reads an exact daemon endpoint, including before roster
