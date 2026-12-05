@@ -843,7 +843,8 @@ it("routes the active native session controls back to their pane and gives the h
 	expect(rail()[3].fill).toBe(paletteFor("light").pressed);
 	expect(rail()[0].fill).toBeUndefined();
 	postMessage.mockClear();
-	for (const control of rail()) act(() => control.onPress());
+	act(() => tree.root.findByProps({ testID: "workspace-new-session" }).props.onPress());
+	for (const control of rail().slice(1)) act(() => control.onPress());
 	expect(postMessage.mock.calls.map(([value]) => JSON.parse(value))).toEqual([
 		{ type: "sessionsAction", id: "list", action: "newSession" },
 		{ type: "sessionsAction", id: "list", action: "hubs" },

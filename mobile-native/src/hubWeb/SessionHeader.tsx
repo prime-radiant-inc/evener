@@ -125,6 +125,7 @@ const GlyphControl = memo(function GlyphControl({
 }) {
 	return (
 		<Pressable
+			testID={action === "newSession" ? "workspace-new-session" : undefined}
 			accessibilityRole="button"
 			accessibilityLabel={spoken}
 			accessibilityState={pressed === undefined ? undefined : { selected: pressed }}
