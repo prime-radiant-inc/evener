@@ -179,20 +179,20 @@ And add `awaitAnswer bool` on `communicateResult` (per-turn transient capture, r
 
 #### Compaction and Restore (`agent/session_compaction.go`, `agent/session_tools_ask.go`, `agent/session_init.go`, `agent/session_state.go`)
 
-- **Compaction tail retention:**
-  - Add `pendingReplayTurnIDs()` returning the union of `pendingAskTurnIDs()` and `s.awaitingAnswerTurnID` (when non-empty).
-  - Pass `pendingReplayTurnIDs()` to `pendingAskReplayTail` (`agent/session_compaction.go:257`) and `contextmgr.CompactionMeta.PendingAskTurnIDs` (`:1552`). Both automatic compaction and manual `/compact` then replay the unresolved `send_and_await_answer` execution tail automatically, without refusing manual `/compact`.
-- **Restore (`deriveRestoredState` in `agent/session_tools_ask.go:703`):**
-  - Extend `deriveRestoredState` to return `(state SessionState, pending []askQuestion, isAskRound bool, awaitingAnswer bool, awaitingAnswerTurnID string)` (or a small `restoredAttentionState` struct).
-  - Derive `awaitingAnswer` in a clean backward walk over `history` (sharing `turnResolvesAskBoundary` and `steeringOriginBoundary`):
+- **Compaction reclamation:**
+  - Keep `pendingAskReplayTail` (`agent/session_compaction.go:257`) and `contextmgr.CompactionMeta.PendingAskTurnIDs` (`:1552`) scoped to structured `ask_user` (`pendingAskTurnIDs()`). Background wakes that run and yield quietly while `send_and_await_answer` is active remain reclaimable by both automatic compaction and manual `/compact` rather than pinning every post-pause turn in model context.
+- **Restore (`deriveRestoredAwaitingAnswer` in `agent/session_tools_ask.go`):**
+  - Derive `awaitingAnswer` and its original `awaitingAnswerTurnID` by walking the full durable `transcriptEntries` backward (skipping compaction replay copies with `OriginalOrdinal != nil` and scoping `meta.DivergenceTurn` in full-transcript coordinates; falling back to `history` only when no transcript entries exist), so reopening recovers the pause and links the next reply to the original paused turn even after compaction folds older quiet wakes and the paused turn out of model context:
     1. Any `turnResolvesAskBoundary(turn, turnOrigins)` (human `TurnUserInput`, resolving user steer, `SteeringKindInterrupted`, resolving `SteeringCarrier` `TurnFailure`): stops the `awaitingAnswer` scan as `false`.
-    2. `TurnAssistant` with `turn.AcceptedReply == true` (accepted bare-text final reply): stops as `false`.
-    3. `TurnToolResults` containing a non-error `communicate` result (matched via `apptranscript.IsCommunicateTool` or `DecodeCommunicateToolState`) with `state.Accepted != nil && *state.Accepted && state.EndTurn != nil && *state.EndTurn && !state.IsQuiet()`:
-       - If `state.IsAwaitAnswer()`: stops as `true`, returning the round's `TurnID` (from the `TurnToolResults` or its paired `TurnAssistant`).
+    2. A recorded `TurnSteering` with `GoalContinuation != nil`: stops as `false` (superseding an older pause without clearing structured asks).
+    3. `TurnAssistant` with `turn.AcceptedReply == true` (accepted bare-text final reply): stops as `false`.
+    4. `TurnToolResults` containing a non-error `communicate` result (matched via `apptranscript.IsCommunicateTool` or `DecodeCommunicateToolState`) with `state.Accepted != nil && *state.Accepted && state.EndTurn != nil && *state.EndTurn && !state.IsQuiet()`:
+       - If `state.IsAwaitAnswer()`: stops as `true`, returning the round's `TurnID` (from the `TurnToolResults` or its nearest preceding original `TurnAssistant`).
+       - If `state.BoundaryPending` is set without `TurnCompletion.AcceptedCommunicateCallID` confirming that call ID: skipped (a Stop-blocked draft followed by a quiet yield preserves the wait).
        - Otherwise (`send_and_end_turn`): stops as `false`.
-    4. Quiet yields (`state.IsQuiet()`), `send_and_continue`, error-only results, non-resolving steering (daemon notifications, human notes), and bookkeeping turns: transparent; scan continues backward.
+    5. Compaction markers (`TurnSummary`/`TurnCheckpoint`), quiet yields (`state.IsQuiet()`), `send_and_continue`, error-only results, non-resolving steering (daemon notifications, human notes), and bookkeeping turns: transparent; scan continues backward.
   - Final restored state: `SessionAwaiting` if `isAskRound || awaitingAnswer`, else `SessionIdle`.
-  - Apply in both `RestoreSession` (`agent/session_init.go:1711`) and `finishProcessingAtRestoredFailureBoundary` (`agent/session_state.go:657`).
+  - Apply in both `RestoreSession` (`agent/session_init.go`) and `finishProcessingAtRestoredFailureBoundary` (`agent/session_state.go`).
 
 ---
 
@@ -304,13 +304,13 @@ Every boundary carries one additive boolean mirroring `AskPending` / `askPending
 ## Calls Made by the Designer (Marked for Review)
 
 - **Reject meaningful `output` on `send_and_await_answer`** (matching `log_quietly_and_end_turn`), keeping structured `output` exclusively for `send_and_end_turn`.
-- **Keep `Clear` and manual `/compact` enabled on `awaitingAnswer`** (since `pendingReplayTurnIDs` preserves the execution tail across compaction and no `AskDock` or blocked escalation goroutine is active).
+- **Keep `Clear` and manual `/compact` enabled on `awaitingAnswer`** (since restore recovers the pause and paused turn ID from the full durable transcript across compaction while allowing post-pause quiet wakes to be reclaimed, and no `AskDock` or blocked escalation goroutine is active).
 - **Explicit `/goal <objective>` from the user clears `awaitingAnswer` and starts immediately**, while an already-active `/goal` pauses until either the human replies or a background wake finishes with `send_and_end_turn`.
 - **Bypass `Stop` hooks on `send_and_await_answer` and let it supersede `commBoundaryStopBlocked`**, matching `ask_user`'s anti-deadlock rule.
 - **Reuse `LastMessage` for row excerpts rather than adding a 4th `waiting_for` parameter to `communicate`.**
 
 ## What's Left to the Builder
 
-- Exact helper/method names for `pendingAnswerTurnIDs` / `pendingReplayTurnIDs` and the `deriveRestoredState` return struct.
+- Exact helper/method names for `pendingAnswerTurnIDs` and `deriveRestoredAwaitingAnswer`.
 - Exact SF Symbol choice in `mobile-native/src/board/StateMark.tsx` (attention-tinted message/reply glyph) and exact concise row caption wording in `RailRow` / `NextNeedsYou` / `liveAttention.ts` (e.g. `"Waiting for you"`).
 - Organizing test cases by extending existing table-driven tests (`session_communicate_*`, `session_ask_*`, `hubcore/attention_test.go`, `sessionAttention.test.ts`, `RailRow.test.tsx`, `alertEvents.test.ts`) before adding new test functions.

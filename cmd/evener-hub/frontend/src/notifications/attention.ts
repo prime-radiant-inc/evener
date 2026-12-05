@@ -76,7 +76,10 @@ function isLoud(entry: AttentionEntry, loudScope: NotificationsLoudScopePref): b
 
 // A session fires when it becomes loud: on entering the tier, or when a row
 // already in it turns into something the scope alerts for (a warning that
-// settles into a reply request). A row that stays loud never re-fires.
+// settles into a reply request, or an awaited-answer wait whose background
+// wake escalates directly into a newly pending approval or terminal failure
+// without an intermediate working sample). A row that stays at the same loud
+// condition never re-fires.
 export function detectFires(
   prev: Map<string, AttentionEntry>,
   next: Map<string, AttentionEntry>,
@@ -86,7 +89,13 @@ export function detectFires(
   for (const [ref, entry] of next) {
     if (!isLoud(entry, loudScope)) continue;
     const before = prev.get(ref);
-    if (before && isLoud(before, loudScope)) continue;
+    const awaitingEscalated =
+      before !== undefined &&
+      before.level === "needs_you" &&
+      before.awaitingAnswer &&
+      !before.approvalPending &&
+      (entry.level === "error" || entry.approvalPending);
+    if (before && isLoud(before, loudScope) && !awaitingEscalated) continue;
     fires.push(entry);
   }
   return fires;

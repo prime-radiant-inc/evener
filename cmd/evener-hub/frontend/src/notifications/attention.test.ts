@@ -180,6 +180,17 @@ describe("detectFires", () => {
     ).toEqual(["local:wait"]);
     expect(detectFires(snap(waiting), snap(waiting), asks)).toEqual([]);
     expect(detectFires(snap(), snap(waiting), all).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    // Direct escalation during a background wake without an intermediate
+    // working sample: a new approval or terminal failure must still alert.
+    const approval = row({ ref: "local:wait", state: "active", approval_pending: true, awaiting_answer: true });
+    expect(detectFires(snap(waiting), snap(approval), asks).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    expect(detectFires(snap(waiting), snap(approval), all).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    const failed = row({ ref: "local:wait", state: "errored", awaiting_answer: true });
+    expect(detectFires(snap(waiting), snap(failed), asks).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    expect(detectFires(snap(waiting), snap(failed), all).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    // Repeating the same approval or failure stays silent.
+    expect(detectFires(snap(approval), snap(approval), asks)).toEqual([]);
+    expect(detectFires(snap(failed), snap(failed), asks)).toEqual([]);
   });
   test("asks: an error transition fires", () => {
     expect(detectFires(snap(), snap(row({ ref: "local:e", state: "errored" })), asks).map((e) => e.ref)).toEqual([
