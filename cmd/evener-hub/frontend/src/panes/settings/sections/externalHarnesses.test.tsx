@@ -1,0 +1,201 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { resetConnectionStoreForTests } from "../../../stores/connection";
+import { hostsStore } from "../../../stores/hosts";
+import { hostRow } from "../../../stores/hostsTestUtils";
+import { resetSettingsHostForTests, setSettingsHost } from "../../../stores/settingsHost";
+import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
+import Settings from "../Settings";
+
+const id = "pi";
+const pi = {
+  id,
+  label: "Pi vendor fixture",
+  builtIn: true,
+  manual: false,
+  registered: false,
+  installed: false,
+  recipe: { packages: ["pi-acp"], versions: ["1.2.3"], sources: ["registry.example"], supported: true },
+};
+const section = "external-harnesses";
+const account = "workspace-account";
+const secret = "adapter-private-fixture";
+function start(phone: boolean) {
+  vi.stubGlobal("matchMedia", () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
+  window.history.pushState({}, "", `/settings/${section}?host=beta`);
+  setSettingsHost("beta");
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({
+    hosts: [hostRow({ name: "beta", attached: true }), hostRow({ name: "alpha", attached: true })],
+  }));
+  return fake;
+}
+function mount() {
+  return render(<Settings params={{ section }} paneId="settings-test" focused />);
+}
+function action(name: string, entry = id) {
+  return document.querySelector<HTMLButtonElement>(`[data-harness="${entry}"] [data-action="${name}"]`);
+}
+afterEach(() => {
+  cleanup();
+  resetConnectionStoreForTests();
+  hostsStore.getState().resetForTests();
+  resetSettingsHostForTests();
+  Reflect.deleteProperty(document, "visibilityState");
+  vi.unstubAllGlobals();
+  window.history.pushState({}, "", "/");
+});
+
+test.each([false, true])(
+  "confirms the host recipe and reconciles a lost install reply without replay (phone=%s)",
+  async (phone) => {
+    const fake = start(phone);
+    const mutations: unknown[] = [];
+    let reads = 0;
+    fake.on("evener/host/request", (p) => {
+      if (p.host !== "beta") throw new Error("unexpected target");
+      if (p.method === "evener/harness/action") {
+        mutations.push(p.params);
+        throw new Error(secret);
+      }
+      if (mutations.length > 0 && ++reads === 1) throw new Error(secret);
+      return { host: "beta", account, entries: [{ ...pi, installed: reads > 1, diagnostics: secret }] } as never;
+    });
+    mount();
+    await screen.findByText(pi.label);
+    const install = action("install")!;
+    fireEvent.click(install);
+    const dialog = screen.getByRole("dialog");
+    for (const value of [account, "beta", ...pi.recipe.packages, ...pi.recipe.versions, ...pi.recipe.sources])
+      expect(dialog.textContent).toContain(value);
+    expect(mutations).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: install.textContent! }));
+    await waitFor(() => expect(document.querySelector('[data-action="refresh"]')).toBeTruthy());
+    fireEvent.click(document.querySelector('[data-action="refresh"]')!);
+    await waitFor(() => expect(action("enable")).toBeTruthy());
+    expect(action("install")).toBeNull();
+    expect(mutations).toEqual([{ id, action: "install" }]);
+    expect(document.body.textContent).not.toContain(secret);
+  },
+);
+
+test("shows independent connection, turn refusal, manual override and operation states", async () => {
+  const fake = start(false);
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: [
+          { ...pi, installed: true, registered: true, turnLoginRequired: true, connection: "opened" },
+          {
+            ...pi,
+            id: "manual",
+            label: "Manual fixture",
+            manual: true,
+            registered: true,
+            configPath: "/srv/acp-harnesses.toml",
+            args: [secret],
+          },
+          { ...pi, id: "busy", label: "Busy fixture", operation: { id: "op", action: "install", stage: "installing" } },
+          { ...pi, id: "repair", label: "Repair fixture", repairRequired: true },
+          { ...pi, id: "unsupported", label: "Unsupported fixture", recipe: { ...pi.recipe, supported: false } },
+        ],
+      }) as never,
+  );
+  mount();
+  await screen.findByText(pi.label);
+  expect(action("check")).toBeTruthy();
+  expect(action("disable")).toBeTruthy();
+  expect(action("instructions")).toBeTruthy();
+  fireEvent.click(action("instructions")!);
+  await screen.findByText("pi-acp --terminal-login");
+  expect(document.querySelector('[data-connection="opened"]')).toBeTruthy();
+  expect(screen.getByText("/srv/acp-harnesses.toml")).toBeTruthy();
+  for (const name of ["manual", "busy", "repair", "unsupported"]) expect(action("install", name)).toBeNull();
+  expect(document.body.textContent).not.toContain(secret);
+});
+
+test("a late inventory cannot replace the selected host's rows", async () => {
+  const fake = start(false);
+  let resolve!: (reply: never) => void;
+  const late = new Promise<never>((done) => {
+    resolve = done;
+  });
+  fake.on("evener/host/request", (p) =>
+    p.host === "beta" ? late : ({ host: "alpha", account, entries: [{ ...pi, label: "alpha fixture" }] } as never),
+  );
+  mount();
+  await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/host/request")).toBe(true));
+  act(() => setSettingsHost("alpha"));
+  await screen.findByText("alpha fixture");
+  await act(async () => resolve({ host: "beta", account, entries: [pi] } as never));
+  expect(screen.queryByText(pi.label)).toBeNull();
+  expect(screen.getByText("alpha fixture")).toBeTruthy();
+});
+
+test("inspection blocks reinstall, coalesces slow progress reads and permits explicit repair checks", async () => {
+  const fake = start(false);
+  let reads = 0;
+  let finish!: (result: never) => void;
+  const slow = new Promise<never>((resolve) => {
+    finish = resolve;
+  });
+  const reply = (inspecting: boolean) => ({
+    host: "beta",
+    account,
+    entries: [{ ...pi, inspecting, repairRequired: !inspecting, repairComponent: "runtime" }],
+  });
+  fake.on("evener/host/request", () => (++reads === 1 ? (reply(true) as never) : slow));
+  mount();
+  await screen.findByText(pi.label);
+  expect(action("install")).toBeNull();
+  for (const state of ["hidden", "visible", "hidden", "visible"]) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    fireEvent(document, new Event("visibilitychange"));
+  }
+  await waitFor(() => expect(reads).toBe(2));
+  await act(async () => finish(reply(false) as never));
+  expect(action("check")).toBeTruthy();
+  expect(action("install")).toBeNull();
+});
+
+test("finishing another operation does not dismiss an unchanged recipe confirmation", async () => {
+  const fake = start(false);
+  let reads = 0;
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: [{ ...pi }, { ...pi, id: "second", label: "Second fixture", inspecting: ++reads === 1 }],
+      }) as never,
+  );
+  mount();
+  await screen.findByText(pi.label);
+  fireEvent.click(action("install")!);
+  for (const state of ["hidden", "visible"]) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    fireEvent(document, new Event("visibilitychange"));
+  }
+  await waitFor(() => expect(action("install", "second")).toBeTruthy());
+  expect(screen.queryByRole("dialog")).toBeTruthy();
+});
+
+test("replacing a ready client fences a pending confirmation while new inventory is loading", async () => {
+  const first = start(false);
+  first.on("evener/host/request", () => ({ host: "beta", account, entries: [pi] }) as never);
+  mount();
+  await screen.findByText(pi.label);
+  fireEvent.click(action("install")!);
+  await act(async () => {
+    connectReadyFakeClient((next) => {
+      next.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
+      next.on("evener/host/request", () => new Promise<never>(() => {}));
+    });
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(action("install")).toBeNull();
+});
