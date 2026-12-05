@@ -22,6 +22,7 @@ type HarnessEntry struct {
 	Manual            bool              `json:"manual"`
 	Registered        bool              `json:"registered"`
 	Installed         bool              `json:"installed"`
+	LaunchBlocked     bool              `json:"launchBlocked,omitempty"`
 	ConfigPath        string            `json:"configPath,omitempty"`
 	LoginCommand      string            `json:"loginCommand,omitempty"`
 	Recipe            *HarnessRecipe    `json:"recipe,omitempty"`

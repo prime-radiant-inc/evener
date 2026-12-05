@@ -13,13 +13,14 @@ import (
 	"github.com/BurntSushi/toml"
 	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/execsupport/shellquote"
+	"primeradiant.com/evener/internal/acpinstall"
 )
 
 const managedFile = "acp-harnesses-managed.toml"
 
 type registryRow struct {
 	Profile
-	manual, registered bool
+	manual, registered, launchBlocked bool
 }
 
 func resolveCommand(name string, dirs []string) string {
@@ -68,7 +69,7 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 	seen := map[string]bool{}
 	for _, p := range manual {
 		seen[p.ID] = true
-		rows = append(rows, registryRow{p, true, true})
+		rows = append(rows, registryRow{Profile: p, manual: true, registered: true})
 	}
 	for _, id := range slices.Sorted(maps.Keys(recipes)) {
 		if seen[id] {
@@ -85,7 +86,7 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 		} else {
 			p.Command = resolveCommand(name, absolutePathEntries(os.Getenv("PATH")))
 		}
-		rows = append(rows, registryRow{p, false, enabled[id]})
+		rows = append(rows, registryRow{Profile: p, registered: enabled[id], launchBlocked: p.binDir != "" && acpinstall.LaunchBlocked(root, id)})
 	}
 	return rows, enabled, nil
 }
@@ -95,6 +96,7 @@ type InventoryEntry struct {
 	ID, Label, ConfigPath, LoginCommand    string
 	BuiltIn, Manual, Registered, Installed bool
 	PrivateExecutable                      bool
+	LaunchBlocked                          bool
 }
 
 var loginCommands = map[string][]string{
@@ -140,6 +142,7 @@ func Inventory(root string) ([]InventoryEntry, error) {
 		_, builtIn := recipes[row.ID]
 		entry := InventoryEntry{ID: row.ID, Label: row.Label, BuiltIn: builtIn, Manual: row.manual, Registered: row.registered, Installed: row.Command != ""}
 		entry.PrivateExecutable = row.binDir != ""
+		entry.LaunchBlocked = row.launchBlocked
 		if row.manual {
 			entry.ConfigPath = filepath.Join(root, "acp-harnesses.toml")
 		} else {

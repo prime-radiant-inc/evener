@@ -154,7 +154,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                     {entry.installed ? "Installed" : "Not installed"} ·{" "}
                     {entry.registered ? "Registered" : "Not registered"}
                   </div>
-                  {entry.registered && entry.installed && <div>Available in New Session</div>}
+                  {entry.registered && entry.installed && !entry.launchBlocked && (
+                    <div data-launch-available>Available in New Session</div>
+                  )}
                   {entry.inspecting && <div role="status">Verifying installed components…</div>}
                   {entry.configPath && <code>{entry.configPath}</code>}
                   {!entry.installed && entry.manual && <div>Repair the executable in the manual configuration.</div>}

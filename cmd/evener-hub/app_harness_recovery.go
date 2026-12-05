@@ -51,6 +51,9 @@ func (h *harnessAdmin) recovery(root string, privateExecutable bool, r *appwire.
 	r.Inspecting = i.pending
 	r.RepairRequired = i.damaged
 	r.RepairComponent = i.component
+	if privateExecutable && !r.LaunchBlocked && i.damaged {
+		r.RepairRequired, r.RepairComponent = false, ""
+	}
 }
 
 func (h *harnessAdmin) inspect(root, id string, i *harnessInspection) (bool, error) {
@@ -83,6 +86,14 @@ func (h *harnessAdmin) inspect(root, id string, i *harnessInspection) (bool, err
 		i.pending = false
 		i.damaged = err != nil
 		i.component = acpinstall.RepairComponent(err)
+		if err != nil && i.privateExecutable {
+			if check, ok := h.checks[id]; ok {
+				delete(h.checks, id)
+				if h.operations[id].ID == check.opID {
+					delete(h.operations, id)
+				}
+			}
+		}
 	}
 	return ok, err
 }

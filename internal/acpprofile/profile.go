@@ -40,7 +40,7 @@ func Load(stateDir string) ([]Profile, error) {
 	}
 	var out []Profile
 	for _, row := range rows {
-		if row.registered && row.Command != "" {
+		if row.registered && row.Command != "" && !row.launchBlocked {
 			out = append(out, row.Profile)
 		}
 	}

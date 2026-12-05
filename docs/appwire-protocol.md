@@ -1653,6 +1653,7 @@ Underlying Go kind: `string` (no struct fields).
 | `manual` | bool |  |  |
 | `registered` | bool |  |  |
 | `installed` | bool |  |  |
+| `launchBlocked` | bool | yes |  |
 | `configPath` | string | yes |  |
 | `loginCommand` | string | yes |  |
 | `recipe` | \*[appwire.HarnessRecipe](#harnessrecipe) | yes |  |

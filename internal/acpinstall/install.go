@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -98,7 +99,81 @@ func Inspect(stateDir, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return inspect(dst, components(id))
+	ok, err := inspect(dst, components(id))
+	if err != nil {
+		damaged.Store(dst, observedDamage(stateDir, id, err))
+	} else {
+		damaged.Delete(dst)
+	}
+	return ok, err
+}
+
+// Only failed inspections need another byte verification on the launch path.
+// Concurrent readers share that retry; intact publications need only the
+// bounded recipe executable check, including in a fresh session owner.
+var damaged sync.Map // private publication path -> damage
+
+type damage struct {
+	unchanged func() bool
+	recheck   func() bool
+}
+
+func observedDamage(root, id string, err error) damage {
+	deadline := time.Now().Add(time.Second)
+	return damage{func() bool {
+		if err == nil || time.Now().After(deadline) {
+			return false
+		}
+		if changed, ok := errors.AsType[*changedFile](err); ok {
+			sum, e := fileDigest(changed.path)
+			return e == nil && sum == changed.actual
+		}
+		// A missing recipe executable already blocks the caller's presence check.
+		// Once it returns, verify its bytes before admitting the publication.
+		_, missingExecutable := err.(missingBinary)
+		return !missingExecutable
+	}, sync.OnceValue(func() bool {
+		ok, _ := Inspect(root, id)
+		return ok
+	})}
+}
+
+type changedFile struct {
+	error
+	path, actual string
+}
+
+func (f *changedFile) Unwrap() error { return f.error }
+
+type missingBinary struct{ repair }
+
+func (m missingBinary) Unwrap() error { return m.repair }
+
+func LaunchBlocked(stateDir, id string) bool {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return true
+	}
+	previous, known := damaged.Load(dst)
+	if _, err := os.Lstat(filepath.Join(dst, "receipt.json")); errors.Is(err, os.ErrNotExist) && !known {
+		return false // Operator-provided executable without an installer receipt.
+	}
+	for _, a := range components(id) {
+		if _, err := exec.LookPath(filepath.Join(dst, "bin", a.name)); err != nil {
+			if !known {
+				damaged.LoadOrStore(dst, observedDamage(stateDir, id, nil))
+			}
+			return true
+		}
+	}
+	if !known {
+		return false
+	}
+	d := previous.(damage)
+	if d.unchanged() {
+		return true
+	}
+	return !d.recheck()
 }
 
 // Install publishes a complete installation or leaves the destination untouched.
@@ -232,12 +307,17 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	}
 	for name, sum := range sums {
 		if got[name] != sum {
+			var mismatch error = fmt.Errorf("changed component: %s", name)
 			for _, a := range arts {
 				if name == a.name || (a.format == "npm-lock" && strings.HasPrefix(name, "node_modules/")) {
-					return false, repair(a.name)
+					mismatch = repair(a.name)
+					break
 				}
 			}
-			return false, fmt.Errorf("changed component: %s", name)
+			if actual, ok := got[name]; ok && !strings.HasPrefix(name, "@") {
+				mismatch = &changedFile{mismatch, filepath.Join(bin, name), actual}
+			}
+			return false, mismatch
 		}
 	}
 	if len(got) != len(sums) {
@@ -297,7 +377,7 @@ func snapshot(bin string, arts []artifact) (map[string]string, error) {
 	sums := map[string]string{}
 	for _, a := range arts {
 		if _, err := exec.LookPath(filepath.Join(bin, a.name)); err != nil {
-			return nil, repair(a.name)
+			return nil, missingBinary{repair(a.name)}
 		}
 		sums["@"+a.name] = a.sha256
 	}
@@ -308,19 +388,21 @@ func snapshot(bin string, arts []artifact) (map[string]string, error) {
 		if e.IsDir() {
 			return nil
 		}
-		file, err := identifier.OpenRegularNoFollow(filepath.Join(bin, name))
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, file); err != nil {
-			return err
-		}
-		sums[name] = fmt.Sprintf("%x", h.Sum(nil))
-		return nil
+		sums[name], err = fileDigest(filepath.Join(bin, name))
+		return err
 	})
 	return sums, err
+}
+
+func fileDigest(path string) (string, error) {
+	file, err := identifier.OpenRegularNoFollow(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, file)
+	return fmt.Sprintf("%x", h.Sum(nil)), err
 }
 
 const maxArtifact = 1 << 30
