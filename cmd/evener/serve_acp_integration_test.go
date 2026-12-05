@@ -149,12 +149,14 @@ const (
 	wirePeerExit = iota
 	wireFinalWriteFailure
 	wirePreDispatchWriteFailure
+	wireInterruptWriteFailure
 )
 
 func TestServeACPWireConversation(t *testing.T) {
 	t.Run("peer exit", func(t *testing.T) { testServeACPWireConversation(t, wirePeerExit) })
 	t.Run("final write failure", func(t *testing.T) { testServeACPWireConversation(t, wireFinalWriteFailure) })
 	t.Run("journal write failure before dispatch", func(t *testing.T) { testServeACPWireConversation(t, wirePreDispatchWriteFailure) })
+	t.Run("interrupt write failure", func(t *testing.T) { testServeACPWireConversation(t, wireInterruptWriteFailure) })
 }
 
 func testServeACPWireConversation(t *testing.T, mode int) {
@@ -397,7 +399,12 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	if _, err := os.Stat(filepath.Join(wd, "tool-marker")); !os.IsNotExist(err) {
 		t.Fatal("tool ran before permission")
 	}
-	if mode == wireFinalWriteFailure {
+	stop := func(c *appwire.Client, key string) (appwire.TurnInterruptResponse, error) {
+		var response appwire.TurnInterruptResponse
+		err := c.Request(ctx, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: ref, ExpectedInstanceID: entry.SessionID, ClientMutationID: key}, &response)
+		return response, err
+	}
+	if mode == wireFinalWriteFailure || mode == wireInterruptWriteFailure {
 		defer closeOwner()
 		pidBytes, err := os.ReadFile(filepath.Join(wd, "permission-peer-pid"))
 		if err != nil {
@@ -416,7 +423,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 			t.Fatalf("peer not running before settlement: %v", err)
 		}
 		// Both prompts have been admitted. An empty directory at the journal
-		// destination rejects the terminal rename without consuming disk space.
+		// destination rejects the next journal rename without consuming disk space.
 		dir, err := schema.SessionDir(state, entry.SessionID)
 		if err != nil {
 			t.Fatal(err)
@@ -428,19 +435,28 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if err := os.Mkdir(journal, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(wd, "resume-reads"), nil, 0600); err != nil {
-			t.Fatal(err)
+		if mode == wireInterruptWriteFailure {
+			_, err := stop(client, "stop-lost")
+			wire, ok := errors.AsType[appwire.WireError](err)
+			data, dataOK := appwire.DecodedErrorData(wire.Data)
+			if !ok || !dataOK || data.MutationOutcome != appwire.MutationOutcomeUnknown || data.RetryDisposition != appwire.RetryDispositionBlocked {
+				t.Fatalf("failed interrupt = %v, want blocked unknown outcome", err)
+			}
+		} else {
+			if err := os.WriteFile(filepath.Join(wd, "resume-reads"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := resolve("only-once-72"); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := resolve("only-once-72"); err != nil {
-			t.Fatal(err)
-		}
-		testwait.Until(t, "owner reports failed settlement", func() bool {
-			row := read()
-			return row.Status.Type == appwire.ThreadStatusSystemError && !row.Evener.Capabilities.Send
-		})
 		testwait.UntilSeen(t, "retired ACP child to be reaped while its owner is live", func() (bool, string) {
 			err := peer.Signal(syscall.Signal(0))
 			return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH), fmt.Sprintf("pid %d, signal 0: %v", pid, err)
+		})
+		testwait.Until(t, "owner reports failed settlement", func() bool {
+			row := read()
+			return row.Status.Type == appwire.ThreadStatusSystemError && !row.Evener.Capabilities.Send
 		})
 		if !savedFirstTurn() {
 			t.Fatal("completed turn and assistant text unavailable after child exit")
@@ -452,7 +468,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 			t.Fatal(err)
 		}
 		var receipts appwire.MutationStatusResponse
-		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"start-a", "run-tool", "never-sent"}}, &receipts); err != nil || !reflect.DeepEqual(receipts.Receipts, []appwire.MutationReceipt{again.Receipt}) {
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"start-a", "run-tool", "stop-lost", "never-sent"}}, &receipts); err != nil || !reflect.DeepEqual(receipts.Receipts, []appwire.MutationReceipt{again.Receipt}) {
 			t.Errorf("earlier receipt after storage failure = %+v, want %+v: %v", receipts.Receipts, again.Receipt, err)
 		}
 		_, err = prompt("run-tool", "permission")
@@ -475,11 +491,6 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		row := read()
 		return string(b) == "from-vendor" && len(row.Evener.PendingACPPermissions) == 0 && row.Evener.Capabilities.Send
 	})
-	stop := func(c *appwire.Client, key string) (appwire.TurnInterruptResponse, error) {
-		var response appwire.TurnInterruptResponse
-		err := c.Request(ctx, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: ref, ExpectedInstanceID: entry.SessionID, ClientMutationID: key}, &response)
-		return response, err
-	}
 	checkIdleStop := func() {
 		t.Helper()
 		_, err := stop(client, "idle-stop")

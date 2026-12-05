@@ -104,7 +104,7 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 	r, fresh, err := w.store.Begin(p.ClientMutationID, text, payload)
 	if err != nil {
 		if w.store.Fault() != nil {
-			w.retireLocked(p.ClientMutationID)
+			w.retireLocked("", p.ClientMutationID)
 		}
 		return out, acpAdmissionError(err)
 	}
@@ -184,10 +184,9 @@ func (w *acpWorker) receiptsExcept(failedTurn, failedMutation string) func([]str
 	}
 }
 
-// Admission cannot be proven once its journal or transcript write faults. The
-// prompt was never dispatched, but the owner must stop accepting work.
-func (w *acpWorker) retireLocked(failedMutation string) {
-	w.srv.SetClientMutationStatusFunc(w.receiptsExcept("", failedMutation))
+// Admission cannot be proven once its journal or transcript write faults.
+func (w *acpWorker) retireLocked(failedTurn, failedMutation string) {
+	w.srv.SetClientMutationStatusFunc(w.receiptsExcept(failedTurn, failedMutation))
 	if !w.dead {
 		w.wg.Go(func() { _ = w.child.Close() })
 	}
@@ -205,6 +204,9 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 	}
 	r, fresh, err := w.store.Interrupt(p.ClientMutationID, id)
 	if err != nil {
+		if !w.unavailableLocked() && w.store.Fault() != nil {
+			w.retireLocked(id, p.ClientMutationID)
+		}
 		return out, acpAdmissionError(err)
 	}
 	out.Receipt = r.MutationReceipt(w.id, p.ClientMutationID, !fresh)
