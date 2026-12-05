@@ -20,11 +20,14 @@ import (
 )
 
 type acpRun struct {
-	id      string
-	updates *acpUpdates
-	done    chan struct{}
-	stop    chan struct{}
+	id            string
+	updates       *acpUpdates
+	done          chan struct{}
+	stop          chan struct{}
+	harnessExited bool
 }
+
+const acpHarnessExited = "The harness exited. Saved history is available; start a new thread to continue."
 
 type acpWorker struct {
 	ctx             context.Context
@@ -163,6 +166,8 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 		}
 		w.dead = true
 		w.srv.SetACPHarnessFailure("The last turn's outcome is unknown. Check the workspace. Start a new thread to continue.")
+	} else if run.harnessExited {
+		w.srv.SetACPHarnessFailure(acpHarnessExited)
 	}
 	w.emit(events.New(events.ExecutionEndedData{TurnID: run.id, Status: acpWireTurnStatus(status)}))
 	w.active = nil
@@ -250,8 +255,13 @@ func (w *acpWorker) observeExit(child *acpclient.Session) {
 		<-child.Done()
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if !w.dead && w.active == nil && w.ctx.Err() == nil {
-			w.srv.SetACPHarnessFailure("The harness exited. Saved history is available; start a new thread to continue.")
+		if !w.dead && w.ctx.Err() == nil {
+			if w.active == nil {
+				w.srv.SetACPHarnessFailure(acpHarnessExited)
+			} else {
+				// Settlement publishes the exit after recording the turn's outcome.
+				w.active.harnessExited = true
+			}
 		}
 		w.dead = true
 	})
