@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 
 let sharePrefix = "share-"
 let shareFilesDirName = "share-files"
-let maxPendingShares = 10
 // Mirrors MAX_ATTACHMENTS, MAX_IMAGE_SOURCE_BYTES, MAX_FILE_BYTES and
 // MAX_TOTAL_FILE_BYTES in @evener/appwire-client. A dropped file is the
 // user's work, so an over-limit share fails whole rather than silently
@@ -28,40 +27,6 @@ func removeShareArtifacts(in container: URL, id: String) {
 	let manager = FileManager.default
 	try? manager.removeItem(at: container.appendingPathComponent("\(sharePrefix)\(id).json"))
 	try? manager.removeItem(at: shareFilesDirectory(in: container, id: id))
-}
-
-/// Keeps the app group small: a share older than the newest maxPendingShares
-/// is dropped, along with its files, so a share left behind by a crash cannot
-/// collect forever. Directories with no JSON are crash leftovers and go too.
-/// This runs off the main actor, so it is a free function rather than a
-/// method.
-func prunePendingShares(in container: URL) throws {
-	let manager = FileManager.default
-	let entries = try manager.contentsOfDirectory(
-		at: container,
-		includingPropertiesForKeys: [.creationDateKey]
-	).filter { $0.lastPathComponent.hasPrefix(sharePrefix) && $0.pathExtension == "json" }
-	// Read each date once, then sort, rather than a filesystem read per
-	// comparison.
-	let dated = entries.map { file in
-		((try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast, file)
-	}.sorted(by: { $0.0 < $1.0 })
-	let kept = Set(dated.suffix(maxPendingShares).map { shareID(from: $0.1) })
-	for (_, stale) in dated.dropLast(maxPendingShares) {
-		try? manager.removeItem(at: stale)
-		try? manager.removeItem(at: shareFilesDirectory(in: container, id: shareID(from: stale)))
-	}
-	let filesRoot = container.appendingPathComponent(shareFilesDirName, isDirectory: true)
-	if let directories = try? manager.contentsOfDirectory(at: filesRoot, includingPropertiesForKeys: nil) {
-		for directory in directories where !kept.contains(directory.lastPathComponent) {
-			try? manager.removeItem(at: directory)
-		}
-	}
-}
-
-/// The share id a share-<id>.json file names.
-private func shareID(from file: URL) -> String {
-	String(file.deletingPathExtension().lastPathComponent.dropFirst(sharePrefix.count))
 }
 
 /// What went wrong while collecting one provider's file. The view reports a
@@ -451,9 +416,8 @@ func loadText(_ provider: NSItemProvider, _ type: String) async throws -> String
 	throw ShareFailure.unreadable
 }
 
-/// Collects every shared item into `container`, writes `share-<id>.json`
-/// atomically, and prunes older pending shares. Any collection or write
-/// failure rolls back the share's own artifacts before rethrowing.
+/// Collects every shared item into `container` and writes `share-<id>.json`
+/// atomically. Collection and write failures roll back this share's artifacts.
 func stageShare(
 	items: [NSExtensionItem],
 	in container: URL,
@@ -485,13 +449,8 @@ func stageShare(
 	}
 	do {
 		let data = try JSONSerialization.data(withJSONObject: payload)
-		// The write and the prune are file work the share sheet does not
-		// need to wait for on the main thread.
 		try await Task.detached(priority: .userInitiated) {
 			try data.write(to: file, options: .atomic)
-			// The share is saved once the atomic write lands. Pruning older
-			// shares is best-effort: a failure here must not delete it.
-			try? prunePendingShares(in: container)
 		}.value
 	} catch {
 		removeShareArtifacts(in: container, id: id)

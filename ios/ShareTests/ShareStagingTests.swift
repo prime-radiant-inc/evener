@@ -217,44 +217,6 @@ final class ShareStagingTests: XCTestCase {
 		XCTAssertFalse(fileExists("share-files/too-large"))
 	}
 
-	// MARK: - Pruning
-
-	func testPrunesOldestSharesAndOrphanDirectories() async throws {
-		let manager = FileManager.default
-		for index in 0..<maxPendingShares + 1 {
-			let id = String(format: "old-%02d", index)
-			let json = container.appendingPathComponent("share-\(id).json")
-			try Data("{\"id\":\"\(id)\"}".utf8).write(to: json)
-			let created = Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 60)
-			try manager.setAttributes([.creationDate: created], ofItemAtPath: json.path)
-			try manager.createDirectory(
-				at: container.appendingPathComponent("share-files/\(id)"),
-				withIntermediateDirectories: true
-			)
-		}
-		try manager.createDirectory(
-			at: container.appendingPathComponent("share-files/orphan-crash"),
-			withIntermediateDirectories: true
-		)
-
-		let textProvider = NSItemProvider(object: "prune me" as NSString)
-		let item = NSExtensionItem()
-		item.attachments = [textProvider]
-		_ = try await stageShare(items: [item], in: container, id: "newest-share")
-
-		let remaining = try manager.contentsOfDirectory(atPath: container.path)
-			.filter { $0.hasPrefix(sharePrefix) && ($0 as NSString).pathExtension == "json" }
-		XCTAssertEqual(remaining.count, maxPendingShares)
-		for index in 0..<maxPendingShares + 1 {
-			let id = String(format: "old-%02d", index)
-			let pruned = index < 2
-			XCTAssertEqual(fileExists("share-\(id).json"), !pruned, "share-\(id).json")
-			XCTAssertEqual(fileExists("share-files/\(id)"), !pruned, "share-files/\(id)")
-		}
-		XCTAssertTrue(fileExists("share-newest-share.json"))
-		XCTAssertFalse(fileExists("share-files/orphan-crash"))
-	}
-
 	// MARK: - Fixtures
 
 	@discardableResult

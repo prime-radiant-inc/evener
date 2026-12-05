@@ -61,6 +61,20 @@ struct ShareHandoffTests {
         #expect(try shares.inbox?.pending().map(\.id) == [share.id])
 
         app.router.present(.sharedItems)
+        let backup = group.appending(path: "draft-backup")
+        try FileManager.default.moveItem(at: draftDirectory, to: backup)
+        try Data().write(to: draftDirectory)
+        await #expect(throws: (any Error).self) {
+            try await shares.place(share, ref: nil, on: hub, in: app)
+        }
+        let inbox = try #require(shares.inbox)
+        #expect(try inbox.pending().map(\.id) == [share.id])
+        let file = try #require(share.files?.first)
+        #expect(try inbox.bytes(of: file, in: share) == bytes)
+        #expect(hub.launch.prompt == original)
+        #expect(hub.launch.stagedAttachments.isEmpty)
+        try FileManager.default.removeItem(at: draftDirectory)
+        try FileManager.default.moveItem(at: backup, to: draftDirectory)
         try await shares.place(share, ref: nil, on: hub, in: app)
 
         let reopened = LaunchStore(session: hub.session, persistence: FilePersistence(directory: draftDirectory))
@@ -70,5 +84,26 @@ struct ShareHandoffTests {
         #expect(app.router.sheet == .newSession)
         let reopenedInbox = try #require(SharedItems(group: group).inbox)
         #expect(try reopenedInbox.pending().isEmpty)
+    }
+
+    @Test func publishingMoreSharesRetainsEveryPendingItem() async throws {
+        let group = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: group, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: group) }
+        let inbox = try #require(SharedItems(group: group).inbox)
+
+        for index in 0..<12 {
+            let item = NSExtensionItem()
+            item.attachments = [NSItemProvider(object: "item \(index)" as NSString)]
+            try await ShareRequest(items: [item]).publish(to: group)
+        }
+        await #expect(throws: ShareFailure.empty) {
+            try await ShareRequest(items: []).publish(to: group)
+        }
+
+        let shares = try inbox.pending()
+        #expect(Set(shares.map(\.text)) == Set((0..<12).map { "item \($0)" }))
+        let folders = try FileManager.default.contentsOfDirectory(atPath: inbox.directory.path)
+        #expect(Set(folders) == Set(shares.map { $0.id.uuidString }))
     }
 }
