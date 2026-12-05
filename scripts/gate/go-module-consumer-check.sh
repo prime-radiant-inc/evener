@@ -4,8 +4,9 @@
 # workspace.
 #
 # The check builds a scratch consumer whose go.mod requires just the module
-# under test, plus a directory replace for every workspace module, and then
-# runs the documented readonly probe:
+# under test, plus a directory replace for every workspace module and every
+# versioned replace the module itself declares against another repository,
+# and then runs the documented readonly probe:
 #
 #   GOWORK=off GOFLAGS= GOPROXY=off go list -mod=readonly -deps <packages>
 #
@@ -202,6 +203,54 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 		edit_args+=(-replace="${paths[$r]}@v0.0.0=${dirs[$r]}")
 		r=$((r + 1))
 	done
+	# A replace the module itself declares against another repository (a
+	# pinned fork) never propagates to a consumer: Go applies replaces only in
+	# the main module, so without these lines the offline probe judges the
+	# module cache instead of the requirement — the replaced requirement
+	# resolves at its upstream version, which `go mod download all` under the
+	# same replaces never fetched. Directory replaces stay out (the consumer
+	# already replaces every workspace module, and a relative path would not
+	# resolve from the scratch directory), as does a replace onto a workspace
+	# module. Tool-managed go.mod files carry single-line replaces; a block
+	# form is not parsed and fails the probe loudly rather than silently.
+	while IFS='|' read -r old oldver new newver; do
+		[ -n "$newver" ] || continue
+		case "$new" in
+		./* | ../*) continue ;;
+		esac
+		skip=0
+		w=0
+		while [ "$w" -lt "${#paths[@]}" ]; do
+			if [ "$new" = "${paths[$w]}" ]; then
+				skip=1
+				break
+			fi
+			w=$((w + 1))
+		done
+		if [ "$skip" -ne 0 ]; then
+			continue
+		fi
+		if [ -n "$oldver" ]; then
+			old="$old@$oldver"
+		fi
+		edit_args+=(-replace="$old=$new@$newver")
+	done < <(awk '
+		/^replace[ \t]/ {
+			sub(/#.*/, "")
+			line = $0
+			sub(/^replace[ \t]+/, "", line)
+			if (line ~ /^\(/) next
+			n = split(line, tok, /[ \t]+/)
+			arrow = 0
+			for (i = 1; i <= n; i++) if (tok[i] == "=>") { arrow = i; break }
+			if (!arrow) next
+			old = tok[1]
+			oldver = (arrow > 2) ? tok[2] : ""
+			new = tok[arrow + 1]
+			newver = (arrow + 2 <= n) ? tok[arrow + 2] : ""
+			print old "|" oldver "|" new "|" newver
+		}
+	' "$dir/go.mod")
 	(
 		cd "$consumer" || exit 2
 		GOWORK=off GOFLAGS= go mod edit "${edit_args[@]}"
