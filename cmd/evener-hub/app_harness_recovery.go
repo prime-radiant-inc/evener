@@ -4,18 +4,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpinstall"
 )
 
-// Hashes are expensive. Polls share one recovery inspection of each published
-// directory. Explicit actions always verify the current files before using them.
+// Polls share byte verification until publication identity or file presence
+// changes. Explicit actions always verify the current bytes before use.
 type harnessInspection struct {
 	dir               os.FileInfo
 	privateExecutable bool
 	pending, damaged  bool
 	component         string
+	present, scanning bool
+	nextScan          time.Time
 }
 
 func (h *harnessAdmin) recovery(root string, privateExecutable bool, r *appwire.HarnessEntry) {
@@ -40,6 +43,9 @@ func (h *harnessAdmin) recovery(root string, privateExecutable bool, r *appwire.
 		}
 		i = &harnessInspection{dir: dir, privateExecutable: privateExecutable, pending: true}
 		h.inspections[r.ID] = i
+	}
+	if !i.scanning && !time.Now().Before(i.nextScan) {
+		i.scanning = true
 		go h.inspect(root, r.ID, i)
 	}
 	r.Inspecting = i.pending
@@ -50,6 +56,22 @@ func (h *harnessAdmin) recovery(root string, privateExecutable bool, r *appwire.
 func (h *harnessAdmin) inspect(root, id string, i *harnessInspection) (bool, error) {
 	h.hashMu.Lock()
 	defer h.hashMu.Unlock()
+	present := acpinstall.RecordedFilesPresent(root, id)
+	if i != nil {
+		h.mu.Lock()
+		defer func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			i.scanning = false
+			i.nextScan = time.Now().Add(5 * time.Second)
+		}()
+		if !i.pending && i.present == present {
+			h.mu.Unlock()
+			return false, nil
+		}
+		i.pending = true
+		h.mu.Unlock()
+	}
 	ok, err := acpinstall.Inspect(root, id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -57,6 +79,7 @@ func (h *harnessAdmin) inspect(root, id string, i *harnessInspection) (bool, err
 		i = h.inspections[id]
 	}
 	if i != nil {
+		i.present = present
 		i.pending = false
 		i.damaged = err != nil
 		i.component = acpinstall.RepairComponent(err)

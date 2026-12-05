@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpinstall"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -61,7 +64,7 @@ func managedOpenCode(t *testing.T) (*harnessAdmin, string, func() appwire.Harnes
 	}
 	h := new(harnessAdmin)
 	h.cfg.LaunchConfigRoot = t.TempDir()
-	row := openCodeRow(t, h)
+	row := harnessRow(t, h, "opencode")
 	testwait.Until(t, "initial inspection", func() bool { return !row().Inspecting })
 	if e := row(); !e.Installed || e.RepairRequired {
 		t.Fatalf("fixture failed inspection: %+v", e)
@@ -69,7 +72,7 @@ func managedOpenCode(t *testing.T) (*harnessAdmin, string, func() appwire.Harnes
 	return h, bin, row
 }
 
-func openCodeRow(t *testing.T, h *harnessAdmin) func() appwire.HarnessEntry {
+func harnessRow(t *testing.T, h *harnessAdmin, id string) func() appwire.HarnessEntry {
 	return func() appwire.HarnessEntry {
 		t.Helper()
 		result, err := h.list(t.Context(), appwire.EmptyParams{})
@@ -77,13 +80,131 @@ func openCodeRow(t *testing.T, h *harnessAdmin) func() appwire.HarnessEntry {
 			t.Fatal(err)
 		}
 		for _, e := range result.Entries {
-			if e.ID == "opencode" {
+			if e.ID == id {
 				return e
 			}
 		}
 		t.Fatal("missing built-in")
 		return appwire.HarnessEntry{}
 	}
+}
+
+func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
+	acpTestHost(t)
+	t.Setenv("PATH", t.TempDir())
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "harnesses", "pi")
+	const main = "node_modules/pi-acp/dist/index.js"
+	entrypoint := filepath.Join(dir, "bin", main)
+	if err := os.MkdirAll(filepath.Dir(entrypoint), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pins := map[string][2]string{
+		"darwin/amd64": {"adb918b845625f184d8bea408d55eacaf21aa87238793c0f5b4f3b9737bce62b", "8a677b0219178efd6eb0e475457c4afb452b521a92f6e67845a73bd85727f2a8"},
+		"darwin/arm64": {"d5f70e3c0cf7398eac239fd0261ee074d98b7ba7f6b43fe3617f052ed5b79d06", "23b25245dcfb9af7262f8ff142e9e2e0af025368117329e7a7458a51e5922f53"},
+		"linux/amd64":  {"494e498f47d74d21f40b3386f6a5e921a3d49531a169cab55bbdaca0ea1fe25a", "1084aa36196bba4c3a5e69a1ee388a6e4ff729dad09445fbcd434b28fe3c24af"},
+		"linux/arm64":  {"042d20ae885ee4f3b102815f3280b962c377b2e9fb44de4037908cc530eae4d4", "5ced2d48d1d7198739b7f86804de0171aefb6823b684b12341d3321afc3cb0b2"},
+	}[runtime.GOOS+"/"+runtime.GOARCH]
+	if pins[0] == "" {
+		t.Skip("no managed Pi distribution")
+	}
+	receipt := map[string]string{"@pi-acp": "c80baacb62975ab906a92063246eddfcfaa15d7b6bf7fe235a1ec40c8f3f709e", "@pi": pins[0], "@node": pins[1]}
+	for _, name := range []string{"pi-acp", "pi", "node", main} {
+		if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		receipt[name] = fmt.Sprintf("%x", sha256.Sum256([]byte(name)))
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "receipt.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		row := harnessRow(t, new(harnessAdmin), "pi")
+		settled := func() appwire.HarnessEntry {
+			t.Helper()
+			time.Sleep(10 * time.Second)
+			row()
+			synctest.Wait()
+			return row()
+		}
+		if e := settled(); !e.Installed || e.RepairRequired {
+			t.Fatalf("initial publication: %+v", e)
+		}
+		parent := filepath.Dir(entrypoint)
+		st, err := os.Stat(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(entrypoint); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(parent, st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if e := settled(); !e.RepairRequired || e.RepairComponent != "pi-acp" {
+			t.Fatalf("missing nested runtime: %+v", e)
+		}
+		if err := os.WriteFile(entrypoint, []byte(main), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(parent, st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if e := settled(); !e.Installed || e.RepairRequired || e.RepairComponent != "" {
+			t.Fatalf("repaired publication: %+v", e)
+		}
+	})
+}
+
+func BenchmarkManagedPiInventory(b *testing.B) {
+	if os.Getenv("EVENER_ACP_INSTALL_E2E") != "1" {
+		b.Skip("requires real release downloads")
+	}
+	b.Setenv("XDG_STATE_HOME", b.TempDir())
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := acpinstall.Install(b.Context(), root, "pi"); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("background_presence", func(b *testing.B) {
+		for b.Loop() {
+			if !acpinstall.RecordedFilesPresent(root, "pi") {
+				b.Fatal("incomplete installation")
+			}
+		}
+	})
+	h := new(harnessAdmin)
+	poll := func() bool {
+		rows, err := h.list(b.Context(), appwire.EmptyParams{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, row := range rows.Entries {
+			if row.ID == "pi" {
+				if !row.Installed || row.RepairRequired {
+					b.Fatal("unhealthy installation")
+				}
+				return !row.Inspecting
+			}
+		}
+		b.Fatal("missing Pi inventory")
+		return false
+	}
+	testwait.Until(b, "initial Pi verification", poll)
+	b.Run("settled_list", func(b *testing.B) {
+		for b.Loop() {
+			poll()
+		}
+	})
 }
 
 func TestHarnessMissingExecutableDisallowsInstall(t *testing.T) {
@@ -149,7 +270,7 @@ func TestHarnessInspectionRecoversWithoutExecutingDamagedComponent(t *testing.T)
 		t.Fatal(err)
 	}
 	h := new(harnessAdmin)
-	row := openCodeRow(t, h)
+	row := harnessRow(t, h, "opencode")
 	h.hashMu.Lock()
 	first := row()
 	h.hashMu.Unlock()
