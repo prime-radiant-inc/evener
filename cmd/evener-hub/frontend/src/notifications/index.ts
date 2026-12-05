@@ -33,6 +33,11 @@ let rebaselinePending = false;
 // initial connect is distinguished from a reconnect.
 let sawReady = false;
 let prevNavigationAttention: Map<string, AttentionEntry> | null = null;
+// Refs whose awaitingAnswer wait is currently paused behind a background wake
+// running as "working". Returning to the same reply wait (without a new
+// failure, approval, or structured ask) suppresses a repeat alert, while any
+// new approval, failure, or question during the wake alerts normally.
+const heldAwaitingAnswer = new Set<string>();
 const subscriptions: Array<() => void> = [];
 
 function currentSummary() {
@@ -72,19 +77,24 @@ function onNavigationAttention(): void {
   const next = rebaselinePending
     ? (snapshotBaseline(state) ?? new Map(prevNavigationAttention))
     : new Map(prevNavigationAttention);
+  if (rebaselinePending) heldAwaitingAnswer.clear();
+  const suppressedRefs = new Set<string>();
   for (const changed of state.attention.changed) {
     const level = changed.level === "error" || changed.level === "needs_you" ? changed.level : null;
     if (!level) {
-      // A background wake runs as working while the same awaitingAnswer pause
-      // stays open. Keep the prior awaitingAnswer baseline so returning on a
-      // quiet yield does not re-alert; clearing awaitingAnswer drops it.
-      if (changed.awaitingAnswer === true && next.get(changed.threadId)?.awaitingAnswer === true) {
-        continue;
+      if (
+        changed.awaitingAnswer === true &&
+        (prevNavigationAttention?.get(changed.threadId)?.awaitingAnswer === true ||
+          heldAwaitingAnswer.has(changed.threadId))
+      ) {
+        heldAwaitingAnswer.add(changed.threadId);
+      } else {
+        heldAwaitingAnswer.delete(changed.threadId);
       }
       next.delete(changed.threadId);
       continue;
     }
-    next.set(changed.threadId, {
+    const entry: AttentionEntry = {
       ref: changed.threadId,
       title: changed.title,
       level,
@@ -92,7 +102,16 @@ function onNavigationAttention(): void {
       approvalPending: changed.approvalPending === true,
       needsResponse: changed.needsResponse === true,
       awaitingAnswer: changed.awaitingAnswer === true,
-    });
+    };
+    const returningToHeldWait =
+      heldAwaitingAnswer.has(changed.threadId) &&
+      level === "needs_you" &&
+      entry.awaitingAnswer &&
+      !entry.approvalPending &&
+      !entry.askPending;
+    heldAwaitingAnswer.delete(changed.threadId);
+    if (returningToHeldWait) suppressedRefs.add(changed.threadId);
+    next.set(changed.threadId, entry);
   }
   if (prevNavigationAttention === null) {
     prevNavigationAttention = next;
@@ -108,7 +127,9 @@ function onNavigationAttention(): void {
     return;
   }
   const { notifications, notificationsLoudScope } = prefsStore.getState();
-  const alerts = detectFires(prevNavigationAttention, next, notificationsLoudScope);
+  const alerts = detectFires(prevNavigationAttention, next, notificationsLoudScope).filter(
+    (entry) => !suppressedRefs.has(entry.ref),
+  );
   prevNavigationAttention = next;
   if (alerts.length === 0 || document.hasFocus?.() || !isLeader()) return;
   for (const entry of alerts) {
@@ -139,7 +160,10 @@ export function initNotifications(): void {
     navigationStore.subscribe((state, prev) => {
       if (state.attention !== prev.attention) onNavigationAttention();
       if (state.resources !== prev.resources) applyTitleNow();
-      if (prev.mode === "v3" && state.mode !== "v3") prevNavigationAttention = null;
+      if (prev.mode === "v3" && state.mode !== "v3") {
+        prevNavigationAttention = null;
+        heldAwaitingAnswer.clear();
+      }
     }),
   );
 
@@ -187,5 +211,6 @@ export function resetNotificationsForTests(): void {
   rebaselinePending = false;
   sawReady = false;
   prevNavigationAttention = null;
+  heldAwaitingAnswer.clear();
   resetNavigationStoreForTests();
 }

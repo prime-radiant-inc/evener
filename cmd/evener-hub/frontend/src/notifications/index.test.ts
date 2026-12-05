@@ -943,5 +943,81 @@ describe("reconnect re-baselines silently", () => {
     });
     await tick();
     expect(fires()).toEqual({ os: 2, sound: 2 });
+
+    // A background wake that requests sandbox approval MUST alert immediately.
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "working",
+            awaitingAnswer: true,
+            prevLevel: "needs_you",
+          },
+        ],
+        summary: { needsYou: 0, error: 0, working: 1 },
+      },
+    });
+    await tick();
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "needs_you",
+            approvalPending: true,
+            awaitingAnswer: true,
+            prevLevel: "working",
+          },
+        ],
+        summary: { needsYou: 1, error: 0, working: 0 },
+      },
+    });
+    await tick();
+    expect(fires()).toEqual({ os: 3, sound: 3 });
+
+    // After approval resolves back to working, a terminal failure MUST alert.
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "working",
+            approvalPending: false,
+            awaitingAnswer: true,
+            prevLevel: "needs_you",
+          },
+        ],
+        summary: { needsYou: 0, error: 0, working: 1 },
+      },
+    });
+    await tick();
+    fake.emitNotification({
+      method: "evener/attention/changed",
+      params: {
+        changed: [
+          {
+            threadId: "local:a",
+            title: "local:a",
+            project: "",
+            level: "error",
+            awaitingAnswer: true,
+            prevLevel: "working",
+          },
+        ],
+        summary: { needsYou: 0, error: 1, working: 0 },
+      },
+    });
+    await tick();
+    expect(fires()).toEqual({ os: 4, sound: 4 });
   });
 });
