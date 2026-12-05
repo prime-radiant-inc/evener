@@ -3360,7 +3360,7 @@ func (s *Session) acceptCommunicateTerminalAs(ctx context.Context, message, repl
 	// A Stop hook blocked an earlier send_and_end_turn this turn; if the model
 	// then decides to stop for its partner, the awaiting call replaces that
 	// unaccepted blocked draft (and bypasses Stop hooks below).
-	if s.comm.hasAccepted() && !(awaitAnswer && s.comm.phase == commBoundaryStopBlocked) {
+	if s.comm.hasAccepted() && (!awaitAnswer || s.comm.phase != commBoundaryStopBlocked) {
 		s.comm.roundVisible = true
 		s.mu.Unlock()
 		return false
@@ -4191,9 +4191,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 	}
 	t.Authorship = s.roundTranscriptAuthorship()
 	if !quietYield && !quietCompanion {
-		if origin := s.executionAwaitingAnswerOrigin(); origin != "" {
-			t.AnswerToTurnIDs = []string{origin}
-		}
+		t.AnswerToTurnIDs = s.executionAwaitingAnswerLinks()
 	}
 	if acceptedReply {
 		t.CausalKnown, t.Causal = true, s.activeCausalProvenance()

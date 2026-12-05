@@ -397,61 +397,16 @@ func pairToolResults(entries []transcript.Entry) map[toolCallPosition]pairedTool
 	return results
 }
 
-// legacyCommunicateResult holds the fields older communicate tool results
-// carried in Content before typed ToolState existed.
-type legacyCommunicateResult struct {
-	Accepted    *bool  `json:"accepted"`
-	AwaitAnswer *bool  `json:"await_answer"`
-	EndTurn     *bool  `json:"end_turn"`
-	Next        string `json:"next"`
-	Quiet       *bool  `json:"quiet"`
-}
-
-func decodeLegacyCommunicateResult(content any) (legacyCommunicateResult, bool) {
-	var raw []byte
-	switch c := content.(type) {
-	case string:
-		raw = []byte(c)
-	case json.RawMessage:
-		raw = c
-	case map[string]any:
-		// Object content unmarshals into a map on transcript reload.
-		raw, _ = json.Marshal(c)
-	}
-	var legacy legacyCommunicateResult
-	if json.Unmarshal(raw, &legacy) != nil {
-		return legacyCommunicateResult{}, false
-	}
-	return legacy, true
-}
-
 // communicateResultAwaitsAnswer reports whether paired is an accepted
-// send_and_await_answer result. Such a reply ends the turn while leaving the
-// work unfinished pending the human partner's answer.
+// send_and_await_answer result. send_and_await_answer always persists typed
+// ToolState, so no legacy Content fallback is needed.
 func communicateResultAwaitsAnswer(paired pairedToolResult) bool {
 	result := paired.result
 	if result == nil || result.IsError {
 		return false
 	}
-	if state, ok := schema.DecodeCommunicateToolState(result.ToolState); ok {
-		if state.Accepted != nil && !*state.Accepted {
-			return false
-		}
-		if state.IsAwaitAnswer() {
-			return true
-		}
-		if state.Accepted != nil || state.EndTurn != nil || state.Quiet != nil {
-			return false
-		}
-	}
-	legacy, ok := decodeLegacyCommunicateResult(result.Content)
-	if !ok || (legacy.Accepted != nil && !*legacy.Accepted) {
-		return false
-	}
-	if legacy.AwaitAnswer != nil && *legacy.AwaitAnswer {
-		return true
-	}
-	return strings.TrimSpace(legacy.Next) == schema.CommunicateNextSendAndAwaitAnswer
+	state, ok := schema.DecodeCommunicateToolState(result.ToolState)
+	return ok && (state.Accepted == nil || *state.Accepted) && state.IsAwaitAnswer()
 }
 
 // communicateResultEndTurn reports a visible reply's recorded end_turn. A
@@ -475,8 +430,23 @@ func communicateResultEndTurn(paired pairedToolResult) (endTurn *bool, recorded 
 		recorded = state.Accepted != nil || state.EndTurn != nil || state.Quiet != nil
 	}
 	// Older results carried their verdict in Content, not ToolState.
-	legacy, ok := decodeLegacyCommunicateResult(result.Content)
-	if !ok {
+	var raw []byte
+	switch content := result.Content.(type) {
+	case string:
+		raw = []byte(content)
+	case json.RawMessage:
+		raw = content
+	case map[string]any:
+		// Object content unmarshals into a map on transcript reload.
+		raw, _ = json.Marshal(content)
+	}
+	var legacy struct {
+		Accepted *bool  `json:"accepted"`
+		EndTurn  *bool  `json:"end_turn"`
+		Next     string `json:"next"`
+		Quiet    *bool  `json:"quiet"`
+	}
+	if json.Unmarshal(raw, &legacy) != nil {
 		return nil, recorded
 	}
 	if legacy.Quiet != nil && *legacy.Quiet {

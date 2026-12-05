@@ -1404,14 +1404,7 @@ func kindedSteeringTurn(text, kind, owningTurnID string) schema.Turn {
 // supplied turn id because client steering arriving during that notification
 // turn is grouped by the same durable owner.
 func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID string) error {
-	return s.appendSteeringTurnDurablyWithAnswerLinks(text, kind, owningTurnID, nil)
-}
-
-func (s *Session) appendSteeringTurnDurablyWithAnswerLinks(text, kind, owningTurnID string, answerToTurnIDs []string) error {
 	t := kindedSteeringTurn(text, kind, owningTurnID)
-	if len(answerToTurnIDs) > 0 {
-		t.AnswerToTurnIDs = append([]string(nil), answerToTurnIDs...)
-	}
 	err := s.appendTurnAfterTranscriptWrite(
 		t,
 		func() error { return s.writeTranscriptSyncedLocked(t) },

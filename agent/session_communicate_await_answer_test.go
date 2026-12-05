@@ -980,224 +980,196 @@ func TestAwaitAnswerRetiredEndTurnErrorOmitsAwaitAnswerWhenUnavailable(t *testin
 	}
 }
 
-func TestAwaitAnswerRestorePreservesStopBlockedQuietWake(t *testing.T) {
+func closeAndRestoreSession(t *testing.T, s *Session, dir string) *Session {
+	t.Helper()
+	meta := s.Meta()
+	s.Close()
+	return restoreAskSession(t, meta, dir)
+}
+
+func requireAwaitState(t *testing.T, s *Session, wantAwaiting bool, label string) {
+	t.Helper()
+	if wantAwaiting {
+		requireAwaiting(t, s)
+		return
+	}
+	if s.AwaitingAnswer() || s.State() != SessionIdle {
+		t.Fatalf("%s: awaiting=%v state=%q, want cleared and idle", label, s.AwaitingAnswer(), s.State())
+	}
+}
+
+func TestAwaitAnswerRestoreBoundaries(t *testing.T) {
 	t.Parallel()
-	t.Run("stop blocked then quiet yield preserves wait on restore", func(t *testing.T) {
-		t.Parallel()
-		s, dir := newAskStateSession(t,
-			awaitAnswerCall("await"),
-			func(llm.Request) llm.Response {
-				return agenttest.ToolCallResponse(rawCommunicateCall("blocked", `{"message":"draft reply","next":"send_and_end_turn"}`))
+	cases := []struct {
+		name         string
+		steps        []func(llm.Request) llm.Response
+		setup        func(t *testing.T, s *Session)
+		run          func(t *testing.T, s *Session)
+		wantAwaiting bool
+	}{
+		{
+			name: "stop blocked then quiet yield preserves wait",
+			steps: []func(llm.Request) llm.Response{
+				awaitAnswerCall("await"),
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(rawCommunicateCall("blocked", `{"message":"draft reply","next":"send_and_end_turn"}`))
+				},
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("quiet", `{"message":"still waiting on partner","next":"log_quietly_and_end_turn"}`)
+				},
 			},
-			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet", `{"message":"still waiting on partner","next":"log_quietly_and_end_turn"}`)
+			setup: func(t *testing.T, s *Session) {
+				var stops atomic.Int32
+				installCommunicateStopHook(s, func() string {
+					if stops.Add(1) == 1 {
+						return `{"decision":"block","reason":"do not finish yet"}`
+					}
+					return `{}`
+				})
 			},
-		)
-		var stops atomic.Int32
-		installCommunicateStopHook(s, func() string {
-			if stops.Add(1) == 1 {
-				return `{"decision":"block","reason":"do not finish yet"}`
+			run: func(t *testing.T, s *Session) {
+				enqueueCompletedJobNotification(t, s, "job-stop-blocked")
+				if _, err := s.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+					t.Fatalf("notification wake: %v", err)
+				}
+			},
+			wantAwaiting: true,
+		},
+		{
+			name: "stop approved end_turn clears wait",
+			steps: []func(llm.Request) llm.Response{
+				awaitAnswerCall("await"),
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(rawCommunicateCall("approved", `{"message":"all done","next":"send_and_end_turn"}`))
+				},
+			},
+			setup: func(t *testing.T, s *Session) {
+				installCommunicateStopHook(s, func() string { return `{}` })
+			},
+			run: func(t *testing.T, s *Session) {
+				enqueueCompletedJobNotification(t, s, "job-stop-approved")
+				if _, err := s.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+					t.Fatalf("notification wake: %v", err)
+				}
+			},
+			wantAwaiting: false,
+		},
+		{
+			name: "goal continuation yielding quietly keeps wait cleared",
+			steps: []func(llm.Request) llm.Response{
+				awaitAnswerCall("await"),
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("quiet-goal", `{"message":"waiting on migration job","next":"log_quietly_and_end_turn"}`)
+				},
+			},
+			setup: func(t *testing.T, s *Session) {
+				wireKickAndNotify(s)
+				seedRunningBackgroundJob(t, s, "job-migration")
+				seedProgressWatch(t, s, "job-migration")
+			},
+			run: func(t *testing.T, s *Session) {
+				ctx := tripwireCtx(t)
+				if _, err := s.SetGoal(ctx, "finish the migration"); err != nil {
+					t.Fatalf("SetGoal: %v", err)
+				}
+				if _, err := s.ProcessInputKind(ctx, "continue migration", nil, EntryContinuation); err != nil {
+					t.Fatalf("goal continuation: %v", err)
+				}
+			},
+			wantAwaiting: false,
+		},
+		{
+			name: "newer send_and_await_answer after goal continuation restores awaiting",
+			steps: []func(llm.Request) llm.Response{
+				awaitAnswerCall("await-old"),
+				awaitAnswerCall("await-new"),
+			},
+			run: func(t *testing.T, s *Session) {
+				ctx := tripwireCtx(t)
+				if _, err := s.SetGoal(ctx, "finish the migration"); err != nil {
+					t.Fatalf("SetGoal: %v", err)
+				}
+				if _, err := s.ProcessInputKind(ctx, "continue migration", nil, EntryContinuation); err != nil {
+					t.Fatalf("goal continuation: %v", err)
+				}
+			},
+			wantAwaiting: true,
+		},
+		{
+			name: "human-note tool-free ack preserves wait",
+			steps: []func(llm.Request) llm.Response{
+				awaitAnswerCall("await"),
+				func(llm.Request) llm.Response { return bareTextResponse("noted", llm.FinishReasonStop) },
+			},
+			run: func(t *testing.T, s *Session) {
+				if _, err := s.SetHumanNote("note-ack-1", "remember to check indexes too"); err != nil {
+					t.Fatalf("SetHumanNote: %v", err)
+				}
+				if _, ran, err := s.ProcessPendingUserInput(tripwireCtx(t), nil); err != nil || !ran {
+					t.Fatalf("ProcessPendingUserInput(human note) ran=%v err=%v", ran, err)
+				}
+			},
+			wantAwaiting: true,
+		},
+		{
+			name: "human-note explicit send_and_end_turn clears wait",
+			steps: []func(llm.Request) llm.Response{
+				awaitAnswerCall("await"),
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(rawCommunicateCall("finish", `{"message":"done after note","next":"send_and_end_turn"}`))
+				},
+			},
+			run: func(t *testing.T, s *Session) {
+				if _, err := s.SetHumanNote("note-ack-2", "use postgres; ship it"); err != nil {
+					t.Fatalf("SetHumanNote: %v", err)
+				}
+				if _, ran, err := s.ProcessPendingUserInput(tripwireCtx(t), nil); err != nil || !ran {
+					t.Fatalf("ProcessPendingUserInput(explicit end_turn) ran=%v err=%v", ran, err)
+				}
+			},
+			wantAwaiting: false,
+		},
+		{
+			name: "human-note quiet yield allowed without background work",
+			steps: []func(llm.Request) llm.Response{
+				awaitAnswerCall("await"),
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("quiet-note-ack", `{"message":"noted whiteboard update; still waiting on partner","next":"log_quietly_and_end_turn"}`)
+				},
+			},
+			run: func(t *testing.T, s *Session) {
+				if _, err := s.SetHumanNote("note-quiet-1", "also keep backups in mind"); err != nil {
+					t.Fatalf("SetHumanNote: %v", err)
+				}
+				if _, ran, err := s.ProcessPendingUserInput(tripwireCtx(t), nil); err != nil || !ran {
+					t.Fatalf("ProcessPendingUserInput(human note quiet ack) ran=%v err=%v", ran, err)
+				}
+				if res := communicateToolResult(t, s, "quiet-note-ack"); res == nil || res.IsError {
+					t.Fatalf("log_quietly_and_end_turn on human-note wake failed: %+v", res)
+				}
+			},
+			wantAwaiting: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, dir := newAskStateSession(t, tc.steps...)
+			if tc.setup != nil {
+				tc.setup(t, s)
 			}
-			return `{}`
+			if _, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+			requireAwaiting(t, s)
+
+			tc.run(t, s)
+			requireAwaitState(t, s, tc.wantAwaiting, "live")
+			restored := closeAndRestoreSession(t, s, dir)
+			requireAwaitState(t, restored, tc.wantAwaiting, "restored")
 		})
-		ctx := tripwireCtx(t)
-		if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-		requireAwaiting(t, s)
-
-		enqueueCompletedJobNotification(t, s, "job-stop-blocked")
-		if _, err := s.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
-			t.Fatalf("notification wake: %v", err)
-		}
-		// Live session preserved awaitingAnswer because Stop blocked the draft
-		// and round 2 yielded quietly.
-		requireAwaiting(t, s)
-
-		meta := s.Meta()
-		s.Close()
-		restored := restoreAskSession(t, meta, dir)
-		requireAwaiting(t, restored)
-	})
-
-	t.Run("stop approved end_turn clears wait on restore", func(t *testing.T) {
-		t.Parallel()
-		s, dir := newAskStateSession(t,
-			awaitAnswerCall("await"),
-			func(llm.Request) llm.Response {
-				return agenttest.ToolCallResponse(rawCommunicateCall("approved", `{"message":"all done","next":"send_and_end_turn"}`))
-			},
-		)
-		installCommunicateStopHook(s, func() string { return `{}` })
-		ctx := tripwireCtx(t)
-		if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-		requireAwaiting(t, s)
-
-		enqueueCompletedJobNotification(t, s, "job-stop-approved")
-		if _, err := s.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
-			t.Fatalf("notification wake: %v", err)
-		}
-		if s.AwaitingAnswer() || s.State() != SessionIdle {
-			t.Fatalf("live after approved end_turn: awaiting=%v state=%q, want cleared and idle", s.AwaitingAnswer(), s.State())
-		}
-
-		meta := s.Meta()
-		s.Close()
-		restored := restoreAskSession(t, meta, dir)
-		if restored.AwaitingAnswer() || restored.State() != SessionIdle {
-			t.Fatalf("restored after approved end_turn: awaiting=%v state=%q, want cleared and idle", restored.AwaitingAnswer(), restored.State())
-		}
-	})
-}
-
-func TestAwaitAnswerGoalContinuationClearsOnRestore(t *testing.T) {
-	t.Parallel()
-	t.Run("goal continuation yielding quietly keeps wait cleared on restore", func(t *testing.T) {
-		t.Parallel()
-		s, dir := newAskStateSession(t,
-			awaitAnswerCall("await"),
-			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-goal", `{"message":"waiting on migration job","next":"log_quietly_and_end_turn"}`)
-			},
-		)
-		wireKickAndNotify(s)
-		seedRunningBackgroundJob(t, s, "job-migration")
-		seedProgressWatch(t, s, "job-migration")
-		ctx := tripwireCtx(t)
-		if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-		requireAwaiting(t, s)
-
-		if _, err := s.SetGoal(ctx, "finish the migration"); err != nil {
-			t.Fatalf("SetGoal: %v", err)
-		}
-		if _, err := s.ProcessInputKind(ctx, "continue migration", nil, EntryContinuation); err != nil {
-			t.Fatalf("goal continuation: %v", err)
-		}
-		if s.AwaitingAnswer() || s.State() != SessionIdle {
-			t.Fatalf("live after quiet goal continuation: awaiting=%v state=%q, want cleared and idle", s.AwaitingAnswer(), s.State())
-		}
-
-		meta := s.Meta()
-		s.Close()
-		restored := restoreAskSession(t, meta, dir)
-		if restored.AwaitingAnswer() || restored.State() != SessionIdle {
-			t.Fatalf("restored after quiet goal continuation: awaiting=%v state=%q, want cleared and idle", restored.AwaitingAnswer(), restored.State())
-		}
-	})
-
-	t.Run("newer send_and_await_answer after goal continuation still restores awaiting", func(t *testing.T) {
-		t.Parallel()
-		s, dir := newAskStateSession(t,
-			awaitAnswerCall("await-old"),
-			awaitAnswerCall("await-new"),
-		)
-		ctx := tripwireCtx(t)
-		if _, err := s.ProcessInput(ctx, "start", nil); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-		requireAwaiting(t, s)
-
-		if _, err := s.SetGoal(ctx, "finish the migration"); err != nil {
-			t.Fatalf("SetGoal: %v", err)
-		}
-		if _, err := s.ProcessInputKind(ctx, "continue migration", nil, EntryContinuation); err != nil {
-			t.Fatalf("goal continuation: %v", err)
-		}
-		requireAwaiting(t, s)
-
-		meta := s.Meta()
-		s.Close()
-		restored := restoreAskSession(t, meta, dir)
-		requireAwaiting(t, restored)
-	})
-}
-
-func TestAwaitAnswerHumanNoteBareReplyPreservesLiveAndRestore(t *testing.T) {
-	t.Parallel()
-	s, dir := newAskStateSession(t,
-		awaitAnswerCall("await"),
-		func(llm.Request) llm.Response { return bareTextResponse("noted", llm.FinishReasonStop) },
-	)
-	ctx := tripwireCtx(t)
-	if _, err := s.ProcessInput(ctx, "which database?", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
 	}
-	requireAwaiting(t, s)
-
-	if _, err := s.SetHumanNote("note-ack-1", "remember to check indexes too"); err != nil {
-		t.Fatalf("SetHumanNote: %v", err)
-	}
-	if _, ran, err := s.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
-		t.Fatalf("ProcessPendingUserInput(human note) ran=%v err=%v", ran, err)
-	}
-	requireAwaiting(t, s)
-
-	meta := s.Meta()
-	s.Close()
-	restored := restoreAskSession(t, meta, dir)
-	requireAwaiting(t, restored)
-
-	// Explicit send_and_end_turn on a human-note carrier still clears the wait.
-	s2, dir2 := newAskStateSession(t,
-		awaitAnswerCall("await"),
-		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(rawCommunicateCall("finish", `{"message":"done after note","next":"send_and_end_turn"}`))
-		},
-	)
-	if _, err := s2.ProcessInput(ctx, "which database?", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	requireAwaiting(t, s2)
-	if _, err := s2.SetHumanNote("note-ack-2", "use postgres; ship it"); err != nil {
-		t.Fatalf("SetHumanNote: %v", err)
-	}
-	if _, ran, err := s2.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
-		t.Fatalf("ProcessPendingUserInput(explicit end_turn) ran=%v err=%v", ran, err)
-	}
-	if s2.AwaitingAnswer() || s2.State() != SessionIdle {
-		t.Fatalf("explicit send_and_end_turn on note carrier left awaiting=%v state=%q, want cleared and idle", s2.AwaitingAnswer(), s2.State())
-	}
-	meta2 := s2.Meta()
-	s2.Close()
-	restored2 := restoreAskSession(t, meta2, dir2)
-	if restored2.AwaitingAnswer() || restored2.State() != SessionIdle {
-		t.Fatalf("restored after explicit send_and_end_turn left awaiting=%v state=%q, want cleared and idle", restored2.AwaitingAnswer(), restored2.State())
-	}
-}
-
-func TestAwaitAnswerHumanNoteQuietYieldAllowedWithoutBackgroundWork(t *testing.T) {
-	t.Parallel()
-	s, dir := newAskStateSession(t,
-		awaitAnswerCall("await"),
-		func(llm.Request) llm.Response {
-			return quietYieldResponse("quiet-note-ack", `{"message":"noted whiteboard update; still waiting on partner","next":"log_quietly_and_end_turn"}`)
-		},
-	)
-	ctx := tripwireCtx(t)
-	if _, err := s.ProcessInput(ctx, "which database?", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	requireAwaiting(t, s)
-
-	if _, err := s.SetHumanNote("note-quiet-1", "also keep backups in mind"); err != nil {
-		t.Fatalf("SetHumanNote: %v", err)
-	}
-	if _, ran, err := s.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
-		t.Fatalf("ProcessPendingUserInput(human note quiet ack) ran=%v err=%v", ran, err)
-	}
-	if res := communicateToolResult(t, s, "quiet-note-ack"); res == nil || res.IsError {
-		t.Fatalf("log_quietly_and_end_turn on human-note wake failed: %+v", res)
-	}
-	requireAwaiting(t, s)
-
-	meta := s.Meta()
-	s.Close()
-	restored := restoreAskSession(t, meta, dir)
-	requireAwaiting(t, restored)
 }
 
 func TestAwaitAnswerFailedWakePreservesPausedGoal(t *testing.T) {

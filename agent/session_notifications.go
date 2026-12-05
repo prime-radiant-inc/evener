@@ -96,10 +96,9 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	s.replaceActiveProvenance(notificationProvenance)
 
 	// Capture the paused send_and_await_answer origin for this admitted
-	// notification wake (whether job notification, delegate attention, or
-	// carried retry) so its reply links back to the paused execution.
-	awaitOrigin := s.awaitingAnswerOnlyTurnID()
-	s.noteExecutionAwaitingAnswerOrigin(awaitOrigin)
+	// notification wake (job notification, delegate attention, or carried
+	// retry) so its reply links back to the paused execution.
+	s.captureExecutionAwaitingAnswerOrigin()
 
 	// Persist before announcing. appendSteeringTurnDurably is this turn's last
 	// refusal, and a turn announced before it can still be refused -- which
@@ -114,11 +113,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 			_ = s.maybeAppendEnvironmentContext()
 		}
 		reminder = s.formatJobNotificationReminder(jobNotifs)
-		var answerLinks []string
-		if awaitOrigin != "" && awaitOrigin != turnID {
-			answerLinks = []string{awaitOrigin}
-		}
-		if err := errors.Join(s.appendSteeringTurnDurablyWithAnswerLinks(reminder, events.SteeringKindNotification, turnID, answerLinks), sessionLifecycleFault(ctx, "append_notification")); err != nil {
+		if err := errors.Join(s.appendSteeringTurnDurablyForOwner(reminder, events.SteeringKindNotification, turnID), sessionLifecycleFault(ctx, "append_notification")); err != nil {
 			s.requeueJobNotifications(jobNotifications(jobNotifs))
 			s.finishNotificationNoop()
 			return false

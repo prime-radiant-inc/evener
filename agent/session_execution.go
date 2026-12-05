@@ -41,24 +41,21 @@ type executionState struct {
 	awaitingAnswerOriginTurnID string
 }
 
-func (s *Session) noteExecutionAwaitingAnswerOrigin(origin string) {
-	if origin == "" {
-		return
-	}
+func (s *Session) captureExecutionAwaitingAnswerOrigin() {
 	s.mu.Lock()
-	if s.execution.running && s.execution.turnID != origin {
-		s.execution.awaitingAnswerOriginTurnID = origin
+	defer s.mu.Unlock()
+	if s.execution.running && s.awaitingAnswer && len(s.askPending) == 0 && s.awaitingAnswerTurnID != "" && s.awaitingAnswerTurnID != s.execution.turnID {
+		s.execution.awaitingAnswerOriginTurnID = s.awaitingAnswerTurnID
 	}
-	s.mu.Unlock()
 }
 
-func (s *Session) executionAwaitingAnswerOrigin() string {
+func (s *Session) executionAwaitingAnswerLinks() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.execution.running || s.execution.awaitingAnswerOriginTurnID == "" || s.execution.awaitingAnswerOriginTurnID == s.execution.turnID {
-		return ""
+		return nil
 	}
-	return s.execution.awaitingAnswerOriginTurnID
+	return []string{s.execution.awaitingAnswerOriginTurnID}
 }
 
 // executionTurnID is the TurnID an execution runs under: the client-mutation
@@ -500,9 +497,7 @@ func (s *Session) deliverCommunicateWithAcceptance(data events.CommunicateData, 
 	causal := s.activeCausalProvenance()
 	var answerLinks []string
 	if data.EndTurn {
-		if origin := s.executionAwaitingAnswerOrigin(); origin != "" {
-			answerLinks = []string{origin}
-		}
+		answerLinks = s.executionAwaitingAnswerLinks()
 	}
 	rec, err := s.recordTranscriptOnlyThrough(schema.Turn{Kind: schema.TurnCommunicate, AcceptedReply: acceptedReply, AnswerToTurnIDs: answerLinks, ConversationProvenance: s.activeConversationProvenance(), CausalKnown: true, Causal: causal, Authorship: s.roundTranscriptAuthorship(), Communicate: &schema.CommunicateInfo{CallID: data.CallID, EndTurn: data.EndTurn, AwaitAnswer: data.AwaitAnswer, Message: data.Message, EndReason: data.EndReason}}, transcript.DoorSynced, transcript.PlaceSession)
 	if !rec.Recorded && s.servedByDaemon() {
