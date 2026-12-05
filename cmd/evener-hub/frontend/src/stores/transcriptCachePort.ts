@@ -13,6 +13,7 @@ import type {
 } from "@evener/appwire-client";
 import {
   compareOutlineRows,
+  isExpiredSession,
   planBodyWrite,
   planEviction,
   planOutlineWrite,
@@ -36,6 +37,7 @@ export type {
 } from "@evener/appwire-client";
 export {
   compareOutlineRows,
+  isExpiredSession,
   outlineRow,
   planBodyWrite,
   planEviction,
@@ -397,10 +399,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const now = this.#now();
     let total = 0;
     for (const session of this.#sessions.values()) {
-      if (
-        session.meta.hubScope === hubScope &&
-        !(session.meta.archived === true && now - session.meta.accessedAt > this.#ttlMs)
-      ) {
+      if (session.meta.hubScope === hubScope && !isExpiredSession(session.meta, now, this.#ttlMs)) {
         total += 1;
       }
     }

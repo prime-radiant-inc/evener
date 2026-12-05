@@ -302,12 +302,21 @@ export interface EvictionPlan<
   readonly used: number;
 }
 
+/** True when a cached session has expired on TTL (archived sessions only). */
+export function isExpiredSession(
+  session: Pick<EvictionSession, "archived" | "accessedAt">,
+  now: number,
+  ttlMs: number,
+): boolean {
+  return session.archived === true && now - session.accessedAt > ttlMs;
+}
+
 /**
- * Orders eviction for one write: expired sessions first, then non-active
- * bodies, then active bodies, then whole non-active sessions. It deletes only
- * as much as the incoming bytes need, never the active session's outline, and
- * reports the resulting total so a caller can skip optional bytes that still
- * do not fit.
+ * Orders eviction for one write: expired archived sessions first, then non-active
+ * archived bodies, non-active unarchived bodies, active bodies, then whole
+ * non-active sessions (archived before unarchived). It deletes only as much as
+ * the incoming bytes need, never the active session's outline, and reports the
+ * resulting total so a caller can skip optional bytes that still do not fit.
  */
 export function planEviction<Key extends string, Session extends EvictionSession<Key>, Body extends EvictionBody<Key>>(
   input: EvictionPlanInput<Key, Session, Body>,
@@ -318,11 +327,7 @@ export function planEviction<Key extends string, Session extends EvictionSession
   }
   const deleteSessions: Session[] = [];
   for (const [key, state] of states) {
-    if (
-      key !== input.activeKey &&
-      state.session.archived === true &&
-      input.now - state.session.accessedAt > input.ttlMs
-    ) {
+    if (key !== input.activeKey && isExpiredSession(state.session, input.now, input.ttlMs)) {
       state.deleted = true;
       deleteSessions.push(state.session);
     }
@@ -333,24 +338,25 @@ export function planEviction<Key extends string, Session extends EvictionSession
   }
   const deleteBodies: Body[] = [];
   const replaced = new Set((input.replacedBodies ?? []).map((row) => JSON.stringify([row.key, row.transcriptKey])));
-  const archivedRank = (key: string): number => (states.get(key)?.session.archived === true ? 0 : 1);
+  const archivedRank = (archived: boolean | undefined): number => (archived === true ? 0 : 1);
   if (used + input.incomingBytes > input.maxBytes) {
     const bodies = input.bodies
       .filter(
         (row) => states.get(row.key)?.deleted === false && !replaced.has(JSON.stringify([row.key, row.transcriptKey])),
       )
+      .map((row) => ({ row, archived: archivedRank(states.get(row.key)?.session.archived) }))
       .sort((left, right) => {
-        const leftActive = left.key === input.activeKey ? 1 : 0;
-        const rightActive = right.key === input.activeKey ? 1 : 0;
+        const leftActive = left.row.key === input.activeKey ? 1 : 0;
+        const rightActive = right.row.key === input.activeKey ? 1 : 0;
         return (
           leftActive - rightActive ||
-          archivedRank(left.key) - archivedRank(right.key) ||
-          left.accessedAt - right.accessedAt ||
-          left.key.localeCompare(right.key) ||
-          left.transcriptKey.localeCompare(right.transcriptKey)
+          left.archived - right.archived ||
+          left.row.accessedAt - right.row.accessedAt ||
+          left.row.key.localeCompare(right.row.key) ||
+          left.row.transcriptKey.localeCompare(right.row.transcriptKey)
         );
       });
-    for (const row of bodies) {
+    for (const { row } of bodies) {
       if (used + input.incomingBytes <= input.maxBytes) break;
       const state = states.get(row.key);
       if (state === undefined || state.deleted) continue;
@@ -364,7 +370,7 @@ export function planEviction<Key extends string, Session extends EvictionSession
       .filter(([key, state]) => !state.deleted && key !== input.activeKey)
       .sort(
         (left, right) =>
-          archivedRank(left[0]) - archivedRank(right[0]) ||
+          archivedRank(left[1].session.archived) - archivedRank(right[1].session.archived) ||
           left[1].session.accessedAt - right[1].session.accessedAt ||
           left[0].localeCompare(right[0]),
       );

@@ -22,6 +22,7 @@ import type {
   TranscriptTurnRow,
 } from "./transcriptCachePort";
 import {
+  isExpiredSession,
   planBodyWrite,
   planEviction,
   planOutlineWrite,
@@ -676,7 +677,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         const now = this.#now();
         let total = 0;
         for (const row of rows) {
-          if (!(row.archived === true && now - row.accessedAt > this.#ttlMs)) total += 1;
+          if (!isExpiredSession(row, now, this.#ttlMs)) total += 1;
         }
         await complete;
         return total;
