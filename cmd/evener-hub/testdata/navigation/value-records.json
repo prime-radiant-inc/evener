@@ -13,6 +13,7 @@
     "rename": true,
     "live": true,
     "ask_pending": true,
+    "awaiting_answer": true,
     "approval_pending": true,
     "approval_tool": "write_file",
     "approval_target": "/home/me/sites/docs/index.md",

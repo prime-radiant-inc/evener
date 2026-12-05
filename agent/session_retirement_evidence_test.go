@@ -1759,6 +1759,33 @@ func TestRetirementQuestionPendingAndReply(t *testing.T) {
 	assertRetirementEvidenceEligible(t, c)
 }
 
+func TestRetirementAwaitingAnswerAndReply(t *testing.T) {
+	t.Parallel()
+	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}), withAdapter(newFakeAdapter("openai",
+		awaitAnswerCall("await-retire"),
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("answered") },
+	)))
+	c := retirementEvidenceController(t, root)
+	if _, err := root.ProcessInput(context.Background(), "ask free-form", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !root.AwaitingAnswer() {
+		t.Fatal("scripted tool did not set awaitingAnswer")
+	}
+	before := currentHistory(t, root)
+	assertRetirementEvidenceBlocked(t, c, "question")
+	if !root.AwaitingAnswer() || !reflect.DeepEqual(before, currentHistory(t, root)) {
+		t.Fatal("claim changed original awaiting-answer state")
+	}
+	if _, err := root.ProcessInput(context.Background(), "answer", nil); err != nil {
+		t.Fatal(err)
+	}
+	if root.AwaitingAnswer() {
+		t.Fatal("real answer did not clear awaitingAnswer")
+	}
+	assertRetirementEvidenceEligible(t, c)
+}
+
 func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 	t.Parallel()
 	root := newQueuePersistTestSession(t, t.TempDir())

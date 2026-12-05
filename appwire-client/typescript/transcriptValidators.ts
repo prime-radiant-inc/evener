@@ -48,6 +48,7 @@ export type CurrentTranscriptFields = Pick<
   | "defaultReasoningEffort"
   | "visionModel"
   | "askPending"
+  | "awaitingAnswer"
   | "pendingEscalations"
   | "activeTurnId"
   | "runningTurnId"
@@ -886,6 +887,9 @@ export function validCurrentFields(value: unknown): value is CurrentTranscriptFi
     typeof value.status.type !== "string"
   )
     return false;
+  // Absent in a cache written before the awaited answer existed; present
+  // values must still be booleans.
+  if (value.awaitingAnswer !== undefined && typeof value.awaitingAnswer !== "boolean") return false;
   if (
     !Array.isArray(value.pendingEscalations) ||
     !Array.isArray(value.sessionUrls) ||

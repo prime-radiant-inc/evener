@@ -849,6 +849,7 @@ function hydrateThreadForTest(at: string): ThreadModel {
     model: wire.modelProvider,
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: null,

@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { humanizeState } from "./railSessionState";
+import { humanizeState, needsResponseRest } from "./railSessionState";
 import { approvalWaiting } from "./sessionAttention";
 
 // --- humanizeState: one lowercase word per wire state ---------------------
@@ -17,6 +17,15 @@ test("active reads as working", () => {
 test("awaiting splits on askPending: a pending question vs a turn that ended on needs_response", () => {
   expect(humanizeState("awaiting", true)).toBe("question waiting");
   expect(humanizeState("awaiting", false)).toBe("idle");
+});
+
+// An awaited answer is actionable attention, not the legacy idle rest
+// (#8280). A pending question still leads.
+test("awaiting with an awaited answer reads as waiting for you, not idle", () => {
+  expect(humanizeState("awaiting", false, false, true)).toBe("waiting for you");
+  expect(humanizeState("awaiting", true, false, true)).toBe("question waiting");
+  expect(needsResponseRest("awaiting", false, true)).toBe(false);
+  expect(needsResponseRest("awaiting", false)).toBe(true);
 });
 
 test("restartRequired, warning, errored and ended each get their own word", () => {
@@ -67,6 +76,21 @@ test("approvalWaiting agrees with the hub's AttentionState fixture", () => {
     expect({ state: c.state, waiting: approvalWaiting(c.state, c.approval_pending) }).toEqual({
       state: c.state,
       waiting: c.approval_pending && c.want === "awaiting",
+    });
+  }
+});
+
+// needsResponseRest is the same legacy-rest rule as the hub's
+// hubapi.NeedsResponse, pinned by the fixture both sides run.
+const needsActionCases = JSON.parse(
+  readFileSync(fileURLToPath(new URL("../../testdata/attention/needs_action.json", import.meta.url).href), "utf8"),
+) as { state: string; ask_pending: boolean; awaiting_answer: boolean; needs_response: boolean }[];
+
+test("needsResponseRest agrees with the hub's needs_response fixture", () => {
+  for (const c of needsActionCases) {
+    expect({ state: c.state, rest: needsResponseRest(c.state, c.ask_pending, c.awaiting_answer) }).toEqual({
+      state: c.state,
+      rest: c.needs_response,
     });
   }
 });

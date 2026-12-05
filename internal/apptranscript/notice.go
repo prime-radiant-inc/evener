@@ -46,6 +46,12 @@ func CommunicateItem(turnID string, entryIndex int, entry schema.Turn) (appwire.
 			CausalKnown: entry.CausalKnown, Causal: provenance.Clone(entry.Causal),
 		},
 	}
+	// A send_and_await_answer raise ends the turn without being the reply a
+	// Manager's completion watch waits for; the projection names that wait so a
+	// replay reaches the same conclusion as the live observation.
+	if entry.Communicate.AwaitAnswer {
+		item.Observation.EndReason = "await_answer"
+	}
 	// Older Hub watchers still recognize terminal replies by this wire value.
 	// It is a projection default, not an option in the communicate tool.
 	if item.Observation.EndTurn && item.Observation.EndReason == "" {

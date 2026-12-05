@@ -41,27 +41,27 @@ func outranksApproval(state string) bool {
 
 // NeedsAction reports whether a normalized state plus its pending facts is
 // actionable enough to put the session in Needs you: a pending question, a
-// pending approval, a warning, or a restart. An awaiting state with no pending
-// question — the legacy shape an older daemon reported for a turn that ended
-// asking for a reply — is finished, not blocked on a person, so it does not
-// qualify (#2629). A failure is not "needs action" here either; it has its own
-// error level and rank.
-func NeedsAction(state string, askPending, approvalPending bool) bool {
+// pending approval, an awaited answer, a warning, or a restart. An awaiting
+// state with no pending question and no awaited answer — the legacy shape an
+// older daemon reported for a turn that ended asking for a reply — is
+// finished, not blocked on a person, so it does not qualify (#2629). A failure
+// is not "needs action" here either; it has its own error level and rank.
+func NeedsAction(state string, askPending, approvalPending, awaitingAnswer bool) bool {
 	if state == "errored" {
 		return false
 	}
 	if state == "warning" || state == "restartRequired" {
 		return true
 	}
-	return blockedOnPerson(state, askPending, approvalPending)
+	return blockedOnPerson(state, askPending, approvalPending, awaitingAnswer)
 }
 
-// blockedOnPerson reports a session waiting on a person: a pending question on
-// an awaiting turn, or a pending approval on a turn an approval can still
-// answer (including one it promotes mid-tool). A warning or restart needs
-// attention but is not blocked on a person.
-func blockedOnPerson(state string, askPending, approvalPending bool) bool {
-	if state == "awaiting" && askPending {
+// blockedOnPerson reports a session waiting on a person: a pending question or
+// an awaited answer on an awaiting turn, or a pending approval on a turn an
+// approval can still answer (including one it promotes mid-tool). A warning or
+// restart needs attention but is not blocked on a person.
+func blockedOnPerson(state string, askPending, approvalPending, awaitingAnswer bool) bool {
+	if state == "awaiting" && (askPending || awaitingAnswer) {
 		return true
 	}
 	return ApprovalWaiting(state, approvalPending)
@@ -69,13 +69,14 @@ func blockedOnPerson(state string, askPending, approvalPending bool) bool {
 
 // AttentionRank maps a normalized state to a sort key for live-session
 // ordering. Higher rank sorts first (most attention-needing first). A pending
-// question or approval keeps "awaiting" at the top of the live order; an
-// awaiting turn with neither is finished and rests at idle's rank (#2629).
-func AttentionRank(state string, askPending, approvalPending bool) int {
+// question, awaited answer or approval keeps "awaiting" at the top of the live
+// order; an awaiting turn with none is finished and rests at idle's rank
+// (#2629).
+func AttentionRank(state string, askPending, approvalPending, awaitingAnswer bool) int {
 	switch {
 	case state == "errored":
 		return 5
-	case blockedOnPerson(state, askPending, approvalPending):
+	case blockedOnPerson(state, askPending, approvalPending, awaitingAnswer):
 		return 4
 	case state == "active":
 		return 3
@@ -94,11 +95,11 @@ func AttentionRank(state string, askPending, approvalPending bool) int {
 // AttentionRank — kept in the same file so the two rank tables never drift
 // apart without a reviewer noticing. A finished turn does not raise a
 // project's attention rollup (#2629).
-func RollupRank(state string, askPending, approvalPending bool) int {
+func RollupRank(state string, askPending, approvalPending, awaitingAnswer bool) int {
 	switch {
 	case state == "errored":
 		return 5
-	case blockedOnPerson(state, askPending, approvalPending):
+	case blockedOnPerson(state, askPending, approvalPending, awaitingAnswer):
 		return 4
 	case state == "warning", state == "restartRequired":
 		return 3
@@ -114,39 +115,46 @@ func RollupRank(state string, askPending, approvalPending bool) int {
 // RollupRankWord ranks a project's already-collapsed rollup state word. The
 // word carries its own actionable fact: a finished awaiting turn is reported
 // as "idle" (see hubcore's rollupSessions), so any remaining "awaiting" word
-// is a question or an approval and ranks in the blocked band. Navigation
-// projection merges project groups across hosts by this word alone.
+// is a question, an awaited answer or an approval and ranks in the blocked
+// band. Navigation projection merges project groups across hosts by this word
+// alone.
 func RollupRankWord(state string) int {
-	return RollupRank(state, state == "awaiting", false)
+	return RollupRank(state, state == "awaiting", false, false)
 }
 
 // NeedsResponse reports whether a normalized state is a legacy awaiting rest:
 // awaiting with no pending question, the shape an older daemon reported for a
-// turn that ended asking for a reply. The rest is informative, not actionable:
-// a finished turn is Idle and does not enter Needs you (#2629).
-func NeedsResponse(state string, askPending bool) bool {
-	return state == "awaiting" && !askPending
+// turn that ended asking for a reply. An awaited answer (send_and_await_answer)
+// is a different wait: it is actionable, not this legacy rest. The rest is
+// informative, not actionable: a finished turn is Idle and does not enter
+// Needs you (#2629).
+//
+// Cutover 2026-12-04: daemons older than the awaitingAnswer wire field cannot
+// send it, so their bare awaiting turn still reads as this rest.
+func NeedsResponse(state string, askPending, awaitingAnswer bool) bool {
+	return state == "awaiting" && !askPending && !awaitingAnswer
 }
 
 // NeedsYouBand ranks a needs-you row into one of three ordering bands:
-// errored (2, "broken beats blocked"), blocked on a person (1: a question or
-// an approval), or everything else in the tier (0: a warning or a restart).
+// errored (2, "broken beats blocked"), blocked on a person (1: a question, an
+// awaited answer or an approval), or everything else in the tier (0: a warning
+// or a restart).
 // Callers sort NeedsYou rows by this band descending, then by recency within a
 // band. Meaningful only for the needs-you tier (errored, warning,
-// restartRequired, and the awaiting states a question or approval makes
-// actionable); callers outside that tier should not invoke it. The legacy
-// awaiting state an older daemon reported for a turn that ended asking for a
-// reply is finished, not blocked, and is not in the tier (#2629). An approval
-// blocks mid-turn, so its session still reports "active" and only
+// restartRequired, and the awaiting states a question, an awaited answer or an
+// approval makes actionable); callers outside that tier should not invoke it.
+// The legacy awaiting state an older daemon reported for a turn that ended
+// asking for a reply is finished, not blocked, and is not in the tier (#2629).
+// An approval blocks mid-turn, so its session still reports "active" and only
 // approvalPending can place it; pass false where the caller has no approval
 // information. Both flags are ignored when state is "errored"
 // (errored always wins regardless), and approvalPending counts only where
 // ApprovalWaiting lets it escalate.
-func NeedsYouBand(state string, askPending, approvalPending bool) int {
+func NeedsYouBand(state string, askPending, approvalPending, awaitingAnswer bool) int {
 	switch {
 	case state == "errored":
 		return 2
-	case askPending || ApprovalWaiting(state, approvalPending):
+	case askPending || awaitingAnswer || ApprovalWaiting(state, approvalPending):
 		return 1
 	default:
 		return 0

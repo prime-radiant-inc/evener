@@ -307,6 +307,7 @@ export function SessionChrome({
                 state={cadenceStateFor(model.status.type, {
                   askPending: model.askPending,
                   approvalPending: model.pendingEscalations.length > 0,
+                  awaitingAnswer: model.awaitingAnswer,
                 })}
                 frameTimes={frameTimes}
                 now={now}

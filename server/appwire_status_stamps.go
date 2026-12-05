@@ -130,6 +130,31 @@ func (s *Server) envelopeAskPending() bool {
 	return s.appEnvelope.PendingQuestion != nil
 }
 
+// stampAwaitingAnswerOnStatusChange rides the awaited-answer flag along on
+// every thread/status/changed. It is snapshot-only like askPending, and its
+// clear (the human's reply resuming the session) is a turn boundary, so the
+// frame that announces the boundary carries the new value. The stamp always
+// sets the field: false is a real clear, and the client treats absence as "no
+// update".
+func (s *Server) stampAwaitingAnswerOnStatusChange(method string, params any) any {
+	if method != appwire.NotifyThreadStatusChanged {
+		return params
+	}
+	status, ok := params.(appwire.ThreadStatusChangedParams)
+	if !ok {
+		return params
+	}
+	awaiting := s.envelopeAwaitingAnswer()
+	status.AwaitingAnswer = &awaiting
+	return status
+}
+
+func (s *Server) envelopeAwaitingAnswer() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appEnvelope.AwaitingAnswer
+}
+
 // stampCapabilitiesOnStatusChange rides the action set that goes with the
 // announced status along on every thread/status/changed (kata 06t8).
 //

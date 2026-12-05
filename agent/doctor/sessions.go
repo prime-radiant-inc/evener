@@ -397,6 +397,18 @@ func pairToolResults(entries []transcript.Entry) map[toolCallPosition]pairedTool
 	return results
 }
 
+// communicateResultAwaitsAnswer reports whether paired is an accepted
+// send_and_await_answer result. send_and_await_answer always persists typed
+// ToolState, so no legacy Content fallback is needed.
+func communicateResultAwaitsAnswer(paired pairedToolResult) bool {
+	result := paired.result
+	if result == nil || result.IsError {
+		return false
+	}
+	state, ok := schema.DecodeCommunicateToolState(result.ToolState)
+	return ok && (state.Accepted == nil || *state.Accepted) && state.IsAwaitAnswer()
+}
+
 // communicateResultEndTurn reports a visible reply's recorded end_turn. A
 // recorded verdict with no visible reply suppresses argument inference, as
 // does a pending Stop boundary until TurnCompletion or AcceptedReply settles it.
@@ -444,7 +456,7 @@ func communicateResultEndTurn(paired pairedToolResult) (endTurn *bool, recorded 
 		switch strings.TrimSpace(legacy.Next) {
 		case schema.CommunicateNextLogQuietlyAndEndTurn:
 			return nil, true
-		case schema.CommunicateNextSendAndEndTurn:
+		case schema.CommunicateNextSendAndEndTurn, schema.CommunicateNextSendAndAwaitAnswer:
 			v := true
 			legacy.EndTurn = &v
 		case schema.CommunicateNextSendAndContinue:

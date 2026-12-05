@@ -376,6 +376,9 @@ type TreeNode struct {
 	Branch     string // git branch at session start; empty when unknown
 	State      string // "errored" | "awaiting" | "active" | "warning" | "idle" | "ended"
 	AskPending bool   // true while the daemon reports an unanswered ask_user question
+	// AwaitingAnswer is true while the daemon reports a send_and_await_answer
+	// raise whose human reply has not resumed the session.
+	AwaitingAnswer bool
 	// ApprovalPending is true while the daemon reports a blocked
 	// sandbox-exemption escalation (LiveEntry.PendingEscalation), the reason
 	// promotedAttentionLevel puts an active session in NeedsYou. The node
@@ -1151,7 +1154,7 @@ func (b *treeBuilder) buildNode(m schema.SessionMeta, kind string, acc *projectA
 // in the session's own Subagents chip and list.
 func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup string, rollupLive, rollupAttn int) {
 	bestRank := 0
-	activeRank := hubapi.RollupRank("active", false, false)
+	activeRank := hubapi.RollupRank("active", false, false, false)
 	for _, s := range sessions {
 		taskState := s.State
 		// The root's own pending facts decide its attention; a descendant can
@@ -1160,7 +1163,7 @@ func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup s
 		var includeDescendants func(TreeNode)
 		includeDescendants = func(node TreeNode) {
 			if (node.State == "active" || len(node.RunningJobs) > 0) &&
-				activeRank > hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending) {
+				activeRank > hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer) {
 				taskState = "active"
 			}
 			for _, child := range node.Children {
@@ -1168,14 +1171,14 @@ func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup s
 			}
 		}
 		includeDescendants(s)
-		if workingRoots[s.ID] && activeRank > hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending) {
+		if workingRoots[s.ID] && activeRank > hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer) {
 			taskState = "active"
 		}
-		if rank := hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending); rank > bestRank {
+		if rank := hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer); rank > bestRank {
 			bestRank = rank
-			rollup = reportedRollupState(taskState, s.AskPending, s.ApprovalPending)
+			rollup = reportedRollupState(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer)
 		}
-		switch level := promotedAttentionLevel(taskState, s.AskPending, s.ApprovalPending); {
+		switch level := promotedAttentionLevel(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer); {
 		case level == "needs_you" || level == "error":
 			rollupAttn++
 		case taskState == "active":
@@ -1188,9 +1191,10 @@ func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup s
 // reportedRollupState is the state word a project reports for one task tree.
 // An approval-promoted active turn reads "awaiting", and a turn that merely
 // finished collapses to "idle" instead of raising the project's dot (#2629).
-func reportedRollupState(state string, askPending, approvalPending bool) string {
+// An awaited answer is not a finished turn: it keeps the awaiting word.
+func reportedRollupState(state string, askPending, approvalPending, awaitingAnswer bool) string {
 	reported := hubapi.AttentionState(state, approvalPending)
-	if reported == "awaiting" && !askPending && !approvalPending {
+	if reported == "awaiting" && !askPending && !approvalPending && !awaitingAnswer {
 		return "idle"
 	}
 	return reported
@@ -1401,7 +1405,7 @@ func (b *treeBuilder) needsYouTier() []TreeNode {
 		// call, not a second, independently-maintained copy of this rule. The
 		// node keeps reporting st below — promotion changes membership, not the
 		// node's own state.
-		if lvl := promotedAttentionLevel(st, le.PendingAsk, le.PendingEscalation); lvl != "needs_you" && lvl != "error" {
+		if lvl := promotedAttentionLevel(st, le.PendingAsk, le.PendingEscalation, le.AwaitingAnswer); lvl != "needs_you" && lvl != "error" {
 			continue
 		}
 		meta := b.lv.metaMap[le.SessionID]
@@ -1461,7 +1465,8 @@ func ProjectNameLess(a, b TreeProject) bool {
 func sortLiveNodes(liveNodes []TreeNode, metaMap map[string]*schema.SessionMeta, liveMap map[string]LiveEntry) {
 	sort.SliceStable(liveNodes, func(i, j int) bool {
 		a, b := &liveNodes[i], &liveNodes[j]
-		ri, rj := hubapi.AttentionRank(a.State, a.AskPending, a.ApprovalPending), hubapi.AttentionRank(b.State, b.AskPending, b.ApprovalPending)
+		ri, rj := hubapi.AttentionRank(a.State, a.AskPending, a.ApprovalPending, a.AwaitingAnswer),
+			hubapi.AttentionRank(b.State, b.AskPending, b.ApprovalPending, b.AwaitingAnswer)
 		if ri != rj {
 			return ri > rj
 		}
@@ -1473,7 +1478,8 @@ func sortLiveNodes(liveNodes []TreeNode, metaMap map[string]*schema.SessionMeta,
 func sortNeedsYou(needsYou []TreeNode) {
 	sort.SliceStable(needsYou, func(i, j int) bool {
 		a, b := &needsYou[i], &needsYou[j]
-		bi, bj := hubapi.NeedsYouBand(a.State, a.AskPending, a.ApprovalPending), hubapi.NeedsYouBand(b.State, b.AskPending, b.ApprovalPending)
+		bi, bj := hubapi.NeedsYouBand(a.State, a.AskPending, a.ApprovalPending, a.AwaitingAnswer),
+			hubapi.NeedsYouBand(b.State, b.AskPending, b.ApprovalPending, b.AwaitingAnswer)
 		if bi != bj {
 			return bi > bj
 		}

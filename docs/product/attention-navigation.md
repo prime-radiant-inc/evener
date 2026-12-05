@@ -11,11 +11,13 @@ page owns what the client does with that membership.
 ## Membership
 
 Only an actionable condition puts a session in Needs you: a pending `ask_user`
-question, a pending approval, a warning, or a restart. The daemon's `awaiting`
-state comes from a pending question; approvals carry their own pending fact.
-Legacy or remote `awaiting` without `askPending` or a pending approval
-normalizes to Idle and does not enter the tier. A failed session stays in the
-tier too, under its own error level, ordered first. The hub owns the rule once:
+question, an awaited free-form answer (`awaitingAnswer`), a pending approval, a
+warning, or a restart. The daemon's `awaiting` state comes from a pending
+question or a `communicate` stop with `next="send_and_await_answer"`; approvals
+carry their own pending fact. Legacy or remote `awaiting` without `askPending`,
+`awaitingAnswer`, or a pending approval normalizes to Idle and does not enter
+the tier. A failed session stays in the tier too, under its own error level,
+ordered first. The hub owns the rule once:
 [`hubapi.NeedsAction`](../../hubapi/attention.go) decides the actionable
 conditions, and the hub's
 [`attentionLevel`](../../cmd/evener-hub/internal/hubcore/attention.go) adds
@@ -71,9 +73,10 @@ shared model
 so the two clients agree on which band a session is in and on each band's
 order:
 
-- **Needs you** is failed first, then a pending question or approval, then a
-  warning or restart, oldest first within each. This is the hub's own
-  needs-you order, so the band reads in the order Next needs you walks it.
+- **Needs you** is failed first, then a pending question, an awaited answer, or
+  an approval, then a warning or restart, oldest first within each. This is
+  the hub's own needs-you order, so the band reads in the order Next needs you
+  walks it.
   The band also shows needs-you sessions that Live's loaded pages have not
   reached, so a session that needs a person is never behind Live's own
   "+N older" row. The band pages the tier itself: while the hub lists
