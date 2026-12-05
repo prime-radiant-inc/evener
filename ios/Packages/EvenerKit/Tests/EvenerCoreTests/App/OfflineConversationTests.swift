@@ -38,7 +38,8 @@ import Testing
 
     enum AfterBackground: CaseIterable { case staysInBackground, returnsToForeground, hubCloses }
 
-    @Test(arguments: AfterBackground.allCases)
+    // A held synchronous manifest write occupies a worker until the scene transition releases it.
+    @Test(.serialized, arguments: AfterBackground.allCases)
     func backgroundingFinishesAReplacementWriteAndHonorsTheCurrentScene(_ next: AfterBackground) async throws {
         let demo = DemoHub(clock: SteppedClock())
         let storage = HeldManifestWrites()
