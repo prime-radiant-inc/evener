@@ -6,9 +6,10 @@ speaks AppWire to the hub directly. There is no web view.
 On the Board, tap a section count under the hub name to jump to its sessions.
 In a conversation, the actions menu opens another waiting decision, returns
 to a recently opened session on this hub, or starts a new session. Switching
-keeps each session's draft and reading position. On an open Duo, the detail
-column previews a finished reply beside the Board. It also offers a return
-to a conversation you left. A preview counts as a visit when you open it.
+keeps each session's draft and reading position. In a wide layout, opening a
+hub restores the most recently opened session when it is still available;
+otherwise the detail column asks you to choose from the Board. The Board stays
+available, and unread replies are not opened or marked read automatically.
 
 A waiting question shows its formatted prompt, answer choices and any reason
 or fallback the agent provided. You can answer from the Board or conversation.
@@ -26,7 +27,9 @@ spacing change how much room reading and browsing use. These appearance choices
 stay on the phone across launches and hub changes. **Settings → Transcript
 verbosity** edits the hub's mobile and desktop defaults, including custom
 reasoning, tool and diagnostic visibility. Choose a phone override to use a
-different view here. **Settings → Keyboard shortcuts** edits the paired hub's
+different view here. Chat keeps user and assistant messages and authored
+steering visible, while hiding transcript machinery. Questions, approvals and
+failures remain available in the conversation's actionable state. **Settings → Keyboard shortcuts** edits the paired hub's
 shared bindings and the hardware keyboard's Return behavior on this phone.
 With the default bindings, press **⌘K** to switch sessions, browse the current
 workspace's files or open a command. **⌘F** searches the active transcript.
@@ -55,8 +58,8 @@ share sheet with the conversation's web address. **Saved links** holds URLs
 the session collected, such as pull requests and documentation.
 
 Tap a tool step to read its request and result. Commands, file contents and
-diffs wrap within the reading column. A long shell command opens as a short
-preview above its output. Expand it to read the full invocation.
+diffs wrap within the reading column. Shell commands appear in full with Bash
+syntax coloring above their terminal output.
 Structured results show fields, lists, messages and attachments above the
 recorded arguments. Copy retains the original recorded inputs and output.
 Tap an agent in a tool result or a report preview to open that child's transcript
