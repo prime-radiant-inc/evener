@@ -606,9 +606,9 @@ func admitACPLaunch(cfg hubcore.WebConfig, workingDir string) (identifier.Projec
 	// A checkout can request confinement but cannot waive the host's mode.
 	host := launchconfig.Resolved{Effective: resolved.Layers[launchconfig.LayerGlobal]}
 	host = launchconfig.ApplyRuntimeDefaults(host, os.Getenv, launchconfig.LaunchOptionSchema())
-	needsSandbox := host.Effective.Sandbox != appwire.SandboxOff
+	needsSandbox := !launchconfig.SandboxIsOff(host.Effective.Sandbox)
 	for _, layer := range resolved.Layers {
-		if layer.Sandbox != "" && layer.Sandbox != appwire.SandboxOff {
+		if layer.Sandbox != "" && !launchconfig.SandboxIsOff(layer.Sandbox) {
 			needsSandbox = true
 			break
 		}

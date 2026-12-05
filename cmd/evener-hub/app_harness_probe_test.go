@@ -78,10 +78,16 @@ func TestHarnessProbePeer(t *testing.T) {
 }
 
 func TestHarnessProbe(t *testing.T) {
-	for _, tc := range []struct{ mode, want string }{{"opened", "opened"}, {"login", "loginRequired"}, {"broken", "failed"}, {"hang", "failed"}, {"restricted", "failed"}} {
+	for _, tc := range []struct{ mode, want string }{
+		{"opened", "opened"}, {"login", "loginRequired"}, {"broken", "failed"}, {"hang", "failed"}, {"restricted", "failed"},
+		// The launch-config parser accepts case- and whitespace-variant Off
+		// the way evener's --sandbox does; admission must not read that as
+		// a confinement requirement.
+		{"offcase", "opened"},
+	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			dir := acpTestHost(t)
-			if tc.mode == "opened" {
+			if tc.mode == "opened" || tc.mode == "offcase" {
 				alias := filepath.Join(dir, "temp")
 				if err := os.Symlink(t.TempDir(), alias); err != nil {
 					t.Fatal(err)
@@ -102,7 +108,11 @@ func TestHarnessProbe(t *testing.T) {
 			}
 			trace := filepath.Join(dir, "trace")
 			t.Setenv("PROBE_TRACE", trace)
-			t.Setenv("PROBE_MODE", tc.mode)
+			probeMode := tc.mode
+			if probeMode == "offcase" {
+				probeMode = "opened"
+			}
+			t.Setenv("PROBE_MODE", probeMode)
 			t.Setenv("EVENER_PROBE_SECRET", "local")
 			cfg := hubcore.WebConfig{LaunchConfigRoot: t.TempDir()}
 			profile, err := lookupACPProfile("probe")
@@ -113,6 +123,11 @@ func TestHarnessProbe(t *testing.T) {
 			observation.RecordLoginRequired(true)
 			if tc.mode == "restricted" {
 				if err := os.WriteFile(filepath.Join(cfg.LaunchConfigRoot, "launch.toml"), []byte("sandbox='restricted'\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.mode == "offcase" {
+				if err := os.WriteFile(filepath.Join(cfg.LaunchConfigRoot, "launch.toml"), []byte("sandbox='Off'\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
