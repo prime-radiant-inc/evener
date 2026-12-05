@@ -2930,6 +2930,64 @@ describe("outline review regressions", () => {
     }
   });
 
+  it("publishes a terminal history failure against a background-normalized legacy model", async () => {
+    const fullLegacyText = "legacy full body ".repeat(1200);
+    const readParams: Array<{ heldSnapshot?: unknown }> = [];
+    let failing = false;
+    connectReadyFakeClient((client) => {
+      client.on("thread/read", (params) => {
+        readParams.push({ heldSnapshot: params.heldSnapshot });
+        if (failing) {
+          throw new WireError("thread history failed", -32603, {
+            evenerErrorInfo: ErrorTranscriptHistoryFailed,
+          });
+        }
+        return responseFixture({
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_legacy", turnId: "turn_0", text: fullLegacyText })])],
+        });
+      });
+    });
+
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      const preview = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(preview?.bodyOmitted).toBe(true);
+      expect(preview?.text.startsWith("legacy full body")).toBe(true);
+
+      const retries: Array<() => void> = [];
+      const restoreScheduler = installHydrationRetrySchedulerForTests((_attempt, retry) => {
+        retries.push(retry);
+        return () => {};
+      });
+      try {
+        failing = true;
+        const readsBefore = readParams.length;
+        await threadsStore
+          .getState()
+          .refreshThread(REF)
+          .catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // Flush anything the failed attempt re-armed; a settled failure has none.
+        for (const retry of retries.splice(0)) retry();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(readParams.length).toBe(readsBefore + 1);
+        expect(readParams[readsBefore]?.heldSnapshot).toBeUndefined();
+        expect(retries).toHaveLength(0);
+        const current = threadsStore.getState().threads.get(REF);
+        expect(current?.history?.failed).toBeDefined();
+        const shown = current?.turns[0]?.items[0];
+        expect(shown?.bodyOmitted).toBe(true);
+        expect(shown?.text.startsWith("legacy full body")).toBe(true);
+      } finally {
+        restoreScheduler();
+      }
+    } finally {
+      await bg.release();
+    }
+  });
+
   it("proceeds with thread/read and hydrates omitted bodies when IndexedDB is unavailable", async () => {
     setTranscriptCachePortForTests(undefined);
     const savedIDB = globalThis.indexedDB;

@@ -4143,7 +4143,11 @@ async function readThreadHydration(
   let response: ThreadReadResponse;
   // A cached display is never a source baseline: the outline open below either
   // produces a fence-verified held snapshot or nothing at all.
-  let discardHeldHistory = false;
+  // A tracked refresh over a pruned or background-normalized display keeps its
+  // base model for a terminal-failure diagnostic but must not continue that
+  // history.
+  const refreshDiscardsBase = tracked && needsBackgroundBodyRefresh(ref, pending.baseModel);
+  let discardHeldHistory = refreshDiscardsBase;
   const unconfirmedPreview = pending.baseModel !== undefined && !displayConfirmedLive(pending.baseModel);
   if (unconfirmedPreview && (!outlineProtocolEnabled(client) || outlineReadsDisabled(ref))) {
     discardHeldHistory = true;
@@ -4170,7 +4174,7 @@ async function readThreadHydration(
   // first paint from a settled empty turn. A background open gates nothing.
   let openingToken: number | undefined;
   try {
-    if (outlineProtocolEnabled(client) && includeTurns && !discardHeldHistory) {
+    if (outlineProtocolEnabled(client) && includeTurns && (!discardHeldHistory || refreshDiscardsBase)) {
       if (tracked && canonicalThreadOwnerActive(ref)) openingToken = beginLocalOpening(ref);
       outlineOpen = await openCachedOutline(client, ref, {
         stillValid: () =>
@@ -4182,10 +4186,12 @@ async function readThreadHydration(
       // replaces the bad row, but discard the held snapshot and fetch a full
       // window.
       const poisonedOutline = outlineOpen?.model !== undefined && hasPrunedIdentityRows(outlineOpen.model);
-      if (poisonedOutline) {
+      if (poisonedOutline || refreshDiscardsBase) {
         held = undefined;
         discardHeldHistory = true;
-        if (stillOwned() && outlineOpen?.model !== undefined) failureFallbackModel = outlineOpen.model;
+        if (poisonedOutline && stillOwned() && outlineOpen?.model !== undefined) {
+          failureFallbackModel = outlineOpen.model;
+        }
       } else if (
         pending.baseModel === undefined &&
         outlineOpen?.model !== undefined &&
@@ -7346,14 +7352,7 @@ async function refreshTrackedThreadNow(
   const previous = pendingThreadHydrations.get(ref);
   if (!targetedResync && previous?.client === client && previous.epoch === epoch) return undefined;
   const existing = threadsStore.getState().threads.get(ref);
-  // A pruned or background-normalized display cannot be the held snapshot this
-  // read continues from; the source's delta would leave its holes.
-  const pending = beginThreadHydration(
-    ref,
-    client,
-    needsBackgroundBodyRefresh(ref, existing) ? undefined : existing,
-    epoch,
-  );
+  const pending = beginThreadHydration(ref, client, existing, epoch);
   const retirePending = () => retirePendingHydration(ref, pending, pendingThreadHydrations);
   signal?.addEventListener("abort", retirePending, { once: true });
   const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
@@ -8274,27 +8273,17 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // bounded by its own deadline; the creator alone publishes and arms,
     // and a joiner sees the shell (threads.has) or the hydration
     // (inflightHydrates) and joins that instead.
-    // A model still carrying background-pruned identity rows cannot act as a
-    // heldSnapshot baseline: an empty delta from the source would leave those
-    // rows empty, so omit the base and let the read fetch a fresh window.
     const currentBeforeRead = needsClearLifetimeReconciliation(ref)
       ? undefined
       : threadsStore.getState().threads.get(ref);
-    let cachedBase: ThreadModel | undefined = needsBackgroundBodyRefresh(ref, currentBeforeRead)
-      ? undefined
-      : currentBeforeRead;
+    let cachedBase: ThreadModel | undefined = currentBeforeRead;
 
     const startHydration = (
       hydrationClient: AppwireClientLike,
       hydrationEpoch: number,
     ): Promise<ThreadModel | null> => {
       const storeModel = needsClearLifetimeReconciliation(ref) ? undefined : threadsStore.getState().threads.get(ref);
-      const pending = beginThreadHydration(
-        ref,
-        hydrationClient,
-        cachedBase ?? (needsBackgroundBodyRefresh(ref, storeModel) ? undefined : storeModel),
-        hydrationEpoch,
-      );
+      const pending = beginThreadHydration(ref, hydrationClient, cachedBase ?? storeModel, hydrationEpoch);
       const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
       const hydration = readThreadHydration(hydrationClient, ref, Date.now(), pending, { kind: "thread" })
         .then(async (result) => {
