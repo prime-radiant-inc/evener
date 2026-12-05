@@ -461,10 +461,9 @@ func (jm *jobManager) configureHubWatchContext(ctx context.Context, ref, instanc
 // latestAcceptedAwaitAnswerTurnID finds the newest recorded execution whose
 // accepted communicate observation paused with EndReason "await_answer".
 func latestAcceptedAwaitAnswerTurnID(turns []appwire.Turn) string {
-	for i := len(turns) - 1; i >= 0; i-- {
-		turn := turns[i]
-		for j := len(turn.Items) - 1; j >= 0; j-- {
-			obs := turn.Items[j].Observation
+	for _, turn := range slices.Backward(turns) {
+		for _, item := range slices.Backward(turn.Items) {
+			obs := item.Observation
 			if obs == nil || obs.TerminalAccepted == nil || !*obs.TerminalAccepted || !obs.EndTurn || obs.EndReason != "await_answer" {
 				continue
 			}
