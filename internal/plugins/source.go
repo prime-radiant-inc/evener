@@ -317,11 +317,13 @@ func isHexPair(name string) bool {
 // copyTree recursively copies src to dst, creating directories as needed and
 // overwriting existing files. A symlink to a file is copied as that file's
 // bytes; a symlink to a directory is recreated as the same link
-// (copyDirectoryLink). Every entry named .git is skipped, and a symlink
-// reaching Git metadata is refused: those bytes must never enter a published
-// plugin tree (#4768). The opened descriptor is what gets copied, so a
-// retarget cannot substitute Git metadata. A named pipe or other non-regular
-// entry fails the copy rather than blocking on its open (#4847).
+// (copyDirectoryLink). An entry that lands on a directory or link already in
+// dst is a name collision and fails the copy. Every entry named .git is
+// skipped, and a symlink reaching Git metadata is refused: those bytes must
+// never enter a published plugin tree (#4768). The opened descriptor is what
+// gets copied, so a retarget cannot substitute Git metadata. A named pipe or
+// other non-regular entry fails the copy rather than blocking on its open
+// (#4847).
 func copyTree(src, dst string) error {
 	info, err := sourceStat(src)
 	if err != nil {
@@ -357,6 +359,12 @@ func copyTree(src, dst string) error {
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
+		}
+		// A link already at a file's place is the same collision. Opening the
+		// file would follow it, and a copied link's relative target can name
+		// a file outside dst once it resolves from the destination.
+		if existing, lstatErr := os.Lstat(target); lstatErr == nil && existing.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin source entry %q collides with a copied link", rel)
 		}
 		var in *os.File
 		if fi.Mode()&os.ModeSymlink != 0 {

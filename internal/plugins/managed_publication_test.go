@@ -142,25 +142,38 @@ func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
 	}
 }
 
-// TestCopyTreeStopsAtDirectoryNameCollision pins that a copied directory never
-// lands behind a link already at its destination name. A case-insensitive
-// destination equates a source directory with a directory link copied before
-// it under a differently cased name; the link placed here stands in for that
-// collision. The copy must fail before any child is written through the link.
-func TestCopyTreeStopsAtDirectoryNameCollision(t *testing.T) {
-	src := t.TempDir()
-	writeTestFile(t, filepath.Join(src, "skills", "SKILL.md"), "copied")
-	outside := t.TempDir()
-	writeTestFile(t, filepath.Join(outside, "SKILL.md"), "outside")
-	dst := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(dst, "skills")); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyTree(src, dst); err == nil {
-		t.Fatal("a directory colliding with a link at its destination was copied")
-	}
-	if got, err := os.ReadFile(filepath.Join(outside, "SKILL.md")); err != nil || string(got) != "outside" {
-		t.Fatalf("the copy wrote through the colliding link: %q, %v", got, err)
+// TestCopyTreeStopsAtNameCollisionWithLink pins that a copied directory or
+// file never lands behind a link already at its destination name. A
+// case-insensitive destination equates a source entry with a directory link
+// copied before it under a differently cased name, and a relative link can
+// name a file once it sits in the destination; the link placed here stands in
+// for that collision. The copy must fail before anything is written through
+// the link.
+func TestCopyTreeStopsAtNameCollisionWithLink(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source string // the copied entry's content file, below src
+		linkTo string // what the colliding link names, below outside
+	}{
+		{"directory", filepath.Join("skills", "SKILL.md"), "."},
+		{"file", "skills", "SKILL.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := t.TempDir()
+			writeTestFile(t, filepath.Join(src, tc.source), "copied")
+			outside := t.TempDir()
+			writeTestFile(t, filepath.Join(outside, "SKILL.md"), "outside")
+			dst := t.TempDir()
+			if err := os.Symlink(filepath.Join(outside, tc.linkTo), filepath.Join(dst, "skills")); err != nil {
+				t.Fatal(err)
+			}
+			if err := copyTree(src, dst); err == nil {
+				t.Fatal("an entry colliding with a link at its destination was copied")
+			}
+			if got, err := os.ReadFile(filepath.Join(outside, "SKILL.md")); err != nil || string(got) != "outside" {
+				t.Fatalf("the copy wrote through the colliding link: %q, %v", got, err)
+			}
+		})
 	}
 }
 
