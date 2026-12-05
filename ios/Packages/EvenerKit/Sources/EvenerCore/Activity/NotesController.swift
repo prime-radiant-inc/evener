@@ -65,6 +65,19 @@ public final class NotesController {
     /// chain's own echo, even a late one, not a third writer's.
     @ObservationIgnored private var chainSent: [String] = []
     @ObservationIgnored private var saving: Task<SaveOutcome, Never>?
+    @ObservationIgnored private var unansweredRequest: NotesHumanSetParams?
+    @ObservationIgnored private var failedInstance: String?
+    @ObservationIgnored private var previousTarget: SaveTarget?
+
+    private struct SaveTarget: Equatable {
+        let generation: Int
+        let instance: String
+    }
+
+    private var readyTarget: SaveTarget? {
+        guard hub.isConnected, writable(), let instance = instanceId(), !instance.isEmpty else { return nil }
+        return SaveTarget(generation: hub.generation, instance: instance)
+    }
 
     /// - Parameters:
     ///   - hubId: scopes the kept drafts to one hub.
@@ -101,10 +114,23 @@ public final class NotesController {
             text = savedNote()
             phase = .clean
         }
+        previousTarget = readyTarget
     }
 
     /// The hub's note changed: follow it, unless text here is unconfirmed.
     public func sync() {
+        let target = readyTarget
+        if target != previousTarget {
+            previousTarget = target
+            if let target, phase == .failed || saving != nil {
+                Task { [weak self] in
+                    guard let self else { return }
+                    if let saving { _ = await saving.value }
+                    guard readyTarget == target else { return }
+                    await retryKeptNote()
+                }
+            }
+        }
         let hub = savedNote()
         if phase == .editing || phase == .scheduled, hub == text {
             clearDraft()
@@ -180,8 +206,13 @@ public final class NotesController {
         publish(text, .scheduled)
     }
 
-    /// Saves now, if anything is unsaved. Closing the editor, backgrounding,
-    /// and opening the session connected all call this.
+    /// Opening Notes or reconnecting retries a kept save without submitting an active edit.
+    public func retryKeptNote() async {
+        guard phase == .failed, readyTarget != nil else { return }
+        _ = await flush()
+    }
+
+    /// Saves now, if anything is unsaved.
     @discardableResult
     public func flush() async -> SaveOutcome {
         cancelTimer()
@@ -196,6 +227,7 @@ public final class NotesController {
             if phase == .scheduled { publish(text, .editing) }
             return nothing
         }
+        if phase == .failed, let failedInstance, failedInstance != instanceId() { return nothing }
         if let saving { return await saving.value }
         let task = Task { [weak self] () -> SaveOutcome in
             guard let self else { return nothing }
@@ -266,13 +298,17 @@ public final class NotesController {
         // chain sent is a third writer's.
         let startedHubNote = savedNote()
         publish(text, .saving)
+        let request: NotesHumanSetParams
+        if let unansweredRequest, unansweredRequest.note == sending, unansweredRequest.expectedInstanceId == instanceId {
+            request = unansweredRequest
+        } else {
+            request = NotesHumanSetParams(
+                ref: ref, clientMutationId: ClientMutationID.make(), expectedInstanceId: instanceId, note: sending)
+        }
         do {
-            let response = try await hub.call(
-                .notesHumanSet,
-                NotesHumanSetParams(
-                    ref: ref, clientMutationId: ClientMutationID.make(), expectedInstanceId: instanceId, note: sending
-                )
-            )
+            let response = try await hub.call(.notesHumanSet, request)
+            unansweredRequest = nil
+            failedInstance = nil
             chainSent.append(response.note)
             if text == sending {
                 clearDraft()
@@ -292,8 +328,11 @@ public final class NotesController {
             // An unchanged note projects "removed" and wakes no one.
             return SaveOutcome(saved: true, woke: !wasWorking && response.receipt.projectionState == .pending)
         } catch {
+            // A lost acknowledgment may have already woken the agent. Replay its exact request.
+            unansweredRequest = error is WireCallError ? nil : request
+            failedInstance = instanceId
             storeDraft(text)
-            publish(text, .failed)
+            publish(text, text == sending ? .failed : .editing)
             return SaveOutcome(saved: false, woke: false)
         }
     }

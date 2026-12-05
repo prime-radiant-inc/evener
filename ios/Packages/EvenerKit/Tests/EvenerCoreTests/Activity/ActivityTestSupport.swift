@@ -15,6 +15,7 @@ final class FakeActivityHub: ActivityHub {
     }
 
     var isConnected = true
+    var generation = 1
     private(set) var calls: [Call] = []
     @ObservationIgnored private var handlers: [String: (any Sendable) async throws -> any Sendable] = [:]
     @ObservationIgnored private var listeners: [AsyncStream<ActivityHubEvent>.Continuation] = []

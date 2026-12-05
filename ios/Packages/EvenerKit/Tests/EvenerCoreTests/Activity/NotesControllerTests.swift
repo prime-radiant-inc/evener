@@ -179,6 +179,78 @@ struct NotesControllerTests {
         #expect(harness.drafts == nil)
     }
 
+    @Test func reconnectRetriesOnlyTheFailedNoteOnItsWritableSession() async throws {
+        let notes = harness.make()
+        notes.sync()
+        notes.edit("Retained note")
+        harness.hub.isConnected = false
+        notes.sync()
+        harness.failure = HubConnectionError.timedOut
+        #expect(await notes.flush() == outcome(false, false))
+        let original = try #require(harness.hub.sent(.notesHumanSet).first)
+        harness.failure = nil
+        harness.writable = false
+        harness.hub.generation += 1
+        harness.hub.isConnected = true
+        notes.sync()
+        await settle()
+        #expect(harness.hub.count(.notesHumanSet) == 1)
+        harness.writable = true
+        harness.instanceId = "other-instance"
+        notes.sync()
+        await settle()
+        #expect(harness.hub.count(.notesHumanSet) == 1)
+        harness.instanceId = original.expectedInstanceId
+        notes.sync()
+        notes.sync()
+        try await settled("the retained note reached its original session", within: .seconds(2)) { notes.phase == .saved }
+        #expect(harness.hub.sent(.notesHumanSet) == [original, original])
+        #expect(harness.drafts == nil)
+
+        notes.edit("Still typing")
+        harness.hub.isConnected = false
+        notes.sync()
+        harness.hub.isConnected = true
+        notes.sync()
+        await settle()
+        #expect(notes.phase == .editing)
+        #expect(harness.hub.count(.notesHumanSet) == 2)
+    }
+
+    @Test func anOpenSessionResendsItsUnacknowledgedNoteAfterTheNextHandshake() async throws {
+        let ref = "local:note"
+        var history = Kit.read([], authoritative: true)
+        history.thread.evener.ref = ref
+        history.thread.evener.instanceId = "note-instance"
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        ])
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release(); hub.shutDown() }
+        try await settled("the session can save notes") { handle.scope.thread.model?.capabilities.sharedNotes == true }
+        let notes = handle.scope.notes
+        notes.edit("Keep this note")
+        let saving = Task { await notes.flush() }
+        let method = WireMethod.notesHumanSet.name
+        let first = try #require(await wire.next(method)?.params(as: NotesHumanSetParams.self))
+        await wire.drop()
+        #expect(await saving.value.saved == false)
+        #expect(notes.phase == .failed)
+        try await wire.connect()
+        try await settled("the open note retried on the new connection", within: .seconds(3)) {
+            wire.socket?.sentFrames.contains { SentFrame($0)?.method == method } == true
+        }
+        let retry = await wire.next(method)
+        #expect(try retry?.params(as: NotesHumanSetParams.self) == first)
+        wire.reply(retry, NotesHumanSetResponse(note: first.note, receipt: MutationReceipt(clientMutationId: first.clientMutationId)))
+        try await settled("the retained note was saved") { notes.phase == .saved }
+        #expect(wire.socket?.sentFrames.filter { SentFrame($0)?.method == method }.count == 1)
+    }
+
     @Test func keepsANoteTypedWithNoInstance() async {
         harness.instanceId = nil
         let notes = harness.make()

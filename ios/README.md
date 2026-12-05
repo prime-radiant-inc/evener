@@ -99,6 +99,10 @@ menu switches lists from the current scroll position. Open a delegate
 or job there and Back returns to its list. Done returns to the passage and
 draft you left in the conversation.
 
+In **Notes**, leaving the field schedules a save after ten seconds. If the hub
+connection drops during a save, the iPhone keeps your note and retries when
+the same session can take notes again. Reconnecting leaves active typing alone.
+
 **Session settings** shows the current model, reasoning effort and goal.
 Open it from the conversation’s **…** menu or by holding a Board row. Choose
 a setting to edit it. The same screen offers compaction, clear and a side fork

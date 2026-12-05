@@ -10,6 +10,7 @@ public protocol ActivityHub: AnyObject {
     /// Whether the connection is ready now. A store asks before it starts a
     /// read; a read asked for while not ready waits for the next `.connected`.
     var isConnected: Bool { get }
+    var generation: Int { get }
 
     /// Sends `method` and returns its decoded result. Throws `WireCallError`
     /// when the hub refuses and `HubConnectionError` when no answer arrives.

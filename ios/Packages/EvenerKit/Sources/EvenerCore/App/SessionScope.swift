@@ -254,6 +254,8 @@ public final class SessionScope {
     /// Runs `threadChanged()` after every change to what it reads.
     private func follow() {
         withObservationTracking {
+            _ = context.session.isConnectionReady
+            _ = context.session.generation
             if unavailableModelHost != nil { modelCatalogNeedsRefresh = true }
             _ = thread.model
             _ = context.display.effective

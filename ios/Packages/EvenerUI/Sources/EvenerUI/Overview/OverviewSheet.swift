@@ -96,7 +96,7 @@ private struct OverviewPage: View {
             .navigationSubtitle(Text(verbatim: scope.title))
             .toolbarTitleDisplayMode(.inline)
             .toolbar { doneButton }
-            .task(id: scope.thread.model?.instanceId) { await scope.notes.flush() }
+            .task { await scope.notes.retryKeptNote() }
         }
     }
 
@@ -238,7 +238,7 @@ private struct OverviewPage: View {
             if let model = scope.thread.model {
                 OverviewNotes(notes: scope.notes, agentNote: model.agentNote, writable: model.capabilities.sharedNotes)
                     .sessionMarkdownLinks(scope: scope)
-                    .task(id: model.instanceId) { await scope.notes.flush() }
+                    .task { await scope.notes.retryKeptNote() }
             } else { threadStatus }
         case .about:
             if let model = scope.thread.model {
