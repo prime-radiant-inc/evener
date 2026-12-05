@@ -18,6 +18,18 @@ func TestSessionAppsRestore(t *testing.T) {
 	workspace, state := t.TempDir(), t.TempDir()
 	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
 	s := newSession(t, withDir(workspace), withConfig(cfg))
+	for name, key := range map[string]string{"display_html": "path", "debug_html": "snapshot_ref"} {
+		found := false
+		for _, def := range s.ToolDefinitions() {
+			if def.Name == name {
+				props, _ := def.Parameters["properties"].(map[string]any)
+				found = props[key] != nil
+			}
+		}
+		if !found {
+			t.Fatalf("missing wire parameter %s.%s", name, key)
+		}
+	}
 	e := s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	guide, err := s.skills.Resolve("building-html-apps")
 	if err != nil || !guide.Bundled {

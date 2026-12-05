@@ -315,6 +315,8 @@ func (s *Session) profileWireToolDefs() []llm.ToolDefinition {
 var defaultPreloadedTools = map[string]bool{
 	"read_file":       true,
 	"write_file":      true,
+	"display_html":    true,
+	"debug_html":      true,
 	"edit_file":       true,
 	"apply_patch":     true,
 	"grep":            true,

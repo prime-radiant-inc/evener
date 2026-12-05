@@ -19,3 +19,5 @@ Run `EVENER_HTML_VIEWER_BROWSER_TESTS=1 go test -count=1 -v ./cmd/evener-hub/int
 Native wrapper clients keep source-only viewing. To exercise the browser/owner round trip, run `EVENER_HTML_VIEWER_BROWSER_TESTS=1 go test -count=1 -run '^TestHTMLInspectionBrowser$' ./cmd/evener-hub` with Chromium installed.
 
 A local hub launch retains its project identity when it passes the project’s default state directory explicitly. Custom state directories do not gain project ownership from the working directory.
+
+Eligible sessions send the display and debug tool parameters in the model’s initial tool schema, including for providers that constrain generation to those parameters.
