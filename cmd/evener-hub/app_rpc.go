@@ -1375,6 +1375,9 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
 	registerThreadNameSetHandler(server, cfg, sources, navigation)
 	registerAuthHandlers(server, authController)
+	h := &harnessAdmin{cfg: cfg}
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessList, h.list)
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessAction, h.action)
 	// The instance CRUD/list surface belongs to the editable user layer, the
 	// same shape it had when a path-less hub built no controller at all. The
 	// controller above is still constructed whenever a registry is wired: the
