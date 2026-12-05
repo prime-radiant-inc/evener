@@ -88,3 +88,6 @@ require (
 	primeradiant.com/evener/execsupport v0.0.0
 	primeradiant.com/evener/llm v0.0.0
 )
+
+// Remove when the required upstream revision includes https://github.com/coder/acp-go-sdk/pull/166.
+replace github.com/coder/acp-go-sdk v0.20.0 => github.com/prime-radiant-inc/acp-go-sdk v0.20.1-0.20261205061844-027f8ece577d
