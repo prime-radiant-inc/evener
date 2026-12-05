@@ -1,9 +1,13 @@
+import type { NavigationSessionLocation } from "@evener/appwire-client";
 import {
+  isNavigationUnavailable,
+  type NavigationStoreState,
   type NormalizedResource,
   navigationOwnedContainerKey,
   navigationViewScope,
   type ResourceKey,
   relativeAge,
+  selectLocation,
   selectSessionSummary,
 } from "@evener/appwire-client/state/navigation";
 import type { IsExpanded, RailSession, SessionRailNode } from "../../shell/rail/railNodes";
@@ -31,6 +35,18 @@ export {
   selectSources,
 } from "@evener/appwire-client/state/navigation";
 export { relativeAge, selectSessionSummary };
+
+/** Effective archived state from settled navigation (location tier/summary, else summary); undefined when unknown. */
+export function selectSessionArchived(ref: string, state: NavigationStoreState): boolean | undefined {
+  const resource = selectLocation(ref)(state);
+  const location = isNavigationUnavailable(resource?.error)
+    ? undefined
+    : (resource?.data as NavigationSessionLocation | undefined);
+  if (location?.tier !== undefined) return location.tier === "archived" || location.session?.archived === true;
+  if (location?.session !== undefined) return location.session.archived === true;
+  const summary = selectSessionSummary(ref, state);
+  return summary === null ? undefined : summary.archived === true;
+}
 
 type NormalizedSessionCacheEntry = Readonly<{
   childContainer: object | undefined;

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NavigationSessionLocation, Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
-import { isNavigationUnavailable, keyID } from "@evener/appwire-client/state/navigation";
+import { keyID } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, renderHook, render as renderUI, screen, waitFor, within } from "@testing-library/react";
@@ -24,7 +24,7 @@ import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { LANDSCAPE_PHONE_QUERY, MOBILE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
-import { selectLocation, selectSessionSummary } from "../../../stores/navigation/selectors";
+import { selectSessionArchived } from "../../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
 import {
   resetOutlineTranscriptSyncForTests,
@@ -152,18 +152,7 @@ class ArchiveRecordingPort extends MemoryTranscriptCachePort {
 }
 
 function installSettledArchiveReader(): void {
-  setOutlineArchivedReader((ref) => {
-    const resource = selectLocation(ref)(navigationStore.getState());
-    if (resource !== undefined && !isNavigationUnavailable(resource.error) && resource.data !== undefined) {
-      const location = resource.data as NavigationSessionLocation;
-      if (location.tier !== undefined) {
-        return location.tier === "archived" || location.session?.archived === true;
-      }
-      if (location.session !== undefined) return location.session.archived === true;
-    }
-    const summary = selectSessionSummary(ref, navigationStore.getState());
-    return summary === null ? undefined : summary.archived === true;
-  });
+  setOutlineArchivedReader((ref) => selectSessionArchived(ref, navigationStore.getState()));
 }
 
 let chromeClient = new FakeClient("ready");

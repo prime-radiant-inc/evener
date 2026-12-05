@@ -26,7 +26,7 @@ import {
   selectNextSectionOffset,
   selectSectionCanDemand,
   selectSectionRemaining,
-  selectSessionSummary,
+  selectSessionArchived,
 } from "../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../stores/navigation/store";
 import { setOutlineArchivedReader } from "../stores/outlineTranscriptSync";
@@ -142,17 +142,7 @@ export interface AppShellProps {
 }
 
 function startWorkspaceBackground() {
-  setOutlineArchivedReader((ref) => {
-    const state = navigationStore.getState();
-    const resource = selectLocation(ref)(state);
-    const location = isNavigationUnavailable(resource?.error)
-      ? undefined
-      : (resource?.data as NavigationSessionLocation | undefined);
-    if (location?.tier !== undefined) return location.tier === "archived" || location.session?.archived === true;
-    if (location?.session !== undefined) return location.session.archived === true;
-    const summary = selectSessionSummary(ref, state);
-    return summary === null ? undefined : summary.archived === true;
-  });
+  setOutlineArchivedReader((ref) => selectSessionArchived(ref, navigationStore.getState()));
   return startBackgroundTranscripts(navigationStore);
 }
 
