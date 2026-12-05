@@ -72,8 +72,8 @@ struct AskAnswerGoldenTests {
     @Test func theRecordedReplyIsWhatTheClientsComposeForTheRecommendedOption() throws {
         struct Fixture: Decodable { let items: [ThreadItem] }
         let fixture = try JSONDecoder().decode(Fixture.self, from: RepositoryFiles.data("agent/testdata/toolwire/calls.json"))
-        let call = try #require(fixture.items.first { $0.callId == "call_ask_user" && !$0.argumentsJson.isEmpty })
-        let question = try #require(AskQuestions.parse(argumentsJSON: call.argumentsJson)?.first)
+        let call = try #require(fixture.items.first { $0.callId == "call_ask_user" && $0.status == "completed" })
+        let question = try #require(askUserQuestions(in: ItemModel(wire: call))?.first)
         let recommended = question.options.filter(\.recommended).map(\.label)
         let reply = try #require(fixture.items.first { $0.type == ThreadItemTypeValue.userMessage })
         #expect(reply.text == compose([(question.header, answer(.option(labels: recommended)), nil)]))
@@ -136,6 +136,39 @@ struct LiveAskQuestionsTests {
         #expect(live.map(\.key) == [askID("call_1")])
         #expect(live.first?.header == "H1")
         #expect(live.first?.options == [AskOption(label: "A", detail: "d")])
+    }
+
+    @Test func aHookRewrittenQuestionOffersTheExecutedChoicesEverywhere() throws {
+        var call = askItem("a", "t1", callId: "c")
+        let option: JSONValue = ["label": "Stage", "recommended": true]
+        let questions: [JSONValue] = [
+            ["header": "Release", "question": "Where?", "options": [option, ["label": "Wait", "description": "Hold"]],
+             "multi_select": true, "why": "Check first", "if_unanswered": "Wait"],
+            ["question": "Notify?", "options": [["label": "Email", "description": "Owners"]]],
+        ]
+        call.raw = ["version": 1, "questions": .array(questions)]
+        let model = thread([("t1", [call])])
+        let live = AskQuestions.live(in: model)
+        #expect(live.map(\.question) == ["Where?", "Notify?"])
+        #expect(live.first?.options == [AskOption(label: "Stage", detail: "", recommended: true), AskOption(label: "Wait", detail: "Hold")])
+        #expect(live.first?.multiSelect == true)
+        #expect(live.first?.ifUnanswered == "Wait")
+        #expect(live.first?.why == "Check first")
+        let second = askID("c", 1)
+        #expect(AskQuestions.reply(to: live, answers: [askID("c"): answer(.option(labels: ["Stage"])), second: answer(.skip)]) != nil)
+        #expect(AskQuestions.reply(to: live, answers: [askID("c"): answer(.option(labels: ["A"])), second: answer(.skip)]) == nil)
+        #expect(ToolSummary(call) == .askUser(headers: ["Release", nil]))
+        #expect(RunSummary(steps: TranscriptRows.timeline(turns: model.turns)).parts.first?.questions == 2)
+        guard case .questions(let recorded) = ToolEvidence(call) else {
+            Issue.record("Missing recorded question")
+            return
+        }
+        #expect(recorded.map(\.question) == live.map(\.question))
+        #expect(recorded.map(\.options) == live.map(\.options))
+
+        call.raw = ["version": 2, "questions": .array(questions)]
+        #expect(AskQuestions.live(in: thread([("t1", [call])])).isEmpty)
+        #expect(ToolSummary(call) == .askUser(headers: nil))
     }
 
     @Test func liveAndRecordedQuestionsReadTheSameOptionDescriptions() throws {

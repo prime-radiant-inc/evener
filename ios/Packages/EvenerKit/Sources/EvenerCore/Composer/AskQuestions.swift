@@ -18,9 +18,11 @@ public struct AskOption: Hashable, Sendable {
         self.recommended = recommended
     }
 
-    init?(wire: JSONValue) {
-        guard let label = wire["label"]?.stringValue,
-              let description = wire["description"]?.stringValue ?? wire["detail"]?.stringValue else { return nil }
+    init?(wire: JSONValue, recorded: Bool) {
+        guard let label = wire["label"]?.stringValue else { return nil }
+        // The result's Go encoder omits an empty option description.
+        let omitted = recorded && wire["description"] == nil && wire["detail"] == nil
+        guard let description = wire["description"]?.stringValue ?? wire["detail"]?.stringValue ?? (omitted ? "" : nil) else { return nil }
         self.init(label: label, detail: description, recommended: wire["recommended"]?.boolValue == true)
     }
 }
@@ -92,62 +94,6 @@ public struct AskAnswer: Hashable, Sendable, Codable {
 }
 
 public enum AskQuestions {
-    // MARK: Parsing
-
-    /// The questions an ask_user call's arguments carry, in either the batch
-    /// form `{questions: [...]}` or the single-question shorthand the tool
-    /// also accepts. Nil when nothing usable parses. Malformed questions and
-    /// options are dropped, never fatal.
-    static func parse(argumentsJSON: String?) -> [ParsedQuestion]? {
-        let args = argumentsJSON.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
-        guard let args, case .object = args else { return nil }
-        var raw = args["questions"]
-        if case .array? = raw {
-        } else if let question = args["question"]?.stringValue, case .array? = args["options"] {
-            // Copied with the tool's own normalization rules: an empty or
-            // non-string header, why or fallback is dropped.
-            var wrapped: [String: JSONValue] = ["question": .string(question), "options": args["options"] ?? .null]
-            if let header = args["header"]?.stringValue, !header.isEmpty { wrapped["header"] = .string(header) }
-            if let why = args["why"]?.stringValue, !why.isEmpty { wrapped["why"] = .string(why) }
-            if let fallback = args["if_unanswered"]?.stringValue, !fallback.isEmpty {
-                wrapped["if_unanswered"] = .string(fallback)
-            }
-            if args["multi_select"]?.boolValue == true { wrapped["multi_select"] = true }
-            raw = .array([.object(wrapped)])
-        }
-        guard case .array(let elements)? = raw else { return nil }
-        let questions = elements.enumerated().compactMap { parseQuestion($1, index: $0) }
-        return questions.isEmpty ? nil : questions
-    }
-
-    struct ParsedQuestion: Hashable {
-        var header: String
-        var question: String
-        var options: [AskOption]
-        var multiSelect: Bool
-        var why: String?
-        var ifUnanswered: String?
-    }
-
-    private static func parseQuestion(_ raw: JSONValue, index: Int) -> ParsedQuestion? {
-        guard case .object = raw else { return nil }
-        let header = raw["header"]
-        if let header, header.stringValue == nil { return nil }
-        guard let question = raw["question"]?.stringValue, case .array(let rawOptions)? = raw["options"] else {
-            return nil
-        }
-        let options = rawOptions.compactMap(AskOption.init(wire:))
-        guard !options.isEmpty else { return nil }
-        return ParsedQuestion(
-            header: header?.stringValue ?? "Question \(index + 1)",
-            question: question,
-            options: options,
-            multiSelect: raw["multi_select"]?.boolValue == true,
-            why: raw["why"]?.stringValue,
-            ifUnanswered: raw["if_unanswered"]?.stringValue
-        )
-    }
-
     // MARK: The live set
 
     /// An ask_user call that settled without error. Status alone is no
@@ -193,10 +139,10 @@ public enum AskQuestions {
 
     static func questions(of item: ItemModel) -> [AskQuestion] {
         let call = PendingAskCall(item: item)
-        return (parse(argumentsJSON: item.argumentsJSON) ?? []).enumerated().map { index, parsed in
+        return (askUserQuestions(in: item) ?? []).enumerated().map { index, parsed in
             AskQuestion(
                 key: AskQuestion.ID(call: call, index: index),
-                header: parsed.header,
+                header: parsed.header ?? "Question \(parsed.number)",
                 question: parsed.question,
                 options: parsed.options,
                 multiSelect: parsed.multiSelect,

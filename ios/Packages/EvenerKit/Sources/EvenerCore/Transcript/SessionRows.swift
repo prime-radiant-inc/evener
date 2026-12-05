@@ -236,7 +236,7 @@ public struct RunSummary: Hashable, Sendable {
             if family == .tasks && taskListChanges(args) { parts[index].changedTasks = true }
             if family == .memory && isMemoryMutation(label) { parts[index].memoryChanges += 1 }
             // A call whose questions do not parse still asked one.
-            if family == .ask { parts[index].questions += askUserQuestions(argumentsJSON: step.item.argumentsJSON)?.count ?? 1 }
+            if case .askUser(let headers) = step.summary { parts[index].questions += headers?.count ?? 1 }
             if family == .shell || family == .skill || family == .mcp {
                 if let name = namedBy(family, step: step, label: label) {
                     parts[index].names.insert(name)

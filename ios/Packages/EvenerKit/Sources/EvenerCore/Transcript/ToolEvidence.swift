@@ -159,7 +159,7 @@ extension ToolEvidence {
                 tasks: taskSnapshot(item.raw))
             return
         case "ask_user":
-            if let questions = askUserQuestions(argumentsJSON: item.argumentsJSON) {
+            if let questions = askUserQuestions(in: item) {
                 self = .questions(questions)
                 return
             }

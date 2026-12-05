@@ -10,6 +10,8 @@ import Foundation
 
 /// One question an ask_user call put.
 public struct AskUserQuestion: Hashable, Sendable {
+    /// Position in the original batch, including when malformed arguments were skipped.
+    let number: Int
     /// Nil when the call gave none; a view names it by its position.
     public var header: String?
     public var question: String
@@ -19,16 +21,17 @@ public struct AskUserQuestion: Hashable, Sendable {
     public var ifUnanswered: String?
 }
 
-private func askQuestion(_ value: JSONValue) -> AskUserQuestion? {
+private func askQuestion(_ value: JSONValue, number: Int, recorded: Bool) -> AskUserQuestion? {
     guard value.objectMembers != nil else { return nil }
     let header = value["header"]
     if let header, header.stringValue == nil { return nil }
     guard let question = value["question"]?.stringValue, let options = value["options"]?.arrayElements else {
         return nil
     }
-    let parsed = options.compactMap(AskOption.init(wire:))
-    guard !parsed.isEmpty else { return nil }
+    let parsed = options.compactMap { AskOption(wire: $0, recorded: recorded) }
+    guard !parsed.isEmpty, !recorded || parsed.count == options.count else { return nil }
     return AskUserQuestion(
+        number: number,
         header: header?.stringValue,
         question: question,
         options: parsed,
@@ -36,6 +39,19 @@ private func askQuestion(_ value: JSONValue) -> AskUserQuestion? {
         why: value["why"]?.stringValue,
         ifUnanswered: value["if_unanswered"]?.stringValue
     )
+}
+
+/// The successful executor records its questions after argument repair and hooks.
+/// A stripped outline must be hydrated before an absent result can be established.
+func askUserQuestions(in item: ItemModel) -> [AskUserQuestion]? {
+    if let state = item.raw {
+        guard state["version"]?.intValue == 1, let list = state["questions"]?.arrayElements,
+              !list.isEmpty else { return nil }
+        let questions = list.enumerated().compactMap { askQuestion($1, number: $0 + 1, recorded: true) }
+        return questions.count == list.count ? questions : nil
+    }
+    guard item.bodyOmitted != true else { return nil }
+    return askUserQuestions(argumentsJSON: item.argumentsJSON)
 }
 
 /// The questions an ask_user call's arguments put, or nil when none parse.
@@ -58,7 +74,7 @@ public func askUserQuestions(argumentsJSON: String?) -> [AskUserQuestion]? {
         list = [.object(wrapped)]
     }
     guard let list else { return nil }
-    let questions = list.compactMap(askQuestion)
+    let questions = list.enumerated().compactMap { askQuestion($1, number: $0 + 1, recorded: false) }
     return questions.isEmpty ? nil : questions
 }
 

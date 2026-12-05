@@ -230,7 +230,7 @@ extension ToolSummary {
             let touches = taskListTouches(argumentsJSON: item.argumentsJSON, raw: item.raw)
             self = .taskList(lastTouch: touches?.last, changes: taskListChanges(args))
         case "ask_user":
-            self = .askUser(headers: askUserQuestions(argumentsJSON: item.argumentsJSON)?.map(\.header))
+            self = .askUser(headers: askUserQuestions(in: item)?.map(\.header))
         case "job_status", "job_read_output":
             let result = toolJSONResult(item.output)
             let job = (result.flatMap { $0.string("id") ?? $0.string("job_id") }) ?? namedJob(args)

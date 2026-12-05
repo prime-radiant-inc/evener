@@ -12,8 +12,9 @@ to a conversation you left. A preview counts as a visit when you open it.
 
 A waiting question shows its formatted prompt, answer choices and any reason
 or fallback the agent provided. You can answer from the Board or conversation.
-When an outline omits a pending question’s arguments, the dock fetches that
-call and presents the complete set in transcript order. A later turn can ask
+The dock and transcript use the choices recorded when the tool ran, including
+edits from a pre-tool hook. When an outline omits that result, the dock fetches
+the call and presents the complete set in transcript order. A later turn can ask
 another question using the same provider call ID.
 Open the recorded question in the transcript to reread its prompt and choices.
 

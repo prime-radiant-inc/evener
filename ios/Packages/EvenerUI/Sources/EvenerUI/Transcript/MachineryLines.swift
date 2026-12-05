@@ -76,7 +76,11 @@ struct StepLine: View, Equatable {
         if case .activity(let activity) = step.content {
             let words = StepWords(activity, cwd: scope.thread.model?.cwd)
             let failed = activity.state == .failed
-            let summaryTarget = activity.item.outlineMeta?.summaryTarget
+            let summaryTarget: String? = if case .askUser(let headers) = activity.summary {
+                headers?.first ?? nil
+            } else {
+                activity.item.outlineMeta?.summaryTarget
+            }
             let target = agents.count == 1 ? agents[0].name : (activity.intentOnly ? nil : (words.target ?? summaryTarget))
             let label = MachineryLine(
                 symbol: failed ? "exclamationmark.triangle" : words.symbol,

@@ -4,7 +4,7 @@ import Testing
 @testable import EvenerCore
 
 @MainActor struct PendingQuestionBodyTests {
-    @Test func openingAnOutlineFetchesOnlyTheUnansweredQuestionsMissingTheirArguments() async throws {
+    @Test func openingAnOutlineFetchesOnlyTheUnansweredQuestionsMissingTheirRecordedContent() async throws {
         let ref = "local:pending"
         let turn = "t"
         func ask(_ index: UInt, _ questions: [String], description: String = "Proceed") -> ThreadItem {
@@ -16,17 +16,21 @@ import Testing
                 let options: JSONValue = [["label": "Yes", "description": .string(description)], ["label": "No", "description": "Wait"]]
                 let entries: [JSONValue] = questions.map { ["question": .string($0), "options": options] }
                 $0.argumentsJson = String(decoding: try! JSONEncoder().encode(["questions": entries]), as: UTF8.self)
+                $0.raw = ["version": 1, "questions": .array(entries)]
             }
         }
         var past = ask(0, [])
         past.bodyOmitted = true
         past.argumentsJson = ""
+        past.raw = .null
         let reply = Kit.item(turn, 1) { $0.type = "userMessage" }
         var intact = ask(3, ["Three"])
-        intact.bodyOmitted = true // Only its output was stripped.
-        let body = ask(2, ["One", "Two"], description: String(repeating: "Detailed alternative. ", count: 800))
+        intact.bodyOmitted = true
+        intact.argumentsJson = ""
+        var body = ask(2, ["One", "Two"], description: String(repeating: "Detailed alternative. ", count: 800))
+        body.argumentsJson = ask(2, ["Original"]).argumentsJson
         var outline = body
-        outline.argumentsJson = ""
+        outline.raw = .null
         outline.bodyOmitted = true
         let shell = Kit.item(turn, 4) { $0.type = "commandExecution"; $0.toolName = "shell"; $0.bodyOmitted = true }
         let instruction = Kit.item("next", 5) {
@@ -53,13 +57,14 @@ import Testing
         defer { handle.release(); hub.shutDown() }
         let scope = handle.scope
         try await settled("the question outline arrived") { scope.thread.model?.askPending == true }
-        try await settled("the pending dock requests its missing arguments", within: .seconds(3)) {
+        try await settled("the pending dock requests the executed questions", within: .seconds(3)) {
             wire.socket?.sentFrames.contains { SentFrame($0)?.method == fetchMethod } == true
         }
         #expect(scope.questions.batches.isEmpty)
         wire.reply(await wire.next(fetchMethod), fetched)
         try await settled("all pending questions are available") { scope.questions.questions.count == 3 }
         #expect(scope.questions.questions.map(\.key.call.callId) == ["c2", "c2", "c3"])
+        #expect(scope.questions.questions.map(\.question) == ["One", "Two", "Three"])
         let frames = (wire.socket?.sentFrames ?? []).compactMap(SentFrame.init)
         let firstRead = try #require(frames.first { $0.method == "evener/thread/history/read" })
         #expect(try firstRead.params(as: ThreadReadParams.self).itemsView == "outline")

@@ -48,7 +48,7 @@ public final class QuestionStore {
     public func reconcile() {
         let calls = source.thread.map(AskQuestions.pendingCalls) ?? []
         let missing = calls.compactMap { item in
-            item.bodyOmitted == true && (item.argumentsJSON ?? "").isEmpty ? item.position : nil
+            item.bodyOmitted == true && item.raw == nil ? item.position : nil
         }
         if missing != missingBodies { missingBodies = missing }
         // The numbered reply follows transcript order, even if later calls' arguments arrived first.
