@@ -286,6 +286,8 @@ export interface EvictionPlanInput<
   readonly maxBytes: number;
   readonly ttlMs: number;
   readonly now: number;
+  /** Expire only sessions the caller marks archived; unarchived rows stay. */
+  readonly expireOnlyArchived?: boolean;
   /** Stored rows the incoming write replaces; never evict them. */
   readonly replacedBodies?: readonly { readonly key: Key; readonly transcriptKey: string }[];
 }
@@ -302,21 +304,20 @@ export interface EvictionPlan<
   readonly used: number;
 }
 
-/** True when a cached session has expired on TTL (archived sessions only). */
+/** True when a cached session has expired on TTL. */
 export function isExpiredSession(
   session: Pick<EvictionSession, "archived" | "accessedAt">,
   now: number,
   ttlMs: number,
+  expireOnlyArchived = false,
 ): boolean {
-  return session.archived === true && now - session.accessedAt > ttlMs;
+  return (!expireOnlyArchived || session.archived === true) && now - session.accessedAt > ttlMs;
 }
 
 /**
- * Orders eviction for one write: expired archived sessions first, then non-active
- * archived bodies, non-active unarchived bodies, active bodies, then whole
- * non-active sessions (archived before unarchived). It deletes only as much as
- * the incoming bytes need, never the active session's outline, and reports the
- * resulting total so a caller can skip optional bytes that still do not fit.
+ * Orders eviction: expired sessions, then archived bodies, unarchived bodies,
+ * active bodies, then whole non-active sessions (archived first). It deletes
+ * only what the incoming bytes need and never the active session's outline.
  */
 export function planEviction<Key extends string, Session extends EvictionSession<Key>, Body extends EvictionBody<Key>>(
   input: EvictionPlanInput<Key, Session, Body>,
@@ -327,7 +328,7 @@ export function planEviction<Key extends string, Session extends EvictionSession
   }
   const deleteSessions: Session[] = [];
   for (const [key, state] of states) {
-    if (key !== input.activeKey && isExpiredSession(state.session, input.now, input.ttlMs)) {
+    if (key !== input.activeKey && isExpiredSession(state.session, input.now, input.ttlMs, input.expireOnlyArchived)) {
       state.deleted = true;
       deleteSessions.push(state.session);
     }

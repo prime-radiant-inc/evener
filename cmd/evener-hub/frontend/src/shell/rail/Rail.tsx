@@ -25,6 +25,7 @@ import { useConnectionStore } from "../../stores/connection";
 import { selectDisplaySources, selectProjectResource } from "../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
+import { syncOutlineCacheArchived } from "../../stores/outlineTranscriptSync";
 import {
   defaultSessionListStyle,
   type ProjectSessionOrderPref,
@@ -979,6 +980,7 @@ function NavigationRail({
           "Couldn't update archive state",
           archiving ? { kind: "hideSession", ref: session.ref } : undefined,
           true,
+          () => void syncOutlineCacheArchived(session.ref, archiving),
         );
       },
       onDeleteSession: async (session) => {

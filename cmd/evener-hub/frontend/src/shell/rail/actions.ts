@@ -18,7 +18,6 @@ import { WireError } from "@evener/appwire-client";
 import { refreshLoadedArchivedLists } from "../../stores/archivedList";
 import { connectionStore } from "../../stores/connection";
 import type { NavigationPinSectionSummary } from "../../stores/navigation/selectors";
-import { markOutlineCacheArchived } from "../../stores/outlineTranscriptSync";
 import { markDeletedSessionCaches } from "../deletedSessionPanes";
 
 export type PinSectionSummary = NavigationPinSectionSummary;
@@ -291,10 +290,6 @@ export async function setArchived(
   );
   if (!settled.receipt) throw fanOutFailure(settled.failures);
   void refreshLoadedArchivedLists();
-  if (kind === "session") {
-    const refs = id.includes(":") ? [id] : [id, `local:${id}`];
-    void markOutlineCacheArchived(refs, archived);
-  }
   return { ...settled.receipt, failedSources: settled.failures.map((failure) => ownerName(failure.owner)) };
 }
 

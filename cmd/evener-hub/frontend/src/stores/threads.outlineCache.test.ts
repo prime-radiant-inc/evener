@@ -587,6 +587,38 @@ describe("outline read commits", () => {
     expect(port.writes.length).toBe(before);
   });
 
+  it("clears a stale archive flag when an empty delta confirms the held snapshot", async () => {
+    await port.setSessionArchived(HUB, [REF], true);
+    const before = await portsSession();
+    expect(before?.meta.archived).toBe(true);
+
+    setOutlineArchivedReader(() => false);
+    await commitResponse(
+      responseFixture({
+        response: { deltaOnly: true, changes: { turns: [], items: [] } },
+      }),
+      testThread(REF) as never,
+    );
+
+    const after = await portsSession();
+    expect(after?.meta.archived).toBe(false);
+    expect(after?.items).toEqual(before?.items);
+    expect(after?.turns).toEqual(before?.turns);
+  });
+
+  it("keeps a stored archive flag when an empty delta has no navigation answer", async () => {
+    await port.setSessionArchived(HUB, [REF], true);
+    setOutlineArchivedReader(() => undefined);
+    await commitResponse(
+      responseFixture({
+        response: { deltaOnly: true, changes: { turns: [], items: [] } },
+      }),
+      testThread(REF) as never,
+    );
+
+    expect((await portsSession())?.meta.archived).toBe(true);
+  });
+
   it("writes a delta whose only rows are flat changes.items", async () => {
     const item = {
       ...wireItemToModel(itemFixture({ id: "item_flat", turnId: "turn_1", position: { entry: 2, item: 0 } })),

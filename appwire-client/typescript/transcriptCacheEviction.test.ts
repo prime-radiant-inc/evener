@@ -10,7 +10,7 @@ function body(key: string, transcriptKey: string, overrides: Partial<EvictionBod
   return { key, transcriptKey, encodedBytes: 100, accessedAt: 0, ...overrides };
 }
 
-test("expires only archived sessions past the TTL, never unarchived or active ones", () => {
+test("expireOnlyArchived expires only archived sessions past the TTL, never unarchived or active ones", () => {
   const plan = planEviction<string, EvictionSession, EvictionBody>({
     sessions: [
       session("archived-old", { archived: true }),
@@ -23,6 +23,41 @@ test("expires only archived sessions past the TTL, never unarchived or active on
     maxBytes: 100_000,
     ttlMs: 1_000,
     now: 5_000,
+    expireOnlyArchived: true,
+  });
+
+  expect(plan.deleteSessions.map((row) => row.key)).toEqual(["archived-old"]);
+});
+
+test("expires an aged session with no archive flag by default", () => {
+  const plan = planEviction<string, EvictionSession, EvictionBody>({
+    sessions: [session("legacy-old"), session("active")],
+    bodies: [],
+    activeKey: "active",
+    incomingBytes: 0,
+    maxBytes: 100_000,
+    ttlMs: 1_000,
+    now: 5_000,
+  });
+
+  expect(plan.deleteSessions.map((row) => row.key)).toEqual(["legacy-old"]);
+});
+
+test("expireOnlyArchived expires archived sessions and retains unarchived and legacy ones", () => {
+  const plan = planEviction<string, EvictionSession, EvictionBody>({
+    sessions: [
+      session("archived-old", { archived: true }),
+      session("unarchived-old", { archived: false }),
+      session("legacy-old"),
+      session("active"),
+    ],
+    bodies: [],
+    activeKey: "active",
+    incomingBytes: 0,
+    maxBytes: 100_000,
+    ttlMs: 1_000,
+    now: 5_000,
+    expireOnlyArchived: true,
   });
 
   expect(plan.deleteSessions.map((row) => row.key)).toEqual(["archived-old"]);

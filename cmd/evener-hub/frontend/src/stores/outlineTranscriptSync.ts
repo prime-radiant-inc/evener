@@ -1150,6 +1150,8 @@ async function commitOutlineReadNow(
       session.storedAuthority.epoch === authority.epoch &&
       session.cacheSnapshotLength >= authority.snapshotLength
     ) {
+      const archived = archivedReader(session.ref);
+      if (archived !== undefined) await markOutlineCacheArchived(session.requestedRefs, archived);
       return { session, outcome: "applied" };
     }
     if (!session.cacheWritten) return { session, outcome: "session-missing" };
@@ -1542,6 +1544,13 @@ export async function markOutlineCacheArchived(refs: readonly string[], archived
   } catch {
     // Archive state is display metadata; a cache fault must not fail the action.
   }
+}
+
+/** Reconciles cached archive state from settled navigation; an unconfirmed unarchive never clears it. */
+export async function syncOutlineCacheArchived(ref: string, requestedArchived: boolean): Promise<void> {
+  const effective = archivedReader(ref) ?? (requestedArchived ? true : undefined);
+  const refs = ref.startsWith("local:") ? [ref, ref.slice(6)] : ref.includes(":") ? [ref] : [ref, `local:${ref}`];
+  if (effective !== undefined) await markOutlineCacheArchived(refs, effective);
 }
 
 /** Test-only: clears sessions, admission, port, and installed hooks. */

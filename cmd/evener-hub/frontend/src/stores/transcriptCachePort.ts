@@ -223,6 +223,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
       maxBytes: this.#maxBytes,
       ttlMs: this.#ttlMs,
       now: this.#now(),
+      expireOnlyArchived: true,
       replacedBodies: replaced.map((transcriptKey) => ({ key: activeCacheKey, transcriptKey })),
     });
     for (const row of plan.deleteBodies) this.#sessions.get(row.cacheKey)?.bodies.delete(row.transcriptKey);
@@ -399,7 +400,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const now = this.#now();
     let total = 0;
     for (const session of this.#sessions.values()) {
-      if (session.meta.hubScope === hubScope && !isExpiredSession(session.meta, now, this.#ttlMs)) {
+      if (session.meta.hubScope === hubScope && !isExpiredSession(session.meta, now, this.#ttlMs, true)) {
         total += 1;
       }
     }

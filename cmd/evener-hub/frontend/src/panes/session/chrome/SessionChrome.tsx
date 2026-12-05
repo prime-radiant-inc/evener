@@ -48,6 +48,7 @@ import { useWorkspaceStore } from "../../../shell/workspace";
 import { selectLocation } from "../../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../../stores/navigation/store";
+import { syncOutlineCacheArchived } from "../../../stores/outlineTranscriptSync";
 import { ownerRetainedRef } from "../../../stores/recoveryFence";
 import { useSessionActivity, useSubagentCounts } from "../../../stores/sessionActivity";
 import { threadsStore, useThreadsStore } from "../../../stores/threads";
@@ -249,6 +250,7 @@ export function SessionChrome({
       // consults. "local:<id>" refs normalize server-side to the bare ID.
       const result = await setArchived("session", menuSession.ref, menuSession.tier !== "archived");
       if (result.navigation) await navigationStore.getState().applyNavigationMutation(result.navigation);
+      void syncOutlineCacheArchived(menuSession.ref, menuSession.tier !== "archived");
     } catch (err) {
       toasts.push("error", sessionActionError("Couldn't update archive state", err));
       throw err;

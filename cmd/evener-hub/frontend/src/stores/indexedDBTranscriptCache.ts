@@ -350,6 +350,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
       maxBytes,
       ttlMs: this.#ttlMs,
       now,
+      expireOnlyArchived: true,
       replacedBodies: replaced.map((transcriptKey) => ({ key: activeCacheKey, transcriptKey })),
     });
     for (const row of plan.deleteBodies) {
@@ -677,7 +678,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         const now = this.#now();
         let total = 0;
         for (const row of rows) {
-          if (!isExpiredSession(row, now, this.#ttlMs)) total += 1;
+          if (!isExpiredSession(row, now, this.#ttlMs, true)) total += 1;
         }
         await complete;
         return total;

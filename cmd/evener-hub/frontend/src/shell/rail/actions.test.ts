@@ -15,7 +15,6 @@ import { navigationStore } from "../../stores/navigation/store";
 import { setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
 import { holdNextTransaction } from "../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
-import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
 import {
   assignSessionPin,
   deletePinSection,
@@ -28,14 +27,6 @@ import {
   setFavorite,
   unpinSession,
 } from "./actions";
-
-class ArchiveRecordingPort extends MemoryTranscriptCachePort {
-  readonly archiveCalls: Array<{ refs: readonly string[]; archived: boolean }> = [];
-  override async setSessionArchived(hubScope: string, refs: readonly string[], archived: boolean): Promise<void> {
-    this.archiveCalls.push({ refs, archived });
-    return super.setSessionArchived(hubScope, refs, archived);
-  }
-}
 
 beforeEach(() => {
   resetConnectionStoreForTests();
@@ -249,25 +240,6 @@ describe("setArchived", () => {
 
     await setArchived("session", "local:abc", true);
     expect(client.calls[0]?.params).toEqual({ kind: "session", id: "local:abc", archived: true });
-  });
-
-  test("marks cached outlines under both local ref spellings and leaves projects alone", async () => {
-    const port = new ArchiveRecordingPort();
-    setTranscriptCachePortForTests(port);
-    const client = new FakeClient();
-    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
-    connectionStore.getState().connect(client);
-
-    try {
-      await setArchived("session", "abc", true);
-      expect(port.archiveCalls).toEqual([{ refs: ["abc", "local:abc"], archived: true }]);
-      await setArchived("session", "local:def", false);
-      expect(port.archiveCalls.at(-1)).toEqual({ refs: ["local:def"], archived: false });
-      await setArchived("project", "p", true, "/w");
-      expect(port.archiveCalls).toHaveLength(2);
-    } finally {
-      setTranscriptCachePortForTests(undefined);
-    }
   });
 
   test("includes workingDir for a project", async () => {
