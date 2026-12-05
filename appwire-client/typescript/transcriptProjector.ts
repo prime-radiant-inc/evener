@@ -163,8 +163,27 @@ const INTERACTION_TOOL_NAMES = new Set([
   "sandbox_escalation",
 ]);
 
+export function htmlDisplayID(item: ItemModel): string | undefined {
+  const state = item.raw;
+  if (
+    item.type !== "commandExecution" ||
+    item.toolName !== "display_html" ||
+    item.status !== "completed" ||
+    item.error ||
+    !state ||
+    typeof state !== "object" ||
+    !("version" in state) ||
+    state.version !== 1 ||
+    !("display_id" in state) ||
+    typeof state.display_id !== "string" ||
+    !/^[\da-f]{64}$/.test(state.display_id)
+  )
+    return undefined;
+  return state.display_id;
+}
+
 function isMessage(item: ItemModel): boolean {
-  return MESSAGE_TYPES.has(item.type);
+  return MESSAGE_TYPES.has(item.type) || htmlDisplayID(item) !== undefined;
 }
 
 function isTerminalTurn(turn: TurnModel): boolean {

@@ -1,4 +1,6 @@
+import { htmlDisplayID } from "@evener/appwire-client";
 import { useEntityOwnerRef, useEntityViews } from "../../../transcriptDisplay/entityViews";
+import { DisplayBody } from "./tools/displayHtml";
 // ToolCallItem is the item renderer for tool-call items - the wire's
 // "commandExecution" ThreadItem.type (internal/appprojector/
 // appwire_projection.go). It dispatches into the tool-renderer registry
@@ -535,6 +537,7 @@ function LegacyToolCallItem(props: ItemRenderProps) {
 }
 
 export const ToolCallItem = memo(function ToolCallItem(props: ItemRenderProps) {
+  if (htmlDisplayID(props.item)) return <DisplayBody {...props} />;
   return props.renderContext === undefined ? <LegacyToolCallItem {...props} /> : <ProviderToolCallItem {...props} />;
 }, ignoringTurn);
 
