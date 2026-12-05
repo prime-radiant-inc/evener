@@ -40,11 +40,14 @@ func Describe(id string) (Recipe, bool) {
 	return localPlatform.describe(id)
 }
 
-type platform struct{ os, arch, root string }
+type platform struct {
+	os, arch, root string
+	loaderCache    loaderCache
+}
 
-var localPlatform = platform{runtime.GOOS, runtime.GOARCH, "/"}
+var localPlatform = platform{os: runtime.GOOS, arch: runtime.GOARCH, root: "/"}
 
-func (h platform) describe(id string) (Recipe, bool) {
+func (h *platform) describe(id string) (Recipe, bool) {
 	if catalogs[id] == nil {
 		return Recipe{}, false
 	}
@@ -60,7 +63,7 @@ func (h platform) describe(id string) (Recipe, bool) {
 		r.Versions = append(r.Versions, a.version)
 		r.Sources = append(r.Sources, a.url)
 	}
-	r.UnsupportedReason = h.prerequisite(context.Background(), id)
+	r.UnsupportedReason = h.prerequisite(context.Background(), id, true)
 	r.Supported = len(arts) > 0 && r.UnsupportedReason == ""
 	return r, true
 }
@@ -102,7 +105,7 @@ func Install(ctx context.Context, stateDir, id string) error {
 	return localPlatform.install(ctx, stateDir, id)
 }
 
-func (h platform) install(ctx context.Context, stateDir, id string) error {
+func (h *platform) install(ctx context.Context, stateDir, id string) error {
 	dst, err := location(stateDir, id)
 	if err != nil {
 		return err
@@ -110,7 +113,7 @@ func (h platform) install(ctx context.Context, stateDir, id string) error {
 	if err := RecoverStaging(stateDir); err != nil {
 		return err
 	}
-	if reason := h.prerequisite(ctx, id); reason != "" {
+	if reason := h.prerequisite(ctx, id, false); reason != "" {
 		return errors.New(reason)
 	}
 	return install(ctx, dst, catalogs[id](id, h.os, h.arch))
