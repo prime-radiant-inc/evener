@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/server"
 )
 
@@ -26,19 +27,20 @@ type acpRun struct {
 }
 
 type acpWorker struct {
-	ctx            context.Context
-	id             string
-	stateDir       string
-	profile        string
-	store          *acpbridge.Store
-	srv            *server.Server
-	mu             sync.Mutex // Serializes admission, observed items, and the terminal boundary.
-	child          *acpclient.Session
-	active         *acpRun
-	dead           bool
-	pending        map[string]*acpPendingPermission
-	nextPermission uint64
-	wg             sync.WaitGroup
+	ctx             context.Context
+	id              string
+	stateDir        string
+	profile         string
+	turnObservation acpprofile.TurnObservation
+	store           *acpbridge.Store
+	srv             *server.Server
+	mu              sync.Mutex // Serializes admission, observed items, and the terminal boundary.
+	child           *acpclient.Session
+	active          *acpRun
+	dead            bool
+	pending         map[string]*acpPendingPermission
+	nextPermission  uint64
+	wg              sync.WaitGroup
 }
 
 func (w *acpWorker) emit(event events.SessionEvent) {
@@ -133,8 +135,11 @@ func (w *acpWorker) unavailableLocked() bool { return w.dead || w.child == nil |
 
 func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	status, reason := acpbridge.StatusCompleted, string(result.Reason)
-	if err := run.updates.Flush(); err != nil || result.Err != nil {
+	loginRequired := errors.Is(result.Err, acpclient.ErrAuthenticationRequired)
+	if err := run.updates.Flush(); err != nil || (result.Err != nil && !loginRequired) {
 		status, reason = acpbridge.StatusUncertain, "The harness stopped before its outcome was confirmed. Check the workspace before sending more work."
+	} else if loginRequired {
+		status, reason = acpbridge.StatusFailed, acpclient.ErrAuthenticationRequired.Error()
 	} else {
 		switch result.Reason {
 		case acp.StopReasonEndTurn:
@@ -148,6 +153,9 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	if err != nil {
 		status = acpbridge.StatusUncertain
 		w.srv.SetClientMutationStatusFunc(w.receiptsExcept(run.id, ""))
+	}
+	if loginRequired || status == acpbridge.StatusCompleted {
+		w.turnObservation.RecordLoginRequired(loginRequired)
 	}
 	if status == acpbridge.StatusUncertain {
 		if !w.dead {

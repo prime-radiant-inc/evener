@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
@@ -268,6 +269,15 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	if row := read(); row.Evener.Harness != "fixture" || !row.Evener.Capabilities.Send || row.Evener.Capabilities.Steer || row.CWD != wd {
 		t.Fatal(row)
 	}
+	profile, err := acpprofile.Lookup(root, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation := profile.TurnObservation(root)
+	observation.RecordLoginRequired(true)
+	if !observation.LoginRequired() {
+		t.Fatal("missing prior turn refusal")
+	}
 	first, err := prompt("start-a", "sample")
 	if err != nil {
 		t.Fatal(err)
@@ -290,6 +300,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		return false
 	}
 	testwait.Until(t, "authoritative assistant text and terminal boundary", savedFirstTurn)
+	testwait.Until(t, "successful ordinary turn clears prior refusal", func() bool { return !observation.LoginRequired() })
 	again, err := prompt("start-a", "sample")
 	if err != nil || again.Turn.ID != first.Turn.ID || again.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("duplicate: %+v %v", again, err)

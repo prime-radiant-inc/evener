@@ -411,6 +411,8 @@ func TestPeerErrorsArePrivate(t *testing.T) {
 			defer s.Close()
 			if reason, err := s.Prompt(ctx, "question"); reason != "" || err == nil || strings.Contains(err.Error(), "sensitive-peer-diagnostic") {
 				t.Fatalf("unsanitized or missing error: %v", err)
+			} else if errors.Is(err, ErrAuthenticationRequired) != (mode == "rpc-error") {
+				t.Fatalf("wrong prompt error classification: %v", err)
 			}
 		})
 	}

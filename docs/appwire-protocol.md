@@ -277,6 +277,8 @@ no router (reserved).
 | `evener/activity/read` | hub | [ActivityReadParams](#activityreadparams) | [ActivityReadResponse](#activityreadresponse) | Reads the pulse meter (seven one-minute activity counts over the whole tree), running subagents, quiet time, the newest tool intent and when the tree last moved, of the hub's live top-level sessions and its attached hosts' (S5). A client polls it while a Board or session is on screen; it is never part of navigation. |
 | `evener/notices/list` | hub | [EmptyParams](#emptyparams) | [NoticesListResponse](#noticeslistresponse) | Lists the hub's notices (S11): provider instances on this hub that need signing in again, hosts that are offline, and installed plugins that are broken, each with the live sessions it blocks when the hub can count them. evener/notices/changed announces every change. |
 | `evener/harnesses/list` | hub | [HarnessListParams](#harnesslistparams) | [HarnessListResponse](#harnesslistresponse) | Lists available harness descriptors. |
+| `evener/harness/list` | hub | [EmptyParams](#emptyparams) | [HarnessInventoryResponse](#harnessinventoryresponse) | Lists external harnesses and operations on this host. |
+| `evener/harness/action` | hub | [HarnessActionParams](#harnessactionparams) | [HarnessActionResponse](#harnessactionresponse) | Starts an external harness operation on this host. |
 | `evener/upgrade` | hub | [UpgradeParams](#upgradeparams) | [UpgradeResponse](#upgraderesponse) | Performs or reports an Evener binary upgrade. |
 | `evener/update/check` | hub | [UpdateCheckParams](#updatecheckparams) | [UpdateCheckResponse](#updatecheckresponse) | Compares the running hub build against a release channel's current commit and reports whether that channel's build can be installed. |
 | `evener/update/apply` | hub | [UpdateApplyParams](#updateapplyparams) | [UpdateApplyResponse](#updateapplyresponse) | Downloads and installs a channel's build, then execs it in place of the running hub. |
@@ -1614,6 +1616,21 @@ Underlying Go kind: `string` (no struct fields).
 | `goal` | \*[appwire.GoalState](#goalstate) |  |  |
 
 
+### `HarnessActionParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `action` | string |  |  |
+
+
+### `HarnessActionResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `operation` | [appwire.HarnessOperation](#harnessoperation) |  |  |
+
+
 ### `HarnessDescriptor`
 
 | Field | Go type | Omitempty | Embedded |
@@ -1626,6 +1643,35 @@ Underlying Go kind: `string` (no struct fields).
 | `fileInput` | bool | yes |  |
 
 
+### `HarnessEntry`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `label` | string |  |  |
+| `builtIn` | bool |  |  |
+| `manual` | bool |  |  |
+| `registered` | bool |  |  |
+| `installed` | bool |  |  |
+| `configPath` | string | yes |  |
+| `recipe` | \*[appwire.HarnessRecipe](#harnessrecipe) | yes |  |
+| `operation` | \*[appwire.HarnessOperation](#harnessoperation) | yes |  |
+| `connection` | string | yes |  |
+| `turnLoginRequired` | bool | yes |  |
+| `repairRequired` | bool | yes |  |
+| `repairComponent` | string | yes |  |
+| `inspecting` | bool | yes |  |
+
+
+### `HarnessInventoryResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `host` | string |  |  |
+| `account` | string |  |  |
+| `entries` | [][appwire.HarnessEntry](#harnessentry) |  |  |
+
+
 ### `HarnessListParams`
 
 Underlying Go kind: `struct` (no struct fields).
@@ -1636,6 +1682,26 @@ Underlying Go kind: `struct` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `data` | [][appwire.HarnessDescriptor](#harnessdescriptor) |  |  |
+
+
+### `HarnessOperation`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `action` | string |  |  |
+| `stage` | string |  |  |
+| `failedStage` | string | yes |  |
+
+
+### `HarnessRecipe`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `packages` | []string |  |  |
+| `versions` | []string |  |  |
+| `sources` | []string |  |  |
+| `supported` | bool |  |  |
 
 
 ### `HistoryChanges`

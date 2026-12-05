@@ -138,6 +138,8 @@ const (
 	MethodEvenerActivityRead             = "evener/activity/read"
 	MethodEvenerNoticesList              = "evener/notices/list"
 	MethodEvenerHarnessesList            = "evener/harnesses/list"
+	MethodEvenerHarnessList              = "evener/harness/list"
+	MethodEvenerHarnessAction            = "evener/harness/action"
 	MethodEvenerUpgrade                  = "evener/upgrade"
 	MethodEvenerUpdateCheck              = "evener/update/check"
 	MethodEvenerUpdateApply              = "evener/update/apply"

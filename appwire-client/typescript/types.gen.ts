@@ -1514,6 +1514,15 @@ export interface GoalUpdatedParams {
   goal: GoalState | null;
 }
 
+export interface HarnessActionParams {
+  id: string;
+  action: string;
+}
+
+export interface HarnessActionResponse {
+  operation: HarnessOperation;
+}
+
 export interface HarnessDescriptor {
   id: string;
   label: string;
@@ -1527,11 +1536,48 @@ export interface HarnessDescriptor {
   fileInput?: boolean;
 }
 
+export interface HarnessEntry {
+  id: string;
+  label: string;
+  builtIn: boolean;
+  manual: boolean;
+  registered: boolean;
+  installed: boolean;
+  configPath?: string;
+  recipe?: HarnessRecipe;
+  operation?: HarnessOperation;
+  connection?: string;
+  turnLoginRequired?: boolean;
+  repairRequired?: boolean;
+  repairComponent?: string;
+  inspecting?: boolean;
+}
+
+export interface HarnessInventoryResponse {
+  host: string;
+  account: string;
+  entries: HarnessEntry[];
+}
+
 export interface HarnessListParams {
 }
 
 export interface HarnessListResponse {
   data: HarnessDescriptor[];
+}
+
+export interface HarnessOperation {
+  id: string;
+  action: string;
+  stage: string;
+  failedStage?: string;
+}
+
+export interface HarnessRecipe {
+  packages: string[];
+  versions: string[];
+  sources: string[];
+  supported: boolean;
 }
 
 export interface HistoryChanges {
@@ -6702,6 +6748,8 @@ export const METHOD_NAMES = [
   "evener/activity/read",
   "evener/notices/list",
   "evener/harnesses/list",
+  "evener/harness/list",
+  "evener/harness/action",
   "evener/upgrade",
   "evener/update/check",
   "evener/update/apply",
@@ -6806,6 +6854,8 @@ export const HOST_REQUEST_METHODS = [
   "evener/dirs/create",
   "evener/files/search",
   "evener/git/head",
+  "evener/harness/action",
+  "evener/harness/list",
   "evener/harnesses/list",
   "evener/instance/create",
   "evener/instance/edit",
@@ -7400,6 +7450,8 @@ export interface MethodTypes {
   "evener/activity/read": { params: ActivityReadParams; result: ActivityReadResponse };
   "evener/notices/list": { params: EmptyParams; result: NoticesListResponse };
   "evener/harnesses/list": { params: HarnessListParams; result: HarnessListResponse };
+  "evener/harness/list": { params: EmptyParams; result: HarnessInventoryResponse };
+  "evener/harness/action": { params: HarnessActionParams; result: HarnessActionResponse };
   "evener/upgrade": { params: UpgradeParams; result: UpgradeResponse };
   "evener/update/check": { params: UpdateCheckParams; result: UpdateCheckResponse };
   "evener/update/apply": { params: UpdateApplyParams; result: UpdateApplyResponse };
