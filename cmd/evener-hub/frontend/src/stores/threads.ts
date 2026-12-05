@@ -633,13 +633,23 @@ function needsBackgroundBodyRefresh(ref: string, model: ThreadModel | undefined)
 // move out of memory, keeping every summary, message and event kind.
 function normalizeBackgroundHistoryBodies(ref: string, model: ThreadModel): ThreadModel {
   if (hasOutlineSession(ref) || model.history === undefined) return model;
+  let stripped = false;
   const history = {
     ...model.history,
-    turns: model.history.turns.map((turn) => ({
-      ...turn,
-      items: turn.items.map((item) => normalizeItemToOutline(item)),
-    })),
+    turns: model.history.turns.map((turn) => {
+      let turnStripped = false;
+      const items = turn.items.map((item) => {
+        if (item.bodyOmitted === true) return item;
+        const outline = normalizeItemToOutline(item);
+        if (outline.bodyOmitted === true) turnStripped = true;
+        return outline;
+      });
+      if (!turnStripped) return turn;
+      stripped = true;
+      return { ...turn, items };
+    }),
   };
+  if (!stripped) return model;
   return withDisplay(model, history, model.overlay ?? {});
 }
 

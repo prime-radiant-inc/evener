@@ -20,6 +20,7 @@ import {
   applyReadModel,
   applyReadResponse,
   collectAuthoritativeMutationIds,
+  displayTurnSources,
   frontierFromCursor,
   hydrateThread,
   issueLatestWindowRead,
@@ -3313,6 +3314,23 @@ test("withDisplay never projects identity-only placeholder rows onto displayed t
   expect(displayedIds).toContain("real");
   expect(displayedIds).toContain("live");
   expect(displayedIds).not.toContain("placeholder");
+
+  // The displayed turn must be the exact object buildDisplayTurn registered, or
+  // a streaming delta cannot find its overlay source and re-derives the whole
+  // projection instead of rebuilding just that turn.
+  const overlayTurn = shownWithOverlay.turns.find((displayTurn) => displayTurn.id === "turn_1");
+  expect(overlayTurn && displayTurnSources.get(overlayTurn)?.overlay.map((item) => item.key)).toEqual(["stream:1"]);
+  const streamed = applyNotification(
+    shownWithOverlay,
+    {
+      method: "overlay/delta",
+      params: { threadId: "thr_t", ref: "ref_t", key: "stream:1", field: "text", delta: "!" },
+    },
+    1005,
+  );
+  expect(streamed.turns.flatMap((displayTurn) => displayTurn.items).find((item) => item.id === "live")?.text).toBe(
+    "live reply!",
+  );
 });
 
 test("a higher-version stripped row never grafts the held full body", () => {

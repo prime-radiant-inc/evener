@@ -785,6 +785,11 @@ export function buildDisplayTurn(
       return overlayItem && !item.completedAtEntry ? layOverHistoryItem(item, overlayItem) : item;
     });
   }
+  // Identity-only rows are versioned placeholders whose bodies a background
+  // pass reclaimed; they exist for history merging, never for the screen.
+  // Filtering here, before the turn is registered, keeps displayTurnSources
+  // pointing at the exact object a reader renders.
+  if (items.some(itemIsIdentityOnly)) items = items.filter((item) => !itemIsIdentityOnly(item));
   const turn: TurnModel = {
     ...(source.recorded ?? { id, status: "inProgress" }),
     items: trailing.length > 0 ? [...items, ...trailing] : items,
@@ -805,9 +810,6 @@ function displayTurns(
   runningTurnId: string | undefined,
   transcriptStartLoaded: boolean,
 ): TurnModel[] {
-  // Identity-only rows are versioned placeholders whose bodies a background
-  // pass reclaimed. They exist for history merging, never for the screen: no
-  // display caller may paint their empty shells.
   const visible = (turn: TurnModel): TurnModel => {
     const items = turn.items.filter((item) => !itemIsIdentityOnly(item));
     return items.length === turn.items.length ? turn : { ...turn, items };
@@ -824,7 +826,7 @@ function displayTurns(
   const previousById = new Map(previous.map((turn) => [turn.id, turn]));
   const display = (id: string, recordedTurn: TurnModel | undefined): TurnModel => {
     const overlayItems = byTurn.get(id);
-    if (!overlayItems && recordedTurn) return recordedTurn;
+    if (!overlayItems && recordedTurn) return visible(recordedTurn);
     const source: DisplayTurnSource = { recorded: recordedTurn, overlay: overlayItems ?? [] };
     const prior = previousById.get(id);
     const priorSource = prior && displayTurnSources.get(prior);
@@ -928,14 +930,7 @@ export function pruneBackgroundHistoryBodies<M extends ThreadModel>(model: M): T
       ),
     })),
   };
-  const projected = withDisplay(model, history, model.overlay ?? {});
-  return publicModel<M>({
-    ...projected,
-    turns: projected.turns.map((turn) => ({
-      ...turn,
-      items: turn.items.filter((item) => !itemIsIdentityOnly(item)),
-    })),
-  });
+  return publicModel<M>(withDisplay(model, history, model.overlay ?? {}));
 }
 
 // The read identity a history update, resync push or page names. A resync the

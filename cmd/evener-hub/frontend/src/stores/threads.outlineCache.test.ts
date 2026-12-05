@@ -491,6 +491,44 @@ describe("cached outline open", () => {
     threadsStore.getState().releaseThread(REF);
   });
 
+  it("refreshes a pruned watched model with a full window instead of its identity rows as a held snapshot", async () => {
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        return responseFixture({
+          turns: [
+            turnFixture("turn_0", [
+              itemFixture({
+                id: "item_0",
+                turnId: "turn_0",
+                text: "fresh body",
+                position: { entry: 1, item: 0 },
+                transcriptKey: "key_0",
+              }),
+            ]),
+          ],
+        });
+      });
+    });
+
+    // The lean watch prunes its held model, so the reconnect refresh must not
+    // offer those identity rows back as a delta baseline.
+    await threadsStore.getState().watchThread(REF);
+    expect(
+      threadsStore
+        .getState()
+        .watchedThreads.get(REF)
+        ?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))),
+    ).toBe(true);
+
+    const readsBefore = readCalls.length;
+    fake.emitStateChange("reconnecting");
+    fake.emitReady();
+    await flushUntil(() => readCalls.length > readsBefore, "watched refresh");
+    expect(readCalls[readsBefore]?.heldSnapshot).toBeUndefined();
+  });
+
   it("restores the overlay persisted beside a cached outline", async () => {
     const noticeItem = itemFixture({
       id: "notice:3",
