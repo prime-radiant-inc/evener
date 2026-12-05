@@ -1487,6 +1487,30 @@ export interface GoalUpdatedParams {
   goal: GoalState | null;
 }
 
+export interface HTMLDebugRequest {
+  callId: string;
+  snapshotRef: string;
+  javascript: string;
+  viewport: HTMLDebugViewport;
+  deadlineMs: number;
+}
+
+export interface HTMLDebugResult {
+  snapshot_ref: string;
+  ok: boolean;
+  value?: unknown;
+  reason?: string;
+  console?: string[];
+  errors?: string[];
+  elapsed_ms: number;
+  truncated: boolean;
+}
+
+export interface HTMLDebugViewport {
+  width: number;
+  height: number;
+}
+
 export interface HTMLDisplayReadParams {
   sessionId: string;
   displayId: string;
@@ -4620,6 +4644,7 @@ export interface SessionObservationMetadata {
 }
 
 export interface SessionOperationRequest {
+  htmlDebug?: HTMLDebugRequest;
   discover?: ThreadListParams;
   read?: ThreadReadParams;
   turns?: ThreadTurnsListParams;
@@ -4638,6 +4663,7 @@ export interface SessionOperationRequest {
 }
 
 export interface SessionOperationResponse {
+  htmlDebug?: HTMLDebugResult;
   actor: SessionActor;
   discover?: SessionDiscovery;
   read?: ThreadHistoryReadResponse;

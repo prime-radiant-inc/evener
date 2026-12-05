@@ -82,6 +82,7 @@ type SessionActorProof struct {
 // SessionOperationRequest is closed. Future tasks add members only when their
 // owner exists, rather than advertising reserved operations.
 type SessionOperationRequest struct {
+	HTMLDebug *HTMLDebugRequest       `json:"htmlDebug,omitempty"`
 	Discover  *ThreadListParams       `json:"discover,omitempty"`
 	Read      *ThreadReadParams       `json:"read,omitempty"`
 	Turns     *ThreadTurnsListParams  `json:"turns,omitempty"`
@@ -120,13 +121,16 @@ func (r SessionOperationRequest) Validate() error {
 		return InvalidParams("actor metadata is not a tool argument")
 	}
 	count := 0
-	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil} {
+	for _, present := range []bool{r.HTMLDebug != nil, r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil} {
 		if present {
 			count++
 		}
 	}
 	if count != 1 {
 		return InvalidParams("exactly one session operation is required")
+	}
+	if r.HTMLDebug != nil && !r.HTMLDebug.valid() {
+		return InvalidParams("invalid HTML inspection")
 	}
 	if r.Create != nil && len(r.Create.Input) != 0 {
 		return InvalidParams("Manager creation must start an empty session")
@@ -261,6 +265,7 @@ type SessionDiscovery struct {
 }
 
 type SessionOperationResponse struct {
+	HTMLDebug *HTMLDebugResult                `json:"htmlDebug,omitempty"`
 	Actor     SessionActor                    `json:"actor"`
 	Discover  *SessionDiscovery               `json:"discover,omitempty"`
 	Read      *ThreadHistoryReadResponse      `json:"read,omitempty"`
