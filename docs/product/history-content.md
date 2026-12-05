@@ -409,9 +409,9 @@ refetch from the server. The outline is written per snapshot while item bodies
 hydrate in batches, so a browser never rewrites a live session model to record
 one update.
 
-Inside the iPhone app, `HubWebView` advertises `EvenerSQLiteCache/1` and
-answers cache frames through a chunked `(docNonce, id)` bridge. When the token
-is present, the outline sync selects
+In earlier iPhone builds that host the web workspace, `HubWebView` advertises
+`EvenerSQLiteCache/1` and answers cache frames through a chunked `(docNonce, id)`
+bridge. When the token is present, the outline sync selects
 [`IOSQLiteTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/iosSQLiteTranscriptCache.ts)
 instead of IndexedDB. The port rotates its document nonce on a `pageshow`
 restore, rejecting in-flight work as a clean miss, and a storage fault or the

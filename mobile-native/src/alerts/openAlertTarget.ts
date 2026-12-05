@@ -1,6 +1,8 @@
+import { StackActions } from "@react-navigation/native";
+import { openNotice } from "../board/BoardNotices";
+import { requestBoardJump } from "../board/boardJump";
 import type { NavigationContainerRef } from "@react-navigation/native";
 import type { Notice } from "../board/notices";
-import { workspaceSessionPath } from "../location";
 import type { Routes } from "../screens";
 import type { BannerTarget } from "./alertCenter";
 
@@ -10,29 +12,20 @@ export type OpenAlertTarget = (
 	target: Exclude<BannerTarget, { kind: "notice" }> | { kind: "notice"; notice: Notice },
 ) => void;
 
-// Notices are derived by the selected hub. Its Hosts page owns the offline
-// host's registry entry, and its credentials and plugin inventory are local.
-const noticeSection: Record<Notice["kind"], string> = {
-	host: "hosts",
-	signIn: "credentials",
-	plugin: "plugins-manager",
-};
-
 export const openAlertTarget: OpenAlertTarget = (navigation, hubId, target) => {
-	let path: string;
 	switch (target.kind) {
 		case "newSession":
-			path = "/new";
+			navigation.dispatch(StackActions.push("NewSession", { hubId, hubName: target.hubName }));
 			break;
 		case "session":
-			path = workspaceSessionPath(target.ref);
+			navigation.dispatch(StackActions.push("Conversation", { hubId, ref: target.ref, title: target.title }));
 			break;
 		case "needsYou":
-			path = "/?attention=needs-you";
+			navigation.dispatch(StackActions.popTo("Sessions"));
+			requestBoardJump("needsYou");
 			break;
 		case "notice":
-			path = `/settings/${noticeSection[target.notice.kind]}?host=local`;
+			openNotice(navigation, hubId, target.notice);
 			break;
 	}
-	navigation.navigate("Workspace", { hubId, path }, { pop: true });
 };
