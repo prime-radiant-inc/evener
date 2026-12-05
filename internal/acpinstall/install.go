@@ -55,11 +55,16 @@ func Describe(id string) (Recipe, bool) {
 	return r, true
 }
 func location(stateDir, id string) (string, error) {
-	if !filepath.IsAbs(stateDir) {
-		return "", errors.New("expected absolute state root")
-	}
 	if catalogs[id] == nil {
 		return "", errors.New("unknown ACP recipe")
+	}
+	parent, err := harnessDir(stateDir)
+	return filepath.Join(parent, id), err
+}
+
+func harnessDir(stateDir string) (string, error) {
+	if !filepath.IsAbs(stateDir) {
+		return "", errors.New("expected absolute state root")
 	}
 	parent := filepath.Join(stateDir, "harnesses")
 	st, err := os.Lstat(parent)
@@ -69,7 +74,7 @@ func location(stateDir, id string) (string, error) {
 	if err == nil && !st.IsDir() {
 		return "", errors.New("expected a managed harnesses directory")
 	}
-	return filepath.Join(parent, id), nil
+	return parent, nil
 }
 
 // Inspect verifies installed bytes without starting a vendor process. An absent
@@ -88,6 +93,9 @@ func Install(ctx context.Context, stateDir, id string) error {
 	if err != nil {
 		return err
 	}
+	if err := RecoverStaging(stateDir); err != nil {
+		return err
+	}
 	return install(ctx, dst, components(id))
 }
 
@@ -102,11 +110,11 @@ func install(ctx context.Context, dst string, arts []artifact) error {
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return err
 	}
-	work, err := os.MkdirTemp(parent, ".install-")
+	work, release, err := newStaging(parent)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer release()
 	stage := filepath.Join(work, "stage")
 	bin := filepath.Join(stage, "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
