@@ -55,6 +55,7 @@ private struct ConversationChrome: ViewModifier {
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button { showingTranscriptSettings = false } label: { Label("Done", systemImage: "xmark") }
+                                    .accessibilityIdentifier("conversation.verbosity.done")
                             }
                         }
                 }

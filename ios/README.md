@@ -28,8 +28,11 @@ stay on the phone across launches and hub changes. **Settings → Transcript
 verbosity** edits the hub's mobile and desktop defaults, including custom
 reasoning, tool and diagnostic visibility. Choose a phone override to use a
 different view here. Chat keeps user and assistant messages and authored
-steering visible, while hiding transcript machinery. Questions, approvals and
-failures remain available in the conversation's actionable state. **Settings → Keyboard shortcuts** edits the paired hub's
+steering visible. Chat hides timing, token count and cost rows while keeping
+those preferences for other presets. In Chat, the conversation dock shows the
+latest turn's failure details and offers Retry when eligible, alongside the
+existing questions and approvals.
+**Settings → Keyboard shortcuts** edits the paired hub's
 shared bindings and the hardware keyboard's Return behavior on this phone.
 With the default bindings, press **⌘K** to switch sessions, browse the current
 workspace's files or open a command. **⌘F** searches the active transcript.
@@ -365,13 +368,14 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
 | `transcript.step`, `transcript.fold`, `transcript.opened` | A tool call's line; the line a long run folds to; the text a thought or a notice opens to |
-| `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry under a failed turn |
+| `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
 | `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
 | `transcript.jumpToLatest`, `transcript.newBelow` | The control that leads back to the live end, and the same control once something arrived there |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
 | `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.newSession`, `conversation.manage` | Conversation tools and session actions |
+| `conversation.verbosity.done` | Closes the conversation’s transcript verbosity sheet |
 | `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
 | `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |

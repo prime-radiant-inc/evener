@@ -145,6 +145,25 @@ import Testing
         #expect(hidden == nil)
     }
 
+    @Test func chatHidesTurnAccountingWhilePreservingDiagnosticSelections() {
+        let reply = makeItem("reply", "agentMessage", text: "Ready")
+        var turn = makeTurn([reply])
+        turn.durationMs = 456
+        turn.usage = EvenerUsage(inputTokens: 72, outputTokens: 15)
+        turn.cost = "$0.001"
+        var display = TranscriptVerbosity.tools
+        display.advanced = .init(roundTimings: true, tokenCounts: true, estimatedCost: true, hookExits: .noneValue)
+        let cache = TranscriptTimelineCache()
+
+        display.content.level = .chat
+        #expect(cache.timeline(turns: [turn], verbosity: display).map(\.id) == [reply.id])
+
+        display.content.level = .tools
+        let rows = cache.timeline(turns: [turn], verbosity: display)
+        guard case let .metrics(duration, usage, cost) = rows.last?.content else { Issue.record(); return }
+        #expect(duration == turn.durationMs && usage == turn.usage && cost == turn.cost)
+    }
+
     @Test @MainActor func aLongToolRunExpandsAtActivityAndCanStillBeFolded() throws {
         let calls = (0...runFoldLimit).map { i in
             makeItem("shell-\(i)", "commandExecution") {

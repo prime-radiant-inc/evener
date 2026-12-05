@@ -186,7 +186,7 @@ final class TranscriptTests: EvenerUITestCase {
         let chat = waitFor("settings.verbosity.chat")
         chat.tap()
         waitUntil("Chat is selected") { chat.isSelected }
-        waitFor(app.buttons["Done"].firstMatch).tap()
+        tap("conversation.verbosity.done")
 
         scrollBack(to: "transcript.row.user")
         XCTAssertNotNil(onScreen("transcript.row.assistant"))
@@ -691,6 +691,28 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     // MARK: A failed turn
+
+    func testChatOffersRetryOutsideTheTranscript() {
+        launch("-demo", "-session", "failed")
+        let transcript = waitFor("transcript")
+        waitFor("transcript.retry")
+        tap("conversation.actions")
+        tap("conversation.verbosity")
+        let chat = waitFor("settings.verbosity.chat")
+        chat.tap()
+        waitUntil("Chat is selected") { chat.isSelected }
+        tap("conversation.verbosity.done")
+
+        let dock = waitFor("conversation.dock.bar")
+        let retry = waitFor(dock.buttons.matching(identifier: "transcript.retry").firstMatch)
+        XCTAssertTrue(retry.isEnabled)
+        XCTAssertFalse(transcript.descendants(matching: .any).matching(identifier: "transcript.row.failure").firstMatch.exists)
+        shot("transcript-chat-failed", wholeScreen: true)
+
+        retry.tap()
+        waitUntilGone(retry)
+        waitFor("dock.approval")
+    }
 
     func testAFailedTurnEndsInACapThatRetries() {
         launch("-demo", "-session", "failed")

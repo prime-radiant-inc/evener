@@ -286,6 +286,11 @@ browser and the phone. It does not reconstruct or resend the earlier user
 input, and it is not the delivery retry a queued or unaccepted message has —
 that Retry belongs to [message recovery](message-recovery.md).
 
+The Swift iPhone client's Chat preset shows the latest turn's failure and its
+Retry action in the conversation dock. Other presets show the action on that
+turn's transcript end-cap. Both placements use the same eligibility and send
+path.
+
 One shared decision answers every Retry question, and both clients run it:
 [`retryEligibility`](../../appwire-client/typescript/retryEligibility.ts).
 The action appears only on the latest canonical turn; an older failed turn

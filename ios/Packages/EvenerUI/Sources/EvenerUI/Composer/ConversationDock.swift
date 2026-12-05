@@ -4,8 +4,8 @@ import SwiftUI
 
 /// What sits under a conversation's transcript, from top to bottom, each
 /// part present only when it has something to say: the liveness line, the
-/// messages waiting to reach the agent, the approval, the question, the way
-/// on to the next session that needs the person, and the composer.
+/// latest failure in Chat, messages waiting to reach the agent, the approval,
+/// the question, the way on to the next session, and the composer.
 ///
 /// The shell puts it in the conversation's bottom bar and, on a folded Duo,
 /// below the fold. It is given the conversation's width and the height
@@ -46,6 +46,7 @@ struct ConversationDock: View {
                         if !deciding && scope.presentation.isFollowing && scope.presentation.find == nil {
                             LivenessLine(scope: scope)
                         }
+                        ChatFailureStatus(scope: scope)
                         WaitingMessages(scope: scope)
                         ApprovalDock(scope: scope)
                         QuestionDock(scope: scope)
@@ -134,6 +135,21 @@ struct ConversationDock: View {
     static let gap: CGFloat = 8
     private static let topInset: CGFloat = 4
     private static let bottomInset: CGFloat = 8
+}
+
+/// Chat keeps failures outside the transcript, with the same Retry action
+/// as the latest turn's failure cap in the other presets.
+private struct ChatFailureStatus: View {
+    let scope: SessionScope
+
+    var body: some View {
+        if scope.presentation.arrangedVerbosity?.chatOnly == true,
+           let error = scope.thread.model?.turns.last?.error {
+            FailureCap(error: error, retry: scope.retryEligibility) {
+                scope.retry()
+            }
+        }
+    }
 }
 
 /// "Next: <session>": after the person resolves what this session waited
