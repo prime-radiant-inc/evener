@@ -94,15 +94,33 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
+  EvenerShareTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ShareTests
+      - path: ShareExtension/SwiftShareController.swift
+      - path: ../mobile-native/targets/share/ShareViewController.swift
+    dependencies:
+      - package: EvenerUI
+        product: EvenerUI
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.primeradiant.evener.ios.sharetests
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) EVENER_SWIFT_CLIENT"
+        SWIFT_VERSION: "6.0"
 schemes:
   Evener:
     build:
       targets:
         Evener: all
         EvenerUITests: [test]
+        EvenerShareTests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
         - EvenerUITests
+        - EvenerShareTests

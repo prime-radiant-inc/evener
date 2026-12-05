@@ -2,11 +2,18 @@ import UIKit
 
 // The host supplies an immutable request until completion. Only this worker
 // reads its providers, sequentially, while their temporary files are available.
-private struct ShareRequest: @unchecked Sendable {
+struct ShareRequest: @unchecked Sendable {
     let items: [NSExtensionItem]
 
-    @concurrent func save(to directory: URL, id: UUID) async throws {
-        _ = try await stageShare(items: items, in: directory, id: id.uuidString)
+    @concurrent func publish(to group: URL) async throws {
+        let root = group.appending(path: "Shared Items", directoryHint: .isDirectory)
+        let id = UUID().uuidString
+        let staging = root.appending(path: "." + id, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        _ = try await stageShare(items: items, in: staging, id: id)
+        // One rename makes the manifest and every attachment visible together.
+        try FileManager.default.moveItem(at: staging, to: root.appending(path: id, directoryHint: .isDirectory))
     }
 }
 
@@ -49,16 +56,8 @@ final class ShareViewController: UIViewController {
             guard let identifier = Bundle.main.object(forInfoDictionaryKey: "EvenerShareGroup") as? String,
                   let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
             else { throw CocoaError(.fileWriteNoPermission) }
-            let root = group.appending(path: "Shared Items", directoryHint: .isDirectory)
-            let id = UUID()
-            let staging = root.appending(path: "." + id.uuidString, directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: staging) }
             let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
-            try await ShareRequest(items: items).save(to: staging, id: id)
-            // Publish a complete bundle in one rename. A different extension instance may
-            // be staging a share at the same time; neither touches the other's files.
-            try FileManager.default.moveItem(at: staging, to: root.appending(path: id.uuidString, directoryHint: .isDirectory))
+            try await ShareRequest(items: items).publish(to: group)
             status.text = "Saved to Evener. Open the app to choose a draft."
         } catch ShareFailure.tooMany {
             status.text = "Evener can receive up to eight files in one share."

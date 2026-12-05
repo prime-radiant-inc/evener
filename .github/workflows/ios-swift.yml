@@ -90,7 +90,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO archive -archivePath "$RUNNER_TEMP/Evener.xcarchive"
           app="$RUNNER_TEMP/Evener.xcarchive/Products/Applications/Evener.app"
           ios/scripts/check-distribution-bundles.sh "$app"
-      - name: Open a session and send in the simulator
+      - name: Verify incoming files and send from a session in the simulator
         run: |
           set -euo pipefail
           device="$(xcrun simctl create "Evener PR $GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo com.apple.CoreSimulator.SimRuntime.iOS-27-1)"
@@ -99,7 +99,8 @@ jobs:
           xcodebuild -quiet -project ios/Evener.xcodeproj -scheme Evener -configuration Debug \
             -destination "platform=iOS Simulator,id=$device" -onlyUsePackageVersionsFromResolvedFile \
             -resultBundlePath ios/build/logs/SwiftSmoke.xcresult \
-            -parallel-testing-enabled NO -only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine test
+            -parallel-testing-enabled NO -only-testing:EvenerShareTests \
+            -only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine test
       - name: Save failed iPhone qualification diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

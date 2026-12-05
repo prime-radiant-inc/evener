@@ -5,12 +5,15 @@ import SwiftUI
 
 @MainActor @Observable
 final class SharedItems {
-    let inbox = (Bundle.main.object(forInfoDictionaryKey: "EvenerShareGroup") as? String)
-        .flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
-        .map { ShareInbox(directory: $0.appending(path: "Shared Items", directoryHint: .isDirectory)) }
+    let inbox: ShareInbox?
     private(set) var pending: [IncomingShare] = []
     var problem: String?
     private var offered = Set<UUID>()
+
+    init(group: URL? = (Bundle.main.object(forInfoDictionaryKey: "EvenerShareGroup") as? String)
+        .flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }) {
+        inbox = group.map { ShareInbox(directory: $0.appending(path: "Shared Items", directoryHint: .isDirectory)) }
+    }
 
     func refresh() {
         do {
@@ -29,6 +32,30 @@ final class SharedItems {
         let hasNewItems = !available.isSubset(of: offered)
         offered = available
         if hasNewItems { app.router.present(.sharedItems) }
+    }
+
+    func place(_ share: IncomingShare, ref: String?, on hub: HubScope, in app: AppModel) async throws {
+        guard let inbox else { throw CocoaError(.fileNoSuchFile) }
+        let attachments = try await Self.attachments(for: share, in: inbox)
+        guard app.hub === hub, app.router.sheet == .sharedItems else { return }
+        let destination = ShareDestination(hub: hub.hub.id, ref: ref)
+        if let previous = try inbox.destination(for: share.id), previous != destination { throw ComposerSubmitError.unavailable }
+        try inbox.bind(destination, to: share.id)
+        do { try hub.acceptShare(id: share.id, text: share.text, attachments: attachments, ref: ref, pending: Set(pending.map(\.id))) }
+        catch ShareDeliveryError.verificationPending { throw ShareDeliveryError.verificationPending }
+        catch {
+            try inbox.unbind(share.id)
+            throw error
+        }
+        try inbox.finish(share.id)
+        refresh()
+        if let ref {
+            app.router.dismissSheet()
+            app.router.open(ref)
+            app.router.path = []
+        } else {
+            app.router.present(.newSession)
+        }
     }
 
     @concurrent static func attachments(for share: IncomingShare, in inbox: ShareInbox) async throws -> [ComposerAttachment] {
@@ -188,29 +215,9 @@ private struct ShareDestinationView: View {
         Task {
             defer { busy = false }
             do {
-                let attachments = try await SharedItems.attachments(for: share, in: inbox)
-                guard app.hub === hub, app.router.sheet == .sharedItems else { return }
-                let destination = ShareDestination(hub: hub.hub.id, ref: ref)
-                if let previous = try inbox.destination(for: share.id), previous != destination { throw ComposerSubmitError.unavailable }
-                try inbox.bind(destination, to: share.id)
-                bound = destination
-                do { try hub.acceptShare(id: share.id, text: share.text, attachments: attachments, ref: ref, pending: Set(shares.pending.map(\.id))) }
-                catch ShareDeliveryError.verificationPending { throw ShareDeliveryError.verificationPending }
-                catch {
-                    try inbox.unbind(share.id)
-                    bound = nil
-                    throw error
-                }
-                try inbox.finish(share.id)
-                shares.refresh()
-                if let ref {
-                    app.router.dismissSheet()
-                    app.router.open(ref)
-                    app.router.path = []
-                } else {
-                    app.router.present(.newSession)
-                }
+                try await shares.place(share, ref: ref, on: hub, in: app)
             } catch {
+                bound = try? inbox.destination(for: share.id)
                 problem = "The share is still saved. Check the draft’s attachment limits or choose another destination."
             }
         }
