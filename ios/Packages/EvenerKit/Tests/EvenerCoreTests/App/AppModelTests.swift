@@ -9,6 +9,78 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(2)))
 struct AppModelTests {
+    @Test func aSendCannotEnterARemovingPairingWhileTheKeychainIsBusy() async throws {
+        let wire = try BoardHarness()
+        let credentials = FailingCredentialStore(hubs: [wire.session.hub])
+        var dependencies = AppDependencies(
+            credentials: credentials, keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]),
+            persistence: InMemoryPersistence(), http: RecordingHTTPClient(),
+            client: ClientInfo(name: "evener-ios-tests", version: "1"), clock: wire.clock)
+        dependencies.connect = { _, _ in wire.session }
+        let app = AppModel(dependencies: dependencies)
+        await app.start()
+        let hub = try #require(app.hub)
+        defer { hub.shutDown() }
+        let gate = Gate()
+        await credentials.holdRemoval(on: gate)
+        let removal = Task { try await app.hubs.remove(hub.hub.id) }
+        try await settled("the Keychain is processing the removal") { gate.arrivals == 1 }
+        #expect(throws: MutationOutboxStore.StoreError.pairingBeingRemoved) {
+            try hub.mutations.store.enqueue(textIntent("submitted while removing"))
+        }
+        gate.open()
+        try await removal.value
+        #expect(try await credentials.hubs().isEmpty)
+    }
+
+    @Test func removingAPairingPreservesAnOfflineSubmissionUntilItsDiscardIsConfirmed() async throws {
+        let harness = try AppHarness(saved: [.standard])
+        let app = harness.app
+        await app.start()
+        let hub = try #require(app.hub)
+        app.router.open(DemoHub.ref(of: .long))
+        let scope = try #require(hub.conversation)
+        try await settled("the live conversation loads") { scope.transcript.loaded }
+        await app.sceneChanged(to: .background)
+        let bytes = Data([0, 1, 2, 254])
+        try scope.composer.setText("Review the trace")
+        _ = try scope.composer.addAttachment(kind: .file, mediaType: "application/octet-stream", data: bytes, name: "trace.bin")
+        let record = try scope.composer.send()
+        try #require(scope.composer.draft.isEmpty)
+        try #require(record.displayInput?.contains { $0.data == bytes } == true)
+
+        let reviewed = try app.hubs.removalWork(for: hub.hub.id)
+        #expect(reviewed.count == 1)
+        #expect(!reviewed.deliveryUncertain)
+        await #expect(throws: HubRemovalError.needsConfirmation(reviewed)) { try await app.hubs.remove(hub.hub.id) }
+        #expect(try await harness.credentials.hubs().contains(hub.hub))
+        let key = MutationOutboxStore.key(for: hub.hub.id)
+        let reopened = MutationOutboxStore(persistence: harness.persistence, key: key, now: Date.init)
+        #expect(reopened.outbox(record.clientMutationId) == record)
+
+        // One submission was acknowledged and a different one arrived while the dialog was open.
+        try hub.mutations.store.settleReceipt(record.clientMutationId, projectionState: .pending)
+        try #require(try app.hubs.removalWork(for: hub.hub.id).count == 0)
+        let second = try hub.mutations.store.enqueue(textIntent(UUID().uuidString, target: scope.ref))
+        let replacement = try app.hubs.removalWork(for: hub.hub.id)
+        #expect(replacement.count == reviewed.count)
+        await #expect(throws: HubRemovalError.needsConfirmation(replacement)) {
+            try await app.hubs.remove(hub.hub.id, discarding: reviewed)
+        }
+
+        try hub.mutations.store.markAttempted(second.clientMutationId)
+        let attempted = try app.hubs.removalWork(for: hub.hub.id)
+        #expect(attempted.deliveryUncertain)
+        try hub.mutations.store.transferToRecovery(second.clientMutationId, kind: .rejected, deliveryUncertain: true)
+        #expect(try app.hubs.removalWork(for: hub.hub.id) == attempted)
+        try await app.hubs.remove(hub.hub.id, discarding: attempted)
+        #expect(try await harness.credentials.hubs().isEmpty)
+        #expect(try harness.persistence.load(MutationOutboxStore.Snapshot.self, forKey: key) == nil)
+        #expect(throws: MutationOutboxStore.StoreError.pairingBeingRemoved) {
+            try hub.mutations.store.enqueue(textIntent("late", target: scope.ref))
+        }
+    }
+
     @Test func aRemoteLaunchRecoversItsOriginalKeyFromTheHostsCurrentManifest() async throws {
         let wire = try BoardHarness(results: ["evener/host/request": "{}"], features: idempotentHub)
         var dependencies = AppDependencies(

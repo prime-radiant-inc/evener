@@ -322,12 +322,57 @@ struct HubsStoreTests {
         await store.load()
         await device.credentials.fail(with: .keychain(errSecInteractionNotAllowed))
 
-        await #expect(throws: HubCredentialStoreError.keychain(errSecInteractionNotAllowed)) {
+        await #expect(throws: HubRemovalError.credential(.keychain(errSecInteractionNotAllowed))) {
             try await store.remove(studio.id)
         }
 
         #expect(store.phase == .ready)
         #expect(store.hubs == [studio])
         #expect(store.activeHub == studio)
+    }
+
+    @Test func unreadableSubmittedWorkKeepsTheCredentialAndOriginalBytes() async throws {
+        let hub = saved("Studio", "https://studio.example")
+        let device = try await Device.used(saving: [hub])
+        let persistence = InMemoryPersistence()
+        let store = HubsStore(credentials: device.credentials, settings: device.settings, persistence: persistence)
+        await store.load()
+        let key = MutationOutboxStore.key(for: hub.id)
+        let original = Data([4, 5, 6])
+        try persistence.save(original, forKey: key)
+
+        #expect(throws: SavedWorkReadIssue.cannotDecode) { try store.removalWork(for: hub.id) }
+        await #expect(throws: HubRemovalError.unreadableQueue(.cannotDecode)) { try await store.remove(hub.id) }
+        #expect(try await device.credentials.hubs() == [hub])
+        #expect(try persistence.load(Data.self, forKey: key) == original)
+    }
+
+    @Test func aFailedLocalDiscardKeepsThePairingAndItsRecoverableSubmission() async throws {
+        let hub = saved("Studio", "https://studio.example")
+        let active = saved("Laptop", "https://laptop.example")
+        let device = try await Device.used(saving: [hub, active])
+        let persistence = FailingPersistence()
+        let store = HubsStore(credentials: device.credentials, settings: device.settings, persistence: persistence)
+        await store.load()
+        let queue = MutationOutboxStore(persistence: persistence, key: MutationOutboxStore.key(for: hub.id), now: Date.init)
+        let record = try queue.enqueue(textIntent("kept"))
+        try queue.transferToRecovery(record.clientMutationId, kind: .rejected)
+        let confirmed = try store.removalWork(for: hub.id)
+        #expect(confirmed.count == 1)
+        #expect(!confirmed.deliveryUncertain)
+        store.activate(active.id)
+        let other = MutationOutboxStore(persistence: persistence, key: MutationOutboxStore.key(for: active.id), now: Date.init)
+        _ = try other.enqueue(textIntent("other pairing"))
+        let otherWork = try store.removalWork(for: active.id)
+        persistence.failing = true
+
+        await #expect(throws: HubRemovalError.couldNotDiscard) { try await store.remove(hub.id, discarding: confirmed) }
+        #expect(try await device.credentials.hubs().contains(hub))
+        #expect(try store.removalWork(for: hub.id) == confirmed)
+        #expect(store.acceptsOutboxWrites(for: hub.id))
+        persistence.failing = false
+        try await store.remove(hub.id, discarding: confirmed)
+        #expect(store.activeHub == active)
+        #expect(try store.removalWork(for: active.id) == otherWork)
     }
 }

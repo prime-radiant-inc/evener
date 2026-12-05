@@ -362,10 +362,12 @@ struct PairingDebugScreen: View {
     private struct LivePairing: View {
         @MainActor
         private final class App {
-            let hubs = HubsStore(credentials: KeychainHubCredentialStore(), settings: UserDefaultsKeyValueStore())
+            let hubs: HubsStore
             let flow: PairingFlow
 
             init() {
+                let dependencies = AppDependencies.production
+                hubs = HubsStore(credentials: dependencies.credentials, settings: dependencies.keyValues, persistence: dependencies.persistence)
                 flow = PairingFlow(hubs: hubs, http: URLSessionHubHTTPClient())
             }
         }

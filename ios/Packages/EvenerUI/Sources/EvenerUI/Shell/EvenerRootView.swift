@@ -75,7 +75,7 @@ extension AppDependencies {
     /// The app as it ships: hubs in the Keychain, the active hub in user
     /// defaults, and drafts, the outbox, reading positions and settings as
     /// files in Application Support.
-    @MainActor fileprivate static var production: AppDependencies {
+    @MainActor static var production: AppDependencies {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         var dependencies = AppDependencies(

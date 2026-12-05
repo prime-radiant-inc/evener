@@ -122,7 +122,7 @@ public final class AppModel {
         let cache = dependencies.conversationCacheDirectory.map { ConversationCache(directory: $0) }
             ?? ConversationCache(persistence: dependencies.persistence)
         conversationCache = cache
-        hubs = HubsStore(credentials: dependencies.credentials, settings: dependencies.keyValues)
+        hubs = HubsStore(credentials: dependencies.credentials, settings: dependencies.keyValues, persistence: dependencies.persistence)
         pairing = PairingFlow(hubs: hubs, http: dependencies.http)
         settings = AppSettings(persistence: dependencies.persistence)
         hubs.purgeSavedHistory = { [weak self, persistence = dependencies.persistence] id in
@@ -280,12 +280,12 @@ public final class AppModel {
             replaceHub(with: nil)
             return
         }
-        replaceHub(
-            with: HubScope(
-                hub: saved, isDemo: false, session: session, persistence: dependencies.persistence,
-                settings: settings, conversationCache: conversationCache,
-                retryingRefusedHandshake: transition == .reconnect && hub?.reach == .hubNeedsUpdate),
-            transition: transition)
+        let scope = HubScope(
+            hub: saved, isDemo: false, session: session, persistence: dependencies.persistence,
+            settings: settings, conversationCache: conversationCache,
+            retryingRefusedHandshake: transition == .reconnect && hub?.reach == .hubNeedsUpdate)
+        scope.mutations.store.canWrite = { [hubs, id = saved.id] in hubs.acceptsOutboxWrites(for: id) }
+        replaceHub(with: scope, transition: transition)
     }
 
     /// Shuts the scope in use down and puts `next` in its place. Nothing of

@@ -2,6 +2,31 @@ import Foundation
 import HubPairing
 import Observation
 
+/// Local submissions still waiting for delivery or a person's recovery decision.
+/// An accepted copy has already reached the hub.
+public struct HubRemovalWork: Equatable, Sendable {
+    private let hubID: UUID
+    private let ids: Set<String>
+    public let deliveryUncertain: Bool
+    public var count: Int { ids.count }
+
+    fileprivate init(hubID: UUID, snapshot: MutationOutboxStore.Snapshot?) {
+        self.hubID = hubID
+        let outgoing = snapshot?.outbox ?? []
+        let recovery = snapshot?.recovery ?? []
+        ids = Set(outgoing.map(\.clientMutationId) + recovery.map(\.clientMutationId))
+        deliveryUncertain = outgoing.contains { $0.attempted || $0.state == .blockedUnknown }
+            || recovery.contains { $0.deliveryUncertain }
+    }
+}
+
+public enum HubRemovalError: Error, Equatable {
+    case needsConfirmation(HubRemovalWork)
+    case unreadableQueue(SavedWorkReadIssue)
+    case couldNotDiscard
+    case credential(HubCredentialStoreError)
+}
+
 /// The hubs the person saved, and which one the app is using.
 ///
 /// Credentials live in the injected `HubCredentialStore`. Which hub is active
@@ -37,6 +62,8 @@ public final class HubsStore {
 
     private let credentials: any HubCredentialStore
     private let settings: any KeyValueStore
+    private let persistence: any Persistence
+    private var removingID: UUID?
 
     // Reads and changes of the saved hubs take turns, so each one sees the
     // hubs the one before it left. `turnTaken` is true while one runs, and
@@ -49,9 +76,10 @@ public final class HubsStore {
         static let activeHub = "hubs.active"
     }
 
-    public init(credentials: any HubCredentialStore, settings: any KeyValueStore) {
+    public init(credentials: any HubCredentialStore, settings: any KeyValueStore, persistence: any Persistence = InMemoryPersistence()) {
         self.credentials = credentials
         self.settings = settings
+        self.persistence = persistence
     }
 
     /// Reads the saved hubs. Call it at launch, and again whenever `phase` is
@@ -98,15 +126,49 @@ public final class HubsStore {
         try await reread()
     }
 
-    /// Forgets a hub and its credential. Removing the active hub makes
-    /// another one active, or none when it was the last.
-    public func remove(_ id: UUID) async throws(HubCredentialStoreError) {
+    public func removalWork(for id: UUID) throws(SavedWorkReadIssue) -> HubRemovalWork {
+        do {
+            let snapshot = try persistence.load(MutationOutboxStore.Snapshot.self, forKey: MutationOutboxStore.key(for: id))
+            return HubRemovalWork(hubID: id, snapshot: snapshot)
+        } catch {
+            throw SavedWorkReadIssue(error)
+        }
+    }
+
+    func acceptsOutboxWrites(for id: UUID) -> Bool {
+        removingID != id && hubs.contains { $0.id == id }
+    }
+
+    /// Forgetting a pairing retires its local queue. Only the submissions the
+    /// person reviewed may be discarded; new arrivals need their own decision.
+    public func remove(_ id: UUID, discarding confirmed: HubRemovalWork? = nil) async throws(HubRemovalError) {
         await beginTurn()
         defer { endTurn() }
-        try await readIfNeeded()
-        try await credentials.remove(id)
+        do { try await readIfNeeded() } catch { throw .credential(error) }
+        guard let saved = hubs.first(where: { $0.id == id }) else { return }
+        let work: HubRemovalWork
+        do { work = try removalWork(for: id) } catch { throw .unreadableQueue(error) }
+        guard work.count == 0 || work == confirmed else { throw .needsConfirmation(work) }
+        // No submissions can enter or resurrect this queue while the Keychain operation suspends.
+        removingID = id
+        defer { removingID = nil }
+        do { try await credentials.remove(id) } catch { throw .credential(error) }
+        do {
+            try persistence.remove(forKey: MutationOutboxStore.key(for: id))
+        } catch {
+            // Keep the original pairing identity with the still-intact queue.
+            do { try await credentials.save(saved) } catch { throw .credential(error) }
+            throw .couldNotDiscard
+        }
         await purgeSavedHistory?(id)
-        try await reread()
+        do {
+            try await reread()
+        } catch {
+            // This credential is already gone even if the others cannot be listed yet.
+            hubs.removeAll { $0.id == id }
+            if activeHub?.id == id { setActive(hubs.first) }
+            throw .credential(error)
+        }
     }
 
     /// Makes a saved hub the active one. An id that is not saved is ignored.

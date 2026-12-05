@@ -14,8 +14,14 @@ public struct HubsList: View {
 
     @State private var renaming: SavedHub?
     @State private var newName = ""
-    @State private var removing: SavedHub?
+    private struct Removal {
+        let hub: SavedHub
+        let work: HubRemovalWork
+    }
+
+    @State private var removing: Removal?
     @State private var refusal: HubCredentialStoreError?
+    @State private var queueIssue: HubRemovalError?
     @State private var isAdding = false
 
     /// - Parameters:
@@ -37,7 +43,7 @@ public struct HubsList: View {
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button {
-                            removing = hub
+                            beginRemoving(hub)
                         } label: {
                             Label {
                                 Text("Remove", comment: "Swipe action that removes a saved hub.")
@@ -68,7 +74,7 @@ public struct HubsList: View {
                             }
                         }
                         Button {
-                            removing = hub
+                            beginRemoving(hub)
                         } label: {
                             Label {
                                 Text("Remove", comment: "Menu item that removes a saved hub.")
@@ -116,20 +122,31 @@ public struct HubsList: View {
             Text("Remove this hub?", comment: "Title of the confirmation for removing a saved hub."),
             item: $removing,
             titleVisibility: .visible
-        ) { hub in
-            // No destructive role: its red would be a hue that is not agent
-            // state. The dialog itself is the safeguard.
-            Button {
-                remove(hub)
-            } label: {
-                Text("Remove \(hub.name)", comment: "Button that confirms removing a saved hub. The placeholder is the hub's name.")
+        ) { removal in
+            if removal.work.count > 0 {
+                Button(role: .destructive) { remove(removal) } label: {
+                    Text("Discard local work and remove hub")
+                }
+                Button(role: .cancel) { } label: { Text("Keep hub") }
+            } else {
+                Button { remove(removal) } label: {
+                    Text("Remove \(removal.hub.name)", comment: "Button that confirms removing a saved hub. The placeholder is the hub's name.")
+                }
             }
-        } message: { hub in
-            Text("This iPhone forgets \(hub.name) and its credential. Nothing on the hub changes, and you can pair with it again.",
-                 comment: "Explains what removing a saved hub does. The placeholder is the hub's name.")
+        } message: { removal in
+            if removal.work.count > 0 {
+                if removal.work.deliveryUncertain {
+                    Text("Removing \(removal.hub.name) discards local submissions and their attachments. Some may already have reached the hub. Removing the pairing cannot undo those deliveries.")
+                } else {
+                    Text("Removing \(removal.hub.name) discards pending or recoverable submissions and their attachments from this iPhone. Pairing again cannot recover these local copies.")
+                }
+            } else {
+                Text("This iPhone forgets \(removal.hub.name) and its credential. Nothing on the hub changes, and you can pair with it again.",
+                     comment: "Explains what removing a saved hub does. The placeholder is the hub's name.")
+            }
         }
         .alert(
-            LocalizedStringResource("The Keychain refused", comment: "Title of the alert shown when a hub could not be renamed or removed."),
+            String(localized: "The Keychain refused", comment: "Title of the alert shown when a hub could not be renamed or removed."),
             item: $refusal
         ) { _ in
             Button(role: .cancel) {} label: {
@@ -137,6 +154,15 @@ public struct HubsList: View {
             }
         } message: { refusal in
             refusalMessage(refusal)
+        }
+        .alert(String(localized: "Hub kept"), item: $queueIssue) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { issue in
+            if case .couldNotDiscard = issue {
+                Text("This iPhone couldn’t discard the saved submissions. Try again to remove this hub.")
+            } else {
+                Text("This iPhone couldn’t read the hub’s saved submissions. Try again when they are available.")
+            }
         }
         .sheet(isPresented: $isAdding, onDismiss: flow.cancel) {
             PairingSheet(flow: flow) { isAdding = false }
@@ -147,7 +173,7 @@ public struct HubsList: View {
             switch (opening, hubs.activeHub) {
             case (.adding, _): isAdding = true
             case (.renaming, let hub?): beginRenaming(hub)
-            case (.removing, let hub?): removing = hub
+            case (.removing, let hub?): beginRemoving(hub)
             case (.renaming, nil), (.removing, nil): break
             }
         }
@@ -183,12 +209,24 @@ public struct HubsList: View {
         }
     }
 
-    private func remove(_ hub: SavedHub) {
+    private func beginRemoving(_ hub: SavedHub) {
+        do {
+            removing = Removal(hub: hub, work: try hubs.removalWork(for: hub.id))
+        } catch {
+            queueIssue = .unreadableQueue(error)
+        }
+    }
+
+    private func remove(_ removal: Removal) {
         Task {
-            do throws(HubCredentialStoreError) {
-                try await hubs.remove(hub.id)
-            } catch {
+            do throws(HubRemovalError) {
+                try await hubs.remove(removal.hub.id, discarding: removal.work)
+            } catch .needsConfirmation(let work) {
+                removing = Removal(hub: removal.hub, work: work)
+            } catch .credential(let error) {
                 refusal = error
+            } catch {
+                queueIssue = error
             }
         }
     }

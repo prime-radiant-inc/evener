@@ -172,7 +172,10 @@ Plugins**, browse the selected host's marketplaces and manage its installed
 plugins.
 
 **Settings → Hubs** lists the hubs paired with this iPhone. Select one to
-switch hubs, or use Add to pair another. Under **Current hub**, **Manage hub**
+switch hubs, or use Add to pair another. When removing a hub with pending or
+recoverable submissions, choose whether to keep the pairing or discard the
+local submissions and their attachments. Removing a pairing cannot cancel a
+message the hub has already received. Under **Current hub**, **Manage hub**
 opens provider connections, credentials,
 remote hosts, MCP servers, AGENTS.md and launch defaults. Choose the
 machine before editing its settings. The hub supplies the editable launch

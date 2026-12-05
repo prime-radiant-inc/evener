@@ -6,6 +6,7 @@ import HubPairing
 actor FailingCredentialStore: HubCredentialStore {
     private let stored: InMemoryHubCredentialStore
     private var failure: HubCredentialStoreError?
+    private var removalGate: Gate?
     /// How many times a hub has been written.
     private(set) var saves = 0
 
@@ -16,6 +17,10 @@ actor FailingCredentialStore: HubCredentialStore {
     /// Every operation throws `failure` until this is called with nil.
     func fail(with failure: HubCredentialStoreError?) {
         self.failure = failure
+    }
+
+    func holdRemoval(on gate: Gate) {
+        removalGate = gate
     }
 
     func hubs() async throws(HubCredentialStoreError) -> [SavedHub] {
@@ -36,6 +41,7 @@ actor FailingCredentialStore: HubCredentialStore {
 
     func remove(_ id: UUID) async throws(HubCredentialStoreError) {
         try check()
+        if let removalGate { await removalGate.wait() }
         await stored.remove(id)
     }
 

@@ -19,6 +19,8 @@ import Observation
 @MainActor
 @Observable
 public final class MutationOutboxStore {
+    static func key(for hubID: UUID) -> String { "outbox.\(hubID.uuidString.lowercased())" }
+
     struct Snapshot: Codable, Equatable {
         var outbox: [MutationRecord] = []
         var accepted: [MutationRecord] = []
@@ -34,6 +36,7 @@ public final class MutationOutboxStore {
     }
 
     public enum StoreError: Error, Equatable {
+        case pairingBeingRemoved
         /// An enqueue named no target.
         case targetRequired
         /// The id generator repeated an id still held by a record.
@@ -47,6 +50,7 @@ public final class MutationOutboxStore {
     @ObservationIgnored private let key: String
     @ObservationIgnored private let makeID: () -> String
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored var canWrite: () -> Bool = { true }
 
     /// A read failure keeps the queue unavailable until it can be restored.
     public init(
@@ -73,6 +77,7 @@ public final class MutationOutboxStore {
     }
 
     private func commit<T>(_ change: (inout Snapshot) throws -> T) throws -> T {
+        guard canWrite() else { throw StoreError.pairingBeingRemoved }
         if let readIssue {
             // A Stop or Send pressed against the placeholder has no reliable queue epoch.
             retryRead()

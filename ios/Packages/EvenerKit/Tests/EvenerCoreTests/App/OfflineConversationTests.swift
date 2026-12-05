@@ -168,7 +168,7 @@ import Testing
         let active = try #require(next.hub)
         try await settled("the Board refreshes") { active.board.loaded && !active.board.retained && !active.board.reading }
         #expect(!active.board.bands.idle.isEmpty)
-        try await next.hubs.remove(active.hub.id)
+        try await next.hubs.remove(active.hub.id, discarding: next.hubs.removalWork(for: active.hub.id))
         #expect(await next.hub?.savedConversations().isEmpty != false)
         #expect(BoardStore(session: active.session, persistence: storage).bands.idle.isEmpty)
         let disk = ConversationCache(directory: historyDirectory)

@@ -123,7 +123,7 @@ public final class HubScope {
         updates = HubUpdates(session: session)
         threads = ThreadStores(session: session)
         mutations = MutationRuntime(
-            store: MutationOutboxStore(persistence: persistence, key: "outbox.\(hub.id.uuidString.lowercased())",
+            store: MutationOutboxStore(persistence: persistence, key: MutationOutboxStore.key(for: hub.id),
                                        now: { [clock = session.clock] in clock.wallTime() }),
             connection: session, clock: session.clock)
         launch = LaunchStore(session: session, persistence: persistence)
