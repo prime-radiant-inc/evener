@@ -634,6 +634,30 @@ describe("transcript projector", () => {
       }
     });
 
+    // The critical summary reads the item's description by the one stated-intent
+    // rule every intent reader shares (statedIntentOf): trimmed, and blank means
+    // absent - so a whitespace-only description yields to the item's own text
+    // rather than masking it.
+    test("a critical summary treats a blank description as absent and a stated one as the summary", () => {
+      const blank = threadWith(
+        item("quiet-error", "systemMessage", { eventKind: "error", description: "   ", text: "provider went away" }),
+      );
+      expect(entriesFor(blank, preset("full"))).toEqual([
+        expect.objectContaining({ kind: "critical", id: "quiet-error", summary: "provider went away" }),
+      ]);
+
+      const stated = threadWith(
+        item("stated-error", "systemMessage", {
+          eventKind: "error",
+          description: "  Balance the ledger  ",
+          text: "provider went away",
+        }),
+      );
+      expect(entriesFor(stated, preset("full"))).toEqual([
+        expect.objectContaining({ kind: "critical", id: "stated-error", summary: "Balance the ledger" }),
+      ]);
+    });
+
     test("the terminal fallback does not resurrect a hidden repair where an end cap will render", () => {
       // The same shape the informational-warning fallback follows: a failed
       // turn that carries the error its end cap renders must not fall back to

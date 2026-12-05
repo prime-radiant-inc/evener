@@ -98,7 +98,7 @@ const ask: AskQuestionRef = {
 	callId: "call-1",
 	header: "Confirm",
 	question: "Proceed?",
-	options: [{ label: "Yes", detail: "go" }],
+	options: [{ label: "Yes", description: "go" }],
 	multiSelect: false,
 };
 
@@ -485,7 +485,7 @@ describe("projectedRow — item entries", () => {
 					type: "commandExecution",
 					toolName: "ask_user",
 					argumentsJSON: JSON.stringify({
-						questions: [{ header: "Confirm", question: "Proceed?", options: [{ label: "Yes", detail: "go" }] }],
+						questions: [{ header: "Confirm", question: "Proceed?", options: [{ label: "Yes", description: "go" }] }],
 					}),
 				}),
 			),
@@ -1405,12 +1405,12 @@ describe("completed question recaps", () => {
 			{
 				header: "header-alpha",
 				question: "prompt-alpha",
-				options: [{ label: "option-alpha", detail: "detail-alpha" }],
+				options: [{ label: "option-alpha", description: "detail-alpha" }],
 			},
 			{
 				header: "header-beta",
 				question: "prompt-beta",
-				options: [{ label: "option-beta", detail: "detail-beta" }],
+				options: [{ label: "option-beta", description: "detail-beta" }],
 			},
 		],
 	});
@@ -1499,7 +1499,7 @@ describe("rowsForProjectedTurn's per-turn cache", () => {
 			callId,
 			status: "completed",
 			argumentsJSON: JSON.stringify({
-				questions: [{ header: "H", question: "Q", options: [{ label: "A", detail: "d" }] }],
+				questions: [{ header: "H", question: "Q", options: [{ label: "A", description: "d" }] }],
 			}),
 		} as ItemModel;
 	}
@@ -1511,7 +1511,7 @@ describe("rowsForProjectedTurn's per-turn cache", () => {
 				callId,
 				header: "H",
 				question: "Q",
-				options: [{ label: "A", detail: "d" }],
+				options: [{ label: "A", description: "d" }],
 				multiSelect: false,
 			},
 		];
@@ -1603,7 +1603,7 @@ const DIFF_ASK_ARGS = JSON.stringify({
 		{
 			header: "Proceed?",
 			question: "Run the full audit?",
-			options: [{ label: "Yes", detail: "go" }],
+			options: [{ label: "Yes", description: "go" }],
 		},
 	],
 });
@@ -1872,7 +1872,7 @@ const FULL_ROWS: MobileTimelineItem[] = [
 				callId: "call-ask",
 				header: "Proceed?",
 				question: "Run the full audit?",
-				options: [{ label: "Yes", detail: "go", recommended: false }],
+				options: [{ label: "Yes", description: "go", recommended: false }],
 				multiSelect: false,
 			},
 		],
@@ -2145,7 +2145,7 @@ describe("truncateItem keeps a row's identity when the bound cuts nothing", () =
 		callId: "call_1",
 		header: "Deploy?",
 		question: "Ship now?",
-		options: [{ label: "Yes", detail: "ship it" }],
+		options: [{ label: "Yes", description: "ship it" }],
 		multiSelect: false,
 	});
 

@@ -675,8 +675,8 @@ func TestToolCallWireFixtures(t *testing.T) {
 				"header":   "Deploy",
 				"question": "Ship the settle fix tonight, or wait for the race run?",
 				"options": []map[string]any{
-					{"label": "Ship tonight", "detail": "The fix is small and the drain test passes.", "recommended": true},
-					{"label": "Wait", "detail": "Let go test -race run overnight first."},
+					{"label": "Ship tonight", "description": "The fix is small and the drain test passes.", "recommended": true},
+					{"label": "Wait", "description": "Let go test -race run overnight first."},
 				},
 			}}},
 		},

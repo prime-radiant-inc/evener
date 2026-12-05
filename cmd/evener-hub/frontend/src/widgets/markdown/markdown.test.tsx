@@ -920,6 +920,25 @@ test("keeps a file: link destination instead of leaving a bare anchor", () => {
   expect(link.getAttribute("rel")).toBe("noopener noreferrer");
 });
 
+// Entity destinations ride through sanitization as inert metadata on a span so
+// standalone Markdown consumers (such as DocPane) never expose a focusable or
+// browser-navigable custom-scheme anchor; AgentMarkdown turns them into real
+// links only when an owning session is present.
+test.each([
+  ["job", "job:job_02wMz5TxvEMoJEDTDGOTil_000000000123"],
+  ["task", "task:12"],
+  ["agent", "agent:dlg_02wMz5TxvEMoJEDTDGOTil"],
+  ["session", "session:local:child"],
+])("renders a %s: entity link as inert metadata outside AgentMarkdown", (_scheme, href) => {
+  render(<Markdown source={`[go](${href} "Details")`} />);
+  expect(screen.queryByRole("link", { name: "go" })).toBeNull();
+  const node = screen.getByText("go");
+  expect(node.tagName).toBe("SPAN");
+  expect(node.getAttribute("href")).toBeNull();
+  expect(node.getAttribute("data-entity-href")).toBe(href);
+  expect(node.getAttribute("title")).toBe("Details");
+});
+
 // The scheme list is DOMPurify's own default plus `file`, so a scheme the
 // library already allowed must keep working: matrix: is the one that was
 // dropped once when the list was copied by hand.
@@ -928,7 +947,7 @@ test("keeps a matrix: link, which DOMPurify's default already allowed", () => {
   expect(screen.getByRole("link", { name: "chat" }).getAttribute("href")).toBe("matrix:u/room?action=chat");
 });
 
-test.each(["vbscript:msgbox(1)", "data:text/html,<p>x</p>", "blob:https://x/y", "filex:/a"])(
+test.each(["vbscript:msgbox(1)", "data:text/html,<p>x</p>", "blob:https://x/y", "filex:/a", "jobx:/a", "taskx:/a"])(
   "still refuses the %s scheme",
   (href) => {
     render(<Markdown source={`[click me](${href})`} />);

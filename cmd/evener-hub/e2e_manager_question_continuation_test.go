@@ -86,7 +86,7 @@ func TestE2E_ManagerQuestionContinuation(t *testing.T) {
 				}
 				call.RespondToolCall("communicate", communicateArgs("progress observed"))
 			}
-			workerCall.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": "CONTINUATION-QUESTION", "options": []any{map[string]any{"label": "Yes", "detail": "continue"}, map[string]any{"label": "No", "detail": "stop"}}}}})
+			workerCall.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": "CONTINUATION-QUESTION", "options": []any{map[string]any{"label": "Yes", "description": "continue"}, map[string]any{"label": "No", "description": "stop"}}}}})
 			var questionTurn, instance string
 			awaitThread(ctx, t, human, worker, "pending question", func(thread appwire.Thread) bool {
 				instance = thread.Evener.InstanceID
@@ -135,7 +135,7 @@ func TestE2E_ManagerQuestionContinuation(t *testing.T) {
 				t.Fatalf("execution transition absent: question=%s answer=%s", questionTurn, answerTurn)
 			}
 			if scenario.twice {
-				workerCall.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": "SECOND-QUESTION", "options": []any{map[string]any{"label": "Yes", "detail": "continue"}, map[string]any{"label": "No", "detail": "stop"}}}}})
+				workerCall.RespondToolCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": "SECOND-QUESTION", "options": []any{map[string]any{"label": "Yes", "description": "continue"}, map[string]any{"label": "No", "description": "stop"}}}}})
 				awaitThread(ctx, t, human, worker, "second pending question", questionSettled)
 				managerCall, err = provider.Next(ctx.Done())
 				if err != nil {

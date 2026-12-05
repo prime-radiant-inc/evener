@@ -188,6 +188,25 @@ describe("a step line's Menlo target", () => {
 		).toBeGreaterThan(0);
 	});
 
+	// A whitespace-only description is not a stated intent (the shared
+	// statedIntentOf rule), so the step's line reads its words.
+	it("reads the step's words when its description is whitespace only", () => {
+		const tree = drawn(
+			{
+				description: "  ",
+				arguments: JSON.stringify({ command: "cd /repo && cat a.go" }),
+				summary: "Ran cat a.go",
+				words: { verb: "Ran", target: "cat a.go" },
+			},
+			"shell",
+		);
+		expect(menlo(tree.root)).toEqual(["cat a.go"]);
+		expect(texts(tree.root).map(textOf)).toContain("Ran cat a.go");
+		expect(tree.root.findAll((node) => node.props.accessibilityLabel === "Ran cat a.go, done").length).toBeGreaterThan(
+			0,
+		);
+	});
+
 	it("sets nothing in Menlo when the words name no target", () => {
 		const tree = drawn(
 			{ summary: "Used reindex workspace", words: { verb: "Used reindex workspace" } },

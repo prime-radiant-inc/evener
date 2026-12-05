@@ -1,8 +1,12 @@
-import type { ActivityJob, ActivityTree, ThreadModel } from "@evener/appwire-client";
+import type { ActivityJob, ActivityTree, ItemModel, ThreadModel } from "@evener/appwire-client";
 import { buildEntityView, type EntityView } from "@evener/appwire-client";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode, useCallback, useRef } from "react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import {
+  activitySidebarStore,
+  resetActivitySidebarStoreForTests,
+} from "../../../../shell/activitybar/activitySidebarStore";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import "../../../doc";
@@ -14,6 +18,7 @@ import { UserMessageItem } from "./UserMessageItem";
 const OWNER = "02wMz5TxvEMoJEDTDGOTil";
 const JOB = `job_${OWNER}_000000000123`;
 const UNRESOLVED = "dlg_02wMz5TxvEMoJEDTDGOTil";
+const WATCH = "watch_02wMz5TxvEMoJEDTDGOTil";
 
 const thread: ThreadModel = {
   ref: `local:${OWNER}`,
@@ -119,13 +124,57 @@ function entityViews(): ReadonlyMap<string, EntityView> {
 const entities = entityViews();
 const turn = { id: "turn", status: "completed" as const, items: [] };
 
-function agentMessage(markdown: string, resolved: ReadonlyMap<string, EntityView> = entities, live = false) {
+function watchEntities(): ReadonlyMap<string, EntityView> {
+  const watchItem: ItemModel = {
+    id: "watch-item",
+    turnId: "turn",
+    type: "commandExecution",
+    text: "",
+    toolName: "job_watch",
+    argumentsJSON: `{"operation":"inspect","watch_id":"${WATCH}"}`,
+    output: "",
+    raw: { watch_id: WATCH, watching: true, source: "job_x", condition: "output_match: ready", deliveries: 2 },
+    status: "completed",
+  };
+  return buildEntityView({
+    sessionRef: thread.ref,
+    turns: [{ id: "turn", status: "completed", items: [watchItem] }],
+    stale: false,
+    ended: false,
+  });
+}
+
+function advance(ms: number) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+function focusTooltip(link: HTMLElement): HTMLElement {
+  fireEvent.focus(link);
+  advance(300);
+  return screen.getByRole("tooltip");
+}
+
+function agentMessage(
+  markdown: string,
+  resolved: ReadonlyMap<string, EntityView> = entities,
+  live = false,
+  options: { snapshot?: ThreadModel; sourcePaneId?: string; requestMoreDelegates?: () => void } = {},
+) {
+  const snapshot = options.snapshot ?? thread;
   return (
-    <TranscriptRenderProvider sessionRef={thread.ref} thread={thread} sourcePaneId="pane_fixture" entities={resolved}>
+    <TranscriptRenderProvider
+      sessionRef={snapshot.ref}
+      thread={snapshot}
+      sourcePaneId={options.sourcePaneId ?? "pane_fixture"}
+      entities={resolved}
+      requestMoreDelegates={options.requestMoreDelegates}
+    >
       <AgentMessageItem
         item={{ id: "agent", turnId: turn.id, type: "agentMessage", text: markdown, pendingText: [markdown] }}
         turn={turn}
-        sessionRef={thread.ref}
+        sessionRef={snapshot.ref}
         live={live}
       />
     </TranscriptRenderProvider>
@@ -184,6 +233,8 @@ function userMessage(text: string) {
 afterEach(() => {
   cleanup();
   resetWorkspaceStoreForTests();
+  resetActivitySidebarStoreForTests();
+  vi.useRealTimers();
 });
 
 test("an id in agent prose links and opens", () => {
@@ -408,4 +459,205 @@ test("entity-only callers retire old hosts without restoring over React's update
   unmount();
   expect(root.textContent).toBe(`After ${JOB}`);
   expect(root.querySelector("[data-entity-host]")).toBeNull();
+});
+
+// --- Markdown entity links ---------------------------------------------------
+
+function transcriptPanes() {
+  return workspaceStore.getState().panes.filter((pane) => pane.type === "transcript");
+}
+
+test.each([
+  ["job: scheme", `job:${JOB}`],
+  ["raw id", JOB],
+])("a %s job link keeps its destination, shows a card, and opens the job transcript", (_kind, href) => {
+  vi.useFakeTimers();
+  render(agentMessage(`Waiting for [shootout](${href}) to finish.`));
+  const link = screen.getByRole("link", { name: "shootout" });
+  expect(link.getAttribute("href")).toBe(href);
+  expect(link.getAttribute("target")).toBeNull();
+  expect(link.getAttribute("data-entity-link")).toBe("job");
+  expect(focusTooltip(link).querySelector('[data-entity-kind="job"]')).not.toBeNull();
+
+  fireEvent.click(link);
+  expect(transcriptPanes()).toMatchObject([{ params: { ref: `job:${JOB}`, parentRef: thread.ref } }]);
+});
+
+test("a raw entity id link is never held as a file click while cwd is missing", () => {
+  render(agentMessage(`[shootout](${JOB})`, entities, false, { snapshot: { ...thread, cwd: "" } }));
+
+  fireEvent.click(screen.getByRole("link", { name: "shootout" }));
+  expect(transcriptPanes()).toMatchObject([{ params: { ref: `job:${JOB}`, parentRef: thread.ref } }]);
+  expect(workspaceStore.getState().panes.some((pane) => pane.type === "doc")).toBe(false);
+});
+
+test.each([
+  ["agent: scheme", `agent:${UNRESOLVED}`],
+  ["raw id", UNRESOLVED],
+])("a %s delegate link shows a card and opens the child session", (_kind, href) => {
+  vi.useFakeTimers();
+  render(agentMessage(`Ask the [reviewer](${href}).`));
+  const link = screen.getByRole("link", { name: "reviewer" });
+  expect(focusTooltip(link).querySelector('[data-entity-kind="delegate"]')).not.toBeNull();
+
+  fireEvent.click(link);
+  expect(workspaceStore.getState().panes).toEqual(
+    expect.arrayContaining([expect.objectContaining({ type: "session", params: { ref: "local:child" } })]),
+  );
+});
+
+test("an unresolved delegate link asks for more delegates and falls back to the agents tab", async () => {
+  const requestMoreDelegates = vi.fn();
+  render(
+    agentMessage(`[missing](${UNRESOLVED})`, new Map(), false, {
+      requestMoreDelegates,
+    }),
+  );
+  await waitFor(() => expect(requestMoreDelegates).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("link", { name: "missing" }));
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "agents", ref: thread.ref });
+  expect(workspaceStore.getState().panes.some((pane) => pane.type === "session")).toBe(false);
+});
+
+test("a task link opens the tasks tab and records the requested task reveal", () => {
+  render(agentMessage(`[open task](task:7) and [done task](task:8)`));
+
+  fireEvent.click(screen.getByRole("link", { name: "open task" }));
+  expect(activitySidebarStore.getState()).toMatchObject({
+    open: true,
+    tab: "tasks",
+    ref: thread.ref,
+    taskReveal: { ref: thread.ref, taskId: 7 },
+  });
+  const firstSeq = activitySidebarStore.getState().taskReveal?.seq;
+
+  fireEvent.click(screen.getByRole("link", { name: "done task" }));
+  expect(activitySidebarStore.getState()).toMatchObject({
+    open: true,
+    tab: "tasks",
+    ref: thread.ref,
+    taskReveal: { ref: thread.ref, taskId: 8 },
+  });
+  expect(activitySidebarStore.getState().taskReveal?.seq).not.toBe(firstSeq);
+});
+
+test("a session link opens its conversation beside", () => {
+  render(agentMessage("[child session](session:local:child)"));
+
+  fireEvent.click(screen.getByRole("link", { name: "child session" }));
+  expect(workspaceStore.getState().panes).toEqual(
+    expect.arrayContaining([expect.objectContaining({ type: "session", params: { ref: "local:child" } })]),
+  );
+});
+
+test("a raw watch link shows its card and opens the watches tab", () => {
+  vi.useFakeTimers();
+  render(agentMessage(`[watcher](${WATCH})`, watchEntities()));
+  const link = screen.getByRole("link", { name: "watcher" });
+  expect(focusTooltip(link).querySelector('[data-entity-kind="watch"]')).not.toBeNull();
+
+  fireEvent.click(link);
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "watches", ref: thread.ref });
+});
+
+test("an entity link keeps its inline label formatting", () => {
+  render(agentMessage(`[**shootout**](job:${JOB})`));
+  const link = screen.getByRole("link", { name: "shootout" });
+  expect(link.querySelector("strong")?.textContent).toBe("shootout");
+
+  fireEvent.click(link);
+  expect(transcriptPanes()).toHaveLength(1);
+});
+
+test.each(["task:abc", "job:bogus", "session:bare"])("a malformed entity link %s degrades to inert text", (href) => {
+  render(agentMessage(`[bad](${href})`));
+  const link = screen.getByText("bad");
+  expect(link.getAttribute("href")).toBeNull();
+  expect(link.getAttribute("target")).toBeNull();
+
+  fireEvent.click(link);
+  expect(workspaceStore.getState().panes).toEqual([]);
+});
+
+test.each([`job:${JOB}`, JOB])("an entity link degrades without a session context (%s)", (href) => {
+  render(
+    <TranscriptRenderProvider sourcePaneId="pane_fixture">
+      <AgentMessageItem
+        item={{ id: "agent", turnId: turn.id, type: "agentMessage", text: `[shootout](${href})`, pendingText: [] }}
+        turn={turn}
+        live={false}
+      />
+    </TranscriptRenderProvider>,
+  );
+  const link = screen.getByText("shootout");
+  expect(link.getAttribute("href")).toBeNull();
+  fireEvent.click(link);
+  expect(workspaceStore.getState().panes).toEqual([]);
+});
+
+test("a middle click on an entity link never opens a pane or navigates", () => {
+  render(agentMessage(`[shootout](job:${JOB})`));
+  const link = screen.getByRole("link", { name: "shootout" });
+  const middle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+  fireEvent(link, middle);
+  expect(middle.defaultPrevented).toBe(true);
+  expect(workspaceStore.getState().panes).toEqual([]);
+});
+
+test("a streaming entity link survives StrictMode and unmount restores its DOM", () => {
+  const initial = `Waiting for [shootout](job:${JOB}).`;
+  const final = `${initial} Still waiting.`;
+  const { container, rerender, unmount } = render(<StrictMode>{agentMessage(initial, entities, true)}</StrictMode>);
+  expect(screen.getAllByRole("link", { name: "shootout" })).toHaveLength(1);
+
+  rerender(<StrictMode>{agentMessage(final, entities, true)}</StrictMode>);
+  expect(screen.getAllByRole("link", { name: "shootout" })).toHaveLength(1);
+  expect(container.querySelectorAll("[data-entity-host]")).toHaveLength(1);
+
+  const bubble = screen.getByTestId("agent-bubble");
+  unmount();
+  expect(bubble.querySelector("[data-entity-host]")).toBeNull();
+  expect(bubble.querySelector("[data-entity-link]")).toBeNull();
+  expect(bubble.textContent?.trim()).toBe("Waiting for shootout. Still waiting.");
+});
+
+test("a file link beside an entity link still opens the document pane", () => {
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref: thread.ref });
+  const filename = "reports/dlg_02wMz5TxvEMoJEDTDGOTil.md";
+  render(
+    agentMessage(`[report](${filename}) and [shootout](job:${JOB})`, entities, false, {
+      sourcePaneId,
+    }),
+  );
+
+  fireEvent.click(screen.getByRole("link", { name: "report" }));
+  const doc = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  expect(doc && documentPaneState(doc)).toMatchObject({
+    reference: { path: filename, cwd: thread.cwd, readTarget: `${thread.cwd}/${filename}` },
+    origin: { id: sourcePaneId },
+    reopen: 0,
+  });
+
+  fireEvent.click(screen.getByRole("link", { name: "shootout" }));
+  expect(transcriptPanes()).toHaveLength(1);
+});
+
+test("a job link for a delegate-owned job routes to the delegate's same-source session ref", () => {
+  const childSessionId = "034MXwo6BpPH0QQCgdICSf";
+  const childJob = `job_${childSessionId}_000000000456`;
+  render(agentMessage(`[delegate run](job:${childJob})`, new Map()));
+
+  fireEvent.click(screen.getByRole("link", { name: "delegate run" }));
+  expect(transcriptPanes()).toMatchObject([
+    { params: { ref: `job:${childJob}`, parentRef: `local:${childSessionId}` } },
+  ]);
+});
+
+test("an entity link preserves markdown title and data-long-token attributes", () => {
+  const longLabel = "benchmark_cross_model_decision_grade_shootout";
+  render(agentMessage(`[${longLabel}](job:${JOB} "Run log")`));
+  const link = screen.getByRole("link", { name: longLabel });
+  expect(link.getAttribute("title")).toBe("Run log");
+  expect(link.getAttribute("data-long-token")).toBe("");
 });

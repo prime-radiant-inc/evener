@@ -13,6 +13,7 @@
   font-size: var(--font-size-prose);
   line-height: var(--line-height-prose);
   color: var(--ink-low);
+  --markdown-ink: var(--ink-low);
 }
 
 .quietYield {

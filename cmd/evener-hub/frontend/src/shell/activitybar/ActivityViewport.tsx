@@ -5,9 +5,11 @@ import { type ActivityScrollAnchor, activitySidebarStore } from "./activitySideb
 interface ActivityViewportState {
   isCurrent(): boolean;
   contentChanged(ids: readonly string[], complete: boolean, hasMore: boolean): void;
+  scrollToAnchor(anchor: ActivityScrollAnchor): void;
 }
 const ViewportContext = createContext<ActivityViewportState | null>(null);
 const alwaysCurrent = () => true;
+const noopScrollToAnchor = () => {};
 const SCROLL_KEYS = new Set([
   "ArrowUp",
   "ArrowDown",
@@ -29,6 +31,12 @@ export function useActivityScrollProgress(ids: readonly string[], complete: bool
 /** Exiting animation children can still receive old observer callbacks. */
 export function useActivityViewCurrent(): () => boolean {
   return useContext(ViewportContext)?.isCurrent ?? alwaysCurrent;
+}
+
+/** Positions this mounted viewport on an explicit anchor row, re-arming its
+ * observer so rows revealed inside a newly expanded disclosure still land. */
+export function useActivityScrollToAnchor(): (anchor: ActivityScrollAnchor) => void {
+  return useContext(ViewportContext)?.scrollToAnchor ?? noopScrollToAnchor;
 }
 
 export function ActivityViewport({
@@ -112,16 +120,34 @@ export function ActivityViewport({
     [isCurrent, sessionRef, tab],
   );
 
-  useLayoutEffect(() => {
+  const armObserver = useCallback(() => {
     const body = element.current;
     if (!body || !pending.current) return;
+    mutations.current?.disconnect();
     const observer = new MutationObserver(() => {
       if (progress.current) contentChanged(...progress.current);
     });
     mutations.current = observer;
     observer.observe(body, { childList: true, subtree: true });
-    return () => observer.disconnect();
   }, [contentChanged]);
+
+  const scrollToAnchor = useCallback(
+    (anchor: ActivityScrollAnchor) => {
+      pending.current = anchor;
+      activitySidebarStore.getState().setCategoryView(sessionRef, tab, { anchor });
+      armObserver();
+      if (progress.current) contentChanged(...progress.current);
+    },
+    [armObserver, contentChanged, sessionRef, tab],
+  );
+
+  useLayoutEffect(() => {
+    armObserver();
+    return () => {
+      mutations.current?.disconnect();
+      mutations.current = null;
+    };
+  }, [armObserver]);
 
   const cancel = () => {
     if (!isCurrent()) return;
@@ -130,7 +156,10 @@ export function ActivityViewport({
     programmaticTop.current = null;
     capture();
   };
-  const view = useMemo(() => ({ isCurrent, contentChanged }), [isCurrent, contentChanged]);
+  const view = useMemo(
+    () => ({ isCurrent, contentChanged, scrollToAnchor }),
+    [isCurrent, contentChanged, scrollToAnchor],
+  );
   const panelAttrs = panel ? { id: panel.id, role: "tabpanel" as const, "aria-labelledby": panel.labelledBy } : {};
   return (
     <ViewportContext.Provider value={view}>

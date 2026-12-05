@@ -8,8 +8,8 @@ const question = (key: string, header: string): AskQuestionRef => ({
 	header,
 	question: `${header}?`,
 	options: [
-		{ label: "Keep them", detail: "Add the flags" },
-		{ label: "Drop them", detail: "Remove the options", recommended: true },
+		{ label: "Keep them", description: "Add the flags" },
+		{ label: "Drop them", description: "Remove the options", recommended: true },
 	],
 	multiSelect: false,
 });

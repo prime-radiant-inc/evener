@@ -31,7 +31,7 @@ func TestThreadReadProvenanceAtRawRecordBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			askArgs := json.RawMessage(`{"questions":[{"header":"raw-831","question":"raw-question-831","options":[{"label":"raw-a","detail":"raw-detail-a"},{"label":"raw-b","detail":"raw-detail-b"}]}]}`)
+			askArgs := json.RawMessage(`{"questions":[{"header":"raw-831","question":"raw-question-831","options":[{"label":"raw-a","description":"raw-detail-a"},{"label":"raw-b","description":"raw-detail-b"}]}]}`)
 			var requests atomic.Int32
 			observed := make(chan bool, 2)
 			client := llm.NewClient()

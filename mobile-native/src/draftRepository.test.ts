@@ -33,7 +33,7 @@ const questionSignature = JSON.stringify([
 		key: "call:0",
 		header: "Question",
 		question: "Choose",
-		options: [{ label: "A", detail: "" }],
+		options: [{ label: "A", description: "" }],
 		multiSelect: false,
 	},
 ]);
@@ -42,7 +42,7 @@ const changedSignature = JSON.stringify([
 		key: "call:0",
 		header: "Question",
 		question: "Changed",
-		options: [{ label: "A", detail: "" }],
+		options: [{ label: "A", description: "" }],
 		multiSelect: false,
 	},
 ]);
@@ -363,7 +363,7 @@ test("questionsIdentity's own signature round-trips through the real repository"
 		header: "Choice",
 		question: "Choose",
 		multiSelect: false,
-		options: [{ label: "A", detail: "" }],
+		options: [{ label: "A", description: "" }],
 	};
 	const signature = questionsIdentity([question]);
 	const selections = {
@@ -396,7 +396,7 @@ test("a draft saved under the pre-identity full-question signature still loads t
 		header: "Choice",
 		question: "Choose",
 		multiSelect: false,
-		options: [{ label: "A", detail: "" }],
+		options: [{ label: "A", description: "" }],
 	};
 	const selections = {
 		[question.key]: {
@@ -428,7 +428,7 @@ test("a draft saved under the pre-identity bounded-copy signature still loads th
 		header: huge,
 		question: huge,
 		multiSelect: false,
-		options: [{ label: huge, detail: huge }],
+		options: [{ label: huge, description: huge }],
 	};
 	const selections = {
 		[oversized.key]: {
@@ -461,7 +461,7 @@ test("a legacy bounded draft loads for a same-key question that differs only pas
 		header: huge,
 		question: "Choose",
 		multiSelect: false,
-		options: [{ label: "A", detail: "" }],
+		options: [{ label: "A", description: "" }],
 	};
 	const second = { ...first, header: `${huge}-and-more` };
 	const selections = {
@@ -507,14 +507,14 @@ test("a draft saved under the display-twin signature still loads through questio
 		header: huge,
 		question: "Choose",
 		multiSelect: false,
-		options: [{ label: "A", detail: "", recommended: false }],
+		options: [{ label: "A", description: "", recommended: false }],
 	};
 	const displayEra = {
 		...canonical,
 		display: {
 			header: boundQuestionText(canonical.header),
 			question: canonical.question,
-			options: [{ label: "A", detail: "" }],
+			options: [{ label: "A", description: "" }],
 		},
 	};
 	const selections = {
@@ -549,7 +549,7 @@ test("a draft saved under the checkpoint's key-first signature still loads throu
 		header: "Choice",
 		question: "Choose",
 		multiSelect: false,
-		options: [{ label: "A", detail: "", recommended: false }],
+		options: [{ label: "A", description: "", recommended: false }],
 	};
 	const checkpointEra = {
 		key: canonical.key,
@@ -587,7 +587,7 @@ test("a draft saved under the shim-era parsed-fields-first signature still loads
 		header: "Choice",
 		question: "Choose",
 		multiSelect: false,
-		options: [{ label: "A", detail: "", recommended: false }],
+		options: [{ label: "A", description: "", recommended: false }],
 	};
 	const shimEra = {
 		header: canonical.header,
@@ -635,7 +635,7 @@ test("adding questions and writing a sibling batch preserves unfinished answers"
 		header: "First",
 		question: "Choose",
 		multiSelect: false,
-		options: [{ label: "A", detail: "" }],
+		options: [{ label: "A", description: "" }],
 	};
 	const second = { ...first, key: "second:0", header: "Second" };
 	const a = {

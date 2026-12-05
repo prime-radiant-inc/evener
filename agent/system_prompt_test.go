@@ -50,6 +50,7 @@ func promptConfigs() []promptConfig {
 			checkPromptInput(t, "NonInteractive", d.NonInteractive, false)
 			checkPromptInput(t, "TurnEndsProcess", d.TurnEndsProcess, false)
 			checkPromptInput(t, "IsSubagent", d.IsSubagent, false)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, true)
 			checkPromptInput(t, "Surface is anthropic", d.Surface == "anthropic", true)
 			checkPromptInput(t, "Role empty for the default agent", d.Role == "", true)
 			checkPromptInput(t, "HasUseSkill", d.HasUseSkill, true)
@@ -91,6 +92,7 @@ func promptConfigs() []promptConfig {
 			checkPromptInput(t, "TurnEndsProcess", d.TurnEndsProcess, true)
 			checkPromptInput(t, "HasTool job_watch", d.HasTool("job_watch"), true)
 			checkPromptInput(t, "IsSubagent", d.IsSubagent, false)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, false)
 			checkPromptInput(t, "Surface is openai", d.Surface == "openai", true)
 			checkPromptInput(t, "Role is the coordinator plugin body",
 				d.Role == strings.TrimSpace(coordinatorWorkflowAgentForTest(t, "coordinator").SystemPrompt), true)
@@ -102,6 +104,7 @@ func promptConfigs() []promptConfig {
 		{"root with overrides", buildRootWithOverridesSession, func(t *testing.T, d promptData) {
 			checkPromptInput(t, "BaseInstructionsOverride", d.BaseInstructionsOverride, sentinelBaseInstructions)
 			checkPromptInput(t, "IsSubagent", d.IsSubagent, false)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, true)
 			checkPromptInput(t, "UserInstructionOverride", d.UserInstructionOverride, sentinelUserInstructions)
 			checkPromptInput(t, "CLIAppends holds the append file", len(d.CLIAppends) == 1 && d.CLIAppends[0] == sentinelAppend+"\n", true)
 			checkPromptInput(t, "workspace block empty", d.WorkspaceTree == "" && d.BuildInfo == "", true)
@@ -112,6 +115,7 @@ func promptConfigs() []promptConfig {
 			checkPromptInput(t, "DelegationAllowance", d.DelegationAllowance, 1)
 			checkPromptInput(t, "HasAskUser", d.HasAskUser, false)
 			checkPromptInput(t, "IsSubagent", d.IsSubagent, true)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, false)
 			checkPromptInput(t, "Role is the delegating subagent override",
 				d.Role == strings.TrimSpace(defaultDelegatingSubagentInstructions), true)
 		}},
@@ -120,6 +124,7 @@ func promptConfigs() []promptConfig {
 			checkPromptInput(t, "CanDelegate", d.CanDelegate, false)
 			checkPromptInput(t, "HasAskUser", d.HasAskUser, false)
 			checkPromptInput(t, "IsSubagent", d.IsSubagent, true)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, false)
 			checkPromptInput(t, "Role is the bundled subagent body", d.Role == bundledAgentBody(t, "subagent"), true)
 		}},
 		{"explorer delegate", func(t *testing.T) *Session { return buildPromptDelegate(t, 0, "explorer") }, func(t *testing.T, d promptData) {
@@ -128,6 +133,7 @@ func promptConfigs() []promptConfig {
 			checkPromptInput(t, "sandbox line present", d.Sandbox != "", true)
 			checkPromptInput(t, "unavailable profile tools listed", len(d.UnavailableProfileToolNames) > 0, true)
 			checkPromptInput(t, "IsSubagent", d.IsSubagent, true)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, false)
 			checkPromptInput(t, "Role is the bundled explorer body", d.Role == bundledAgentBody(t, "explorer"), true)
 		}},
 		{"implementer delegate", func(t *testing.T) *Session { return buildPromptDelegate(t, 0, "implementer") }, func(t *testing.T, d promptData) {
@@ -137,6 +143,7 @@ func promptConfigs() []promptConfig {
 			checkPromptInput(t, "NonInteractive", d.NonInteractive, true)
 			checkPromptInput(t, "TurnEndsProcess", d.TurnEndsProcess, true)
 			checkPromptInput(t, "HasTool job_watch", d.HasTool("job_watch"), true)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, false)
 			checkPromptInput(t, "Role is the implementer plugin body",
 				d.Role == strings.TrimSpace(coordinatorWorkflowAgentForTest(t, "implementer").SystemPrompt), true)
 		}},
@@ -146,6 +153,7 @@ func promptConfigs() []promptConfig {
 			checkPromptInput(t, "ActivatedSkillBodies holds the preloaded body",
 				len(d.ActivatedSkillBodies) == 1 && d.ActivatedSkillBodies[0] == sentinelActivatedSkill, true)
 			checkPromptInput(t, "IsSubagent", d.IsSubagent, true)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, false)
 			checkPromptInput(t, "Role is the override", d.Role == sentinelRole, true)
 		}},
 		{"resumed delegate", buildResumedPromptDelegate, func(t *testing.T, d promptData) {
@@ -155,6 +163,7 @@ func promptConfigs() []promptConfig {
 			// read isSubagentSession must agree with it.
 			checkPromptInput(t, "IsSubagent", d.IsSubagent, true)
 			checkPromptInput(t, "HasAskUser", d.HasAskUser, false)
+			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, false)
 		}},
 	}
 }
@@ -379,6 +388,47 @@ func TestPromptDataDetachCapability(t *testing.T) {
 	plainData, _ := plain.buildPromptData(plain.env)
 	if plainData.DetachSupported != reporter.DetachSupported() {
 		t.Errorf("promptData.DetachSupported = %v, want the environment's %v", plainData.DetachSupported, reporter.DetachSupported())
+	}
+}
+
+// TestInteractiveEntityLinksGatedOffForAskResponder pins the gate to raw
+// cfg.NonInteractive rather than noOneToAsk: `evener run --ask-responder`
+// attaches a responder so the session has someone to ask, yet it remains a
+// one-shot headless process whose prompt must not spend interactive-only
+// guidance.
+func TestInteractiveEntityLinksGatedOffForAskResponder(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{
+		NonInteractive:       true,
+		AskResponderAttached: true,
+		AgentsDocPath:        filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	data, _ := s.buildPromptData(s.env)
+	checkPromptInput(t, "NonInteractive (someone to ask)", data.NonInteractive, false)
+	checkPromptInput(t, "InteractiveEntityLinks", data.InteractiveEntityLinks, false)
+}
+
+// TestInteractiveEntityLinksAppliesWithBaseInstructionsOverride proves that an
+// interactive root session launched with a custom system prompt file still
+// receives the interactive entity-link branch.
+func TestInteractiveEntityLinksAppliesWithBaseInstructionsOverride(t *testing.T) {
+	t.Parallel()
+	base := promptData{
+		BaseInstructionsOverride: sentinelBaseInstructions,
+		ResultToolName:           "communicate",
+	}
+	withLinks := base
+	withLinks.InteractiveEntityLinks = true
+	without, err := executeSystemPromptTemplate(base)
+	if err != nil {
+		t.Fatalf("executeSystemPromptTemplate(without): %v", err)
+	}
+	with, err := executeSystemPromptTemplate(withLinks)
+	if err != nil {
+		t.Fatalf("executeSystemPromptTemplate(with): %v", err)
+	}
+	if with == without {
+		t.Fatalf("InteractiveEntityLinks=true produced identical prompt under BaseInstructionsOverride")
 	}
 }
 

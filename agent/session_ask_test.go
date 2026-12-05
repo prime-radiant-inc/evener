@@ -32,8 +32,8 @@ func askUserArgsValid() map[string]any {
 				"header":   "DB choice",
 				"question": "Which datastore for the ingest path?",
 				"options": []any{
-					map[string]any{"label": "Postgres", "detail": "matches prod; heavier local setup", "recommended": true},
-					map[string]any{"label": "SQLite", "detail": "zero setup; diverges from prod"},
+					map[string]any{"label": "Postgres", "description": "matches prod; heavier local setup", "recommended": true},
+					map[string]any{"label": "SQLite", "description": "zero setup; diverges from prod"},
 				},
 			},
 		},
@@ -50,16 +50,16 @@ func askUserArgsTwoQuestions() map[string]any {
 				"header":   "DB choice",
 				"question": "Which datastore for the ingest path?",
 				"options": []any{
-					map[string]any{"label": "Postgres", "detail": "matches prod"},
-					map[string]any{"label": "SQLite", "detail": "zero setup"},
+					map[string]any{"label": "Postgres", "description": "matches prod"},
+					map[string]any{"label": "SQLite", "description": "zero setup"},
 				},
 			},
 			map[string]any{
 				"header":   "Naming",
 				"question": "What should we call the new package?",
 				"options": []any{
-					map[string]any{"label": "short names", "detail": "terse"},
-					map[string]any{"label": "descriptive names", "detail": "verbose"},
+					map[string]any{"label": "short names", "description": "terse"},
+					map[string]any{"label": "descriptive names", "description": "verbose"},
 				},
 			},
 		},
@@ -75,8 +75,8 @@ func askUserArgsDuplicateLabels() map[string]any {
 				"header":   "DB choice",
 				"question": "Which datastore for the ingest path?",
 				"options": []any{
-					map[string]any{"label": "Postgres", "detail": "matches prod"},
-					map[string]any{"label": "Postgres", "detail": "a different detail"},
+					map[string]any{"label": "Postgres", "description": "matches prod"},
+					map[string]any{"label": "Postgres", "description": "a different detail"},
 				},
 			},
 		},
@@ -92,8 +92,8 @@ func askUserArgsTwoRecommended() map[string]any {
 				"header":   "DB choice",
 				"question": "Which datastore for the ingest path?",
 				"options": []any{
-					map[string]any{"label": "Postgres", "detail": "matches prod", "recommended": true},
-					map[string]any{"label": "SQLite", "detail": "zero setup", "recommended": true},
+					map[string]any{"label": "Postgres", "description": "matches prod", "recommended": true},
+					map[string]any{"label": "SQLite", "description": "zero setup", "recommended": true},
 				},
 			},
 		},
@@ -2788,8 +2788,8 @@ func TestAskUser_RestoreAccumulatesPendingQuestionsAcrossNonResolvingRounds(t *t
 				"header":   "Naming",
 				"question": "What should we call the new package?",
 				"options": []any{
-					map[string]any{"label": "short names", "detail": "terse"},
-					map[string]any{"label": "descriptive names", "detail": "verbose"},
+					map[string]any{"label": "short names", "description": "terse"},
+					map[string]any{"label": "descriptive names", "description": "verbose"},
 				},
 			},
 		},
@@ -3504,8 +3504,8 @@ func TestAskUser_RestoreRebuildsPendingCountAndOrder(t *testing.T) {
 				"header":   "Naming",
 				"question": "What should we call the new package?",
 				"options": []any{
-					map[string]any{"label": "short names", "detail": "terse"},
-					map[string]any{"label": "descriptive names", "detail": "verbose"},
+					map[string]any{"label": "short names", "description": "terse"},
+					map[string]any{"label": "descriptive names", "description": "verbose"},
 				},
 			},
 		},
@@ -3633,8 +3633,8 @@ func askUserArgsShorthand() map[string]any {
 	return map[string]any{
 		"question": "Which datastore for the ingest path?",
 		"options": []any{
-			map[string]any{"label": "Postgres", "detail": "matches prod; heavier local setup", "recommended": true},
-			map[string]any{"label": "SQLite", "detail": "zero setup; diverges from prod"},
+			map[string]any{"label": "Postgres", "description": "matches prod; heavier local setup", "recommended": true},
+			map[string]any{"label": "SQLite", "description": "zero setup; diverges from prod"},
 		},
 	}
 }
@@ -3645,8 +3645,8 @@ func askUserArgsShorthandWithOptionals() map[string]any {
 		"header":   "DB choice",
 		"question": "Which datastore for the ingest path?",
 		"options": []any{
-			map[string]any{"label": "Postgres", "detail": "matches prod"},
-			map[string]any{"label": "SQLite", "detail": "zero setup"},
+			map[string]any{"label": "Postgres", "description": "matches prod"},
+			map[string]any{"label": "SQLite", "description": "zero setup"},
 		},
 		"why":           "Determines the ingest pipeline dependencies.",
 		"if_unanswered": "Use Postgres to match production.",
@@ -3679,8 +3679,8 @@ func TestAskUser_ShorthandDecodesToBatchEquivalent(t *testing.T) {
 			map[string]any{
 				"question": "Which datastore for the ingest path?",
 				"options": []any{
-					map[string]any{"label": "Postgres", "detail": "matches prod; heavier local setup", "recommended": true},
-					map[string]any{"label": "SQLite", "detail": "zero setup; diverges from prod"},
+					map[string]any{"label": "Postgres", "description": "matches prod; heavier local setup", "recommended": true},
+					map[string]any{"label": "SQLite", "description": "zero setup; diverges from prod"},
 				},
 			},
 		},
@@ -3824,15 +3824,15 @@ func TestAskUser_BothQuestionAndQuestionsErrors(t *testing.T) {
 			map[string]any{
 				"question": "First question?",
 				"options": []any{
-					map[string]any{"label": "A", "detail": "Option A"},
-					map[string]any{"label": "B", "detail": "Option B"},
+					map[string]any{"label": "A", "description": "Option A"},
+					map[string]any{"label": "B", "description": "Option B"},
 				},
 			},
 		},
 		"question": "Second question?",
 		"options": []any{
-			map[string]any{"label": "X", "detail": "Option X"},
-			map[string]any{"label": "Y", "detail": "Option Y"},
+			map[string]any{"label": "X", "description": "Option X"},
+			map[string]any{"label": "Y", "description": "Option Y"},
 		},
 	}
 
@@ -3862,8 +3862,8 @@ func TestAskUser_DuplicateLabelsInShorthand(t *testing.T) {
 	args := map[string]any{
 		"question": "Which one?",
 		"options": []any{
-			map[string]any{"label": "Same", "detail": "First"},
-			map[string]any{"label": "Same", "detail": "Second"},
+			map[string]any{"label": "Same", "description": "First"},
+			map[string]any{"label": "Same", "description": "Second"},
 		},
 	}
 

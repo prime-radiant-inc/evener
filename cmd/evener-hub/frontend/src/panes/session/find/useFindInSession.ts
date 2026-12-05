@@ -580,9 +580,12 @@ export function useFindInSession({
     if (start === null || start.seek === "restore" || findNeedle(start.query) === "") return;
     const run = sweepEpoch.current;
     const anchorOrder = currentOrder;
+    const anchorItemId = start.item;
     // The reader can select a preview whose body the outline still holds
     // unread; that row sits at the anchor's own order and is the next body an
-    // Older step must read, so it stays a candidate.
+    // Older step must read, so it stays a candidate. Its own match is not a
+    // landing: the step asked for a strictly older match, so the read only
+    // verifies the preview the reader is on.
     const anchorUnread = anchorOrder !== undefined && pendingBodies.some((pending) => pending.order === anchorOrder);
     // A hit whose body is already searchable bounds the sweep: the reader
     // lands on it before any unread body beyond it is considered.
@@ -754,7 +757,10 @@ export function useFindInSession({
               return;
             }
             const hit = refreshed.find((candidateHit) => candidateHit.itemId === candidate.itemId);
-            if (hit !== undefined) {
+            // The anchor's own body only verifies the preview the reader is
+            // on: an Older step asked for a match before it, so the verified
+            // row is not a landing and the sweep keeps looking strictly older.
+            if (hit !== undefined && candidate.itemId !== anchorItemId) {
               land(hit, body);
               return;
             }
@@ -802,7 +808,12 @@ export function useFindInSession({
         }
         const next = hits[currentIndex + 1];
         if (next) {
-          unpinFindBody();
+          // A sweep that read this body kept it for the search: stepping onto
+          // the match it verified hands the body over, so the row renders the
+          // matched words without loading the body again.
+          const body = swept.current.get(next.itemId);
+          if (body !== undefined) pinFindBody(body);
+          else unpinFindBody();
           setState({ ...find, ...matchOf(next), seek: null });
         }
         return;
@@ -816,7 +827,19 @@ export function useFindInSession({
       // Nothing older is loaded: look in older history.
       else if (direction === -1 && !historyEnded) setState({ ...find, seek: "older" });
     },
-    [find, needle, currentIndex, hits, historyEnded, canSweep, currentOrder, pendingBodies, hydrator, unpinFindBody],
+    [
+      find,
+      needle,
+      currentIndex,
+      hits,
+      historyEnded,
+      canSweep,
+      currentOrder,
+      pendingBodies,
+      hydrator,
+      pinFindBody,
+      unpinFindBody,
+    ],
   );
 
   // A sweep waiting on older history restarts when the page's rows or its

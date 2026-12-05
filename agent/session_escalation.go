@@ -144,7 +144,7 @@ var escalatableTools = map[string]bool{
 // denial's Tool). Everything excluded stays final, exactly as a non-interactive
 // session.
 func (s *Session) escalationAllowed(callName string, denied *sandbox.DeniedError) bool {
-	if s.cfg.NonInteractive || s.isSubagentSession() {
+	if !s.isInteractiveRoot() {
 		return false
 	}
 	if !escalatableTools[callName] {

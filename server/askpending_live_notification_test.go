@@ -62,8 +62,8 @@ func (a *oneShotAskUserAdapter) Complete(ctx context.Context, req llm.Request) (
 				"header":   "Direction",
 				"question": "Which way?",
 				"options": []map[string]any{
-					{"label": "North", "detail": "up"},
-					{"label": "South", "detail": "down"},
+					{"label": "North", "description": "up"},
+					{"label": "South", "description": "down"},
 				},
 			},
 		},

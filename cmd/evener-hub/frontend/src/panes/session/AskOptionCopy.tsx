@@ -11,13 +11,13 @@ const CLASS = {
 
 interface AskOptionCopyProps {
   label: string;
-  detail: string;
+  description: string;
   recommended?: boolean;
 }
 
-/** The shared label, recommendation, and detail hierarchy for live choices and
+/** The shared label, recommendation, and description hierarchy for live choices and
  * read-only question history. The caller owns any input and selection row. */
-export function AskOptionCopy({ label, detail, recommended = false }: AskOptionCopyProps) {
+export function AskOptionCopy({ label, description, recommended = false }: AskOptionCopyProps) {
   return (
     <span className={CLASS.copy}>
       <span className={CLASS.lead}>
@@ -28,7 +28,7 @@ export function AskOptionCopy({ label, detail, recommended = false }: AskOptionC
           </span>
         )}
       </span>
-      {detail && <span className={CLASS.detail}>{detail}</span>}
+      {description && <span className={CLASS.detail}>{description}</span>}
     </span>
   );
 }

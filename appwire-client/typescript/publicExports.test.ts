@@ -16,8 +16,11 @@ import {
   createFileMentionStore,
   type DelegateEntityView,
   delegateRowFields,
+  ENTITY_LINK_SCHEMES,
   type EntityIdMatch,
   type EntityKind,
+  type EntityLinkScheme,
+  type EntityLinkTarget,
   type EntityView,
   entityKindOf,
   entityOpenTarget,
@@ -36,6 +39,7 @@ import {
   humanizeInterval,
   humanizeSeconds,
   indexActivityEntities,
+  isEntityLinkScheme,
   type JobEntityView,
   type JsonObject,
   jobOwnerSessionId,
@@ -46,6 +50,7 @@ import {
   numField,
   type OpenTarget,
   parseConditionText,
+  parseEntityLink,
   parseFileMentionToken,
   rankFileMentions,
   scoreFileMention,
@@ -77,6 +82,8 @@ type EntityLinkPublicTypes =
   | DelegateEntityView
   | EntityIdMatch
   | EntityKind
+  | EntityLinkScheme
+  | EntityLinkTarget
   | EntityView
   | JobEntityView
   | JsonObject
@@ -147,6 +154,14 @@ describe("protocol package root public exports", () => {
       watchFoldKey,
       watchItems,
     ]).toSatisfy((values: unknown[]) => values.every((value) => typeof value === "function"));
+  });
+
+  it("re-exports the Markdown entity link parser", () => {
+    const scheme: EntityLinkScheme = "task";
+    const parsed: EntityLinkTarget | undefined = parseEntityLink("task:3");
+    expect(ENTITY_LINK_SCHEMES).toEqual(["job", scheme, "agent", "session"]);
+    expect(isEntityLinkScheme("task:3")).toBe(true);
+    expect(parsed).toEqual({ kind: "task", id: 3 });
   });
 
   // The watch-row API is part of the same row surface as the job/delegate/fold

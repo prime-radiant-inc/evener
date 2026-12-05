@@ -25,8 +25,8 @@ function question(overrides: Partial<AskQuestionRef> = {}): AskQuestionRef {
     header: "Deploy?",
     question: "Should I deploy this to production now?",
     options: [
-      { label: "Yes", detail: "Ship it", recommended: true },
-      { label: "No", detail: "Wait" },
+      { label: "Yes", description: "Ship it", recommended: true },
+      { label: "No", description: "Wait" },
     ],
     multiSelect: false,
     ...overrides,
@@ -109,7 +109,7 @@ test("renders each option's label and detail, tagging only the recommended one",
 test("option labels and details form separate lines in a wrapping copy stack", () => {
   const label = `${"A valid option label that remains available to the user ".repeat(19)}A valid option label that remains available to the user`;
   const detail = "The detail remains separate from the label.";
-  render(<Harness q={question({ options: [{ label, detail }] })} />);
+  render(<Harness q={question({ options: [{ label, description: detail }] })} />);
 
   const labelEl = screen.getByText(label);
   const detailEl = screen.getByText(detail);
@@ -157,8 +157,8 @@ test("the free-answer field keeps the app face, an AA placeholder and the shared
 test("the recommended option renders first regardless of input order", () => {
   const q = question({
     options: [
-      { label: "No", detail: "Wait" },
-      { label: "Yes", detail: "Ship it", recommended: true },
+      { label: "No", description: "Wait" },
+      { label: "Yes", description: "Ship it", recommended: true },
     ],
   });
   render(<Harness q={q} />);

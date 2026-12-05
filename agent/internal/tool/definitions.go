@@ -1317,10 +1317,10 @@ func DefAskUserNamed(resultTool string) llm.ToolDefinition {
 									"type": "object",
 									"properties": map[string]any{
 										"label":       map[string]any{"type": "string", "description": "Unique label."},
-										"detail":      map[string]any{"type": "string", "description": "Option detail."},
+										"description": map[string]any{"type": "string", "description": "Option description."},
 										"recommended": map[string]any{"type": "boolean", "description": "Recommend at most one option (put it first)."},
 									},
-									"required": []string{"label", "detail"},
+									"required": []string{"label", "description"},
 								},
 							},
 							"multi_select": map[string]any{"type": "boolean", "default": false, "description": "Allow multiple selections."},
