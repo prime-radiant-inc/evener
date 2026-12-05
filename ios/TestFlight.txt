@@ -1,6 +1,6 @@
 Evener’s iPhone app is now written in Swift and requires iOS 27.1 or later.
 
-Before updating, reconnect the previous app and let queued messages reach their conversations. For a message marked “Delivery uncertain,” check the hub transcript and queue before sending it again. Save any remaining drafts, message text, attachments and pending shares you want to keep.
+Before updating, reconnect the previous app and let queued messages reach their conversations. For a message marked “Delivery uncertain,” check the hub transcript and queue before sending it again. Copy remaining draft text and finish pending shares. If a draft has an unsent attachment, send it or keep the original file before closing the previous app.
 
 The Swift app starts fresh on the phone. Pair your hubs again to see their sessions. If TestFlight already updated Evener and you need something stored only on this phone, keep Evener installed. While build 0.3.36 is available, open Evener in TestFlight, choose Previous Builds, and install 0.3.36 over this build. Open the same hub in that version to check the queue. Return to the latest build after saving or confirming delivery.
 

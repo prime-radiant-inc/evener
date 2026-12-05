@@ -207,7 +207,10 @@ pairings, drafts, pending input and incoming shares. It leaves the previous
 client’s local records in place. Before updating, reconnect the previous app
 and confirm queued messages in the hub transcript or daemon queue. A
 delivery-uncertain message may have reached the hub. Check there before
-resending. Save any remaining draft text, attachments and pending shares, then
+resending. Copy remaining draft text and finish pending shares. Attachments in
+an ordinary unsent draft are held in memory, so send them or keep the original
+files before closing the previous app. Attachments in a persisted outbox record
+stay with that record. After updating,
 pair the same hub in the Swift app to access its recorded sessions.
 
 After an automatic update, testers who need the previous app’s local queue can
