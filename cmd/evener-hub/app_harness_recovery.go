@@ -12,13 +12,13 @@ import (
 // Hashes are expensive. Polls share one recovery inspection of each published
 // directory. Explicit actions always verify the current files before using them.
 type harnessInspection struct {
-	dir              os.FileInfo
-	installed        bool
-	pending, damaged bool
-	component        string
+	dir               os.FileInfo
+	privateExecutable bool
+	pending, damaged  bool
+	component         string
 }
 
-func (h *harnessAdmin) recovery(root string, r *appwire.HarnessEntry) {
+func (h *harnessAdmin) recovery(root string, privateExecutable bool, r *appwire.HarnessEntry) {
 	if r.Recipe == nil {
 		return
 	}
@@ -34,11 +34,11 @@ func (h *harnessAdmin) recovery(root string, r *appwire.HarnessEntry) {
 		return
 	}
 	i := h.inspections[r.ID]
-	if i == nil || i.installed != r.Installed || !os.SameFile(i.dir, dir) || i.dir.ModTime() != dir.ModTime() {
+	if i == nil || i.privateExecutable != privateExecutable || !os.SameFile(i.dir, dir) || i.dir.ModTime() != dir.ModTime() {
 		if h.inspections == nil {
 			h.inspections = make(map[string]*harnessInspection)
 		}
-		i = &harnessInspection{dir: dir, installed: r.Installed, pending: true}
+		i = &harnessInspection{dir: dir, privateExecutable: privateExecutable, pending: true}
 		h.inspections[r.ID] = i
 		go h.inspect(root, r.ID, i)
 	}

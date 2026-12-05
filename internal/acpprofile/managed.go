@@ -92,6 +92,7 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 type InventoryEntry struct {
 	ID, Label, ConfigPath                  string
 	BuiltIn, Manual, Registered, Installed bool
+	PrivateExecutable                      bool
 }
 
 func Inventory(root string) ([]InventoryEntry, error) {
@@ -103,6 +104,7 @@ func Inventory(root string) ([]InventoryEntry, error) {
 	for _, row := range rows {
 		_, builtIn := recipes[row.ID]
 		entry := InventoryEntry{ID: row.ID, Label: row.Label, BuiltIn: builtIn, Manual: row.manual, Registered: row.registered, Installed: row.Command != ""}
+		entry.PrivateExecutable = row.binDir != ""
 		if row.manual {
 			entry.ConfigPath = filepath.Join(root, "acp-harnesses.toml")
 		}
