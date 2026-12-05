@@ -1864,8 +1864,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				bareQuiet = !bareReply && ((workErr == nil && drainable) ||
 					(kind == EntryDelegateAttention && s.canQuietlyYield(roundCtx) == nil))
 			} else {
-				bareReply = s.usesDefaultCommunicateOutputEnvelope() && kind == EntryUserInput
-				bareQuiet = kind == EntryNotification && s.hasAcceptedTerminalCommunicate()
+				noteAckWhileAwaiting := queuedIdentity.SteeringCarrier && !carrierAnswersAsk && s.AwaitingAnswer()
+				bareReply = s.usesDefaultCommunicateOutputEnvelope() && kind == EntryUserInput && !noteAckWhileAwaiting
+				bareQuiet = (kind == EntryNotification && s.hasAcceptedTerminalCommunicate()) ||
+					(s.usesDefaultCommunicateOutputEnvelope() && kind == EntryUserInput && noteAckWhileAwaiting)
 			}
 		}
 		var bareStop hooks.StopResult

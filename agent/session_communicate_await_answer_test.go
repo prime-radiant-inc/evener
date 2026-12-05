@@ -1115,3 +1115,56 @@ func TestAwaitAnswerGoalContinuationClearsOnRestore(t *testing.T) {
 		requireAwaiting(t, restored)
 	})
 }
+
+func TestAwaitAnswerHumanNoteBareReplyPreservesLiveAndRestore(t *testing.T) {
+	t.Parallel()
+	s, dir := newAskStateSession(t,
+		awaitAnswerCall("await"),
+		func(llm.Request) llm.Response { return bareTextResponse("noted", llm.FinishReasonStop) },
+	)
+	ctx := tripwireCtx(t)
+	if _, err := s.ProcessInput(ctx, "which database?", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s)
+
+	if _, err := s.SetHumanNote("note-ack-1", "remember to check indexes too"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	if _, ran, err := s.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
+		t.Fatalf("ProcessPendingUserInput(human note) ran=%v err=%v", ran, err)
+	}
+	requireAwaiting(t, s)
+
+	meta := s.Meta()
+	s.Close()
+	restored := restoreAskSession(t, meta, dir)
+	requireAwaiting(t, restored)
+
+	// Explicit send_and_end_turn on a human-note carrier still clears the wait.
+	s2, dir2 := newAskStateSession(t,
+		awaitAnswerCall("await"),
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(rawCommunicateCall("finish", `{"message":"done after note","next":"send_and_end_turn"}`))
+		},
+	)
+	if _, err := s2.ProcessInput(ctx, "which database?", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requireAwaiting(t, s2)
+	if _, err := s2.SetHumanNote("note-ack-2", "use postgres; ship it"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	if _, ran, err := s2.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
+		t.Fatalf("ProcessPendingUserInput(explicit end_turn) ran=%v err=%v", ran, err)
+	}
+	if s2.AwaitingAnswer() || s2.State() != SessionIdle {
+		t.Fatalf("explicit send_and_end_turn on note carrier left awaiting=%v state=%q, want cleared and idle", s2.AwaitingAnswer(), s2.State())
+	}
+	meta2 := s2.Meta()
+	s2.Close()
+	restored2 := restoreAskSession(t, meta2, dir2)
+	if restored2.AwaitingAnswer() || restored2.State() != SessionIdle {
+		t.Fatalf("restored after explicit send_and_end_turn left awaiting=%v state=%q, want cleared and idle", restored2.AwaitingAnswer(), restored2.State())
+	}
+}
