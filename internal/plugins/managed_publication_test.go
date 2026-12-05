@@ -142,6 +142,28 @@ func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
 	}
 }
 
+// TestCopyTreeStopsAtDirectoryNameCollision pins that a copied directory never
+// lands behind a link already at its destination name. A case-insensitive
+// destination equates a source directory with a directory link copied before
+// it under a differently cased name; the link placed here stands in for that
+// collision. The copy must fail before any child is written through the link.
+func TestCopyTreeStopsAtDirectoryNameCollision(t *testing.T) {
+	src := t.TempDir()
+	writeTestFile(t, filepath.Join(src, "skills", "SKILL.md"), "copied")
+	outside := t.TempDir()
+	writeTestFile(t, filepath.Join(outside, "SKILL.md"), "outside")
+	dst := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dst, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyTree(src, dst); err == nil {
+		t.Fatal("a directory colliding with a link at its destination was copied")
+	}
+	if got, err := os.ReadFile(filepath.Join(outside, "SKILL.md")); err != nil || string(got) != "outside" {
+		t.Fatalf("the copy wrote through the colliding link: %q, %v", got, err)
+	}
+}
+
 // TestManagedInstallPublishesDirectoryLinkFromRelativeSource runs the real
 // marketplace clone, materializer and publication path over a relative source
 // whose checkout carries a link to a directory beside the content it names.

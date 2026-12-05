@@ -346,7 +346,14 @@ func copyTree(src, dst string) error {
 		}
 		target := filepath.Join(dst, rel)
 		if fi.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			if path == src {
+				return os.MkdirAll(target, 0o755)
+			}
+			// A directory below the root already existing is a name
+			// collision, not a no-op: a case-insensitive destination may have
+			// equated it with a directory link copied before it, and MkdirAll
+			// would follow that link and write the children outside dst.
+			return os.Mkdir(target, 0o755)
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
