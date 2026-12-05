@@ -1034,7 +1034,7 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req, _ = llm.ApplyResponsesContinuationStoreOverride(req, plan.StoragePolicyLabel)
 		req.HistoryMode = llm.HistoryModeResponsesDelta
 		req.PreviousResponseID = strings.TrimSpace(candidate.Turn.ResponseID)
-		req.Messages = s.projectToolResultMediaFor(profile, responsesContinuationDeltaMessages(req.Messages, candidate.Delta, nil))
+		req.Messages = s.projectToolResultMediaFor(profile, responsesContinuationDeltaMessages(req.Messages, candidate.Delta))
 		req.Continuation = &llm.ContinuationMetadata{
 			PreviousResponseIDHash:  candidate.Turn.ResponseIDHash,
 			AnchorTurnIndex:         candidate.TurnIndex,
@@ -1155,7 +1155,7 @@ func responsesContinuationCandidateMatchesPlan(candidate responsesContinuationAn
 		candidate.Turn.ResponseContextMarker == responseContextMarkerV2
 }
 
-func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.Turn, dropsMedia func(string) bool) []llm.Message {
+func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.Turn) []llm.Message {
 	messages := make([]llm.Message, 0, len(base)+len(deltaTurns))
 	for _, msg := range base {
 		if msg.Role != llm.RoleSystem && msg.Role != llm.RoleDeveloper {
@@ -1166,7 +1166,7 @@ func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.
 	// Responses-continuation delta path (openai target): the Responses builder
 	// keeps its own reasoning guard, and selectResponsesContinuationAnchorCandidate
 	// already filtered self-echo TurnNotesContext turns against the full history.
-	messages = append(messages, expandHistory(deltaTurns, replayScope{notesSelfEchoFiltered: true, dropsToolResultMedia: dropsMedia})...)
+	messages = append(messages, expandHistory(deltaTurns, replayScope{notesSelfEchoFiltered: true})...)
 	return messages
 }
 
@@ -1174,9 +1174,8 @@ func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dr
 	return !llm.RowSeesToolResultMedia(res, mediaType) || (dropImages && llm.IsImageMediaType(mediaType))
 }
 
-func toolResultMediaReplayScope(res registry.Resolved, dropImages, notesSelfEchoFiltered bool) replayScope {
-	return replayScope{
-		notesSelfEchoFiltered: notesSelfEchoFiltered,
+func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages bool) replayScope {
+	scope := replayScope{
 		dropsToolResultMedia: func(mediaType string) bool {
 			return dropsToolResultMediaForResolved(res, mediaType, dropImages)
 		},
@@ -1184,6 +1183,18 @@ func toolResultMediaReplayScope(res registry.Resolved, dropImages, notesSelfEcho
 			return llm.IsImageMediaType(mediaType) && !llm.ToolResultImageEncodable(res.Protocol, data, mediaType)
 		},
 	}
+	if dropImages && s != nil && !isVisionDisabledSetting(s.cfg.VisionModel) {
+		scope.annotateLatchedImageDrop = func(tr *llm.ToolResultData) string {
+			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
+				return ""
+			}
+			if tr.ToolCallID != "" && s.isToolResultImageDescribed(tr.ToolCallID) {
+				return ""
+			}
+			return visionUnavailableSteering("")
+		}
+	}
+	return scope
 }
 
 // projectToolResultMediaFor returns messages with tool-result media bytes the
@@ -1197,7 +1208,7 @@ func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages 
 	}
 	res := profile.Resolved()
 	dropImages := s.isNativeImageUnsupported(profile)
-	scope := toolResultMediaReplayScope(res, dropImages, false)
+	scope := s.toolResultMediaReplayScope(res, dropImages)
 	// Allocate the projected list only when a payload actually has to go: most
 	// turns carry no tool-result media at all, and this projection runs on every
 	// request, so a copy made up front is a whole message list paid for a walk
@@ -2759,9 +2770,25 @@ type replayScope struct {
 	// TIFF). Such payloads are omitted on the outbound copy with a short note
 	// while the transcript keeps the original bytes intact.
 	dropsUnencodableToolResultImage func(data []byte, mediaType string) bool
+	// annotateLatchedImageDrop returns an unavailable note to append on the
+	// outbound copy when an undescribed raster payload is stripped for a route
+	// latched native-image-unsupported (such as a latched fallback while the
+	// primary is unavailable).
+	annotateLatchedImageDrop func(tr *llm.ToolResultData) string
 }
 
 const toolResultUnencodableImageOmissionNote = "[tool image omitted: unable to encode image for model request]"
+
+func appendToolResultNote(tr *llm.ToolResultData, note string) {
+	if note == "" {
+		return
+	}
+	if content, ok := tr.Content.(string); ok && strings.TrimSpace(content) != "" {
+		tr.Content = strings.TrimRight(content, "\n") + "\n" + note
+	} else if tr.Content == nil || tr.Content == "" {
+		tr.Content = note
+	}
+}
 
 // active reports whether the scope enforces the N4 replay-provenance rules. An
 // empty protocol means "expand without filtering".
@@ -2799,14 +2826,14 @@ func (rs replayScope) projectToolResultMedia(msg llm.Message) llm.Message {
 			continue
 		}
 		tr := *p.ToolResult
-		tr.ImageData, tr.ImageMediaType = nil, ""
+		var note string
 		if dropUnencodable {
-			if content, ok := tr.Content.(string); ok && strings.TrimSpace(content) != "" {
-				tr.Content = strings.TrimRight(content, "\n") + "\n" + toolResultUnencodableImageOmissionNote
-			} else if tr.Content == nil || tr.Content == "" {
-				tr.Content = toolResultUnencodableImageOmissionNote
-			}
+			note = toolResultUnencodableImageOmissionNote
+		} else if rs.annotateLatchedImageDrop != nil {
+			note = rs.annotateLatchedImageDrop(p.ToolResult)
 		}
+		tr.ImageData, tr.ImageMediaType = nil, ""
+		appendToolResultNote(&tr, note)
 		parts[i].ToolResult = &tr
 	}
 	msg.Content = parts

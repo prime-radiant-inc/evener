@@ -737,6 +737,45 @@ func TestNativeVisionTryOnce_FallbackImageRejectLatchesFallbackNotPrimary(t *tes
 	if primaryCalls != 1 {
 		t.Fatalf("primary calls = %d, want 1 (recovery must not re-call unavailable primary)", primaryCalls)
 	}
+
+	// Turn 2: a second image read while the primary is still unavailable and the
+	// fallback is already latched must still notify the fallback that vision is
+	// unavailable when stripping the undescribed image, without mutating the
+	// stored transcript or making a wasted 400 request.
+	secondImg := llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
+		Kind: llm.ContentToolResult,
+		ToolResult: &llm.ToolResultData{
+			ToolCallID: "call_img_2", Name: "read_file", Content: "[image: second.png]",
+			ImageData: []byte("png-bytes-2"), ImageMediaType: "image/png",
+		},
+	}}}
+	sess.appendTurn(schema.TurnToolResults, secondImg)
+	if _, err := sess.ProcessInput(ctx, "second image on latched fallback", nil); err != nil {
+		t.Fatalf("Turn 2 ProcessInput: %v", err)
+	}
+	fbReqs = nil
+	for _, req := range gwAdapter.Requests() {
+		if req.Model == "blind-fb" {
+			fbReqs = append(fbReqs, req)
+		}
+	}
+	if got := len(fbReqs); got != 3 {
+		t.Fatalf("fallback calls after turn 2 = %d, want 3 (no repeat 400 on latched fallback)", got)
+	}
+	if len(toolResultImages(fbReqs[2])) != 0 {
+		t.Fatal("latched fallback turn 2 request still carried raw image bytes")
+	}
+	var gotContent string
+	for _, m := range fbReqs[2].Messages {
+		for _, p := range m.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.ToolCallID == "call_img_2" {
+				gotContent, _ = p.ToolResult.Content.(string)
+			}
+		}
+	}
+	if gotContent == "[image: second.png]" {
+		t.Fatalf("latched fallback turn 2 silently stripped call_img_2 with no unavailable notice: %q", gotContent)
+	}
 }
 
 func oversizedTIFFFixture(t *testing.T) []byte {
