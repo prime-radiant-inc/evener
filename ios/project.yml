@@ -65,7 +65,6 @@ targets:
           enabled: 1
     sources:
       - path: ShareExtension
-      - path: ../mobile-native/targets/share/ShareViewController.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(EVENER_SHARE_IDENTIFIER)"
@@ -73,7 +72,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_ENTITLEMENTS: Config/ShareGroup.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) EVENER_SWIFT_CLIENT"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "6.0"
         SKIP_INSTALL: YES
@@ -100,7 +98,7 @@ targets:
     sources:
       - path: ShareTests
       - path: ShareExtension/SwiftShareController.swift
-      - path: ../mobile-native/targets/share/ShareViewController.swift
+      - path: ShareExtension/ShareStaging.swift
     dependencies:
       - package: EvenerUI
         product: EvenerUI
@@ -108,7 +106,6 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.primeradiant.evener.ios.sharetests
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) EVENER_SWIFT_CLIENT"
         SWIFT_VERSION: "6.0"
 schemes:
   Evener:

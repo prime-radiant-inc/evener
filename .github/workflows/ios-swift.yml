@@ -5,10 +5,6 @@ on:
     branches: [main]
     paths: &swift_paths
       - "ios/**"
-      - "mobile-native/targets/share/ShareViewController.swift"
-      - "mobile-native/fastlane/**"
-      - "mobile-native/Gemfile*"
-      - "mobile-native/scripts/*ios-distribution.rb"
       - ".github/actions/ios-swift-project/**"
       - ".github/workflows/ios-swift.yml"
       - ".github/workflows/ios-testflight.yml"
@@ -40,8 +36,7 @@ jobs:
           set -euo pipefail
           # Queue candidates can span several PRs. Compare the two trees directly.
           git fetch --depth=1 --filter=blob:none --no-tags origin "$QUEUE_BASE"
-          changes="$(git diff --name-only "$QUEUE_BASE" HEAD -- ios mobile-native/targets/share/ShareViewController.swift \
-            mobile-native/fastlane 'mobile-native/Gemfile*' 'mobile-native/scripts/*ios-distribution.rb' .github/actions/ios-swift-project \
+          changes="$(git diff --name-only "$QUEUE_BASE" HEAD -- ios .github/actions/ios-swift-project \
             .github/workflows/ios-swift.yml .github/workflows/ios-testflight.yml)"
           if [[ -n "$changes" ]]; then echo changed=true; else echo changed=false; fi >> "$GITHUB_OUTPUT"
   qualification:
@@ -60,10 +55,10 @@ jobs:
         with:
           ruby-version: "3.3.6"
           bundler: "2.7.2"
-          working-directory: mobile-native
+          working-directory: ios
           bundler-cache: true
       - name: Check distribution controls against the local Apple API fixture
-        working-directory: mobile-native
+        working-directory: ios
         run: bundle exec ruby scripts/test-ios-distribution.rb
       - name: Check client behavior
         run: ios/scripts/test-kit.sh

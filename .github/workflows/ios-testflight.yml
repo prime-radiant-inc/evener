@@ -88,19 +88,19 @@ jobs:
         with:
           ruby-version: ${{ env.RUBY_VERSION }}
           bundler: "2.7.2"
-          working-directory: mobile-native
+          working-directory: ios
           bundler-cache: true
       - name: Check distribution controls
-        working-directory: mobile-native
+        working-directory: ios
         run: bundle exec ruby scripts/test-ios-distribution.rb
       - name: Run Swift client tests
         run: ios/scripts/test-kit.sh
       - name: Resolve Apple build number
-        working-directory: mobile-native
+        working-directory: ios
         env:
           IOS_BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
           IOS_MARKETING_VERSION_INPUT: ${{ inputs.marketing_version }}
-          IOS_BUILD_NUMBER_OUTPUT: ${{ github.workspace }}/mobile-native/build/next-build-number.txt
+          IOS_BUILD_NUMBER_OUTPUT: ${{ github.workspace }}/ios/build/next-build-number.txt
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
@@ -113,7 +113,7 @@ jobs:
           else
             version="$IOS_MARKETING_VERSION_INPUT"
             if [[ -z "$version" ]]; then
-              version="$(awk '$1 == "MARKETING_VERSION" && $2 == "=" {print $3}' ../ios/Config/Base.xcconfig)"
+              version="$(awk '$1 == "MARKETING_VERSION" && $2 == "=" {print $3}' Config/Base.xcconfig)"
             fi
           fi
           [[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || {
@@ -153,7 +153,7 @@ jobs:
             test -n "${!name}" || { echo "Missing required distribution credential: $name" >&2; exit 1; }
           done
       - name: Reject duplicate App Store Connect build
-        working-directory: mobile-native
+        working-directory: ios
         env:
           IOS_INTERNAL_TESTFLIGHT_GROUP: ${{ vars.IOS_INTERNAL_TESTFLIGHT_GROUP }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
@@ -162,7 +162,7 @@ jobs:
         run: |
           bundle exec fastlane ios preflight
       - name: Import distribution signing assets
-        working-directory: mobile-native
+        working-directory: ios
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
@@ -218,9 +218,9 @@ jobs:
             mkdir -p "$(dirname "$share_path")"
             cp "$share_profile" "$share_path"
           fi
-          bundle exec ruby scripts/configure-ios-distribution.rb ../ios/Evener.xcodeproj build/ExportOptions.plist
+          bundle exec ruby scripts/configure-ios-distribution.rb Evener.xcodeproj build/ExportOptions.plist
       - name: Archive and export signed IPA
-        working-directory: mobile-native
+        working-directory: ios
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
@@ -228,7 +228,7 @@ jobs:
           mkdir -p build
           build_number="$IOS_BUILD_NUMBER"
           version="$IOS_MARKETING_VERSION"
-          xcodebuild -project ../ios/Evener.xcodeproj -scheme Evener -configuration Release \
+          xcodebuild -project Evener.xcodeproj -scheme Evener -configuration Release \
             -sdk iphoneos -destination generic/platform=iOS -onlyUsePackageVersionsFromResolvedFile \
             CURRENT_PROJECT_VERSION="$build_number" MARKETING_VERSION="$version" \
             archive -archivePath "$PWD/build/Evener.xcarchive" | tee build/xcodebuild-archive.log
@@ -242,24 +242,24 @@ jobs:
           mv "${exported_ipas[0]}" build/Evener.ipa
           inspection="$(mktemp -d "$RUNNER_TEMP/evener-export.XXXXXX")"
           unzip -q build/Evener.ipa -d "$inspection"
-          ../ios/scripts/check-distribution-bundles.sh "$inspection/Payload/Evener.app" "$APPLE_TEAM_ID"
+          scripts/check-distribution-bundles.sh "$inspection/Payload/Evener.app" "$APPLE_TEAM_ID"
       - name: Record artifact identity
-        working-directory: mobile-native
+        working-directory: ios
         run: |
           git rev-parse HEAD > build/source-revision.txt
           xcodebuild -version > build/toolchain.txt
-          cp ../ios/TestFlight.txt build/what-to-test.txt
+          cp TestFlight.txt build/what-to-test.txt
           shasum -a 256 build/Evener.ipa build/Evener.xcarchive/Info.plist build/what-to-test.txt > build/artifact-sha256.txt
       - name: Upload to internal TestFlight and wait for processing
-        working-directory: mobile-native
+        working-directory: ios
         env:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
           IOS_INTERNAL_TESTFLIGHT_GROUP: ${{ vars.IOS_INTERNAL_TESTFLIGHT_GROUP }}
           IOS_BUNDLE_IDENTIFIER: ${{ env.IOS_BUNDLE_IDENTIFIER }}
-          IOS_RECEIPT_PATH: ${{ github.workspace }}/mobile-native/build/testflight-receipt.json
-          IOS_IPA_PATH: ${{ github.workspace }}/mobile-native/build/Evener.ipa
+          IOS_RECEIPT_PATH: ${{ github.workspace }}/ios/build/testflight-receipt.json
+          IOS_IPA_PATH: ${{ github.workspace }}/ios/build/Evener.ipa
         run: |
           bundle exec fastlane ios testflight
       - name: Upload archive and diagnostics
@@ -268,12 +268,12 @@ jobs:
         with:
           name: evener-ios-testflight-${{ github.run_id }}
           path: |
-            mobile-native/build/Evener.ipa
-            mobile-native/build/Evener.xcarchive
-            mobile-native/build/*.log
-            mobile-native/build/*.txt
-            mobile-native/build/testflight-receipt.json
-            mobile-native/build/ExportOptions.plist
+            ios/build/Evener.ipa
+            ios/build/Evener.xcarchive
+            ios/build/*.log
+            ios/build/*.txt
+            ios/build/testflight-receipt.json
+            ios/build/ExportOptions.plist
           if-no-files-found: warn
       - name: Remove temporary signing assets
         if: always()
@@ -326,7 +326,7 @@ jobs:
         with:
           ruby-version: ${{ env.RUBY_VERSION }}
           bundler: "2.7.2"
-          working-directory: mobile-native
+          working-directory: ios
           bundler-cache: true
       - name: Validate recovery run
         env:
@@ -342,9 +342,9 @@ jobs:
           name: evener-ios-testflight-${{ inputs.recovery_run_id }}
           run-id: ${{ inputs.recovery_run_id }}
           github-token: ${{ github.token }}
-          path: mobile-native/build
+          path: ios/build
       - name: Verify original artifact provenance
-        working-directory: mobile-native
+        working-directory: ios
         run: |
           set -euo pipefail
           # A recovery run may be a manual dispatch from main or a version-tag
@@ -385,14 +385,14 @@ jobs:
             File.open(ENV.fetch("GITHUB_ENV"), "a") { |file| file.puts("IOS_MARKETING_VERSION=#{version}", "IOS_BUILD_NUMBER=#{build}") }
           '
       - name: Verify internal TestFlight availability without uploading
-        working-directory: mobile-native
+        working-directory: ios
         env:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
           IOS_INTERNAL_TESTFLIGHT_GROUP: ${{ vars.IOS_INTERNAL_TESTFLIGHT_GROUP }}
-          IOS_RECEIPT_PATH: ${{ github.workspace }}/mobile-native/build/recovered-testflight-receipt.json
-          IOS_IPA_PATH: ${{ github.workspace }}/mobile-native/build/Evener.ipa
+          IOS_RECEIPT_PATH: ${{ github.workspace }}/ios/build/recovered-testflight-receipt.json
+          IOS_IPA_PATH: ${{ github.workspace }}/ios/build/Evener.ipa
         run: bundle exec fastlane ios verify_testflight
       - name: Save recovered TestFlight receipt
         if: always()
@@ -400,7 +400,7 @@ jobs:
         with:
           name: evener-ios-testflight-verification-${{ github.run_id }}
           path: |
-            mobile-native/build/recovered-testflight-receipt.json
-            mobile-native/build/source-revision.txt
-            mobile-native/build/artifact-sha256.txt
+            ios/build/recovered-testflight-receipt.json
+            ios/build/source-revision.txt
+            ios/build/artifact-sha256.txt
           if-no-files-found: warn

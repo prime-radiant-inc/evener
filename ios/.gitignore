@@ -6,3 +6,7 @@ build/
 DerivedData/
 xcuserdata/
 Config/Local.xcconfig
+
+# Bundler
+/.bundle/
+/vendor/bundle/

@@ -1,13 +1,9 @@
-// The app group the extension and the app share (mirrors
-// SHARE_APP_GROUP in mobile-native/src/share/appGroupSharePort.ts, and the
-// entitlement both targets carry). The extension writes one JSON file per
-// share here, plus any shared files under share-files/<id>/; the app reads
-// them back and deletes both once the share is in a draft.
+// The extension stages one JSON file per share in the app group, with any
+// shared files under share-files/<id>/. The app removes both when it commits
+// the share to a draft.
 import UIKit
 import UniformTypeIdentifiers
 
-private let appGroup = "group.com.primeradiant.evener.native"
-private let hostScheme = "evener-native"
 let sharePrefix = "share-"
 let shareFilesDirName = "share-files"
 let maxPendingShares = 10
@@ -503,107 +499,3 @@ func stageShare(
 	}
 	return file
 }
-
-/// Takes the shared text, web link and files, saves them, and asks Evener to
-/// come forward. The share sheet dismisses only when the save and the open
-/// have both been attempted; if either fails the view stays with what
-/// happened, so the person can still get the content into Evener by hand.
-#if !EVENER_SWIFT_CLIENT
-final class ShareViewController: UIViewController {
-	private let status = UILabel()
-	private let spinner = UIActivityIndicatorView(style: .medium)
-
-	override func viewDidLoad() {
-		super.viewDidLoad()
-		view.backgroundColor = .systemBackground
-		status.numberOfLines = 0
-		status.textAlignment = .center
-		status.font = .preferredFont(forTextStyle: .body)
-		status.text = "Sending to Evener…"
-		status.translatesAutoresizingMaskIntoConstraints = false
-		spinner.translatesAutoresizingMaskIntoConstraints = false
-		view.addSubview(spinner)
-		view.addSubview(status)
-		NSLayoutConstraint.activate([
-			spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-			spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -24),
-			status.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 16),
-			status.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
-			status.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
-		])
-		spinner.startAnimating()
-		Task { await send() }
-	}
-
-	private func send() async {
-		guard let container = FileManager.default.containerURL(
-			forSecurityApplicationGroupIdentifier: appGroup
-		) else {
-			finish(failed: "Evener's share directory is unavailable. Reinstall Evener and try again.")
-			return
-		}
-		let items = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
-		do {
-			_ = try await stageShare(items: items, in: container)
-		} catch {
-			finish(failed: message(for: error))
-			return
-		}
-		if openHostApp() {
-			extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-		} else {
-			finish(failed: "Your share is saved. Open Evener to finish.")
-		}
-	}
-
-	private func message(for error: Error) -> String {
-		switch error {
-		case ShareFailure.tooMany:
-			return "You can share up to \(maxSharedFiles) files at once. Try again with fewer."
-		case ShareFailure.tooLarge:
-			return "One of these files is too large to share. Try a smaller file."
-		case ShareFailure.notAFile:
-			return "One of these items is not a file Evener can take. Try sharing it another way."
-		case ShareFailure.empty:
-			return "There was nothing to send. Choose text or a file and try again."
-		default:
-			return "Evener couldn't save this. Try sharing it again."
-		}
-	}
-
-	/// Opens Evener through the responder chain. A share extension cannot use
-	/// UIApplication directly and Apple documents no way to open its host, so
-	/// this walks the chain to the application, as other apps' share
-	/// extensions do (see the design's App Store risk note).
-	private func openHostApp() -> Bool {
-		guard let url = URL(string: "\(hostScheme)://share") else { return false }
-		var responder: UIResponder? = self
-		while let current = responder {
-			if let application = current as? UIApplication {
-				application.open(url, options: [:], completionHandler: nil)
-				return true
-			}
-			responder = current.next
-		}
-		return false
-	}
-
-	private func finish(failed message: String) {
-		spinner.stopAnimating()
-		status.text = message
-		let done = UIButton(type: .system)
-		done.setTitle("Done", for: .normal)
-		done.addTarget(self, action: #selector(close), for: .touchUpInside)
-		done.translatesAutoresizingMaskIntoConstraints = false
-		view.addSubview(done)
-		NSLayoutConstraint.activate([
-			done.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 16),
-			done.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-		])
-	}
-
-	@objc private func close() {
-		extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-	}
-}
-#endif

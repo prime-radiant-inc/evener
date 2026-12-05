@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import { join } from "node:path";
 import { requireFrom } from "./nativeTooling.testkit";
 
 const [mode, encodedChain, cwd, timing] = process.argv.slice(2);
@@ -15,36 +14,13 @@ const result = {
 	paused: false,
 	files: [] as string[],
 	compiledAlternatives: 0,
-	apple: undefined as unknown,
 };
 
 // A rejected walk can still have filesystem callbacks in flight. Report only
 // after Node has drained those callbacks, including work queued after abort.
 process.once("beforeExit", () => console.log(JSON.stringify(result)));
 
-if (mode === "apple-targets") {
-	const apple = requireFrom(["@bacons/apple-targets"]);
-	const config = apple("./config-plugin")({
-		name: "HelloWorld",
-		slug: "hello-world",
-		version: "1.0.0",
-		ios: {
-			bundleIdentifier: "com.primeradiant.evener.native",
-			appleTeamId: "EVENERCI01",
-		},
-		_internal: { projectRoot: cwd },
-	});
-	const compiled = await apple("expo/config-plugins").compileModsAsync(config, {
-		projectRoot: cwd,
-		platforms: ["ios"],
-	});
-	const project = apple("@bacons/xcode").XcodeProject.open(join(cwd ?? "", "ios/HelloWorld.xcodeproj/project.pbxproj"));
-	result.apple = {
-		extensions: compiled.extra.eas.build.experimental.ios.appExtensions,
-		project: project.toJSON(),
-	};
-	result.completed = true;
-} else if (mode === "minimatch-growth") {
+if (mode === "minimatch-growth") {
 	const { Minimatch } = owner("minimatch");
 	const matcher = new Minimatch(Array(30).fill("**/../a/b").join("/"), {
 		optimizationLevel: 2,

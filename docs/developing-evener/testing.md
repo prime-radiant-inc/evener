@@ -1010,7 +1010,7 @@ forks, so it can run with one worker without the frontend VM pool's two-worker
 floor. The budget is sampled when each command starts; it does not coordinate
 concurrent gates or change per-test deadlines or file isolation.
 
-`make test-native` starts by bundling the real iOS entry point (`make
+`make test-native` starts by bundling the real Android entry point (`make
 test-native-bundle`, `scripts/native/test-native-bundle.sh`). Nothing else in the
 repository runs Metro, and that is the whole reason the target exists.
 
@@ -1021,16 +1021,14 @@ and the app on a device resolves through `mobile-native/metro.config.js`: its
 redirects specifiers coming from the shared `mobile/` and frontend sources. A
 regression in that third resolver (a stale alias, a dropped `watchFolders` entry,
 a package that moved) is invisible to the first two and would otherwise fail
-first on a device or in a TestFlight build.
+first on an Android device.
 
-So the gate bundles: `npx expo export --platform ios`, which drives Metro over
+So the gate bundles: `npx expo export --platform android`, which drives Metro over
 `index.ts` without a device, a simulator, or a running packager, and exits
 non-zero naming the unresolved specifier and its import stack. It runs with
 `--clear` and a private `HOME`, `TMPDIR` and XDG roots so the verdict is never
 inherited from a warm Metro cache, and it runs ahead of the Vitest suites because
-a bundle that does not build is the cheaper failure to read. iOS only: that is the
-platform the app ships on, and the app tree carries no platform-specific source
-files. A run that exits zero without writing an iOS bundle fails too.
+a bundle that does not build fails sooner. The export must write an Android bundle.
 
 A hung bundler is bounded by `timeout 900` where coreutils provides it (the ubuntu
 runner, or a Mac with `gtimeout`) and by the CI step's own `timeout-minutes`
@@ -1172,8 +1170,8 @@ What is cached, and where it is saved:
 
 The rules that keep the budget:
 
-- **One generation on main.** Every job that saves through `go-cache-save`,
-  and the iOS lane's DerivedData save, deletes the entries its save supersedes
+- **One generation on main.** Every job that saves through `go-cache-save`
+  deletes the entries its save supersedes
   before saving, so a main push keeps one entry per kind through the whole save
   window instead of two generations (issue #7025). Deleting before the save
   rather than after it matters: `race-agent` alone is about 1.7GiB, enough to
@@ -1254,7 +1252,7 @@ gh api repos/prime-radiant-inc/evener/actions/cache/usage
 ~~~
 
 Every entry should be on `refs/heads/main`, one per prefix, apart from a
-`setup-ruby-bundler-cache-…` entry from the iOS qualification workflow and the
+`setup-ruby-bundler-cache-…` entry from the Swift iPhone workflow and the
 release workflow's tag-scoped entries. `cache-prune`'s log prints the total
 after each main push.
 
@@ -1979,9 +1977,9 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 | `make test-web-browser` | The Playwright E2E smoke suite against a real built `evener hub` and scripted `fakellm` provider. | The built frontend, AppWire WebSocket protocol, real Chromium rendering, and `evener` daemon runtime integrate cleanly across core user journeys (session lifecycle, reload persistence, navigation, attachments, and desktop/mobile responsive layouts). | Required CI web job; local pre-merge on a Chromium-capable host. | Go, Node 22+, frontend dependencies, and Playwright Chromium (`make web-preflight` then `(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)`). | Any Playwright journey fails, reports runtime console/page errors, or cannot launch Chromium or the local hub server. |
 | `make test-hub-integration` | The hub's runner-bound integration tests, outside the timing ratchet. | The hub's daemon-retirement, host-deploy, live-stack E2E, and remote-hub source-budget tests pass with the full stack. | Required CI hub-integration job; local `make merge-approval-gate`. | Go and the live-stack binaries built by TestMain; an enforcing bwrap sandbox on CI. The default gate skips this exact set. | Any selected test fails, or the pattern matches no test. |
 | `make check-mermaid-freshness` | Fail if the committed mermaid bundle is stale (matches no rebuild). | src/generated/mermaidPage.ts equals `npx tsx scripts/build-mermaid-page.mts`, so the offline WebView page matches the generator and the shared sanitize constants it substitutes. | Local pre-merge when the generator, mermaid, DOMPurify, or the shared sanitize constants change; merge-approval-gate. | mobile-native's real node_modules install (esbuild, tsx). | The committed module differs from a rebuild; the message names the regeneration command. |
-| `make test-native` | The native iPhone app gate. | Metro bundles the real iOS entry point, the native Vitest suites plus strict native TypeScript compilation pass against the checked-in Expo/React Native sources, the `mobile-native/src` sources match the native Biome formatter config (`mobile-native/biome.jsonc`, the `npm run lint` step), and the hand-run scripts/*.mts tools still resolve their module graph under tsx. | Native CI; local pre-merge when native sources change. | Node 22.13+ and an already-installed mobile-native dependency tree; does not contact a hub or provider - script resolution is checked without loading anything, since every one of those scripts opens a socket the moment its body runs. | Bundling, native tests, native typechecking, formatting, or script module resolution fail. |
+| `make test-native` | The Expo Android app gate. | Metro bundles the real Android entry point, the native Vitest suites plus strict native TypeScript compilation pass against the checked-in Expo/React Native sources, the `mobile-native/src` sources match the native Biome formatter config (`mobile-native/biome.jsonc`, the `npm run lint` step), and the hand-run scripts/*.mts tools still resolve their module graph under tsx. | Native CI; local pre-merge when native sources change. | Node 22.13+ and an already-installed mobile-native dependency tree; does not contact a hub or provider - script resolution is checked without loading anything, since every one of those scripts opens a socket the moment its body runs. | Bundling, native tests, native typechecking, formatting, or script module resolution fail. |
 | `make native-preflight` | Ensure the mobile-native dependency install is present, real, and lockfile-compatible before any native target runs. | mobile-native/node_modules exists as a real directory, matches package-lock.json, and holds an executable .bin/expo, so Metro bundles with the pinned Expo instead of whatever `npx` finds on PATH. | Setup prerequisite for the native gates. | Node 22.13+; never installs, refusing instead with the command to run. | node_modules is missing, is a symlink (the bundler resolves no module through one, whatever the lockfiles say), is older than package-lock.json, or has no executable .bin/expo; the message names `cd mobile-native && npm ci`. |
-| `make test-native-bundle` | The native app's Metro bundling gate. | Metro resolves every specifier the real iOS entry point reaches — the app's own sources, the frontend sources its resolveRequest redirects, and the AppWire client wherever that package lives — and the export writes an iOS bundle. | Native CI (via make test-native); local pre-merge when native sources or metro.config.js change. | Node 22.13+ and an already-installed mobile-native dependency tree; no device, simulator, packager, hub, or provider. Runs with a private process home plus temporary and XDG roots and passes --clear, so the verdict never comes from a warm Metro cache. ~10s on a developer Mac, bounded by `timeout 900` where coreutils provides it (the ubuntu runner, or a Mac with gtimeout); without it the run is unbounded and the CI step's timeout-minutes is the backstop. | Metro cannot resolve a module, the export fails, or the export writes no iOS bundle. |
+| `make test-native-bundle` | The Android app's Metro bundling gate. | Metro resolves every specifier the real Android entry point reaches — the app's own sources, the frontend sources its resolveRequest redirects, and the AppWire client wherever that package lives — and the export writes an Android bundle. | Native CI (via make test-native); local pre-merge when native sources or metro.config.js change. | Node 22.13+ and an already-installed mobile-native dependency tree; no device, simulator, packager, hub, or provider. Runs with a private process home plus temporary and XDG roots and passes --clear, so the verdict never comes from a warm Metro cache. ~10s on a developer Mac, bounded by `timeout 900` where coreutils provides it (the ubuntu runner, or a Mac with gtimeout); without it the run is unbounded and the CI step's timeout-minutes is the backstop. | Metro cannot resolve a module, the export fails, or the export writes no Android bundle. |
 | `make api-package-preflight` | Ensure the appwire-client/typescript dependency install is present and healthy before the qualification runner starts. | node_modules carries every dependency package-lock.json declares (optional entries aside), including the pinned tsc and the ws the qualification runner imports, or is repaired with npm ci. | Setup prerequisite for test-api-package. | Node 22+; never runs npm ci through a symlinked node_modules. | node_modules is missing and npm ci fails, is a mismatched symlink, or is newer than the lockfile yet incomplete — lacking a working tsc, the ws, or any other declared dependency; on a real install the message names `cd appwire-client/typescript && npm ci`, and on a symlinked one it names the shared install instead. |
 | `make test-api-package` | The independently consumable AppWire package qualification gate. | A packed package installs outside the checkout, exposes ESM and CommonJS runtime/type entry points, and executes its shipped read-only example against a scripted local WebSocket server. | Package CI; local pre-merge when protocol sources change. | Node 22+ and the protocol package's installed development dependencies (installed by api-package-preflight); qualification makes no external network requests. | Build, pack, outside-checkout install, runtime import/require, declaration checking, example protocol exchange or output validation fails. |
 | `make test` | The default local test gate: Go modules (short mode) plus the frontend, run concurrently. | Root short-mode tests, other module tests, and frontend typecheck/Vitest/Biome all pass. | Local quick check; included by the merge gate. | Scripted/fake external boundaries for default tests; runs ZERO fuzz-family tests, even at reduced depth. WEB=0 skips the frontend stream. TEST_SCOPE picks the Go modules: all (default), root (the root module alone) or nonroot (every other module); CI runs root and nonroot on separate runners. | Any module, frontend stream, or setup failure is nonzero. |
