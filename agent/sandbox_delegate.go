@@ -161,6 +161,9 @@ func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sa
 		}
 	}
 	workingDir = strings.TrimSpace(workingDir)
+	if local, ok := subEnv.(*execenv.LocalExecutionEnvironment); ok && local.AppsDir() != "" && workingDir == "" && requested == nil {
+		workingDir = local.WorkingDirectory()
+	}
 	if workingDir != "" {
 		local, ok := subEnv.(*execenv.LocalExecutionEnvironment)
 		if s.subagentPrepareFault("working_dir_env") != nil || !ok {

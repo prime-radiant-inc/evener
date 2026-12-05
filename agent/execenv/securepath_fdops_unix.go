@@ -155,7 +155,13 @@ func (s *sandboxFS) rootFd(root string) (int, error) {
 	if carveOut && !s.policy.CarveOutIntact(root) {
 		return -1, errEscapesRoot
 	}
-	fd, err := openRootDir(root)
+	var fd int
+	var err error
+	if s.apps != nil && root == s.apps.Name() {
+		fd, err = openRelativeToFile(s.apps, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
+	} else {
+		fd, err = openRootDir(root)
+	}
 	if err != nil {
 		return -1, err
 	}
@@ -699,7 +705,8 @@ func (s *sandboxFS) betweenWriteParents(tool, oldAbs, newAbs string, op func(old
 }
 
 // mkdirAll creates abs (and any missing parents) beneath a writable root.
-func (s *sandboxFS) mkdirAll(tool, abs string) error {
+func (s *sandboxFS) mkdirAll(tool, abs string) error { return s.mkdirAllMode(tool, abs, 0755) }
+func (s *sandboxFS) mkdirAllMode(tool, abs string, mode uint32) error {
 	abs = filepath.Clean(abs)
 	if len(s.policy.FileTool.WriteRoots) == 0 {
 		return s.deny(tool, abs, denyReasonWriteDenied)
@@ -718,7 +725,7 @@ func (s *sandboxFS) mkdirAll(tool, abs string) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureDirsBeneath(rootFd, rel); err != nil {
+	if err := ensureDirsModeBeneath(rootFd, rel, mode); err != nil {
 		return s.mapOpenErr(tool, abs, err)
 	}
 	return nil
@@ -1032,6 +1039,10 @@ func readDirEntries(dirFd int) ([]os.DirEntry, error) {
 // refused rather than followed. relDir is slash-relative and cleaned; "" or "."
 // is a no-op.
 func ensureDirsBeneath(rootFd int, relDir string) error {
+	return ensureDirsModeBeneath(rootFd, relDir, 0o755)
+}
+
+func ensureDirsModeBeneath(rootFd int, relDir string, mode uint32) error {
 	comps := relComponents(relDir)
 	if len(comps) == 0 {
 		return nil
@@ -1048,7 +1059,7 @@ func ensureDirsBeneath(rootFd int, relDir string) error {
 			closeCur()
 			return errEscapesRoot
 		}
-		if err := unix.Mkdirat(cur, comp, 0o755); err != nil && !errors.Is(err, unix.EEXIST) {
+		if err := unix.Mkdirat(cur, comp, mode); err != nil && !errors.Is(err, unix.EEXIST) {
 			closeCur()
 			return err
 		}
