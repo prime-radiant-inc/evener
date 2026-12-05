@@ -2470,3 +2470,11 @@ func (s *RemoteHubSource) FetchHTMLDisplay(ctx context.Context, params appwire.H
 	err := s.call(ctx, appwire.MethodEvenerHTMLDisplayRead, params, &out)
 	return out, err
 }
+
+// ExchangeHTMLDebug routes only to this attached owner; s.call never retries
+// a browser mutation on a different source or implicitly attaches a new host.
+func (s *RemoteHubSource) ExchangeHTMLDebug(ctx context.Context, p appwire.HTMLDebugBrowserParams) (appwire.HTMLDebugBrowserResponse, error) {
+	var result appwire.HTMLDebugBrowserResponse
+	err := s.call(ctx, appwire.MethodEvenerHTMLDebugBrowser, p, &result)
+	return result, err
+}

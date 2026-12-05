@@ -1487,6 +1487,26 @@ export interface GoalUpdatedParams {
   goal: GoalState | null;
 }
 
+export interface HTMLDebugBrowserClaim {
+  runId: string;
+  claimToken: string;
+  snapshotRef: string;
+  javascript: string;
+  viewport: HTMLDebugViewport;
+  deadlineMs: number;
+}
+
+export interface HTMLDebugBrowserParams {
+  sessionId: string;
+  action: string;
+  payload: unknown;
+}
+
+export interface HTMLDebugBrowserResponse {
+  status: number;
+  claim?: HTMLDebugBrowserClaim;
+}
+
 export interface HTMLDebugRequest {
   callId: string;
   snapshotRef: string;
@@ -6796,6 +6816,7 @@ export const METHOD_NAMES = [
   "evener/host/provision/run",
   "evener/session/image",
   "evener/session/document",
+  "evener/htmlDebug/browser",
   "evener/htmlDisplay/read",
   "evener/session/documentDownloadChunk",
 ] as const;
@@ -7493,6 +7514,7 @@ export interface MethodTypes {
   "evener/host/provision/run": { params: HostProvisionRunParams; result: HostProvisionRunResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };
   "evener/session/document": { params: SessionDocumentParams; result: SessionDocumentResponse };
+  "evener/htmlDebug/browser": { params: HTMLDebugBrowserParams; result: HTMLDebugBrowserResponse };
   "evener/htmlDisplay/read": { params: HTMLDisplayReadParams; result: HTMLDisplayReadResponse };
   "evener/session/documentDownloadChunk": { params: SessionDocumentChunkParams; result: SessionDocumentChunkResponse };
 }

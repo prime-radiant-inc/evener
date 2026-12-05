@@ -332,6 +332,7 @@ const (
 	// through MethodEvenerSessionImage. See SessionDocumentParams.
 	MethodEvenerSessionDocument = "evener/session/document"
 	// MethodEvenerSessionDocumentChunk serves one bounded window of a document.
+	MethodEvenerHTMLDebugBrowser     = "evener/htmlDebug/browser"
 	MethodEvenerHTMLDisplayRead      = "evener/htmlDisplay/read"
 	MethodEvenerSessionDocumentChunk = "evener/session/documentDownloadChunk"
 )

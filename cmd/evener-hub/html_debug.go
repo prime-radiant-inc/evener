@@ -13,17 +13,9 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/identifier"
 )
 
-type htmlDebugClaim struct {
-	RunID       string                    `json:"runId"`
-	ClaimToken  string                    `json:"claimToken"`
-	SnapshotRef string                    `json:"snapshotRef"`
-	Javascript  string                    `json:"javascript"`
-	Viewport    appwire.HTMLDebugViewport `json:"viewport"`
-	DeadlineMS  int64                     `json:"deadlineMs"`
-}
+type htmlDebugClaim = appwire.HTMLDebugBrowserClaim
 type debugWaiter struct {
 	session, client string
 	claim           chan htmlDebugClaim
@@ -102,7 +94,7 @@ func (b *htmlDebugBroker) run(ctx context.Context, session, instance string, p a
 		return fail("browser_unavailable")
 	}
 	delete(b.waiters, waiter)
-	c := htmlDebugClaim{rand.Text(), rand.Text(), p.SnapshotRef, p.Javascript, p.Viewport, p.DeadlineMS}
+	c := htmlDebugClaim{RunID: rand.Text(), ClaimToken: rand.Text(), SnapshotRef: p.SnapshotRef, Javascript: p.Javascript, Viewport: p.Viewport, DeadlineMS: p.DeadlineMS}
 	run := &htmlDebugRun{key: key, req: p, claim: c, client: waiter.client, started: now, done: make(chan struct{})}
 	b.calls[key] = run
 	b.active[c.RunID] = run
@@ -229,8 +221,7 @@ func (b *htmlDebugBroker) complete(session string, p htmlDebugReport, r appwire.
 func (s *WebServer) handleHTMLDebug(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	session := canonicalRouteID(r.PathValue("session"))
-	b := s.htmlDebug
-	if b == nil || identifier.ValidateSessionID(session) != nil {
+	if s.htmlDebug == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -243,56 +234,18 @@ func (s *WebServer) handleHTMLDebug(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(415)
 		return
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96<<10))
-	d.DisallowUnknownFields()
-	decode := func(v any) bool { return d.Decode(v) == nil && d.Decode(&struct{}{}) == io.EOF }
-	switch r.PathValue("action") {
-	case "claim":
-		var p struct {
-			ClientID string `json:"clientId"`
-		}
-		if !decode(&p) || !validDebugClientID(p.ClientID) {
-			w.WriteHeader(400)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-		defer cancel()
-		q := &debugWaiter{session, p.ClientID, make(chan htmlDebugClaim, 1), ctx}
-		b.mu.Lock()
-		if len(b.waiters) >= 256 {
-			b.mu.Unlock()
-			w.WriteHeader(429)
-			return
-		}
-		b.waiters[q] = true
-		b.mu.Unlock()
-		defer func() { b.mu.Lock(); delete(b.waiters, q); b.mu.Unlock() }()
-		select {
-		case <-ctx.Done():
-			w.WriteHeader(204)
-		case c := <-q.claim:
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(c)
-		}
-	case "result":
-		var p htmlDebugReport
-		if !decode(&p) {
-			w.WriteHeader(400)
-			return
-		}
-		result, ok := p.observation()
-		if !ok {
-			w.WriteHeader(400)
-			return
-		}
-		if !b.complete(session, p, result) {
-			w.WriteHeader(409)
-			return
-		}
-		w.WriteHeader(204)
-	default:
-		http.NotFound(w, r)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHTMLDebugBrowserPayload))
+	if err != nil {
+		w.WriteHeader(400)
+		return
 	}
+	result := s.browserExchange(r.Context(), session, appwire.HTMLDebugBrowserParams{Action: r.PathValue("action"), Payload: body})
+	if result.Claim != nil {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(result.Claim)
+		return
+	}
+	w.WriteHeader(result.Status)
 }
 func validDebugClientID(s string) bool {
 	return len(s) >= 16 && len(s) <= 128 && strings.Trim(s, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_") == ""

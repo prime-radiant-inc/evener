@@ -128,7 +128,7 @@ func TestHTMLDebugEndpointAdmission(t *testing.T) {
 		flag, token, bearer, origin, ref string
 		want                             int
 	}{
-		{"", "secret", "secret", "", "", 404}, {"1", "", "", "", "", 404}, {"1", "secret", "", "", "", 401}, {"1", "secret", "secret", "null", "", 403}, {"1", "secret", "secret", "", "remote:", 404}, {"1", "secret", "secret", "", "", 400},
+		{"", "secret", "secret", "", "", 404}, {"1", "", "", "", "", 404}, {"1", "secret", "", "", "", 401}, {"1", "secret", "secret", "null", "", 403}, {"1", "secret", "secret", "", "remote:", 503}, {"1", "secret", "secret", "", "", 400},
 	} {
 		t.Run(tc.flag+tc.ref+tc.origin, func(t *testing.T) {
 			t.Setenv("EVENER_HTML_INTERACTIVE", tc.flag)
