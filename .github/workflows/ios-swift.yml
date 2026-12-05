@@ -95,6 +95,7 @@ jobs:
           set -euo pipefail
           device="$(xcrun simctl create "Evener PR $GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo com.apple.CoreSimulator.SimRuntime.iOS-27-1)"
           trap 'xcrun simctl delete "$device"' EXIT
+          xcrun simctl bootstatus "$device" -b
           xcodebuild -quiet -project ios/Evener.xcodeproj -scheme Evener -configuration Debug \
             -destination "platform=iOS Simulator,id=$device" -onlyUsePackageVersionsFromResolvedFile \
             -resultBundlePath ios/build/logs/SwiftSmoke.xcresult \
