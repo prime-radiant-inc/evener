@@ -1832,6 +1832,10 @@ func (e listOwnershipError) Error() string { return e.err.Error() }
 func (e listOwnershipError) Unwrap() error { return e.err }
 
 func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
+	return pastEntryThreadSummary(ctx, cfg, entry, listedACPHarness)
+}
+
+func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, archiveHarness func(hubcore.PastEntry) (string, error)) (appwire.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return appwire.Thread{}, err
 	}
@@ -1951,7 +1955,7 @@ func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hu
 			// expose the in-process child's turn start time.
 		},
 	}
-	harness, markerErr := savedACPHarness(entry)
+	harness, markerErr := archiveHarness(entry)
 	if harness != "" || markerErr != nil {
 		thread.Evener.Harness = harness
 		thread.Evener.Profile = ""
@@ -2018,7 +2022,7 @@ type pastEntryThreadProjection struct {
 }
 
 func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, projection pastEntryThreadProjection) (appwire.Thread, error) {
-	thread, err := pastEntryThreadForList(ctx, cfg, entry)
+	thread, err := pastEntryThreadSummary(ctx, cfg, entry, savedACPHarness)
 	if err != nil {
 		return appwire.Thread{}, err
 	}

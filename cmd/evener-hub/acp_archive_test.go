@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,11 @@ import (
 
 func savedACPThread(t *testing.T) (cfg hubcore.WebConfig, id, cwd string) {
 	t.Helper()
+	return savedACPThreadWithReceipts(t, 1)
+}
+
+func savedACPThreadWithReceipts(t testing.TB, receipts int) (cfg hubcore.WebConfig, id, cwd string) {
+	t.Helper()
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "projects", "project-past-0000000000")
 	cwd = t.TempDir()
@@ -46,12 +52,98 @@ func savedACPThread(t *testing.T) (cfg hubcore.WebConfig, id, cwd string) {
 	if err := s.Finish(r.TurnID, "completed", ""); err != nil {
 		t.Fatal(err)
 	}
+	for i := 1; i < receipts; i++ {
+		if _, _, err := s.Interrupt(fmt.Sprintf("idle-stop-%d", i), ""); !errors.Is(err, acpbridge.ErrConflict) {
+			t.Fatalf("record idle stop: %v", err)
+		}
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	indexPastTranscriptForTest(t, stateDir, id)
 	cfg = hubcore.WebConfig{StateDir: root, RunDir: t.TempDir(), Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")), ResumeLocks: hubcore.NewResumeLocks()}
 	return
+}
+
+func indexedACPArchiveList(t testing.TB, receipts int) func() {
+	t.Helper()
+	cfg, id, _ := savedACPThreadWithReceipts(t, receipts)
+	sources := appsource.NewRegistry()
+	return func() {
+		list, err := hubThreadList(t.Context(), cfg, sources, appwire.ThreadListParams{})
+		if err != nil || len(list.Data) != 1 || list.Data[0].ID != id || list.Data[0].Evener.Harness != "fixture" || list.Data[0].Evener.Capabilities != savedACPCapabilities() {
+			t.Fatalf("indexed archive list: %+v, %v", list.Data, err)
+		}
+	}
+}
+
+func TestIndexedACPArchiveListCostIndependentOfReceipts(t *testing.T) {
+	one := testing.AllocsPerRun(5, indexedACPArchiveList(t, 1))
+	many := testing.AllocsPerRun(5, indexedACPArchiveList(t, 128))
+	if many > one+20 {
+		t.Fatalf("indexed list allocated %.0f times with 1 receipt and %.0f with 128", one, many)
+	}
+}
+
+func TestSavedACPReadResolvesOwnerDespiteStaleIndex(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	entry, _ := cfg.Past.Find(id)
+	entry.Meta.ACPHarness = "stale"
+	thread, err := pastEntryThread(t.Context(), cfg, entry, false)
+	if err != nil || thread.Evener.Harness != "fixture" {
+		t.Fatalf("saved read harness=%q, err=%v", thread.Evener.Harness, err)
+	}
+}
+
+func TestListedACPArchiveWithPartialIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, journal, metadata, harness string
+	}{
+		{"marker only", "valid", "missing", "fixture"},
+		{"corrupt marker only", "corrupt", "missing", ""},
+		{"corrupt metadata", "valid", "corrupt", ""},
+		{"missing marker", "missing", "valid", "fixture"},
+		{"corrupt marker", "corrupt", "valid", "fixture"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, id, _ := savedACPThread(t)
+			entry, _ := cfg.Past.Find(id)
+			for path, state := range map[string]string{
+				acpMarkerPath(t, cfg, id):                  tc.journal,
+				schema.SessionMetaPath(entry.StateDir, id): tc.metadata,
+			} {
+				var err error
+				switch state {
+				case "missing":
+					err = os.Remove(path)
+				case "corrupt":
+					err = os.WriteFile(path, []byte("{"), 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.metadata != "valid" {
+				entry.Meta = schema.SessionMeta{ID: id}
+			}
+			row, err := pastEntryThreadForList(t.Context(), cfg, entry)
+			if err != nil || row.Evener.Harness != tc.harness || !row.Evener.ResumeRequired || row.Evener.Capabilities != savedACPCapabilities() {
+				t.Fatalf("archive row: %+v, %v", row.Evener, err)
+			}
+		})
+	}
+}
+
+func BenchmarkIndexedACPArchiveList(b *testing.B) {
+	for _, receipts := range []int{1, 128} {
+		b.Run(fmt.Sprintf("receipts-%d", receipts), func(b *testing.B) {
+			list := indexedACPArchiveList(b, receipts)
+			b.ReportAllocs()
+			for b.Loop() {
+				list()
+			}
+		})
+	}
 }
 
 func setSavedACPLaunchLayers(t *testing.T, cfg *hubcore.WebConfig, cwd string, host, project launchconfig.Layer) {

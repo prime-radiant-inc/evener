@@ -15,6 +15,15 @@ func savedACPHarness(entry hubcore.PastEntry) (string, error) {
 	return acpbridge.ProfileForSession(entry.StateDir, entry.Meta)
 }
 
+func listedACPHarness(entry hubcore.PastEntry) (string, error) {
+	// The indexed owner is sufficient to label a read-only row. Without it,
+	// check the journal: even a damaged marker distinguishes a foreign archive.
+	if entry.Meta.ACPHarness != "" {
+		return entry.Meta.ACPHarness, nil
+	}
+	return savedACPHarness(entry)
+}
+
 func refuseACPArchiveMutation(entry hubcore.PastEntry) error {
 	profile, err := savedACPHarness(entry)
 	if err != nil {
