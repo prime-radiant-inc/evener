@@ -34,10 +34,11 @@ type HarnessEntry struct {
 }
 
 type HarnessRecipe struct {
-	Packages  []string `json:"packages"`
-	Versions  []string `json:"versions"`
-	Sources   []string `json:"sources"`
-	Supported bool     `json:"supported"`
+	Packages          []string `json:"packages"`
+	Versions          []string `json:"versions"`
+	Sources           []string `json:"sources"`
+	Supported         bool     `json:"supported"`
+	UnsupportedReason string   `json:"unsupportedReason,omitempty"`
 }
 
 type HarnessOperation struct {

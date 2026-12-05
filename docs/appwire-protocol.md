@@ -1703,6 +1703,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `versions` | []string |  |  |
 | `sources` | []string |  |  |
 | `supported` | bool |  |  |
+| `unsupportedReason` | string | yes |  |
 
 
 ### `HistoryChanges`

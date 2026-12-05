@@ -149,7 +149,7 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                   {entry.configPath && <code>{entry.configPath}</code>}
                   {!entry.installed && entry.manual && <div>Repair the executable in the manual configuration.</div>}
                   {!entry.manual && !entry.installed && !entry.recipe?.supported && (
-                    <div>No supported installer on this host.</div>
+                    <div>{entry.recipe?.unsupportedReason ?? "No supported installer on this host."}</div>
                   )}
                   {entry.repairRequired && (
                     <div>

@@ -27,6 +27,7 @@ type artifact struct{ name, version, url, sha256, member, format string }
 type Recipe struct {
 	Packages, Versions, Sources []string
 	Supported                   bool
+	UnsupportedReason           string
 }
 
 var catalogs = map[string]func(string, string, string) []artifact{
@@ -36,11 +37,19 @@ var catalogs = map[string]func(string, string, string) []artifact{
 func components(id string) []artifact { return catalogs[id](id, runtime.GOOS, runtime.GOARCH) }
 
 func Describe(id string) (Recipe, bool) {
+	return localPlatform.describe(id)
+}
+
+type platform struct{ os, arch, root string }
+
+var localPlatform = platform{runtime.GOOS, runtime.GOARCH, "/"}
+
+func (h platform) describe(id string) (Recipe, bool) {
 	if catalogs[id] == nil {
 		return Recipe{}, false
 	}
 	var r Recipe
-	arts := components(id)
+	arts := catalogs[id](id, h.os, h.arch)
 	if id == "pi" && len(arts) > 0 {
 		for _, p := range piAdapterPackages[1:] {
 			arts = append(arts, piPackage(p))
@@ -50,8 +59,9 @@ func Describe(id string) (Recipe, bool) {
 		r.Packages = append(r.Packages, a.name)
 		r.Versions = append(r.Versions, a.version)
 		r.Sources = append(r.Sources, a.url)
-		r.Supported = true
 	}
+	r.UnsupportedReason = h.prerequisite(context.Background(), id)
+	r.Supported = len(arts) > 0 && r.UnsupportedReason == ""
 	return r, true
 }
 func location(stateDir, id string) (string, error) {
@@ -89,6 +99,10 @@ func Inspect(stateDir, id string) (bool, error) {
 
 // Install publishes a complete installation or leaves the destination untouched.
 func Install(ctx context.Context, stateDir, id string) error {
+	return localPlatform.install(ctx, stateDir, id)
+}
+
+func (h platform) install(ctx context.Context, stateDir, id string) error {
 	dst, err := location(stateDir, id)
 	if err != nil {
 		return err
@@ -96,7 +110,10 @@ func Install(ctx context.Context, stateDir, id string) error {
 	if err := RecoverStaging(stateDir); err != nil {
 		return err
 	}
-	return install(ctx, dst, components(id))
+	if reason := h.prerequisite(ctx, id); reason != "" {
+		return errors.New(reason)
+	}
+	return install(ctx, dst, catalogs[id](id, h.os, h.arch))
 }
 
 func install(ctx context.Context, dst string, arts []artifact) error {
