@@ -213,15 +213,22 @@ export function isFileMentionSuffixBoundary(character: string): boolean {
  * valid `@` boundary, and the text after an unquoted label must not extend
  * the path (the token parser's stop and trailing-punctuation rules, applied
  * from the label's end). A quoted label is bounded by its closing quote, so
- * nothing after it can extend the mention. Locality matters: delegating to
- * the whole-text token scan would let an earlier abandoned `@"` query
- * swallow the check and drive a separator into a whole chip on every edit. */
+ * nothing after it can extend the mention. Suffix-rule punctuation directly
+ * after a bracket-free label bounds it by the splice's own rule, so a pick
+ * inside prose like `(@pick)—then` stays byte-identical to the plain splice;
+ * a label carrying its own open brackets keeps the parser's grammar instead,
+ * where a `]` that closes one belongs to the label. Locality matters:
+ * delegating to the whole-text token scan would let an earlier abandoned `@"`
+ * query swallow the check and drive a separator into a whole chip on every
+ * edit. */
 export function completeFileMentionAt(text: string, offset: number, label: string): boolean {
   if (offset < 0 || !text.startsWith(label, offset)) return false;
   if (offset > 0 && !isValidFileMentionBoundary(text.charAt(offset - 1))) return false;
   if (label.startsWith('@"') && label.endsWith('"')) return true;
   const caret = offset + label.length;
-  const end = unquotedMentionEnd(text, caret, text.length, mentionBracketDepth(label.slice(1)));
+  const depth = mentionBracketDepth(label.slice(1));
+  if (depth === 0 && isFileMentionSuffixBoundary(text.charAt(caret))) return true;
+  const end = unquotedMentionEnd(text, caret, text.length, depth);
   return end === caret;
 }
 

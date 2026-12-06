@@ -133,14 +133,15 @@ except where a line says so itself.
   trailing-space rule before non-punctuation suffixes. Directory picks keep
   the drill-down splice and the menu stays open. Typed or pasted `@path`
   prose remains prose.
-- Backspace/Delete remove a file atom in one step, undo restores it, and the
-  integrity rule that separates a chip from joined typing covers file atoms:
+- Backspace/Delete remove a file atom in one step, undo restores it, and
+  the integrity rule that separates a chip from joined typing covers file atoms:
   text typed against a pill's label gains a space on the colliding side only,
-  while punctuation that already bounds the mention is left as typed. The same
-  rule judges a fresh pick's surroundings, so the separator can appear with the
-  pick itself when the following text would join the label per the token
-  parser's own scan (a closing delimiter followed by more path characters, for
-  example `(@pick)—text`), keeping the serialized mention the pill claims.
+  while punctuation that already bounds the mention is left as typed. The
+  completeness check bounds a bracket-free label at the splice's own suffix
+  punctuation, so a pick inside prose like `(@pick)—text` keeps the pick
+  byte-identical to the plain splice and still reloads as a pill; only text
+  that would extend the label per the token parser's own scan (typed
+  characters, an em dash) gains a separator.
 - File mention identity is editing-layer only. Structured drafts persist it
   (a reload restores the pill), while wire input, server queue state and
   dehydrated recovery records never carry it, so a queued message, a recovered

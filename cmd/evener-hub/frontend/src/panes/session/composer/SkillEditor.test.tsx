@@ -138,20 +138,31 @@ describe("file mention atoms", () => {
     expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
   });
 
-  it("adds the separator with the pick when surrounding text would join the label", () => {
-    // The token parser's own forward scan swallows `)—then` into the path (only
-    // TRAILING closers strip), so the integrity rule separates at commit time
-    // rather than let the text contradict the pill's label. A closing delimiter
-    // that really bounds the mention (nothing path-like after it) keeps the
-    // splice's exact text.
+  it("keeps a pick byte-identical to the splice when punctuation already bounds it", () => {
+    // The pick's surroundings are judged by the splice's own suffix rule, so
+    // punctuation that bounds the label - including a closer the prose opened
+    // before the mention - stays exactly as the plain splice wrote it, even
+    // when more text follows the closer. Only text that would extend the
+    // label gains a separator.
     const joined = mount({ text: "(@old)—then compare", skillNames: [] });
     act(() => joined.ref.current?.insertFile(1, 5, "@docs/a.md"));
-    expect(joined.value().text).toBe("(@docs/a.md )—then compare");
+    expect(joined.value().text).toBe("(@docs/a.md)—then compare");
     expect(joined.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 1 }]);
     joined.unmount();
     const bounded = mount({ text: "(@old) more", skillNames: [] });
     act(() => bounded.ref.current?.insertFile(1, 5, "@docs/a.md"));
     expect(bounded.value().text).toBe("(@docs/a.md) more");
+  });
+
+  it("restores a pill whose label a closer bounds even with prose after it", () => {
+    // No separator means reload must still recreate the chip from persisted
+    // identity: the completeness rule, not extra bytes, keeps the pill whole.
+    const restored = mount({
+      text: "(@docs/a.md)—then compare",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 1 }],
+    });
+    expect(restored.editor.querySelectorAll("[data-file-name]")).toHaveLength(1);
   });
 
   it("separates text typed against an existing pill and keeps its identity", async () => {
