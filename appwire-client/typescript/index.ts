@@ -351,6 +351,7 @@ export {
   FILE_MENTION_DEFAULT_LIMIT,
   FILE_MENTION_MAX_QUERY_LENGTH,
   formatFileMention,
+  isValidFileMentionBoundary,
   matchFileMentionPositions,
   parseFileMentionToken,
   rankFileMentions,

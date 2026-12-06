@@ -173,19 +173,40 @@ export function formatFileMention(path: string): string {
   return needsQuotes ? `@"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : `@${path}`;
 }
 
-/** Whether `label` at `offset` still reads as one whole mention: the token
- * parser, asked with a caret the label itself pins, must find exactly the
- * label's span and nothing wider, so boundary and suffix rules stay the
- * parser's own. A quoted label pins its caret at the closing quote, the one
- * position the parser accepts it from; an unquoted label pins its caret at
- * the label's end and requires nothing past it that the parser would keep. */
+/** Whether a character may directly precede an `@` mention start: the token
+ * parser's own boundary class (whitespace and open punctuation). */
+export function isValidFileMentionBoundary(character: string): boolean {
+  return VALID_AT_BOUNDARY_RE.test(character);
+}
+
+/** Whether `label` at `offset` still reads as one whole mention, judged
+ * locally on the mention's own span so surrounding prose cannot derail the
+ * answer: the label must match, the preceding character (if any) must be a
+ * valid `@` boundary, and the text after an unquoted label must not extend
+ * the path (the token parser's stop and trailing-punctuation rules, applied
+ * from the label's end). A quoted label is bounded by its closing quote, so
+ * nothing after it can extend the mention. Locality matters: delegating to
+ * the whole-text token scan would let an earlier abandoned `@"` query
+ * swallow the check and drive a separator into a whole chip on every edit. */
 export function completeFileMentionAt(text: string, offset: number, label: string): boolean {
   if (offset < 0 || !text.startsWith(label, offset)) return false;
-  const quoted = label.startsWith('@"') && label.endsWith('"');
-  const caret = quoted ? offset + label.length - 1 : offset + label.length;
-  if (caret > text.length) return false;
-  const token = parseFileMentionToken(text, caret);
-  return token !== null && token.start === offset && token.end === offset + label.length && token.quoted === quoted;
+  if (offset > 0 && !isValidFileMentionBoundary(text.charAt(offset - 1))) return false;
+  if (label.startsWith('@"') && label.endsWith('"')) return true;
+  const caret = offset + label.length;
+  let end = caret;
+  let bracketDepth = 0;
+  while (end < text.length) {
+    const ch = text.charAt(end);
+    if (UNQUOTED_STOP_RE.test(ch)) break;
+    if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") {
+      if (bracketDepth === 0) break;
+      bracketDepth -= 1;
+    }
+    end += 1;
+  }
+  while (end > caret && UNQUOTED_TRAILING_PUNCT_RE.test(text.charAt(end - 1))) end -= 1;
+  return end === caret;
 }
 
 export function spliceFileMention(

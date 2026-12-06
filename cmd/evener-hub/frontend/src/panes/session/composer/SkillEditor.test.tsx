@@ -71,6 +71,81 @@ function key(editor: HTMLElement, key: string, extra: Record<string, unknown> = 
   fireEvent.keyDown(editor, { key, ...extra });
 }
 
+describe("file mention atoms", () => {
+  it("inserts an indivisible chip that serializes to the mention text", () => {
+    const result = mount({ text: "", skillNames: [] });
+    act(() => result.ref.current?.insertFile(0, 0, "@docs/a.md"));
+    const chip = result.editor.querySelector('[data-testid="composer-file-chip"]');
+    expect(chip?.textContent).toBe("@docs/a.md");
+    expect(chip?.getAttribute("contenteditable")).toBe("false");
+    expect(result.value().text).toBe("@docs/a.md ");
+    expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
+  });
+
+  it("omits the separator when the following text already bounds the mention", () => {
+    const comma = mount({ text: "@docs/a.md, please", skillNames: [] });
+    act(() => comma.ref.current?.insertFile(0, 10, "@docs/a.md"));
+    expect(comma.value().text).toBe("@docs/a.md, please");
+    comma.unmount();
+    const end = mount({ text: "@docs/a.md.", skillNames: [] });
+    act(() => end.ref.current?.insertFile(0, 10, "@docs/a.md"));
+    expect(end.value().text).toBe("@docs/a.md.");
+  });
+
+  it("separates a file chip from text typed against its label", () => {
+    const suffixJoined = mount({ text: "@docs/a.mdx rest", skillNames: [] });
+    act(() => suffixJoined.ref.current?.insertFile(0, 10, "@docs/a.md"));
+    expect(suffixJoined.value().text).toBe("@docs/a.md x rest");
+    expect(suffixJoined.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
+    suffixJoined.unmount();
+    const prefixJoined = mount({ text: "x@docs/a.md rest", skillNames: [] });
+    act(() => prefixJoined.ref.current?.insertFile(1, 11, "@docs/a.md"));
+    expect(prefixJoined.value().text).toBe("x @docs/a.md rest");
+  });
+
+  it("keeps a quoted mention whole beside any following text", () => {
+    const result = mount({ text: '@"my file.txt"x rest', skillNames: [] });
+    act(() => result.ref.current?.insertFile(0, 14, '@"my file.txt"'));
+    expect(result.value().text).toBe('@"my file.txt"x rest');
+  });
+
+  it("does not separate a chip an earlier unclosed quoted query precedes", () => {
+    // An earlier typed @"query the user abandoned must not drive a separator
+    // into the chip on every edit: the chip's own span is the whole mention.
+    const result = mount({
+      text: 'see @"oops x and @docs/a.md ok',
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 17 }],
+    });
+    expect(result.value().text).toBe('see @"oops x and @docs/a.md ok');
+    expect(result.editor.querySelectorAll("[data-file-name]")).toHaveLength(1);
+  });
+
+  it("removes a file chip whole with Backspace and restores it with undo", () => {
+    const result = mount({ text: "", skillNames: [] });
+    act(() => result.ref.current?.insertFile(0, 0, "@docs/a.md"));
+    act(() => result.ref.current?.setSelection(10));
+    key(result.editor, "Backspace");
+    expect(result.value().text).toBe(" ");
+    expect(result.value().mentions ?? []).toEqual([]);
+    key(result.editor, "z", { ctrlKey: true });
+    expect(result.value().text).toBe("@docs/a.md ");
+    expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
+  });
+
+  it("restores a recorded file mention as a chip and typed prose as prose", () => {
+    const recorded = mount({
+      text: "see @docs/a.md ok",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 4 }],
+    });
+    expect(recorded.editor.querySelectorAll("[data-file-name]")).toHaveLength(1);
+    recorded.unmount();
+    const typed = mount({ text: "see @docs/a.md ok", skillNames: [] });
+    expect(typed.editor.querySelectorAll("[data-file-name]")).toHaveLength(0);
+  });
+});
+
 describe("SkillEditor real ProseMirror view", () => {
   it("keeps same-spelling command and skill atoms distinct through paste, remount and undo", () => {
     const result = mount({ text: "Use /same and /sa", skillNames: ["same"] });

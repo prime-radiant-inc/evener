@@ -1,4 +1,9 @@
-import { adoptedMarkerRanges, validMarkerRanges } from "@evener/appwire-client";
+import {
+  adoptedMarkerRanges,
+  completeFileMentionAt,
+  isValidFileMentionBoundary,
+  validMarkerRanges,
+} from "@evener/appwire-client";
 import { baseKeymap, deleteSelection } from "prosemirror-commands";
 import { closeHistory, history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
@@ -10,6 +15,8 @@ import { flushSync } from "react-dom";
 import { hasClipboardFiles } from "./attachments/clipboard";
 import { sameImageRanges, sameMarkers, sameMentions, sameStrings } from "./selection";
 import {
+  atomLabel,
+  atomLabelLength,
   completeSkillReferenceAt,
   documentPositionToTextOffset,
   sharedPrefixLength as documentSharedPrefixLength,
@@ -39,6 +46,9 @@ export interface SkillEditorHandle {
    * that never landed. */
   insertSkill(start: number, end: number, name: string): boolean;
   insertCommand(start: number, end: number, name: string): boolean;
+  /** Inserts one file-mention atom whose name is the full mention text
+   * (`@path` or `@"path with spaces"`), with the same contract as insertSkill. */
+  insertFile(start: number, end: number, name: string): boolean;
   /** Replaces UTF-16 range [start, end) with plain text in one undoable step. */
   replaceTextRange(start: number, end: number, text: string, caretOffset?: number): boolean;
   /** Deletes every occurrence the document marks as an adopted anchor - or
@@ -89,34 +99,40 @@ function deleteAtom(direction: -1 | 1): Command {
   };
 }
 
-/** Each skill atom's UTF-16 offset in the serialized text, with its doc position. */
-function skillAtomOffsets(doc: ProseMirrorNode): { offset: number; pos: number; name: string }[] {
-  const atoms: { offset: number; pos: number; name: string }[] = [];
+/** Each atom's UTF-16 offset in the serialized text, with its doc position. */
+function skillAtomOffsets(
+  doc: ProseMirrorNode,
+): { offset: number; pos: number; name: string; kind: "skill" | "command" | "file" }[] {
+  const atoms: { offset: number; pos: number; name: string; kind: "skill" | "command" | "file" }[] = [];
   let offset = 0;
   doc.forEach((node, pos) => {
     if (node.isText) offset += node.nodeSize;
     else {
-      atoms.push({ offset, pos, name: node.attrs.name });
-      offset += node.attrs.name.length + 1;
+      const kind = node.type.name === "command" ? "command" : node.type.name === "file" ? "file" : "skill";
+      atoms.push({ offset, pos, name: node.attrs.name, kind });
+      offset += atomLabelLength(node);
     }
   });
   return atoms;
 }
 
 // A chip is a whole reference or it is nothing: typing a token character
-// straight against its label (`/skill-1d`, `BEFORE_/skill-1`) makes text the
-// parser no longer reads as that skill, so the atom would survive on screen
-// and then be dropped, without warning, by the next re-derivation - another
-// write, a remount, a recovery. Separate the two instead, in the same edit, so
-// the label stays whole and nothing the user typed is lost. Only the side the
-// typed run actually collided with gains a space; characters that already
-// bound the reference (`/skill-1,`) are left exactly as typed.
+// straight against its label (`/skill-1d`, `BEFORE_/skill-1`, `@docs/a.mdx`)
+// makes text the parser no longer reads as that mention, so the atom would
+// survive on screen and then be dropped, without warning, by the next
+// re-derivation - another write, a remount, a recovery. Separate the two
+// instead, in the same edit, so the label stays whole and nothing the user
+// typed is lost. Only the side the typed run actually collided with gains a
+// space; characters that already bound the reference (`/skill-1,`,
+// `@docs/a.md.`) are left exactly as typed.
 const skillIntegrity = new Plugin({
   appendTransaction: (transactions, _oldState, newState) => {
     if (!transactions.some((transaction) => transaction.docChanged)) return null;
     const text = serializeSkillDocument(newState.doc).text;
-    const broken = skillAtomOffsets(newState.doc).filter(
-      (atom) => completeSkillReferenceAt(text, atom.offset, [atom.name]) !== atom.name,
+    const broken = skillAtomOffsets(newState.doc).filter((atom) =>
+      atom.kind === "file"
+        ? !completeFileMentionAt(text, atom.offset, atom.name)
+        : completeSkillReferenceAt(text, atom.offset, [atom.name]) !== atom.name,
     );
     if (broken.length === 0) return null;
     // Deliberately NOT closeHistory: the separator exists only because of the
@@ -132,10 +148,17 @@ const skillIntegrity = new Plugin({
     // they never typed.
     const spaced = new Set<number>();
     for (const atom of broken.reverse()) {
-      const prefixBlocked = atom.offset > 0 && isSkillTokenCharacter(text.charAt(atom.offset - 1));
+      const prefixBlocked =
+        atom.offset > 0 &&
+        (atom.kind === "file"
+          ? !isValidFileMentionBoundary(text.charAt(atom.offset - 1))
+          : isSkillTokenCharacter(text.charAt(atom.offset - 1)));
       const separated = prefixBlocked ? `${text.slice(0, atom.offset)} ${text.slice(atom.offset)}` : text;
+      const recheckOffset = atom.offset + (prefixBlocked ? 1 : 0);
       const suffixBlocked =
-        completeSkillReferenceAt(separated, atom.offset + (prefixBlocked ? 1 : 0), [atom.name]) !== atom.name;
+        atom.kind === "file"
+          ? !completeFileMentionAt(separated, recheckOffset, atom.name)
+          : completeSkillReferenceAt(separated, recheckOffset, [atom.name]) !== atom.name;
       if (suffixBlocked && !spaced.has(atom.pos + 1)) {
         tr.insertText(" ", atom.pos + 1);
         spaced.add(atom.pos + 1);
@@ -151,7 +174,16 @@ const skillIntegrity = new Plugin({
 
 /** Whether a serialized offset falls strictly inside an atom's own label. */
 function atomInteriorAt(doc: ProseMirrorNode, offset: number): boolean {
-  return skillAtomOffsets(doc).some((atom) => offset > atom.offset && offset < atom.offset + atom.name.length + 1);
+  let textOffset = 0;
+  let interior = false;
+  doc.forEach((node) => {
+    const length = node.isText ? node.nodeSize : atomLabelLength(node);
+    // Only atoms are indivisible; an offset inside a text run is an ordinary
+    // patch point.
+    if (!node.isText && offset > textOffset && offset < textOffset + length) interior = true;
+    textOffset += length;
+  });
+  return interior;
 }
 
 /** Marks a transaction that applies the controlled value rather than an edit. */
@@ -192,9 +224,16 @@ function createState(value: SkillEditorValue): EditorState {
 }
 
 function updateDetails(dom: HTMLElement, name: string, props: SkillEditorProps) {
-  const details = (dom.dataset.commandName ? props.commandDetails?.(name) : props.skillDetails?.(name)) ?? name;
-  dom.title = details;
-  dom.setAttribute("aria-label", `/${name}: ${details}`);
+  // A file chip's label is its own human-readable mention text, so the label
+  // doubles as its description; skills and commands append their details.
+  const details =
+    dom.dataset.commandName !== undefined
+      ? props.commandDetails?.(name)
+      : dom.dataset.skillName !== undefined
+        ? props.skillDetails?.(name)
+        : name;
+  dom.title = details ?? name;
+  dom.setAttribute("aria-label", dom.dataset.fileName !== undefined ? name : `/${name}: ${details ?? name}`);
 }
 
 /** RFC 2483 text/uri-list: one URI per line, `#` comment lines ignored. */
@@ -206,14 +245,15 @@ function uriListText(uriList: string): string {
     .join(" ");
 }
 
-function createAtomView(node: ProseMirrorNode, kind: "skill" | "command", props: SkillEditorProps) {
+function createAtomView(node: ProseMirrorNode, kind: "skill" | "command" | "file", props: SkillEditorProps) {
   const dom = document.createElement("span");
   dom.className = styles.skill ?? "";
-  dom.dataset[kind === "skill" ? "skillName" : "commandName"] = node.attrs.name;
+  if (kind === "file") dom.dataset.fileName = node.attrs.name;
+  else dom.dataset[kind === "skill" ? "skillName" : "commandName"] = node.attrs.name;
   dom.dataset.testid = `composer-${kind}-chip`;
   dom.setAttribute("contenteditable", "false");
   dom.setAttribute("role", "note");
-  dom.textContent = `/${node.attrs.name}`;
+  dom.textContent = kind === "file" ? node.attrs.name : `/${node.attrs.name}`;
   updateDetails(dom, node.attrs.name, props);
   return { dom };
 }
@@ -279,7 +319,7 @@ function insertAtom(
   start: number,
   end: number,
   name: string,
-  kind: "skill" | "command",
+  kind: "skill" | "command" | "file",
 ): boolean {
   if (!view || view.composing) return false;
   const { doc } = view.state;
@@ -287,11 +327,14 @@ function insertAtom(
   const to = textOffsetToDocumentPosition(doc, end, 1);
   const suffix = doc.textBetween(to, doc.content.size);
   // Ask the parser's own rule whether the label already reads as a whole
-  // reference with nothing added - punctuation that bounds it needs no
-  // separator (`/review,`, and `/review. ` because a dot before a
-  // non-token character is sentence punctuation). Only text that would
-  // join the reference (or an empty suffix) gets a space.
-  const separator = suffix !== "" && completeSkillReferenceAt(`/${name}${suffix}`, 0, [name]) === name ? "" : " ";
+  // mention with nothing added - punctuation that bounds it needs no
+  // separator (`/review,`, `@docs/a.md. `, a dot before a non-token character).
+  // Only text that would join the label (or an empty suffix) gets a space.
+  const complete =
+    kind === "file"
+      ? completeFileMentionAt(`${name}${suffix}`, 0, name)
+      : completeSkillReferenceAt(`/${name}${suffix}`, 0, [name]) === name;
+  const separator = suffix !== "" && complete ? "" : " ";
   const content = [skillSchema.nodes[kind].create({ name })];
   if (separator) content.push(skillSchema.text(separator));
   const inserted = content.reduce((size, node) => size + node.nodeSize, 0);
@@ -358,6 +401,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       },
       insertSkill: (start, end, name) => insertAtom(viewRef.current, start, end, name, "skill"),
       insertCommand: (start, end, name) => insertAtom(viewRef.current, start, end, name, "command"),
+      insertFile: (start, end, name) => insertAtom(viewRef.current, start, end, name, "file"),
       replaceTextRange: (start, end, replacementText, caretOffset = replacementText.length) => {
         const view = viewRef.current;
         if (!view || view.composing) return false;
@@ -425,6 +469,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
         nodeViews: {
           skill: (node) => createAtomView(node, "skill", latest.current),
           command: (node) => createAtomView(node, "command", latest.current),
+          file: (node) => createAtomView(node, "file", latest.current),
         },
         // Never parse clipboard HTML, even if it contains our data attributes.
         // iOS "Copy Link" clipboards carry an empty text/plain with the URL in
@@ -526,8 +571,10 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       },
     });
     view.dom.style.minHeight = `${props.minLines ?? 2}lh`;
-    for (const dom of view.dom.querySelectorAll<HTMLElement>("[data-skill-name], [data-command-name]")) {
-      updateDetails(dom, dom.dataset.skillName ?? dom.dataset.commandName ?? "", props);
+    for (const dom of view.dom.querySelectorAll<HTMLElement>(
+      "[data-skill-name], [data-command-name], [data-file-name]",
+    )) {
+      updateDetails(dom, dom.dataset.skillName ?? dom.dataset.commandName ?? dom.dataset.fileName ?? "", props);
     }
   });
 
