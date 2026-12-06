@@ -183,18 +183,25 @@ struct NotificationCard: View {
 
     /// The session's jobs, read while a watch's card names one.
     @State private var jobs: ActivityObservation?
+    @State private var watches: ActivityObservation?
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         let words = NotificationWords(notification, watchedJob: watchedJobTitle)
-        CardBody(words: words, action: action, agentProse: notification.source == .delegate)
+        CardBody(words: words, action: action, agentProse: notification.source == .delegate,
+                 sourceJob: notification.watchId != nil ? sourceJob : nil,
+                 headerIdentifier: headerIdentifier)
         // A watch's notification names its job only by id; the session's
         // jobs say what it runs.
         .onAppear {
             if watchedJob != nil, jobs == nil { jobs = scope.activity.observe(.jobs) }
+            if watchedJob != nil, notification.watchId != nil, watches == nil { watches = scope.activity.observe(.watches) }
         }
         .onDisappear {
             jobs?.release()
             jobs = nil
+            watches?.release()
+            watches = nil
         }
     }
 
@@ -203,6 +210,12 @@ struct NotificationCard: View {
     private var watchedJobTitle: String? {
         guard let watchedJob, case .job(let title) = scope.activity.watchSubject(watchedJob) else { return nil }
         return title
+    }
+
+    private var headerIdentifier: String {
+        guard notification.watchId != nil else { return "transcript.card" }
+        if case .watchProgress = notification.headline { return "transcript.watch.progress" }
+        return "transcript.watch.notification"
     }
 
     /// The job a watch's card is about, when it is one of the session's.
@@ -225,8 +238,28 @@ struct NotificationCard: View {
             guard let job = notification.jobId, job != "self" else { return nil }
             return { openJob(job) }
         case .watch, .watchSend, .observerCallback:
-            return nil
+            if let id = notification.watchId {
+                return { app.router.openWatch(id, receiverRef: scope.ref) }
+            }
+            return sourceJob
         }
+    }
+
+    private var sourceJob: (() -> Void)? {
+        guard let id = watchedJob else { return nil }
+        let knownJob = scope.activity.jobs.rows.first { $0.jobId == id }
+        if let watchID = notification.watchId,
+           id.hasPrefix("job_"),
+           let watch = scope.activity.watches.rows.first(where: {
+               $0.receiverRef == scope.ref && $0.watch.id == watchID && $0.watch.source == id
+           }), !watch.sourceRef.isEmpty {
+            return { app.router.push(.jobLog(ownerRef: watch.sourceRef, jobId: id)) }
+        }
+        if let owner = knownJob?.ownerRef, !owner.isEmpty {
+            return { app.router.push(.jobLog(ownerRef: owner, jobId: id)) }
+        }
+        guard let link = SessionEntityLink(id), case .job = link else { return nil }
+        return { Task { await app.router.open(link, from: scope) } }
     }
 }
 
@@ -234,6 +267,8 @@ private struct CardBody: View {
     let words: NotificationWords
     let action: (() -> Void)?
     let agentProse: Bool
+    let sourceJob: (() -> Void)?
+    let headerIdentifier: String
 
     var body: some View {
         if let action, agentProse {
@@ -253,7 +288,7 @@ private struct CardBody: View {
                 Button(action: action) { header.frame(minHeight: Metrics.minimumTarget).contentShape(Rectangle()) }
                     .buttonStyle(CardButtonStyle())
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("transcript.card")
+                    .accessibilityIdentifier(headerIdentifier)
             } else {
                 header.accessibilityElement(children: .combine).accessibilityIdentifier("transcript.card")
             }
@@ -275,6 +310,14 @@ private struct CardBody: View {
                     .textStyle(.code)
                     .foregroundStyle(Theme.inkSecondary)
                     .lineLimit(6)
+            }
+            if let sourceJob {
+                Button(action: sourceJob) {
+                    Label("Open source job", systemImage: "terminal")
+                        .textStyle(.caption)
+                        .frame(minHeight: Metrics.minimumTarget)
+                }
+                .accessibilityIdentifier("transcript.watch.sourceJob")
             }
         }
         .multilineTextAlignment(.leading)

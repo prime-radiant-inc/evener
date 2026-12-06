@@ -48,7 +48,8 @@ struct StepWords: Equatable {
         case .useSkill: return "book.closed"
         case .taskList: return "checklist"
         case .askUser: return "questionmark.bubble"
-        case .jobStatus, .jobList, .jobStop, .jobWatch, .job: return "gearshape.2"
+        case .jobWatch: return "eye"
+        case .jobStatus, .jobList, .jobStop, .job: return "gearshape.2"
         case .delegate: return "person.2"
         case .mcp: return "puzzlepiece.extension"
         case .housekeeping(let action, _): return action.symbol
@@ -120,7 +121,14 @@ struct StepWords: Equatable {
         case .useSkill: return String(localized: "Used a skill", comment: "A tool call with no stated intent: it used a skill.")
         case .taskList: return String(localized: "Updated its tasks", comment: "A tool call with no stated intent: it touched its task list.")
         case .askUser: return String(localized: "Asked a question", comment: "A tool call with no stated intent: it asked the person a question.")
-        case .jobStatus, .jobList, .jobWatch, .job: return String(localized: "Checked a job", comment: "A tool call with no stated intent: it looked at a background job.")
+        case .jobWatch(let operation, _):
+            if case let .watch(_, state) = ToolEvidence(activity.item),
+               let result = WatchToolResult(operation: operation, state: state),
+               !ToolPayload(activity.item).isError {
+                return WatchToolWords.summary(operation: operation, result: result)
+            }
+            return WatchToolWords.summary(operation: operation, result: nil)
+        case .jobStatus, .jobList, .job: return String(localized: "Checked a job", comment: "A tool call with no stated intent: it looked at a background job.")
         case .jobStop: return String(localized: "Stopped a job", comment: "A tool call with no stated intent: it stopped a background job.")
         case .delegate: return String(localized: "Started an agent", comment: "A tool call with no stated intent: it started a delegate agent.")
         case .mcp(let name): return name.tool

@@ -1,8 +1,8 @@
 import AppWireTypes
 
 /// Recorded watch state belongs to the tool call, even after the live watch changes.
-public struct WatchToolResult: Sendable {
-    public struct Row: Sendable {
+public struct WatchToolResult: Hashable, Sendable {
+    public struct Row: Hashable, Sendable {
         public enum State: Sendable { case watching, pending, ended, missing, cleared }
 
         public let id: String?
@@ -61,6 +61,11 @@ public struct WatchToolResult: Sendable {
 
     public let operation: String
     public let rows: [Row]
+
+    public init(operation: String, row: Row) {
+        self.operation = operation
+        rows = [row]
+    }
 
     public init?(operation: String, state: JSONValue) {
         guard let fields = state.objectMembers else { return nil }

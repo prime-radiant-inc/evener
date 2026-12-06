@@ -53,7 +53,13 @@ import Testing
         #expect(router.inspectorPath.last == .overview(ref: scope.ref, section: .agents))
         #expect(router.unresolvedAgentID == agent)
         await router.open(.watch(watch), from: scope)
-        #expect(router.inspectorPath.last == .overview(ref: scope.ref, section: .watches))
+        #expect(router.inspectorPath.suffix(2) == [.overview(ref: scope.ref, section: .watches), .watch(ref: scope.ref, id: watch)])
+        router.dismissSheet()
+        let receipt = try #require(WatchToolResult(operation: "clear", state: [
+            "watch_id": .string(watch), "source": "self", "watching": false,
+        ]))
+        router.openWatch(watch, receiverRef: scope.ref, recorded: receipt)
+        #expect(router.inspectorPath.last == .watch(ref: scope.ref, id: watch, recorded: receipt))
         router.dismissSheet()
         router.open(scope.ref)
         router.path = []

@@ -21,6 +21,11 @@ struct OverviewSheet: View {
                                 TaskDetail(scope: owner, id: id)
                                     .sessionMarkdownLinks(scope: owner)
                             }
+                        case let .watch(ref, id, recorded):
+                            SessionScopeReader(hub: hub, ref: ref) { receiver in
+                                WatchDetail(scope: receiver, receiverRef: ref, id: id, recorded: recorded)
+                                    .sessionMarkdownLinks(scope: receiver)
+                            }
                         case let .overview(ref, section, taskID):
                             if ref == scope.ref {
                                 OverviewPage(scope: scope, section: section, taskID: taskID)

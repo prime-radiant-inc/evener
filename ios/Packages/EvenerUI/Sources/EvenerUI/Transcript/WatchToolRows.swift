@@ -5,56 +5,103 @@ import SwiftUI
 struct WatchToolRows: View {
     let result: WatchToolResult
     let scope: SessionScope
+    var compact = false
+    var showsDestinations = true
+    @Environment(AppModel.self) private var app
 
     var body: some View {
-        if result.rows.isEmpty {
-            Text("No watches").textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+        let shown = compact ? result.rows.prefix(3) : result.rows[...]
+        VStack(alignment: .leading, spacing: 8) {
+            if shown.isEmpty {
+                Text("No watches").textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+            }
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, row in
+                watchRow(row)
+            }
+            if shown.count < result.rows.count {
+                Text("Showing \(shown.count) of \(result.rows.count) watches")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+            }
         }
-        ForEach(Array(result.rows.enumerated()), id: \.offset) { _, row in
+    }
+
+    private func watchRow(_ row: WatchToolResult.Row) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
             VStack(alignment: .leading, spacing: 4) {
                 if let source = row.source {
                     Label(subject(source), systemImage: "eye")
-                } else if let id = row.id {
+                }
+                if let id = row.id, row.source == nil || result.operation == "list" {
                     Text(verbatim: id).textStyle(.code)
                 }
                 status(row).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                if let delay = row.delay {
-                    Text("After \(MachineryWords.duration(delay))")
+                if compact {
+                    if let condition = compactCondition(row) { Text(verbatim: condition).lineLimit(1) }
+                    if let note = row.note { Text(verbatim: note).lineLimit(2) }
+                } else {
+                    conditions(row)
                 }
-                if let interval = row.repeatInterval {
-                    Text("Repeats every \(MachineryWords.duration(interval))")
-                }
-                if let interval = row.progressInterval {
-                    Text("Progress every \(MachineryWords.duration(interval))")
-                }
-                if let match = row.outputMatch {
-                    Text("Output matches \(match)")
-                }
-                if !row.events.isEmpty {
-                    Text("Events: \(row.events.map(toolNameWords).joined(separator: ", "))")
-                }
-                if let every = row.every {
-                    Text("Every \(every.formatted()) events")
-                }
-                if let tool = row.filterTool { Text("Tool: \(toolNameWords(tool))") }
-                if let status = row.filterStatus { Text("Status: \(toolNameWords(status))") }
-                if let condition = row.condition {
-                    ForEach(Array(conditionClauses(condition, note: row.note).enumerated()), id: \.offset) { _, clause in
-                        Text(verbatim: clause)
-                    }
-                }
-                if let reason = row.endReason ?? row.terminalStatus {
-                    Text(verbatim: toolNameWords(reason))
-                }
-                if let deliveries = row.deliveries {
-                    Text("^[\(deliveries) delivery](inflect: true)")
-                }
-                if let note = row.note { Text(verbatim: note) }
             }
             .textStyle(.supporting)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("transcript.watch.result")
+            if showsDestinations, let id = row.id {
+                Button {
+                    app.router.openWatch(id, receiverRef: scope.ref,
+                                         recorded: WatchToolResult(operation: result.operation, row: row))
+                } label: {
+                    Label("Open watch", systemImage: "chevron.forward")
+                        .textStyle(.caption)
+                        .frame(minHeight: Metrics.minimumTarget)
+                }
+                .accessibilityIdentifier("transcript.watch.open.\(id)")
+            }
         }
+    }
+
+    @ViewBuilder private func conditions(_ row: WatchToolResult.Row) -> some View {
+        if let delay = row.delay {
+            Text("After \(MachineryWords.duration(delay))")
+        }
+        if let interval = row.repeatInterval {
+            Text("Repeats every \(MachineryWords.duration(interval))")
+        }
+        if let interval = row.progressInterval {
+            Text("Progress every \(MachineryWords.duration(interval))")
+        }
+        if let match = row.outputMatch {
+            Text("Output matches \(match)")
+        }
+        if !row.events.isEmpty {
+            Text("Events: \(row.events.map(toolNameWords).joined(separator: ", "))")
+        }
+        if let every = row.every {
+            Text("Every \(every.formatted()) events")
+        }
+        if let tool = row.filterTool { Text("Tool: \(toolNameWords(tool))") }
+        if let status = row.filterStatus { Text("Status: \(toolNameWords(status))") }
+        if let condition = row.condition {
+            ForEach(Array(conditionClauses(condition, note: row.note).enumerated()), id: \.offset) { _, clause in
+                Text(verbatim: clause)
+            }
+        }
+        if let reason = row.endReason ?? row.terminalStatus {
+            Text(verbatim: toolNameWords(reason))
+        }
+        if let deliveries = row.deliveries {
+            Text("^[\(deliveries) delivery](inflect: true)")
+        }
+        if let note = row.note { Text(verbatim: note) }
+    }
+
+    private func compactCondition(_ row: WatchToolResult.Row) -> String? {
+        if let delay = row.delay { return String(localized: "After \(MachineryWords.duration(delay))") }
+        if let interval = row.repeatInterval { return String(localized: "Repeats every \(MachineryWords.duration(interval))") }
+        if let match = row.outputMatch { return String(localized: "Output matches \(match)") }
+        if !row.events.isEmpty { return row.events.map(toolNameWords).joined(separator: ", ") }
+        if let interval = row.progressInterval { return String(localized: "Progress every \(MachineryWords.duration(interval))") }
+        return row.condition.flatMap { conditionClauses($0, note: row.note).first }
     }
 
     private func status(_ row: WatchToolResult.Row) -> Text {
@@ -142,6 +189,12 @@ enum WatchToolWords {
             }
             if let interval = row?.repeatInterval {
                 return String(localized: "Set reminder every \(MachineryWords.duration(interval))")
+            }
+            if let match = row?.outputMatch {
+                return String(localized: "Watching for \(match)")
+            }
+            if let interval = row?.progressInterval {
+                return String(localized: "Watching for progress every \(MachineryWords.duration(interval))")
             }
             return row?.state == .watching ? String(localized: "Started watching") : String(localized: "Create watch")
         default:

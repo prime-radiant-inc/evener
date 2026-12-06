@@ -32,7 +32,13 @@ struct InlineToolPreview: View {
                 ToolResultContent(parts: [.literal(changes)], compact: true, scope: scope)
             }
         }
-        if !details.result.isEmpty {
+        if !details.isError, case .jobWatch = activity.summary,
+           case let .watch(operation, state) = ToolEvidence(activity.item),
+           let watches = WatchToolResult(operation: operation, state: state) {
+            ToolPreviewSection(title: Text("Watches"), identifier: "transcript.toolOutput") {
+                WatchToolRows(result: watches, scope: scope, compact: true)
+            }
+        } else if !details.result.isEmpty {
             ToolPreviewSection(title: details.isError ? Text("Error") : (needsResultLabel ? Text("Output") : nil), identifier: "transcript.toolOutput") {
                 ToolResultContent(parts: details.result, compact: true,
                                   rendersTerminalOutput: toolFamily(activity.toolName ?? "") == .shell, scope: scope)

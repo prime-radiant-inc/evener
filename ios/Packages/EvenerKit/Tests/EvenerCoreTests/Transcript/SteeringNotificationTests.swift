@@ -157,9 +157,14 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
     @Test func aWatchSendIsADeliveryWithNoOutcome() throws {
         let send = try #require(try parsed("job-watch-send").first)
         #expect(send.source == .watchSend)
-        #expect(send.headline == .watchDelivered)
+        #expect(send.headline == .outputMatched(job: "job_7"))
+        #expect(send.watchBody == .outputMatched(pattern: "PASS", job: "job_7"))
         #expect(send.outcome == nil)
         #expect(send.tone == .neutral)
+        let progress = notifications(parseSteeringNotifications(
+            #"<job-notification job_id="job_7" event="watch_send" trigger="progress_tick">Still running</job-notification>"#
+        )).first
+        #expect(progress?.headline == .watchProgress(job: "job_7"))
     }
 
     @Test func aMissedWatchDeliveryAndAFiringOnAFailedJobHaveDistinctOutcomes() throws {
@@ -348,7 +353,10 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
 
         #expect(watch(#"job_id="self" event="watch" reason="event: tool_call""#)?.watchBody
             == .eventTriggered(event: "tool_call", job: "self"))
-        #expect(watch(#"job_id="job_1" event="watch" reason="progress_tick""#)?.watchBody == .progressTick(job: "job_1"))
+        let progress = watch(#"job_id="job_1" event="watch" reason="progress_tick" watch_id="w_progress""#)
+        #expect(progress?.headline == .watchProgress(job: "job_1"))
+        #expect(progress?.watchBody == .progressTick(job: "job_1"))
+        #expect(progress?.watchId == "w_progress")
 
         // A teardown keeps a body that already says why, else names its reason.
         #expect(watch(#"job_id="job_1" event="watch" reason="watch ended: job finished""#)?.watchBody

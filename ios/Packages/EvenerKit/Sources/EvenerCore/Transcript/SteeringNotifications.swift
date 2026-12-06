@@ -53,6 +53,7 @@ public struct SteeringNotification: Hashable, Sendable {
         case watchDeliveryFailed
         /// An output_match watch fired on `job` ("self" is this session).
         case outputMatched(job: String)
+        case watchProgress(job: String?)
         case timerFired
         case watchEvent(job: String, event: String)
         case watchFired(job: String)
@@ -517,7 +518,13 @@ private func timerFromProse(_ prose: String) -> Int? {
 private func jobHeadline(
     _ attrs: [String: String], _ source: SteeringNotification.Source, bodyText: String
 ) -> SteeringNotification.Headline {
-    if source == .watchSend { return .watchDelivered }
+    if source == .watchSend {
+        let trigger = decodeAttributeEntities(attrs["trigger"] ?? "").trimmed
+        let job = (attrs["job_id"] ?? "").trimmed
+        if trigger == "progress_tick" { return .watchProgress(job: job.nonEmpty) }
+        if capture(outputMatchReason, trigger) != nil, !job.isEmpty { return .outputMatched(job: job) }
+        return .watchDelivered
+    }
     if isLongRunningJobsReminder(attrs, source) { return .longRunningJobs }
     if source == .watch {
         let reason = decodeAttributeEntities(attrs["reason"] ?? "").trimmed
@@ -525,6 +532,7 @@ private func jobHeadline(
         if reason.hasPrefix("watch cleared:") { return .watchAutoCleared }
         if isWatchDeliveryFailure(reason) { return .watchDeliveryFailed }
         let job = (attrs["job_id"] ?? "").trimmed
+        if reason == "progress_tick" { return .watchProgress(job: job.nonEmpty) }
         if capture(outputMatchReason, reason) != nil, !job.isEmpty { return .outputMatched(job: job) }
         if bodyText.range(of: "timer fired", options: [.anchored, .caseInsensitive]) != nil {
             return .timerFired
@@ -657,6 +665,9 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
         notification.watchTrigger = watchTrigger(attrs, prose: bodyText)
         notification.watchNote = watchNote(prose)
         if !watchCompletion { notification.watchBody = watchBody(attrs, decodedBody: prose) }
+    } else if source == .watchSend, let job = notification.jobId,
+              let pattern = capture(outputMatchReason, decodeAttributeEntities(attrs["trigger"] ?? "").trimmed) {
+        notification.watchBody = .outputMatched(pattern: pattern, job: job)
     }
     notification.intent = decodeAttributeEntities(attrs["intent"] ?? "").trimmed.nonEmpty
     notification.description = decodeAttributeEntities(attrs["description"] ?? "").trimmed.nonEmpty

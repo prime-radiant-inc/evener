@@ -6,6 +6,9 @@ capabilities. An activity context for a different session identity keeps the
 dock hidden while the transcript resynchronizes. The session's watch details
 use the daemon's cadence and delivery timestamps, and task details retain the
 agent's dependency order, prompt and progress notes.
+Watch tool rows show the recorded conditions and state. Transcript notices
+identify output matches and periodic updates, and open the identified watch
+in the receiving session or the source job's log in its owning session.
 
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. The primary navigation rail reduces each navigation summary to a

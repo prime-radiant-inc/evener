@@ -216,6 +216,11 @@ struct NotificationWords {
         case .watchAutoCleared: return Text("Watch cleared", comment: "On a watch's card: the watch was cleared automatically.")
         case .watchDeliveryFailed: return Text("Watch delivery failed", comment: "On a watch's card.")
         case .outputMatched(let job): return Text("Output matched on \(target(job))", comment: "On a watch's card. The placeholder is what a job runs (else its id), or the words this session.")
+        case .watchProgress(let job):
+            if let job {
+                return Text("Progress update on \(target(job))", comment: "On a periodic watch update. The placeholder names its source.")
+            }
+            return Text("Progress update", comment: "On a periodic watch update with no named source.")
         case .timerFired: return Text("Timer fired", comment: "On a watch's card.")
         case .watchEvent(let job, let event): return Text("\(toolNameWords(event).capitalizedSentence) on \(target(job))", comment: "On a watch's card. The first placeholder is an event's name, the second what a job runs (else its id) or the words this session.")
         case .watchFired(let job): return Text("Watch fired on \(target(job))", comment: "On a watch's card. The placeholder is what a job runs (else its id), or the words this session.")

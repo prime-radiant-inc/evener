@@ -185,6 +185,20 @@ final class TranscriptTests: EvenerUITestCase {
         scrollBack(to: "transcript.step")
     }
 
+    func testWatchNoticeOpensItsDetailsAndSourceJob() {
+        launch("-demo", "-session", "working")
+        scrollBack(to: "transcript.watch.progress").tap()
+        let detail = waitFor("overview.watch.detail")
+        waitFor("overview.watch.summary")
+        XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
+        tap("BackButton")
+        waitFor("overview.watch")
+        tap("BackButton")
+        tap("sheet.overview.done")
+        scrollBack(to: "transcript.watch.sourceJob").tap()
+        waitFor("jobLog.output")
+    }
+
     func testChatVerbosityShowsConversationRowsInTheLongSession() {
         openLongConversation()
         tap("conversation.actions")

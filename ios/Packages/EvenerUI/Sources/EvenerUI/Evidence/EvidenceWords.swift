@@ -45,8 +45,8 @@ extension ToolSummary {
             return Text("Listed jobs", comment: "Evidence title: the agent listed its background jobs.")
         case .jobStop:
             return Text("Stopped a job", comment: "Evidence title: the agent stopped a background job.")
-        case .jobWatch:
-            return Text("Watched a job", comment: "Evidence title: the agent set up or read a watch on a job.")
+        case .jobWatch(let operation, _):
+            return Text(verbatim: WatchToolWords.summary(operation: operation, result: nil))
         case .job(let toolName, _):
             return Text(verbatim: toolName)
         case .delegate:

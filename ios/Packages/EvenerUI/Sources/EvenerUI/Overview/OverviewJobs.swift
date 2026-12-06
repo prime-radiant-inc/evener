@@ -225,10 +225,11 @@ private struct WatchRowView: View {
     }
 }
 
-private struct WatchDetail: View {
+struct WatchDetail: View {
     let scope: SessionScope
     let receiverRef: String
     let id: String
+    var recorded: WatchToolResult? = nil
 
     var body: some View {
         let collection = scope.activity.watches
@@ -241,7 +242,7 @@ private struct WatchDetail: View {
                 if collection.complete {
                     Text("Watch no longer listed").foregroundStyle(Theme.inkSecondary)
                         .accessibilityIdentifier("overview.watch.removed")
-                } else if collection.hasMore {
+                } else if collection.hasMore && !collection.read.loading {
                     Text("Watch is outside the loaded results").foregroundStyle(Theme.inkSecondary)
                 } else {
                     ProgressView("Loading…")
@@ -249,6 +250,10 @@ private struct WatchDetail: View {
             }
             if let watch {
                 WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows))
+            } else if let recorded {
+                Section("Recorded watch") {
+                    WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
+                }
             }
         }
         .navigationTitle(Text("Watch"))
@@ -256,6 +261,7 @@ private struct WatchDetail: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("overview.watch.detail")
         .modifier(InspectorDemand(scope: scope, section: .watches))
+        .task { await scope.activity.revealWatch(id, receiverRef: receiverRef) }
     }
 }
 
@@ -265,6 +271,7 @@ private struct WatchDetailRows: View {
     var body: some View {
         Section {
             WatchRowView(row: row)
+                .accessibilityIdentifier("overview.watch.summary")
             if !row.watch.receiverRef.isEmpty {
                 LabeledContent("Notifies", value: row.watch.receiverRef)
             }

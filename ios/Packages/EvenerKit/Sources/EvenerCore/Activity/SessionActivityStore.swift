@@ -208,6 +208,20 @@ public final class SessionActivityStore {
         await request(resource, .page, explicit: true)?.value
     }
 
+    /// Find a watch within its receiving session without changing the owning scope.
+    public func revealWatch(_ id: String, receiverRef: String) async {
+        guard !disposed, !Task.isCancelled, hub.isConnected else { return }
+        if watches.context == nil { await load(.watches) }
+        var visited: Set<String> = []
+        let context = watches.context
+        while !Task.isCancelled, hub.isConnected, watches.context == context,
+              watches.read.failure == nil,
+              !watches.rows.contains(where: { $0.receiverRef == receiverRef && $0.watch.id == id }),
+              let cursor = reads[.watches]?.cursor, visited.insert(cursor).inserted {
+            await loadMore(.watches)
+        }
+    }
+
     /// A recorded ID can name a settled child outside the live roster. An ID
     /// repeated under two children is ambiguous, even across a page boundary.
     func lookupChild(_ id: String, sessionID: String?) async -> String? {
