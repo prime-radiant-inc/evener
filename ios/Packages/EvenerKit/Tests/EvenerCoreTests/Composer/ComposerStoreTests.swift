@@ -477,6 +477,42 @@ struct ComposerStoreTests {
         #expect(text.contains("a (attached image \(one.marker): one.png) b (attached image \(two.marker): two.png)"))
     }
 
+    @Test func restoringARefusedPhotoKeepsTheSelectedSkillAndItsOccurrence() throws {
+        source.thread?.capabilities.skillInput = true
+        try persistence.save(ComposerDraft(text: "🧪 literal [image 9]", nextMarker: 9), forKey: "draft:local:s1")
+        let refusedID: String
+        do {
+            let (composer, runtime) = try makeComposer()
+            let end = composer.draft.text.endIndex
+            try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([7]),
+                                       name: "reference.png", insertingAt: end..<end)
+            let insertion = composer.draft.text.endIndex
+            try composer.insertSelection(.skill("test-plan"), replacing: insertion..<insertion, with: "/test-plan ")
+            let record = try composer.send()
+            try runtime.store.transferToRecovery(record.clientMutationId, kind: .rejected)
+            refusedID = record.clientMutationId
+        }
+
+        try persistence.save(ComposerDraft(text: "🧭 existing", nextMarker: 10), forKey: "draft:local:s1")
+        let (reopened, _) = try makeComposer()
+        try reopened.restoreRefused(refusedID)
+        let draft = reopened.draft
+        let mention = try #require(draft.mentions.first)
+        let slash = try #require(mention.range(in: draft.text))
+        #expect(draft.text == "🧭 existing\n\n🧪 literal [image 9] [image 10] /test-plan ")
+        #expect(draft.text[slash] == "/test-plan")
+        #expect(draft.separateSelections.isEmpty)
+        let anchor = try #require(draft.attachmentAnchors.first)
+        #expect(anchor.marker == 10)
+        let attachment = try #require(draft.attachments.first)
+        let anchorRange = try #require(anchor.range(in: draft.text, attachment: attachment))
+        #expect(draft.text[anchorRange] == "[image 10]")
+
+        try reopened.setText(draft.text.replacingCharacters(in: slash, with: ""), replacing: NSRange(slash, in: draft.text))
+        #expect(reopened.draft.selections.isEmpty)
+        #expect(reopened.draft.attachments == [attachment])
+    }
+
     /// Sends `text` with one image, then refuses it as the hub might.
     private func refusedMessage(
         _ composer: ComposerStore, _ runtime: MutationRuntime, uncertain: Bool

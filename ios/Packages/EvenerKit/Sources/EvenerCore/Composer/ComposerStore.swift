@@ -109,6 +109,31 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
         }
     }
 
+    /// Rebase the original occurrences through marker renumbering before
+    /// appending this draft to another draft.
+    mutating func renumberAttachmentReferences(using renumbered: [String: ComposerAttachment]) {
+        let before = text
+        let anchors = stagedAnchors
+        let attachments = attachments
+        let names = renumbered.mapValues(\.markerText)
+        func transform(_ text: String) -> String {
+            if let anchors {
+                return ComposerInput.replacingAttachmentAnchors(in: text, anchors: anchors, attachments: attachments) {
+                    renumbered["\($0.kind.rawValue):\($0.marker)"]?.markerText
+                }
+            }
+            return ComposerInput.remapMarkers(in: text, using: names)
+        }
+        transformText(transform)
+        stagedAnchors = anchors?.compactMap { anchor in
+            guard let old = attachments.first(where: { $0.marker == anchor.marker }),
+                  let item = renumbered["\(old.kind.rawValue):\(old.marker)"],
+                  let range = anchor.range(in: before, attachment: old) else { return nil }
+            let offset = transform(String(before[..<range.lowerBound])).utf16.count
+            return ComposerAttachmentAnchor(marker: item.marker, offset: offset)
+        }
+    }
+
     mutating func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) {
         let edit = NSRange(range, in: text)
         let next = text.replacingCharacters(in: range, with: replacement)
@@ -387,34 +412,17 @@ public final class ComposerStore {
                 if next.isEmpty {
                     next = incoming
                 } else {
-                    var renumbered: [Int: ComposerAttachment] = [:]
+                    var renumbered: [String: ComposerAttachment] = [:]
                     for var attachment in incoming.attachments {
                         let old = attachment.marker
                         attachment.marker = next.nextMarker
                         next.nextMarker += 1
                         next.attachments.append(attachment)
-                        renumbered[old] = attachment
-                    }
-                    let transform: (String) -> String = { text in
-                        if let anchors = incoming.stagedAnchors {
-                            return ComposerInput.replacingAttachmentAnchors(in: text, anchors: anchors, attachments: incoming.attachments) {
-                                renumbered[$0.marker]?.markerText
-                            }
-                        }
-                        let names = Dictionary(uniqueKeysWithValues: incoming.attachments.compactMap { item in
-                            renumbered[item.marker].map { ("\(item.kind.rawValue):\(item.marker)", $0.markerText) }
-                        })
-                        return ComposerInput.remapMarkers(in: text, using: names)
-                    }
-                    let movedAnchors = incoming.stagedAnchors?.compactMap { anchor -> ComposerAttachmentAnchor? in
-                        guard let old = incoming.attachments.first(where: { $0.marker == anchor.marker }),
-                              let item = renumbered[anchor.marker], let range = anchor.range(in: incoming.text, attachment: old) else { return nil }
-                        let offset = transform(String(incoming.text[..<range.lowerBound])).utf16.count
-                        return ComposerAttachmentAnchor(marker: item.marker, offset: offset)
+                        renumbered["\(attachment.kind.rawValue):\(old)"] = attachment
                     }
                     var moved = incoming
-                    moved.transformText(transform)
-                    next.append(moved.text, mentions: moved.mentions, separate: moved.separateSelections, anchors: movedAnchors)
+                    moved.renumberAttachmentReferences(using: renumbered)
+                    next.append(moved.text, mentions: moved.mentions, separate: moved.separateSelections, anchors: moved.stagedAnchors)
                     next.earlierCopy = next.earlierCopy ?? incoming.earlierCopy
                     next.earlierCopy?.restoredText = nil
                 }
@@ -614,6 +622,8 @@ public final class ComposerStore {
                     MutationAttachmentRef(marker: $0.marker, kind: $0.kind, name: $0.name ?? "", mediaType: $0.mediaType, size: $0.data.count)
                 },
                 composerText: current.text,
+                composerMentions: current.mentions,
+                composerAttachmentAnchors: current.stagedAnchors,
                 submittedDraft: id,
                 barrier: barrier
             )
@@ -628,9 +638,11 @@ public final class ComposerStore {
         let input = record.displayInput ?? []
         var restored: [ComposerAttachment] = []
         let refusedText = record.composerText ?? input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n")
+        var original = ComposerDraft(text: refusedText)
+        original.inlineSelections = record.composerMentions
+        original.stagedAnchors = record.composerAttachmentAnchors
         var nextMarker = draft.nextMarker
-        // Old anchor ("kind:marker") to its renumbered attachment's anchor.
-        var renumbered: [String: String] = [:]
+        var renumbered: [String: ComposerAttachment] = [:]
         for item in input where item.type == InputItemTypeValue.image || item.type == InputItemTypeValue.file {
             let kind: AttachmentKind = item.type == InputItemTypeValue.file ? .file : .image
             let oldMarker = item.metadata[InputItemTypeValue.markerMetadataKey].flatMap(Int.init)
@@ -641,17 +653,24 @@ public final class ComposerStore {
                 data: item.data,
                 name: item.name.isEmpty ? nil : item.name
             )
-            if let oldMarker { renumbered["\(kind.rawValue):\(oldMarker)"] = attachment.markerText }
+            if let oldMarker {
+                var old = attachment
+                old.marker = oldMarker
+                original.attachments.append(old)
+                renumbered["\(kind.rawValue):\(oldMarker)"] = attachment
+            }
             restored.append(attachment)
             nextMarker += 1
         }
-        let text = ComposerInput.remapMarkers(in: refusedText, using: renumbered)
+        original.renumberAttachmentReferences(using: renumbered)
         let textItems = input.filter { $0.type == InputItemTypeValue.text }
-        let mentions = textItems.count == 1 && textItems.first?.text == text ? textItems[0].mentions : []
+        let legacyMentions = textItems.count == 1 && textItems.first?.text == original.text ? textItems[0].mentions : []
+        let mentions = record.composerMentions == nil ? legacyMentions : original.mentions
         let inline = Set(mentions.compactMap(CatalogSelection.init))
         try save {
             let alone = $0.isEmpty
-            $0.append(text, mentions: mentions, separate: input.compactMap(CatalogSelection.from).filter { !inline.contains($0) })
+            $0.append(original.text, mentions: mentions, separate: input.compactMap(CatalogSelection.from).filter { !inline.contains($0) },
+                      anchors: original.stagedAnchors)
             $0.attachments += restored
             $0.nextMarker = nextMarker
             if record.deliveryUncertain {
@@ -787,6 +806,7 @@ public final class ComposerStore {
             input: [],
             display: display,
             composerText: restorable?.text,
+            composerMentions: restorable?.mentions,
             barrier: barrier
         )
     }
