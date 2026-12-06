@@ -3747,7 +3747,7 @@ export async function updateRecoveryMutation(
     ),
     durable,
     composerText ?? text,
-    mentions,
+    durableComposerMentions(mentions),
     consumeRecoveryIds,
     localDraftRevisionId,
     expectedCompositionRevision,
@@ -3791,7 +3791,7 @@ export async function preserveRecoveryMutation(
     ),
     durable,
     text,
-    mentions,
+    durableComposerMentions(mentions),
     compositionOwnerId,
     localDraftRevisionId,
     adoptedImageMarkers,
@@ -4687,6 +4687,15 @@ interface ComposerSubmission {
   adoptedImageRanges?: readonly ImageMarkerRange[];
 }
 
+/** Mentions a durable record may carry. File mention identity is
+ * editing-layer only: composerText already spells the inclusion, and the
+ * contract restores a queued or recovered row's file mention as ordinary
+ * text, so a durable row keeps skill and command identities but never a
+ * pill. */
+function durableComposerMentions(mentions?: readonly ComposerMention[]): readonly ComposerMention[] | undefined {
+  return mentions?.filter((mention) => mention.kind !== "file");
+}
+
 async function composerMutationIntent(
   ref: string,
   route: ComposerMutationRoute,
@@ -4742,7 +4751,7 @@ async function composerMutationIntent(
     instanceId: model?.instanceId,
     attachments: durable,
     composerText: text,
-    composerMentions: mentions,
+    composerMentions: durableComposerMentions(mentions),
     // The missing-reference provenance rides the row: a record that restores
     // the text but not this fact would send the adopted anchor as prose, and
     // a number list alone would mark an identical literal beside it too.

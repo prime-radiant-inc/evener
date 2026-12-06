@@ -4,6 +4,7 @@ import {
   type FileMentionTarget,
   type FileMentionToken,
   type FileSearchItem,
+  formatFileMention,
   normalizeHost,
   parseFileMentionToken,
   parseSlashToken,
@@ -181,6 +182,24 @@ export function useFileCompletion({
         return;
       }
       const replaceEnd = currentToken.end;
+
+      if (item.kind === "file") {
+        // A file pick becomes an indivisible pill whose serialized label is the
+        // same mention text the splice below would have produced. A refusal
+        // (IME composition) leaves the menu open over the untouched token.
+        committingRef.current = true;
+        let inserted = false;
+        try {
+          inserted = editor.insertFile(currentToken.start, replaceEnd, formatFileMention(item.path));
+        } finally {
+          committingRef.current = false;
+        }
+        if (!inserted) return;
+        lastObservedDraftRef.current = textRef.current;
+        setTokenState({ token: null, immediate: false });
+        return;
+      }
+
       const spliced = spliceFileMention(currentText, currentToken, item);
       const insertedLength = spliced.text.length - (currentText.length - (replaceEnd - currentToken.start));
       const inserted = spliced.text.slice(currentToken.start, currentToken.start + insertedLength);
