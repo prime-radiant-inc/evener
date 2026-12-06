@@ -30,6 +30,7 @@ import {
   schemaPathKind,
   selectedPluginNames,
   slashCommandInvocation,
+  type TextSplice,
   withPluginSelection,
 } from "@evener/appwire-client";
 import { HydrationError } from "@evener/appwire-client/state/mutation";
@@ -488,6 +489,7 @@ function SpawnForm({
   const [skillNames] = useDraftField(draft, "skillNames");
   const [commandNames] = useDraftField(draft, "commandNames");
   const [mentions] = useDraftField(draft, "mentions");
+  const [stagedImageRanges] = useDraftField(draft, "stagedImageRanges");
   const [selectionRestoreRevision] = useDraftField(draft, "selectionRestoreRevision");
   const [restoreEpoch, setRestoreEpoch] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: project and URL changes authoritatively replace the editor document
@@ -1008,9 +1010,9 @@ function SpawnForm({
     return () => active && viewOwnership.current === owner && isCurrentDraft() && window.location.pathname === "/new";
   }
 
-  function updatePrompt(next: string): void {
+  function updatePrompt(next: string, splice?: TextSplice): void {
     if (isCurrentDraft()) textRef.current = next;
-    updateSpawnPrompt(draft, next);
+    updateSpawnPrompt(draft, next, undefined, splice);
   }
 
   useLayoutEffect(() => {
@@ -1029,8 +1031,8 @@ function SpawnForm({
       // Preserve Spawn's existing insertion-at-caret behavior.
       return { text, cursor, selection: { start: cursor, end: cursor } };
     },
-    write: (next, cursor, source) => {
-      updatePrompt(next);
+    write: (next, cursor, source, splice) => {
+      updatePrompt(next, splice);
       // A pending submission can finish after this form unmounts. Its draft
       // owns restoration so the currently mounted editor sees the exact atoms.
       if (source === "submission")
@@ -2920,7 +2922,7 @@ function SpawnForm({
               field={
                 <SkillEditor
                   ref={textareaRef}
-                  value={{ text: prompt, skillNames, commandNames, mentions }}
+                  value={{ text: prompt, skillNames, commandNames, mentions, stagedImageRanges }}
                   restoreEpoch={restoreEpoch + selectionRestoreRevision}
                   aria-controls={slashActiveId ? slashListboxId : fileOpen ? fileListboxId : undefined}
                   aria-activedescendant={slashActiveId ?? fileActiveId ?? undefined}

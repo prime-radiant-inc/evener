@@ -14,6 +14,7 @@ import {
   selectSpawnDirectory,
   setDraftField,
   spawnDraftsStore,
+  updateSpawnPrompt,
 } from "./spawnDrafts";
 
 beforeAll(() => {
@@ -139,5 +140,37 @@ describe("providerConnectionScope", () => {
     const current = spawnDraftsStore.getState().current;
     expect(current?.fields.getState().modelChoiceRevision).toBe(1);
     expect(current?.fields.getState().providerConnectionScope?.cwd).toBe("/tmp/scope-reseed");
+  });
+});
+
+describe("staged image marker ranges", () => {
+  test("an attachment splice stages the occurrence it inserted, and a strip retires it", () => {
+    const draft = selectSpawnDirectory("/tmp/staged-ranges");
+    setDraftField(draft, "prompt", "see ");
+
+    // The attachment pipeline's one write for a staged pick: the splice names
+    // the exact span the staging inserted, so only that occurrence is staged.
+    updateSpawnPrompt(draft, "see [image 1]", undefined, { start: 4, end: 4, insertedLength: 9 });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 1, start: 4, end: 13 }]);
+
+    // Removing the marker's own text through its strip splice retires the
+    // record, so a later identical literal the person types is prose, never a
+    // staged reference.
+    updateSpawnPrompt(draft, "see ", undefined, { start: 4, end: 13, insertedLength: 0 });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([]);
+  });
+
+  test("an editor value keeps the ranges it serialized and clears them when none remain", () => {
+    const draft = selectSpawnDirectory("/tmp/staged-value");
+
+    updateSpawnPrompt(draft, {
+      text: "hi [image 3]",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 3, start: 3, end: 12 }],
+    });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 3, start: 3, end: 12 }]);
+
+    updateSpawnPrompt(draft, { text: "hi", skillNames: [] });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([]);
   });
 });
