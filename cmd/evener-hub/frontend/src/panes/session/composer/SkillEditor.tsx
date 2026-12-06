@@ -1,7 +1,6 @@
 import {
   adoptedMarkerRanges,
   completeFileMentionAt,
-  fileMentionConsumedSuffix,
   fileMentionExtendsAt,
   isFileMentionSuffixBoundary,
   isValidFileMentionBoundary,
@@ -12,6 +11,7 @@ import { closeHistory, history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { Fragment, type Node as ProseMirrorNode } from "prosemirror-model";
 import { type Command, EditorState, Plugin, TextSelection } from "prosemirror-state";
+import { Mapping } from "prosemirror-transform";
 import { EditorView } from "prosemirror-view";
 import { forwardRef, type HTMLAttributes, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
@@ -138,31 +138,38 @@ const skillIntegrity = new Plugin({
   appendTransaction: (transactions, oldState, newState) => {
     if (!transactions.some((transaction) => transaction.docChanged)) return null;
     const text = serializeSkillDocument(newState.doc).text;
-    // Match this edit's file atoms to their pre-edit selves by kind, name,
-    // and order: the pair says whether the character beside the label is the
-    // one that was already judged (a pick's surroundings) or a fresh one.
     const oldText = serializeSkillDocument(oldState.doc).text;
-    const oldAtoms = skillAtomOffsets(oldState.doc);
-    let oldIndex = 0;
+    // Surviving pills are identified by position: a pre-edit atom's position
+    // mapped through this batch is the same atom's position now, so a fresh
+    // pick - nothing maps onto it - can never be mistaken for a surviving
+    // pill of the same name, and vice versa.
+    const survivorMapping = new Mapping();
+    for (const transaction of transactions) survivorMapping.appendMapping(transaction.mapping);
+    const survivors = new Map<number, { offset: number; name: string }>();
+    for (const old of skillAtomOffsets(oldState.doc)) {
+      if (old.kind === "file") survivors.set(survivorMapping.map(old.pos, 1), { offset: old.offset, name: old.name });
+    }
     const suffixBlockedFiles = new Set<number>();
     const broken: Array<{ pos: number; offset: number; kind: "skill" | "command" | "file"; name: string }> = [];
     for (const atom of skillAtomOffsets(newState.doc)) {
-      const old = oldAtoms[oldIndex];
-      const matched = old !== undefined && old.kind === atom.kind && old.name === atom.name;
-      if (matched) oldIndex += 1;
       if (atom.kind !== "file") {
         if (completeSkillReferenceAt(text, atom.offset, [atom.name]) !== atom.name) broken.push(atom);
         continue;
       }
-      if (!matched) {
+      const survivor = survivors.get(atom.pos);
+      if (survivor === undefined || survivor.name !== atom.name) {
         if (!completeFileMentionAt(text, atom.offset, atom.name)) broken.push(atom);
         continue;
       }
       const prefixBlocked = atom.offset > 0 && !isValidFileMentionBoundary(text.charAt(atom.offset - 1));
-      const suffixChanged =
-        fileMentionConsumedSuffix(oldText, old.offset, old.name) !==
-        fileMentionConsumedSuffix(text, atom.offset, atom.name);
-      const suffixBlocked = suffixChanged && fileMentionExtendsAt(text, atom.offset, atom.name);
+      // A surviving pill separates only when its suffix went from bounded to
+      // extending: the pick earned the spacing its surroundings already
+      // carry, so an edit inside an already-extending suffix (a committed
+      // ellipsis) keeps it, while `.bak` built one keystroke at a time
+      // crosses the line and separates.
+      const suffixBlocked =
+        !fileMentionExtendsAt(oldText, survivor.offset, survivor.name) &&
+        fileMentionExtendsAt(text, atom.offset, atom.name);
       if (suffixBlocked) suffixBlockedFiles.add(atom.pos);
       if (prefixBlocked || suffixBlocked) broken.push(atom);
     }

@@ -165,6 +165,32 @@ describe("file mention atoms", () => {
     const ellipsis = mount({ text: 'Check @"README"...then rerun', skillNames: [] });
     act(() => ellipsis.ref.current?.insertFile(6, 15, "@README.md"));
     expect(ellipsis.value().text).toBe("Check @README.md...then rerun");
+    ellipsis.unmount();
+    // A pick of a file that already has a pill elsewhere must still be a
+    // fresh pick: its ellipsis keeps the splice's spacing even though a
+    // same-name pill already sits later in the document.
+    const sameName = mount({
+      text: "yy ...then zz @docs/a.md rest",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 14 }],
+    });
+    act(() => sameName.ref.current?.insertFile(0, 3, "@docs/a.md"));
+    expect(sameName.value().text).toBe("@docs/a.md...then zz @docs/a.md rest");
+  });
+
+  it("keeps a committed ellipsis spacing through edits inside its suffix", async () => {
+    // The pick earned the `...then` spacing at commit; editing the word the
+    // suffix already contains is extending-to-extending, not a new
+    // extension, so the separator stays out of the user's text.
+    const user = userEvent.setup();
+    const committed = mount({
+      text: "@README.md...then compare",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@README.md", offset: 0 }],
+    });
+    selectEditorText(committed.editor, 13, 17);
+    await user.keyboard("ran");
+    expect(committed.value().text).toBe("@README.md...ran compare");
   });
 
   it("restores a pill whose label a closer bounds even with prose after it", () => {

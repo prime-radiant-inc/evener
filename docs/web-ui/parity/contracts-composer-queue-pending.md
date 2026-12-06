@@ -144,8 +144,9 @@ except where a line says so itself.
   person then types against the label is judged by the token parser's own
   scan against the text the edit replaced, so an extension like `.bak` or
   an em dash gains a separator, while a sentence-ending period bounds by
-  the parser's trailing rule and stays adjacent and untouched surroundings
-  keep the judgment the edit that produced them already earned.
+  the parser's trailing rule and stays adjacent. A surviving pill separates
+  only when its suffix crosses from bounded to extending, so an edit inside
+  an already-extending suffix keeps the spacing the pick earned.
 - File mention identity is editing-layer only. Structured drafts persist it
   (a reload restores the pill), while wire input, server queue state and
   dehydrated recovery records never carry it, so a queued message, a recovered
