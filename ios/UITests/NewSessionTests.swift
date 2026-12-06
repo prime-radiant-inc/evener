@@ -11,6 +11,7 @@ final class NewSessionTests: EvenerUITestCase {
     func testSelectedSkillAndFileMentionReachTheFirstTurn() {
         launch("-demo", "-sheet", "new-session")
         waitFor("newSession.project")
+        waitFor(app.keyboards.firstMatch)
         type("/test", into: "newSession.prompt")
         tap("completion.skill.test-plan")
         let prompt = waitFor("newSession.prompt")

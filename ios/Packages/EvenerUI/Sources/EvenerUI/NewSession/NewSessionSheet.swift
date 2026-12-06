@@ -19,7 +19,7 @@ struct NewSessionSheet: View {
     let hub: HubScope
 
     @Environment(AppModel.self) private var app
-    @FocusState private var promptFocused: Bool
+    @State private var promptFocused = false
     @State private var confirmingCancel = false
     @State private var focusedOnOpen = false
     /// A start has been out long enough to say so. Most land before.
@@ -180,7 +180,7 @@ struct NewSessionSheet: View {
 /// The first message: the largest thing on the sheet, growing with its text.
 private struct PromptSection: View {
     let launch: LaunchStore
-    var focused: FocusState<Bool>.Binding
+    @Binding var focused: Bool
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selection: TextSelection?
@@ -197,7 +197,7 @@ private struct PromptSection: View {
             ComposerTextView(
                 text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1) },
                 selection: $selection,
-                focused: Binding(get: { focused.wrappedValue }, set: { focused.wrappedValue = $0 }),
+                focused: $focused,
                 mentions: { mentions },
                 attachmentRanges: { attachmentRanges },
                 accessibilityIdentifier: "newSession.prompt",
@@ -216,11 +216,11 @@ private struct PromptSection: View {
                 }
             }
             .padding(.vertical, 4)
-            CompletionStrip(target: .launch(launch), selection: $selection, focused: focused.wrappedValue,
+            CompletionStrip(target: .launch(launch), selection: $selection, focused: focused,
                             problem: $completionProblem)
             LaunchAttachmentRow(launch: launch, selection: $selection) { symbol in
                 insert(symbol)
-                focused.wrappedValue = true
+                focused = true
             }
         }
     }
