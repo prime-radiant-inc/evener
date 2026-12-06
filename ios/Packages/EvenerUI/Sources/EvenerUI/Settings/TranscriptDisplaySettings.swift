@@ -70,7 +70,11 @@ struct TranscriptDisplaySettings: View {
                 Section {
                     Text("This iPhone could not save the transcript settings.")
                     if store.unreadable {
-                        Button("Replace unreadable settings", role: .destructive) { replacingUnreadable = true }
+                        if deviceOnly {
+                            Text("Open Transcript verbosity in Settings to recover your saved preferences.")
+                        } else {
+                            Button("Replace unreadable settings", role: .destructive) { replacingUnreadable = true }
+                        }
                     }
                 }
             }

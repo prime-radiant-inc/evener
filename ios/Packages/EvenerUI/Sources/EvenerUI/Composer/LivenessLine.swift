@@ -111,7 +111,7 @@ private struct LivenessPill: View {
             words.line
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.ink)
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
             if words.destination != nil {
                 Image(systemName: "chevron.forward")
                     .font(.caption2.weight(.semibold))
