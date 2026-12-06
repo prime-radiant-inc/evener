@@ -77,7 +77,7 @@ final class ShellTests: EvenerUITestCase {
         tap("board.jump.recent")
         let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
         row.tap()
-        waitFor("transcript")
+        let transcript = waitFor("transcript")
         waitFor(first("transcript.row."))
         shot("shell-conversation")
 
@@ -90,7 +90,14 @@ final class ShellTests: EvenerUITestCase {
         // row that showed it waiting is gone when the recorded one is there.
         waitFor(element("transcript.row.user", holding: message))
         waitUntilGone(element("transcript.pending", holding: message))
-        XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
+        // Following the agent's reply can move the sent message out of the
+        // lazy list's rendered rows while the keyboard is up.
+        var recordedCopies = count(of: "transcript.row.user", holding: message)
+        for _ in 0..<6 where recordedCopies == 0 {
+            transcript.swipeDown()
+            recordedCopies = count(of: "transcript.row.user", holding: message)
+        }
+        XCTAssertEqual(recordedCopies, 1)
         shot("shell-conversation-sent")
     }
 
