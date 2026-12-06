@@ -380,6 +380,70 @@ test("inserted @path round-trips through draft persistence, queued-message Edit,
   expect(within(textarea()).getAllByTestId("composer-skill-chip")).toHaveLength(1);
 });
 
+test("committing a file completion inserts a pill and persists its mention identity", async () => {
+  const user = userEvent.setup();
+  const ref = "ref_file_pill_commit";
+  await mountComposerWithHandle(
+    ref,
+    {},
+    {
+      prepare: (client) => {
+        client.on("evener/files/search", () => ({
+          items: [{ path: "cmd/main.go", kind: "file" }],
+        }));
+      },
+    },
+  );
+
+  const editor = textarea();
+  await user.type(editor, "check @ma");
+  await waitFor(() => expect(fileOptions()).toHaveLength(1));
+
+  await user.keyboard("{Enter}");
+  expect(within(editor).getByTestId("composer-file-chip").textContent).toBe("@cmd/main.go");
+  expect(queryFileMenu()).toBeNull();
+  expect(readComposerDraft(ref)).toEqual({
+    text: "check @cmd/main.go ",
+    skillNames: [],
+    mentions: [{ kind: "file", name: "@cmd/main.go", offset: 6 }],
+  });
+});
+
+test("submitting a committed pill sends the mention text and no file mention metadata", async () => {
+  const user = userEvent.setup();
+  const ref = "ref_file_pill_send";
+  const { fake } = await mountComposerWithHandle(
+    ref,
+    {},
+    {
+      prepare: (client) => {
+        client.on("evener/files/search", () => ({
+          items: [{ path: "cmd/main.go", kind: "file" }],
+        }));
+        client.on("turn/start", (params) => ({
+          receipt: appliedReceipt(params.clientMutationId, "thread_a"),
+          turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+        }));
+      },
+    },
+  );
+
+  const editor = textarea();
+  await user.type(editor, "review @ma");
+  await waitFor(() => expect(fileOptions()).toHaveLength(1));
+  await user.keyboard("{Enter}");
+  expect(within(editor).getByTestId("composer-file-chip")).toBeTruthy();
+
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(fake.calls.filter((c) => c.method === "turn/start")).toHaveLength(1));
+  const params = fake.calls.find((c) => c.method === "turn/start")?.params as {
+    input?: Array<{ type?: string; text?: string; mentions?: unknown[] }>;
+  };
+  const textItem = params.input?.find((item) => item.type === "text");
+  expect(textItem?.text).toContain("@cmd/main.go");
+  expect(textItem?.mentions ?? []).toEqual([]);
+});
+
 test("accepting completion with caret inside @src/ma|in.go replaces the full reference cleanly", async () => {
   const user = userEvent.setup();
   const ref = "ref_file_mid_caret";
