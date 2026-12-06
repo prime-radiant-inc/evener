@@ -13,16 +13,18 @@ struct IndexedTranscriptWindow {
     var tail: ThreadItem
     var tailTurnIsComplete: Bool
 
-    init?(page: ThreadHistoryTurnsListResponse, imageSessionRoute: String?) {
-        guard let incarnation = page.snapshot?.incarnation, let turn = page.data.last,
-              let tail = turn.items.last, tail.position != nil else { return nil }
+    init?(page: ThreadHistoryTurnsListResponse, boundary: Turn, imageSessionRoute: String?) {
+        guard let incarnation = page.snapshot?.incarnation,
+              let tail = boundary.items.first, let position = tail.position,
+              page.data.lazy.flatMap(\.items).allSatisfy({ comparePositions($0.position, position) == .orderedAscending })
+        else { return nil }
         self.incarnation = incarnation
         boot = page.bootGeneration
         epoch = page.epoch
-        turns = mergeHistory([], splitWireTurns(page.data, imageSessionRoute: imageSessionRoute))
+        turns = mergeHistory([], splitWireTurns(page.data + [boundary], imageSessionRoute: imageSessionRoute))
         olderCursor = page.nextCursor
         self.tail = tail
-        tailTurnIsComplete = !turn.hasLaterItems
+        tailTurnIsComplete = !boundary.hasLaterItems
     }
 
     mutating func prepend(_ page: ThreadHistoryTurnsListResponse, imageSessionRoute: String?) {

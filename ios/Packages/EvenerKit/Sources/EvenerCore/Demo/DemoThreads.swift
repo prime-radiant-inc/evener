@@ -229,6 +229,9 @@ extension DemoWorld {
             else { throw DemoWireError.transcriptCursorStale }
             before = cursor.before
         } else if let position = params.before {
+            guard flattened(session).contains(where: { $0.item.position == position }) else {
+                throw DemoWireError.transcriptCursorStale
+            }
             before = position
         } else {
             // appwire/paging.go:177-182.

@@ -26,8 +26,9 @@ top-level conversation when the hub provides ancestry.
 
 Opening a transcript result seeks its exact indexed item in the existing
 conversation. When the hub supports position reads, the conversation opens
-around that result with its surrounding messages. Earlier and Later extend
-the visible history with adjacent messages. Live restores the previous
+around that result with its surrounding messages, using the indexed message's
+position and verified body. Earlier and Later extend the visible history with
+adjacent messages at positions returned by the hub. Live restores the previous
 reading place and the conversation's live updates continue while reading
 history. When a position read is unavailable, the client pages older history
 without a depth limit and fetches the target's full body when served an outline.

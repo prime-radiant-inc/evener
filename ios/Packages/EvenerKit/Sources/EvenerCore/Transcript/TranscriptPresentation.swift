@@ -1,3 +1,4 @@
+import AppWire
 import AppWireTypes
 import EvenerMarkdown
 import Foundation
@@ -297,7 +298,7 @@ public final class TranscriptPresentation {
             return
         }
         if source == nil, boardHitLoad == nil, thread.model?.capabilities.pageBefore == true,
-           hit.position != ThreadItemPosition(), let identity = thread.indexedHistoryIdentity,
+           !hit.transcriptKey.isEmpty, let identity = thread.indexedHistoryIdentity,
            locatedHistoryAttempt != identity {
             locateBoardHit(hit, identity: identity)
             return
@@ -350,40 +351,28 @@ public final class TranscriptPresentation {
         let request = boardHitRequest
         boardHitLoad = Task { [weak self] in
             guard let self else { return }
-            let position = hit.position
-            guard position.item < UInt(UInt32.max) else {
-                boardHitLoad = nil
-                continueBoardHit()
-                return
-            }
-            let immediatelyAfter = ThreadItemPosition(entry: position.entry, item: position.item + 1)
-            let nearby = position.entry <= UInt.max - 2 ? ThreadItemPosition(entry: position.entry + 2) : immediatelyAfter
             var found: IndexedTranscriptWindow?
-            for boundary in [nearby, immediatelyAfter] {
+            do {
                 noteBoardHit("requesting-position")
-                let page: ThreadHistoryTurnsListResponse
-                do {
-                    page = try await thread.indexedHistoryPage(before: boundary)
-                } catch {
-                    guard !Task.isCancelled, boardHitRequest == request, boardHit == hit else { return }
-                    guard !thread.isReading, thread.indexedHistoryIdentity == identity else { break }
-                    noteBoardHit(error is CancellationError ? "position-identity-mismatch" : "position-request-rejected")
-                    continue
-                }
+                let page = try await thread.indexedHistoryPage(before: hit.position)
                 guard !Task.isCancelled, boardHitRequest == request, boardHit == hit else { return }
-                guard !thread.isReading, thread.indexedHistoryIdentity == identity else { break }
-                if let match = page.data.lazy.flatMap(\.items).first(where: { $0.transcriptKey == hit.transcriptKey }),
-                   match.position == hit.position, !match.bodyOmitted {
-                    found = IndexedTranscriptWindow(page: page, imageSessionRoute: thread.model?.imageSessionRoute)
-                    if found != nil {
-                        noteBoardHit("position-verified")
-                        break
-                    }
+                guard !thread.isReading, thread.indexedHistoryIdentity == identity else {
+                    boardHitLoad = nil
+                    continueBoardHit()
+                    return
+                }
+                if let snapshot = page.snapshot, let boundary = try await indexedBoundary(for: hit, snapshot: snapshot) {
+                    found = IndexedTranscriptWindow(page: page, boundary: boundary, imageSessionRoute: thread.model?.imageSessionRoute)
+                    noteBoardHit(found == nil ? "position-item-mismatch" : "position-verified")
                 } else {
                     noteBoardHit("position-item-mismatch")
                 }
+            } catch {
+                noteBoardHit(error is CancellationError ? "position-identity-mismatch" : "position-request-rejected")
             }
+            guard !Task.isCancelled, boardHitRequest == request, boardHit == hit else { return }
             boardHitLoad = nil
+            guard !thread.isReading, thread.indexedHistoryIdentity == identity else { continueBoardHit(); return }
             if let found {
                 liveReadingPlace = (place, isFollowing)
                 isFollowing = false
@@ -393,6 +382,41 @@ public final class TranscriptPresentation {
                 continueBoardHit()
             }
         }
+    }
+
+    private func indexedBoundary(for hit: SearchHit, snapshot: SnapshotIdentity) async throws -> Turn? {
+        func matches(_ item: ThreadItem) -> Bool {
+            item.transcriptKey == hit.transcriptKey && item.position == hit.position && !item.bodyOmitted
+        }
+        do {
+            guard let fetched = try await thread.indexedHistoryItem(at: hit.position, snapshot: snapshot),
+                  matches(fetched), !fetched.turnId.isEmpty else { return nil }
+            return Turn(id: fetched.turnId, items: [fetched], version: fetched.version, hasEarlierItems: true, hasLaterItems: true)
+        } catch where isMethodNotFound(error)
+            || (error as? WireCallError)?.evenerErrorInfo == ErrorInfo.outlineUnsupported.rawValue {
+            // This wire key includes the owning turn. Older peers can still
+            // return a full turn, which must independently verify the hit.
+            let parts = hit.transcriptKey.split(separator: ":", omittingEmptySubsequences: false)
+            guard thread.model?.capabilities.windowRead == true, hit.position.entry != 0, parts.count >= 4,
+                  parts[0] == "apptranscript-item-v1" || parts[0] == "apptranscript-item-v2" else { return nil }
+            let turnId = parts.dropFirst().dropLast(2).joined(separator: ":")
+            guard !turnId.isEmpty else { return nil }
+            let response = try await thread.indexedHistoryTurns(ThreadTurnWindow(turn: turnId))
+            guard response.snapshot == snapshot else { return nil }
+            for turn in response.thread.turns {
+                if let item = turn.items.first(where: matches) { return boundaryItem(item, in: turn) }
+            }
+            return nil
+        }
+    }
+
+    private func boundaryItem(_ item: ThreadItem, in turn: Turn) -> Turn {
+        var result = turn
+        result.items = [item]
+        result.elision = nil
+        result.hasEarlierItems = turn.hasEarlierItems || turn.items.first?.position != item.position
+        result.hasLaterItems = turn.hasLaterItems || turn.items.last?.position != item.position
+        return result
     }
 
     /// Leaving this window restores the live reader's position. The window's
@@ -461,24 +485,23 @@ public final class TranscriptPresentation {
     private func loadLaterLocatedHistory(_ next: inout IndexedTranscriptWindow) async throws {
         guard let tail = next.tail.position else { throw LocatedHistoryError.unavailable }
         let route = thread.model?.imageSessionRoute
-        for offset: UInt in [2, 4, 8, 16] where tail.entry <= UInt.max - offset {
-            try Task.checkCancellation()
-            if let page = try? await thread.indexedHistoryPage(before: ThreadItemPosition(entry: tail.entry + offset)),
-               next.append(page.data, imageSessionRoute: route) { return }
-        }
         if thread.model?.capabilities.windowRead == true {
-            let complete = next.tailTurnIsComplete
-            let request = complete ? ThreadTurnWindow(since: next.tail.turnId, limit: 2) : ThreadTurnWindow(turn: next.tail.turnId)
-            if let page = try? await thread.indexedHistoryTurns(request) {
-                // A turn-addressed read supplies real boundaries. Read back
-                // from those positions to prove the continuation has no gap.
-                let candidates = page.thread.turns.flatMap(\.items).compactMap(\.position)
-                    .filter { comparePositions($0, tail) == .orderedDescending }
-                    .sorted { comparePositions($0, $1) == .orderedAscending }
-                for boundary in candidates.dropFirst().prefix(3) {
+            let since = ThreadTurnWindow(since: next.tail.turnId, limit: 2)
+            let selectors = next.tailTurnIsComplete ? [since] : [ThreadTurnWindow(turn: next.tail.turnId), since]
+            for selector in selectors {
+                try Task.checkCancellation()
+                guard let hints = try? await thread.indexedHistoryTurns(selector) else { continue }
+                let candidates = hints.thread.turns.flatMap { turn in
+                    turn.items.compactMap { item -> (ThreadItemPosition, Turn)? in
+                        guard let position = item.position, !item.bodyOmitted, comparePositions(position, tail) == .orderedDescending
+                        else { return nil }
+                        return (position, boundaryItem(item, in: turn))
+                    }
+                }.sorted { comparePositions($0.0, $1.0) == .orderedAscending }
+                for (boundary, turn) in candidates.prefix(3).reversed() {
                     try Task.checkCancellation()
-                    if let page = try? await thread.indexedHistoryPage(before: boundary),
-                       next.append(page.data, imageSessionRoute: route) { return }
+                    if let page = try? await thread.indexedHistoryPage(before: boundary), page.snapshot == hints.snapshot,
+                       next.append(page.data + [turn], imageSessionRoute: route) { return }
                 }
             }
         }

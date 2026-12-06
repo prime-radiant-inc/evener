@@ -619,11 +619,37 @@ public final class ThreadStore {
 
     func indexedHistoryTurns(_ window: ThreadTurnWindow) async throws -> ThreadHistoryReadResponse {
         guard let identity = indexedHistoryIdentity else { throw ThreadSubscriptionError.notConnected }
-        let answer = try await history.read(
+        var answer = try await history.read(
             ThreadReadParams(ref: ref, includeTurns: true, itemsView: TurnItemsView.full.rawValue,
                              itemLimit: Self.itemPageSize, turnWindow: window), apply: { _ in })
+        if let incarnation = answer.snapshot?.incarnation, incarnation.hasPrefix("window1.") {
+            answer.snapshot?.incarnation = Self.windowSourceIncarnation(incarnation) ?? ""
+        }
         try validateIndexedHistory(identity, snapshot: answer.snapshot, boot: answer.bootGeneration, epoch: answer.epoch)
         return answer
+    }
+
+    /// Turn-window snapshots fence their view separately from the underlying
+    /// item positions. Recover the source fence as AppWire does for a fetch.
+    private static func windowSourceIncarnation(_ value: String) -> String? {
+        func decode(_ text: Substring) -> Data? {
+            let encoded = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            return Data(base64Encoded: encoded + String(repeating: "=", count: (4 - encoded.count % 4) % 4))
+        }
+        let parts = value.dropFirst("window1.".count).split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, decode(parts[0])?.count == 32,
+              let bytes = decode(parts[1]), !bytes.isEmpty else { return nil }
+        return String(data: bytes, encoding: .utf8)
+    }
+
+    func indexedHistoryItem(at position: ThreadItemPosition, snapshot: SnapshotIdentity) async throws -> ThreadItem? {
+        guard let identity = indexedHistoryIdentity else { throw ThreadSubscriptionError.notConnected }
+        let answer = try await wire.request(.evenerThreadHistoryItemsFetch,
+            ThreadHistoryItemsFetchParams(ref: ref, incarnation: identity.incarnation, positions: [position]))
+        try validateIndexedHistory(identity, snapshot: answer.snapshot, boot: answer.bootGeneration, epoch: answer.epoch)
+        guard answer.snapshot == snapshot, answer.missingPositions.isEmpty, answer.remainingPositions.isEmpty,
+              answer.items.count == 1 else { return nil }
+        return answer.items.first
     }
 
     struct IndexedHistoryIdentity: Equatable {
