@@ -165,6 +165,81 @@ struct TranscriptPresentationTests {
         #expect(presentation.blocks.contains { $0.id == match && $0.searchText.contains("cmd/harbor") })
     }
 
+    @Test func indexedSearchFollowsEveryPageToTheExactItemAndHydratesOnlyItsBody() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation()
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        let body = Kit.item("target", 2) { $0.text = String(repeating: "A long quoted paragraph. ", count: 30) + "the indexed message" }
+        let position = try #require(body.position)
+        let match = SearchHit(transcriptKey: body.transcriptKey, position: position,
+                              snippet: [SearchSnippetPart(text: "indexed message", match: true)])
+        presentation.revealBoardHit(match, query: "indexed message")
+        let pageMethod = WireMethod.evenerThreadHistoryTurnsList.name
+        for (offset, (cursor, entry)) in [("page-0", UInt(29)), ("page-1", 20), ("page-2", 11), ("page-3", 5)].enumerated() {
+            let frame = try #require(await wire.next(pageMethod))
+            #expect(try frame.params(as: ThreadTurnsListParams.self).cursor == cursor)
+            let decoy = Kit.item("intermediate", entry) { $0.text = "an unrelated indexed message" }
+            wire.reply(frame, Kit.page([Kit.turn("intermediate", entry, [decoy])], nextCursor: "page-\(offset + 1)"))
+        }
+        let frame = try #require(await wire.next(pageMethod))
+        #expect(try frame.params(as: ThreadTurnsListParams.self).cursor == "page-4")
+        var outline = body
+        outline.text = ""
+        outline.bodyOmitted = true
+        let other = Kit.item("target", 1) { $0.bodyOmitted = true; $0.text = "" }
+        wire.reply(frame, Kit.page([Kit.turn("target", 7, [other, outline])], nextCursor: "earlier-than-match"))
+        let fetch = try #require(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name))
+        #expect(try fetch.params(as: ThreadHistoryItemsFetchParams.self).positions == [position])
+        #expect(presentation.boardHitAnchor == nil)
+        wire.reply(fetch, ThreadHistoryItemsFetchResponse(
+            items: [body], snapshot: SnapshotIdentity(incarnation: "inc_a", length: 100), bootGeneration: "1"))
+        try await settled("the indexed message is shown") { presentation.boardHitAnchor != nil }
+        let block = try #require(presentation.blocks.first { $0.id == presentation.boardHitAnchor })
+        #expect(block.position == position)
+        #expect(block.searchText == body.text)
+        let passage = try #require(presentation.boardHitPassage)
+        #expect(passage.matched == "indexed message")
+        #expect(presentation.startBlockID == passage.anchor)
+        #expect(!presentation.isSeekingBoardHit)
+        #expect(handle.scope.thread.model?.olderCursor == "earlier-than-match")
+    }
+
+    @Test(arguments: [false, true])
+    func indexedSearchDoesNotLandOnAnUnverifiedOrCancelledTarget(_ cancelled: Bool) async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation()
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        let indexed = Kit.item("target", 2)
+        let position = try #require(indexed.position)
+        presentation.revealBoardHit(SearchHit(transcriptKey: indexed.transcriptKey, position: position), query: "entry")
+        let page = try #require(await wire.next(WireMethod.evenerThreadHistoryTurnsList.name))
+        if cancelled { presentation.cancelBoardHit() }
+        let item = cancelled ? indexed : Kit.item("replacement-at-same-position", 2)
+        wire.reply(page, Kit.page([Kit.turn(item.turnId, 9, [item])], nextCursor: "earlier-than-match"))
+        try await settled("the search demand is released") {
+            !presentation.isSeekingBoardHit && !handle.scope.thread.olderPages.state.loading
+        }
+        #expect(presentation.boardHitAnchor == nil)
+        #expect(presentation.boardHitUnavailable == !cancelled)
+        #expect(presentation.find?.selected == nil)
+        #expect(!handle.scope.thread.olderPages.state.pending)
+    }
+
+    private func indexedSearchConversation() async throws -> (BoardHarness, HubScope, SessionScopeHandle) {
+        let wire = try BoardHarness()
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(Kit.ref)
+        let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        let params = try frame.params(as: ThreadReadParams.self)
+        wire.reply(frame, Kit.read([Kit.turn("latest", 31, [Kit.item("latest", 30)])],
+                                   requestGeneration: params.requestGeneration, olderCursor: "page-0"))
+        try await settled("the latest history is arranged") { handle.scope.presentation.isReady }
+        return (wire, hub, handle)
+    }
+
     @Test(arguments: [false, true])
     func aDisconnectedFindWrapsDownloadedMatchesAndReleasesOnlyItsOwnPage(_ anotherReader: Bool) async throws {
         let latest = Kit.turn("latest", 9, [Kit.item("latest", 5), Kit.item("latest", 8)])

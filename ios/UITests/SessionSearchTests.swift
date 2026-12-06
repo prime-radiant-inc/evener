@@ -2,6 +2,14 @@ import XCTest
 
 final class SessionSearchTests: EvenerUITestCase {
     func testBoardOpensAnIndexedMessage() {
+        openIndexedMessage("sliding ten-minute window", screenshot: "board-session-search")
+    }
+
+    func testBoardOpensAnIndexedMessageBeforeTheLatestHistoryWindow() {
+        openIndexedMessage("cmd/harbor", screenshot: "board-deep-session-search")
+    }
+
+    private func openIndexedMessage(_ needle: String, screenshot: String) {
         launch("-demo", "idle")
         let field = app.searchFields.firstMatch
         if !field.exists {
@@ -12,7 +20,6 @@ final class SessionSearchTests: EvenerUITestCase {
             let bar = bars.first(where: \.exists) ?? bars[0]
             bar.buttons.matching(NSPredicate(format: "identifier == ''")).firstMatch.tap()
         }
-        let needle = "sliding ten-minute window"
         waitFor(field).tap()
         field.typeText(needle)
         let results = waitFor("board.search.results")
@@ -21,7 +28,7 @@ final class SessionSearchTests: EvenerUITestCase {
         let row = first("board.search.row.", in: results)
         waitFor(row)
         XCTAssertTrue(row.label.contains(needle))
-        shot("board-session-search")
+        shot(screenshot)
         row.tap()
         let transcript = waitFor("transcript")
         let matching = transcript.descendants(matching: .any).matching(
@@ -29,6 +36,6 @@ final class SessionSearchTests: EvenerUITestCase {
         waitUntil("the matched message is in the viewport") {
             matching.exists && transcript.frame.contains(CGPoint(x: matching.frame.midX, y: matching.frame.midY))
         }
-        shot("board-session-search-hit")
+        shot(screenshot + "-hit")
     }
 }

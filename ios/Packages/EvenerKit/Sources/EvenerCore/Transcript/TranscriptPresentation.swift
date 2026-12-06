@@ -44,12 +44,19 @@ public final class TranscriptPresentation {
     public private(set) var find: TranscriptFind?
     public private(set) var resultReveals = 0
     public private(set) var boardHitAnchor: String?
+    public private(set) var boardHitPassage: TranscriptMatch?
+    public var boardHitScrollID: String? { boardHitPassage?.anchor ?? boardHitAnchor }
     public private(set) var boardHitReveals = 0
-    public private(set) var boardHitOutsideWindow = false
-    @ObservationIgnored private var boardHit: SearchHit?
+    public private(set) var boardHitUnavailable = false
+    public var isSeekingBoardHit: Bool { boardHit != nil }
+    private var boardHit: SearchHit?
     @ObservationIgnored private var boardHitQuery = ""
     @ObservationIgnored private var boardHitLoad: Task<Void, Never>?
     @ObservationIgnored private var boardHitRequest = 0
+    @ObservationIgnored private var boardHitIncarnation: String?
+    @ObservationIgnored private var boardHitReader: (name: String, release: @MainActor () -> Void)?
+    @ObservationIgnored private var boardHitCursors: Set<String> = []
+    @ObservationIgnored private var boardHitCursor: String?
     public private(set) var searchingEarlier = false
     private var hasUndownloadedHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
     public var canSearchEarlier: Bool { thread.isConnectionReady && hasUndownloadedHistory }
@@ -142,6 +149,7 @@ public final class TranscriptPresentation {
     /// when the transcript says to open there.
     public var startBlockID: String? {
         if let selected = find?.selected, place == selected.id.block { return selected.anchor }
+        if let passage = boardHitPassage, place == passage.id.block { return passage.anchor }
         if let place, blocks.contains(where: { $0.id == place }) { return place }
         if let key = transcript.readingAnchor {
             let saved = transcript.readingBlock
@@ -173,7 +181,8 @@ public final class TranscriptPresentation {
     /// The person stopped scrolling with this block at the top, away from
     /// the live end. The place is saved, so it outlives the session's scope.
     public func settled(on blockID: String) {
-        if let selected = find?.selected, blockID == selected.anchor || blockID == selected.anchor + "-after" {
+        if let selected = find?.selected ?? boardHitPassage,
+           blockID == selected.anchor || blockID == selected.anchor + "-after" {
             settled(on: selected.id.block)
             return
         }
@@ -190,13 +199,15 @@ public final class TranscriptPresentation {
     /// Opens Find with no words yet.
     public func beginFind() {
         cancelBoardHit()
+        boardHitPassage = nil
         if find == nil { find = TranscriptFind(query: "", results: [], current: nil) }
     }
 
-    /// Publishes a jump only for the indexed item. A small finite page budget
-    /// covers nearby history, after which the ordinary Find owns further work.
+    /// Publishes a jump only for the indexed item, regardless of its depth.
     public func revealBoardHit(_ hit: SearchHit, query: String) {
         cancelBoardHit()
+        boardHitAnchor = nil
+        boardHitPassage = nil
         boardHit = hit
         boardHitQuery = query
         if find != nil { endFind() }
@@ -204,68 +215,117 @@ public final class TranscriptPresentation {
     }
 
     public func cancelBoardHit() {
-        guard boardHit != nil || boardHitLoad != nil || boardHitOutsideWindow else { return }
+        guard boardHit != nil || boardHitLoad != nil || boardHitUnavailable else { return }
         boardHitRequest += 1
+        stopBoardHitPaging()
         boardHitLoad?.cancel()
         boardHitLoad = nil
         boardHit = nil
         boardHitQuery = ""
-        boardHitOutsideWindow = false
+        boardHitCursors.removeAll()
+        boardHitCursor = nil
+        boardHitIncarnation = nil
+        boardHitUnavailable = false
     }
 
     private func continueBoardHit() {
         guard let hit = boardHit, isReady else { return }
-        let term = hit.snippet.first(where: \.match)?.text ?? ""
-        let source = thread.model?.history?.turns.lazy.flatMap(\.items).first {
-            $0.transcriptKey == hit.transcriptKey
+        if let incarnation = thread.model?.history?.incarnation {
+            if let previous = boardHitIncarnation, previous != incarnation {
+                unavailableBoardHit()
+                return
+            }
+            boardHitIncarnation = incarnation
+        }
+        let items = thread.model?.history?.turns.lazy.flatMap(\.items)
+        let terms = [boardHitQuery] + hit.snippet.filter(\.match).map(\.text)
+        let source = items?.first { $0.transcriptKey == hit.transcriptKey }
+        if let source, source.bodyOmitted == true, let position = source.position {
+            stopBoardHitPaging()
+            hydrateBoardHit(at: position)
+            return
         }
         let candidates = blocks.filter {
             $0.rowKey == hit.transcriptKey || (source?.position != nil && $0.position == source?.position)
         }
-        if let block = candidates.first(where: {
-            !term.isEmpty && $0.searchText.localizedCaseInsensitiveContains(term)
-        }) ?? candidates.first {
-            boardHit = nil
+        let match = terms.lazy.filter { !$0.isEmpty }.compactMap { term in
+            candidates.first { $0.searchText.localizedCaseInsensitiveContains(term) }.map { ($0, term) }
+        }.first
+        if let block = match?.0 ?? candidates.first {
+            cancelBoardHit()
             leftEnd()
             settled(on: block.id)
             boardHitAnchor = block.id
+            if let (_, term) = match, block.searchText.count > 480 {
+                boardHitPassage = TranscriptMatch.occurrences(of: term, in: block).first
+            } else {
+                boardHitPassage = nil
+            }
             boardHitReveals += 1
             return
         }
+        guard thread.isConnectionReady else { return }
+        let pages = thread.olderPages
+        let passedPosition = hit.position != ThreadItemPosition() && items?.compactMap(\.position).first.map {
+            comparePositions($0, hit.position) != .orderedDescending
+        } == true
+        guard source == nil, !passedPosition, !pages.state.permanent,
+              let cursor = thread.model?.olderCursor else {
+            unavailableBoardHit()
+            return
+        }
+        if cursor == boardHitCursor {
+            // HistoryPaging can retry a failed read. A successful read that
+            // returns its own cursor does not provide any older evidence.
+            if !pages.state.loading, pages.state.pending, pages.state.failure == nil {
+                unavailableBoardHit()
+            }
+            return
+        }
+        guard !pages.state.loading else { return }
+        guard boardHitCursors.insert(cursor).inserted else {
+            unavailableBoardHit()
+            return
+        }
+        let reader = "board-search-hit-\(boardHitRequest)"
+        if boardHitReader == nil { boardHitReader = (reader, pages.activate(reader)) }
+        boardHitCursor = cursor
+        pages.request(reader)
+    }
+
+    private func hydrateBoardHit(at position: ThreadItemPosition) {
         guard boardHitLoad == nil, thread.isConnectionReady else { return }
         let request = boardHitRequest
         boardHitLoad = Task { [weak self] in
             guard let self else { return }
-            let reader = "board-search-hit-\(request)"
-            let release = thread.olderPages.activate(reader)
-            defer {
-                thread.olderPages.cancel(reader)
-                release()
-                if boardHitRequest == request { boardHitLoad = nil }
+            do {
+                try await thread.hydrateBodies(at: [position])
+            } catch {
+                guard !Task.isCancelled, boardHitRequest == request else { return }
+                boardHitLoad = nil
+                if thread.isConnectionReady { unavailableBoardHit() }
+                return
             }
-            for _ in 0..<2 {
-                guard !Task.isCancelled, boardHit == hit, thread.model?.olderCursor != nil else { break }
-                let cursor = thread.model?.olderCursor
-                do { try await thread.olderPages.request(reader).value } catch { break }
-                guard !Task.isCancelled, boardHitRequest == request, boardHit == hit else { return }
-                transcript.project()
-                arrange()
-                // Body decoding can settle after the page merges. Keep the
-                // exact target pending if the source has joined the window.
-                if thread.model?.history?.turns.lazy.flatMap(\.items).contains(where: {
-                    $0.transcriptKey == hit.transcriptKey
-                }) == true, boardHit == hit { return }
-                if thread.model?.olderCursor == cursor { break }
-            }
-            guard !Task.isCancelled else { return }
-            if boardHit == hit {
-                boardHit = nil
-                let query = boardHitQuery.isEmpty ? term : boardHitQuery
-                find = TranscriptFind(query: "", results: [], current: nil)
-                setFindQuery(query, near: startBlockID, selectsMatch: false)
-                boardHitOutsideWindow = true
-            }
+            guard !Task.isCancelled, boardHitRequest == request else { return }
+            boardHitLoad = nil
+            transcript.project()
+            arrange()
         }
+    }
+
+    private func stopBoardHitPaging() {
+        guard let reader = boardHitReader else { return }
+        thread.olderPages.cancel(reader.name)
+        reader.release()
+        boardHitReader = nil
+    }
+
+    private func unavailableBoardHit() {
+        let query = boardHitQuery.isEmpty ? (boardHit?.snippet.first(where: \.match)?.text ?? "") : boardHitQuery
+        cancelBoardHit()
+        find = TranscriptFind(query: "", results: [], current: nil)
+        setFindQuery(query, near: startBlockID, selectsMatch: false)
+        boardHitUnavailable = true
     }
 
     /// Searches the arranged transcript for `query`, ignoring case and
@@ -273,7 +333,7 @@ public final class TranscriptPresentation {
     /// the person is reading, else the last one before it.
     public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
-        boardHitOutsideWindow = false
+        boardHitUnavailable = false
         stopSearchingEarlier()
         searchFailed = false
         find = TranscriptFind(query: query, results: [], current: nil)
@@ -293,7 +353,7 @@ public final class TranscriptPresentation {
 
     public func selectMatch(_ id: TranscriptMatch.ID) {
         guard var find, let index = find.results.firstIndex(where: { $0.id == id }) else { return }
-        boardHitOutsideWindow = false
+        boardHitUnavailable = false
         find.current = index
         self.find = find
         resultReveals += 1
@@ -314,7 +374,7 @@ public final class TranscriptPresentation {
     /// Closes Find.
     public func endFind() {
         stopSearchingEarlier()
-        boardHitOutsideWindow = false
+        boardHitUnavailable = false
         find = nil
         transcript.enableFullSearch(false)
         arrange()
@@ -463,7 +523,7 @@ public final class TranscriptPresentation {
         guard matches != find.results else { return }
         find.results = matches
         find.current = was.flatMap { id in matches.firstIndex { $0.id == id } }
-            ?? (matches.isEmpty || boardHitOutsideWindow ? nil : matches.count - 1)
+            ?? (matches.isEmpty || boardHitUnavailable ? nil : matches.count - 1)
         self.find = find
     }
 
@@ -490,7 +550,7 @@ public final class TranscriptPresentation {
             _ = thread.unplacedWarnings
             _ = thread.isConnectionReady
             _ = thread.model?.olderCursor
-            _ = thread.olderPages.state.permanent
+            _ = thread.olderPages.state
             // A streaming reply gains and loses rows as it is parsed.
             for reply in replies.values where reply.streaming { _ = reply.content.rows }
         } onChange: { [weak self] in
@@ -514,6 +574,15 @@ public final class TranscriptPresentation {
             isReady = false
         }
         guard transcript.loaded else { return }
+        // An outline page far from the target need not rebuild the transcript
+        // and parse every intermediate reply just to ask for the next page.
+        if isReady, let hit = boardHit {
+            let target = thread.model?.history?.turns.lazy.flatMap(\.items).first { $0.transcriptKey == hit.transcriptKey }
+            if target == nil || target?.bodyOmitted == true {
+                continueBoardHit()
+                return
+            }
+        }
         let rows = rowsForDisplay()
         let changesDetail = arrangedVerbosity != transcript.verbosity
         if changesDetail { opened.removeAll() }

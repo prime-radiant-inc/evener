@@ -58,7 +58,7 @@ struct BoardSearchTests {
         let hit = SearchHit(transcriptKey: "missing-item", snippet: [SearchSnippetPart(text: "window", match: true)])
         harness.app.openSearchResult(ref: ref, hit: hit, query: query)
         let presentation = try #require(hub.conversation?.presentation)
-        try await settled("Find explains the unavailable indexed hit") { presentation.boardHitOutsideWindow }
+        try await settled("Find explains the unavailable indexed hit") { presentation.boardHitUnavailable }
         #expect(presentation.find?.query == query)
         #expect(presentation.find?.results.isEmpty == false)
         #expect(presentation.find?.selected == nil)

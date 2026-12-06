@@ -17,6 +17,7 @@ import SwiftUI
 /// geometry.
 struct TranscriptView: View {
     let scope: SessionScope
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         let presentation = scope.presentation
@@ -28,6 +29,9 @@ struct TranscriptView: View {
             }
         }
         .onAppear { scope.beganReading() }
+        .onChange(of: app.router.visibleConversation) { _, ref in
+            if ref != scope.ref { presentation.cancelBoardHit() }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if scope.transcript.showingSavedHistory {
                 Label {
@@ -157,14 +161,25 @@ private struct TranscriptPage: View {
             .safeAreaBar(edge: .top, spacing: 0) {
                 if presentation.find != nil {
                     VStack(spacing: 0) {
-                        if presentation.boardHitOutsideWindow {
-                            Text("Indexed match is outside the loaded history.")
+                        if presentation.boardHitUnavailable {
+                            Text("The indexed message is unavailable.")
                                 .textStyle(.caption)
                                 .foregroundStyle(Theme.inkSecondary)
                                 .accessibilityIdentifier("transcript.find.boardHit")
                         }
                         FindBar(presentation: presentation, near: { position.viewID(type: String.self) })
                     }
+                } else if presentation.isSeekingBoardHit {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Finding indexed message").textStyle(.caption)
+                        Spacer()
+                        Button("Cancel", systemImage: "xmark") { presentation.cancelBoardHit() }
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                    }
+                    .padding(.horizontal, Metrics.pageMargin)
+                    .accessibilityIdentifier("transcript.searchHit.seeking")
                 }
             }
             .fullScreenCover(item: $viewing) { image in
@@ -298,7 +313,10 @@ private struct TranscriptPage: View {
                 if let found = presentation.find?.selected { show(found.anchor) }
             }
             .onChange(of: presentation.boardHitReveals) {
-                if let anchor = presentation.boardHitAnchor { show(anchor) }
+                if let anchor = presentation.boardHitScrollID {
+                    opening = anchor
+                    position.scrollTo(id: anchor, anchor: .top)
+                }
             }
             .onChange(of: presentation.sends) {
                 // The person sent something: they see it go, and follow
@@ -409,7 +427,7 @@ private struct TranscriptPage: View {
     /// joins a read in flight, paces its own retries and stops at the
     /// beginning, so asking again costs nothing.
     private func readOlder() {
-        guard let model = scope.thread.model, model.olderFrontier != .none else { return }
+        guard !presentation.isSeekingBoardHit, let model = scope.thread.model, model.olderFrontier != .none else { return }
         scope.thread.olderPages.request(Self.reader)
     }
 }
@@ -429,7 +447,7 @@ private struct TranscriptList: View {
     var body: some View {
         let find = presentation.find
         let words = find?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let selected = find?.selected
+        let selected = find == nil ? presentation.boardHitPassage : find?.selected
         let blocks = presentation.blocks
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = blocks.firstIndex(where: { $0.id == selected.id.block }) {
