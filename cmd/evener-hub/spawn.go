@@ -649,6 +649,15 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	defer cancel()
 	entry, err = waitForRendezvousOrExit(waitCtx, runDir, cmd.Process.Pid, exited, WithStartedAfter(startedAt))
 	if err != nil {
+		if errors.Is(err, errExitedBeforeRendezvous) {
+			// The worker already exited and the wait goroutine reaped it: there
+			// is nothing to signal and nothing left to grant grace to, so the
+			// failure must not sit through the teardown wait.
+			tail := dlog.tail(daemonLaunchOutputLimit)
+			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
+			dlog.removeIfPending()
+			return rendezvous.Entry{}, failure
+		}
 		// Cancel the worker instead of killing it outright: its own teardown
 		// ends the harness process group and retires the vendor claim, which a
 		// forced kill skips — and an ACP worker still negotiating has not

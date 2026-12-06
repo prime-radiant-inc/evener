@@ -595,6 +595,7 @@ echo 'evener serve: session creation: plugin initialization: resolving plugin di
 exit %d
 `, cmdutil.ExitACPStartAuthRequired)
 	writeFakeEvener(t, bin, script)
+	started := time.Now()
 	_, err := spawnDaemonWithProviderConfig(context.Background(), bin, filepath.Join(dir, "run"), hubcore.SpawnRequest{
 		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{Model: "openai/gpt-5.2"}},
 	}, 60*time.Second, io.Discard, nil)
@@ -603,6 +604,11 @@ exit %d
 	}
 	if !errors.Is(err, errExitedBeforeRendezvous) {
 		t.Fatalf("error=%v", err)
+	}
+	// The worker already exited: nothing can answer a signal, so the launch
+	// failure must not sit through the teardown grace the timeout path pays.
+	if elapsed := time.Since(started); elapsed >= spawnStopGrace {
+		t.Fatalf("early-exiting daemon delayed %v past its own exit", elapsed)
 	}
 	if spawnRefusedBeforeCreation(err, "") {
 		t.Fatalf("native owner exit classified as a refused ACP start: %v", err)
