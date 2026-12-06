@@ -229,8 +229,9 @@ reference against the owning session’s host.
 Appearance, text size, code size and spacing are device preferences shared
 across hubs and screens. The hub owns separate mobile and desktop transcript
 defaults and shared keyboard bindings. The phone can override its reading
-settings locally. Its native settings also operate controller updates, inspect
-and retire resident daemons, and approve a selected client’s pairing key.
+settings locally from the conversation menu. Native Settings edits the hub
+defaults, operates controller updates, inspects and retires resident daemons,
+and approves a selected client’s pairing key.
 A fresh hub read establishes the current identity
 before a resumed send is dispatched.
 The host owns its credentials, plugin registry, agent instructions and

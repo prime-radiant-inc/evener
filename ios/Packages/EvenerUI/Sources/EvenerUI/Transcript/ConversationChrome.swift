@@ -51,10 +51,10 @@ private struct ConversationChrome: ViewModifier {
             }
             .sheet(isPresented: $showingTranscriptSettings) {
                 NavigationStack {
-                    TranscriptDisplaySettings(settings: app.settings, store: app.hub?.transcriptDisplay)
+                    TranscriptDisplaySettings(settings: app.settings, store: app.hub?.transcriptDisplay, deviceOnly: true)
                         .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button { showingTranscriptSettings = false } label: { Label("Done", systemImage: "xmark") }
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Close", systemImage: "xmark") { showingTranscriptSettings = false }
                                     .accessibilityIdentifier("conversation.verbosity.done")
                             }
                         }
@@ -94,20 +94,34 @@ private struct ConversationMenu: View, Equatable {
 
     var body: some View {
         Menu {
-            SessionMenu(app: app, items: menu)
             if let workspace = menu.files {
                 BrowseWorkspaceFilesButton(workspace: workspace)
             }
             SessionSettingsButton { managing = true }
                 .accessibilityIdentifier("conversation.manage")
-            Button { showingTranscriptSettings = true } label: {
-                Label("Transcript verbosity", systemImage: "text.justify.left")
-            }
-            .accessibilityIdentifier("conversation.verbosity")
             if let enabled = menu.archiveEnabled {
                 ArchiveButton(app: app, hub: hub, ref: ref)
                     .disabled(!enabled)
             }
+            Divider()
+            Button { showingTranscriptSettings = true } label: {
+                Label("This iPhone’s transcript", systemImage: "text.justify.left")
+            }
+            .accessibilityIdentifier("conversation.verbosity")
+            if !menu.recent.isEmpty || !menu.waiting.isEmpty {
+                Menu {
+                    SwitchSessionMenu(app: app, items: menu)
+                } label: {
+                    Label("Switch session", systemImage: "arrow.left.arrow.right")
+                }
+                .accessibilityIdentifier("conversation.switchSession")
+            }
+            Button {
+                app.router.present(.newSession)
+            } label: {
+                Label("New session", systemImage: "square.and.pencil")
+            }
+            .accessibilityIdentifier("conversation.newSession")
         } label: {
             Label {
                 Text("Session actions", comment: "Toolbar menu in a conversation that holds the session's actions.")
@@ -115,6 +129,7 @@ private struct ConversationMenu: View, Equatable {
                 Image(systemName: "ellipsis")
             }
         }
+        .menuOrder(.fixed)
         .accessibilityIdentifier("conversation.actions")
     }
 }
@@ -136,7 +151,7 @@ private struct SessionMenuItems: Equatable, Sendable {
 
     @MainActor init(hub: HubScope, scope: SessionScope) {
         files = FileWorkspace(scope.thread.model)
-        recent = hub.recentConversations.map {
+        recent = hub.recentConversations.filter { $0.ref != scope.ref }.map {
             Destination(id: $0.ref, title: Text(verbatim: $0.title), subtitle: Text("Recently opened"))
         }
         let previous = Set(recent.map(\.id))
@@ -152,31 +167,23 @@ private struct SessionMenuItems: Equatable, Sendable {
 
 /// Offers a way back after an interruption, and directly into another
 /// decision. A session appears once, even if it was just open and needs input.
-private struct SessionMenu: View {
+private struct SwitchSessionMenu: View {
     let app: AppModel
     let items: SessionMenuItems
 
     var body: some View {
         destinations(items.recent, group: "recent")
+        if !items.recent.isEmpty && !items.waiting.isEmpty { Divider() }
         destinations(items.waiting, group: "needsYou")
-        Button {
-            app.router.present(.newSession)
-        } label: {
-            Label("New session", systemImage: "square.and.pencil")
-        }
-        .accessibilityIdentifier("conversation.newSession")
     }
 
     @ViewBuilder private func destinations(_ entries: [SessionMenuItems.Destination], group: String) -> some View {
-        if !entries.isEmpty {
-            ForEach(entries) { entry in
-                Button { app.router.open(entry.id) } label: {
-                    entry.title
-                    entry.subtitle
-                }
-                .accessibilityIdentifier("conversation.\(group).\(entry.id)")
+        ForEach(entries) { entry in
+            Button { app.router.open(entry.id) } label: {
+                entry.title
+                entry.subtitle
             }
-            Divider()
+            .accessibilityIdentifier("conversation.\(group).\(entry.id)")
         }
     }
 }

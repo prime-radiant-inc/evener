@@ -184,6 +184,8 @@ final class TranscriptTests: EvenerUITestCase {
         tap("conversation.actions")
         tap("conversation.verbosity")
         let chat = waitFor("settings.verbosity.chat")
+        XCTAssertFalse(element("verbosity.scope").exists)
+        XCTAssertFalse(element("verbosity.save").exists)
         chat.tap()
         waitUntil("Chat is selected") { chat.isSelected }
         tap("conversation.verbosity.done")

@@ -36,10 +36,13 @@ final class ShellTests: EvenerUITestCase {
         let draft = "Check the retry budget before shipping"
         type(draft, into: "dock.field")
         tap("conversation.actions")
+        XCTAssertFalse(first("conversation.needsYou.").exists)
+        tap("conversation.switchSession")
         waitFor(first("conversation.needsYou.")).tap()
         waitFor("dock.field")
         XCTAssertNotEqual(element("dock.field").value as? String, draft)
         tap("conversation.actions")
+        tap("conversation.switchSession")
         waitFor(first("conversation.recent.")).tap()
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
     }

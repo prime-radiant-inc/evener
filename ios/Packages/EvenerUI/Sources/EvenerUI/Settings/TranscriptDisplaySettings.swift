@@ -6,6 +6,7 @@ import SwiftUI
 struct TranscriptDisplaySettings: View {
     let settings: AppSettings
     let store: TranscriptDisplayStore?
+    let deviceOnly: Bool
     @State private var scope: Scope = .device
     @State private var reviewingConflict = false
     @State private var replacingUnreadable = false
@@ -21,7 +22,7 @@ struct TranscriptDisplaySettings: View {
 
     var body: some View {
         PaperForm {
-            if store != nil {
+            if !deviceOnly, store != nil {
                 Picker("Applies to", selection: $scope) {
                     Text("This iPhone").tag(Scope.device).accessibilityIdentifier("verbosity.device")
                     Text("Mobile").tag(Scope.mobile).accessibilityIdentifier("verbosity.mobile")
@@ -110,7 +111,7 @@ struct TranscriptDisplaySettings: View {
                 }
             }.disabled(saving || scope != .device && store?.unsupported == true)
         }
-        .navigationTitle("Transcript verbosity")
+        .navigationTitle(deviceOnly ? Text("Transcript on This iPhone") : Text("Transcript verbosity"))
         .toolbar {
             if scope != .device, let store, store.draft(layout) != nil {
                 ToolbarItem(placement: .primaryAction) {

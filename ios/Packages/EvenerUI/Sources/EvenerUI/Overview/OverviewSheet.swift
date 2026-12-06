@@ -95,7 +95,7 @@ private struct OverviewPage: View {
             .navigationTitle("Session details")
             .navigationSubtitle(Text(verbatim: scope.title))
             .toolbarTitleDisplayMode(.inline)
-            .toolbar { doneButton }
+            .toolbar { closeButton }
             .task { await scope.notes.retryKeptNote() }
         }
     }
@@ -185,13 +185,13 @@ private struct OverviewPage: View {
                     }
                     .accessibilityIdentifier("overview.sections")
                 }
-                doneButton
+                closeButton
             }
     }
 
-    @ToolbarContentBuilder private var doneButton: some ToolbarContent {
-        ToolbarItem(placement: .confirmationAction) {
-            Button { app.router.dismissSheet() } label: { Label("Done", systemImage: "checkmark") }
+    @ToolbarContentBuilder private var closeButton: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Close", systemImage: "xmark") { app.router.dismissSheet() }
                 .accessibilityIdentifier("sheet.overview.done")
         }
     }

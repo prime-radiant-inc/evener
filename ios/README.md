@@ -26,8 +26,12 @@ code separately for commands, files, diffs and logs. Compact and Comfortable
 spacing change how much room reading and browsing use. These appearance choices
 stay on the phone across launches and hub changes. **Settings → Transcript
 verbosity** edits the hub's mobile and desktop defaults, including custom
-reasoning, tool and diagnostic visibility. Choose a phone override to use a
-different view here. Chat keeps user and assistant messages and authored
+reasoning, tool and diagnostic visibility. In a conversation, **Session
+actions → This iPhone’s transcript** changes the phone override immediately
+or returns the phone to the mobile default. **Switch session** groups recent
+and needs-you conversations below the actions for the open session. Settings,
+Session details and the quick transcript controls use Close to dismiss the
+sheet. Chat keeps user and assistant messages and authored
 steering visible. Chat hides timing, token count and cost rows while keeping
 those preferences for other presets. In Chat, the conversation dock shows the
 latest turn's failure details and offers Retry when eligible, alongside the
@@ -376,6 +380,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
 | `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.newSession`, `conversation.manage` | Conversation tools and session actions |
 | `conversation.verbosity.done` | Closes the conversation’s transcript verbosity sheet |
+| `conversation.switchSession` | Opens the conversation menu’s session switcher |
 | `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
 | `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
