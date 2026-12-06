@@ -181,3 +181,49 @@ test("reconciles cached session archive flags on initial load without prior arch
     stop();
   }
 });
+
+test("reconciles cached archive flags for pinned sessions loaded through pin_section alone", () => {
+  const port = new ArchiveRecordingPort();
+  setTranscriptCachePortForTests(port);
+  const store = createNavigationStore({ persistence: memoryNavigationPersistence() });
+  const pinCatalogKey: ResourceKey = { kind: "pin_catalog", offset: 0, limit: 100 };
+  const pinSectionKey: ResourceKey = { kind: "pin_section", sectionId: "pins", offset: 0, limit: 50 };
+
+  store.setState({
+    visibleResourceKeys: new Set([keyID(pinSectionKey)]),
+    resources: new Map([
+      [
+        keyID(pinCatalogKey),
+        resource(pinCatalogKey, {
+          generation_id: "g1",
+          revision: 1,
+          pin_sections: [{ id: "pins", name: "Pins", count: 2 }],
+          remaining: 0,
+        }),
+      ],
+      [
+        keyID(pinSectionKey),
+        resource(pinSectionKey, {
+          generation_id: "g1",
+          revision: 1,
+          sessions: [summary("local:pinned_unarchived", false), summary("local:pinned_archived", true)],
+          remaining: 0,
+        }),
+      ],
+    ]),
+  });
+
+  const stop = startNavigationArchiveSync(store);
+  try {
+    expect(port.calls).toContainEqual({
+      refs: ["local:pinned_unarchived", "pinned_unarchived"],
+      archived: false,
+    });
+    expect(port.calls).toContainEqual({
+      refs: ["local:pinned_archived", "pinned_archived"],
+      archived: true,
+    });
+  } finally {
+    stop();
+  }
+});
