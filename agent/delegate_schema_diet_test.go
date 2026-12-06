@@ -81,85 +81,109 @@ func TestDelegateCapabilityRosterDistinguishingSummary(t *testing.T) {
 func TestDelegateSendDeferredUntilDelegateStarts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c := llm.NewClient()
-	var turn1Req llm.Request
-	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		turn1Req = req
-		return agenttest.FinalResponse("ok")
-	}))
+	childClient := llm.NewClient()
+	childClient.Register(newFakeAdapter("openai", repeatFinalResponse(8, "child done")...))
+	registerTestSessionNamer(childClient)
 
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+	delArgs := json.RawMessage(`{"prompt":"return ok","delegation_allowance":0}`)
+	bgShellArgs := json.RawMessage(`{"command":"echo bg-job-one","mode":"background","intent":"Testing background shell disclosure"}`)
+	c := llm.NewClient()
+	var sess *Session
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "sh1", Name: "exec_command", Arguments: bgShellArgs, Type: "function"})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "d1", Name: "delegate", Arguments: delArgs, Type: "function"})
+		},
+		func(llm.Request) llm.Response {
+			// Simulate compaction clearing disclosedToolSchemas before another delegate starts.
+			sess.mu.Lock()
+			sess.disclosedToolSchemas = nil
+			sess.mu.Unlock()
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "d2", Name: "delegate", Arguments: delArgs, Type: "function"})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "done"))
+		},
+	)
+	c.Register(adapter)
+
+	var err error
+	sess, err = NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:         t.TempDir(),
 		MaxSubagentDepth: 2,
-		NonInteractive:   true,
-		TurnEndsProcess:  true,
 		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+		testOnly:         testConfig{childClientFactory: func() *llm.Client { return childClient }},
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
 
-	if _, err := sess.ProcessInput(tripwireCtx(t), "hello", nil); err != nil {
+	if _, err := sess.ProcessInput(tripwireCtx(t), "run shell then two delegates", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
-	byName := make(map[string]llm.ToolDefinition, len(turn1Req.Tools))
-	for _, td := range turn1Req.Tools {
-		byName[td.Name] = td
-	}
-	ds, ok := byName["delegate_send"]
-	if !ok {
-		t.Fatal("Turn 1 req.Tools missing delegate_send stub")
-	}
-	assertDeferredStubDef(t, ds, "")
-
-	// Background shell job must NOT disclose delegate_send.
-	shellRound := sess.classifyToolRoundDisclosures(
-		[]llm.ToolCallData{{Name: "shell"}},
-		[]tool.ExecResult{{ToolState: json.RawMessage(`{"mode":"background","job_id":"job_1"}`)}},
-	)
-	sess.steerToolRoundSchemaDisclosures(shellRound)
-	shellSteer := sess.drainSteeringForCommunicate()
-	for _, msg := range shellSteer {
-		if strings.Contains(msg.Text, `"name":"delegate_send"`) {
-			t.Errorf("background shell job unexpectedly disclosed delegate_send:\n%s", msg.Text)
-		}
+	reqs := adapter.Requests()
+	if len(reqs) < 4 {
+		t.Fatalf("requests = %d, want at least 4", len(reqs))
 	}
 
-	// Starting a delegate AFTER a prior background shell job must still
-	// disclose delegate_send even though job_watch/status/stop/list were
-	// already disclosed.
-	delRound := sess.classifyToolRoundDisclosures(
-		[]llm.ToolCallData{{Name: "delegate"}},
-		[]tool.ExecResult{{Output: `{"delegate_id":"dlg_test_1","status":"running"}`}},
-	)
-	sess.steerToolRoundSchemaDisclosures(delRound)
-	delSteer := sess.drainSteeringForCommunicate()
-	foundDelegateSend := false
-	for _, msg := range delSteer {
-		if strings.Contains(msg.Text, `"name":"delegate_send"`) && strings.Contains(msg.Text, `"max_wait_ms"`) {
-			foundDelegateSend = true
+	// delegate_send stays an empty deferred stub across all captured provider requests.
+	for roundIdx, req := range reqs[:4] {
+		var foundDS *llm.ToolDefinition
+		for i := range req.Tools {
+			if req.Tools[i].Name == "delegate_send" {
+				foundDS = &req.Tools[i]
+				break
+			}
 		}
-	}
-	if !foundDelegateSend {
-		t.Fatalf("starting a delegate did not disclose delegate_send schema; steering=%+v", delSteer)
+		if foundDS == nil {
+			t.Fatalf("req[%d].Tools missing delegate_send stub", roundIdx)
+		}
+		assertDeferredStubDef(t, *foundDS, "")
 	}
 
-	// After compaction clears disclosedToolSchemas, a subsequent delegate start
-	// re-discloses delegate_send.
-	sess.mu.Lock()
-	sess.disclosedToolSchemas = nil
-	sess.mu.Unlock()
-	sess.steerToolRoundSchemaDisclosures(delRound)
-	postCompactSteer := sess.drainSteeringForCommunicate()
-	reDisclosed := false
-	for _, msg := range postCompactSteer {
-		if strings.Contains(msg.Text, `"name":"delegate_send"`) {
-			reDisclosed = true
+	countDisclosures := func(msgs []llm.Message, needle string) int {
+		n := 0
+		for _, m := range msgs {
+			if m.Role == llm.RoleUser && strings.Contains(m.Text(), "<system-notification>") && strings.Contains(m.Text(), needle) {
+				n++
+			}
 		}
+		return n
 	}
-	if !reDisclosed {
-		t.Fatalf("delegate start after compaction did not re-disclose delegate_send; steering=%+v", postCompactSteer)
+
+	// After background shell (reqs[1]): job controls disclosed, delegate_send NOT disclosed.
+	if got := countDisclosures(reqs[1].Messages, `"name":"job_watch"`); got != 1 {
+		t.Errorf("after background shell: job_watch disclosures = %d, want 1", got)
+	}
+	if got := countDisclosures(reqs[1].Messages, `"name":"delegate_send"`); got != 0 {
+		t.Errorf("after background shell: delegate_send disclosures = %d, want 0", got)
+	}
+
+	// After first real delegate launch (reqs[2]): full delegate_send schema
+	// (including max_wait_ms) reaches the next captured provider request even
+	// though job_watch was already disclosed.
+	countDelegateSendSchema := func(msgs []llm.Message) int {
+		n := 0
+		for _, m := range msgs {
+			txt := m.Text()
+			if m.Role == llm.RoleUser && strings.Contains(txt, "<system-notification>") &&
+				strings.Contains(txt, `"name":"delegate_send"`) && strings.Contains(txt, `"max_wait_ms"`) {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countDelegateSendSchema(reqs[2].Messages); got != 1 {
+		t.Errorf("after first delegate: full delegate_send schema disclosures = %d, want 1", got)
+	}
+
+	// After compaction clears disclosedToolSchemas and a second real delegate launches
+	// (reqs[3]): full delegate_send schema is re-disclosed in the next captured request.
+	if got := countDelegateSendSchema(reqs[3].Messages); got != 2 {
+		t.Errorf("after post-compaction delegate: full delegate_send schema disclosures = %d, want 2", got)
 	}
 }
 

@@ -2220,8 +2220,21 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		if !reflect.DeepEqual(reqs[0].Tools, reqs[1].Tools) || !reflect.DeepEqual(reqs[1].Tools, reqs[2].Tools) {
 			t.Fatal("req.Tools mutated across delegate rounds")
 		}
+		for roundIdx, req := range reqs[:3] {
+			var foundDS *llm.ToolDefinition
+			for i := range req.Tools {
+				if req.Tools[i].Name == "delegate_send" {
+					foundDS = &req.Tools[i]
+					break
+				}
+			}
+			if foundDS == nil {
+				t.Fatalf("req[%d].Tools missing delegate_send stub", roundIdx)
+			}
+			assertDeferredStubDef(t, *foundDS, "")
+		}
 		d1Out := toolResultTextForCall(reqs[1], "d1")
-		if !json.Valid([]byte(d1Out)) || strings.Contains(d1Out, `"name":"job_status"`) {
+		if !json.Valid([]byte(d1Out)) || strings.Contains(d1Out, `"name":"job_status"`) || strings.Contains(d1Out, `"name":"delegate_send"`) {
 			t.Fatalf("delegate tool_result must remain clean JSON without embedded schema: %s", d1Out)
 		}
 
@@ -2234,7 +2247,8 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 			}
 			return n
 		}
-		for _, want := range wantJobAndTranscript {
+		wantDelegateDisclosed := append(slices.Clone(wantJobAndTranscript), `"name":"delegate_send"`, `"max_wait_ms"`)
+		for _, want := range wantDelegateDisclosed {
 			if got := countMatches(reqs[1].Messages, want); got != 1 {
 				t.Errorf("after first delegate: steering messages matching %q = %d, want 1", want, got)
 			}
@@ -2292,7 +2306,7 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		if len(msgs) != 1 {
 			t.Fatalf("steering messages after valid delegate = %d, want 1 (%+v)", len(msgs), msgs)
 		}
-		for _, want := range wantJobAndTranscript {
+		for _, want := range append(slices.Clone(wantJobAndTranscript), `"name":"delegate_send"`, `"max_wait_ms"`) {
 			if !strings.Contains(msgs[0].Text, want) {
 				t.Errorf("valid delegate steering missing %q:\n%s", want, msgs[0].Text)
 			}
