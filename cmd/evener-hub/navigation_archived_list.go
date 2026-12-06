@@ -242,7 +242,7 @@ func (p navigationProjection) archivedList(ctx context.Context, catalog navigati
 	fingerprint, err := navigationLogicalFingerprintContext(ctx, struct {
 		Catalog    navigationResourceKind
 		ProjectKey string
-		SortKey    string `json:",omitempty"`
+		SortKey    string `json:"sort_key,omitempty"`
 		Rows       hubapi.NavigationArray[hubapi.NavigationSessionSummary]
 	}{catalog, projectKey, sortKey, logical})
 	if err != nil {
