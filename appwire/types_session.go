@@ -434,6 +434,8 @@ type SearchParams struct {
 	// older hub ignores it and answers as for all; SearchResponse.Scope says
 	// whether it was applied.
 	Scope string `json:"scope,omitempty"`
+	// SessionKind selects root sessions or includes subagents in all search groups.
+	SessionKind string `json:"sessionKind,omitempty"`
 }
 
 // The search scopes (S14, spec 7.4).
@@ -446,6 +448,11 @@ const (
 	// SearchScopeArchived is the sessions the rail files as archived, live or
 	// ended.
 	SearchScopeArchived = "archived"
+)
+
+const (
+	SearchSessionKindRoot = "root"
+	SearchSessionKindAll  = "all"
 )
 
 // SearchResult is one session hit from the hub's live or past search index.
@@ -473,6 +480,8 @@ type SearchResult struct {
 	// decision, its project's, or two weeks without activity (S14). Absent
 	// when it is not, and from an older hub.
 	Archived bool `json:"archived,omitempty"`
+	// IsSubagent identifies a child even when its top-level ancestor cannot be resolved.
+	IsSubagent bool `json:"isSubagent,omitempty"`
 	// Hits are the session's newest messages that match the search, newest
 	// first, and HitCount how many match in all. Only an InSessions result
 	// carries them (S14).
@@ -481,9 +490,7 @@ type SearchResult struct {
 	// TopLevel names the top-level session this hit groups under when the
 	// hit is a subagent session: its first non-subagent ancestor, then
 	// through fork supersessions to the row the navigation tree would show.
-	// Present only on a Past result whose session is a subagent and whose
-	// ancestry resolves; absent from an older hub and from every Live
-	// result, and ignored by clients that do not group.
+	// Present when a child’s ancestry resolves in a scoped search or in the Past group.
 	TopLevel *SearchTopLevel `json:"topLevel,omitempty"`
 }
 
@@ -538,6 +545,8 @@ type SearchResponse struct {
 	// Scope is the scope the answer applied. An older hub leaves it out, so a
 	// client knows it offers no Archived scope and no message hits.
 	Scope string `json:"scope,omitempty"`
+	// SessionKind echoes the explicit lineage scope applied before limiting results.
+	SessionKind string `json:"sessionKind,omitempty"`
 }
 
 // ActivityReadParams selects the sessions evener/activity/read reports. Refs
