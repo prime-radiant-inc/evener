@@ -13,7 +13,23 @@ struct EvidenceBody: View {
     let evidence: ToolEvidence
     let patchFiles: [DiffFile]
     let jobs: RecordedJobList?
+    let agents: [InlineAgent]
     @Environment(AppModel.self) private var app
+
+    var showsAssignmentRequest: Bool {
+        if case .raw = evidence { return activity.toolName == "delegate" }
+        return false
+    }
+
+    @ViewBuilder var agentRows: some View {
+        if jobs == nil, !agents.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                AgentTranscriptRows(agents: agents, identifier: "evidence.agent") { agent in
+                    Task { await app.router.open(agent, from: scope) }
+                }
+            }
+        }
+    }
 
     var body: some View {
         switch evidence {
@@ -113,12 +129,12 @@ struct EvidenceBody: View {
         let payload = ToolPayload(activity.item)
         let parts = payload.resultsFollowingAgentRows(in: scope, item: activity.item)
         if let input = payload.input, input != .object([:]) {
-            if activity.toolName == "delegate", case .object(let fields) = input,
+            if showsAssignmentRequest, case .object(let fields) = input,
                let prompt = fields["prompt"]?.stringValue, !prompt.isEmpty {
                 EvidenceMarkdown(title: Text("Assignment"), source: prompt)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("evidence.assignment")
-                let names = scope.inlineAgents(for: activity.item).map(\.name)
+                let names = agents.map(\.name)
                 let other = fields.filter { key, value in
                     key != "prompt" && !(key == "name" && value.stringValue.map(names.contains) == true)
                 }
@@ -127,6 +143,7 @@ struct EvidenceBody: View {
                 arguments(input)
             }
         }
+        if showsAssignmentRequest { agentRows }
         if let error = activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
             EvidenceError(text: error, parts: payload.result, scope: scope)
         } else if let jobs {

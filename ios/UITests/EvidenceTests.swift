@@ -252,9 +252,12 @@ final class EvidenceTests: EvenerUITestCase {
     func testARecordedToolShowsItsRequestAndReturnedFields() {
         openEvidence("delegate", in: "working")
         let input = waitFor("evidence.assignment")
+        let child = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.agent.")).firstMatch
+        waitFor(child)
         let result = waitFor("evidence.output")
         waitFor(result.descendants(matching: .any)["tool.field.status"].firstMatch)
-        XCTAssertLessThan(input.frame.minY, result.frame.minY)
+        XCTAssertLessThan(input.frame.minY, child.frame.minY)
+        XCTAssertLessThan(child.frame.minY, result.frame.minY)
         XCTAssertEqual(result.scrollViews.count, 0)
         shot("evidence-recorded-fields")
         tap("evidence.copy")

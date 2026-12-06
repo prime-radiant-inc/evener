@@ -234,8 +234,9 @@ state. It lays out code, diffs, messages and fields at reading width. Agent
 reports preview the opening Markdown blocks. Shell commands show in full with
 Bash syntax coloring above their wrapped terminal output. Evidence presents
 the failed or running state once, alongside the recorded input and result.
-Agent navigation resolves a producer-local child reference against the
-owning session’s host.
+Recorded delegate evidence shows the assignment before the child transcript
+link and the returned status after it. Agent navigation resolves a
+producer-local child reference against the owning session’s host.
 Appearance, text size, code size and spacing are device preferences shared
 across hubs and screens. Text and code sizes include two compact choices.
 The smallest text choice also sizes native controls, while iOS accessibility

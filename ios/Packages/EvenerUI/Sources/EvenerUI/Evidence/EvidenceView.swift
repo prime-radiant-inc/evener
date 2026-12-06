@@ -87,7 +87,6 @@ private struct EvidenceMissing: View {
 /// The evidence of one call. It is drawn again only when the call changes,
 /// not on every frame the conversation streams.
 private struct EvidencePage: View, Equatable {
-    @Environment(AppModel.self) private var app
     let scope: SessionScope
     let activity: Activity
     let cwd: String?
@@ -102,22 +101,17 @@ private struct EvidencePage: View, Equatable {
         let jobs = scope.recordedJobList(for: activity.item)
         let actions = EvidenceActions(evidence, item: activity.item)
         let files: [DiffFile] = if case .patch(_, let diff, _) = evidence { diff.files } else { [] }
+        let content = EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files,
+                                   jobs: jobs, agents: scope.inlineAgents(for: activity.item))
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     EvidenceHeader(activity: activity, evidence: evidence, summary: summary)
-                    let agents = scope.inlineAgents(for: activity.item)
-                    if jobs == nil, !agents.isEmpty {
-                        VStack(alignment: .leading, spacing: 0) {
-                            AgentTranscriptRows(agents: agents, identifier: "evidence.agent") { agent in
-                                Task { await app.router.open(agent, from: scope) }
-                            }
-                        }
-                    }
+                    if !content.showsAssignmentRequest { content.agentRows }
                     if let error = specializedError(for: evidence) {
                         error
                     }
-                    EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files, jobs: jobs)
+                    content
                 }
                 .padding(.horizontal, Metrics.pageMargin)
                 .padding(.top, 8)
