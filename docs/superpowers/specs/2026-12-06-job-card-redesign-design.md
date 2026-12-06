@@ -8,7 +8,7 @@ Jesse's 2026-12-06 complaints, pinned to code while reproducing the real job (`j
 
 1. **Vertical scroll limit on the tool call**: `panes/transcript/transcript.module.css .joblogCommand` has `max-height: 40%` plus an inner `overflow-y: auto` on the CodeBlock's `<pre>`, so in a narrow pane a command dozens of lines long gets crammed into a small scroll box.
 2. **Truncated title**: the job log pane's `PaneScaffold .title` composes `truncate` (one line + ellipsis); the title is the job's stated intent, so the full intent is never visible.
-3. **Weird output**: the transcript's `job_start` expanded body renders `item.output` raw — the daemon bakes its own narration (`<system-reminder>` text) and the `[running in background as job_…]` receipt into `item.output` (`agent/session_tools_shell.go`), so the long job-id token wraps mid-token next to the agent's own words and a "13132 bytes" footer.
+3. **Weird output**: the transcript's backgrounded `shell` tool call's expanded body renders `item.output` raw — the daemon bakes its own narration (`<system-reminder>` text) and the `[running in background as job_…]` receipt into `item.output` (`agent/session_tools_shell.go`), so the long job-id token wraps mid-token next to the agent's own words and a "13132 bytes" footer.
 4. **Hover card**: EntityRef's JobCard shows the raw command string (mono, not pretty-printed), a byte count, and no live output. The bubble is non-interactive (`pointer-events: none`), so open/copy actions live on the trigger, never inside the bubble.
 
 Also found while reproducing: the sidebar Jobs tab row loses its description (and the EntityRef link) after an activity refresh — the initial jobs read carries `description`, a later read does not. Investigate whether the wire genuinely drops it or the frontend drops it; if genuine, the row's fallback handles it (below).
@@ -26,7 +26,7 @@ Jesse's rulings (2026-12-06): no collapse of the card (content is always visible
 
 ## Non-goals / anti-goals
 
-- No new wire fields or routes (Jesse's ruling). The live tails come from the existing `evener/jobs/output` RPC through a direct bounded fetch (the retained JobLogReader is per pane lifetime; the hover card and transcript row do a direct fetch instead).
+- One optional response field on the existing `evener/jobs/output` route (Jesse's 2026-12-06 approval, superseding the earlier no-wire-addition ruling): the daemon's `jobs_panel.go` populates an optional `job?: JobActivityJob` field on the existing `JobOutputPage` wire shape from the record the output read already resolves owner-authoritatively (`jobRecordForProjection(rec, ownerRef)` — the same projection `evener/jobs/get` uses; the owner-claim contradiction and launch-field withholding rules apply: Type/Command/Task/Description/Intent withheld when contradictory; StartedAt/OutputPath kept as run facts; OutputBytes not kept from a contradictory record). No new wire ROUTES; the tail fetches come from the existing `evener/jobs/output` RPC (the retained JobLogReader is per pane lifetime; the hover card and transcript row do a direct fetch instead).
 - No daemon-side changes: the daemon's system-reminder baking into `item.output` stays as-is; the frontend simply stops rendering `item.output` for job_start and fetches the tail instead.
 - The hover bubble stays non-interactive.
 - No Windows work (supported platforms: Linux and Darwin only).
@@ -58,7 +58,7 @@ Jesse approved the pick: **A with NEON's live-tail previews and status strip fol
 
 - Status-toned job icon (existing `jobTone`).
 - 2-line clamp wrapped intent; fallbacks: compact handle (`Job MVM479l0rYd5`) or the command's first line.
-- Live status/time strip: `running 8m · quiet 12s` (runningForMs from the existing wire; quietness from `lastOutputAt` when >1m).
+- Live status/time strip: `running 8m · quiet 12s` (elapsed derived client-side from `startedAt`; quietness from `lastOutputAt` when >1m) — the fields come from the output read's `job` metadata (JobActivityJob projection) or the entity-view row fallback.
 - No raw command, no EntityRef ID link.
 - Click opens/focuses the log pane (existing `onSelect`).
 - [named call: investigate the description loss on refresh; if the wire genuinely drops it, fall back to the compact handle or the command's first line]
@@ -67,13 +67,16 @@ Jesse approved the pick: **A with NEON's live-tail previews and status strip fol
 
 - Full-wrapping intent (existing `CardRows` wrap:true), status/time chip.
 - Pretty-printed command via the existing `ShellCommandBlock`, line-bounded (~8 lines, no inner scrollbar — reuse the existing `--codeblock-*` host seams).
-- Live output tail: up to ~3 lines / ~512 bytes, lazily fetched via the existing `evener/jobs/output` RPC when the job is live (a direct bounded fetch, not the retained JobLogReader); the byte count + open-log affordance on the trigger (`EntityRef`'s `OpenButton` / clickable `EntityLink`) when a tail isn't available.
+- Live output tail: up to ~3 lines / ~512 bytes, lazily fetched via the existing `evener/jobs/output` RPC for BOTH running and settled jobs (Jesse's 2026-12-06 answer: "live" means "latest"; the majority of hover interactions are settled jobs) — a direct bounded fetch, not the retained JobLogReader; the byte count + open-log affordance on the trigger (`EntityRef`'s `OpenButton` / clickable `EntityLink`) only when a tail isn't available (fetch failure/pruned output); the open-log affordance stays even when a tail renders (my call: the tail is a preview, not the full read).
+- The tail + status/settlement metadata come from the same output read's `job` field (JobActivityJob projection), falling back to the entity-view row when the read doesn't succeed.
 
-### Transcript job_start row (`panes/session/transcript/ToolRow.tsx` / `ToolCallItem.tsx`)
+### Transcript backgrounded `shell` job row (`panes/session/transcript/ToolRow.tsx` / `ToolCallItem.tsx`)
 
 - Intent line + "Started at 11:59" chip + live status/elapsed.
-- Expanded body: full pretty-printed command (unbounded, wraps at pane width) + live tail visible by default (up to ~3 lines, lazily fetched via the existing `evener/jobs/output` RPC, updating in place, freezing at settlement) + "Open log" affordance.
-- Stops rendering `item.output`'s raw narration/ID dump for job_start (the frontend fetches the tail instead).
+- The receipt's job id must be parsed from the baked footer in `item.output` (the existing parser in `appwire-client/typescript/toolEvidence.ts` detects "running in background as" but doesn't extract the id; a small extraction helper is in scope).
+- The row's disclosure chevron stays (Jesse's 2026-12-06 answer 1b; the existing ToolRow contract keeps the transcript dense); the live tail is auto-visible once the row's disclosure opens — no auto-expand of the row body.
+- Expanded body: full pretty-printed command (unbounded, wraps at pane width) + live tail (up to ~3 lines, lazily fetched via the existing `evener/jobs/output` RPC, updating in place, freezing at settlement) + "Open log" affordance (the affordance stays even when a tail renders: the tail is a preview, not the full read).
+- Stops rendering `item.output`'s raw narration/ID dump for backgrounded shell rows (the frontend fetches the tail instead; the status/settlement metadata rides the output read's `job` field, falling back to the entity-view row when the read doesn't succeed).
 - Settled: status reads "Completed in 12m" / "Command failed after 8m · exit 1".
 
 ### Job log pane (`panes/transcript/JobLog.tsx`, `transcript.module.css`)
