@@ -98,7 +98,10 @@ private struct EvidencePage: View, Equatable {
     var body: some View {
         let evidence = ToolEvidence(activity.item, cwd: cwd?.isEmpty == false ? cwd : nil)
         let summary = activity.summary ?? ToolSummary(activity.item, cwd: cwd)
-        let actions = EvidenceActions(evidence)
+        let terminalOutput: TerminalOutput? = if case .command(let command) = evidence, !command.output.text.isEmpty {
+            TerminalOutput(parsing: command.output.text)
+        } else { nil }
+        let actions = EvidenceActions(evidence, terminalOutput: terminalOutput)
         let files: [DiffFile] = if case .patch(_, let diff, _) = evidence { diff.files } else { [] }
         ScrollViewReader { reader in
             ScrollView {
@@ -115,7 +118,7 @@ private struct EvidencePage: View, Equatable {
                     if let error = activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
                         EvidenceError(text: error, parts: errorParts(evidence), scope: scope)
                     }
-                    EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files)
+                    EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files, terminalOutput: terminalOutput)
                 }
                 .padding(.horizontal, Metrics.pageMargin)
                 .padding(.top, 8)

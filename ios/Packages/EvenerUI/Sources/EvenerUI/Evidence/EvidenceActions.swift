@@ -14,7 +14,7 @@ struct EvidenceActions {
     /// send someone.
     var share: String?
 
-    init(_ evidence: ToolEvidence) {
+    init(_ evidence: ToolEvidence, terminalOutput: TerminalOutput?) {
         switch evidence {
         case .housekeeping(let fields):
             switch fields.change {
@@ -44,7 +44,7 @@ struct EvidenceActions {
             add(Self.copyContents, content)
             share = content
         case .command(let command):
-            let output = TerminalOutput(parsing: command.output.text).plainText
+            let output = terminalOutput?.plainText ?? ""
             add(LocalizedStringResource("Copy command", comment: "Menu item: copies the command a tool call ran."), command.command)
             add(LocalizedStringResource("Copy output", comment: "Menu item: copies what a command printed."), output)
             share = output.isEmpty ? command.command : "$ \(command.command)\n\(output)"
