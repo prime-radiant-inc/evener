@@ -152,6 +152,12 @@ describe("file mention atoms", () => {
     const bounded = mount({ text: "(@old) more", skillNames: [] });
     act(() => bounded.ref.current?.insertFile(1, 5, "@docs/a.md"));
     expect(bounded.value().text).toBe("(@docs/a.md) more");
+    bounded.unmount();
+    // An enclosing single quote bounds the same way: the splice replaces the
+    // quoted query and leaves the apostrophes exactly as typed.
+    const quoted = mount({ text: "See '@\"README\"'—then compare", skillNames: [] });
+    act(() => quoted.ref.current?.insertFile(5, 14, "@README.md"));
+    expect(quoted.value().text).toBe("See '@README.md'—then compare");
   });
 
   it("restores a pill whose label a closer bounds even with prose after it", () => {

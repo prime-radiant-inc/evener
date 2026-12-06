@@ -206,6 +206,20 @@ test("dehydrated queue and recovery assembly drops file mentions too", () => {
   expect(textItem?.text).toBe("/review @cmd/main.go");
 });
 
+test("a file-only draft and its plain-text recovery assemble identical input items", () => {
+  // An unchanged resend must replay the same mutation identity, and the
+  // outbox judges that by comparing assembled input. Emitting `mentions: []`
+  // for a draft whose every mention is a file would make the file-only send
+  // differ from its own plain-text recovery, minting a fresh identity and
+  // letting a delivered message through twice.
+  const fileOnly = buildDehydratedComposerInput("see @docs/a.md", [], undefined, undefined, [
+    { kind: "file", name: "@docs/a.md", offset: 4 },
+  ]);
+  const plain = buildDehydratedComposerInput("see @docs/a.md", [], undefined, undefined, undefined);
+  expect(fileOnly).toEqual(plain);
+  expect("mentions" in (fileOnly[0] ?? {})).toBe(false);
+});
+
 // --- unified attachment input builders -------------------------------------
 // Every attachment item carries its editing marker in `metadata.marker`; a
 // dehydrated item omits the bytes and carries the client-only identity keys

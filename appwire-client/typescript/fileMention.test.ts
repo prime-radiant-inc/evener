@@ -603,6 +603,8 @@ describe("completeFileMentionAt", () => {
     expect(completeFileMentionAt("(@docs/a.md)—then compare", 1, "@docs/a.md")).toBe(true);
     expect(completeFileMentionAt("@docs/a.md}—then", 0, "@docs/a.md")).toBe(true);
     expect(completeFileMentionAt("@docs/a.md).txt", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("'@docs/a.md'—then", 1, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md's notes", 0, "@docs/a.md")).toBe(true);
     expect(completeFileMentionAt("@docs/a.md. then", 0, "@docs/a.md")).toBe(true);
     expect(completeFileMentionAt("@docs/a.md.—then", 0, "@docs/a.md")).toBe(false);
     expect(completeFileMentionAt("@docs/a.md.bak", 0, "@docs/a.md")).toBe(false);

@@ -142,19 +142,20 @@ function assembleInput(
   dehydrated: boolean,
 ): InputItem[] {
   const input: InputItem[] = [];
-  if (text.trim())
+  if (text.trim()) {
+    // The wire's server side validates mention kinds as skill or command
+    // only, so a file mention (editing-layer identity) never rides a text
+    // item off the client. Filter before deciding whether the field exists:
+    // emitting `mentions: []` for a file-only draft would make its input
+    // differ from the plain-text recovery of the same text, and the outbox
+    // would mint a fresh mutation identity for the unchanged resend.
+    const wireMentions = mentions?.filter((item) => item.kind !== "file");
     input.push({
       type: "text",
       text,
-      // The wire's server side validates mention kinds as skill or command
-      // only, so a file mention (editing-layer identity) never rides a text
-      // item off the client.
-      ...(mentions?.length
-        ? {
-            mentions: mentions.filter((item) => item.kind !== "file").map((item) => ({ ...item })),
-          }
-        : {}),
+      ...(wireMentions?.length ? { mentions: wireMentions.map((item) => ({ ...item })) } : {}),
     });
+  }
   for (const attachment of attachments ?? []) {
     input.push(buildAttachmentItem(attachment, dehydrated));
   }

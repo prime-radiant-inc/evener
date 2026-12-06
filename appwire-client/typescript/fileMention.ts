@@ -18,7 +18,7 @@ const VALID_AT_BOUNDARY_RE = /^[\s([{<"'`]$/u;
 const PUNCTUATION_OR_SPACE_HEAD_RE = /^(?:[\s.,;:!?)\]}'"])/u;
 const UNQUOTED_STOP_RE = /[\s",;:!?]/u;
 const UNQUOTED_TRAILING_PUNCT_RE = /[.,;:!?)}'"]/u;
-const UNQUOTED_ENCLOSING_CLOSER_RE = /^[)}\]]$/u;
+const UNQUOTED_ENCLOSING_CLOSER_RE = /^[)}\]']$/u;
 
 export interface FileMentionToken {
   start: number;
@@ -215,15 +215,17 @@ export function isFileMentionSuffixBoundary(character: string): boolean {
  * the path (the token parser's stop and trailing-punctuation rules, applied
  * from the label's end). A quoted label is bounded by its closing quote, so
  * nothing after it can extend the mention. An enclosing closer directly
- * after a bracket-free label bounds it, so a pick inside prose like
- * `(@pick)—then` stays byte-identical to the plain splice; every other
- * character answers the parser's own scan, so a sentence-ending period
- * bounds via the trailing strip while a typed extension like `.bak` extends
- * the reading and must separate. A label carrying its own open brackets
- * keeps the parser's bracket grammar instead, where a `]` that closes one
- * belongs to the label. Locality matters: delegating to the whole-text token
- * scan would let an earlier abandoned `@"` query swallow the check and drive
- * a separator into a whole chip on every edit. */
+ * after a bracket-free label bounds it - the closers, and an apostrophe
+ * whether it closes a quoted mention (`'@pick'—text`) or a possessive
+ * (`@pick's notes`) - so a pick inside that prose stays byte-identical to
+ * the plain splice; every other character answers the parser's own scan, so
+ * a sentence-ending period bounds via the trailing strip while a typed
+ * extension like `.bak` extends the reading and must separate. A label
+ * carrying its own open brackets keeps the parser's bracket grammar
+ * instead, where a `]` that closes one belongs to the label. Locality
+ * matters: delegating to the whole-text token scan would let an earlier
+ * abandoned `@"` query swallow the check and drive a separator into a whole
+ * chip on every edit. */
 export function completeFileMentionAt(text: string, offset: number, label: string): boolean {
   if (offset < 0 || !text.startsWith(label, offset)) return false;
   if (offset > 0 && !isValidFileMentionBoundary(text.charAt(offset - 1))) return false;
