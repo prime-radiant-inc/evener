@@ -193,6 +193,19 @@ test("input assembly never carries file mentions to the wire", () => {
   expect(input[0]?.text).toBe(text);
 });
 
+test("dehydrated queue and recovery assembly drops file mentions too", () => {
+  // The queue mutation and recovery records ride buildDehydratedComposerInput;
+  // the same choke point must keep editing-only file identity out of them.
+  const mentions: ComposerMention[] = [
+    { kind: "command", name: "review", offset: 0 },
+    { kind: "file", name: "@cmd/main.go", offset: 8 },
+  ];
+  const input = buildDehydratedComposerInput("/review @cmd/main.go", [], [], ["review"], mentions);
+  const textItem = input.find((item) => item.type === "text");
+  expect(textItem?.mentions).toEqual([{ kind: "command", name: "review", offset: 0 }]);
+  expect(textItem?.text).toBe("/review @cmd/main.go");
+});
+
 // --- unified attachment input builders -------------------------------------
 // Every attachment item carries its editing marker in `metadata.marker`; a
 // dehydrated item omits the bytes and carries the client-only identity keys
