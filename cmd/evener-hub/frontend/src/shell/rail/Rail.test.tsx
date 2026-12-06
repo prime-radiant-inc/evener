@@ -37,8 +37,13 @@ import {
 } from "../../stores/archivedList";
 import { setCacheChannelFactoryForTests } from "../../stores/cacheLifetime";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { selectSessionArchived } from "../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { resetOutlineTranscriptSyncForTests, setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
+import {
+  resetOutlineTranscriptSyncForTests,
+  setOutlineArchivedReader,
+  setTranscriptCachePortForTests,
+} from "../../stores/outlineTranscriptSync";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
@@ -4682,6 +4687,50 @@ describe("archived rows come from evener/archived/list", () => {
     expect(seen).toHaveLength(1);
   });
 
+  test("unarchiving an unpinned session beyond the loaded Recent page resolves location and clears cache archive flag", async () => {
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    setOutlineArchivedReader((r) =>
+      selectSessionArchived(r, navigationStore.getState(), archivedListStore.getState().lists),
+    );
+    const ref = "local:deep_unarchived";
+    const client = new FakeClient("ready");
+    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    connectionStore.getState().connect(client);
+    installState([archivedCatalog(1), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+    installList([summary({ ref, session_id: "deep_unarchived", title: "Deep Run", archived: true })], 1);
+    const settled = locationResource(ref, "p", "recent", false);
+    const lookupLocation = vi.fn(async () => {
+      act(() => {
+        navigationStore.setState((state) => ({
+          resources: new Map([...state.resources, [keyID(settled.key), settled]]),
+        }));
+      });
+      return settled;
+    });
+    navigationStore.setState({
+      lookupLocation,
+      applyNavigationMutation: vi.fn(async () => {
+        act(() => {
+          archivedListStore.setState({
+            lists: {
+              [archivedListKey("projects", "p")]: { rows: [], total: 0, loaded: true, loading: false, error: null },
+            },
+          });
+        });
+      }),
+    });
+    render(<Rail />, client);
+
+    const archived = sectionRoot(/Archived sessions/);
+    fireEvent.click(within(archived).getByRole("button", { name: /Archived sessions/ }));
+    fireEvent.click(within(archived).getByText("Proj"));
+    fireEvent.click(screen.getByRole("button", { name: /actions for deep run/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unarchive" }));
+    await waitFor(() => expect(lookupLocation).toHaveBeenCalledWith(ref));
+    await waitFor(() => expect(port.calls).toContainEqual({ refs: [ref, "deep_unarchived"], archived: false }));
+  });
+
   test("a list whose total still disagrees with the navigation count is not refetched again", async () => {
     const client = new FakeClient("ready");
     const seen: unknown[] = [];
@@ -4782,6 +4831,7 @@ describe("archived rows come from evener/archived/list", () => {
     render(<Rail />, client);
     fireEvent.click(sectionDisclosure(/Archived sessions/));
     const archived = sectionRoot(/Archived sessions/);
+    fireEvent.click(within(archived).getByRole("button", { name: /Archived sessions/ }));
     fireEvent.click(within(archived).getByText("Proj"));
     fireEvent.click(within(archived).getByText(/1 older/));
     await waitFor(() => expect(seen.some((params) => params.cursor === "cursor-1")).toBe(true));
