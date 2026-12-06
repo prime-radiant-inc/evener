@@ -84,7 +84,7 @@ jobs:
           test "$(xcodebuild -version | awk '/^Xcode / { print $2 }')" = "$XCODE_VERSION"
       - uses: ./.github/actions/ios-swift-project
       - name: Set up Ruby and cached gems
-        uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1
+        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
           ruby-version: ${{ env.RUBY_VERSION }}
           bundler: "2.7.2"
@@ -322,7 +322,7 @@ jobs:
       - name: Check out verification lane
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Ruby and cached gems
-        uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1
+        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
           ruby-version: ${{ env.RUBY_VERSION }}
           bundler: "2.7.2"

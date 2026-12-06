@@ -57,7 +57,7 @@ jobs:
       - name: Select the distribution toolchain
         run: sudo xcode-select --switch /Applications/Xcode_27.2.app
       - uses: ./.github/actions/ios-swift-project
-      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
           ruby-version: "3.3.6"
           bundler: "2.7.2"
