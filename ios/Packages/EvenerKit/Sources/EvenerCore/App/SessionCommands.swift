@@ -148,12 +148,15 @@ extension SessionScope {
     }
 
     /// Resumes a saved foreign harness: the person's own explicit Resume,
-    /// never part of a send. The draft stays unsent; Send takes messages
-    /// again once the resumed read clears the reconnect fence.
+    /// never part of a send. It sends nothing — the draft waits, and the
+    /// messages that never left the phone are held for their own explicit
+    /// Send now, so nothing rides into the resumed harness unbidden. A row
+    /// that already went out keeps its receipt reconciliation.
     public func resumeHarness() async throws {
         guard context.session.isConnected, let model = thread.model, model.needsHarnessReconnect else {
             throw ComposerSubmitError.unavailable
         }
+        try context.mutations.store.cancelUnattempted(ref)
         _ = try await context.session.call(.threadResume, ThreadResumeParams(ref: ref))
         thread.requestRead()
     }

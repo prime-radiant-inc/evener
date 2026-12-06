@@ -146,6 +146,111 @@ struct SessionCommandsTests {
         await wire.close()
     }
 
+    /// The outbox row a Send leaves when the wire cannot dispatch it: the
+    /// store's own durable write, still never attempted.
+    private func waitingRow(_ hub: HubScope, ref: String, threadId: String, text: String) throws -> MutationRecord {
+        let input = [InputItem(type: InputItemTypeValue.text, text: text)]
+        return try hub.mutations.store.enqueue(MutationIntent(
+            targetRef: ref,
+            threadId: threadId,
+            payload: .start(TurnStartParams(ref: ref, input: input)),
+            displayInput: input,
+            composerText: text))
+    }
+
+    @Test func resumingAHarnessHoldsItsWaitingRowsForAnExplicitSendNow() async throws {
+        let ref = "builder:session"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.evener.harness = "codex"
+        history.thread.evener.resumeRequired = true
+        var resumed = history
+        resumed.thread.evener.resumeRequired = false
+        let wire = try BoardHarness(results: [
+            "thread/resume": String(decoding: try JSONEncoder().encode(ThreadResumeResponse(thread: resumed.thread)), as: UTF8.self),
+        ])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        let scope = handle.scope
+        wire.reply(await wire.next("evener/thread/history/read"), history)
+        try await settled("the harness waits for a reconnect") { scope.thread.model?.needsHarnessReconnect == true }
+        let waiting = try waitingRow(hub, ref: ref, threadId: history.thread.id, text: "the queued thought")
+
+        // The person's own Resume reconnects the harness and sends nothing.
+        try await scope.resumeHarness()
+        wire.reply(await wire.next("evener/thread/history/read"), resumed)
+        try await settled("the resumed read clears the fence") { scope.thread.model?.needsHarnessReconnect == false }
+
+        // The scan production runs on its interval after the resume: it
+        // settles the target by the resumed read, opens it, and dispatches
+        // whatever the store still hands it.
+        let scanning = Task { await hub.mutations.scan() }
+        wire.reply(await wire.next("evener/thread/history/read"), resumed)
+        _ = await settled { hub.mutations.store.outbox(waiting.clientMutationId)?.attempted == true }
+        let frames = await wire.sentBeforeProbe()
+        // The row is held for its own Send now, and nothing fired for it.
+        #expect(hub.mutations.store.outbox(waiting.clientMutationId)?.state == .canceled)
+        #expect(scope.composer.heldByStop.map(\.clientMutationId) == [waiting.clientMutationId])
+        #expect(!frames.contains { $0.method == "turn/start" || $0.method == "turn/queue" })
+        // A run without the hold would leave its dispatched row stuck on the
+        // unanswered wire; settle it so the scan can end.
+        if let fired = frames.first(where: { $0.method == "turn/start" }) {
+            wire.reply(fired, TurnStartResponse(receipt: receipt(waiting.clientMutationId)))
+        }
+        await scanning.value
+
+        // The person's explicit Send now sends exactly that row, under the
+        // key it was written with.
+        let released = try scope.composer.sendHeld(waiting.clientMutationId)
+        #expect(released)
+        if released {
+            let fired = try #require(await wire.next("turn/start"))
+            #expect(try fired.params(as: TurnStartParams.self).clientMutationId == waiting.clientMutationId)
+            wire.reply(fired, TurnStartResponse(receipt: receipt(waiting.clientMutationId)))
+            try await settled("the sent row settles") { hub.mutations.store.outbox(waiting.clientMutationId) == nil }
+        }
+        await wire.close()
+    }
+
+    @Test func resumingAHarnessHoldsOnlyRowsThatNeverLeftThePhone() async throws {
+        let ref = "builder:session"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.evener.harness = "codex"
+        history.thread.evener.resumeRequired = true
+        var resumed = history
+        resumed.thread.evener.resumeRequired = false
+        let wire = try BoardHarness(results: [
+            "thread/resume": String(decoding: try JSONEncoder().encode(ThreadResumeResponse(thread: resumed.thread)), as: UTF8.self),
+        ])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        let scope = handle.scope
+        wire.reply(await wire.next("evener/thread/history/read"), history)
+        try await settled("the harness waits for a reconnect") { scope.thread.model?.needsHarnessReconnect == true }
+        let waiting = try waitingRow(hub, ref: ref, threadId: history.thread.id, text: "never left the phone")
+        let attempted = try waitingRow(hub, ref: ref, threadId: history.thread.id, text: "already on its way")
+        // The dispatcher's own durable write before the wire call: the row
+        // went out and its receipts must keep reconciling it.
+        #expect(try hub.mutations.store.markAttempted(attempted.clientMutationId))
+
+        try await scope.resumeHarness()
+        wire.reply(await wire.next("evener/thread/history/read"), resumed)
+
+        #expect(hub.mutations.store.outbox(waiting.clientMutationId)?.state == .canceled)
+        #expect(hub.mutations.store.outbox(attempted.clientMutationId)?.state == .submitting)
+        #expect(scope.composer.heldByStop.map(\.clientMutationId) == [waiting.clientMutationId])
+        await wire.close()
+    }
+
     @Test func submittingTypedControlsChangesTheSessionWithoutRecordingChatMessages() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))
