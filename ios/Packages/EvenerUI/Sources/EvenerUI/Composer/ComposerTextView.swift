@@ -49,22 +49,27 @@ struct ComposerTextView: UIViewRepresentable {
         coordinator.updating = true
         defer { coordinator.updating = false }
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
-        view.font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        if view.font != font, view.markedTextRange == nil { view.font = font }
         view.enterToSend = enterToSend
-        view.isEditable = context.environment.isEnabled
+        if view.isEditable != context.environment.isEnabled { view.isEditable = context.environment.isEnabled }
         view.send = send
         view.steer = steer
         if view.markedTextRange == nil {
             let text = text()
-            if coordinator.lastModelText != text {
+            let replaced = coordinator.lastModelText != text
+            if replaced {
                 if view.text != text { view.text = text }
                 coordinator.lastModelText = text
             }
-            view.updatePills(mentions: mentions(), attachmentRanges: view.text == text ? attachmentRanges() : [])
+            view.updatePills(mentions: mentions(), attachmentRanges: view.text == text ? attachmentRanges() : [], repaint: replaced)
             if view.text == text, let selection, case .selection(let range) = selection.indices,
                range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex {
                 let desired = view.snappingSelection(NSRange(range, in: text))
-                if view.selectedRange != desired { view.selectedRange = desired }
+                if replaced || coordinator.lastMirroredSelection != desired {
+                    coordinator.lastMirroredSelection = desired
+                    if view.selectedRange != desired { view.selectedRange = desired }
+                }
             }
         }
         let shouldFocus = focused.wrappedValue && view.isEditable
@@ -83,6 +88,7 @@ struct ComposerTextView: UIViewRepresentable {
         var updating = false
         // An unchanged binding does not replace UIKit's uncommitted text.
         var lastModelText: String?
+        var lastMirroredSelection: NSRange?
         private var pendingEdit: (result: String, range: NSRange)?
         init(_ field: ComposerTextView) { self.field = field }
 
@@ -107,13 +113,15 @@ struct ComposerTextView: UIViewRepresentable {
                 lastModelText = field.text()
             }
             if let input = view as? Input {
+                let nativeSelection = view.selectedRange
                 updating = true
                 input.updatePills(mentions: field.mentions(), attachmentRanges: field.attachmentRanges())
-                let snapped = input.snappingSelection(view.selectedRange)
+                let snapped = input.snappingSelection(nativeSelection)
                 if snapped != view.selectedRange { view.selectedRange = snapped }
                 updating = false
             }
             guard let range = Range(view.selectedRange, in: field.text()) else { return }
+            lastMirroredSelection = view.selectedRange
             field.selection = TextSelection(range: range)
         }
         func textViewDidBeginEditing(_ view: UITextView) { field.focused.wrappedValue = true }
@@ -126,27 +134,26 @@ struct ComposerTextView: UIViewRepresentable {
         var steer: (() -> Void)?
         fileprivate var pillStorage: NSTextStorage?
         private var atomicPills: [NSRange] = []
-        private var paintedText: String?
+        private var paintedPills: [NSRange] = []
 
-        func updatePills(mentions: [InputMention], attachmentRanges: [NSRange]) {
+        func updatePills(mentions: [InputMention], attachmentRanges: [NSRange], repaint: Bool = false) {
             guard let layout = layoutManager as? ComposerPillLayout else { return }
             let draft = text ?? ""
             atomicPills = mentions.compactMap { $0.range(in: draft).map { NSRange($0, in: draft) } } + attachmentRanges
             let files = draft.matches(of: #/(?:^|[\s(\[{"<'])(@(?:"(?:[^"\\\r\n]|\\.)+"|[^\s@"(),;!?\[\]{}]+))/#)
                 .map { $0.1.startIndex..<$0.1.endIndex }
-            let pills = atomicPills + files.map { NSRange($0, in: draft) }
-            if pills != layout.pills || paintedText != draft {
+            if repaint || atomicPills != paintedPills {
                 let ink = UIColor(Theme.ink)
                 let accent = UIColor(Theme.accentInk)
                 textStorage.beginEditing()
                 textStorage.addAttribute(.foregroundColor, value: ink, range: NSRange(location: 0, length: textStorage.length))
-                for pill in pills where NSMaxRange(pill) <= textStorage.length {
+                for pill in atomicPills where NSMaxRange(pill) <= textStorage.length {
                     textStorage.addAttribute(.foregroundColor, value: accent, range: pill)
                 }
                 textStorage.endEditing()
-                layout.pills = pills
-                paintedText = draft
+                paintedPills = atomicPills
             }
+            layout.pills = atomicPills + files.map { NSRange($0, in: draft) }
         }
 
         func snappingSelection(_ selection: NSRange) -> NSRange {
