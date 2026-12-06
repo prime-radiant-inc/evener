@@ -26,13 +26,13 @@ struct LaunchOptionsView: View {
                 if let harnessError { Text(verbatim: harnessError).foregroundStyle(Theme.inkSecondary) }
                 // Manager is a native launch option: the hub refuses it on
                 // an installed harness, so the control is not offered there.
-                if launch.usesEvenerHarness {
+                if !launch.knownForeignHarness {
                     Toggle("Start as Manager", isOn: Binding(get: { launch.manager }, set: launch.setManager))
                         .tint(Theme.accentFill)
                         .accessibilityIdentifier("newSession.manager")
                 }
             } header: { Text("Agent") } footer: {
-                if launch.usesEvenerHarness { Text("A Manager can coordinate other sessions reachable from this hub.") }
+                if !launch.knownForeignHarness { Text("A Manager can coordinate other sessions reachable from this hub.") }
             }
             if launch.usesEvenerHarness {
                 Section {

@@ -129,6 +129,14 @@ public final class LaunchStore {
     public var usesEvenerHarness: Bool {
         harness.isEmpty || harness == "evener" || harnesses.contains { $0.id == harness && $0.kind == "evener" }
     }
+    /// A harness the loaded descriptor list identifies as foreign — an
+    /// installed ACP harness. The native-option rules key on this, never on
+    /// "not known native": before the list loads, a restored draft's harness
+    /// id classifies nothing, so its saved native choices still start (the
+    /// hub is the authority on what a foreign start may carry).
+    public var knownForeignHarness: Bool {
+        harnesses.contains { $0.id == harness && $0.kind != "evener" }
+    }
     public var acceptsFiles: Bool {
         session.features.fileInput && harnesses.contains { $0.id == (harness.isEmpty ? "evener" : harness) && $0.fileInput }
     }
@@ -138,7 +146,7 @@ public final class LaunchStore {
     /// offers (the rule keys on the harness identity, as the phone's does).
     public var attachmentsUnsupported: Bool {
         (!acceptsFiles && stagedAttachments.contains { $0.kind == .file })
-            || (!usesEvenerHarness && !stagedAttachments.isEmpty)
+            || (knownForeignHarness && !stagedAttachments.isEmpty)
     }
     /// A confinement the draft remembers that the chosen installed harness
     /// cannot honor: a real sandbox choice, not the no-sandbox "off". The
@@ -146,7 +154,7 @@ public final class LaunchStore {
     /// would start unrestricted without anyone choosing that; instead Start
     /// holds until the Access choice is cleared.
     public var heldHarnessConfinement: AccessMode? {
-        guard !usesEvenerHarness, let mode = accessMode else { return nil }
+        guard knownForeignHarness, let mode = accessMode else { return nil }
         let value = mode.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return value.isEmpty || value == "off" ? nil : mode
     }
@@ -411,7 +419,7 @@ public final class LaunchStore {
             cwd: cwd,
             hasFirstMessage: hasFirstMessage,
             reach: hostReach,
-            unconfirmedModel: usesEvenerHarness && modelsFailed ? model : nil,
+            unconfirmedModel: !knownForeignHarness && modelsFailed ? model : nil,
             startMayRepeat: startMayRepeat,
             acpConfinement: heldHarnessConfinement
         ))
@@ -421,7 +429,7 @@ public final class LaunchStore {
     /// (`start()` refuses before then). Until that list loads, or fails and
     /// says so, Start waits for it.
     private var awaitingModelList: Bool {
-        usesEvenerHarness && model != nil && loadedContext != currentPlace && !modelsFailed
+        !knownForeignHarness && model != nil && loadedContext != currentPlace && !modelsFailed
     }
 
     private var hasFirstMessage: Bool { !trimmed(prompt).isEmpty || !stagedAttachments.isEmpty || !selections.isEmpty }
@@ -1077,13 +1085,13 @@ public final class LaunchStore {
         let generation = connection
         guard isReady, !retired, !submitting, !startMayRepeat, !movingHost, !refreshingModels,
               !trimmed(cwd).isEmpty, hasFirstMessage, storageLoaded, !attachmentsUnsupported, preparingAttachments == 0,
-              heldHarnessConfinement == nil, model == nil || !usesEvenerHarness || loadedContext == currentPlace
+              heldHarnessConfinement == nil, model == nil || knownForeignHarness || loadedContext == currentPlace
         else { return .blocked }
         // The hub refuses a foreign harness start that carries any native
         // launch option (prepareLocalSpawn), so an installed harness starts
         // with only the host, harness, project and prompt: a draft that
         // still remembers native choices sends none of them.
-        let acpHarness = !usesEvenerHarness
+        let acpHarness = knownForeignHarness
         let setup = startedSetup()
         let reasoningEffort = model?.reasoningEffortLevels.contains(reasoning) == true ? reasoning : ""
         var params = ThreadStartParams(

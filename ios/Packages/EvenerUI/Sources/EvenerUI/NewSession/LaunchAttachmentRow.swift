@@ -9,7 +9,7 @@ struct LaunchAttachmentRow: View {
     var body: some View {
         HStack {
             AddMenu(count: launch.stagedAttachments.count, acceptsFiles: launch.acceptsFiles,
-                    acceptsAttachments: launch.usesEvenerHarness,
+                    acceptsAttachments: !launch.knownForeignHarness,
                     preparing: launch.preparingAttachments, stage: stage,
                     pasteText: { launch.setPrompt(launch.prompt + $0) })
             Text("Attach to first message")
@@ -30,7 +30,7 @@ struct LaunchAttachmentRow: View {
             }
         }
         if launch.attachmentsUnsupported {
-            if launch.usesEvenerHarness {
+            if !launch.knownForeignHarness {
                 Text("This host and harness must support files to start with these attachments.")
             } else {
                 // An installed harness takes text only, whatever its

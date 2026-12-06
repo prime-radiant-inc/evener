@@ -139,9 +139,16 @@ struct AcpStartTests {
         ), forKey: LaunchStore.draftKey(hubID: hub.session.hub.id))
         await hub.connect()
         let store = makeStore(hub, persistence: persistence)
+        // The sheet loads the harness list when it opens; the restored
+        // draft's hold keys on the descriptor that names this harness
+        // installed, so the test loads it the way the sheet does.
+        let load = Task { try await store.loadHarnesses() }
+        await hub.answer("evener/harnesses/list", #"{"data":[{"id":"codex","kind":"acp","fileInput":true}]}"#)
+        try await load.value
         #expect(store.harness == "codex")
         #expect(store.manager)
         #expect(!store.usesEvenerHarness)
+        #expect(store.knownForeignHarness)
         // The remembered confinement holds Start explained, as a fresh
         // choice does.
         #expect(store.heldHarnessConfinement == .readOnly)

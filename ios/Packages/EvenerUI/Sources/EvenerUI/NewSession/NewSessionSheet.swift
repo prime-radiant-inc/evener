@@ -445,7 +445,7 @@ private struct AgentSection: View {
         Section {
             // The model is a native launch option; an installed harness
             // brings its own, and the hub refuses a chosen one there.
-            if launch.usesEvenerHarness {
+            if !launch.knownForeignHarness {
                 NavigationLink {
                     ModelPicker(launch: launch)
                         .onAppear(perform: openingPicker)
@@ -465,7 +465,7 @@ private struct AgentSection: View {
             // The Access row stays for an installed harness while a
             // confinement is held, so the remembered choice stays visible
             // and can be cleared; nothing else about access applies there.
-            if launch.usesEvenerHarness || launch.heldHarnessConfinement != nil {
+            if !launch.knownForeignHarness || launch.heldHarnessConfinement != nil {
                 NavigationLink {
                     AccessPicker(launch: launch)
                         .onAppear(perform: openingPicker)
