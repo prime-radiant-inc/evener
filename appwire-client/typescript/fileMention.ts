@@ -200,6 +200,13 @@ export function isValidFileMentionBoundary(character: string): boolean {
   return VALID_AT_BOUNDARY_RE.test(character);
 }
 
+/** Whether a character directly after a committed mention bounds it, so no
+ * separator is needed: the splice's own trailing-space rule, which skips the
+ * space before whitespace or closing punctuation. */
+export function isFileMentionSuffixBoundary(character: string): boolean {
+  return PUNCTUATION_OR_SPACE_HEAD_RE.test(character);
+}
+
 /** Whether `label` at `offset` still reads as one whole mention, judged
  * locally on the mention's own span so surrounding prose cannot derail the
  * answer: the label must match, the preceding character (if any) must be a

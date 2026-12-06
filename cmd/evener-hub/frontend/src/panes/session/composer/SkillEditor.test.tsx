@@ -103,10 +103,14 @@ describe("file mention atoms", () => {
     expect(prefixJoined.value().text).toBe("x @docs/a.md rest");
   });
 
-  it("keeps a quoted mention whole beside any following text", () => {
-    const result = mount({ text: '@"my file.txt"x rest', skillNames: [] });
-    act(() => result.ref.current?.insertFile(0, 14, '@"my file.txt"'));
-    expect(result.value().text).toBe('@"my file.txt"x rest');
+  it("gives a quoted mention the splice's trailing space, or none before punctuation", () => {
+    const joined = mount({ text: '@"my file.txt"x rest', skillNames: [] });
+    act(() => joined.ref.current?.insertFile(0, 14, '@"my file.txt"'));
+    expect(joined.value().text).toBe('@"my file.txt" x rest');
+    joined.unmount();
+    const bounded = mount({ text: '@"my file.txt", rest', skillNames: [] });
+    act(() => bounded.ref.current?.insertFile(0, 14, '@"my file.txt"'));
+    expect(bounded.value().text).toBe('@"my file.txt", rest');
   });
 
   it("does not separate a chip an earlier unclosed quoted query precedes", () => {

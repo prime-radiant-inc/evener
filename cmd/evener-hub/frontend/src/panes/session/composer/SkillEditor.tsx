@@ -1,6 +1,7 @@
 import {
   adoptedMarkerRanges,
   completeFileMentionAt,
+  isFileMentionSuffixBoundary,
   isValidFileMentionBoundary,
   validMarkerRanges,
 } from "@evener/appwire-client";
@@ -318,15 +319,18 @@ function insertAtom(
   const from = textOffsetToDocumentPosition(doc, start);
   const to = textOffsetToDocumentPosition(doc, end, 1);
   const suffix = doc.textBetween(to, doc.content.size);
-  // Ask the parser's own rule whether the label already reads as a whole
-  // mention with nothing added - punctuation that bounds it needs no
-  // separator (`/review,`, `@docs/a.md. `, a dot before a non-token character).
-  // Only text that would join the label (or an empty suffix) gets a space.
-  const complete =
-    kind === "file"
-      ? completeFileMentionAt(`${name}${suffix}`, 0, name)
-      : completeSkillReferenceAt(`/${name}${suffix}`, 0, [name]) === name;
-  const separator = suffix !== "" && complete ? "" : " ";
+  // Ask the mention's own rules whether the label already reads as whole with
+  // nothing added - punctuation that bounds it needs no separator
+  // (`/review,`, `@docs/a.md. `, a dot before a non-token character). A file
+  // insert uses the splice's own trailing-space rule, so the serialized text
+  // stays byte-identical to what spliceFileMention would have produced; only
+  // text that would join the label (or an empty suffix) gets a space.
+  const bounded =
+    suffix !== "" &&
+    (kind === "file"
+      ? isFileMentionSuffixBoundary(suffix.charAt(0))
+      : completeSkillReferenceAt(`/${name}${suffix}`, 0, [name]) === name);
+  const separator = bounded ? "" : " ";
   const content = [skillSchema.nodes[kind].create({ name })];
   if (separator) content.push(skillSchema.text(separator));
   const inserted = content.reduce((size, node) => size + node.nodeSize, 0);

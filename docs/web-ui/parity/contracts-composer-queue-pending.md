@@ -139,9 +139,10 @@ except where a line says so itself.
   while punctuation that already bounds the mention is left as typed.
 - File mention identity is editing-layer only. Structured drafts persist it
   (a reload restores the pill), while wire input, server queue state and
-  dehydrated recovery records never carry it, so a queued or recovered message
-  restores its mention as ordinary text. Submitting sends the mention text
-  with no file mention metadata.
+  dehydrated recovery records never carry it, so a queued message, a recovered
+  composition, or an attachment-batch restore puts the mention back as
+  ordinary text. Submitting sends the mention text with no file mention
+  metadata.
 - Backspace/Delete remove an atom in one step. Undo/redo restore its kind and
   canonical name. IME composition refuses completion without dismissing the menu.
 - Command atoms submit `{type: "command", name}` with empty arguments, while
