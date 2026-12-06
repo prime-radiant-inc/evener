@@ -330,27 +330,6 @@ private struct DraftField: View {
 
     var body: some View {
         CompletionStrip(target: .session(scope), selection: $selection, focused: focused.wrappedValue, problem: $problem, command: $command)
-        ZStack(alignment: .topLeading) {
-            if composer.draft.text.isEmpty {
-                ComposerWords.placeholder(decision)
-                    .foregroundStyle(.placeholder)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onTapGesture { focused.wrappedValue = true }
-                    .accessibilityHidden(true)
-            }
-            editor
-        }
-        .shortcutCommands([.composer: { focused.wrappedValue = true }])
-        .focusedValue(\.evenerDraftHasText, !composer.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .onChange(of: quoteFocus) {
-            selection = TextSelection(insertionPoint: composer.draft.text.endIndex)
-            focused.wrappedValue = true
-            problem = nil
-        }
-        .sheet(item: $command) { SessionCommandSheet(command: $0, scope: scope) }
-    }
-
-    private var editor: some View {
         ComposerTextView(
             text: Binding(
                 get: { composer.draft.text },
@@ -368,7 +347,21 @@ private struct DraftField: View {
             selection: $selection, focused: focused, lines: mostLines, enterToSend: app.settings.enterToSend,
             send: { if sends { send() } },
             steer: { if steers { ComposerSubmission(problem: $problem).run { try composer.steer() } } })
+        .overlay(alignment: .topLeading) {
+            if composer.draft.text.isEmpty {
+                ComposerWords.placeholder(decision).foregroundStyle(.placeholder)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .shortcutCommands([.composer: { focused.wrappedValue = true }])
+        .focusedValue(\.evenerDraftHasText, !composer.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .onChange(of: quoteFocus) {
+            selection = TextSelection(insertionPoint: composer.draft.text.endIndex)
+            focused.wrappedValue = true
+            problem = nil
+        }
         .accessibilityLabel(ComposerWords.placeholder(decision))
+        .sheet(item: $command) { SessionCommandSheet(command: $0, scope: scope) }
     }
 
     /// The capsule grows to this many lines and then scrolls: fewer where

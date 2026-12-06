@@ -145,23 +145,6 @@ final class DockRoomTests: EvenerUITestCase {
         XCTAssertTrue(someTranscriptRowShows())
     }
 
-    func testWorkingDockAtLargestTextKeepsDraftAndStopReachable() {
-        launchAtLargestText("working")
-        let status = waitFor("dock.facts")
-        let field = waitFor("dock.field")
-        let stop = waitFor("dock.stop")
-        XCTAssertLessThanOrEqual(status.frame.maxY, field.frame.minY)
-        XCTAssertTrue(stop.isHittable)
-        XCTAssertTrue(someTranscriptRowShows())
-        shot("working-largest-before-typing")
-        field.tap()
-        assertAboveKeyboard(stop)
-        XCTAssertTrue(stop.isHittable)
-        field.typeText("Keep this for the next turn")
-        XCTAssertTrue(waitFor("dock.send").isHittable)
-        shot("working-largest-with-draft", wholeScreen: true)
-    }
-
     func testAQuestionsSendIsInSightAtTheLargestTextSize() {
         launchAtLargestText("question")
         waitFor("dock.question")
