@@ -240,7 +240,8 @@ function uriListText(uriList: string): string {
 
 function createAtomView(node: ProseMirrorNode, kind: "skill" | "command" | "file", props: SkillEditorProps) {
   const dom = document.createElement("span");
-  dom.className = styles.skill ?? "";
+  const chipClass = styles.skill ?? "";
+  dom.className = kind === "file" && styles.file ? `${chipClass} ${styles.file}` : chipClass;
   if (kind === "file") dom.dataset.fileName = node.attrs.name;
   else dom.dataset[kind === "skill" ? "skillName" : "commandName"] = node.attrs.name;
   dom.dataset.testid = `composer-${kind}-chip`;

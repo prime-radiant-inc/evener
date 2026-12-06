@@ -35,6 +35,14 @@
   box-decoration-break: clone;
 }
 
+/* A file pill's label is a whole path and can outgrow a narrow composer, so
+ * it wraps inside the pill instead of scrolling the editor sideways; clone
+ * draws each wrapped fragment its own box. The pill stays one indivisible
+ * editor node either way. */
+.file {
+  white-space: normal;
+}
+
 .skill:global(.ProseMirror-selectednode) {
   outline: var(--focus-ring);
 }
