@@ -31,7 +31,7 @@ function collectResourceSessionRefs(state: NavigationStoreState): Set<string> {
     } else if (key.kind === "project_page") {
       const page = data as { sessions?: NavigationSessionSummary[] };
       if (page.sessions) collectRowRefs(page.sessions, refs);
-    } else if (key.kind === "section") {
+    } else if (key.kind === "section" || key.kind === "pin_section") {
       const section = data as NavigationSectionResource;
       collectRowRefs(section.sessions, refs);
     } else if (key.kind === "location") {
