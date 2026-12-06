@@ -98,7 +98,7 @@ private struct EvidencePage: View, Equatable {
     var body: some View {
         let evidence = ToolEvidence(activity.item, cwd: cwd?.isEmpty == false ? cwd : nil)
         let summary = activity.summary ?? ToolSummary(activity.item, cwd: cwd)
-        let actions = EvidenceActions(evidence)
+        let actions = EvidenceActions(evidence, item: activity.item)
         let files: [DiffFile] = if case .patch(_, let diff, _) = evidence { diff.files } else { [] }
         ScrollViewReader { reader in
             ScrollView {
