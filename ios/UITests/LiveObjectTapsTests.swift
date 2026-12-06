@@ -53,10 +53,11 @@ final class LiveObjectTapsTests: XCTestCase {
         app.launch()
         let transcript = app.descendants(matching: .any).matching(identifier: "transcript").firstMatch
         XCTAssertTrue(transcript.waitForExistence(timeout: 30))
-        let message = transcript.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS[c] %@ AND identifier IN %@", expected,
-                        ["transcript.row.user", "transcript.row.assistant"])).firstMatch
+        let message = visibleText(expected, in: transcript)
         XCTAssertFalse(isVisible(message, in: transcript))
+        let compareLatest = liveValue("EVENER_LIVE_SEARCH_CHECK_NEIGHBORS") == "1"
+        let latestText = compareLatest ? transcript.staticTexts.allElementsBoundByIndex
+            .filter { isVisible($0, in: transcript) && $0.label.count > 35 }.suffix(5).map(\.label) : []
         app.terminate()
 
         app.launchArguments = []
@@ -82,18 +83,64 @@ final class LiveObjectTapsTests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 30))
         let tappedAt = ProcessInfo.processInfo.systemUptime
         result.tap()
+        let located = app.descendants(matching: .any).matching(identifier: "transcript.locatedHistory.latest").firstMatch
+        let unavailable = app.descendants(matching: .any).matching(identifier: "transcript.find.boardHit").firstMatch
         let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            MainActor.assumeIsolated { self.isVisible(message, in: transcript) }
+            MainActor.assumeIsolated { self.isVisible(message, in: transcript) || unavailable.exists }
         }, object: nil)
-        let outcome = XCTWaiter().wait(for: [landed], timeout: 150)
+        let checkingWindow = liveValue("EVENER_LIVE_SEARCH_CAPTURE_PRIVATE") == "1"
+        let outcome = XCTWaiter().wait(for: [landed], timeout: checkingWindow ? 25 : 150)
         let elapsed = ProcessInfo.processInfo.systemUptime - tappedAt
-        print("Indexed message visibility: \(outcome == .completed ? "reached" : "unconfirmed") after \(elapsed.formatted(.number.precision(.fractionLength(1)))) seconds")
-        XCTAssertEqual(outcome, .completed,
-                       "The exact indexed message did not become visible.")
+        let visible = outcome == .completed && isVisible(message, in: transcript)
+        if checkingWindow {
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = "Private indexed-window diagnostic"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            print("Located window visible: \(located.exists); matching AX node exists: \(message.exists); unavailable: \(unavailable.exists); seeking: \(app.descendants(matching: .any).matching(identifier: "transcript.searchHit.seeking").firstMatch.exists)")
+            if unavailable.exists, let value = unavailable.value as? String,
+               value.range(of: #"^[a-z-]+$"#, options: .regularExpression) != nil {
+                print("Indexed window diagnostic: \(value)")
+            }
+        }
+        print("Indexed message visibility: \(visible ? "reached" : "unconfirmed") after \(elapsed.formatted(.number.precision(.fractionLength(1)))) seconds")
+        XCTAssertTrue(visible, "The exact indexed message did not become visible.")
+        if compareLatest {
+            guard let earlier = liveValue("EVENER_LIVE_SEARCH_EARLIER"), !earlier.isEmpty
+            else { throw XCTSkip("Provide an adjacent recorded excerpt to check paging.") }
+            XCTAssertTrue(located.exists)
+            let neighbor = visibleText(earlier, in: transcript)
+            XCTAssertFalse(isVisible(neighbor, in: transcript))
+            let older = app.descendants(matching: .any).matching(identifier: "transcript.locatedHistory.earlier").firstMatch
+            XCTAssertTrue(older.exists && older.isEnabled)
+            older.tap()
+            for _ in 0..<8 where !isVisible(neighbor, in: transcript) { transcript.swipeDown() }
+            XCTAssertTrue(isVisible(neighbor, in: transcript), "Earlier did not reveal the verified adjacent page.")
+            let latest = app.descendants(matching: .any).matching(identifier: "transcript.locatedHistory.latest").firstMatch
+            XCTAssertTrue(latest.exists)
+            latest.tap()
+            XCTAssertFalse(located.exists)
+            if !latestText.isEmpty {
+                let original = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    MainActor.assumeIsolated {
+                        latestText.contains { self.isVisible(self.visibleText($0, in: transcript), in: transcript) }
+                    }
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter().wait(for: [original], timeout: 20), .completed)
+            }
+        }
+    }
+
+    private func visibleText(_ phrase: String, in transcript: XCUIElement) -> XCUIElement {
+        transcript.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS[c] %@ AND (elementType == %d OR identifier IN %@)",
+            phrase, XCUIElement.ElementType.staticText.rawValue,
+            ["transcript.row.user", "transcript.row.assistant"]
+        )).firstMatch
     }
 
     private func isVisible(_ message: XCUIElement, in transcript: XCUIElement) -> Bool {
-        guard transcript.exists, message.exists, message.isHittable else { return false }
+        guard transcript.exists, message.exists, !message.frame.isEmpty else { return false }
         return transcript.frame.contains(CGPoint(x: message.frame.midX, y: message.frame.midY))
     }
 
