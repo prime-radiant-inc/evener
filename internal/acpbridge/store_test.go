@@ -450,6 +450,12 @@ func TestSettledTurnAdvancesIndexedMetadata(t *testing.T) {
 	if err != nil || !send {
 		t.Fatalf("begin: %v %v", send, err)
 	}
+	// The first durably recorded prompt is the session's title fallback:
+	// the journal holds it the moment Begin admits the turn, so the rail and
+	// archive lists can name the thread before anything settles.
+	if meta, err := schema.LoadSessionMeta(dir, "thread"); err != nil || meta.OriginalPrompt != "hello" {
+		t.Fatalf("first prompt as title fallback: %q %v", meta.OriginalPrompt, err)
+	}
 	if err := s.Append(r.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("final text"))); err != nil {
 		t.Fatal(err)
 	}
@@ -485,6 +491,10 @@ func TestSettledTurnAdvancesIndexedMetadata(t *testing.T) {
 	}
 	if meta.TurnCount != 2 || meta.AcceptedInputTurns != 2 || !meta.UpdatedAt.After(settledAt) {
 		t.Fatalf("indexed metadata after recovery: count=%d inputs=%d updated=%v (settled %v)", meta.TurnCount, meta.AcceptedInputTurns, meta.UpdatedAt, settledAt)
+	}
+	// The first prompt stays the title: later turns never redefine the task.
+	if meta.OriginalPrompt != "hello" {
+		t.Fatalf("title fallback redefined by a later turn: %q", meta.OriginalPrompt)
 	}
 }
 

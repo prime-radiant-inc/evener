@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -419,7 +420,27 @@ func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
 	if err := s.save(); err != nil {
 		return Receipt{}, false, err
 	}
+	s.recordTitleFallback(text)
 	return a.Receipt, true, nil
+}
+
+// recordTitleFallback saves the first durably recorded prompt as the
+// session's OriginalPrompt — the display-name fallback the rail and archive
+// lists share with native sessions, so an ACP thread is titled by its task
+// instead of its opaque ID. The journal already holds the prompt when this
+// runs, so the write is advisory like settleMeta's: a failure can only miss
+// the title, never the turn. Only the first prompt defines the task; later
+// turns never redefine it.
+func (s *Store) recordTitleFallback(text string) {
+	if s.stateDir == "" || strings.TrimSpace(text) == "" {
+		return
+	}
+	meta, err := schema.LoadSessionMeta(s.stateDir, s.disk.ThreadID)
+	if err != nil || meta.OriginalPrompt != "" {
+		return
+	}
+	meta.OriginalPrompt = text
+	_ = schema.SaveSessionMeta(s.stateDir, meta)
 }
 
 func (s *Store) recordUser(a *admission) error {
