@@ -229,9 +229,16 @@ struct MutationRuntimeTests {
         #expect(runtime.store.outbox(record.clientMutationId)?.state == .submitting)
         #expect(!runtime.isOpen(testTarget.ref))
 
-        // The same waiting message resumes a native session on its own.
-        connection.on(.evenerThreadHistoryRead) { _ in historyRead(resumeRequired: true) }
-        connection.on(.threadResume) { _ in ThreadResumeResponse(thread: historyRead().thread) }
+        // The same waiting message resumes a native session on its own. The
+        // read reports the fence only until the resume lands — a live owner
+        // serves reads without it — or the runtime would correctly keep
+        // holding the row for a session that still needs a resume.
+        var resumed = false
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(resumeRequired: !resumed) }
+        connection.on(.threadResume) { _ in
+            resumed = true
+            return ThreadResumeResponse(thread: historyRead().thread)
+        }
         await runtime.settle([testTarget.ref])
         #expect(try connection.params(of: .threadResume) == [ThreadResumeParams(ref: testTarget.ref)])
         #expect(await settled { runtime.store.outbox(record.clientMutationId) == nil })
