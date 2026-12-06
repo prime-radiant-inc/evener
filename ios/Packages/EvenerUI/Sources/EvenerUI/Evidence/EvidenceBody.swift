@@ -12,6 +12,7 @@ struct EvidenceBody: View {
     let activity: Activity
     let evidence: ToolEvidence
     let patchFiles: [DiffFile]
+    let terminalOutput: TerminalOutput?
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -53,7 +54,7 @@ struct EvidenceBody: View {
                     .accessibilityIdentifier("evidence.writeReceipt")
             }
         case .command(let command):
-            CommandEvidenceView(command: command, running: activity.state == .running)
+            CommandEvidenceView(command: command, output: terminalOutput, running: activity.state == .running)
         case .file(let path, let content, let images):
             openFile(path)
             if let content, !content.isEmpty {
@@ -260,21 +261,20 @@ struct EvidenceParameter: View {
 /// about it: that it timed out, kept running, or was cut to its two ends.
 private struct CommandEvidenceView: View {
     let command: CommandEvidence
+    let output: TerminalOutput?
     let running: Bool
 
     var body: some View {
-        if command.output.text.isEmpty {
-            if !running {
-                EvidenceNote(noOutput)
-            }
-        } else {
+        if let output {
             CommandOutputView(
-                TerminalOutput(parsing: command.output.text),
+                output,
                 exitStatus: running ? nil : command.exitCode,
                 surface: .plain
             )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.output")
+        } else if !running {
+            EvidenceNote(noOutput)
         }
         if command.output.windowed {
             EvidenceNote(Text("The output was long, so only its start and end were kept", comment: "Evidence: the shell tool kept only the two ends of a command's output."))

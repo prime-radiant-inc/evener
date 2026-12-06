@@ -21,6 +21,33 @@ private func isProse(_ block: TranscriptBlock) -> Bool {
 @MainActor
 @Suite(.timeLimit(.minutes(2)))
 struct TranscriptPresentationTests {
+    @Test func scrollingBetweenBlocksOfOneOutlineKeepsTheSameBodyDemand() async throws {
+        let outline = Kit.item("reply", 1) {
+            $0.type = "agentMessage"
+            $0.text = "Opening paragraph\n\nSecond paragraph\n\nClosing paragraph"
+            $0.bodyOmitted = true
+        }
+        let history = Kit.read([Kit.turn("reply", 2, [outline])], authoritative: true)
+        let wire = try BoardHarness(results: [
+            WireMethod.evenerThreadHistoryRead.name: String(decoding: try JSONEncoder().encode(history), as: UTF8.self),
+        ], features: #"{"historyOutlineV1":true}"#)
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(Kit.ref)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        try await settled("the outline is arranged") { presentation.isReady }
+
+        let blocks = presentation.blocks.filter { isProse($0) && $0.position == outline.position }.map(\.id)
+        try #require(blocks.count == 3)
+        let one = presentation.visibleDemand(for: [blocks[0]])
+        #expect(one.count == 1)
+        #expect(presentation.visibleDemand(for: Array(blocks.prefix(2))) == one)
+        #expect(presentation.visibleDemand(for: Array(blocks.suffix(2))) == one)
+    }
+
     @Test func aLoadedConversationIsArrangedIntoBlocksWithIdentitiesOfTheirOwn() async throws {
         let (_, scope) = try await longConversation()
         let blocks = scope.presentation.blocks

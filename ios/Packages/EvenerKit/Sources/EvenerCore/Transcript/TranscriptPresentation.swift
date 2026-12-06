@@ -112,8 +112,14 @@ public final class TranscriptPresentation {
     }
     private var viewportBodies: [String: BodyDemand] = [:]
     public func visibleDemand(for blockIDs: [String]) -> [BodyDemand] {
-        guard find == nil, thread.canReadBodies else { return [] }
-        return blockIDs.compactMap { viewportBodies[$0] }
+        guard find == nil, thread.canReadBodies, !viewportBodies.isEmpty else { return [] }
+        // Several laid-out passages can come from the same outlined item.
+        // Their visibility changes without changing the body we need.
+        var seen: Set<BodyDemand> = []
+        return blockIDs.compactMap { block in
+            guard let body = viewportBodies[block], seen.insert(body).inserted else { return nil }
+            return body
+        }
     }
 
     public func hydrateVisible(_ demand: [BodyDemand]) async {

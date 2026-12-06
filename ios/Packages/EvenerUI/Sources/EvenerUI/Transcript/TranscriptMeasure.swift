@@ -33,14 +33,15 @@ private final class FrameMeter: NSObject {
     func stop() -> String {
         link?.invalidate()
         link = nil
-        let intervals = zip(timestamps.dropFirst(), timestamps).map { ($0 - $1) * 1000 }.sorted()
-        guard let longest = intervals.last else { return "no frames" }
+        let gaps = zip(timestamps.dropFirst(), timestamps).map { ($0 - $1) * 1000 }
+        let intervals = gaps.sorted()
+        guard let longest = intervals.last, let longestIndex = gaps.firstIndex(of: longest) else { return "no frames" }
         let median = intervals[intervals.count / 2]
         let late = intervals.count { $0 > median * 1.5 }
         let percentile95 = intervals[min(intervals.count - 1, intervals.count * 95 / 100)]
         func milliseconds(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(1))) }
         return "\(intervals.count) frames · median \(milliseconds(median)) ms · p95 \(milliseconds(percentile95)) ms"
-            + " · longest \(milliseconds(longest)) ms · \(late) late"
+            + " · longest \(milliseconds(longest)) ms at +\(milliseconds(timestamps[longestIndex] - timestamps[0])) s · \(late) late"
     }
 
     @objc private func tick(_ link: CADisplayLink) {

@@ -73,11 +73,15 @@ public struct WorkingFile: Hashable, Sendable {
 
     /// Inline code can name a bare filename. Ordinary prose must name a directory
     /// and filename. Explicit Markdown links retain their own destination.
-    public static func linkingPaths(in source: AttributedString, model: ThreadModel) -> AttributedString {
+    public static func linkingPaths(in source: AttributedString, model currentModel: @autoclosure () -> ThreadModel?) -> AttributedString {
         let text = String(source.characters)
-        guard !model.cwd.isEmpty, text.contains("/") || text.contains(".") else { return source }
+        let allowsBareFilename = text.contains(".") && source.runs.contains {
+            $0.inlinePresentationIntent?.contains(.code) == true
+        }
+        guard text.contains("/") || allowsBareFilename else { return source }
         var result = source
-        for token in text.matches(of: /[^\s"'“”‘’]+/) {
+        for token in text.matches(of: /[^\s"'“”‘’]+/)
+        where token.output.contains("/") || (allowsBareFilename && token.output.contains(".")) {
             for candidate in proseCandidates(token.output) {
                 guard !candidate.isEmpty, let start = AttributedString.Index(candidate.startIndex, within: source) else { continue }
                 let run = source.runs[start]
@@ -101,6 +105,7 @@ public struct WorkingFile: Hashable, Sendable {
                       path.firstMatch(of: /^[a-zA-Z][a-zA-Z0-9+.\-]*:/) == nil,
                       path.firstMatch(of: /^(?:\.\/)?(?:(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}|[vV]?\d+(?:\.\d+)+)\//) == nil,
                       (code && path.contains("/")) || ((code || path.contains("/")) && path.firstMatch(of: /[^\/]+\.[^.\/]+$/) != nil),
+                      let model = currentModel(), !model.cwd.isEmpty,
                       let file = WorkingFile(path: String(path), model: model),
                       let range = Range(surface.startIndex..<surface.endIndex, in: source),
                       run.range.upperBound >= range.upperBound else { continue }

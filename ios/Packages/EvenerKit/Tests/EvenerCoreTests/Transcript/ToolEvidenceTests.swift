@@ -226,6 +226,10 @@ import Testing
         let crlf = shellOutput("a\r\nexit_code=3 duration_ms=1 timed_out=false")
         #expect(crlf.text == "a")
         #expect(crlf.exitCode == 3)
+        let log = String(repeating: "🧪 [INFO] building\n\n", count: 1_000)
+        let intervened = shellOutput(log + "done\nexit_code=2 duration_ms=5 timed_out=false\n\nfirst note\n\nsecond note")
+        #expect(intervened.text == log + "done")
+        #expect(intervened.exitCode == 2)
     }
 
     @Test func outputTailsCutAtEachBlankLineFromTheEnd() {
