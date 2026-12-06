@@ -69,6 +69,10 @@ so the newest activity appears first across cursor pages. The web archive
 keeps its creation order. When a hub does not confirm the requested archive
 order, the iPhone identifies its creation-ordered pages in the archive.
 
+Search scoped to top-level sessions follows the navigation tree's lineage
+rules. It excludes nested fork originals and children reported by the live
+roster before limiting title or message results.
+
 ## Live bands on the rail
 
 The rail's Live section answers "who needs me" before anything else. It reads

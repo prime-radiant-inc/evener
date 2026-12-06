@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -670,6 +671,72 @@ func TestHubSearchSessionKindAppliesBeforeTitleAndMessageLimits(t *testing.T) {
 					t.Fatalf("lineage = %+v", result)
 				}
 			}
+		}
+	}
+}
+
+func TestHubSearchRootExcludesNestedForkOriginalsBeforeLimits(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	projects := filepath.Join(dir, "projects")
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User("settle"))
+	_, root := seedSearchSession(t, projects, "alpha", now.Add(-time.Hour), turn)
+	var originals []string
+	for i := range searchInSessionsLimit + 2 {
+		entry, original := seedSearchSession(t, projects, "alpha", now.Add(-time.Duration(i)*time.Minute), turn)
+		originals = append(originals, original)
+		meta, err := schema.LoadSessionMeta(entry.StateDir, original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta.ForkLabel = "original"
+		if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+		child, continuation := seedSearchSession(t, projects, "alpha", now.Add(-time.Duration(i)*time.Minute),
+			schema.NewTurn(schema.TurnUserInput, llm.User("continuation")))
+		meta, err = schema.LoadSessionMeta(child.StateDir, continuation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta.ParentSessionID = original
+		meta.Name = "Fork continuation"
+		if err := schema.SaveSessionMeta(child.StateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(projects, "*"))
+	index, err := hubcore.OpenMessageSearch(filepath.Join(dir, "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+	if _, err := index.Refresh(t.Context(), messageSearchSessions(past.All())); err != nil {
+		t.Fatal(err)
+	}
+	roster := hubcore.NewRosterWithEntries(
+		hubcore.LiveEntry{PID: 1, SessionID: originals[0], Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"settle-roster-child"}},
+		hubcore.LiveEntry{PID: 2, SessionID: "settle-roster-child", Status: appwire.ThreadStatusIdle},
+	)
+	cfg := hubcore.WebConfig{Past: past, Roster: roster, MessageSearch: index}
+	for _, kind := range []string{appwire.SearchSessionKindRoot, "", appwire.SearchSessionKindAll} {
+		resp, err := hubSearch(t.Context(), cfg, appwire.SearchParams{Query: "settle", SessionKind: kind}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == appwire.SearchSessionKindRoot {
+			if len(resp.Live) != 0 || !slices.Equal(searchIDs(resp.Past), []string{root}) ||
+				!slices.Equal(searchIDs(resp.InSessions), []string{root}) {
+				t.Fatalf("root scope live=%v past=%v indexed=%v", searchIDs(resp.Live), searchIDs(resp.Past), searchIDs(resp.InSessions))
+			}
+			continue
+		}
+		if !slices.Contains(searchIDs(resp.Live), originals[0]) || !slices.Contains(searchIDs(resp.Past), originals[1]) ||
+			!slices.Contains(searchIDs(resp.InSessions), originals[0]) {
+			t.Fatalf("scope %q lost original: live=%v past=%v indexed=%v", kind, searchIDs(resp.Live), searchIDs(resp.Past), searchIDs(resp.InSessions))
+		}
+		if got := slices.Contains(searchIDs(resp.Live), "settle-roster-child"); got != (kind == appwire.SearchSessionKindAll) {
+			t.Fatalf("scope %q contains roster child: %v", kind, got)
 		}
 	}
 }
