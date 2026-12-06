@@ -167,6 +167,43 @@ describe("file mention atoms", () => {
     expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
   });
 
+  it("keeps the caret on the typed side of a leading separator", async () => {
+    const user = userEvent.setup();
+    const result = mount({
+      text: "@docs/a.md rest",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 0 }],
+    });
+    selectEditorText(result.editor, 0);
+    await user.keyboard("go");
+    expect(result.value().text).toBe("go @docs/a.md rest");
+    expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 3 }]);
+  });
+
+  it("keeps a typed word whole before a skill chip too", async () => {
+    const user = userEvent.setup();
+    const result = mount({
+      text: "/inspect rest",
+      skillNames: ["inspect"],
+      mentions: [{ kind: "skill" as const, name: "inspect", offset: 0 }],
+    });
+    selectEditorText(result.editor, 0);
+    await user.keyboard("go");
+    expect(result.value().text).toBe("go /inspect rest");
+  });
+
+  it("keeps a typed word whole after a pill", async () => {
+    const user = userEvent.setup();
+    const result = mount({
+      text: "@docs/a.md rest",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 0 }],
+    });
+    selectEditorText(result.editor, 10);
+    await user.keyboard("xy");
+    expect(result.value().text).toBe("@docs/a.md xy rest");
+  });
+
   it("restores a recorded file mention as a chip and typed prose as prose", () => {
     const recorded = mount({
       text: "see @docs/a.md ok",

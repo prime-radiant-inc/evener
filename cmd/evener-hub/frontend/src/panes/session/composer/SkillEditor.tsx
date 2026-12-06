@@ -148,6 +148,12 @@ const skillIntegrity = new Plugin({
     // a second insert at the same position would leave the user with whitespace
     // they never typed.
     const spaced = new Set<number>();
+    // A leading separator inserted exactly at the caret must leave the caret
+    // on the typed-text side: the default mapping puts it beside the chip, so
+    // the next keystroke lands between the separator and the chip and the
+    // user's word splits apart ("go" becoming "g o" before the label).
+    let pinCaretAt: number | null = null;
+    const caretPos = newState.selection.empty ? newState.selection.from : null;
     for (const atom of broken.reverse()) {
       const prefixBlocked =
         atom.offset > 0 &&
@@ -167,8 +173,10 @@ const skillIntegrity = new Plugin({
       if (prefixBlocked && !spaced.has(atom.pos)) {
         tr.insertText(" ", atom.pos);
         spaced.add(atom.pos);
+        if (caretPos === atom.pos) pinCaretAt = atom.pos;
       }
     }
+    if (pinCaretAt !== null) tr.setSelection(TextSelection.create(tr.doc, tr.mapping.map(pinCaretAt, -1)));
     return tr;
   },
 });
