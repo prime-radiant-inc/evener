@@ -34,6 +34,12 @@ struct ToolResultContent: View {
                 switch parts[index] {
                 case .text(let text):
                     ToolProse(source: text, compact: compact)
+                case .completionReceipt(let text):
+                    if compact {
+                        Text(verbatim: String(text.prefix(320))).textStyle(.supporting).lineLimit(3)
+                    } else {
+                        Text(verbatim: text).textStyle(.supporting).textSelection(.enabled)
+                    }
                 case .literal(let text):
                     if compact {
                         let preview = text.prefix(320)
