@@ -25,7 +25,7 @@ public struct ComposerAttachmentAnchor: Codable, Hashable, Sendable {
 public struct ComposerDraft: Codable, Hashable, Sendable {
     public var text: String
     var catalog: [CatalogSelection]?
-    fileprivate var inlineSelections: [InputMention]?
+    var inlineSelections: [InputMention]?
     var stagedAnchors: [ComposerAttachmentAnchor]?
     var adoptedForMutation: String?
     var receivedShares: Set<UUID>?
@@ -107,6 +107,39 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
             let shifted = mention.shifted(by: transform(String(before[..<range.lowerBound])).utf16.count - mention.offset)
             return shifted.range(in: text) == nil ? nil : shifted
         }
+    }
+
+    mutating func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) {
+        let edit = NSRange(range, in: text)
+        let next = text.replacingCharacters(in: range, with: replacement)
+        let mention = InputMention(kind: selection.mentionKind, name: selection.name, offset: edit.location)
+        guard mention.range(in: next) != nil else { return }
+        replaceText(next, replacing: edit)
+        inlineSelections = (mentions.filter { $0.offset != edit.location } + [mention]).sorted { $0.offset < $1.offset }
+    }
+
+    mutating func insertAttachmentAnchor(_ attachment: ComposerAttachment, at selection: Range<String.Index>) {
+        let before = text[..<selection.lowerBound]
+        let after = text[selection.upperBound...]
+        let leading = before.last.map { $0.isWhitespace ? "" : " " } ?? ""
+        let trailing = after.first.map { $0.isWhitespace ? "" : " " } ?? " "
+        let replacement = leading + attachment.markerText + trailing
+        let anchor = ComposerAttachmentAnchor(marker: attachment.marker, offset: before.utf16.count + leading.utf16.count)
+        replaceText(text.replacingCharacters(in: selection, with: replacement), replacing: NSRange(selection, in: text))
+        stagedAnchors = (stagedAnchors ?? []) + [anchor]
+    }
+
+    mutating func removeAttachment(_ attachment: ComposerAttachment) {
+        if let anchors = stagedAnchors {
+            for anchor in anchors.filter({ $0.marker == attachment.marker }).sorted(by: { $0.offset > $1.offset }) {
+                if let range = anchor.range(in: text, attachment: attachment) {
+                    replaceText(text.replacingCharacters(in: range, with: ""), replacing: NSRange(range, in: text))
+                }
+            }
+        } else {
+            transformText { $0.replacingOccurrences(of: attachment.markerText, with: "") }
+        }
+        attachments.removeAll { $0.marker == attachment.marker }
     }
 
     var isEmpty: Bool { text.isEmpty && attachments.isEmpty && selections.isEmpty }
@@ -214,14 +247,7 @@ public final class ComposerStore {
     }
 
     public func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) throws {
-        let edit = NSRange(range, in: draft.text)
-        let next = draft.text.replacingCharacters(in: range, with: replacement)
-        let mention = InputMention(kind: selection.mentionKind, name: selection.name, offset: edit.location)
-        guard mention.range(in: next) != nil else { return }
-        try save {
-            $0.replaceText(next, replacing: edit)
-            $0.inlineSelections = ($0.mentions.filter { $0.offset != edit.location } + [mention]).sorted { $0.offset < $1.offset }
-        }
+        try save { $0.insertSelection(selection, replacing: range, with: replacement) }
     }
 
     /// Appends the selected words as Markdown, preserving the existing draft
@@ -278,17 +304,7 @@ public final class ComposerStore {
         try save {
             $0.attachments.append(attachment)
             $0.nextMarker += 1
-            if let selection {
-                let text = $0.text
-                let before = text[..<selection.lowerBound]
-                let after = text[selection.upperBound...]
-                let leading = before.last.map { $0.isWhitespace ? "" : " " } ?? ""
-                let trailing = after.first.map { $0.isWhitespace ? "" : " " } ?? " "
-                let replacement = leading + attachment.markerText + trailing
-                $0.replaceText(text.replacingCharacters(in: selection, with: replacement), replacing: NSRange(selection, in: text))
-                let anchor = ComposerAttachmentAnchor(marker: attachment.marker, offset: before.utf16.count + leading.utf16.count)
-                $0.stagedAnchors = ($0.stagedAnchors ?? []) + [anchor]
-            }
+            if let selection { $0.insertAttachmentAnchor(attachment, at: selection) }
         }
         return attachment
     }
@@ -296,18 +312,7 @@ public final class ComposerStore {
     /// Unstages an attachment and removes its anchors from the text.
     public func removeAttachment(marker: Int) throws {
         guard let attachment = draft.attachments.first(where: { $0.marker == marker }) else { return }
-        try save {
-            if let anchors = $0.stagedAnchors {
-                for anchor in anchors.filter({ $0.marker == marker }).sorted(by: { $0.offset > $1.offset }) {
-                    if let range = anchor.range(in: $0.text, attachment: attachment) {
-                        $0.replaceText($0.text.replacingCharacters(in: range, with: ""), replacing: NSRange(range, in: $0.text))
-                    }
-                }
-            } else {
-                $0.transformText { $0.replacingOccurrences(of: attachment.markerText, with: "") }
-            }
-            $0.attachments.removeAll { $0.marker == marker }
-        }
+        try save { $0.removeAttachment(attachment) }
     }
 
     private func save(_ change: (inout ComposerDraft) -> Void) throws {

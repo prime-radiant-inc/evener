@@ -13,6 +13,9 @@ struct ComposerTextView: UIViewRepresentable {
     var focused: Binding<Bool>
     let mentions: () -> [InputMention]
     let attachmentRanges: () -> [NSRange]
+    var accessibilityIdentifier = "dock.field"
+    var accessibilityLabel: String?
+    var minLines = 1
     let lines: Int
     let enterToSend: Bool
     let send: () -> Void
@@ -34,7 +37,8 @@ struct ComposerTextView: UIViewRepresentable {
         view.tintColor = UIColor(Theme.accentInk)
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
-        view.accessibilityIdentifier = "dock.field"
+        view.accessibilityIdentifier = accessibilityIdentifier
+        view.accessibilityLabel = accessibilityLabel
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view
     }
@@ -47,6 +51,7 @@ struct ComposerTextView: UIViewRepresentable {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
         view.font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
         view.enterToSend = enterToSend
+        view.isEditable = context.environment.isEnabled
         view.send = send
         view.steer = steer
         if view.markedTextRange == nil {
@@ -62,14 +67,15 @@ struct ComposerTextView: UIViewRepresentable {
                 if view.selectedRange != desired { view.selectedRange = desired }
             }
         }
-        if focused.wrappedValue, !view.isFirstResponder, view.window != nil { view.becomeFirstResponder() }
-        if !focused.wrappedValue, view.isFirstResponder { view.resignFirstResponder() }
+        let shouldFocus = focused.wrappedValue && view.isEditable
+        if shouldFocus, !view.isFirstResponder, view.window != nil { view.becomeFirstResponder() }
+        if !shouldFocus, view.isFirstResponder { view.resignFirstResponder() }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Input, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0, let font = uiView.font else { return nil }
         let needed = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: ceil(max(font.lineHeight, min(needed, font.lineHeight * CGFloat(lines)))))
+        return CGSize(width: width, height: ceil(max(font.lineHeight * CGFloat(minLines), min(needed, font.lineHeight * CGFloat(lines)))))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
