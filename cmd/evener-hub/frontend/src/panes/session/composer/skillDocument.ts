@@ -438,7 +438,7 @@ export function extractMentionsInRange(value: SkillEditorValue, start: number, e
   const captured: ComposerMention[] = [];
   for (const mention of documentMentions(value)) {
     if (mention.kind === "file") continue;
-    const mentionEnd = mention.offset + (mention.kind === "file" ? mention.name.length : mention.name.length + 1);
+    const mentionEnd = mention.offset + mention.name.length + 1;
     if (mention.offset >= start && mentionEnd <= end) {
       captured.push({ kind: mention.kind, name: mention.name, offset: mention.offset - start });
     }

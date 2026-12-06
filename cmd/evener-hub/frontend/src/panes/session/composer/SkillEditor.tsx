@@ -253,7 +253,7 @@ function createAtomView(node: ProseMirrorNode, kind: "skill" | "command" | "file
   dom.dataset.testid = `composer-${kind}-chip`;
   dom.setAttribute("contenteditable", "false");
   dom.setAttribute("role", "note");
-  dom.textContent = kind === "file" ? node.attrs.name : `/${node.attrs.name}`;
+  dom.textContent = atomLabel(node);
   updateDetails(dom, node.attrs.name, props);
   return { dom };
 }
