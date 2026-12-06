@@ -1,9 +1,18 @@
+import type {
+  ArchivedList,
+  NavigationProjectResource,
+  NavigationSessionLocation,
+  NavigationSessionSummary,
+} from "@evener/appwire-client";
 import {
+  isNavigationUnavailable,
+  type NavigationStoreState,
   type NormalizedResource,
   navigationOwnedContainerKey,
   navigationViewScope,
   type ResourceKey,
   relativeAge,
+  selectLocation,
   selectSessionSummary,
 } from "@evener/appwire-client/state/navigation";
 import type { IsExpanded, RailSession, SessionRailNode } from "../../shell/rail/railNodes";
@@ -31,6 +40,59 @@ export {
   selectSources,
 } from "@evener/appwire-client/state/navigation";
 export { relativeAge, selectSessionSummary };
+
+/** Effective archived state from settled navigation, falling back to the archived list while it lands. */
+export function selectSessionArchived(
+  ref: string,
+  state: NavigationStoreState,
+  archivedLists?: Readonly<Record<string, ArchivedList>>,
+): boolean | undefined {
+  const resource = selectLocation(ref)(state);
+  const location = isNavigationUnavailable(resource?.error)
+    ? undefined
+    : (resource?.data as NavigationSessionLocation | undefined);
+  if (location?.session !== undefined) {
+    // A nested session carries its root's tier; its own flag is the archive decision.
+    return location.top_level && location.tier === "archived" ? true : location.session.archived === true;
+  }
+  if (location?.top_level && location.tier !== undefined) return location.tier === "archived";
+  const summary = selectSessionSummary(ref, state);
+  if (summary !== null) return summary.archived === true;
+  if (archivedLists !== undefined) {
+    const stack = Object.values(archivedLists).flatMap((list) => [...list.rows]);
+    for (let row = stack.pop(); row !== undefined; row = stack.pop()) {
+      if (row.ref === ref) return row.archived === true;
+      stack.push(...row.children);
+    }
+  }
+  return undefined;
+}
+
+export function selectProjectSessionRefs(projectKey: string, state: NavigationStoreState): string[] {
+  const refs = new Set<string>();
+  const add = (...groups: readonly (readonly NavigationSessionSummary[])[]): void => {
+    for (const rows of groups) {
+      for (const row of rows) {
+        refs.add(row.ref);
+        add(row.children);
+      }
+    }
+  };
+  for (const { key, data, error } of state.resources.values()) {
+    if (key.kind === "project" && key.projectKey === projectKey) {
+      const project = data as NavigationProjectResource | null;
+      add(project?.current.sessions ?? [], project?.recent.sessions ?? [], project?.archived.sessions ?? []);
+    } else if (key.kind === "project_page" && key.projectKey === projectKey) {
+      add((data as { sessions?: NavigationSessionSummary[] } | null)?.sessions ?? []);
+    } else if (key.kind === "location" && !isNavigationUnavailable(error)) {
+      const location = data as NavigationSessionLocation | null;
+      if (location?.project_key !== projectKey) continue;
+      refs.add(location.ref);
+      add(location.session?.children ?? []);
+    }
+  }
+  return [...refs];
+}
 
 type NormalizedSessionCacheEntry = Readonly<{
   childContainer: object | undefined;

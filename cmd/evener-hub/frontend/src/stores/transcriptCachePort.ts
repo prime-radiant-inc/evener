@@ -13,6 +13,7 @@ import type {
 } from "@evener/appwire-client";
 import {
   compareOutlineRows,
+  isExpiredSession,
   planBodyWrite,
   planEviction,
   planOutlineWrite,
@@ -36,6 +37,7 @@ export type {
 } from "@evener/appwire-client";
 export {
   compareOutlineRows,
+  isExpiredSession,
   outlineRow,
   planBodyWrite,
   planEviction,
@@ -79,6 +81,7 @@ export interface TranscriptCachePort {
     requestedRefs: readonly string[],
   ): Promise<CacheWriteOutcome>;
   deleteSessionsByRefs(hubScope: string, refs: readonly string[]): Promise<void>;
+  setSessionArchived?(hubScope: string, refs: readonly string[], archived: boolean): Promise<void>;
   clear(hubScope: string): Promise<{ committed: boolean; epoch: number }>;
   count(hubScope: string): Promise<number | undefined>;
   subscribeWrites(listener: () => void): () => void;
@@ -200,6 +203,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
         outlineBytes: session.meta.outlineBytes,
         bodyBytes: session.meta.bodyBytes,
         accessedAt: session.meta.accessedAt,
+        archived: session.meta.archived,
       });
       for (const row of session.bodies.values()) {
         bodies.push({
@@ -219,6 +223,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
       maxBytes: this.#maxBytes,
       ttlMs: this.#ttlMs,
       now: this.#now(),
+      expireOnlyArchived: true,
       replacedBodies: replaced.map((transcriptKey) => ({ key: activeCacheKey, transcriptKey })),
     });
     for (const row of plan.deleteBodies) this.#sessions.get(row.cacheKey)?.bodies.delete(row.transcriptKey);
@@ -364,6 +369,23 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     this.#notify();
   }
 
+  async setSessionArchived(hubScope: string, refs: readonly string[], archived: boolean): Promise<void> {
+    const cacheKeys = new Set<string>();
+    for (const ref of refs) {
+      const cacheKey = this.#refs.get(refKey(hubScope, ref));
+      if (cacheKey !== undefined) cacheKeys.add(cacheKey);
+    }
+    let changed = false;
+    for (const cacheKey of cacheKeys) {
+      const session = this.#sessions.get(cacheKey);
+      if (session !== undefined && session.meta.archived !== archived) {
+        session.meta = { ...session.meta, archived };
+        changed = true;
+      }
+    }
+    if (changed) this.#notify();
+  }
+
   async clear(hubScope: string): Promise<{ committed: boolean; epoch: number }> {
     const epoch = (this.#clearEpochs.get(hubScope) ?? 0) + 1;
     this.#clearEpochs.set(hubScope, epoch);
@@ -378,7 +400,9 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const now = this.#now();
     let total = 0;
     for (const session of this.#sessions.values()) {
-      if (session.meta.hubScope === hubScope && now - session.meta.accessedAt <= this.#ttlMs) total += 1;
+      if (session.meta.hubScope === hubScope && !isExpiredSession(session.meta, now, this.#ttlMs, true)) {
+        total += 1;
+      }
     }
     return total;
   }

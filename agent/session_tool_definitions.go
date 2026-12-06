@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
 
@@ -28,14 +29,13 @@ func (s *Session) ToolDefinitions() []llm.ToolDefinition {
 	return append([]llm.ToolDefinition(nil), s.cachedToolDefs...)
 }
 
-// defaultToolsForAgent is the tool set a role's delegate receives when this
-// session starts one with no delegation_allowance and no isolation: the
-// ceiling the spawn applies, so the roster cannot advertise a capability the
-// grant withholds.
-func (s *Session) defaultToolsForAgent(registered map[string]bool, agent plugin.Agent) []string {
+// canonicalToolsForAgent returns the canonical tool names a role's delegate
+// receives when this session starts one with no delegation_allowance and no
+// isolation: the ceiling the spawn applies, so the roster cannot advertise a
+// capability the grant withholds.
+func (s *Session) canonicalToolsForAgent(registered map[string]bool, agent plugin.Agent) []string {
 	canonical := s.subagentToolNameCeilingFromRegistered(registered, &agent, canGrantDelegation(s.delegationAllowance), "")
-	canonical = ensureRecoveryReader(canonical, s.reg)
-	return s.providerVisibleToolNames(canonical)
+	return ensureRecoveryReader(canonical, s.reg)
 }
 
 // delegatableAgentNames returns the role names this session may offer through
@@ -77,13 +77,14 @@ func (s *Session) availableAgentEntries() []agentEntry {
 	return entries
 }
 
-// delegateCapabilityRoster is the per-role capability list the delegate
-// schema's agent_type description carries: the tool set a delegate of each role
-// receives with no delegation_allowance.
+// delegateCapabilityRoster is the per-role capability summary the delegate
+// schema's agent_type description carries, derived dynamically from the live
+// tool ceiling each role receives with no delegation_allowance.
 //
 // This is the authoritative list. It is computed from the live registry and the
 // current exclusion verdict every time the schema is built, which is every
-// request, so it describes what a child spawned now can actually register.
+// request, so it describes what a child spawned now can actually register while
+// keeping universal shared tools out of the way of role-distinguishing signals.
 func (s *Session) delegateCapabilityRoster() string {
 	names := s.delegatableAgentNames()
 	if len(names) == 0 {
@@ -93,12 +94,67 @@ func (s *Session) delegateCapabilityRoster() string {
 	if s.reg != nil {
 		registered = s.reg.RegisteredNames()
 	}
+	parentMode, _, parentWriteBlocked := parentSandboxFloorForEnv(s.env)
+	parentReadOnly := parentMode == sandbox.ModeReadOnly || parentWriteBlocked
 	capabilities := make([]string, 0, len(names))
 	for _, name := range names {
-		tools := formatToolNamesForPrompt(s.defaultToolsForAgent(registered, s.pluginAgents[name]))
-		capabilities = append(capabilities, fmt.Sprintf("%s: %s", name, tools))
+		canonical := s.canonicalToolsForAgent(registered, s.pluginAgents[name])
+		capabilities = append(capabilities, fmt.Sprintf("%s (%s)", name, s.roleCapabilitySummary(canonical, parentReadOnly)))
 	}
 	return strings.Join(capabilities, "; ")
+}
+
+func (s *Session) roleCapabilitySummary(canonical []string, parentReadOnly bool) string {
+	if len(canonical) == 0 {
+		return "none"
+	}
+	var hasDelegate, hasDoctor, hasWebFetch, hasWorktrees, hasNotes bool
+	var custom []string
+	trackCustom := len(s.coreToolNames) > 0
+	for _, tn := range canonical {
+		switch tn {
+		case "delegate":
+			hasDelegate = true
+		case "doctor_evener":
+			hasDoctor = true
+		case "web_fetch":
+			hasWebFetch = true
+		case "manage_worktree":
+			hasWorktrees = true
+		case "notes_agent_set", "notes_read":
+			hasNotes = true
+		}
+		if trackCustom && !s.coreToolNames[tn] {
+			custom = append(custom, tn)
+		}
+	}
+	tags := make([]string, 0, 6+len(custom))
+	if parentReadOnly || subagentToolScopeIsReadOnly(false, canonical) {
+		tags = append(tags, "read-only")
+	} else {
+		tags = append(tags, "read/write")
+	}
+	if hasDelegate {
+		tags = append(tags, "delegate")
+	}
+	if hasDoctor {
+		tags = append(tags, "doctor_evener")
+	}
+	if hasWebFetch {
+		tags = append(tags, "web_fetch")
+	}
+	if hasWorktrees {
+		tags = append(tags, "worktrees")
+	}
+	if hasNotes {
+		tags = append(tags, "notes")
+	}
+	if len(custom) > 0 {
+		visible := s.providerVisibleToolNames(custom)
+		slices.Sort(visible)
+		tags = append(tags, visible...)
+	}
+	return strings.Join(tags, ", ")
 }
 
 func (s *Session) delegateToolDefinition() llm.ToolDefinition {
@@ -325,7 +381,6 @@ var defaultPreloadedTools = map[string]bool{
 	"use_skill":       true,
 	"task_list":       true,
 	"delegate":        true,
-	"delegate_send":   true,
 	"ask_user":        true,
 	"communicate":     true,
 	"update_goal":     true,
@@ -366,7 +421,7 @@ func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string
 			return true
 		}
 	}
-	if s.hubEnabled && canonicalName == "model_list" {
+	if s.hubEnabled && (canonicalName == "model_list" || canonicalName == "delegate_send") {
 		return true
 	}
 	return false

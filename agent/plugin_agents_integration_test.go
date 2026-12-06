@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -509,15 +510,15 @@ Inspect browser content.
 	}
 	sess.pluginAgents["superpowers-chrome:browser-user"] = parsed
 
-	summary := sess.defaultToolSummaryForAgent(parsed)
-	for _, want := range []string{"`use_skill`", "`" + connectedMCP + "`", "`read_transcript`"} {
-		if !strings.Contains(summary, want) {
-			t.Errorf("defaultToolSummaryForAgent = %q, missing %s", summary, want)
+	toolNames := sess.defaultToolNamesForAgent(parsed)
+	for _, want := range []string{"use_skill", connectedMCP, "read_transcript"} {
+		if !slices.Contains(toolNames, want) {
+			t.Errorf("defaultToolNamesForAgent = %v, missing %s", toolNames, want)
 		}
 	}
-	for _, unwanted := range []string{"`Skill`", "`mcp__plugin_superpowers-chrome_chrome__use_browser`", "`" + disconnectedMCP + "`"} {
-		if strings.Contains(summary, unwanted) {
-			t.Errorf("defaultToolSummaryForAgent = %q, unexpectedly advertised %s", summary, unwanted)
+	for _, unwanted := range []string{"Skill", "mcp__plugin_superpowers-chrome_chrome__use_browser", disconnectedMCP} {
+		if slices.Contains(toolNames, unwanted) {
+			t.Errorf("defaultToolNamesForAgent = %v, unexpectedly advertised %s", toolNames, unwanted)
 		}
 	}
 }

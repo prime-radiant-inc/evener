@@ -184,6 +184,28 @@ function writeFor(incarnation: string, overrides: Partial<OutlineCacheWrite> = {
   });
 }
 
+function otherSessionWrite(
+  key: string,
+  ref: string,
+  sessionId: string,
+  incarnation: string,
+  archived?: boolean,
+): OutlineCacheWrite {
+  return outlineWrite({
+    hubScope: HUB,
+    cacheKey: key,
+    sourceAuthority: authority({ incarnation }),
+    meta: sessionMeta(incarnation, {
+      cacheKey: key,
+      sessionId,
+      requestedRefs: [ref],
+      resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId, incarnation },
+      ...(archived === undefined ? {} : { archived }),
+    }),
+    items: [outlineItem(1)],
+  });
+}
+
 function entries(items: readonly CachedOutlineItem[]): number[] {
   return items.map((item) => item.position.entry);
 }
@@ -538,7 +560,11 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
   it("evicts expired sessions, then non-active bodies, active bodies, and whole non-active sessions", async () => {
     let now = NOW;
     const expiring = port({ ttlMs: 1_000, now: () => now });
-    expect(await expiring.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+    expect(
+      await expiring.putOutline(
+        outlineWrite({ meta: sessionMeta(INCARNATION, { archived: true }), items: [outlineItem(1)] }),
+      ),
+    ).toBe("applied");
     now = NOW + 5_000;
     const secondKey = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
     expect(
@@ -688,6 +714,61 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     const stored = (await cache.getBodies(HUB, key, ["a-1"])).get("a-1");
     expect(stored?.version).toBe(1);
     expect(stored?.encodedBytes).toBe(50);
+  });
+
+  it("expires archived sessions past the TTL while keeping unarchived sessions", async () => {
+    let now = NOW;
+    const cache = port({ ttlMs: 1_000, now: () => now });
+    const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
+    const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
+    expect(
+      await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
+    ).toBe("applied");
+    expect(
+      await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
+    ).toBe("applied");
+    now = NOW + 5_000;
+    const freshKey = transcriptCacheKey(HUB, HOST, "session-fresh", "inc-f");
+    expect(await cache.putOutline(otherSessionWrite(freshKey, "ref-fresh", "session-fresh", "inc-f"))).toBe("applied");
+    expect((await cache.getSession(HUB, archivedKey)).session).toBeUndefined();
+    expect((await cache.getSession(HUB, unarchivedKey)).session).toBeDefined();
+    expect((await cache.getSession(HUB, freshKey)).session).toBeDefined();
+  });
+
+  it("counts an unarchived session past the TTL but not an archived one", async () => {
+    let now = NOW;
+    const cache = port({ ttlMs: 1_000, now: () => now });
+    const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
+    const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
+    expect(
+      await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
+    ).toBe("applied");
+    expect(
+      await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
+    ).toBe("applied");
+    now = NOW + 5_000;
+    expect(await cache.count(HUB)).toBe(1);
+  });
+
+  it("marks a cached session archived by ref and ignores uncached refs", async () => {
+    const cache = port();
+    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+    let writes = 0;
+    const stop = cache.subscribeWrites(() => {
+      writes += 1;
+    });
+    await cache.setSessionArchived?.(HUB, [REF, REF, "missing"], true);
+    expect(writes).toBe(1);
+    expect((await cache.getSession(HUB, key)).session?.meta.archived).toBe(true);
+    await cache.setSessionArchived?.(HUB, [REF], true);
+    expect(writes).toBe(1);
+    await cache.setSessionArchived?.(HUB, [REF], false);
+    expect(writes).toBe(2);
+    expect((await cache.getSession(HUB, key)).session?.meta.archived).toBe(false);
+    await expect(cache.setSessionArchived?.(HUB, ["missing"], true)).resolves.toBeUndefined();
+    expect(writes).toBe(2);
+    stop();
   });
 });
 

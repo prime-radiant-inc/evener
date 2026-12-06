@@ -118,10 +118,9 @@ func (s *Session) delegateSandboxSchemaForEnv(env execenv.ExecutionEnvironment) 
 		}
 	}
 	result := tool.DelegateSandboxSchema{
-		Available:          true,
-		Modes:              modes,
-		SandboxEnum:        tool.DelegateSandboxEnumFromModes(modes, parentNetwork, parentMode == sandbox.ModeOff),
-		SandboxDescription: fmt.Sprintf("The current parent floor permits only these explicit modes: %s.", strings.Join(modes, ", ")),
+		Available:   true,
+		Modes:       modes,
+		SandboxEnum: tool.DelegateSandboxEnumFromModes(modes, parentNetwork, parentMode == sandbox.ModeOff),
 	}
 	return result
 }
