@@ -211,7 +211,7 @@ public final class TranscriptPresentation {
         boardHit = hit
         boardHitQuery = query
         if find != nil { endFind() }
-        continueBoardHit()
+        arrange()
     }
 
     public func cancelBoardHit() {
@@ -567,6 +567,13 @@ public final class TranscriptPresentation {
     }
 
     private func arrange() {
+        let indexed = boardHit.flatMap { hit in
+            thread.model?.history?.turns.lazy.flatMap(\.items).first { $0.transcriptKey == hit.transcriptKey }
+        }
+        // The wire model may publish a page before SessionTranscript's own
+        // observation projects it. Resolve against the new rows, never a
+        // previous arrangement that cannot contain the just-arrived item.
+        if let indexed, indexed.bodyOmitted != true { transcript.project() }
         if arrangedInstance != transcript.displayInstance || (isReady && !transcript.loaded) {
             arrangedInstance = transcript.displayInstance
             blocks = []
@@ -576,12 +583,9 @@ public final class TranscriptPresentation {
         guard transcript.loaded else { return }
         // An outline page far from the target need not rebuild the transcript
         // and parse every intermediate reply just to ask for the next page.
-        if isReady, let hit = boardHit {
-            let target = thread.model?.history?.turns.lazy.flatMap(\.items).first { $0.transcriptKey == hit.transcriptKey }
-            if target == nil || target?.bodyOmitted == true {
-                continueBoardHit()
-                return
-            }
+        if isReady, boardHit != nil, indexed == nil || indexed?.bodyOmitted == true {
+            continueBoardHit()
+            return
         }
         let rows = rowsForDisplay()
         let changesDetail = arrangedVerbosity != transcript.verbosity

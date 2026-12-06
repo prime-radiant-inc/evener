@@ -65,6 +65,24 @@ struct BoardSearchTests {
         #expect(presentation.boardHitAnchor == nil)
     }
 
+    @Test func coldDemoSearchLandsOnAMarkdownListItemFromEarlierHistory() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        let ref = DemoHub.ref(of: .long)
+        let query = "cmd/harbor"
+        hub.board.search.setQuery(query)
+        try await settled("the earlier transcript search answered") { hub.board.search.results != nil }
+        let row = try #require(hub.board.search.sessionResults().first { $0.result.ref == ref })
+        let hit = try #require(row.firstHit)
+        harness.app.openSearchResult(ref: ref, hit: hit, query: query)
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the exact seek resolves") { presentation.boardHitAnchor != nil || presentation.boardHitUnavailable }
+        let arrived = scope.thread.model?.history?.turns.lazy.flatMap(\.items).first { $0.transcriptKey == hit.transcriptKey }
+        #expect(presentation.boardHitAnchor != nil,
+                "Indexed item \(String(describing: arrived?.position)); omitted \(String(describing: arrived?.bodyOmitted)); cursor \(String(describing: scope.thread.model?.olderCursor))")
+        #expect(presentation.blocks.first { $0.id == presentation.boardHitAnchor }?.searchText.contains(query) == true)
+    }
+
     let calls = PendingCalls<SearchParams, SearchResponse>()
     let clock = ManualClock()
 
