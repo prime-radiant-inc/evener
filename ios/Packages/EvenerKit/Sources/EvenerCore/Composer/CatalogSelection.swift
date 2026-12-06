@@ -11,30 +11,12 @@ public enum CatalogSelection: Codable, Hashable, Sendable {
         }
     }
 
-    /// Exact slash references in text order. A catalog selection activates
-    /// once, even when the draft repeats its visible reference.
-    public static func references(in text: String, selections: [Self]) -> [(selection: Self, range: Range<String.Index>)] {
-        let candidates = selections.sorted { $0.name.count > $1.name.count }
-        guard !candidates.isEmpty else { return [] }
-        return text.indices.compactMap { start in
-            guard text[start] == "/", start == text.startIndex || !continuesReference(text[text.index(before: start)]) else { return nil }
-            let nameStart = text.index(after: start)
-            for candidate in candidates where !candidate.name.isEmpty && text[nameStart...].hasPrefix(candidate.name) {
-                let end = text.index(nameStart, offsetBy: candidate.name.count)
-                if end == text.endIndex || !continuesReference(text[end]) {
-                    return (candidate, start..<end)
-                }
-                let following = text.index(after: end)
-                if ".:".contains(text[end]), following == text.endIndex || !continuesReference(text[following]) {
-                    return (candidate, start..<end)
-                }
-            }
-            return nil
+    init?(_ mention: InputMention) {
+        switch mention.kind {
+        case "skill": self = .skill(mention.name)
+        case "command": self = .command(mention.name)
+        default: return nil
         }
-    }
-
-    private static func continuesReference(_ character: Character) -> Bool {
-        character.isLetter || character.isNumber || "_./:-".contains(character)
     }
 
     var mentionKind: String {
@@ -71,5 +53,33 @@ public enum CatalogSelection: Codable, Hashable, Sendable {
         case .skill: capabilities.skillInput
         case .command: capabilities.commandInput
         }
+    }
+}
+
+extension InputMention {
+    /// A pill names one occurrence of its exact literal in UTF-16, the
+    /// coordinate space used by UIKit and AppWire.
+    public func range(in text: String) -> Range<String.Index>? {
+        let literal = "/" + name
+        guard offset >= 0, !name.isEmpty,
+              let range = Range(NSRange(location: offset, length: literal.utf16.count), in: text),
+              text[range] == literal else { return nil }
+        if range.lowerBound != text.startIndex, Self.continuesName(text[text.index(before: range.lowerBound)]) { return nil }
+        if range.upperBound != text.endIndex, Self.continuesName(text[range.upperBound]) {
+            let next = text.index(after: range.upperBound)
+            guard ".:".contains(text[range.upperBound]),
+                  next == text.endIndex || !Self.continuesName(text[next]) else { return nil }
+        }
+        return range
+    }
+
+    private static func continuesName(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || "_./:-".contains(character)
+    }
+
+    func shifted(by delta: Int) -> Self {
+        var shifted = self
+        shifted.offset += delta
+        return shifted
     }
 }

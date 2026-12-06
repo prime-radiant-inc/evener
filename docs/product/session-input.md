@@ -5,10 +5,11 @@ input. The daemon's existing mutation journal owns acceptance, replay and
 recovery. Text remains byte-identical; evidence is never concatenated into it.
 
 The iPhone conversation composer keeps selected slash references in the draft
-text beside its catalog selections. The outgoing text item names each complete
-reference for a selected name with a UTF-16 offset after attachment marker
-translation. The separate typed skill or command item still determines
-activation. Removing the last complete reference clears its inline selection.
+text beside the exact UTF-16 locations and kinds selected by the user. An
+identically spelled occurrence typed as prose carries no selection. The
+outgoing text item keeps those locations after attachment marker translation,
+and the separate skill or command item determines activation. Deleting a pill
+clears that occurrence and keeps any other explicitly selected occurrences.
 
 ## File attachments
 

@@ -136,31 +136,41 @@ struct ComposerStoreTests {
         #expect(reopened.draft.selections.isEmpty)
     }
 
-    @Test func inlineCommandsRetainTextAndEditingOffsetsOnSend() throws {
+    @Test func identicalPlainTextAndCatalogKindsKeepTheirExactOccurrencesOnSend() throws {
         source.thread?.capabilities.commandInput = true
+        source.thread?.capabilities.skillInput = true
         let (composer, _) = try makeComposer()
-        let command = CatalogSelection.command("team:status")
-        try composer.toggleSelection(command, updatingText: "🧪 /team:status /team:status")
-        try composer.setText("🧪 ready /team:status")
+        let text = "🧪 /same /same /same"
+        try composer.setText(text)
+        let matches = text.ranges(of: "/same")
+        try composer.insertSelection(.skill("same"), replacing: matches[1], with: "/same")
+        try composer.insertSelection(.command("same"), replacing: matches[2], with: "/same")
         let (reopened, _) = try makeComposer()
-        #expect(reopened.draft.selections == [command])
+        #expect(reopened.draft.selections == [.skill("same"), .command("same")])
         let record = try reopened.send()
-        #expect(record.displayInput?.first?.text == "🧪 ready /team:status")
-        #expect(record.displayInput?.first?.mentions == [InputMention(kind: "command", name: "team:status", offset: 9)])
-        #expect(record.displayInput?.filter { $0.type == "command" }.map(\.name) == ["team:status"])
+        #expect(record.displayInput?.first?.text == text)
+        #expect(record.displayInput?.first?.mentions == [
+            InputMention(kind: "skill", name: "same", offset: 9),
+            InputMention(kind: "command", name: "same", offset: 15),
+        ])
+        #expect(record.displayInput?.dropFirst().map(\.type) == ["skill", "command"])
     }
 
-    @Test func editingTheLastCompleteReferenceRemovesItsSelection() throws {
+    @Test func deletingOneIdenticalOccurrenceKeepsTheOtherOccurrenceAndItsKind() throws {
         let (composer, _) = try makeComposer()
-        let skill = CatalogSelection.skill("review")
-        try composer.toggleSelection(skill, updatingText: "Try /review, then /review.")
-        try composer.setText("Try /review, then /reviews.")
-        #expect(composer.draft.selections == [skill])
-        try composer.setText("Try ./review, then /reviews.")
-        #expect(composer.draft.selections.isEmpty)
+        let text = "🧪 /same /same /same"
+        try composer.setText(text)
+        let matches = text.ranges(of: "/same")
+        try composer.insertSelection(.skill("same"), replacing: matches[0], with: "/same")
+        try composer.insertSelection(.command("same"), replacing: matches[1], with: "/same")
+        try composer.setText("🧪 /same /same", replacing: NSRange(location: 3, length: 6))
         let (reopened, _) = try makeComposer()
-        #expect(reopened.draft.text == "Try ./review, then /reviews.")
+        #expect(reopened.draft.text == "🧪 /same /same")
+        #expect(reopened.draft.selections == [.command("same")])
+        #expect(reopened.draft.mentions == [InputMention(kind: "command", name: "same", offset: 3)])
+        try reopened.setText("🧪 /same", replacing: NSRange(location: 3, length: 6))
         #expect(reopened.draft.selections.isEmpty)
+        #expect(reopened.draft.mentions.isEmpty)
     }
 
     @Test func quotingRepeatedSelectionsPreservesDraftAndSelectedWhitespaceOnReopen() throws {

@@ -89,12 +89,15 @@ struct ComposerInputBuildTests {
 
     @Test func repeatedInlineReferencesKeepTheirWireOffsetsAfterAttachmentTranslation() {
         let prefix = "🧪 (attached image 1: one.png) "
-        let input = ComposerInput.build(text: "🧪 [image 1] /probe /probe", attachments: [image(1, name: "one.png")],
-                                        catalog: [.skill("probe")])
-        #expect(input[0].text == prefix + "/probe /probe")
+        let input = ComposerInput.build(text: "🧪 [image 1] /probe /probe /probe", attachments: [image(1, name: "one.png")],
+                                        catalog: [.skill("probe")], mentions: [
+                                            InputMention(kind: "skill", name: "probe", offset: 13),
+                                            InputMention(kind: "skill", name: "probe", offset: 27),
+                                        ])
+        #expect(input[0].text == prefix + "/probe /probe /probe")
         #expect(input[0].mentions == [
             InputMention(kind: "skill", name: "probe", offset: prefix.utf16.count),
-            InputMention(kind: "skill", name: "probe", offset: (prefix + "/probe ").utf16.count),
+            InputMention(kind: "skill", name: "probe", offset: (prefix + "/probe /probe ").utf16.count),
         ])
         #expect(input.filter { $0.type == InputItemTypeValue.skill }.map(\.name) == ["probe"])
     }

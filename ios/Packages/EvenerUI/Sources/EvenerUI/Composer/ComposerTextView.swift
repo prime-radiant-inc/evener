@@ -1,3 +1,4 @@
+import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import SwiftUI
@@ -6,10 +7,11 @@ import UIKit
 /// The focused text input owns Return. A command on an ancestor can lose
 /// to UIKit's multiline editing and input-method confirmation commands.
 struct ComposerTextView: UIViewRepresentable {
-    @Binding var text: String
+    let text: () -> String
+    let didEdit: (String, NSRange?) -> Void
     @Binding var selection: TextSelection?
     var focused: Binding<Bool>
-    let catalog: [CatalogSelection]
+    let mentions: () -> [InputMention]
     let attachments: [ComposerAttachment]
     let lines: Int
     let enterToSend: Bool
@@ -48,11 +50,12 @@ struct ComposerTextView: UIViewRepresentable {
         view.send = send
         view.steer = steer
         if view.markedTextRange == nil {
+            let text = text()
             if coordinator.lastModelText != text {
                 if view.text != text { view.text = text }
                 coordinator.lastModelText = text
             }
-            view.updatePills(catalog: catalog, attachments: attachments)
+            view.updatePills(mentions: mentions(), attachments: attachments)
             if view.text == text, let selection, case .selection(let range) = selection.indices,
                range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex {
                 let desired = view.snappingSelection(NSRange(range, in: text))
@@ -74,21 +77,31 @@ struct ComposerTextView: UIViewRepresentable {
         var updating = false
         // An unchanged binding does not replace UIKit's uncommitted text.
         var lastModelText: String?
+        private var pendingEdit: (result: String, range: NSRange)?
         init(_ field: ComposerTextView) { self.field = field }
 
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
+            let before = view.text ?? ""
+            if before == field.text(), let splice = Range(range, in: before) {
+                pendingEdit = (before.replacingCharacters(in: splice, with: replacement), range)
+            }
+            return true
+        }
         func textViewDidChange(_ view: UITextView) {
             guard !updating, view.markedTextRange == nil else { return }
             textViewDidChangeSelection(view)
             view.invalidateIntrinsicContentSize()
         }
         func textViewDidChangeSelection(_ view: UITextView) {
-            guard !updating, view.markedTextRange == nil, field.text == lastModelText else { return }
-            if view.text != field.text {
-                field.text = view.text
-                lastModelText = field.text
+            guard !updating, view.markedTextRange == nil, field.text() == lastModelText else { return }
+            if view.text != field.text() {
+                let edit = pendingEdit.flatMap { $0.result == view.text ? $0.range : nil }
+                pendingEdit = nil
+                field.didEdit(view.text, edit)
+                lastModelText = field.text()
             }
             if let input = view as? Input {
-                input.updatePills(catalog: field.catalog, attachments: field.attachments)
+                input.updatePills(mentions: field.mentions(), attachments: field.attachments)
                 let snapped = input.snappingSelection(view.selectedRange)
                 if snapped != view.selectedRange {
                     updating = true
@@ -96,7 +109,7 @@ struct ComposerTextView: UIViewRepresentable {
                     updating = false
                 }
             }
-            guard let range = Range(view.selectedRange, in: field.text) else { return }
+            guard let range = Range(view.selectedRange, in: field.text()) else { return }
             field.selection = TextSelection(range: range)
         }
         func textViewDidBeginEditing(_ view: UITextView) { field.focused.wrappedValue = true }
@@ -110,10 +123,10 @@ struct ComposerTextView: UIViewRepresentable {
         fileprivate var pillStorage: NSTextStorage?
         private var slashPills: [NSRange] = []
 
-        func updatePills(catalog: [CatalogSelection], attachments: [ComposerAttachment]) {
+        func updatePills(mentions: [InputMention], attachments: [ComposerAttachment]) {
             guard let layout = layoutManager as? ComposerPillLayout else { return }
             let draft = text ?? ""
-            slashPills = CatalogSelection.references(in: draft, selections: catalog).map { NSRange($0.range, in: draft) }
+            slashPills = mentions.compactMap { $0.range(in: draft).map { NSRange($0, in: draft) } }
             let files = draft.matches(of: #/(?:^|[\s(\[{"<'])(@(?:"(?:[^"\\\r\n]|\\.)+"|[^\s@"(),;!?\[\]{}]+))/#)
                 .map { $0.1.startIndex..<$0.1.endIndex }
             let anchors = attachments.flatMap { draft.ranges(of: $0.markerText) }

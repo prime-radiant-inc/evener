@@ -32,7 +32,7 @@ struct CompletionStrip: View {
 
     private var selections: [CatalogSelection] {
         switch target {
-        case .session(let scope): scope.composer.draft.selections
+        case .session(let scope): scope.composer.draft.separateSelections
         case .launch(let launch): launch.selections
         }
     }
@@ -72,6 +72,8 @@ struct CompletionStrip: View {
         let start = text[..<caret].lastIndex(where: \.isWhitespace).map { text.index(after: $0) } ?? text.startIndex
         guard start < caret, text[start] == "/" else { return nil }
         let end = text[caret...].firstIndex(where: \.isWhitespace) ?? text.endIndex
+        if case .session(let scope) = target,
+           scope.composer.draft.mentions.contains(where: { $0.range(in: text) == start..<end }) { return nil }
         return start..<end
     }
 
@@ -85,12 +87,10 @@ struct CompletionStrip: View {
     }
 
     var body: some View {
-        let inline = Set(CatalogSelection.references(in: text, selections: selections).map(\.selection))
-        let separate = selections.filter { !inline.contains($0) }
-        if !separate.isEmpty {
+        if !selections.isEmpty {
             ScrollView(.horizontal) {
                 HStack {
-                    ForEach(separate, id: \.self) { item in
+                    ForEach(selections, id: \.self) { item in
                         Button {
                             do { try edit(nil, selection: item) } catch { problem = .draftNotSaved }
                         } label: {
@@ -106,9 +106,7 @@ struct CompletionStrip: View {
         if let token {
             let query = String(token.dropFirst())
             let commands = controls.filter { matches($0.rawValue, query) }
-            let offered = catalog.filter { item in
-                matches(item.name, query) && !selections.contains(where: { $0.name == item.name })
-            }
+            let offered = catalog.filter { matches($0.name, query) && !selections.contains($0) }
             let rows = token.first == "/" ? commands.count + offered.count + (catalogFailed ? 1 : 0) : files.count + (filesFailed ? 1 : 0)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -196,7 +194,12 @@ struct CompletionStrip: View {
         let offset = text.distance(from: text.startIndex, to: range.lowerBound) + replacement.count
         let next = text.replacingCharacters(in: range, with: replacement)
         do {
-            try edit(next, selection: item)
+            if case .session(let scope) = target {
+                if let item { try scope.composer.insertSelection(item, replacing: range, with: replacement) }
+                else { try scope.composer.setText(next, replacing: NSRange(range, in: text)) }
+            } else {
+                try edit(next, selection: item)
+            }
             selection = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
             return true
         } catch { problem = .draftNotSaved; return false }

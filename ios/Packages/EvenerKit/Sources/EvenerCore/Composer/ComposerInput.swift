@@ -64,17 +64,20 @@ public enum ComposerInput {
         attachments: [ComposerAttachment] = [],
         skillNames: [String] = [],
         commandNames: [String] = [],
-        catalog: [CatalogSelection] = []
+        catalog: [CatalogSelection] = [],
+        mentions: [InputMention] = []
     ) -> [InputItem] {
         let translated = translateAttachmentMarkers(text, attachments: attachments)
         var input: [InputItem] = []
         if !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let mentions = CatalogSelection.references(in: text, selections: catalog).map { reference in
-                let prefix = String(text[..<reference.range.lowerBound])
+            let positions = mentions.compactMap { mention -> InputMention? in
+                guard let selection = CatalogSelection(mention), catalog.contains(selection),
+                      let range = mention.range(in: text) else { return nil }
+                let prefix = String(text[..<range.lowerBound])
                 let offset = translateAttachmentMarkers(prefix, attachments: attachments).utf16.count
-                return InputMention(kind: reference.selection.mentionKind, name: reference.selection.name, offset: offset)
+                return mention.shifted(by: offset - mention.offset)
             }
-            input.append(InputItem(type: InputItemTypeValue.text, text: translated, mentions: mentions))
+            input.append(InputItem(type: InputItemTypeValue.text, text: translated, mentions: positions))
         }
         for attachment in attachments {
             input.append(attachmentItem(attachment))

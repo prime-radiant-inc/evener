@@ -331,20 +331,19 @@ private struct DraftField: View {
     var body: some View {
         CompletionStrip(target: .session(scope), selection: $selection, focused: focused.wrappedValue, problem: $problem, command: $command)
         ComposerTextView(
-            text: Binding(
-                get: { composer.draft.text },
-                set: { text in
+            text: { composer.draft.text },
+            didEdit: { text, range in
                     guard text != composer.draft.text else { return }
                     do {
-                        try composer.setText(text)
+                        try composer.setText(text, replacing: range)
                         // A line about the draft as it was has been read
                         // once the person types on.
                         problem = nil
                     } catch {
                         problem = .draftNotSaved
                     }
-                }),
-            selection: $selection, focused: focused, catalog: composer.draft.selections,
+                },
+            selection: $selection, focused: focused, mentions: { composer.draft.mentions },
             attachments: composer.draft.attachments, lines: mostLines, enterToSend: app.settings.enterToSend,
             send: { if sends { send() } },
             steer: { if steers { ComposerSubmission(problem: $problem).run { try composer.steer() } } })
