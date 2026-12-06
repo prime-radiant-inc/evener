@@ -488,6 +488,12 @@ export interface ThreadModel {
   defaultReasoningEffort?: string;
   visionModel: string;
   askPending: boolean;
+  // The wire's awaited-answer wait (EvenerThread.awaitingAnswer): the agent
+  // ended its turn on communicate_next send_and_await_answer and the human has
+  // not replied. Wire-authoritative like askPending: hydrate sets it from the
+  // snapshot, and thread/status/changed refreshes it under the same
+  // absent-means-no-update rule.
+  awaitingAnswer: boolean;
   // Surface-on-entry snapshot of blocked sandbox-exemption approval cards
   // (M7) — appwire/types_thread.go's ThreadEvener.PendingEscalations doc comment: "a
   // HUMAN-CLIENT field only ... never part of the model's transcript or any
@@ -811,6 +817,8 @@ export interface CachedSessionMeta {
   readonly cachedHeader?: CachedSessionHeader;
   readonly savedAt: number;
   readonly accessedAt: number;
+  /** The rail's archive decision, so eviction can spare unarchived sessions. */
+  readonly archived?: boolean;
   readonly outlineBytes: number;
   readonly bodyBytes: number;
 }

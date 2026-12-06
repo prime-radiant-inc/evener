@@ -1,4 +1,4 @@
-.PHONY: test-web test-web-browser test-hub-integration test-native test-native-bundle check-podfile-lock native-preflight api-package-preflight test-api-package test test-race check-mermaid-freshness merge-approval-gate vet test-timing-budget test-rebaseline
+.PHONY: test-web test-web-browser test-hub-integration test-native test-native-bundle native-preflight api-package-preflight test-api-package test test-race check-mermaid-freshness merge-approval-gate vet test-timing-budget test-rebaseline
 
 # test-web is the frontend's single gate entry point: typecheck, unit tests,
 # then lint. The three checks are independent readers of the same sources, so
@@ -75,8 +75,8 @@ test-hub-integration:
 check-mermaid-freshness: native-preflight
 	@cd mobile-native && npx tsx scripts/check-mermaid-freshness.mts
 
-## The native iPhone app gate.
-## proves: Metro bundles the real iOS entry point, the native
+## The Expo Android app gate.
+## proves: Metro bundles the real Android entry point, the native
 ##   Vitest suites plus strict native TypeScript compilation
 ##   pass against the checked-in Expo/React Native sources, the
 ##   `mobile-native/src` sources match the native Biome
@@ -118,11 +118,11 @@ native-preflight:
 # regression there passes every other native check and fails first on a device.
 # It runs ahead of the suites because a bundle that does not build is the
 # cheaper failure to read.
-## The native app's Metro bundling gate.
-## proves: Metro resolves every specifier the real iOS entry point reaches —
+## The Android app's Metro bundling gate.
+## proves: Metro resolves every specifier the real Android entry point reaches —
 ##   the app's own sources, the frontend sources its
 ##   resolveRequest redirects, and the AppWire client wherever that package
-##   lives — and the export writes an iOS bundle.
+##   lives — and the export writes an Android bundle.
 ## trigger: Native CI (via make test-native); local pre-merge when native
 ##   sources or metro.config.js change.
 ## requires: Node 22.13+ and an already-installed mobile-native dependency
@@ -133,31 +133,10 @@ native-preflight:
 ##   or a Mac with gtimeout); without it the run is unbounded and the CI
 ##   step's timeout-minutes is the backstop.
 ## fails-when: Metro cannot resolve a module, the export fails, or the export
-##   writes no iOS bundle.
+##   writes no Android bundle.
 test-native-bundle: native-preflight
 	@scripts/native/test-native-bundle.sh
 
-# `pod install --deployment` refuses a lock missing a pod the Podfile asks for,
-# and only the TestFlight workflow runs it, on a tag: #3252 added a native
-# dependency without its pod and every PR check stayed green (#3294). This
-# compares the lock with what autolinking resolves, on any host.
-## Check that mobile-native/Podfile.lock locks exactly the iOS pods
-## autolinking resolves.
-## proves: every pod the Expo and React Native autolinking the generated
-##   Podfile runs would link, Expo's companion pods included, is in the lock's
-##   DEPENDENCIES under the same name and directory, and every autolinked pod
-##   the lock lists is still linked.
-## trigger: Native CI; local pre-merge when mobile-native/package.json,
-##   package-lock.json or Podfile.lock change.
-## requires: Node 22.13+ and an already-installed, real (not symlinked)
-##   mobile-native dependency tree; no macOS, CocoaPods, Xcode or generated
-##   ios/ project. Expo's precompiled mode and extraPods are not handled.
-## fails-when: an autolinked pod is not locked, or the lock lists an
-##   autolinked pod nothing links (a version change inside an already locked
-##   pod is not checked), or the script's own tests
-##   (check-podfile-lock.test.mjs) fail.
-check-podfile-lock: native-preflight
-	@status=0; scripts/native/check-podfile-lock.mjs || status=1; node --test scripts/native/check-podfile-lock.test.mjs || status=1; exit $$status
 
 # api-package-preflight turns the misleading failure a fresh checkout gets into
 # a message naming the missing install and the command to run (or repairs a

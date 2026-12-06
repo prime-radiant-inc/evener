@@ -24,7 +24,7 @@ func TestRenderQuestionsForRespondShowsFullAskFields(t *testing.T) {
 		Why:          "it decides the rollout",
 		IfUnanswered: "I will hold the release",
 		Options: []schema.AskUserOption{
-			{Label: "staging", Detail: "safe", Recommended: true},
+			{Label: "staging", Description: "safe", Recommended: true},
 			{Label: "prod"},
 		},
 	}}
@@ -96,7 +96,7 @@ func TestRunRespondAnswersFromTheBriefWithFakeModel(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "asks.jsonl")
 
-	stdin := `{"questions":[{"question":"Can the launch date move?","options":[{"label":"Yes","detail":"Slip it"},{"label":"No","detail":"Keep it"}]}]}`
+	stdin := `{"questions":[{"question":"Can the launch date move?","options":[{"label":"Yes","description":"Slip it"},{"label":"No","description":"Keep it"}]}]}`
 
 	oldStdin := os.Stdin
 	r, w, err := os.Pipe()
@@ -170,8 +170,8 @@ func TestRunRespondPromptListsAllQuestionsNumbered(t *testing.T) {
 	logPath := filepath.Join(dir, "asks.jsonl")
 
 	stdin := `{"questions":[` +
-		`{"question":"What is the new name?","options":[{"label":"Acme Robotics Ltd","detail":"the new legal name"}]},` +
-		`{"question":"Which records should carry the new name?","options":[{"label":"All records","detail":""},{"label":"Only new records","detail":""}]}` +
+		`{"question":"What is the new name?","options":[{"label":"Acme Robotics Ltd","description":"the new legal name"}]},` +
+		`{"question":"Which records should carry the new name?","options":[{"label":"All records","description":""},{"label":"Only new records","description":""}]}` +
 		`]}`
 
 	oldStdin := os.Stdin

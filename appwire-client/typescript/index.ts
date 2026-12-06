@@ -293,6 +293,8 @@ export {
 } from "./editDiff";
 export type { EntityIdMatch, EntityKind } from "./entityIds";
 export { entityKindOf, findEntityIds, jobOwnerSessionId } from "./entityIds";
+export type { EntityLinkScheme, EntityLinkTarget } from "./entityLinks";
+export { ENTITY_LINK_SCHEMES, isEntityLinkScheme, parseEntityLink } from "./entityLinks";
 export type { DelegateEntityView, EntityView, JobEntityView, OpenTarget, WatchEntityView } from "./entityView";
 export { buildEntityView, entityOpenTarget, findEntityView, watchFoldKey, watchItems } from "./entityView";
 export {
@@ -965,6 +967,7 @@ export type {
 } from "./transcriptCachePlanners";
 export {
   compareOutlineRows,
+  isExpiredSession,
   outlineRow,
   planBodyWrite,
   planEviction,

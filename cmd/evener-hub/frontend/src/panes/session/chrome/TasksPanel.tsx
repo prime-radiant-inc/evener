@@ -128,6 +128,10 @@ export function taskDisclosureId(sessionRef: string, taskId: number): string {
   return `${sessionRef}\0${taskId}`;
 }
 
+export function taskSettledGroupId(sessionRef: string): string {
+  return `${sessionRef}\0settled-group`;
+}
+
 // The expanded body: dense, one line per concern (spec §Expanded row). Each
 // part omits itself when its data is absent rather than rendering an empty
 // shell - a freshly appended task with no deps, no reasoning override, no
@@ -339,7 +343,7 @@ function TaskListGroups({ rows, sessionRef }: { rows: TaskRow[]; sessionRef: str
         <>
           {groups.settled.length > 0 && (
             <Disclosure
-              id={`${sessionRef}\0settled-group`}
+              id={taskSettledGroupId(sessionRef)}
               summary={
                 <span className={CLASS.settledSummary} data-testid="task-settled-group-summary">
                   {completed > 0 ? `${completed} completed ${completed === 1 ? "task" : "tasks"}` : null}

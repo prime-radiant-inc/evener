@@ -45,7 +45,7 @@ func voiceSpeechText(item appwire.ThreadItem, pending *appwire.PendingAskState, 
 			if strings.TrimSpace(option.Label) == "" {
 				return ""
 			}
-			fmt.Fprintf(&text, "%s. %s", option.Label, option.Detail)
+			fmt.Fprintf(&text, "%s. %s", option.Label, option.Description)
 			if option.Recommended {
 				text.WriteString(" Recommended.")
 			}

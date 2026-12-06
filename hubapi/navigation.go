@@ -237,6 +237,11 @@ type NavigationSessionSummary struct {
 	Rename     bool   `json:"rename,omitempty"`
 	Live       bool   `json:"live"`
 	AskPending bool   `json:"ask_pending,omitempty"`
+	// AwaitingAnswer is true while the agent ended its turn on
+	// send_and_await_answer and the human's reply has not resumed it. It puts
+	// the row in NeedsYou like a question, but it is not one: AskPending stays
+	// false. Additive: an older hub omits it, decoding as false.
+	AwaitingAnswer bool `json:"awaiting_answer,omitempty"`
 	// ApprovalPending is true while the session is blocked on a sandbox
 	// escalation a human must allow or deny (M7). The row keeps its real State
 	// ("active": the escalation blocks mid-turn); the flag says why the session

@@ -8,6 +8,7 @@ import {
 	isNotificationRemnant,
 	type NotificationOutcome,
 	type ParsedNotification,
+	statedIntentOf,
 } from "@evener/appwire-client";
 import { delegateTitle } from "./subagentLine";
 
@@ -54,7 +55,7 @@ export function notificationLine(
 	switch (notification.type) {
 		case "delegate": {
 			const subagent = delegates?.find((candidate) => candidate.delegateId === notification.delegateId);
-			const subject = notification.name || delegateTitle(subagent) || notification.description || "Subagent";
+			const subject = notification.name || delegateTitle(subagent) || statedIntentOf(notification) || "Subagent";
 			const ref = subagent?.transcriptRef ?? notification.transcriptRef;
 			const line: NotificationLine = notification.quiet
 				? { kind: "quiet", headline: `${subject} quiet · ${notification.quiet.silence}`, failed }

@@ -59,6 +59,7 @@ function presentsWorking(session: NavigationSessionSummary): boolean {
     cadenceStateFor(effectiveSessionState(session), {
       askPending: session.ask_pending === true,
       approvalPending: session.approval_pending === true,
+      awaitingAnswer: session.awaiting_answer === true,
     }) === "working"
   );
 }

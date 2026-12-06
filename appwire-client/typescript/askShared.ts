@@ -1,7 +1,7 @@
 // Shared ask_user question/option parsing (wave-5 T4 extraction). Ground
 // truth: agent/internal/tool/definitions.go's DefAskUser gives the exact
 // argumentsJson shape - {questions:[{header?, question,
-// options:[{label,detail,recommended?}], multi_select?, why?,
+// options:[{label,description,recommended?}], multi_select?, why?,
 // if_unanswered?}]}, 1-4 questions - and the registry additionally accepts
 // the single-question shorthand {question, options, header?, multi_select?,
 // why?, if_unanswered?} at the top level (agent/internal/tool/registry.go's
@@ -22,11 +22,11 @@
 // JSON, not a value this file controls the shape of.
 
 import type { ItemModel, ThreadModel } from "./model";
-import { parseArgs } from "./toolCallText";
+import { parseArgs, str } from "./toolCallText";
 
 export interface AskUserOption {
   label: string;
-  detail: string;
+  description: string;
   recommended?: boolean;
 }
 
@@ -42,8 +42,12 @@ export interface AskUserQuestion {
 function parseOption(raw: unknown): AskUserOption | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.label !== "string" || typeof obj.detail !== "string") return undefined;
-  return { label: obj.label, detail: obj.detail, recommended: obj.recommended === true };
+  if (typeof obj.label !== "string") return undefined;
+  // Options recorded before the 2026-12-04 rename carry the old `detail`
+  // key; the canonical `description` wins whenever it is a string.
+  const description = str(obj, "description") ?? str(obj, "detail");
+  if (description === undefined) return undefined;
+  return { label: obj.label, description, recommended: obj.recommended === true };
 }
 
 function parseQuestion(raw: unknown, index: number): AskUserQuestion | undefined {

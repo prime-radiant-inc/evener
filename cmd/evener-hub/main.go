@@ -193,10 +193,16 @@ type mainDeps struct {
 	// first open after startup is instant: main wires it to the background
 	// runner, tests to a synchronous seam.
 	startLaunchPrefetch func(context.Context, *WebServer, func(func()))
-	notifyContext       func(context.Context, ...os.Signal) (context.Context, context.CancelFunc)
-	listen              func(context.Context, string, string) (net.Listener, error)
-	serve               func(context.Context, hubHTTPServer) error
-	afterWeb            func(*WebServer)
+	// surveySupervisorKillMode reports what a supervisor restart would do to
+	// the hub's detached session daemons, for the warn-once KillMode check.
+	// nil (defaultMainDeps) skips the check: hermetic runMain tests stay
+	// offline, and Run wires the production /proc/self/cgroup + systemctl
+	// reader.
+	surveySupervisorKillMode func() supervisorSurvey
+	notifyContext            func(context.Context, ...os.Signal) (context.Context, context.CancelFunc)
+	listen                   func(context.Context, string, string) (net.Listener, error)
+	serve                    func(context.Context, hubHTTPServer) error
+	afterWeb                 func(*WebServer)
 	// rosterProbeTimeout bounds the roster's status probe of each live
 	// daemon; zero keeps hubcore.StatusProber's 500ms default. A test that
 	// reads a real daemon through the roster sets a generous one, so a loaded
@@ -232,6 +238,7 @@ func defaultMainDeps() mainDeps {
 
 func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
 	deps := defaultMainDeps()
+	deps.surveySupervisorKillMode = readSupervisorSurvey
 	if stdin != nil {
 		deps.stdin = stdin
 	}
@@ -367,6 +374,13 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 	announceHub(stderr, record, r.runDir, r.hubStateRoot, r.authToken, func() (string, error) {
 		return localHostName, localHostNameErr
 	}, distFS())
+	// Warn once per unit and mode when the supervisor's restart would kill
+	// every session daemon mid-turn (#8290). The survey seam is nil in
+	// hermetic tests; a hub outside systemd, or a survey that cannot say,
+	// warns nothing and touches no marker.
+	if deps.surveySupervisorKillMode != nil {
+		warnOnceAboutSupervisorKillMode(stderr, r.hubStateRoot, deps.surveySupervisorKillMode())
+	}
 	if err := deps.serve(ctx, srv); err != nil {
 		log.Info(fmt.Sprintf("%v", err))
 		return err

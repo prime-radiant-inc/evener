@@ -30,7 +30,12 @@ type AttentionEntry struct {
 	// plain reply and a finished turn both rest idle, and neither makes the
 	// session needs_you (#2629). Additive: an older hub omits it, decoding as
 	// false.
-	NeedsResponse     bool             `json:"needsResponse,omitempty"`
+	NeedsResponse bool `json:"needsResponse,omitempty"`
+	// AwaitingAnswer is true while the agent rests awaiting the human's reply
+	// to a send_and_await_answer raise. It needs a person like a question, yet
+	// it is not a pending ask: NeedsResponse stays false. Additive: an older
+	// hub omits it, decoding as false.
+	AwaitingAnswer    bool             `json:"awaitingAnswer,omitempty"`
 	PendingQuestion   *PendingQuestion `json:"pendingQuestion,omitempty"`
 	AskBootGeneration string           `json:"askBootGeneration,omitempty"`
 	AskRevision       uint64           `json:"askRevision,omitempty"`
@@ -47,6 +52,7 @@ func EqualAttentionEntry(a, b AttentionEntry) bool {
 	if a.Ref != b.Ref || a.RosterInstanceID != b.RosterInstanceID || a.ID != b.ID ||
 		a.Title != b.Title || a.Project != b.Project || a.Level != b.Level ||
 		a.AskPending != b.AskPending || a.ApprovalPending != b.ApprovalPending || a.NeedsResponse != b.NeedsResponse ||
+		a.AwaitingAnswer != b.AwaitingAnswer ||
 		a.AskBootGeneration != b.AskBootGeneration || a.AskRevision != b.AskRevision ||
 		a.CompositeTotal != b.CompositeTotal || a.CalllessCount != b.CalllessCount ||
 		a.AskPageable != b.AskPageable || a.PublishedAt != b.PublishedAt || !slices.Equal(a.CompositeList, b.CompositeList) {

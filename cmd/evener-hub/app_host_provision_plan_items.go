@@ -71,6 +71,12 @@ func localProviderLoadErrors(listing appwire.InstanceListResponse) map[string]st
 	return broken
 }
 
+// providerLoadError looks up a provider's LoadError under the same
+// case-folded, trimmed key localProviderLoadErrors writes.
+func providerLoadError(loadErrors map[string]string, name string) string {
+	return loadErrors[strings.ToLower(strings.TrimSpace(name))]
+}
+
 // planRedactedWireConflict explains why a matching wire digest is not proof
 // the entries are equal: the digest omits credential and secret URL values.
 const planRedactedWireConflict = "non-secret fields match, but omitted credential or URL values could differ; enable overwrite to replace"
@@ -102,7 +108,7 @@ func planProviders(local planLocalState, inspect planInventory) ([]appwire.Provi
 	for _, name := range slices.Sorted(maps.Keys(local.layer.Providers)) {
 		provider := local.layer.Providers[name]
 		hostDigest := remote[strings.ToLower(name)]
-		loadErr := loadErrors[strings.ToLower(strings.TrimSpace(name))]
+		loadErr := providerLoadError(loadErrors, name)
 		item := planItem("provider:"+name, appwire.ProvisionCategoryProviders, name, "", appwire.ProvisionPlanAdd)
 		item.Advisory = providerAdvisory(provider)
 		switch {
@@ -141,11 +147,14 @@ func planProviders(local planLocalState, inspect planInventory) ([]appwire.Provi
 
 	if local.layer.Default != "" {
 		item := planItem("provider-default", appwire.ProvisionCategoryProviders, "default", "", appwire.ProvisionPlanAdd)
+		defaultLoadErr := providerLoadError(loadErrors, local.layer.Default)
 		switch {
 		case refusal != "":
 			item = markPlanSkip(item, refusal)
 		case inspect.ProvidersDefault == local.layer.Default:
 			item = markPlanUnchanged(item)
+		case defaultLoadErr != "":
+			item = markPlanSkip(item, "the default names a provider that failed to load: "+defaultLoadErr)
 		case inspect.ProvidersDefault != "":
 			item = markPlanConflict(item, "the host already sets a different default provider")
 		}
@@ -256,7 +265,10 @@ func configValueIsExpression(value string) bool {
 // action-needed, because an OAuth login cannot be copied; an unread instance
 // list leaves every credential row an unselectable skip.
 //
-// A credential never travels to a destination the host resolved itself.
+// A credential never auto-travels to an instance the host resolves itself:
+// rows the host satisfies from its own providers.toml, environment, OAuth,
+// or stored file stay skips or opt-in conflicts, and a key offered alongside
+// a provider add travels only because that write redefines the name first.
 func planCredentials(local planLocalState, inspect planInventory, providerAdds, providerConflicts map[string]string) []appwire.ProvisionPlanItem {
 	remote := make(map[string]appwire.ProvisionAuthSummary, len(inspect.Auth))
 	for _, entry := range inspect.Auth {
@@ -445,20 +457,22 @@ func authHeaderNameFor(provider registry.Provider) string {
 	return "Authorization"
 }
 
-// targetAuthScheme resolves the auth scheme the target would use for key: the
-// host's own summary when it holds the instance, else the scheme the
-// controller's authored instance resolves to.
+// targetAuthScheme resolves the auth scheme the target would use for key
+// once the plan's provider writes land: when a provider add provisions the
+// controller's instance under the name, that instance's resolved scheme
+// answers, because the add outranks whatever the host resolves under the
+// name today; otherwise the host's own summary when it holds the instance,
+// else nothing resolves the name on either side.
 func targetAuthScheme(local planLocalState, remoteEntry appwire.ProvisionAuthSummary, matched bool, key string, providerAdds map[string]string) string {
+	if providerAdds[key] != "" {
+		for _, instance := range local.listing.Instances {
+			if strings.EqualFold(strings.TrimSpace(instance.Name), key) {
+				return instance.Auth
+			}
+		}
+	}
 	if matched {
 		return remoteEntry.AuthScheme
-	}
-	if providerAdds[key] == "" {
-		return ""
-	}
-	for _, instance := range local.listing.Instances {
-		if strings.EqualFold(strings.TrimSpace(instance.Name), key) {
-			return instance.Auth
-		}
 	}
 	return ""
 }

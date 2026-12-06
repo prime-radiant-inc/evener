@@ -779,6 +779,61 @@ func TestProvisionPlan_CredentialSchemeEligibility(t *testing.T) {
 	}
 }
 
+// TestProvisionPlan_IncomingProviderSchemeOutranksHostScheme pins that a
+// credential depending on a provider add is classified against the incoming
+// provider's resolved auth scheme, not the host's pre-apply scheme; the
+// host's own stored credentials still gate the push.
+func TestProvisionPlan_IncomingProviderSchemeOutranksHostScheme(t *testing.T) {
+	seedVertexKey := func(t *testing.T, storedFile bool) *provisionPlanFixture {
+		t.Helper()
+		inspect := freshPlanInspect()
+		inspect.Auth = []appwire.ProvisionAuthSummary{{
+			Instance:      "google-vertex",
+			Implicit:      true,
+			AuthScheme:    registry.AuthGCPADC,
+			HasStoredFile: storedFile,
+		}}
+		fixture := newProvisionPlanFixture(t, true, inspect)
+		authorPlanProvidersTOML(t, fixture, "schema = 2\n\n[providers.google-vertex]\nauth = \"header\"\n")
+		if err := fixture.creds.Set("google-vertex", planAPIKeySecret); err != nil {
+			t.Fatalf("seed google-vertex key: %v", err)
+		}
+		return fixture
+	}
+	wantCredDependsOnProvider := func(t *testing.T, items map[string]appwire.ProvisionPlanItem) {
+		t.Helper()
+		if deps := wantPlanItem(t, items, "cred:google-vertex").DependsOn; !slices.Contains(deps, "provider:google-vertex") {
+			t.Fatalf("cred:google-vertex dependsOn = %v, want provider:google-vertex", deps)
+		}
+	}
+
+	t.Run("dependent key is offered against the incoming scheme", func(t *testing.T) {
+		items := planItemsByID(mustPlan(t, seedVertexKey(t, false)).Items)
+		assertPlanSelectedAdd(t, items, "provider:google-vertex", "cred:google-vertex")
+		wantCredDependsOnProvider(t, items)
+	})
+
+	t.Run("host-stored credential stays an opt-in conflict", func(t *testing.T) {
+		items := planItemsByID(mustPlan(t, seedVertexKey(t, true)).Items)
+		assertPlanSelectedAdd(t, items, "provider:google-vertex")
+		assertPlanConflict(t, items, "cred:google-vertex")
+		wantCredDependsOnProvider(t, items)
+	})
+
+	t.Run("keyless incoming scheme refuses the stored key", func(t *testing.T) {
+		inspect := freshPlanInspect()
+		inspect.Auth = []appwire.ProvisionAuthSummary{{Instance: "openai", Implicit: true, AuthScheme: "api-key"}}
+		fixture := newProvisionPlanFixture(t, true, inspect)
+		authorPlanProvidersTOML(t, fixture, "schema = 2\n\n[providers.openai]\nauth = \"none\"\n")
+		if err := fixture.creds.Set("openai", planAPIKeySecret); err != nil {
+			t.Fatalf("seed openai key: %v", err)
+		}
+		items := planItemsByID(mustPlan(t, fixture).Items)
+		assertPlanSelectedAdd(t, items, "provider:openai")
+		assertPlanSkip(t, items, "cred:openai")
+	})
+}
+
 func TestProvisionPlan_EmptyPlanSerializesItemsArray(t *testing.T) {
 	resp := appwire.HostProvisionPlanResponse{
 		Items: planItems(planLocalState{}, planInventory{HostProvisionInspectResponse: freshPlanInspect()}),
@@ -1210,6 +1265,19 @@ func TestProvisionPlan_BrokenLocalProviderIsUnselectable(t *testing.T) {
 	items := planItemsByID(mustPlan(t, fixture).Items)
 	assertPlanSelectedAdd(t, items, "provider:lunaroute")
 	assertPlanSkip(t, items, "provider:broken-gw")
+}
+
+// TestProvisionPlan_DefaultNamingBrokenProviderIsUnselectable pins that a
+// default naming a LoadError stanza is an unselectable skip: the target's
+// reload would reject a default it cannot resolve.
+func TestProvisionPlan_DefaultNamingBrokenProviderIsUnselectable(t *testing.T) {
+	fixture := newProvisionPlanFixture(t, true, freshPlanInspect())
+	toml := strings.Replace(planProvidersTOML, `default = "lunaroute"`, `default = "broken-gw"`, 1) +
+		"\n[providers.broken-gw]\nbase = \"no-such-base\"\n"
+	authorPlanProvidersTOML(t, fixture, toml)
+	items := planItemsByID(mustPlan(t, fixture).Items)
+	assertPlanSelectedAdd(t, items, "provider:lunaroute")
+	assertPlanSkip(t, items, "provider:broken-gw", "provider-default")
 }
 
 func TestProvisionPlan_CredentialFollowsConflictingProvider(t *testing.T) {

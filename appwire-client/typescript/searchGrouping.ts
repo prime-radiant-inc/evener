@@ -46,6 +46,7 @@ function topLevelRow(topLevel: SearchTopLevel): SearchResult {
     state: topLevel.state,
     age: topLevel.age ?? "",
     askPending: topLevel.askPending,
+    awaitingAnswer: topLevel.awaitingAnswer,
     approvalPending: topLevel.approvalPending,
   };
 }

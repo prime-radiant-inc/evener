@@ -22,7 +22,7 @@ function askItem(id: string, turnId: string, callId: string, overrides: Partial<
     toolName: "ask_user",
     callId,
     status: "completed",
-    argumentsJSON: askQuestions([{ header: "H1", question: "Q1?", options: [{ label: "A", detail: "d" }] }]),
+    argumentsJSON: askQuestions([{ header: "H1", question: "Q1?", options: [{ label: "A", description: "d" }] }]),
     ...overrides,
   });
 }
@@ -62,6 +62,7 @@ function model(turns: TurnModel[], overrides: Partial<ThreadModel> = {}): Thread
     model: "anthropic/claude",
     visionModel: "",
     askPending: true,
+    awaitingAnswer: false,
     turns,
     queue: null,
     tasks: null,
@@ -119,8 +120,8 @@ test("excludes an errored/denied ask_user call — error presence, not status, d
 
 test("flattens every question across a single call's multiple questions in order", () => {
   const twoQuestions = askQuestions([
-    { header: "First", question: "q1", options: [{ label: "a", detail: "b" }] },
-    { header: "Second", question: "q2", options: [{ label: "c", detail: "d" }] },
+    { header: "First", question: "q1", options: [{ label: "a", description: "b" }] },
+    { header: "Second", question: "q2", options: [{ label: "c", description: "d" }] },
   ]);
   const m = model([turn("t1", [askItem("i1", "t1", "call_1", { argumentsJSON: twoQuestions })])]);
   const result = liveAskQuestions(m);
@@ -297,8 +298,8 @@ test("a live shorthand-form ask_user call contributes its question to the dock s
   const shorthand = JSON.stringify({
     question: "What should one load cost?",
     options: [
-      { label: "Materialize", detail: "rebuild off-request" },
-      { label: "Compute on read", detail: "fewer queries" },
+      { label: "Materialize", description: "rebuild off-request" },
+      { label: "Compute on read", description: "fewer queries" },
     ],
   });
   const m = model([turn("t1", [askItem("i1", "t1", "call_1", { argumentsJSON: shorthand })])]);
@@ -309,8 +310,8 @@ test("a live shorthand-form ask_user call contributes its question to the dock s
       header: "Question 1",
       question: "What should one load cost?",
       options: [
-        { label: "Materialize", detail: "rebuild off-request", recommended: false },
-        { label: "Compute on read", detail: "fewer queries", recommended: false },
+        { label: "Materialize", description: "rebuild off-request", recommended: false },
+        { label: "Compute on read", description: "fewer queries", recommended: false },
       ],
     }),
   ]);
@@ -326,7 +327,7 @@ test("carries options/multiSelect/why/ifUnanswered through onto each question re
     {
       header: "H",
       question: "Q",
-      options: [{ label: "a", detail: "b", recommended: true }],
+      options: [{ label: "a", description: "b", recommended: true }],
       multi_select: true,
       why: "matters",
       if_unanswered: "assume no",
@@ -339,7 +340,7 @@ test("carries options/multiSelect/why/ifUnanswered through onto each question re
       callId: "call_1",
       header: "H",
       question: "Q",
-      options: [{ label: "a", detail: "b", recommended: true }],
+      options: [{ label: "a", description: "b", recommended: true }],
       multiSelect: true,
       why: "matters",
       ifUnanswered: "assume no",
@@ -357,7 +358,7 @@ test("carries options/multiSelect/why/ifUnanswered through onto each question re
 // ITEM reference, which survives a fold that leaves the item untouched, so a
 // delta that only appends/touches the newest turn never re-parses an older ask.
 test("a delta that leaves an earlier ask_user item untouched does not re-parse it", () => {
-  const args = askQuestions([{ header: "MARK-1", question: "q", options: [{ label: "A", detail: "" }] }]);
+  const args = askQuestions([{ header: "MARK-1", question: "q", options: [{ label: "A", description: "" }] }]);
   const ask = askItem("i1", "t1", "call_1", { argumentsJSON: args });
   const firstTurn = turn("t1", [ask]);
   const before = model([firstTurn, turn("t2", [item("i2", "t2")])]);
@@ -455,8 +456,8 @@ test("carries option details, why, and the fallback through the outline path", (
   expect(refs[0]).toMatchObject({
     key: "call_1:0",
     options: [
-      { label: "A", detail: "The first option." },
-      { label: "B", detail: "The second option." },
+      { label: "A", description: "The first option." },
+      { label: "B", description: "The second option." },
     ],
     why: "It changes the plan.",
     ifUnanswered: "Assume A.",

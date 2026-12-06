@@ -3,7 +3,7 @@
 // It owns only "the list is open" and "a pointer hold is in progress"; every
 // session list, ordering, validity and navigation decision belongs to the
 // shared needs-you controller.
-import type { NavigationSessionSummary } from "@evener/appwire-client";
+import { attentionState, type NavigationSessionSummary } from "@evener/appwire-client";
 import type { ReactElement, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useOptionalNeedsYou, useOptionalNeedsYouController } from "../../shell/NeedsYouProvider";
@@ -75,8 +75,18 @@ const CLASS = {
 };
 
 function attentionReason(summary: NavigationSessionSummary): string | undefined {
+  const cls = attentionState(summary.state, {
+    askPending: summary.ask_pending === true,
+    approvalPending: summary.approval_pending === true,
+    awaitingAnswer: summary.awaiting_answer === true,
+  });
+  if (cls === "failed") return "failure";
+  if (cls === "approval") return "approval";
+  if (cls === "question") return "question";
+  if (cls === "awaitingAnswer") return "awaitingAnswer";
   if (summary.approval_pending) return "approval";
   if (summary.ask_pending) return "question";
+  if (summary.awaiting_answer) return "awaitingAnswer";
   if (summary.failure) return "failure";
   return undefined;
 }
@@ -84,6 +94,7 @@ function attentionReason(summary: NavigationSessionSummary): string | undefined 
 function attentionReasonLabel(reason: string | undefined): string | undefined {
   if (reason === "approval") return "Approval pending";
   if (reason === "question") return "Question pending";
+  if (reason === "awaitingAnswer") return "Waiting for you";
   if (reason === "failure") return "Failed";
   return undefined;
 }

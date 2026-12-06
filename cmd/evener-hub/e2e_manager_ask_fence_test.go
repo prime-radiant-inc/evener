@@ -25,7 +25,7 @@ func TestE2E_ManagerPagesPendingCallsAndQueuesOneAnswer(t *testing.T) {
 	for i := range appwire.MaxPendingAskComposites + 1 {
 		batch = append(batch, voiceQuestionTool(fmt.Sprintf("manager-page-call-%d", i), "ask_user", map[string]any{
 			"question": fmt.Sprintf("MANAGER_QUESTION_TOKEN_%d", i),
-			"options":  []any{map[string]any{"label": "OPTION_TOKEN_A", "detail": ""}, map[string]any{"label": "OPTION_TOKEN_B", "detail": ""}},
+			"options":  []any{map[string]any{"label": "OPTION_TOKEN_A", "description": ""}, map[string]any{"label": "OPTION_TOKEN_B", "description": ""}},
 		}))
 	}
 	batches <- batch

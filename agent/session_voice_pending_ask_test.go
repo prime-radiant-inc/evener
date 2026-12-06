@@ -27,7 +27,7 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 	first["why"] = "why-719"
 	first["if_unanswered"] = "fallback-719"
 	first["multi_select"] = true
-	first["options"] = []any{map[string]any{"label": "choice-2", "detail": "detail-2", "recommended": true}, map[string]any{"label": "choice-1", "detail": "detail-1"}}
+	first["options"] = []any{map[string]any{"label": "choice-2", "description": "detail-2", "recommended": true}, map[string]any{"label": "choice-1", "description": "detail-1"}}
 	executed["questions"] = append(questions, map[string]any{"question": "question-2", "options": first["options"]})
 	hookJSON, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PreToolUse", "updatedInput": executed}})
 	if err != nil {
@@ -53,8 +53,8 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 		t.Fatal("hook replacement did not reach Exec")
 	}
 	want := []schema.AskUserQuestion{
-		{Header: "header-719", Question: first["question"].(string), MultiSelect: true, Why: "why-719", IfUnanswered: "fallback-719", Options: []schema.AskUserOption{{Label: "choice-2", Detail: "detail-2", Recommended: true}, {Label: "choice-1", Detail: "detail-1"}}},
-		{Question: "question-2", Options: []schema.AskUserOption{{Label: "choice-2", Detail: "detail-2", Recommended: true}, {Label: "choice-1", Detail: "detail-1"}}},
+		{Header: "header-719", Question: first["question"].(string), MultiSelect: true, Why: "why-719", IfUnanswered: "fallback-719", Options: []schema.AskUserOption{{Label: "choice-2", Description: "detail-2", Recommended: true}, {Label: "choice-1", Description: "detail-1"}}},
+		{Question: "question-2", Options: []schema.AskUserOption{{Label: "choice-2", Description: "detail-2", Recommended: true}, {Label: "choice-1", Description: "detail-1"}}},
 	}
 	_, refs := s.PendingAskSnapshot()
 	if refs.Version != 1 || refs.InstanceID != s.ID() || refs.Revision == 0 || len(refs.Calls) != 2 || refs.Calls[0].CallID != "canonical-call" || refs.Calls[1].CallID != "canonical-call-2" {
@@ -194,7 +194,7 @@ func TestVoicePendingAsk_RejectedCallsHaveNoCanonicalState(t *testing.T) {
 		t.Run(map[bool]string{false: "invalid", true: "denied"}[denied], func(t *testing.T) {
 			args := askUserArgsValid()
 			if !denied {
-				args["questions"].([]any)[0].(map[string]any)["options"] = []any{map[string]any{"label": "same", "detail": "a"}, map[string]any{"label": "same", "detail": "b"}}
+				args["questions"].([]any)[0].(map[string]any)["options"] = []any{map[string]any{"label": "same", "description": "a"}, map[string]any{"label": "same", "description": "b"}}
 			}
 			s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()), withSteps(func(llm.Request) llm.Response { return agenttest.ToolCallResponse(askUserCall("rejected", args)) }, func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "done") }))
 			if denied {

@@ -116,6 +116,10 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	if threadPreview == "" {
 		threadPreview = status.SessionID
 	}
+	var awaitingAnswerTurnID string
+	if envelope.AwaitingAnswer {
+		awaitingAnswerTurnID = envelope.AwaitingAnswerTurnID
+	}
 	return appwire.Thread{
 		ID:            threadID,
 		SessionID:     status.SessionID,
@@ -159,6 +163,8 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			ActiveTurnStartedAt:    activeTurnStartedAt,
 			FailedToolCalls:        failedToolCalls,
 			AskPending:             askPending,
+			AwaitingAnswer:         envelope.AwaitingAnswer,
+			AwaitingAnswerTurnID:   awaitingAnswerTurnID,
 			PendingQuestion:        pendingQuestion,
 			Failure:                failure,
 			PendingEscalations:     pendingEscalations,

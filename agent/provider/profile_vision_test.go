@@ -63,11 +63,14 @@ func TestProfileImageInputPredicates(t *testing.T) {
 		// protocol: its tool-result shape carries no document (Anthropic does,
 		// #4465).
 		{"openai/gpt-5.2", "application/pdf", true, false},
-		// No declared image input: not vision-capable either way.
-		{"openai/gpt-5.2-codex", "image/png", false, false},
-		// Chat protocol strips tool-result images, so image input alone does
-		// not give the session model native access to tool-result bytes.
-		{"chatvis/im-1", "image/png", true, false},
+		// Positively declared text-only row: neither accepts user images nor
+		// tries tool-result images natively.
+		{"openai/o3-mini", "image/png", false, false},
+		// Uncatalogued/synthesized row with empty modalities: not positively
+		// proven for side-channel fallback, but tries native image delivery once.
+		{"openai/gpt-5.2-codex", "image/png", false, true},
+		// Chat protocol delivers tool-result raster images via follow-up user image_url.
+		{"chatvis/im-1", "image/png", true, true},
 		// Google emits tool-result images only when the row declares the cap.
 		{"goovis/cap-1", "image/png", true, true},
 		{"goovis/nocap-1", "image/png", true, false},
@@ -149,7 +152,10 @@ func TestSeesToolResultMediaRequiresTheModelsOwnRow(t *testing.T) {
 	if p.WithModel("anthropic/claude-x").SeesToolResultMedia("image/png") {
 		t.Fatal("row facts inherited across a cross-provider ref vouched for the named model")
 	}
-	if p.WithModel("gpt-5.2-not-in-catalog").SeesToolResultMedia("image/png") {
-		t.Fatal("a synthesized no-modality row vouched for tool-result media")
+	if !p.WithModel("gpt-5.2-not-in-catalog").SeesToolResultMedia("image/png") {
+		t.Fatal("a synthesized no-modality row must try raster images natively once")
+	}
+	if p.WithModel("gpt-5.2-not-in-catalog").SeesToolResultMedia("application/pdf") {
+		t.Fatal("a synthesized no-modality row must not vouch for tool-result documents")
 	}
 }

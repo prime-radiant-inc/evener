@@ -1,8 +1,8 @@
 // @vitest-environment node
 
-import type { TurnError } from "@evener/appwire-client";
+import type { ItemModel, TurnError, TurnModel } from "@evener/appwire-client";
 import { expect, test } from "vitest";
-import { asTurnError, classifyTurnError } from "./turnFailure";
+import { asTurnError, classifyTurnError, failureText } from "./turnFailure";
 
 function err(overrides: Partial<TurnError> = {}): TurnError {
   return { message: "something broke", ...overrides };
@@ -82,4 +82,32 @@ test("a bare error with no source or cause falls back to the generic 'error' bad
 test("the hint rides through when present, and an empty message falls back", () => {
   expect(classifyTurnError(err({ hint: "check your API key" })).hint).toBe("check your API key");
   expect(classifyTurnError(err({ message: "   " })).message.trim()).not.toBe("");
+});
+
+// The row's description is a stated intent, read by the one rule every intent
+// reader shares (statedIntentOf): trimmed, and blank means absent. On the echo
+// branch the description is the preferred line, so these two pin that a blank
+// one yields to the failure message instead of masking it with whitespace.
+function failureItem(overrides: Partial<ItemModel> = {}): ItemModel {
+  return {
+    id: "item_err",
+    turnId: "turn_1",
+    type: "systemMessage",
+    eventKind: "error",
+    text: "the provider exploded",
+    status: "completed",
+    ...overrides,
+  };
+}
+
+function failedTurn(overrides: Partial<TurnModel> = {}): TurnModel {
+  return { id: "turn_1", status: "failed", items: [], error: { message: "the provider exploded" }, ...overrides };
+}
+
+test("an error row whose description is only whitespace says the failure message", () => {
+  expect(failureText(failureItem({ description: "   " }), failedTurn())).toBe("the provider exploded");
+});
+
+test("an error row with a stated description says that intent, trimmed, in place of the message", () => {
+  expect(failureText(failureItem({ description: "  Ship the release  " }), failedTurn())).toBe("Ship the release");
 });

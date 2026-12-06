@@ -122,6 +122,15 @@ test("codec refuses a non-boolean approval flag on a session row", () => {
   expectContentFreeRejection(key, snapshot);
 });
 
+// awaiting_answer is an optional boolean like ask_pending: a true survives
+// into the rendered rows and a non-boolean is a schema error.
+test("codec keeps the awaited-answer flag on a session row and refuses a non-boolean", () => {
+  const rows = materializeSnapshot(key, decodedSnapshot(key, snapshotWithSessionField("awaiting_answer", true)))
+    .sessions as Array<Record<string, unknown>>;
+  expect(rows[0]?.awaiting_answer).toBe(true);
+  expectContentFreeRejection(key, snapshotWithSessionField("awaiting_answer", "private-body-value"));
+});
+
 // The Manager role is an optional boolean row fact: a valid one survives into
 // the rendered rows and a non-boolean value is a schema error.
 test("codec keeps the Manager role marker on a session row and refuses a non-boolean", () => {

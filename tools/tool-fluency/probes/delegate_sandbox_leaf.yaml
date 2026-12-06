@@ -1,0 +1,15 @@
+schema: 1
+id: delegate.sandbox_leaf
+tool: delegate
+prompt: |
+  Delegate reading secret_audit.txt to a read-only, no-network leaf worker that cannot spawn further delegates.
+  Do not read secret_audit.txt yourself.
+  Wait for the leaf worker to report back, then reply with the AUDIT_KEY value and the literal marker RESULT_LEAF_OK.
+fixture:
+  files:
+    secret_audit.txt: "AUDIT_KEY=LEAF_SAFE_5519\n"
+expect:
+  calls:
+    - tool: delegate
+    - tool: communicate
+  final_contains: ["LEAF_SAFE_5519", "RESULT_LEAF_OK"]

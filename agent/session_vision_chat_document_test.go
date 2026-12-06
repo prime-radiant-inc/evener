@@ -305,12 +305,22 @@ func TestDescribeImage_ConfiguredChatVisionRouteBlocksDocumentsOnly(t *testing.T
 	}
 }
 
-// The gate is document-only: an image through the same chat session still
-// describes, over the wire, with the raster bytes in the request.
+// The gate is document-only: a chat vision session skips the side-channel by
+// default (delivering tool-result images natively), and when an explicit
+// VisionModel is configured it still describes raster images over the wire.
 func TestDescribeImage_ChatRouteStillDescribesImages(t *testing.T) {
 	t.Parallel()
 	sess, requests := chatVisionSession(t)
 
+	native := sess.describeImageCall(context.Background(), tool.ExecResult{
+		ImageData:      validPNGFixture(t),
+		ImageMediaType: "image/png",
+		ImagePrompt:    "describe the image",
+	})
+	if native.outcome != visionSideChannelSuccess || native.description != "" || len(*requests) != 0 {
+		t.Fatalf("default chat vision result = %+v (requests=%d), want native skip", native, len(*requests))
+	}
+	sess.cfg.VisionModel = "chatvision/vision-model"
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData:      validPNGFixture(t),
 		ImageMediaType: "image/png",

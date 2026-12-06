@@ -1,5 +1,12 @@
 # Session activity
 
+The Swift iPhone client's Overview opens a child conversation by its own
+qualified reference. The child's thread provides its draft and input
+capabilities. An activity context for a different session identity keeps the
+dock hidden while the transcript resynchronizes. The session's watch details
+use the daemon's cadence and delivery timestamps, and task details retain the
+agent's dependency order, prompt and progress notes.
+
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,
@@ -85,8 +92,11 @@ workspace-ref map as the roster broker. These fields describe the roster's
 published observation, which can lag the row's newer status; they are absent
 for subagents and disk-only rows outside that population. Archived and remote
 roster lanes retain their facts. `askPending` reports the session's own pending
-`ask_user` question. `needsResponse` can describe a legacy or remote `awaiting`
-frame without a pending question; it does not make the row actionable.
+`ask_user` question, and `awaitingAnswer` reports a lane stopped with
+`communicate` (`next="send_and_await_answer"`) for a free-form answer, which
+needs no ask paging or fence. `needsResponse` can describe a legacy or remote
+`awaiting` frame without either pending fact; it does not make the row
+actionable.
 
 Roster question notices carry the bounded excerpt, exact composite identities,
 the boot/revision pair, instance identity, composite total and call-less count.
@@ -110,7 +120,10 @@ the hub object selects exactly one event kind — and refuses the arguments a
 session watch cannot express, naming each. Its recorded snapshot
 and live entries keep causal generation/entry evidence; accepted terminal
 completion, not an idle label or an unaccepted result, ends a completion watch.
-Recorded answer links let completion follow the watched work through questions.
+Recorded answer links let completion follow the watched work through questions
+and `send_and_await_answer` pauses (`thread/read` carries `awaitingAnswerTurnId`
+alongside `awaitingAnswer` so fresh completion watches anchor on the paused
+execution even after quiet wakes push it past the initial snapshot window).
 The existing history index answers a targeted, non-subscribing read from one
 cut; the watch retains no ancestry graph or unrelated terminal backlog. Lookup
 failure ends observation explicitly, without completing the work.
@@ -170,10 +183,12 @@ Live and static mark elsewhere. A rail row works while its turn is active,
 while `running_job_count` is above zero between turns, or while a top-level
 row's live tally has a running subagent. This applies to quiet parents and
 nonblocking warnings, including mixed running and failed children.
-A pending `ask_user` question owns the daemon's `awaiting` state; a pending
-approval is a separate reason to show Needs you. Both the web rail and the
-phone Board treat legacy or remote `awaiting` without `askPending` or a
-pending approval as Idle, while running children still make the parent Working.
+A pending `ask_user` question or a `communicate` stop with
+`next="send_and_await_answer"` owns the daemon's `awaiting` state; the wire's
+`awaitingAnswer` names the latter, and a pending approval is a separate reason
+to show Needs you. Both the web rail and the phone Board treat legacy or remote
+`awaiting` without `askPending`, `awaitingAnswer`, or a pending approval as
+Idle, while running children still make the parent Working.
 Warnings carrying a question or approval remain attention states. Own failure,
 restart-required and existing unavailable-session presentations remain unchanged.
 Background attention paused by a permanent provider failure is not live work
@@ -211,13 +226,14 @@ quiet/completion presentation, even with retained failures. Refresh and reconnec
 apply the same rule to newly delivered summaries without clearing failure history
 or changing session lifecycle state.
 
-A failed session shows the red failed marker. A pending question, a pending
-approval, and a restart requirement outrank work and show the amber Needs-you
-dot. A warning keeps that dot while no work runs and yields to work unless it
-also blocks on a question. A Live row's second line (`RailWhy`) names a
-usage-limit wait first, then a working row's running subagents, running job
-intent or command. A working row with none of those details omits the status
-text (it can still show a host cue); a Needs-you row keeps its attention reason.
+A failed session shows the red failed marker. A pending question, an awaited
+answer, a pending approval, and a restart requirement outrank work and show the
+amber Needs-you dot. A warning keeps that dot while no work runs and yields to
+work unless it also blocks on a question or awaited answer. A Live row's
+second line (`RailWhy`) names a usage-limit wait first, then a working row's
+running subagents, running job intent or command. A working row with none of
+those details omits the status text (it can still show a host cue); a Needs-you
+row keeps its attention reason.
 The title HoverCard's detail line names a pending question, approval, or failure
 title, then, while the session is idle or ended, `last_message`: the opening of
 the last agent message, including a reply to a background job notification.
@@ -226,7 +242,8 @@ The phone's [alert feed](../../mobile-native/src/alerts/alertEvents.ts) follows
 Board bands. A new nonblocking Warning waits while live children run. A warning
 that remains alerts when the last child settles; one that clears first never
 alerts. Warnings carrying a pending question or approval remain immediately
-eligible. An `awaiting` frame normalized to Idle does not alert. First-read and
+eligible; so do warnings carrying an awaited answer. An `awaiting` frame
+normalized to Idle does not alert. First-read and
 offline rules still apply. Combined banners, Needs you counts and Next
 navigation use the same Board attention membership.
 
@@ -241,12 +258,18 @@ collection demand. Hub aggregation and domain activity authority stay independen
 The attention class itself comes from one precedence order, `attentionState` in
 the [shared client](../../appwire-client/typescript/sessionAttention.ts): offline
 or ended, failed, restart needed, a blocking warning, a question (an awaiting
-turn with a pending question), an approval, working, a nonblocking warning, then
-idle. The phone Board marks and
+turn with a pending question), an approval, an awaited answer (an awaiting turn
+whose `communicate` call used `next="send_and_await_answer"`), working, a
+nonblocking warning, then idle. The phone Board marks and
 state line, Board search marks, the browser's Cadence family and the
 notification level all read it. A pending approval never masks a failure, a
 restart need, an ended or not-loaded session; the hub states the same rule in
 `hubapi.AttentionState`, and both run the cases in `testdata/attention`.
+
+On iPhone, Live and Needs You can arrive separately. When a Needs You row
+identifies a pending approval, its tool and target travel together into the
+Board card and alert for that session. A newer Live row that has resolved
+the approval, or a different session at the same ref, takes precedence.
 
 The rail's title card is the one navigation surface that also consumes the
 [session pulse meter](pulse-meter.md). While the card is open on a working row,
@@ -893,6 +916,18 @@ See the [store tests](../../appwire-client/typescript/sessionActivityStore.test.
 [presentation tests](../../appwire-client/typescript/sessionActivityPresentation.test.ts)
 for these shared ownership contracts.
 
+## Swift iPhone session details
+
+In the Swift iPhone client, every transcript has a Session details button,
+including a read-only delegate opened from a transcript card or the Agents list.
+It opens details for the session being read. Tasks shows that session's checklist.
+Agents covers the selected session's delegate subtree. Jobs and Watches show
+activity owned by that session. Counts describe the requested scope independently
+of the number of rows loaded. Tasks, Links, Notes and About also open separately.
+Readers can switch categories from anywhere in a list. Opening a job or delegate
+from a list keeps that list in the sheet's navigation stack. Closing the sheet
+reveals the underlying transcript at its reading position with its unsent draft.
+
 ## Native activity histories
 
 The phone splits background jobs and subagents into two lists. Agents lists
@@ -1265,6 +1300,31 @@ references use the transcript's own watch evidence. This view lifetime does not
 cause an `evener/thread/*` activity read for every session in the navigation
 rail; the rail's open title card makes only its own one-ref pulse read, as
 described under [Navigation session status](#navigation-session-status).
+
+Interactive root sessions write entity references as Markdown links with
+human-readable labels: `job:<id>` for a shell job, `task:<id>` for a task,
+`agent:<id>` for a delegate, `session:<source-id>:<session-id>` for a session
+(`session:local:<session-id>` on this hub, including sibling projects, or the
+known hub source ID for remote sessions), and a relative path or
+`file:///abs/path` inside the session's served roots for a file. The
+transcript link parser also accepts raw scheme-less `job_`, `dlg_`, and
+`watch_` link targets alongside existing bare-id prose auto-linking. The
+browser transcript resolves each link in place (including quiet-yield notices):
+a job opens its log beside (with its hover card when loaded), a delegate opens
+its conversation beside with its hover card when loaded (or the Overview Agents
+tab while unresolved), a task opens the Overview Tasks tab and reveals the
+linked task once loaded, a watch opens the Overview Watches tab (with its hover
+card when loaded), a session opens its conversation beside (preserving mobile
+Back), and a served file opens the document pane beside. Standalone Markdown
+outside the transcript keeps explicit entity destinations inert. Stored
+transcripts keep the Markdown verbatim.
+
+The [native Swift iPhone client](../../ios/README.md) resolves the same
+destinations with the session that owns the message. A task opens its native
+detail, a job opens its owner's log, and a served file opens the native file
+reader. Following a session link pushes a conversation onto the current
+navigation stack so Back returns to the source. A link in a waiting question
+can be followed before answering.
 
 The desktop session header carries Find in session alone, as the same icon-only
 secondary square as the closed Overview's Show chip. Below 900px the session

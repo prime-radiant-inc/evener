@@ -100,7 +100,7 @@ func (x *Index) AnswerContinuation(ctx context.Context, ancestor, candidate stri
 					if err != nil {
 						return err
 					}
-					if entry.Kind != schema.TurnUserInput && entry.Kind != schema.TurnSteering {
+					if entry.Kind != schema.TurnUserInput && entry.Kind != schema.TurnSteering && entry.Kind != schema.TurnCommunicate && entry.Kind != schema.TurnAssistant {
 						continue
 					}
 					for _, parent := range entry.AnswerToTurnIDs {

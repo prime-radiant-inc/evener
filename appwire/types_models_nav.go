@@ -434,6 +434,13 @@ type ThreadStatusChangedParams struct {
 	// waiting": a client that cleared the flag on absence would stop showing a
 	// question the hydrate legitimately gave it.
 	AskPending *bool `json:"askPending,omitempty"`
+	// AwaitingAnswer carries EvenerThread.AwaitingAnswer — the agent ended its
+	// turn awaiting the human's reply — for the same reason AskPending rides
+	// along: it is otherwise snapshot-only, and it clears at a turn boundary,
+	// which is exactly when a status change is announced.
+	//
+	// ABSENT MEANS "NO UPDATE" (an old daemon omits it), never "no wait".
+	AwaitingAnswer *bool `json:"awaitingAnswer,omitempty"`
 	// Capabilities carries the action set that goes WITH the status being
 	// announced (see EvenerThread.Capabilities), for the same reason the failure
 	// count rides along above: it is otherwise snapshot-only, and Send is the

@@ -642,7 +642,11 @@ describe("a run's questions", () => {
 			step(id, "ask_user", {
 				detail: {
 					arguments: JSON.stringify({
-						questions: headers.map((header) => ({ header, question: "?", options: [{ label: "Yes", detail: "." }] })),
+						questions: headers.map((header) => ({
+							header,
+							question: "?",
+							options: [{ label: "Yes", description: "." }],
+						})),
 					}),
 				},
 			});
@@ -726,7 +730,7 @@ describe("the turn you have seen at the end (ruling 31)", () => {
 
 describe("answers you gave a question", () => {
 	const questionArgs = JSON.stringify({
-		questions: [{ header: "Choice", question: "Keep or drop?", options: [{ label: "Drop them", detail: "" }] }],
+		questions: [{ header: "Choice", question: "Keep or drop?", options: [{ label: "Drop them", description: "" }] }],
 	});
 	const question = step("q", "ask_user", { detail: { arguments: questionArgs } });
 	const answer: TimelineRow = {
@@ -941,7 +945,7 @@ describe("answers you gave a question", () => {
 		// claim it for either — and the raw row is the only place the answer
 		// shows. Hiding it would lose the answer entirely.
 		const secondArgs = JSON.stringify({
-			questions: [{ header: "Second", question: "Which one?", options: [{ label: "A", detail: "" }] }],
+			questions: [{ header: "Second", question: "Which one?", options: [{ label: "A", description: "" }] }],
 		});
 		const second = step("q2", "ask_user", { detail: { arguments: secondArgs } });
 		const either: TimelineRow = { kind: "user", id: "either", text: "do the first thing", turnId: "turn_2" };
@@ -959,10 +963,10 @@ describe("answers you gave a question", () => {
 
 	it("hide a composed reply that names, by a distinct header, which sibling ask it answers", () => {
 		const alphaArgs = JSON.stringify({
-			questions: [{ header: "Deploy?", question: "Ship now?", options: [{ label: "Yes", detail: "" }] }],
+			questions: [{ header: "Deploy?", question: "Ship now?", options: [{ label: "Yes", description: "" }] }],
 		});
 		const betaArgs = JSON.stringify({
-			questions: [{ header: "Beta", question: "Which database?", options: [{ label: "Postgres", detail: "" }] }],
+			questions: [{ header: "Beta", question: "Which database?", options: [{ label: "Postgres", description: "" }] }],
 		});
 		const alpha = step("qa", "ask_user", { detail: { arguments: alphaArgs } });
 		const beta = step("qb", "ask_user", { detail: { arguments: betaArgs } });
@@ -979,10 +983,10 @@ describe("answers you gave a question", () => {
 		// A shared header cannot say which sibling the reply answered, so no
 		// question row recaps it — and the raw row is the only place it shows.
 		const alphaArgs = JSON.stringify({
-			questions: [{ header: "Deploy?", question: "Ship now?", options: [{ label: "Yes", detail: "" }] }],
+			questions: [{ header: "Deploy?", question: "Ship now?", options: [{ label: "Yes", description: "" }] }],
 		});
 		const betaArgs = JSON.stringify({
-			questions: [{ header: "Deploy?", question: "Ship the other one?", options: [{ label: "No", detail: "" }] }],
+			questions: [{ header: "Deploy?", question: "Ship the other one?", options: [{ label: "No", description: "" }] }],
 		});
 		const alpha = step("qa", "ask_user", { detail: { arguments: alphaArgs } });
 		const beta = step("qb", "ask_user", { detail: { arguments: betaArgs } });
@@ -997,7 +1001,7 @@ describe("answers you gave a question", () => {
 
 	it("hide a linked prose answer and a later composed reply, each beneath its own question", () => {
 		const secondArgs = JSON.stringify({
-			questions: [{ header: "H", question: "?", options: [{ label: "A", detail: "" }] }],
+			questions: [{ header: "H", question: "?", options: [{ label: "A", description: "" }] }],
 		});
 		const secondQuestion = step("q2", "ask_user", { detail: { arguments: secondArgs }, turnId: "turn_2" });
 		const composed: TimelineRow = {
@@ -1026,7 +1030,7 @@ describe("the answer you gave a question", () => {
 		toolName: "ask_user",
 		text: "",
 		argumentsJSON: JSON.stringify({
-			questions: [{ header: "Choice", question: "Keep or drop?", options: [{ label: "Drop them", detail: "" }] }],
+			questions: [{ header: "Choice", question: "Keep or drop?", options: [{ label: "Drop them", description: "" }] }],
 		}),
 	};
 	const answered = { id: "ans-1", turnId: "turn_2", type: "userMessage", text: '[answers]\n1. [Choice] → "Drop them"' };

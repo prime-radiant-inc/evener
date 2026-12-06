@@ -1568,8 +1568,9 @@ function truncateActivityDetail(detail: ActivityDetail, bound: BoundText): Activ
 }
 
 // One question's prose and option text, bounded like every other row's:
-// header, question, why, ifUnanswered, and every option's label and detail
-// (AskUserOption.detail is a required string, never undefined). Used only by
+// header, question, why, ifUnanswered, and every option's label and
+// description (AskUserOption.description is a required string, never
+// undefined). Used only by
 // truncateItem's "question" case below: the DISPLAY rows a reader scrolls
 // carry these cut copies. Nothing that answers a question reads them —
 // mobile-native's pendingQuestions (questionAnswers.ts) asks the model for
@@ -1584,8 +1585,8 @@ export function boundQuestion(question: AskQuestionRef, bound: BoundText): AskQu
 	const ifUnanswered = question.ifUnanswered === undefined ? undefined : bound(question.ifUnanswered);
 	const options = question.options.map((option) => {
 		const label = bound(option.label);
-		const detail = bound(option.detail);
-		return label === option.label && detail === option.detail ? option : { ...option, label, detail };
+		const description = bound(option.description);
+		return label === option.label && description === option.description ? option : { ...option, label, description };
 	});
 	// Nothing was cut: hand back the source question so a settled row keeps its
 	// identity across publishes (see truncateItem).

@@ -21,6 +21,10 @@ type promptData struct {
 	// forked root): delegates get their own delegation guidance and none of
 	// the root-only sections.
 	IsSubagent bool
+	// InteractiveEntityLinks is true for an interactive human-partner root
+	// session (isInteractiveRoot); one-shot/headless sessions (including
+	// --ask-responder) and subagents never receive this guidance.
+	InteractiveEntityLinks bool
 	// Surface is the provider surface the session's profile speaks
 	// ("openai", "anthropic", ...), for surface-specific guidance.
 	Surface string
@@ -256,17 +260,6 @@ func agentTaskEntries(tasks []task.TaskTemplate) []agentTaskEntry {
 		})
 	}
 	return entries
-}
-
-func formatToolNamesForPrompt(names []string) string {
-	if len(names) == 0 {
-		return "none"
-	}
-	parts := make([]string, 0, len(names))
-	for _, name := range names {
-		parts = append(parts, "`"+name+"`")
-	}
-	return strings.Join(parts, ", ")
 }
 
 // HasTool reports whether the session can actually call the named tool, by its

@@ -1148,26 +1148,11 @@ func interactionImageItem(p llm.ContentPart) (map[string]any, error) {
 	return nil, nil
 }
 
-func googleInlineImageMediaType(v string) string {
-	switch mt := llm.ImageBlockMediaType(v); mt {
-	case "image/png", "image/jpeg", "image/webp":
-		return mt
-	}
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "heic", "image/heic":
-		return "image/heic"
-	case "heif", "image/heif":
-		return "image/heif"
-	default:
-		return ""
-	}
-}
-
 func googleInlineImageBytes(data []byte, claimedMediaType string) ([]byte, string, error) {
 	return llm.NormalizeImageForWire(
 		data,
 		claimedMediaType,
-		googleInlineImageMediaType,
+		llm.GoogleInlineImageMediaType,
 		fmt.Sprintf("google inline image %q is not a decodable raster", claimedMediaType),
 	)
 }

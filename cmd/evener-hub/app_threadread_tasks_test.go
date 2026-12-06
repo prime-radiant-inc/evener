@@ -216,6 +216,10 @@ func (s sessionTaskEnvelopeSource) PendingEscalations() []appwire.SandboxEscalat
 func (s sessionTaskEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState) {
 	return nil, nil
 }
+
+func (s sessionTaskEnvelopeSource) AwaitingAnswerState() (bool, string) {
+	return s.sess.AwaitingAnswerState()
+}
 func (s sessionTaskEnvelopeSource) RestingFailure() *appwire.ThreadFailure {
 	return nil
 }

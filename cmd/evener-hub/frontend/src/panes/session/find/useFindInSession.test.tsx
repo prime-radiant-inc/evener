@@ -1582,6 +1582,31 @@ test("an older step verifies the only preview hit when its body is the last unre
   hydrator.close();
 });
 
+test("an older step past a selected preview verifies its body and lands on the older match in one press", async () => {
+  const known = outlineBody("known", "needle known", 0, false);
+  const preview = outlineBody("preview", "needle preview", 1);
+  const bodies = new Map([
+    ["preview", { ...preview, text: "needle in the full body", bodyOmitted: false } as ItemModel],
+  ]);
+  const script = servingFetch(bodies);
+  const hydrator = hydrationHydrator();
+  render(<HydrationHarness model={hydrationModel([known, preview])} hydrator={hydrator} itemsFetch={script.fetch} />);
+  openHydration();
+  hydraType("needle");
+  // Typing lands on the newest hit: the preview, whose body is still unread.
+  expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true });
+
+  hydraOlder();
+  // One press verifies the preview's own body and lands on the older known
+  // match instead of re-landing on the row the reader is already on.
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: false }));
+  expect(script.calls).toEqual([[preview.position]]);
+  // The verified preview stays a hit through its swept body, but only the
+  // landed match is adopted as a resident body.
+  expect(hydrator.bodyFor(preview)).toBeUndefined();
+  hydrator.close();
+});
+
 test("an older sweep evaluates one bounded batch and never fetches the rest after a match", async () => {
   const items = Array.from({ length: 70 }, (_, index) => outlineBody(`m${index}`, `preview ${index}`, index));
   const bodies = new Map(items.map((item) => [item.id, { ...item, text: `body ${item.id}`, bodyOmitted: false }]));

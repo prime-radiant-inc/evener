@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -1073,11 +1074,18 @@ func TestDefAskUserSchema(t *testing.T) {
 	if opts["minItems"] != 2 || opts["maxItems"] != 5 {
 		t.Fatalf("options bounds = %v/%v", opts["minItems"], opts["maxItems"])
 	}
-	optProps := opts["items"].(map[string]any)["properties"].(map[string]any)
-	for _, k := range []string{"label", "detail", "recommended"} {
+	optItems := opts["items"].(map[string]any)
+	optProps := optItems["properties"].(map[string]any)
+	for _, k := range []string{"label", "description", "recommended"} {
 		if _, ok := optProps[k]; !ok {
 			t.Fatalf("missing option property %q", k)
 		}
+	}
+	if _, ok := optProps["detail"]; ok {
+		t.Fatal("option detail text is the description property; detail is the pre-2026-12-04 key")
+	}
+	if req := optItems["required"].([]string); !reflect.DeepEqual(req, []string{"label", "description"}) {
+		t.Fatalf("option required = %v", req)
 	}
 	req := item["required"].([]string)
 	want := []string{"question", "options"}
@@ -1644,5 +1652,69 @@ func TestDefToolSearch(t *testing.T) {
 	queryProp, ok := props["query"].(map[string]any)
 	if !ok || queryProp["type"] != "string" {
 		t.Fatalf("query prop = %#v, want string", queryProp)
+	}
+}
+
+// TestWithCommunicateAwaitAnswerExposesFourthNextValue verifies the
+// human-partner adaptation adds send_and_await_answer to the next enum while
+// leaving the caller's definition (and every other next value) untouched.
+func TestWithCommunicateAwaitAnswerExposesFourthNextValue(t *testing.T) {
+	base := DefCommunicateNamed("communicate")
+	origDesc := base.Description
+	origEnum := slices.Clone(base.Parameters["properties"].(map[string]any)["next"].(map[string]any)["enum"].([]string))
+
+	adapted := WithCommunicateAwaitAnswer(base)
+
+	if base.Description != origDesc {
+		t.Fatalf("WithCommunicateAwaitAnswer mutated caller description")
+	}
+	baseNext := base.Parameters["properties"].(map[string]any)["next"].(map[string]any)
+	if got := baseNext["enum"].([]string); !slices.Equal(got, origEnum) {
+		t.Fatalf("WithCommunicateAwaitAnswer mutated caller enum: %v", got)
+	}
+	if slices.Contains(baseNext["enum"].([]string), CommunicateNextSendAndAwaitAnswer) {
+		t.Fatalf("base definition already exposes %q", CommunicateNextSendAndAwaitAnswer)
+	}
+
+	adaptedNext := adapted.Parameters["properties"].(map[string]any)["next"].(map[string]any)
+	if got := adaptedNext["enum"].([]string); !slices.Equal(got, schema.CommunicateNextValuesWithAwaitAnswer) {
+		t.Errorf("adapted enum = %v, want %v", got, schema.CommunicateNextValuesWithAwaitAnswer)
+	}
+	if !slices.Contains(adaptedNext["enum"].([]string), CommunicateNextSendAndAwaitAnswer) {
+		t.Errorf("adapted enum missing %q", CommunicateNextSendAndAwaitAnswer)
+	}
+	if adaptedNext["default"] != CommunicateNextSendAndEndTurn {
+		t.Errorf("adapted next.default = %v, want %q", adaptedNext["default"], CommunicateNextSendAndEndTurn)
+	}
+	if adapted.Description == origDesc {
+		t.Errorf("adapted description did not change")
+	}
+	if got := adapted.Parameters["additionalProperties"]; got != false {
+		t.Errorf("adapted parameters additionalProperties = %v, want false", got)
+	}
+	if !reflect.DeepEqual(adapted.Parameters["properties"].(map[string]any)["output"], base.Parameters["properties"].(map[string]any)["output"]) {
+		t.Errorf("adapted output schema drifted from base")
+	}
+
+	delegate := WithCommunicateDelegateUpdates(base)
+	if slices.Contains(delegate.Parameters["properties"].(map[string]any)["next"].(map[string]any)["enum"].([]string), CommunicateNextSendAndAwaitAnswer) {
+		t.Errorf("delegate definition exposes %q", CommunicateNextSendAndAwaitAnswer)
+	}
+
+	// JSON round-trip turns enum from []string into []any (as profile overrides
+	// do); re-applying WithCommunicateAwaitAnswer must still be idempotent.
+	rawParams, err := json.Marshal(adapted.Parameters)
+	if err != nil {
+		t.Fatalf("marshal adapted parameters: %v", err)
+	}
+	var roundTripped map[string]any
+	if err := json.Unmarshal(rawParams, &roundTripped); err != nil {
+		t.Fatalf("unmarshal adapted parameters: %v", err)
+	}
+	reloaded := adapted
+	reloaded.Parameters = roundTripped
+	again := WithCommunicateAwaitAnswer(reloaded)
+	if again.Description != adapted.Description {
+		t.Errorf("WithCommunicateAwaitAnswer duplicated description after JSON round-trip:\n got: %q\nwant: %q", again.Description, adapted.Description)
 	}
 }

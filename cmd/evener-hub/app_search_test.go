@@ -269,6 +269,27 @@ func TestHubSearchLiveResultCarriesAskPending(t *testing.T) {
 	}
 }
 
+// A live session paused in send_and_await_answer carries the flag on its
+// search hit, the same way its navigation row does.
+func TestHubSearchLiveResultCarriesAwaitingAnswer(t *testing.T) {
+	roster := hubcore.NewRosterWithEntries(
+		hubcore.LiveEntry{
+			PID: 1, WorkingDir: "/projects/evener", SessionID: "02wMz5TxvLgZ6BB3uYgqz5",
+			Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true,
+		},
+	)
+	resp, err := hubSearch(context.Background(), hubcore.WebConfig{Roster: roster}, appwire.SearchParams{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Live) != 1 || !resp.Live[0].AwaitingAnswer {
+		t.Fatalf("live=%+v, want one result carrying AwaitingAnswer", resp.Live)
+	}
+	if resp.Live[0].AskPending {
+		t.Fatalf("live=%+v, want AskPending false with no pending question", resp.Live)
+	}
+}
+
 func TestHubSearchOrdersLiveResultsByPastAwareRecency(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	const (

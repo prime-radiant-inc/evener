@@ -719,6 +719,7 @@ function LiveConversationBody({
       state={cadenceStateFor(model.status.type, {
         askPending: model.askPending,
         approvalPending,
+        awaitingAnswer: model.awaitingAnswer,
       })}
       frameTimes={frameTimes}
       now={now}

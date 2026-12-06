@@ -40,10 +40,17 @@ export function detectSessionAlerts(
 		if (diffed.has(ref)) continue;
 		diffed.add(ref);
 		const before = previous?.get(ref);
-		states.set(ref, item.state);
+		// A background wake runs as working while the same awaiting_answer wait
+		// remains open. Hold the awaitingAnswer baseline through that work so a
+		// quiet yield does not re-alert; clearing awaiting_answer drops the hold.
+		const nextState: BoardState =
+			item.state === "working" && before === "awaitingAnswer" && item.row.awaiting_answer === true
+				? "awaitingAnswer"
+				: item.state;
+		states.set(ref, nextState);
 		if (previous === null) continue;
-		if (needsYou(item.state) && item.state !== before)
-			alerts.push({ kind: item.state as NeedsYouKind, ref, title, why: whyLine(item) });
+		if (needsYou(nextState) && nextState !== before)
+			alerts.push({ kind: nextState as NeedsYouKind, ref, title, why: whyLine(item) });
 	}
 	// A session that needed you and no longer does, answered here or
 	// elsewhere, has nothing left to alert about. The Needs you section is

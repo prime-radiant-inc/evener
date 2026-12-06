@@ -20,7 +20,7 @@ func TestVisionPromptContractIsUnconditional(t *testing.T) {
 	adapter := newFakeAdapter("openai", agenttest.RepeatSteps(visionStep, 2)...)
 	client := llm.NewClient()
 	client.Register(adapter)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("m")), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
+	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("o3-mini")), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
 	t.Cleanup(func() { sess.Close() })
 	go func() {
 		for range sess.Events() {
@@ -71,7 +71,7 @@ func s3cov_visionSession(t *testing.T, cfg SessionConfig, step func(req llm.Requ
 	}
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", step))
-	profile := NewOpenAIProfile("m")
+	profile := NewOpenAIProfile("o3-mini")
 	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), cfg)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)

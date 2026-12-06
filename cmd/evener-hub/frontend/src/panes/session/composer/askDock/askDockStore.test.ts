@@ -64,11 +64,14 @@ function readResponse(ref: string): ThreadReadResponse {
 }
 
 const TWO_QUESTIONS = [
-  { header: "First", question: "q1", options: [{ label: "a", detail: "b" }] },
-  { header: "Second", question: "q2", options: [{ label: "c", detail: "d" }] },
+  { header: "First", question: "q1", options: [{ label: "a", description: "b" }] },
+  { header: "Second", question: "q2", options: [{ label: "c", description: "d" }] },
 ];
 
-const THREE_QUESTIONS = [...TWO_QUESTIONS, { header: "Third", question: "q3", options: [{ label: "e", detail: "f" }] }];
+const THREE_QUESTIONS = [
+  ...TWO_QUESTIONS,
+  { header: "Third", question: "q3", options: [{ label: "e", description: "f" }] },
+];
 
 const MULTI_THEN_SINGLE = [
   {
@@ -76,11 +79,11 @@ const MULTI_THEN_SINGLE = [
     question: "q1",
     multi_select: true,
     options: [
-      { label: "a", detail: "b" },
-      { label: "c", detail: "d" },
+      { label: "a", description: "b" },
+      { label: "c", description: "d" },
     ],
   },
-  { header: "Second", question: "q2", options: [{ label: "e", detail: "f" }] },
+  { header: "Second", question: "q2", options: [{ label: "e", description: "f" }] },
 ];
 
 // startTurn emits turn/started - every item/started|completed notification
@@ -480,8 +483,8 @@ const RECOMMENDED_QUESTION = [
     header: "Design",
     question: "Approve?",
     options: [
-      { label: "Approve", detail: "go", recommended: true },
-      { label: "Revise", detail: "change" },
+      { label: "Approve", description: "go", recommended: true },
+      { label: "Revise", description: "change" },
     ],
   },
 ];
@@ -492,8 +495,8 @@ const RECOMMENDED_MULTI = [
     question: "Which?",
     multi_select: true,
     options: [
-      { label: "a", detail: "b", recommended: true },
-      { label: "c", detail: "d" },
+      { label: "a", description: "b", recommended: true },
+      { label: "c", description: "d" },
     ],
   },
 ];
@@ -686,16 +689,16 @@ describe("hydrated ask_user reconciliation", () => {
         header: "Strategy",
         question: "Which approach?",
         options: [
-          { label: "Recommended", detail: "Full detail ".repeat(80), recommended: true },
-          { label: "Fallback", detail: "Other detail ".repeat(80) },
+          { label: "Recommended", description: "Full detail ".repeat(80), recommended: true },
+          { label: "Fallback", description: "Other detail ".repeat(80) },
         ],
       },
       {
         header: "Scope",
         question: "How broad?",
         options: [
-          { label: "Narrow", detail: "Just this" },
-          { label: "Wide", detail: "Everything" },
+          { label: "Narrow", description: "Just this" },
+          { label: "Wide", description: "Everything" },
         ],
       },
     ]);
@@ -812,8 +815,8 @@ describe("hydrated ask_user reconciliation", () => {
         header: "Deploy",
         question: "Ship now?",
         options: [
-          { label: "Ship", detail: "Full detail ".repeat(80), recommended: true },
-          { label: "Hold", detail: "Other detail ".repeat(80) },
+          { label: "Ship", description: "Full detail ".repeat(80), recommended: true },
+          { label: "Hold", description: "Other detail ".repeat(80) },
         ],
       },
     ]);

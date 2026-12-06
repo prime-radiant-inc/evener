@@ -117,6 +117,7 @@ export function ScopeRuntimeState({ scope, compact = false }: { scope: ActivityS
     const signal = cadenceStateFor(state ?? "", {
       askPending: scope.leaf.ask_pending === true,
       approvalPending: scope.leaf.approval_pending === true,
+      awaitingAnswer: scope.leaf.awaiting_answer === true,
     });
     // The compact spine's own exact runtime label is the single status name
     // assistive tech should hear: the shared session-list glyph stays for its

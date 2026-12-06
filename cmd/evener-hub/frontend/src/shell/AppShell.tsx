@@ -16,6 +16,7 @@ import { isKnownSettingsSection, resolveSettingsSection } from "../panes/setting
 import { zoomParamsCoverConversation } from "../panes/zoom/cascadeCoverage";
 import { isCascadeReturnedOrigin } from "../panes/zoom/inspectionOrigin";
 import { type SessionZoomParams, zoomIntentOf } from "../panes/zoom/intent";
+import { archivedListStore } from "../stores/archivedList";
 import { startBackgroundTranscripts } from "../stores/backgroundTranscripts";
 import { useConnectionStore } from "../stores/connection";
 import { cancelConversationHandoff, conversationHandoffGeneration } from "../stores/conversationClaimHandoff";
@@ -26,8 +27,10 @@ import {
   selectNextSectionOffset,
   selectSectionCanDemand,
   selectSectionRemaining,
+  selectSessionArchived,
 } from "../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../stores/navigation/store";
+import { setOutlineArchivedReader } from "../stores/outlineTranscriptSync";
 import { syncSettingsHostToRoute } from "../stores/settingsHost";
 import { initTranscriptDisplay, transcriptDisplayStore, useTranscriptDisplayStore } from "../stores/transcriptDisplay";
 import { ActivitySidebar } from "./activitybar/ActivitySidebar";
@@ -140,6 +143,9 @@ export interface AppShellProps {
 }
 
 function startWorkspaceBackground() {
+  setOutlineArchivedReader((ref) =>
+    selectSessionArchived(ref, navigationStore.getState(), archivedListStore.getState().lists),
+  );
   return startBackgroundTranscripts(navigationStore);
 }
 

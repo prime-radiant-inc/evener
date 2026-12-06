@@ -53,11 +53,14 @@ export interface SessionActivityCollectionState<Row> extends SessionActivityRead
   hasMore: boolean;
   issues: readonly SessionActivityIssue[];
 }
+
+export type SessionActivityRuntime = ThreadSubscriptionMetadata;
+
 export interface SessionActivitySnapshot {
   ref: string;
   scope: SessionActivityScope;
   context: SessionActivityContext | null;
-  runtime: ThreadSubscriptionMetadata | null;
+  runtime: SessionActivityRuntime | null;
   summary: SessionActivitySummary | null;
   summaryState: SessionActivityReadState;
   delegates: SessionActivityCollectionState<SessionDelegate>;
@@ -181,7 +184,13 @@ export class SessionActivityStore {
   private generation = 0;
   private runtimeThreadId: string | null = null;
   private statusRevision = 0;
-  private statusUpdate: { revision: number; threadId: string; status: ThreadStatus } | null = null;
+  private statusUpdate: {
+    revision: number;
+    threadId: string;
+    status: ThreadStatus;
+    askPending?: boolean;
+    awaitingAnswer?: boolean;
+  } | null = null;
   /** The applied merge order per loaded delegate row: a frame is admitted over
    * it only by a strictly greater revision (the row itself carries the
    * independent latestActivityAt maximum). Keyed by the row's identity, because
@@ -825,7 +834,7 @@ export class SessionActivityStore {
     if (resource === "summary" || this.disposed || generation !== this.generation) return;
     if (this.state.summary && !this.state.summary[resource].known) this.schedule("summary", 100);
   }
-  private runtimeFor(context: SessionActivityContext, statusRevision: number): ThreadSubscriptionMetadata | null {
+  private runtimeFor(context: SessionActivityContext, statusRevision: number): SessionActivityRuntime | null {
     const metadata = this.lease?.metadata();
     if (
       !metadata ||
@@ -838,7 +847,12 @@ export class SessionActivityStore {
     // read. A qualified live notification remains authoritative until its
     // connection or session identity retires, including on later summary polls.
     if (update && update.revision >= statusRevision && update.threadId === metadata.threadId)
-      return { ...metadata, status: update.status };
+      return {
+        ...metadata,
+        status: update.status,
+        ...(update.askPending === undefined ? {} : { askPending: update.askPending }),
+        ...(update.awaitingAnswer === undefined ? {} : { awaitingAnswer: update.awaitingAnswer }),
+      };
     return metadata;
   }
   private publishCollection(
@@ -1681,10 +1695,15 @@ export class SessionActivityStore {
         )
           return;
         this.statusRevision += 1;
+        const prior = this.statusUpdate?.threadId === notification.params.threadId ? this.statusUpdate : null;
+        const nextAsk = notification.params.askPending ?? prior?.askPending;
+        const nextAwaiting = notification.params.awaitingAnswer ?? prior?.awaitingAnswer;
         this.statusUpdate = {
           revision: this.statusRevision,
           threadId: notification.params.threadId,
           status: notification.params.status,
+          ...(nextAsk === undefined ? {} : { askPending: nextAsk }),
+          ...(nextAwaiting === undefined ? {} : { awaitingAnswer: nextAwaiting }),
         };
         if (
           metadata &&
@@ -1695,7 +1714,10 @@ export class SessionActivityStore {
             runtime: this.seedEscalations({
               ...metadata,
               status: this.statusUpdate.status,
-              ...(notification.params.askPending === undefined ? {} : { askPending: notification.params.askPending }),
+              ...(this.statusUpdate.askPending === undefined ? {} : { askPending: this.statusUpdate.askPending }),
+              ...(this.statusUpdate.awaitingAnswer === undefined
+                ? {}
+                : { awaitingAnswer: this.statusUpdate.awaitingAnswer }),
             }),
           });
         return;
@@ -1800,7 +1822,7 @@ export class SessionActivityStore {
   /** Keep the watcher's local escalation set aligned with the metadata a read
    * or status frame supplies. A source that predates pendingEscalationIds
    * cannot name them, so the frame-updated set is left alone. */
-  private seedEscalations(metadata: ThreadSubscriptionMetadata | null): ThreadSubscriptionMetadata | null {
+  private seedEscalations(metadata: SessionActivityRuntime | null): SessionActivityRuntime | null {
     if (!metadata) {
       this.pendingEscalations.clear();
       return null;

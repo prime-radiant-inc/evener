@@ -195,6 +195,28 @@ describe("current transcript checkpoints", () => {
     expect(exhausted?.olderFrontier).toBe("none");
   });
 
+  it("preserves an awaited answer across a checkpoint restore and defaults a pre-field cache to not waiting", () => {
+    const ref = "local:worker";
+    const read = currentRead(ref);
+    const original = hydrateThread(
+      { ...read, thread: { ...read.thread, evener: { ...read.thread.evener, awaitingAnswer: true } } },
+      ref,
+      1,
+    );
+    expect(original.awaitingAnswer).toBe(true);
+
+    const encoded = currentTranscriptState(original);
+    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
+    expect(threadModelFromCurrentState(decoded!).awaitingAnswer).toBe(true);
+
+    // A cache written before the field existed has no wait to replay.
+    const preField = JSON.parse(JSON.stringify(encoded));
+    delete preField.fields.awaitingAnswer;
+    const restoredOld = decodeCurrentTranscriptState(preField);
+    expect(restoredOld).toBeDefined();
+    expect(threadModelFromCurrentState(restoredOld!).awaitingAnswer).toBe(false);
+  });
+
   it("preserves typed Manager speaker across hydrate and current-state restore", () => {
     const ref = "local:worker";
     const original = hydrateThread(

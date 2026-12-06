@@ -1316,7 +1316,11 @@ func TestProvisionWorker_SkillBatchTimeoutAndDropHandling(t *testing.T) {
 		fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
 		t.Cleanup(func() { once.Do(func() { close(release) }) })
 		prev := provisionRPCTimeout
-		provisionRPCTimeout = 2 * time.Second
+		// The stalled batch must still time out, while an unstalled ApplyConfig
+		// batch clears the window with headroom: under the race lane's shard
+		// load a plain round-trip takes seconds, so a tighter window turns the
+		// later batches into unknown outcomes and fails the run.
+		provisionRPCTimeout = 10 * time.Second
 		t.Cleanup(func() { provisionRPCTimeout = prev })
 
 		selections := seedSizedSkills(t, fixture.configRoot, 7, hostprovision.MaxSkillFileBytes, "stall-0", "stall-1", "stall-2")

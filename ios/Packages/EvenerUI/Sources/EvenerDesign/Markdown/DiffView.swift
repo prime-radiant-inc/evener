@@ -1,0 +1,318 @@
+import EvenerMarkdown
+import SwiftUI
+
+/// A diff, one surface for each file it changes.
+///
+/// It reads a unified diff, a patch, and an edit made into a diff
+/// (`UnifiedDiff(path:edits:)`) alike.
+public struct DiffView: View {
+    private let diff: UnifiedDiff
+
+    public init(_ diff: UnifiedDiff) {
+        self.diff = diff
+    }
+
+    public var body: some View {
+        let files = diff.files
+        VStack(alignment: .leading, spacing: 10) {
+            // A diff's files have no identity but their order in it.
+            ForEach(files.indices, id: \.self) { index in
+                DiffFileView(files[index])
+            }
+        }
+    }
+}
+
+/// One file of a diff: its path and how many lines changed, then its lines.
+///
+/// An added line sits on the added tint behind a plus, a removed line on
+/// the removed tint behind a minus, so the two read apart without color.
+/// Line numbers show where the diff gives them. The numbers and marks stay
+/// put while long lines scroll sideways.
+public struct DiffFileView: View {
+    private let file: DiffFile
+
+    @State private var isExpanded = false
+    @Environment(\.blocksShowEveryLine) private var showsEveryLine
+
+    public init(_ file: DiffFile) {
+        self.file = file
+    }
+
+    public var body: some View {
+        // A hunk header that names nothing, first in the file, divides nothing.
+        let rows = file.rows.first.map { $0.kind == .hunk && $0.text.isEmpty } == true
+            ? Array(file.rows.dropFirst()) : file.rows
+        let isLong = rows.count > BlockMetrics.lineLimit && !showsEveryLine
+        let shown = isLong && !isExpanded ? Array(rows.prefix(BlockMetrics.previewLines)) : rows
+        BlockSurface(
+            copies: Self.patchText(of: file),
+            copyLabel: LocalizedStringResource("Copy diff", comment: "Button in a diff's header: copies the diff as text."),
+            hasLabel: true,
+            hiddenLineCount: rows.count - shown.count,
+            lineCount: rows.count,
+            isExpanded: $isExpanded
+        ) {
+            DiffFileLabel(path: file.path, change: file.change, additions: file.additions, deletions: file.deletions)
+        } content: {
+            DiffLines(rows: shown)
+                .readingCodeSize()
+        }
+    }
+
+    /// The file's lines as patch text: each behind its plus, minus, or space.
+    private static func patchText(of file: DiffFile) -> String {
+        file.rows.map { row in
+            switch row.kind {
+            case .added: "+" + row.text
+            case .removed: "-" + row.text
+            case .context: " " + row.text
+            case .hunk: row.text.isEmpty ? "@@" : "@@ " + row.text
+            case .note: row.text
+            }
+        }.joined(separator: "\n")
+    }
+}
+
+private struct DiffFileLabel: View {
+    let path: String?
+    let change: DiffFile.Change
+    let additions: Int
+    let deletions: Int
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if let path {
+                BlockLabel(text: path, ink: Theme.inkSecondary)
+                    .layoutPriority(-1)
+            }
+            changeWord?
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkTertiary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Text(verbatim: counts)
+                .font(.system(.caption, design: .monospaced, weight: .regular))
+                .foregroundStyle(Theme.inkSecondary)
+                .lineLimit(1)
+                .accessibilityLabel(
+                    Text("\(additions) added, \(deletions) removed", comment: "VoiceOver: how many lines a diff adds and removes.")
+                )
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// How many lines went in and came out. A side with nothing is left unsaid.
+    private var counts: String {
+        var counts: [String] = []
+        if additions > 0 { counts.append("+\(additions)") }
+        if deletions > 0 { counts.append("−\(deletions)") }
+        return counts.joined(separator: " ")
+    }
+
+    private var changeWord: Text? {
+        switch change {
+        case .modified: nil
+        case .added: Text("New file", comment: "Label on a diff of a file that did not exist before.")
+        case .deleted: Text("Deleted", comment: "Label on a diff of a file that was deleted.")
+        case .renamed: Text("Renamed", comment: "Label on a diff of a file that was renamed.")
+        }
+    }
+}
+
+/// A diff's lines, as two texts that share one line height: a gutter of
+/// line numbers and marks, and the code, which alone scrolls sideways. The
+/// tints are drawn behind both, one band a line, so a band runs the
+/// surface's full width however far the code is scrolled.
+///
+/// Two texts and three shapes whatever the diff's length: a transcript
+/// scrolls past many diffs, and a view for every line would cost a frame
+/// each time one came on screen.
+private struct DiffLines: View {
+    let rows: [DiffFile.Row]
+
+    // The line box of `TextStyle.code`, set exactly so every band meets its line.
+    @ScaledMetric(relativeTo: .footnote) private var lineHeight: CGFloat = 20
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.wrapsToolContent) private var wraps
+
+    private static let verticalPadding: CGFloat = 6
+
+    var body: some View {
+        if wraps { wrappedRows } else { alignedRows }
+    }
+
+    private var wrappedRows: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(rows.indices, id: \.self) { index in
+                let row = rows[index]
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if !dynamicTypeSize.isAccessibilitySize, let number = row.newNumber ?? row.oldNumber {
+                        Text(verbatim: String(number)).foregroundStyle(Theme.inkTertiary)
+                    }
+                    Text(verbatim: row.kind == .added ? "+" : row.kind == .removed ? "−" : " ")
+                        .foregroundStyle(Theme.inkSecondary)
+                    Text(verbatim: row.text.isEmpty ? (row.kind == .hunk ? "⋯" : " ") : row.text)
+                        .foregroundStyle(row.kind == .hunk || row.kind == .note ? Theme.inkSecondary : Theme.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(TextStyle.code.font)
+                .padding(.horizontal, BlockMetrics.inset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(row.kind == .added ? Theme.diffAdded : row.kind == .removed ? Theme.diffRemoved : Color.clear)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: Self.spoken(row)))
+            }
+        }
+        .padding(.bottom, BlockMetrics.inset)
+    }
+
+    private var alignedRows: some View {
+        HStack(alignment: .top, spacing: 0) {
+            // At the accessibility sizes the numbers would take the room the code needs.
+            Text(verbatim: gutter(showsNumbers: !dynamicTypeSize.isAccessibilitySize))
+                .foregroundStyle(Theme.inkSecondary)
+                .padding(.leading, BlockMetrics.inset)
+                .padding(.trailing, 10)
+            ScrollView(.horizontal) {
+                code
+                    .foregroundStyle(Theme.ink)
+                    .textSelection(.enabled)
+                    .fixedSize()
+                    .padding(.trailing, BlockMetrics.inset)
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+        .font(TextStyle.code.font)
+        .lineHeight(.exact(points: lineHeight))
+        .padding(.vertical, Self.verticalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            DiffBands(kinds: rows.map(\.kind), lineHeight: lineHeight, top: Self.verticalPadding)
+        }
+        .padding(.bottom, BlockMetrics.inset - Self.verticalPadding)
+        // Read as one text with a line for each row, each saying what it
+        // is, so VoiceOver's rotor steps through the diff line by line.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: rows.map(Self.spoken).joined(separator: "\n")))
+    }
+
+    /// The gutter, a line for each row: the row's number in the old file,
+    /// its number in the new one, and its mark, in columns the monospaced
+    /// face keeps aligned. A side the diff gives no numbers for has no
+    /// column: an edit has neither, and a new file has no old ones.
+    private func gutter(showsNumbers: Bool) -> String {
+        func width(_ side: KeyPath<DiffFile.Row, Int?>) -> Int {
+            guard showsNumbers, let largest = rows.compactMap({ $0[keyPath: side] }).max() else { return 0 }
+            return String(largest).count
+        }
+        func column(_ number: Int?, width: Int) -> String {
+            guard width > 0 else { return "" }
+            let digits = number.map(String.init) ?? ""
+            return String(repeating: " ", count: width - digits.count) + digits + " "
+        }
+        let oldWidth = width(\.oldNumber)
+        let newWidth = width(\.newNumber)
+        return rows.map { row in
+            let mark =
+                switch row.kind {
+                case .added: "+"
+                case .removed: "−"
+                case .context, .hunk, .note: " "
+                }
+            return column(row.oldNumber, width: oldWidth) + column(row.newNumber, width: newWidth) + " " + mark
+        }.joined(separator: "\n")
+    }
+
+    /// The code as one text. A hunk's line names where the hunk is, and
+    /// that and a note are set quieter than the code.
+    private var code: Text {
+        guard rows.contains(where: { $0.kind == .hunk || $0.kind == .note }) else {
+            return Text(verbatim: rows.map(\.text).joined(separator: "\n"))
+        }
+        var code = AttributedString()
+        var plain = ""
+        func flush() {
+            guard !plain.isEmpty else { return }
+            code.append(AttributedString(plain))
+            plain = ""
+        }
+        for (index, row) in rows.enumerated() {
+            let terminator = index == rows.count - 1 ? "" : "\n"
+            switch row.kind {
+            case .added, .removed, .context:
+                plain += row.text + terminator
+            case .hunk, .note:
+                flush()
+                var quiet = AttributedString((row.kind == .hunk && row.text.isEmpty ? "⋯" : row.text) + terminator)
+                quiet.swiftUI.foregroundColor = Theme.inkTertiary
+                code.append(quiet)
+            }
+        }
+        flush()
+        return Text(code)
+    }
+
+    /// A row as VoiceOver reads it. An added or removed line is read behind
+    /// its mark, "plus" or "minus", the way a diff is read aloud.
+    private static func spoken(_ row: DiffFile.Row) -> String {
+        switch row.kind {
+        case .added:
+            "+ " + row.text
+        case .removed:
+            "− " + row.text
+        case .context, .note:
+            row.text
+        case .hunk:
+            row.text.isEmpty
+                ? String(localized: "Further down the file", comment: "VoiceOver: a diff skips unchanged lines here.")
+                : String(localized: "Further down the file, in \(row.text)", comment: "VoiceOver: a diff skips to another part of the file. The variable names the part, usually a function.")
+        }
+    }
+}
+
+/// The bands behind a diff's lines: the added and removed tints, and a
+/// hairline over a line where the diff skips ahead.
+private struct DiffBands: View {
+    let kinds: [DiffFile.Row.Kind]
+    let lineHeight: CGFloat
+    let top: CGFloat
+
+    var body: some View {
+        // One shape for each color, however many lines the diff has.
+        ZStack {
+            Bands(kinds: kinds, kind: .added, lineHeight: lineHeight, top: top, bandHeight: lineHeight)
+                .fill(Theme.diffAdded)
+            Bands(kinds: kinds, kind: .removed, lineHeight: lineHeight, top: top, bandHeight: lineHeight)
+                .fill(Theme.diffRemoved)
+            Bands(kinds: kinds, kind: .hunk, lineHeight: lineHeight, top: top, bandHeight: 1)
+                .fill(Theme.hairline)
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// A band across the full width at each line of one kind.
+    private struct Bands: Shape {
+        let kinds: [DiffFile.Row.Kind]
+        let kind: DiffFile.Row.Kind
+        let lineHeight: CGFloat
+        let top: CGFloat
+        let bandHeight: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            // A hunk that opens the diff has nothing above it to rule off.
+            for (index, rowKind) in kinds.enumerated() where rowKind == kind && !(kind == .hunk && index == 0) {
+                path.addRect(CGRect(
+                    x: rect.minX,
+                    y: rect.minY + top + CGFloat(index) * lineHeight,
+                    width: rect.width,
+                    height: bandHeight
+                ))
+            }
+            return path
+        }
+    }
+}

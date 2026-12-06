@@ -17,6 +17,7 @@ const thread: ThreadModel = {
   model: "",
   visionModel: "",
   askPending: false,
+  awaitingAnswer: false,
   pendingEscalations: [],
   turns: [],
   queue: null,

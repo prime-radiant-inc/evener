@@ -63,6 +63,14 @@ describe("a row's Board state (spec 13.1)", () => {
     [{ state: "active", offline: true, approval_pending: true }, false, "shutDown"],
     [{ state: "awaiting", ask_pending: true, approval_pending: true }, false, "question"],
     [{ state: "awaiting", approval_pending: true }, false, "approval"],
+    [{ state: "awaiting", awaiting_answer: true }, false, "awaitingAnswer"],
+    [{ state: "awaiting", awaiting_answer: true, ask_pending: true }, false, "question"],
+    [{ state: "awaiting", awaiting_answer: true, approval_pending: true }, false, "approval"],
+    [{ state: "awaiting", awaiting_answer: true, offline: true }, false, "shutDown"],
+    [{ state: "active", awaiting_answer: true }, false, "working"],
+    [{ state: "idle", awaiting_answer: true }, false, "idle"],
+    [{ state: "warning", awaiting_answer: true }, false, "warning"],
+    [{ state: "errored", awaiting_answer: true }, false, "failed"],
     [{ state: "errored", approval_pending: true }, false, "failed"],
   ] as const)("%o, approval %s → %s", (over, approval, expected) => {
     expect(boardState(row("s", over), approval)).toBe(expected);
@@ -74,6 +82,8 @@ describe("a row's Board state (spec 13.1)", () => {
     [{ state: "active", approval_pending: true }, "approval"],
     [{ state: "errored", offline: true, ask_pending: true, approval_pending: true }, "shutDown"],
     [{ state: "active", ask_pending: true }, "working"],
+    // Running children never demote an awaited answer out of Needs you.
+    [{ state: "awaiting", awaiting_answer: true }, "awaitingAnswer"],
   ] as const)("keeps own-session attention %o with failed delegates", (over, expected) => {
     expect(boardState(row("s", { ...over, subagents: { running: 0, failed: 3, done: 0 } }), false)).toBe(expected);
   });
@@ -140,6 +150,7 @@ describe("a row's Board state (spec 13.1)", () => {
     ["failed", "Failed"],
     ["question", "Question"],
     ["approval", "Approval"],
+    ["awaitingAnswer", "Waiting for you"],
     ["warning", "Warning"],
     ["restartNeeded", "Restart needed"],
     ["working", "Working"],
@@ -179,6 +190,7 @@ describe("Live bands (spec 7.1)", () => {
     ["failed", "needsYou"],
     ["question", "needsYou"],
     ["approval", "needsYou"],
+    ["awaitingAnswer", "needsYou"],
     ["warning", "needsYou"],
     ["restartNeeded", "needsYou"],
     ["working", "working"],
@@ -204,6 +216,18 @@ describe("Live bands (spec 7.1)", () => {
     ];
     const needsYou = liveBands(live, [], never).needsYou.map((item) => item.row.ref);
     expect(needsYou).toEqual(["f-old", "f-new", "q-old", "a", "q-new", "w-old", "r", "w-new"]);
+  });
+
+  it("ranks an awaited answer with questions and approvals, above a warning or restart-needed", () => {
+    const live = [
+      row("failed", { state: "errored", updated_at: at(9) }),
+      row("answer", { state: "awaiting", awaiting_answer: true, updated_at: at(2) }),
+      row("question", { state: "awaiting", ask_pending: true, updated_at: at(1) }),
+      row("approval", { state: "active", approval_pending: true, updated_at: at(3) }),
+      row("warning", { state: "warning", updated_at: at(8) }),
+    ];
+    const needsYou = liveBands(live, [], never).needsYou.map((item) => item.row.ref);
+    expect(needsYou).toEqual(["failed", "question", "answer", "approval", "warning"]);
   });
 
   // boardState's mark precedence returns "warning"/"restartNeeded" for these
@@ -468,6 +492,7 @@ describe("why lines on the fallbacks (spec 7.2, 18)", () => {
     ["failed", "danger"],
     ["question", "attention"],
     ["approval", "attention"],
+    ["awaitingAnswer", "attention"],
     ["warning", "attention"],
     ["restartNeeded", "attention"],
   ] as const)("%s", (state, hue) => {
@@ -478,7 +503,7 @@ describe("why lines on the fallbacks (spec 7.2, 18)", () => {
   });
 
   it("gives each attention state its own reason", () => {
-    const states = ["failed", "question", "approval", "warning", "restartNeeded"] as const;
+    const states = ["failed", "question", "approval", "awaitingAnswer", "warning", "restartNeeded"] as const;
     expect(new Set(states.map((state) => whyLine({ row: row("s"), state })?.text)).size).toBe(states.length);
   });
 

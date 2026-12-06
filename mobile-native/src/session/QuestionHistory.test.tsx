@@ -35,7 +35,7 @@ afterEach(() => {
 const MARKDOWN_QUESTION = "Run `pnpm test` and **keep** the list:\n\n- first item\n- second _item_";
 
 function asked(question: string): AskUserQuestion {
-	return { header: "Choice", question, options: [{ label: "Keep them", detail: "" }] };
+	return { header: "Choice", question, options: [{ label: "Keep them", description: "" }] };
 }
 
 describe("a question you answered earlier", () => {

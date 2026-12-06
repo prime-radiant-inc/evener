@@ -77,6 +77,10 @@ type LocalDaemonEntry struct {
 	// appwire.EvenerThread.AskPending so the TUI's per-row ask marker (Task 29)
 	// sees it when attaching through the hub.
 	PendingAsk bool
+	// AwaitingAnswer mirrors hubcore.LiveEntry.AwaitingAnswer — true while the
+	// daemon reports a send_and_await_answer raise still awaiting the human's
+	// reply. threadFromEntry carries it into EvenerThread.AwaitingAnswer.
+	AwaitingAnswer bool
 	// Manager mirrors hubcore.LiveEntry.Manager — the session's own start-time
 	// Manager property as its daemon projects it. threadFromEntry carries it
 	// into EvenerThread.Manager so hub views read the session's own property,
@@ -2112,6 +2116,7 @@ func (s *LocalDaemonSource) threadFromEntryAt(item LocalDaemonEntry, builtAt tim
 			Manager:             item.Manager,
 			Capabilities:        listRowCapabilities(item, status),
 			AskPending:          item.PendingAsk,
+			AwaitingAnswer:      item.AwaitingAnswer,
 			PendingQuestion:     appwire.ClonePendingQuestion(item.PendingQuestion),
 			PendingAsk:          appwire.ClonePendingAsk(item.PendingAskState),
 			Failure:             appwire.CloneThreadFailure(item.Failure),
