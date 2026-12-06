@@ -140,3 +140,44 @@ test("reconciles cached session archive flags when navigation reopens an archive
     stop();
   }
 });
+
+test("reconciles cached session archive flags on initial load without prior archived catalog history", () => {
+  const port = new ArchiveRecordingPort();
+  setTranscriptCachePortForTests(port);
+  const store = createNavigationStore({ persistence: memoryNavigationPersistence() });
+  const projectsCatalogKey: ResourceKey = { kind: "catalog", catalog: "projects", offset: 0, limit: 100 };
+  const projectKey: ResourceKey = { kind: "project", projectKey: "p" };
+
+  // Project "p" was already reopened (e.g. via CLI) before this browser session opened.
+  store.setState({
+    resources: new Map([
+      [
+        keyID(projectsCatalogKey),
+        resource(projectsCatalogKey, {
+          generation_id: "g1",
+          revision: 1,
+          projects: [{ key: "p", name: "Proj", session_count: 2, is_archived: false }],
+          remaining: 0,
+        }),
+      ],
+    ]),
+  });
+
+  const stop = startNavigationArchiveSync(store);
+  try {
+    expect(port.calls).toEqual([]);
+
+    // Expanding "p" loads an older unarchived session and a session that remains individually archived.
+    store.setState((state) => ({
+      resources: new Map([
+        ...state.resources,
+        [keyID(projectKey), projectResource("p", [summary("local:s1", false)], [summary("local:s3", true)])],
+      ]),
+    }));
+
+    expect(port.calls).toContainEqual({ refs: ["local:s1", "s1"], archived: false });
+    expect(port.calls).toContainEqual({ refs: ["local:s3", "s3"], archived: true });
+  } finally {
+    stop();
+  }
+});
