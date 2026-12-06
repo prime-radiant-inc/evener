@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import "../testing/editorGeometry";
@@ -134,6 +135,35 @@ describe("file mention atoms", () => {
     expect(result.value().mentions ?? []).toEqual([]);
     key(result.editor, "z", { ctrlKey: true });
     expect(result.value().text).toBe("@docs/a.md ");
+    expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
+  });
+
+  it("adds the separator with the pick when surrounding text would join the label", () => {
+    // The token parser's own forward scan swallows `)—then` into the path (only
+    // TRAILING closers strip), so the integrity rule separates at commit time
+    // rather than let the text contradict the pill's label. A closing delimiter
+    // that really bounds the mention (nothing path-like after it) keeps the
+    // splice's exact text.
+    const joined = mount({ text: "(@old)—then compare", skillNames: [] });
+    act(() => joined.ref.current?.insertFile(1, 5, "@docs/a.md"));
+    expect(joined.value().text).toBe("(@docs/a.md )—then compare");
+    expect(joined.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 1 }]);
+    joined.unmount();
+    const bounded = mount({ text: "(@old) more", skillNames: [] });
+    act(() => bounded.ref.current?.insertFile(1, 5, "@docs/a.md"));
+    expect(bounded.value().text).toBe("(@docs/a.md) more");
+  });
+
+  it("separates text typed against an existing pill and keeps its identity", async () => {
+    const user = userEvent.setup();
+    const result = mount({
+      text: "@docs/a.md rest",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 0 }],
+    });
+    selectEditorText(result.editor, 10);
+    await user.keyboard("x");
+    expect(result.value().text).toBe("@docs/a.md x rest");
     expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
   });
 

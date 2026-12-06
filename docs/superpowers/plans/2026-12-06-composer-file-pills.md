@@ -68,7 +68,16 @@ test("completeFileMentionAt accepts whole quoted mentions regardless of suffix",
 ```
 
 - [ ] **Step 2: Run to verify failure** — `cd appwire-client/typescript && npx vitest run fileMention.test.ts` (exports missing).
-- [ ] **Step 3: Implement.** Extract the `formatted` computation from `spliceFileMention` (lines building `needsQuotes`/`formatted`) into `formatFileMention`; `spliceFileMention` calls it. Implement `completeFileMentionAt` on top of `parseFileMentionToken` so the completeness rule is the parser's own: for a label ending in `"` (quoted form), the token parsed with the caret at the closing quote must span exactly `[offset, offset + label.length)` and be quoted; otherwise parse with the caret at the label's end and require the same exact span, unquoted. No boundary rules of your own.
+- [ ] **Step 3: Implement.** Extract the `formatted` computation from
+  `spliceFileMention` (lines building `needsQuotes`/`formatted`) into
+  `formatFileMention`; `spliceFileMention` calls it. Implement
+  `completeFileMentionAt` as a LOCAL span check that reuses the token parser's
+  own rules — `VALID_AT_BOUNDARY_RE` for the character before the `@`, and the
+  parser's forward-scan stop and trailing-punctuation strip applied from the
+  label's end, carrying the label's own open-bracket depth exactly as the
+  parser's forward extension does. Never delegate to `parseFileMentionToken`'s
+  whole-text scan: an earlier abandoned `@"` query would swallow the check and
+  drive a runaway integrity separator on every edit.
 - [ ] **Step 4: Run tests to verify pass** (same command).
 - [ ] **Step 5: Commit** — `feat(appwire-client): extract file-mention formatting and whole-mention check`
 
@@ -190,7 +199,7 @@ test("a restored value renders its recorded file mention as a chip and typed pro
 ```
 
 - [ ] **Step 2: Run to verify failure.**
-- [ ] **Step 3: Implement.** Generalize `skillAtomOffsets` to carry `kind`; the integrity plugin finds broken atoms per kind (file: `completeFileMentionAt(text, offset, name)`; else `completeSkillReferenceAt`), and the prefix-side block test for file atoms is "previous char exists and is not a valid `@` boundary" (mirror `VALID_AT_BOUNDARY_RE` from `fileMention.ts`; export it or test the char class locally). `insertFile` mirrors `insertAtom` with separator `suffix !== "" && completeFileMentionAt(name + suffix, 0, name) ? "" : " "`. `createAtomView` handles kind `"file"`: `data-file-name`, `data-testid="composer-file-chip"`, textContent/aria-label/title = the label, reusing `styles.skill`. Extend the `updateDetails` DOM sweep to `[data-skill-name], [data-command-name], [data-file-name]` (file details = the label). `atomInteriorAt` uses `atomLabelLength`.
+- [ ] **Step 3: Implement.** Generalize `skillAtomOffsets` to carry `kind`; the integrity plugin finds broken atoms per kind (file: `completeFileMentionAt(text, offset, name)`; else `completeSkillReferenceAt`), and the prefix-side block test for file atoms is "previous char exists and is not a valid `@` boundary" (mirror `VALID_AT_BOUNDARY_RE` from `fileMention.ts`; export it or test the char class locally). `insertFile` mirrors `insertAtom`, deciding its insert-time separator with the splice's own trailing-space rule (`PUNCTUATION_OR_SPACE_HEAD_RE` on the suffix head, so the serialized text stays byte-identical to `spliceFileMention`'s output for quoted and unquoted labels alike); `completeFileMentionAt` keeps owning the integrity checks. `createAtomView` handles kind `"file"`: `data-file-name`, `data-testid="composer-file-chip"`, textContent/aria-label/title = the label, reusing `styles.skill`. Extend the `updateDetails` DOM sweep to `[data-skill-name], [data-command-name], [data-file-name]` (file details = the label). `atomInteriorAt` uses `atomLabelLength`.
 - [ ] **Step 4: Run SkillEditor tests, then `Composer.slash.test.tsx` (integrity plugin is shared).**
 - [ ] **Step 5: Commit** — `feat(web): render file mentions as indivisible composer chips`
 

@@ -136,7 +136,11 @@ except where a line says so itself.
 - Backspace/Delete remove a file atom in one step, undo restores it, and the
   integrity rule that separates a chip from joined typing covers file atoms:
   text typed against a pill's label gains a space on the colliding side only,
-  while punctuation that already bounds the mention is left as typed.
+  while punctuation that already bounds the mention is left as typed. The same
+  rule judges a fresh pick's surroundings, so the separator can appear with the
+  pick itself when the following text would join the label per the token
+  parser's own scan (a closing delimiter followed by more path characters, for
+  example `(@pick)—text`), keeping the serialized mention the pill claims.
 - File mention identity is editing-layer only. Structured drafts persist it
   (a reload restores the pill), while wire input, server queue state and
   dehydrated recovery records never carry it, so a queued message, a recovered

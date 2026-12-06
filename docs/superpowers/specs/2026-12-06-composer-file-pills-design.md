@@ -59,8 +59,10 @@ restores it. Plain prose `@paths` stay prose, exactly like typed `/names`.
 
 - `appwire-client/typescript/fileMention.ts`: extract `formatFileMention(path)`
   from `spliceFileMention`; add `completeFileMentionAt(text, offset, label)` that
-  answers whether the label still reads as one whole mention at that offset,
-  built on `parseFileMentionToken` so the completeness rule is the parser's own.
+  answers whether the label still reads as one whole mention, judged LOCALLY on
+  the mention's own span with the token parser's own boundary and forward-scan
+  rules (delegating to the parser's whole-text scan would let an earlier
+  abandoned `@"` query swallow the check and drive a runaway separator).
 - `ComposerMention.kind` gains `"file"`; `name` carries the full label including
   `@` and any quotes. `reconcileComposerMentions` dispatches per kind for label
   length and completeness. Input assembly filters `"file"` before anything
