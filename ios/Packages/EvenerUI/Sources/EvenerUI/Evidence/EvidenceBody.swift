@@ -80,6 +80,7 @@ struct EvidenceBody: View {
             EvidenceSection(Text("Watches")) {
                 if let watches = WatchToolResult(operation: operation, state: state) {
                     WatchToolRows(result: watches, scope: scope)
+                    recordedResult(state)
                 } else {
                     ToolValueContent(value: state)
                 }
@@ -121,6 +122,7 @@ struct EvidenceBody: View {
             EvidenceError(text: error, parts: payload.result, scope: scope)
         } else if let jobs {
             RecordedJobRows(list: jobs, scope: scope)
+            if let raw = activity.item.raw { recordedResult(raw) }
         } else if !parts.isEmpty, activity.item.error?.isEmpty != false {
             EvidenceSection(payload.isError ? Text("Error") : Text("Result")) {
                 ToolResultContent(parts: parts, scope: scope)
@@ -131,9 +133,17 @@ struct EvidenceBody: View {
             EvidenceNote(Text("No output"))
         }
         EvidenceImages(scope: scope, images: Self.uniqueImages((activity.item.outputImages ?? []) + activity.images.map(\.image)))
-        let metadata = jobs == nil ? payload.metadata : payload.metadata.filter { $0.key != "count" && $0.key != "total" }
-        if !metadata.isEmpty {
-            DisclosureGroup("Result details") { ToolValueContent(value: .object(metadata)) }
+        if jobs == nil, !payload.metadata.isEmpty {
+            DisclosureGroup("Result details") { ToolValueContent(value: .object(payload.metadata)) }
+        }
+    }
+
+    private func recordedResult(_ value: JSONValue) -> some View {
+        DisclosureGroup {
+            ToolValueContent(value: value)
+        } label: {
+            Text("Recorded result")
+                .accessibilityIdentifier("evidence.recordedResult")
         }
     }
 

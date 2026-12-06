@@ -82,6 +82,12 @@ final class AgentNavigationTests: EvenerUITestCase {
         XCTAssertEqual(waitFor("jobLog.command").label, "go vet ./...")
         tap("BackButton")
         waitFor(shell)
+        let recorded = element("evidence.recordedResult")
+        for _ in 0..<6 where !recorded.isHittable { evidence.swipeUp() }
+        waitFor(recorded).tap()
+        let total = element("tool.field.total")
+        for _ in 0..<6 where !total.exists { evidence.swipeUp() }
+        waitFor(total)
         tap("BackButton")
         waitFor("transcript")
         waitUntilGone(evidence)

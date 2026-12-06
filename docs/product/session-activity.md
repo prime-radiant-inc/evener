@@ -21,6 +21,8 @@ matching message when available. The hub returns up to 20 metadata hits in
 its Past group and 20 sessions with three transcript hits each. Older hubs may leave message
 ancestry unknown. The native root view uses only known roots in those replies
 and indicates the limitation.
+With subagents included, running and ended delegates appear under their
+top-level conversation when the hub provides ancestry.
 
 Opening a transcript result seeks its exact indexed item in the existing
 conversation. When the hub supports position reads, the conversation opens
@@ -34,7 +36,9 @@ location no longer exists, Find opens with the original query and explains
 the lookup failure without selecting another message.
 
 Session activity describes the delegates, shell jobs and watches owned by a
-conversation. The primary navigation rail reduces each navigation summary to a
+conversation. Native tool evidence links to recorded jobs and watches and
+lets the reader expand the original result after live state changes.
+The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
