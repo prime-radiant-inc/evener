@@ -154,7 +154,7 @@ function isStoredComposerDraft(value: unknown): value is ComposerDraft {
           (mention) =>
             mention !== null &&
             typeof mention === "object" &&
-            (mention.kind === "skill" || mention.kind === "command") &&
+            (mention.kind === "skill" || mention.kind === "command" || mention.kind === "file") &&
             typeof mention.name === "string" &&
             Number.isInteger(mention.offset) &&
             mention.offset >= 0,

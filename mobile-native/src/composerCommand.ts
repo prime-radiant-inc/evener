@@ -6,7 +6,7 @@ import {
 	matchBuiltinInvocation,
 	mergeSlashCommands,
 } from "@evener/appwire-client";
-import type { InputItem, ThreadClearResponse } from "@evener/appwire-client";
+import type { ComposerMention, InputItem, ThreadClearResponse } from "@evener/appwire-client";
 import type { MobileConversation } from "./projectedRows";
 import { type ControlsSource, conversationControls } from "./conversationControls";
 import type {
@@ -117,7 +117,7 @@ export function composerCommand(
 	composer?: {
 		skillNames?: string[];
 		commandNames?: string[];
-		mentions?: { kind: "skill" | "command"; name: string; offset: number }[];
+		mentions?: ComposerMention[];
 	},
 ) {
 	if (imageCount) return null;

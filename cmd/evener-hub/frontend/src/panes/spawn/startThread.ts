@@ -76,6 +76,11 @@ function hashAttachmentData(data: string): string {
 // Lightweight fingerprint covering every field sent on thread/start without
 // calling buildComposerInput twice or retaining base64 image payloads in state.
 export function spawnRequestFingerprint(req: SpawnRequest): string {
+  // File mentions are editing-only identity: the prompt text already says
+  // everything a start can send, so including them here would mint a fresh
+  // mutation id when the user turns the same prose into a pill, and a retry
+  // could then start a second thread.
+  const wireMentions = req.mentions?.filter((item) => item.kind !== "file");
   return JSON.stringify({
     ...threadStartMeta(req),
     prompt: req.prompt,
@@ -94,7 +99,11 @@ export function spawnRequestFingerprint(req: SpawnRequest): string {
       : undefined,
     skillNames: req.skillNames?.length ? req.skillNames : undefined,
     commandNames: req.commandNames?.length ? req.commandNames : undefined,
-    mentions: req.mentions?.length ? req.mentions : undefined,
+    // File mentions are editing-only identity: the prompt text already says
+    // everything a start can send, so including them here would mint a fresh
+    // mutation id when the user turns the same prose into a pill and a retry
+    // could then start a second thread.
+    mentions: wireMentions?.length ? wireMentions : undefined,
   });
 }
 
