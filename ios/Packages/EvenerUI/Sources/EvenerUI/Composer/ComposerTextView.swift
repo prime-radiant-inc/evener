@@ -101,13 +101,11 @@ struct ComposerTextView: UIViewRepresentable {
                 lastModelText = field.text()
             }
             if let input = view as? Input {
+                updating = true
                 input.updatePills(mentions: field.mentions(), attachmentRanges: field.attachmentRanges())
                 let snapped = input.snappingSelection(view.selectedRange)
-                if snapped != view.selectedRange {
-                    updating = true
-                    view.selectedRange = snapped
-                    updating = false
-                }
+                if snapped != view.selectedRange { view.selectedRange = snapped }
+                updating = false
             }
             guard let range = Range(view.selectedRange, in: field.text()) else { return }
             field.selection = TextSelection(range: range)
@@ -122,6 +120,7 @@ struct ComposerTextView: UIViewRepresentable {
         var steer: (() -> Void)?
         fileprivate var pillStorage: NSTextStorage?
         private var atomicPills: [NSRange] = []
+        private var paintedText: String?
 
         func updatePills(mentions: [InputMention], attachmentRanges: [NSRange]) {
             guard let layout = layoutManager as? ComposerPillLayout else { return }
@@ -129,7 +128,19 @@ struct ComposerTextView: UIViewRepresentable {
             atomicPills = mentions.compactMap { $0.range(in: draft).map { NSRange($0, in: draft) } } + attachmentRanges
             let files = draft.matches(of: #/(?:^|[\s(\[{"<'])(@(?:"(?:[^"\\\r\n]|\\.)+"|[^\s@"(),;!?\[\]{}]+))/#)
                 .map { $0.1.startIndex..<$0.1.endIndex }
-            layout.pills = atomicPills + files.map { NSRange($0, in: draft) }
+            let pills = atomicPills + files.map { NSRange($0, in: draft) }
+            if pills != layout.pills || paintedText != draft {
+                let ink = UIColor(Theme.ink)
+                let accent = UIColor(Theme.accentInk)
+                textStorage.beginEditing()
+                textStorage.addAttribute(.foregroundColor, value: ink, range: NSRange(location: 0, length: textStorage.length))
+                for pill in pills where NSMaxRange(pill) <= textStorage.length {
+                    textStorage.addAttribute(.foregroundColor, value: accent, range: pill)
+                }
+                textStorage.endEditing()
+                layout.pills = pills
+                paintedText = draft
+            }
         }
 
         func snappingSelection(_ selection: NSRange) -> NSRange {
@@ -189,12 +200,7 @@ private final class ComposerPillLayout: NSLayoutManager {
     var pills: [NSRange] = [] {
         didSet {
             guard pills != oldValue, let textStorage else { return }
-            let all = NSRange(location: 0, length: textStorage.length)
-            removeTemporaryAttribute(.foregroundColor, forCharacterRange: all)
-            for pill in pills where NSMaxRange(pill) <= textStorage.length {
-                addTemporaryAttribute(.foregroundColor, value: UIColor(Theme.accentInk), forCharacterRange: pill)
-            }
-            invalidateDisplay(forCharacterRange: all)
+            invalidateDisplay(forCharacterRange: NSRange(location: 0, length: textStorage.length))
         }
     }
 
