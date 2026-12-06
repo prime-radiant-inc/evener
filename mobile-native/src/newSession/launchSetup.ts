@@ -167,6 +167,14 @@ export function networkApplies(access: AccessLevel): boolean {
 	return access.mode !== FULL_ACCESS.mode;
 }
 
+/** A confinement the draft remembers that an installed (ACP) harness cannot
+ * honor: a real sandbox choice, not the no-sandbox "off". */
+export function heldConfinement(sandbox: string | undefined): boolean {
+	if (typeof sandbox !== "string") return false;
+	const value = sandbox.trim().toLowerCase();
+	return value !== "" && value !== "off";
+}
+
 /** The creation form's fields as a setup. */
 export function setupOf(form: {
 	source: string;

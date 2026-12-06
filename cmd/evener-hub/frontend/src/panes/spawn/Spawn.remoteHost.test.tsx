@@ -20,6 +20,7 @@ import { toastKinds } from "../../widgets/toast/toastTestUtils";
 import { loadDefaultsBlob } from "./spawnDefaults";
 import { resetSpawnDraftsForTests, selectSpawnDirectory, setDraftField } from "./spawnDrafts";
 import {
+  accessRowTrigger,
   chooseHost,
   completionDraft,
   expectModelReadsDefault,
@@ -1386,6 +1387,13 @@ test("an ACP draft uses the remote harness's ID, plain text and no native launch
     "evener/instance/list",
   ];
   expect.soft(routed.filter((call) => native.includes(call.method))).toEqual([]);
+  // The remembered read-only choice cannot ride an ACP launch, so Start holds
+  // until it is cleared; the start then carries no native launch settings.
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(toastKinds()).toContain("error"));
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  await user.click(accessRowTrigger());
+  await user.selectOptions(screen.getByLabelText("Access mode"), "");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() =>
     expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({

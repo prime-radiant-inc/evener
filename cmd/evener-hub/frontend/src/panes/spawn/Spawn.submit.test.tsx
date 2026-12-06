@@ -8,6 +8,7 @@ import { toastKinds, toastReasons } from "../../widgets/toast/toastTestUtils";
 import { selectEditorText } from "../session/testing/editor";
 import { selectSpawnDirectory } from "./spawnDrafts";
 import {
+  accessRowTrigger,
   chooseHost,
   effortControl,
   effortOptionValues,
@@ -103,6 +104,44 @@ test("choosing an ACP harness keeps a staged image removable and starts with tex
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
   await user.click(screen.getByRole("button", { name: "Remove notes.png" }));
   await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
+test("a remembered access restriction holds Start on an ACP harness until cleared", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  // The draft remembers a confinement chosen under the native harness.
+  await user.click(accessRowTrigger());
+  await user.selectOptions(screen.getByLabelText("Access mode"), "restricted");
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  expect(draft.fields.getState().harness).toBe(acp.id);
+  // The remembered choice stays visible and named instead of being dropped.
+  expect(screen.getByTestId("spawn-effective-access").getAttribute("hidden")).toBeNull();
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(toastKinds()).toContain("error"));
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  // Clearing the remembered choice releases the start (the row stayed open).
+  await user.selectOptions(screen.getByLabelText("Access mode"), "");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() =>
     expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({

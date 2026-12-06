@@ -2138,6 +2138,11 @@ function SpawnForm({
   const effectiveAccessDescription = accessModeDescription(effectiveSandbox);
   const advancedSandboxOverride =
     typeof advancedOverrides.sandbox === "string" && advancedOverrides.sandbox.trim() !== "";
+  // An installed harness runs outside Evener's sandbox, so a confinement the
+  // draft remembers from a native launch cannot be honored there. Dropping it
+  // from the request would launch unrestricted without anyone choosing that,
+  // so the choice stays visible and holds Start until the user clears it.
+  const acpConfinement = !nativeSettings && sandboxOverride !== undefined && sandboxOverride.toLowerCase() !== "off";
 
   // The row and the dialog name the same destination, and the access summary
   // and its note read the same resolution, so each is derived once.
@@ -2154,14 +2159,16 @@ function SpawnForm({
       );
     }
   }
-  const accessValue =
-    resolveStatus === "ready"
+  const accessValue = acpConfinement
+    ? (accessModeForSandbox(sandboxOverride ?? "")?.label ?? sandboxOverride)
+    : resolveStatus === "ready"
       ? (effectiveAccess?.label ?? (effectiveSandbox || "inherited"))
       : resolveStatus === "error"
         ? "Unresolved"
         : "Resolving…";
-  const accessNote =
-    resolveStatus === "ready"
+  const accessNote = acpConfinement
+    ? "An installed harness runs outside Evener's sandbox, so this choice cannot be applied to it. Clear it to start."
+    : resolveStatus === "ready"
       ? `${advancedSandboxOverride ? "Set by the Advanced sandbox override." : "Set by Access mode."}${
           effectiveAccessDescription ? ` ${effectiveAccessDescription}` : ""
         }`
@@ -2410,6 +2417,18 @@ function SpawnForm({
     ownsLaunchView: () => boolean,
   ): Promise<void> {
     if (pluginSelectionBlocked) {
+      finishBusy();
+      return;
+    }
+    // A remembered confinement cannot ride an installed-harness launch (it
+    // would be dropped), and it must not be silently bypassed either: hold
+    // every start until the Access choice is cleared.
+    if (acpConfinement) {
+      toasts.push(
+        "error",
+        "The remembered access restriction cannot be applied to an installed harness. Clear the Access choice to start.",
+        "spawn-acp-confinement",
+      );
       finishBusy();
       return;
     }
@@ -3179,7 +3198,7 @@ function SpawnForm({
             onHostConnect={connectHost}
             onConnectHost={openHostsSettings}
             accessMode={accessMode}
-            accessOptions={nativeSettings ? accessOptions : []}
+            accessOptions={nativeSettings || acpConfinement ? accessOptions : []}
             effectiveAccessLabel={accessValue}
             advancedAccessOverride={advancedSandboxOverride}
             onAccessChange={setAccessMode}
@@ -3309,7 +3328,7 @@ function SpawnForm({
           <div
             className={`${CLASS.desktopOnly} ${CLASS.quietRow}`}
             data-testid="spawn-effective-access"
-            hidden={!nativeSettings}
+            hidden={!(nativeSettings || acpConfinement)}
             data-state={resolveStatus}
             data-sandbox={resolveStatus === "ready" ? effectiveSandbox : undefined}
             data-access={resolveStatus === "ready" ? (effectiveAccess?.value ?? effectiveSandbox) : undefined}

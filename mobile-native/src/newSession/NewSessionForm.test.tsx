@@ -1412,6 +1412,34 @@ it("retries the missing ACP profile on its host without replacing the draft", as
 	form.dispose();
 });
 
+it("holds a remembered access restriction on an ACP harness until cleared", async () => {
+	const form = await mount({
+		harnesses: { local: [nativeHarness, { ...otherHarness, kind: "acp" }] },
+		draft: {
+			cwd: "/repo",
+			prompt: "review",
+			harness: otherHarness.id,
+			launchOverrides: { sandbox: "restricted" },
+		},
+	});
+	await settle();
+	// The remembered choice stays visible and named instead of being dropped.
+	expect(form.row("Access")?.props.accessibilityLabel).toBe("Access, Reads and writes only in the project, Restricted");
+	expect(startBlocks(form.tree)).toEqual(["access"]);
+	expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+	expect(form.calls.some((c) => c.method === "thread/start")).toBe(false);
+	// Clearing the remembered choice releases the start.
+	await act(async () => form.store.getState().setLaunchOverrides({}));
+	expect(startBlocks(form.tree)).toEqual([]);
+	await act(async () => form.header("headerRight").props.onPress());
+	expect(form.calls.find((c) => c.method === "thread/start")?.params).toEqual({
+		cwd: "/repo",
+		harness: otherHarness.id,
+		input: [{ type: "text", text: "review" }],
+	});
+	form.dispose();
+});
+
 it("keeps staged photos removable without treating the file capability as photo support", async () => {
 	const photo = { id: "saved", marker: 1, mediaType: "image/png", data: "AQID" };
 	const form = await mount({

@@ -25,7 +25,14 @@ import { HeaderButton } from "../sheet/HeaderButton";
 import { SheetStatus } from "../sheet/SheetStatus";
 import { allowFontScaling, useColors, useTextScale } from "../ui";
 import type { NewSessionService } from "../conversation/services/newSession";
-import { effortLabel, knownAccess, memoryRowShows, projectName, schemaOffersMemory } from "./launchSetup";
+import {
+	effortLabel,
+	heldConfinement,
+	knownAccess,
+	memoryRowShows,
+	projectName,
+	schemaOffersMemory,
+} from "./launchSetup";
 import { formFront, showForm } from "./formFront";
 import { type NewSessionRoutes, useNewSession } from "./newSessionContext";
 import { pluginChoice } from "./sheetPlugins";
@@ -93,6 +100,12 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 				? { sub: "Couldn't list this host's plugins", subTone: "danger" }
 				: { value: "…" };
 	const access = knownAccess(form.launchOverrides.sandbox, launchDefaults);
+	// An installed harness cannot honor a remembered confinement: the Access
+	// row stays so the choice is visible and Start holds until it is cleared.
+	const heldConfinementForAcp =
+		!native && heldConfinement(form.launchOverrides.sandbox)
+			? (access?.label ?? form.launchOverrides.sandbox ?? "")
+			: null;
 	const offersMemory = schemaOffersMemory(launchSchema);
 	const moreOptionsSub = memoryRowShows(offersMemory, form.launchOverrides.memoryEnabled)
 		? "Context strategy, subagent depth, turn limit, memory"
@@ -113,6 +126,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 			unconfirmedModel: native && model && form.modelError ? model.displayName || model.model : null,
 			startMayRepeat,
 			memoryOff: native && form.launchOverrides.memoryEnabled === false,
+			acpConfinement: heldConfinementForAcp,
 			// A schema still on its way never holds Start: the hub checks the host.
 			hostOffersMemory: launchSchema === null ? null : offersMemory,
 		});
@@ -359,7 +373,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 						onPress={() => navigation.navigate("Plugins")}
 					/>
 				)}
-				{native && (
+				{(native || heldConfinementForAcp !== null) && (
 					<Row
 						icon="lock.shield"
 						label="Access"

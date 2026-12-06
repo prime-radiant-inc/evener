@@ -17,7 +17,14 @@ import { createSecureUUID } from "@evener/appwire-client/state/mutation";
 import type { NewSessionService } from "./conversation/services/newSession";
 import { type CreationDraft, type CreationDraftRepository, creationDraftMetadata } from "./creationDraftRepository";
 import { type DraftImageData, imageInput } from "./draftImages";
-import { type LaunchSetup, modelFromId, moveToHost, setupOf, withOwnedOverrides } from "./newSession/launchSetup";
+import {
+	type LaunchSetup,
+	heldConfinement,
+	modelFromId,
+	moveToHost,
+	setupOf,
+	withOwnedOverrides,
+} from "./newSession/launchSetup";
 import { nativeRandomSource } from "./mutationOutboxStorage";
 
 /** Why Start holds a draft whose start may exist. Every message that leaves
@@ -526,6 +533,10 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				(native && refreshingModels) ||
 				creationHarnessUnavailable(get()) ||
 				(!native && get().images.length > 0) ||
+				// A remembered confinement cannot ride an installed-harness launch
+				// (it would be dropped), and it must not be silently bypassed: the
+				// form holds Start until the Access choice is cleared.
+				(!native && heldConfinement(get().launchOverrides.sandbox)) ||
 				!cwd.trim() ||
 				!get().storageLoaded ||
 				(model !== null && loadedContext !== modelContext(source, cwd))
