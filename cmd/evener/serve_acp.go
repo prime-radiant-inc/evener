@@ -94,6 +94,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve:", startErr)
 			return subcommandExitError(cmdutil.ExitACPStartAuthRequired)
 		}
+		// The harness process never ran, so no session/new can have gone out:
+		// the launch is refused, and the draft stays retryable after repair.
+		if errors.Is(openErr, acpclient.ErrStartFailed) {
+			_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve:", startErr)
+			return subcommandExitError(cmdutil.ExitACPStartFailed)
+		}
 		return startErr
 	}
 	if child != nil {

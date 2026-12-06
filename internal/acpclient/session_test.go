@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -357,6 +358,28 @@ func TestBindReportsAuthenticationWithoutVendorDiagnostics(t *testing.T) {
 		}
 	}
 }
+func TestOpenClassifiesAHarnessThatNeverStarted(t *testing.T) {
+	dir := testfs.CanonicalTempDir(t)
+	launcher := filepath.Join(dir, "acp-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/nonexistent/acp-peer-interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(launcher)
+	cmd.Dir = dir
+	cmd.Env = []string{}
+	s, err := Open(deadline(t), cmd, dir, "", nil)
+	if err == nil {
+		_ = s.Close()
+		t.Fatal("opened a session for a harness that never started")
+	}
+	if !errors.Is(err, ErrStartFailed) {
+		t.Fatalf("never-started harness not classified: %v", err)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the launcher's own start failure is missing from the error: %v", err)
+	}
+}
+
 func TestCrashAndOrphanReleaseWaiters(t *testing.T) {
 	for _, mode := range []string{"crash", "orphan"} {
 		t.Run(mode, func(t *testing.T) {

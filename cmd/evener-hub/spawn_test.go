@@ -618,6 +618,36 @@ exit %d
 	}
 }
 
+// A harness that never started is a refused start, not an uncertain one: the
+// process could not have received session/new, so the person's draft must stay
+// retryable after the launcher's interpreter or binary is repaired. The auth
+// refusal keeps its own code, and a worker that exited for any other reason
+// before rendezvous stays uncertain.
+func TestSpawnClassifiesANeverStartedACPWorkerAsRefusedBeforeCreation(t *testing.T) {
+	t.Parallel()
+	for _, code := range []int{cmdutil.ExitACPStartAuthRequired, cmdutil.ExitACPStartFailed} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "fake-evener")
+		script := fmt.Sprintf(`#!/bin/sh
+echo 'evener serve: start ACP profile "fixture": harness process did not start' >&2
+exit %d
+`, code)
+		writeFakeEvener(t, bin, script)
+		_, err := spawnDaemonWithProviderConfig(context.Background(), bin, filepath.Join(dir, "run"), hubcore.SpawnRequest{
+			Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{Model: "openai/gpt-5.2"}},
+		}, 60*time.Second, io.Discard, nil)
+		if err == nil {
+			t.Fatal("expected spawn error")
+		}
+		if !errors.Is(err, errExitedBeforeRendezvous) {
+			t.Fatalf("error=%v", err)
+		}
+		if !spawnRefusedBeforeCreation(err, "fixture") {
+			t.Fatalf("exit %d not classified as a refused ACP start: %v", code, err)
+		}
+	}
+}
+
 // A hub launch fails for three different reasons and the message must name
 // which: the child died first, the caller walked away, or the wait genuinely
 // ran out of time. A daemon that fails validation and exits in milliseconds is

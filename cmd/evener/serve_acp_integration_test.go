@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/internal/acpprofile"
@@ -645,5 +646,63 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	bytes, err := os.ReadFile(filepath.Join(wd, "prompt-count"))
 	if err != nil || strings.Join(strings.Fields(string(bytes)), ",") != "sample,permission,hold,crash" {
 		t.Fatalf("vendor invocations: %q %v", bytes, err)
+	}
+}
+
+// A registered launcher that is executable but whose interpreter is missing
+// can never reach session/new, so the worker's exit must say the start was
+// refused for that reason -- not the sign-in refusal, and not the uncertain
+// outcome that would hold the person's draft after the interpreter returns.
+func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", xdg)
+	t.Setenv("EVENER_HUB_TOKEN", "")
+	t.Setenv("EVENER_MODEL", "deliberately-invalid-native-model")
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(t.TempDir(), "acp-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/nonexistent/acp-peer-interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("[[harness]]\nid=\"fixture\"\ncommand=%q\nargs=[]\n", launcher)
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	life, stop := context.WithCancel(t.Context())
+	defer stop()
+	deps := defaultServeDeps()
+	var diagnostic bytes.Buffer
+	deps.serveLogOut = &diagnostic
+	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return life, stop }
+	deps.newFlagSet = func(name string, _ flag.ErrorHandling) *flag.FlagSet {
+		fs := flag.NewFlagSet(name, flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		return fs
+	}
+	done := make(chan error, 1)
+	args := []string{"--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", state, "--run-dir", run, "--acp-harness", "fixture"}
+	go func() { done <- runServeWithDeps(args, deps) }()
+	select {
+	case err := <-done:
+		if code, ok := errors.AsType[subcommandExitError](err); !ok || code != subcommandExitError(cmdutil.ExitACPStartFailed) {
+			t.Fatalf("worker exit = %v, want exit code %d", err, cmdutil.ExitACPStartFailed)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if !strings.Contains(diagnostic.String(), "ACP harness did not start") {
+		t.Fatalf("missing start diagnostic: %q", diagnostic.String())
 	}
 }

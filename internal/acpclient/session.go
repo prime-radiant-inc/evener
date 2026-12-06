@@ -67,6 +67,12 @@ var ErrAuthenticationRequired = errors.New("ACP authentication required: sign in
 // ErrStartAuthRequired means a fresh binding was refused and its process was reaped.
 var ErrStartAuthRequired = fmt.Errorf("new session refused: %w", ErrAuthenticationRequired)
 
+// ErrStartFailed means the harness process never started at all, such as a
+// launcher whose interpreter is missing. No protocol exchange and no session
+// can have happened, so a caller treats the outcome as refused, never
+// uncertain, and the harness's own start error rides along for the person.
+var ErrStartFailed = errors.New("ACP harness did not start")
+
 // Preserve the recovery action without returning the peer's error message or data.
 func rpcError(err error, fallback string) error {
 	var rpc *acp.RequestError
@@ -110,7 +116,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	if err != nil {
 		_ = input.Close()
 		_ = output.Close()
-		return nil, errors.New("ACP harness did not start")
+		return nil, fmt.Errorf("%w: %w", ErrStartFailed, err)
 	}
 	// Capture the group's identity while the child is still unreaped: os/exec
 	// holds its pid until Wait, so this read cannot land on a recycled pid, and
