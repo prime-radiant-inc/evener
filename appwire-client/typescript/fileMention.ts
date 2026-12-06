@@ -241,7 +241,7 @@ export function completeFileMentionAt(text: string, offset: number, label: strin
  * edit: a region that changed is text the person just shaped against the
  * pill and answers the scan, while an unchanged region keeps the judgment
  * the edit that produced it already earned. */
-export function fileMentionConsumedSuffix(text: string, offset: number, label: string): string {
+function fileMentionConsumedSuffix(text: string, offset: number, label: string): string {
   if (label.startsWith('@"') && label.endsWith('"')) return "";
   const caret = offset + label.length;
   const depth = mentionBracketDepth(label.slice(1));
