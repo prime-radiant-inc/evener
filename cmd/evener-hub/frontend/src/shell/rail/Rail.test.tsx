@@ -4710,15 +4710,7 @@ describe("archived rows come from evener/archived/list", () => {
     });
     navigationStore.setState({
       lookupLocation,
-      applyNavigationMutation: vi.fn(async () => {
-        act(() => {
-          archivedListStore.setState({
-            lists: {
-              [archivedListKey("projects", "p")]: { rows: [], total: 0, loaded: true, loading: false, error: null },
-            },
-          });
-        });
-      }),
+      applyNavigationMutation: vi.fn(async () => {}),
     });
     render(<Rail />, client);
 
@@ -4831,7 +4823,6 @@ describe("archived rows come from evener/archived/list", () => {
     render(<Rail />, client);
     fireEvent.click(sectionDisclosure(/Archived sessions/));
     const archived = sectionRoot(/Archived sessions/);
-    fireEvent.click(within(archived).getByRole("button", { name: /Archived sessions/ }));
     fireEvent.click(within(archived).getByText("Proj"));
     fireEvent.click(within(archived).getByText(/1 older/));
     await waitFor(() => expect(seen.some((params) => params.cursor === "cursor-1")).toBe(true));

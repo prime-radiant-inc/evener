@@ -17,7 +17,6 @@ import {
 import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
 import {
   archivedListKey,
-  archivedListStore,
   loadMoreArchivedList,
   refreshArchivedList,
   useArchivedLists,
@@ -987,11 +986,7 @@ function NavigationRail({
           archiving ? { kind: "hideSession", ref: session.ref } : undefined,
           true,
           async () => {
-            if (
-              !archiving &&
-              selectSessionArchived(session.ref, navigationStore.getState(), archivedListStore.getState().lists) ===
-                undefined
-            ) {
+            if (!archiving && selectSessionArchived(session.ref, navigationStore.getState()) === undefined) {
               try {
                 await navigationStore.getState().lookupLocation(session.ref);
               } catch {
