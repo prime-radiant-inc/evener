@@ -7,8 +7,13 @@ final class EvidenceTests: EvenerUITestCase {
     func testBrowseWorkspaceFindFileAndReturnToDraft() {
         launch("-demo", "idle", "-session", "working")
         let draft = "Compare the current retry budget."
-        type(draft, into: "dock.field")
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor(app.keyboards.firstMatch)
+        field.typeText(draft)
+        XCTAssertEqual(field.value as? String, draft)
         tap("conversation.overview")
+        waitFor("sheet.overview.done")
         tap("overview.directory.files")
         tap("files.folder.docs")
         let entry = waitFor("files.file.retry-budget.md")
@@ -26,16 +31,16 @@ final class EvidenceTests: EvenerUITestCase {
         waitFor("file.contents")
         if element("file.closeBeside").exists { tap("file.closeBeside") } else { tap("BackButton") }
         waitFor("files.result.docs/retry-budget.md")
-        if !element("BackButton").exists {
-            // Compact search replaces its navigation bar with the search
-            // field and a single close button. Clear lives inside the field.
-            let searchBar = app.navigationBars.containing(.searchField, identifier: nil)
-            let close = searchBar.children(matching: .button)
-            XCTAssertEqual(close.count, 1, app.debugDescription)
-            close.element.tap()
-        }
+        // Cancel search before leaving Files. On Duo the system Back button
+        // remains visible in the vertical bar while the search bar is active.
+        let searchBar = app.navigationBars.containing(.searchField, identifier: nil)
+        let cancelSearch = searchBar.children(matching: .button)
+            .matching(NSPredicate(format: "identifier != %@", "BackButton"))
+        if cancelSearch.count == 1 { cancelSearch.element.tap() }
+        waitFor("files.folder.docs")
         tap("BackButton")
         waitFor("overview.directory.files")
+        shot("workspace-return-to-information", wholeScreen: true)
         tap("sheet.overview.done")
         XCTAssertEqual(waitFor("dock.field").value as? String, draft)
     }

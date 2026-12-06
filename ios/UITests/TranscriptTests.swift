@@ -700,7 +700,8 @@ final class TranscriptTests: EvenerUITestCase {
         // The archive menu reads the stopped session's organization location.
         tap("conversation.actions")
         shot("transcript-menu")
-        tap("conversation.archive")
+        let archive = waitFor("conversation.archive")
+        archive.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
         waitFor("board.title")
         waitUntilGone(element("transcript"))

@@ -34,7 +34,7 @@ final class ShellTests: EvenerUITestCase {
     func testReturningFromAnotherSessionsDecisionRestoresTheDraft() {
         launch("-demo", "-session", "long")
         let draft = "Check the retry budget before shipping"
-        type(draft, into: "dock.field")
+        enterDraft(draft)
         tap("conversation.switchSession")
         waitFor(first("conversation.needsYou.")).tap()
         waitFor("dock.field")
@@ -53,12 +53,20 @@ final class ShellTests: EvenerUITestCase {
         launch("-demo", "-session", "long")
         waitFor("transcript")
         let draft = "Check the retry budget before shipping"
-        type(draft, into: "dock.field")
+        enterDraft(draft)
         shot("conversation-session-navigation", wholeScreen: true)
         tap("conversation.nextUnseen")
         waitUntil("the next session is open") { self.element("dock.field").value as? String != draft }
         tap("conversation.previousWorked")
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+    }
+
+    private func enterDraft(_ draft: String) {
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor(app.keyboards.firstMatch)
+        field.typeText(draft)
+        XCTAssertEqual(field.value as? String, draft)
     }
 
     func testOpeningASessionAndSendingALine() {
