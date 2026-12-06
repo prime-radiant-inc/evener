@@ -56,11 +56,12 @@ final class LiveObjectTapsTests: XCTestCase {
         let message = visibleText(expected, in: transcript)
         XCTAssertFalse(isVisible(message, in: transcript))
         let compareLatest = liveValue("EVENER_LIVE_SEARCH_CHECK_NEIGHBORS") == "1"
+        let checkingWindow = liveValue("EVENER_LIVE_SEARCH_CAPTURE_PRIVATE") == "1"
         let latestText = compareLatest ? transcript.staticTexts.allElementsBoundByIndex
             .filter { isVisible($0, in: transcript) && $0.label.count > 35 }.suffix(5).map(\.label) : []
         app.terminate()
 
-        app.launchArguments = []
+        app.launchArguments = checkingWindow ? ["-board-hit-diagnostics"] : []
         app.launch()
         let board = app.descendants(matching: .any).matching(identifier: "board.title").firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 30))
@@ -88,7 +89,6 @@ final class LiveObjectTapsTests: XCTestCase {
         let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             MainActor.assumeIsolated { self.isVisible(message, in: transcript) || unavailable.exists }
         }, object: nil)
-        let checkingWindow = liveValue("EVENER_LIVE_SEARCH_CAPTURE_PRIVATE") == "1"
         let outcome = XCTWaiter().wait(for: [landed], timeout: checkingWindow ? 25 : 150)
         let elapsed = ProcessInfo.processInfo.systemUptime - tappedAt
         let visible = outcome == .completed && isVisible(message, in: transcript)
