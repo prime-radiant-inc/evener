@@ -40,16 +40,61 @@ final class LiveObjectTapsTests: XCTestCase {
         try verify("overview.watch.detail", in: app, contains: expected)
     }
 
-    private func open(_ kind: String, evidence: String? = nil) throws -> (XCUIApplication, String, String) {
+    func testDeepSessionSearch() throws {
+        try XCTSkipUnless(liveValue("EVENER_LIVE_TESTS") == "1", "Live search checks are opt-in.")
+        guard let ref = liveValue("EVENER_LIVE_SEARCH_SESSION"), ref.contains(":"),
+            let query = liveValue("EVENER_LIVE_SEARCH_QUERY"), !query.isEmpty,
+            let expected = liveValue("EVENER_LIVE_SEARCH_EXPECT"), !expected.isEmpty
+        else { throw XCTSkip("Provide the live search session, query, and expected message excerpt.") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        // Establish that ordinary opening does not put the old message on screen.
+        app.launchArguments = ["-session", ref]
+        app.launch()
+        let transcript = app.descendants(matching: .any).matching(identifier: "transcript").firstMatch
+        XCTAssertTrue(transcript.waitForExistence(timeout: 30))
+        let message = transcript.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] %@ AND identifier IN %@", expected,
+                        ["transcript.row.user", "transcript.row.assistant"])).firstMatch
+        XCTAssertFalse(isVisible(message, in: transcript))
+        app.terminate()
+
+        app.launchArguments = []
+        app.launch()
+        let board = app.descendants(matching: .any).matching(identifier: "board.title").firstMatch
+        XCTAssertTrue(board.waitForExistence(timeout: 30))
+        app.typeKey("k", modifierFlags: .command)
+        let field = app.descendants(matching: .any).matching(identifier: "palette.query").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText(query)
+        let result = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label CONTAINS[c] %@", "palette.session.\(ref)", query)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 30))
+        result.tap()
+        let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { self.isVisible(message, in: transcript) }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [landed], timeout: 45), .completed,
+                       "The exact indexed message did not become visible.")
+    }
+
+    private func isVisible(_ message: XCUIElement, in transcript: XCUIElement) -> Bool {
+        guard transcript.exists, message.exists, message.isHittable else { return false }
+        return transcript.frame.contains(CGPoint(x: message.frame.midX, y: message.frame.midY))
+    }
+
+    private func liveValue(_ name: String) -> String? {
         let environment = ProcessInfo.processInfo.environment
-        func value(_ name: String) -> String? {
-            environment[name] ?? environment["TEST_RUNNER_" + name]
-        }
-        try XCTSkipUnless(value("EVENER_LIVE_TESTS") == "1", "Live object checks are opt-in.")
+        return environment[name] ?? environment["TEST_RUNNER_" + name]
+    }
+
+    private func open(_ kind: String, evidence: String? = nil) throws -> (XCUIApplication, String, String) {
+        try XCTSkipUnless(liveValue("EVENER_LIVE_TESTS") == "1", "Live object checks are opt-in.")
         let key = "EVENER_LIVE_\(kind)_"
-        guard let ref = value(key + "SESSION"), ref.contains(":"),
-              let id = value(key + "ID"), !id.isEmpty,
-              let expected = value(key + "EXPECT"), !expected.isEmpty
+        guard let ref = liveValue(key + "SESSION"), ref.contains(":"),
+              let id = liveValue(key + "ID"), !id.isEmpty,
+              let expected = liveValue(key + "EXPECT"), !expected.isEmpty
         else { throw XCTSkip("Provide \(key)SESSION, ID, and EXPECT.") }
         continueAfterFailure = false
         let app = XCUIApplication()
