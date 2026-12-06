@@ -34,7 +34,7 @@ struct NewSessionSheet: View {
                 // while that draft's start is out; a field that looked
                 // editable then would show text the draft never got.
                 let editable = launch.storageLoaded && !launch.submitting
-                PromptSection(launch: launch, focused: $promptFocused)
+                PromptSection(launch: launch, focused: $promptFocused, start: start)
                     .disabled(!editable)
                 LaunchStatusSection(launch: launch, slowStart: slowStart)
                 // A picker that opens takes the prompt's focus away. Otherwise
@@ -181,6 +181,7 @@ struct NewSessionSheet: View {
 private struct PromptSection: View {
     let launch: LaunchStore
     @Binding var focused: Bool
+    let start: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selection: TextSelection?
@@ -204,7 +205,7 @@ private struct PromptSection: View {
                 accessibilityLabel: String(localized: "Prompt", comment: "Accessibility label of the New session prompt."),
                 minLines: dynamicTypeSize.isAccessibilitySize ? 2 : 3,
                 lines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
-                enterToSend: false, send: {}, steer: {}
+                enterToSend: false, send: {}, steer: {}, commandReturn: start
             )
             .overlay(alignment: .topLeading) {
                 if launch.prompt.isEmpty {

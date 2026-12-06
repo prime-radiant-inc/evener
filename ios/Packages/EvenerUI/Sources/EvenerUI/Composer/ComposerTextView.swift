@@ -20,6 +20,7 @@ struct ComposerTextView: UIViewRepresentable {
     let enterToSend: Bool
     let send: () -> Void
     let steer: () -> Void
+    var commandReturn: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -54,6 +55,7 @@ struct ComposerTextView: UIViewRepresentable {
         if view.isEditable != context.environment.isEnabled { view.isEditable = context.environment.isEnabled }
         view.send = send
         view.steer = steer
+        view.commandReturn = commandReturn
         if view.markedTextRange == nil {
             let text = text()
             let replaced = !coordinator.publishingEdit && coordinator.lastModelText != text && view.text != text
@@ -135,6 +137,7 @@ struct ComposerTextView: UIViewRepresentable {
         var enterToSend = false
         var send: (() -> Void)?
         var steer: (() -> Void)?
+        var commandReturn: (() -> Void)?
         fileprivate var pillStorage: NSTextStorage?
         private var atomicPills: [NSRange] = []
         private var paintedPills: [NSRange] = []
@@ -204,7 +207,9 @@ struct ComposerTextView: UIViewRepresentable {
         @objc private func performReturn(_ command: UIKeyCommand) {
             guard markedTextRange == nil else { return }
             let modifiers = command.modifierFlags
-            if !modifiers.intersection([.command, .control]).isEmpty || (modifiers.isEmpty && enterToSend) {
+            if modifiers.contains(.command) {
+                (commandReturn ?? send)?()
+            } else if modifiers.contains(.control) || (modifiers.isEmpty && enterToSend) {
                 send?()
             } else if modifiers == .shift && !enterToSend {
                 steer?()

@@ -42,6 +42,7 @@ shared bindings and the hardware keyboard's Return behavior on this phone.
 With the default bindings, press **⌘K** to switch sessions, browse the current
 workspace's files or open a command. **⌘F** searches the active transcript.
 When Return sends the draft, **Shift-Return** inserts a line break at the caret.
+In New session, **Return** inserts a line break and **⌘Return** starts the session when Start is enabled.
 **Settings → Session alerts** controls failure alerts, questions and approvals,
 haptics, and whether alerts wait while you read a document or edit a message.
 

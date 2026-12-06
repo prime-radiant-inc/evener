@@ -101,6 +101,24 @@ final class NewSessionTests: EvenerUITestCase {
         XCTAssertEqual(rows.count, 1)
     }
 
+    func testCommandReturnStartsTheFocusedPromptWhileReturnAddsALine() {
+        launch("-demo", "-sheet", "new-session")
+        waitFor("newSession.project")
+        waitFor(app.keyboards.firstMatch)
+        let editor = waitFor("newSession.prompt")
+        editor.typeText("Review the harbor")
+        editor.typeText("\n")
+        editor.typeText("Check its changelog")
+        waitUntil("plain Return adds a line break to the prompt") {
+            editor.value as? String == "Review the harbor\nCheck its changelog"
+        }
+        waitUntil(waitFor("newSession.start"), is: "isEnabled == true")
+        // XCTest synthesizes the hardware Return key from a line feed.
+        editor.typeKey("\n", modifierFlags: .command)
+        waitUntilGone(editor)
+        waitFor("dock.field")
+    }
+
     func testTheDraftSurvivesClosingTheSheetUntilDeleted() {
         launch("-demo")
         tap("board.newSession")
