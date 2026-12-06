@@ -158,6 +158,16 @@ struct SessionCommandsTests {
             composerText: text))
     }
 
+    /// Answers the next history read with `response`, echoing the request
+    /// generation the read carries: the store discards an answer whose echo
+    /// is older than the generation it issued.
+    private func answerRead(_ wire: BoardHarness, _ response: ThreadHistoryReadResponse) async throws {
+        let frame = try #require(await wire.next("evener/thread/history/read"))
+        var answer = response
+        answer.requestGeneration = try frame.params(as: ThreadReadParams.self).requestGeneration
+        wire.reply(frame, answer)
+    }
+
     @Test func resumingAHarnessHoldsItsWaitingRowsForAnExplicitSendNow() async throws {
         let ref = "builder:session"
         var history = Kit.read([])
@@ -176,20 +186,20 @@ struct SessionCommandsTests {
         let handle = hub.open(ref)
         defer { handle.release() }
         let scope = handle.scope
-        wire.reply(await wire.next("evener/thread/history/read"), history)
+        try await answerRead(wire, history)
         try await settled("the harness waits for a reconnect") { scope.thread.model?.needsHarnessReconnect == true }
         let waiting = try waitingRow(hub, ref: ref, threadId: history.thread.id, text: "the queued thought")
 
         // The person's own Resume reconnects the harness and sends nothing.
         try await scope.resumeHarness()
-        wire.reply(await wire.next("evener/thread/history/read"), resumed)
+        try await answerRead(wire, resumed)
         try await settled("the resumed read clears the fence") { scope.thread.model?.needsHarnessReconnect == false }
 
         // The scan production runs on its interval after the resume: it
         // settles the target by the resumed read, opens it, and dispatches
         // whatever the store still hands it.
         let scanning = Task { await hub.mutations.scan() }
-        wire.reply(await wire.next("evener/thread/history/read"), resumed)
+        try await answerRead(wire, resumed)
         _ = await settled { hub.mutations.store.outbox(waiting.clientMutationId)?.attempted == true }
         let frames = await wire.sentBeforeProbe()
         // The row is held for its own Send now, and nothing fired for it.
@@ -234,7 +244,7 @@ struct SessionCommandsTests {
         let handle = hub.open(ref)
         defer { handle.release() }
         let scope = handle.scope
-        wire.reply(await wire.next("evener/thread/history/read"), history)
+        try await answerRead(wire, history)
         try await settled("the harness waits for a reconnect") { scope.thread.model?.needsHarnessReconnect == true }
         let waiting = try waitingRow(hub, ref: ref, threadId: history.thread.id, text: "never left the phone")
         let attempted = try waitingRow(hub, ref: ref, threadId: history.thread.id, text: "already on its way")
@@ -243,7 +253,7 @@ struct SessionCommandsTests {
         #expect(try hub.mutations.store.markAttempted(attempted.clientMutationId))
 
         try await scope.resumeHarness()
-        wire.reply(await wire.next("evener/thread/history/read"), resumed)
+        try await answerRead(wire, resumed)
 
         #expect(hub.mutations.store.outbox(waiting.clientMutationId)?.state == .canceled)
         #expect(hub.mutations.store.outbox(attempted.clientMutationId)?.state == .submitting)
