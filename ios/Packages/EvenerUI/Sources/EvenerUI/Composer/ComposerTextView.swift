@@ -56,7 +56,7 @@ struct ComposerTextView: UIViewRepresentable {
         view.steer = steer
         if view.markedTextRange == nil {
             let text = text()
-            let replaced = coordinator.lastModelText != text && view.text != text
+            let replaced = !coordinator.publishingEdit && coordinator.lastModelText != text && view.text != text
             if replaced { view.text = text }
             if view.text == text {
                 coordinator.lastModelText = text
@@ -82,6 +82,7 @@ struct ComposerTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var field: ComposerTextView
         var updating = false
+        private(set) var publishingEdit = false
         // An unchanged binding does not replace UIKit's uncommitted text.
         var lastModelText: String?
         private var pendingEdit: (result: String, range: NSRange)?
@@ -103,6 +104,10 @@ struct ComposerTextView: UIViewRepresentable {
             if view.text != field.text() {
                 let edit = pendingEdit.flatMap { $0.result == view.text ? $0.range : nil }
                 pendingEdit = nil
+                // Saving the draft can refresh SwiftUI while its binding still
+                // contains the text from before this UIKit edit.
+                publishingEdit = true
+                defer { publishingEdit = false }
                 lastModelText = view.text
                 field.didEdit(view.text, edit)
                 lastModelText = field.text()
