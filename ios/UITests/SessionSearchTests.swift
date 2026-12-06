@@ -7,6 +7,11 @@ final class SessionSearchTests: EvenerUITestCase {
 
     func testBoardOpensAnIndexedMessageBeforeTheLatestHistoryWindow() {
         openIndexedMessage("cmd/harbor", screenshot: "board-deep-session-search")
+        let earlier = waitFor("transcript.locatedHistory.earlier")
+        let later = waitFor("transcript.locatedHistory.later")
+        XCTAssertTrue(later.isEnabled)
+        waitFor("transcript.locatedHistory.latest").tap()
+        waitUntil("the live transcript is restored") { !earlier.exists }
     }
 
     private func openIndexedMessage(_ needle: String, screenshot: String) {

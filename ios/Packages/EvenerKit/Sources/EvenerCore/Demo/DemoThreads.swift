@@ -48,7 +48,8 @@ extension DemoWorld {
         return ThreadCapabilities(
             send: open && session.status != .working, steer: open, interrupt: open, compact: open, clear: open,
             forkFromTurn: open && session.isTopLevel, changeModel: open && session.isTopLevel, queue: open, goal: open,
-            sharedNotes: open, skillInput: open, commandInput: open, fileInput: open, stopSubagent: open)
+            sharedNotes: open, skillInput: open, commandInput: open, fileInput: open, stopSubagent: open,
+            pageBefore: true)
     }
 
     func queueState(_ session: DemoSession) -> QueueState {

@@ -225,7 +225,137 @@ struct TranscriptPresentationTests {
         #expect(!handle.scope.thread.olderPages.state.pending)
     }
 
-    private func indexedSearchConversation() async throws -> (BoardHarness, HubScope, SessionScopeHandle) {
+    @Test func aPositionedHitKeepsAContiguousWindowAndPreservesLiveHistory() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation(positioned: true)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        let saved = try #require(presentation.blocks.last(where: isProse))
+        presentation.leftEnd()
+        presentation.settled(on: saved.id)
+        let canonicalAnchor = scope.transcript.readingAnchor
+        let body = Kit.item("target", 2)
+        let hit = SearchHit(transcriptKey: body.transcriptKey, position: try #require(body.position))
+        presentation.revealBoardHit(hit, query: "entry 2")
+        let method = WireMethod.evenerThreadHistoryTurnsList.name
+        let positioned = try #require(await wire.next(method))
+        let request = try positioned.params(as: ThreadTurnsListParams.self)
+        #expect(request.cursor.isEmpty)
+        #expect(request.before == ThreadItemPosition(entry: 5))
+        let successor = Kit.item("target", 3)
+        wire.reply(positioned, Kit.page([Kit.turn("target", 4, [body, successor])], nextCursor: "window-older"))
+        try await settled("the exact positioned result is displayed") { presentation.boardHitAnchor != nil }
+        #expect(presentation.showingLocatedHistory)
+        #expect(presentation.blocks.contains { $0.position == hit.position })
+        #expect(presentation.blocks.contains { $0.position == successor.position })
+        #expect(!presentation.blocks.contains { $0.id == saved.id })
+        #expect(scope.transcript.readingAnchor == canonicalAnchor)
+        #expect(scope.thread.model?.olderCursor == "page-0")
+
+        presentation.pageLocatedHistory(earlier: true)
+        let earlier = try #require(await wire.next(method))
+        #expect(try earlier.params(as: ThreadTurnsListParams.self).cursor == "window-older")
+        let preceding = Kit.item("preceding", 1)
+        wire.reply(earlier, Kit.page([Kit.turn("preceding", 2, [preceding])]))
+        try await settled("the preceding page is visible") { presentation.blocks.contains { $0.position == preceding.position } }
+
+        presentation.pageLocatedHistory(earlier: false)
+        let unjoined = try #require(await wire.next(method))
+        let unrelated = Kit.item("gap", 15)
+        wire.reply(unjoined, Kit.page([Kit.turn("gap", 16, [unrelated])]))
+        let later = try #require(await wire.next(method))
+        let following = Kit.item("following", 4)
+        wire.reply(later, Kit.page([Kit.turn("target", 4, [successor]), Kit.turn("following", 5, [following])]))
+        try await settled("the overlapping continuation is visible") { presentation.blocks.contains { $0.position == following.position } }
+        #expect(!presentation.blocks.contains { $0.position == unrelated.position })
+        #expect(scope.thread.model?.olderCursor == "page-0")
+
+        presentation.leaveLocatedHistory()
+        try await settled("the canonical reader is restored") { presentation.startBlockID == saved.id }
+        #expect(scope.transcript.readingAnchor == canonicalAnchor)
+        #expect(!presentation.showingLocatedHistory)
+        #expect(!presentation.blocks.contains { $0.position == hit.position })
+    }
+
+    @Test(arguments: [false, true])
+    func anObsoletePositionedResultDoesNotTakeOverTheConversation(_ replace: Bool) async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation(positioned: true)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        let target = Kit.item("target", 2)
+        let latest = Kit.item("latest", 30)
+        let method = WireMethod.evenerThreadHistoryTurnsList.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: target.transcriptKey,
+                                              position: try #require(target.position)), query: "entry 2")
+        let pending = try #require(await wire.next(method))
+        if replace {
+            presentation.revealBoardHit(SearchHit(transcriptKey: latest.transcriptKey,
+                                                  position: try #require(latest.position)), query: "entry 30")
+        } else {
+            presentation.cancelBoardHit()
+        }
+        wire.reply(pending, Kit.page([Kit.turn("target", 4, [target])]))
+        try await settled("the conversation resolves the current selection") {
+            !presentation.isSeekingBoardHit && (!replace || presentation.boardHitAnchor != nil)
+        }
+        #expect(!presentation.showingLocatedHistory)
+        #expect(!presentation.blocks.contains { $0.position == target.position })
+        #expect(presentation.boardHitAnchor == (replace ? presentation.blocks.first(where: { $0.position == latest.position })?.id : nil))
+    }
+
+    @Test func aPositionedReadRejectsTheSameItemInAnotherIncarnation() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation(positioned: true)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        let target = Kit.item("target", 2)
+        let position = try #require(target.position)
+        let method = WireMethod.evenerThreadHistoryTurnsList.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: target.transcriptKey, position: position), query: "entry 2")
+        let firstProbe = try #require(await wire.next(method))
+        var stale = Kit.page([Kit.turn("target", 4, [target])])
+        stale.snapshot = SnapshotIdentity(incarnation: "inc_other", length: 100)
+        wire.reply(firstProbe, stale)
+        let exactProbe = try #require(await wire.next(method))
+        #expect(!presentation.showingLocatedHistory)
+        #expect(try exactProbe.params(as: ThreadTurnsListParams.self).before ==
+                ThreadItemPosition(entry: position.entry, item: position.item + 1))
+        wire.reply(exactProbe, Kit.page([Kit.turn("target", 4, [target])]))
+        try await settled("the matching current item is displayed") { presentation.boardHitAnchor != nil }
+        #expect(presentation.showingLocatedHistory)
+    }
+
+    @Test func aWarmRefreshReissuesThePositionProbeForTheNewRead() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation(positioned: true)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        let target = Kit.item("target", 2)
+        let position = try #require(target.position)
+        let pages = WireMethod.evenerThreadHistoryTurnsList.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: target.transcriptKey, position: position), query: "entry 2")
+        let obsolete = try #require(await wire.next(pages))
+
+        scope.thread.requestRead()
+        let refresh = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        let params = try refresh.params(as: ThreadReadParams.self)
+        var latest = Kit.read([Kit.turn("latest", 31, [Kit.item("latest", 30)])],
+                              requestGeneration: params.requestGeneration, olderCursor: "page-0")
+        latest.thread.evener.capabilities.pageBefore = true
+        wire.reply(refresh, latest)
+        try await settled("the live refresh is applied") { !scope.thread.isReading }
+        wire.reply(obsolete, Kit.page([Kit.turn("target", 4, [target])]))
+
+        let current = try #require(await wire.next(pages))
+        let request = try current.params(as: ThreadTurnsListParams.self)
+        #expect(request.cursor.isEmpty)
+        #expect(request.before == ThreadItemPosition(entry: position.entry + 2))
+        #expect(!presentation.showingLocatedHistory)
+        wire.reply(current, Kit.page([Kit.turn("target", 4, [target])]))
+        try await settled("the current positioned read is displayed") { presentation.boardHitAnchor != nil }
+        #expect(presentation.showingLocatedHistory)
+    }
+
+    private func indexedSearchConversation(positioned: Bool = false) async throws -> (BoardHarness, HubScope, SessionScopeHandle) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
         let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
@@ -234,8 +364,10 @@ struct TranscriptPresentationTests {
         let handle = hub.open(Kit.ref)
         let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let params = try frame.params(as: ThreadReadParams.self)
-        wire.reply(frame, Kit.read([Kit.turn("latest", 31, [Kit.item("latest", 30)])],
-                                   requestGeneration: params.requestGeneration, olderCursor: "page-0"))
+        var read = Kit.read([Kit.turn("latest", 31, [Kit.item("latest", 30)])],
+                            requestGeneration: params.requestGeneration, olderCursor: "page-0")
+        read.thread.evener.capabilities.pageBefore = positioned
+        wire.reply(frame, read)
         try await settled("the latest history is arranged") { handle.scope.presentation.isReady }
         return (wire, hub, handle)
     }

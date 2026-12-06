@@ -30,7 +30,10 @@ struct TranscriptView: View {
         }
         .onAppear { scope.beganReading() }
         .onChange(of: app.router.visibleConversation) { _, ref in
-            if ref != scope.ref { presentation.cancelBoardHit() }
+            if ref != scope.ref {
+                presentation.cancelBoardHit()
+                presentation.cancelLocatedHistoryPaging()
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if scope.transcript.showingSavedHistory {
@@ -156,19 +159,20 @@ private struct TranscriptPage: View {
                 // Away from the end is the transcript's own word for it, and
                 // only while the end is out of sight: a place held near the
                 // end, with the end on screen, is at the end to the eye.
-                JumpToLatest(presentation: presentation, endInSight: isAtEnd) { goToEnd(animated: true) }
+                if !presentation.showingLocatedHistory {
+                    JumpToLatest(presentation: presentation, endInSight: isAtEnd) { goToEnd(animated: true) }
+                }
             }
             .safeAreaBar(edge: .top, spacing: 0) {
                 if presentation.find != nil {
                     VStack(spacing: 0) {
                         if presentation.boardHitUnavailable {
-                            Text("The indexed message is unavailable.")
-                                .textStyle(.caption)
-                                .foregroundStyle(Theme.inkSecondary)
-                                .accessibilityIdentifier("transcript.find.boardHit")
+                            unavailableBoardHit
                         }
                         FindBar(presentation: presentation, near: { position.viewID(type: String.self) })
                     }
+                } else if presentation.showingLocatedHistory {
+                    locatedHistoryControls
                 } else if presentation.isSeekingBoardHit {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
@@ -185,6 +189,43 @@ private struct TranscriptPage: View {
             .fullScreenCover(item: $viewing) { image in
                 ImageViewer(image: image, shelf: shelf)
             }
+    }
+
+    @ViewBuilder private var unavailableBoardHit: some View {
+        let message = Text("The indexed message is unavailable.")
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkSecondary)
+            .accessibilityIdentifier("transcript.find.boardHit")
+        #if DEBUG
+        if CommandLine.arguments.contains("-board-hit-diagnostics") {
+            message.accessibilityValue(presentation.boardHitDiagnostic)
+        } else {
+            message
+        }
+        #else
+        message
+        #endif
+    }
+
+    private var locatedHistoryControls: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 12) {
+                Button("Earlier", systemImage: "arrow.up") { presentation.pageLocatedHistory(earlier: true) }
+                    .disabled(!presentation.locatedHistoryHasEarlier || presentation.loadingLocatedHistory)
+                    .accessibilityIdentifier("transcript.locatedHistory.earlier")
+                Button("Later", systemImage: "arrow.down") { presentation.pageLocatedHistory(earlier: false) }
+                    .disabled(!presentation.locatedHistoryHasLater || presentation.loadingLocatedHistory)
+                    .accessibilityIdentifier("transcript.locatedHistory.later")
+                Spacer()
+                if presentation.loadingLocatedHistory { ProgressView().controlSize(.small) }
+                Button("Live", systemImage: "arrow.down.to.line") { presentation.leaveLocatedHistory() }
+                    .accessibilityIdentifier("transcript.locatedHistory.latest")
+            }
+            .frame(minHeight: Metrics.minimumTarget)
+            if presentation.locatedHistoryFailed { Text("Couldn't load adjacent messages.").foregroundStyle(Theme.inkSecondary) }
+        }
+        .textStyle(.caption)
+        .padding(.horizontal, Metrics.pageMargin)
     }
 
     /// The list, in a column of readable width.
@@ -318,6 +359,12 @@ private struct TranscriptPage: View {
                     position.scrollTo(id: anchor, anchor: .top)
                 }
             }
+            .onChange(of: presentation.showingLocatedHistory) { _, showing in
+                if !showing {
+                    opening = nil
+                    restoreReadingPlace()
+                }
+            }
             .onChange(of: presentation.sends) {
                 // The person sent something: they see it go, and follow
                 // what comes after it.
@@ -405,6 +452,7 @@ private struct TranscriptPage: View {
     /// list measures on the way, or a reply that grows meanwhile, keep the
     /// end coming back to them rather than leaving them short of it.
     private func goToEnd(animated: Bool) {
+        presentation.leaveLocatedHistory()
         opening = nil
         presentation.reachedEnd()
         withAnimation(animated && !reduceMotion ? .default : nil) { pinToEnd() }
@@ -427,7 +475,8 @@ private struct TranscriptPage: View {
     /// joins a read in flight, paces its own retries and stops at the
     /// beginning, so asking again costs nothing.
     private func readOlder() {
-        guard !presentation.isSeekingBoardHit, let model = scope.thread.model, model.olderFrontier != .none else { return }
+        guard !presentation.isSeekingBoardHit, !presentation.showingLocatedHistory,
+              let model = scope.thread.model, model.olderFrontier != .none else { return }
         scope.thread.olderPages.request(Self.reader)
     }
 }

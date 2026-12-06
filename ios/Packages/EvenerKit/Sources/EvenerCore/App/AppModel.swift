@@ -95,7 +95,10 @@ public final class AppModel {
         router.path = []
         if let conversation = hub?.conversation, conversation.ref == ref {
             if let hit { conversation.presentation.revealBoardHit(hit, query: query) }
-            else { conversation.presentation.cancelBoardHit() }
+            else {
+                conversation.presentation.cancelBoardHit()
+                conversation.presentation.leaveLocatedHistory()
+            }
         }
     }
     /// The alert on show; it leaves by itself after `alertDuration`.

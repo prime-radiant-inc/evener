@@ -23,8 +23,12 @@ ancestry unknown. The native root view uses only known roots in those replies
 and indicates the limitation.
 
 Opening a transcript result seeks its exact indexed item in the existing
-conversation, paging older history without a depth limit. When the hub serves
-outlines, the client fetches the target's full body before revealing it.
+conversation. When the hub supports position reads, the conversation opens
+around that result with its surrounding messages. Earlier and Later extend
+the visible history with adjacent messages. Live restores the previous
+reading place and the conversation's live updates continue while reading
+history. When a position read is unavailable, the client pages older history
+without a depth limit and fetches the target's full body when served an outline.
 Leaving the conversation or cancelling stops the seek. If the indexed
 location no longer exists, Find opens with the original query and explains
 the lookup failure without selecting another message.

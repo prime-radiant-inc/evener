@@ -64,7 +64,8 @@ struct EvidenceView: View {
     }
 
     private var activity: Activity? {
-        guard case .activity(let activity)? = scope.transcript.row(forKey: rowKey)?.content else { return nil }
+        let row = scope.transcript.row(forKey: rowKey) ?? scope.presentation.locatedHistoryRow(forKey: rowKey)
+        guard case .activity(let activity)? = row?.content else { return nil }
         return activity
     }
 }

@@ -607,6 +607,48 @@ public final class ThreadStore {
 
     // MARK: Older pages
 
+    /// Reads a detached page without changing the latest history or its cursor.
+    func indexedHistoryPage(before: ThreadItemPosition? = nil, cursor: String = "") async throws -> ThreadHistoryTurnsListResponse {
+        guard let identity = indexedHistoryIdentity else { throw ThreadSubscriptionError.notConnected }
+        let answer = try await history.page(
+            ThreadTurnsListParams(ref: ref, cursor: cursor, itemsView: TurnItemsView.full.rawValue,
+                                  itemLimit: Self.itemPageSize, before: before), apply: { _ in })
+        try validateIndexedHistory(identity, snapshot: answer.snapshot, boot: answer.bootGeneration, epoch: answer.epoch)
+        return answer
+    }
+
+    func indexedHistoryTurns(_ window: ThreadTurnWindow) async throws -> ThreadHistoryReadResponse {
+        guard let identity = indexedHistoryIdentity else { throw ThreadSubscriptionError.notConnected }
+        let answer = try await history.read(
+            ThreadReadParams(ref: ref, includeTurns: true, itemsView: TurnItemsView.full.rawValue,
+                             itemLimit: Self.itemPageSize, turnWindow: window), apply: { _ in })
+        try validateIndexedHistory(identity, snapshot: answer.snapshot, boot: answer.bootGeneration, epoch: answer.epoch)
+        return answer
+    }
+
+    struct IndexedHistoryIdentity: Equatable {
+        let connection: Int
+        let readGeneration: UInt
+        let incarnation: String
+        let boot: String
+        let epoch: UInt
+    }
+
+    var indexedHistoryIdentity: IndexedHistoryIdentity? {
+        guard !closed, isConnectionReady, let held = model?.history, held.isLive,
+              let incarnation = held.incarnation else { return nil }
+        return IndexedHistoryIdentity(connection: connectionEpoch, readGeneration: held.appliedGeneration,
+                                      incarnation: incarnation, boot: held.bootGeneration, epoch: held.epoch)
+    }
+
+    private func validateIndexedHistory(_ identity: IndexedHistoryIdentity, snapshot: SnapshotIdentity?,
+                                        boot: String, epoch: UInt) throws {
+        try Task.checkCancellation()
+        guard indexedHistoryIdentity == identity, snapshot?.incarnation == identity.incarnation,
+              identity.boot == boot, epoch == identity.epoch
+        else { throw CancellationError() }
+    }
+
     private var olderPageKey: HistoryPageKey {
         // A closed store has released its subscription; a consumer still
         // holding its paging must not read through it.
