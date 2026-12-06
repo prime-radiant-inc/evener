@@ -2387,6 +2387,37 @@ test("the reader's gesture releases the typing hold so the same row can hydrate"
   hydrator.close();
 });
 
+test("landing on a swept body without a transcript key releases the previous find pin", async () => {
+  const older = { ...outlineBody("older", "preview older", 0), transcriptKey: undefined };
+  const newer = outlineBody("newer", "preview newer", 1);
+  const newest = outlineBody("newest", "needle preview", 2, false);
+  const script = servingFetch(
+    new Map([
+      ["older", { ...older, text: "needle in older", bodyOmitted: false, transcriptKey: undefined }],
+      ["newer", { ...newer, text: "needle in newer", bodyOmitted: false }],
+    ]),
+  );
+  const hydrator = hydrationHydrator();
+  const pinSpy = vi.spyOn(hydrator, "pin");
+  const unpinSpy = vi.spyOn(hydrator, "unpin");
+  render(
+    <HydrationHarness model={hydrationModel([older, newer, newest])} hydrator={hydrator} itemsFetch={script.fetch} />,
+  );
+  openHydration();
+  hydraType("needle");
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true }));
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 3, more: false }));
+  expect(pinSpy).toHaveBeenCalledWith("find", newer.transcriptKey);
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 3, count: 3, more: false }));
+  expect(unpinSpy).toHaveBeenCalledWith("find", newer.transcriptKey);
+  expect(pinSpy).toHaveBeenCalledTimes(1);
+  hydrator.close();
+});
+
 function hydratorClose(): void {
   fireEvent.click(screen.getByTestId("hydra-close"));
 }
