@@ -163,14 +163,25 @@ enum MachineryWords {
         return duration.formatted(.units(allowed: [.hours, .minutes], width: .narrow))
     }
 
-    /// The line a folded run shows: how many steps, how long, and what they
-    /// did, part by part.
+    /// Describe a single kind of work where it fits. A mixed run opens to
+    /// the ordered calls, so its label only needs the count.
     static func fold(_ summary: RunSummary) -> String {
-        var head = [inflected("^[\(summary.steps) step](inflect: true)")]
-        if let duration = summary.duration, duration >= 1 { head.append(Self.duration(duration)) }
-        let parts = summary.parts.map(part)
-        let did = parts.formatted(.list(type: .and, width: .narrow))
-        return (head + (did.isEmpty ? [] : [did])).joined(separator: " · ")
+        let count = summary.steps
+        if summary.parts.count == 1, let only = summary.parts.first, only.count == count {
+            switch only.family {
+            case .read: return inflected("^[\(count) file read](inflect: true)")
+            case .edit: return inflected("^[\(count) edit](inflect: true)")
+            case .search: return inflected("Ran ^[\(count) search](inflect: true)")
+            default: break
+            }
+        }
+        return inflected("^[\(count) tool call](inflect: true)")
+    }
+
+    static func foldDetail(_ summary: RunSummary) -> String {
+        var details = summary.parts.map(part)
+        if let elapsed = summary.duration, elapsed >= 1 { details.append(duration(elapsed)) }
+        return details.formatted(.list(type: .and, width: .narrow))
     }
 
     private static func part(_ part: RunPart) -> String {

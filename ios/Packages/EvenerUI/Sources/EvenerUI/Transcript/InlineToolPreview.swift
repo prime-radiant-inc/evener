@@ -11,6 +11,7 @@ struct InlineToolPreview: View {
     var body: some View {
         let details = InlineToolDetails(activity.item, summary: activity.summary,
                                         intent: activity.intent, completed: activity.state == .completed, scope: scope)
+        let needsResultLabel = details.arguments != nil || details.submittedSource != nil
         if let input = details.arguments {
             ToolPreviewSection(title: Text("Arguments"), identifier: "transcript.toolInput") {
                 ToolValueContent(value: input, compact: true)
@@ -26,7 +27,7 @@ struct InlineToolPreview: View {
             }
         }
         if !details.result.isEmpty {
-            ToolPreviewSection(title: details.isError ? Text("Error") : Text("Output"), identifier: "transcript.toolOutput") {
+            ToolPreviewSection(title: details.isError ? Text("Error") : (needsResultLabel ? Text("Output") : nil), identifier: "transcript.toolOutput") {
                 ToolResultContent(parts: details.result, compact: true, scope: scope)
             }
         }
@@ -80,21 +81,19 @@ struct InlineToolDetails {
 }
 
 private struct ToolPreviewSection<Content: View>: View {
-    let title: Text
+    let title: Text?
     let identifier: String
     @ViewBuilder let content: Content
-    @State private var expanded = true
-
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
+        VStack(alignment: .leading, spacing: 3) {
+            if let title { title.textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
             content
                 .environment(\.wrapsToolContent, true)
-        } label: {
-            title.textStyle(.caption)
         }
-        .tint(Theme.inkSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 28)
-        .padding(.bottom, 6)
+        .padding(.bottom, 8)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
 }

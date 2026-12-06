@@ -204,11 +204,11 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     }
 
     @Test func aShortRunShowsEveryCall() async {
-        let blocks = await arrange([makeTurn([user("u"), tool("a"), tool("b"), tool("c")])])
+        let blocks = await arrange([makeTurn([user("u"), tool("a"), tool("b")])])
 
-        #expect(shape(blocks) == ["user", "step:a", "step:b", "step:c"])
+        #expect(shape(blocks) == ["user", "step:a", "step:b"])
         // Machinery keeps close to the machinery above it.
-        #expect(blocks.map(\.lead) == [.first, .follows, .continues, .continues])
+        #expect(blocks.map(\.lead) == [.first, .follows, .continues])
     }
 
     @Test func whatComesUnderMachinerySaysSo() async {
@@ -227,7 +227,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     }
 
     @Test func aLongSettledRunFoldsAndNeverHidesAFailedCall() async {
-        let steps = [tool("a"), tool("b"), tool("c", failed: true), tool("d"), tool("e"), tool("f")]
+        let steps = [tool("a"), tool("b"), tool("c", failed: true)]
         let blocks = await arrange([makeTurn([user("u")] + steps)])
 
         #expect(shape(blocks) == ["user", "fold", "step:c"])
@@ -235,7 +235,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             Issue.record("the run did not fold")
             return
         }
-        #expect(fold.summary.steps == 6)
+        #expect(fold.summary.steps == 3)
         #expect(fold.summary.failed == 1)
     }
 

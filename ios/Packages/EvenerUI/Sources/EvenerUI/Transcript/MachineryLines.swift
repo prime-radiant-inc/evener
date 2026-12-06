@@ -15,6 +15,8 @@ struct MachineryLine<Detail: View>: View {
     var symbolTurnedDown = false
     /// A call leads to its evidence and gives its command or path a line of its own.
     var opensEvidence = false
+    var showsChevron = true
+    var titleLineLimit: Int?
     let title: Text
     @ViewBuilder let detail: Detail
 
@@ -40,10 +42,11 @@ struct MachineryLine<Detail: View>: View {
                 title
                     .textStyle(.supporting)
                     .foregroundStyle(Theme.inkSecondary)
+                    .lineLimit(titleLineLimit)
                     .multilineTextAlignment(.leading)
                 detail
             }
-            if opensEvidence {
+            if opensEvidence && showsChevron {
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.forward")
                     .font(.caption2.weight(.semibold))
@@ -82,14 +85,19 @@ struct StepLine: View, Equatable {
                 activity.item.outlineMeta?.summaryTarget
             }
             let target = agents.count == 1 ? agents[0].name : (activity.intentOnly ? nil : (words.target ?? summaryTarget))
+            // A command with no authored intent can speak for itself. The
+            // terminal symbol supplies the context on the compact row.
+            let commandTitle: String? = if case .shell = activity.summary, activity.intent == nil { target } else { nil }
             let label = MachineryLine(
                 symbol: failed ? "exclamationmark.triangle" : words.symbol,
                 symbolInk: failed ? Signal.failed.ink : Theme.inkTertiary,
                 opensEvidence: true,
-                title: Text(verbatim: words.intent)
+                showsChevron: file == nil || !agents.isEmpty,
+                titleLineLimit: commandTitle == nil ? nil : 2,
+                title: commandTitle.map { Text(verbatim: $0).monospaced() } ?? Text(verbatim: words.intent)
             ) {
                 StepTarget(
-                    target: target, exitCode: activity.exitCode, failed: failed)
+                    target: commandTitle == nil ? target : nil, exitCode: activity.exitCode, failed: failed)
             }
             if activity.toolName == "job_list", !agents.isEmpty {
                 Button(action: openEvidence) { label }
@@ -113,7 +121,7 @@ struct StepLine: View, Equatable {
                         .accessibilityIdentifier("transcript.step")
                     if let file {
                         Button { openFile(file) } label: {
-                            Label("Open \(file.name)", systemImage: "doc.text")
+                            Label("Open \(file.name)", systemImage: "folder")
                                 .labelStyle(.iconOnly)
                                 .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
                         }
@@ -193,7 +201,8 @@ private struct StepTarget: View {
                 if let target {
                     Text(verbatim: target)
                         .textStyle(.code)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 1)
+                        .truncationMode(.middle)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Group {
@@ -239,6 +248,7 @@ struct FoldLine: View, Equatable {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityValue(foldedValue(fold.isOpen))
+        .accessibilityHint(Text(verbatim: MachineryWords.foldDetail(fold.summary)))
         .accessibilityIdentifier("transcript.fold")
     }
 }

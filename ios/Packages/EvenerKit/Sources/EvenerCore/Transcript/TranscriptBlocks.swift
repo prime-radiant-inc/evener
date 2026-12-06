@@ -10,7 +10,7 @@ import Foundation
 
 /// A settled run of more calls than this folds to one line that opens in
 /// place. Shorter runs show every call: a line each costs less than the fold.
-public let runFoldLimit = 4
+public let runFoldLimit = 2
 
 /// One block of the transcript.
 public struct TranscriptBlock: Identifiable, Equatable, Sendable {
