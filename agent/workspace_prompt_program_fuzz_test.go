@@ -449,12 +449,6 @@ func wppPromptDataAndRender(t *testing.T, token string) {
 	if len(tasks) != 2 || !tasks[0].ReplacedByParentTasks || tasks[0].Description != "do it!" || tasks[1].Description != "(no description)" {
 		t.Fatalf("task entries = %#v", tasks)
 	}
-	if got := formatToolNamesForPrompt(nil); got != "none" {
-		t.Fatalf("empty tool prompt = %q", got)
-	}
-	if got := formatToolNamesForPrompt([]string{"a", "b"}); got != "`a`, `b`" {
-		t.Fatalf("tool prompt names = %q", got)
-	}
 }
 
 func wppOutline(t *testing.T, token string) {

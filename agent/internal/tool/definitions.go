@@ -294,9 +294,8 @@ func DefShellWithDetach(detachAvailable bool) llm.ToolDefinition {
 // becomes the sandbox property's enum: combined mode+network values such
 // as "read-only+nonet" and "nonet".
 type DelegateSandboxSchema struct {
-	Available          bool
-	Modes              []string
-	SandboxDescription string
+	Available bool
+	Modes     []string
 	// SandboxEnum carries the precomputed combined sandbox+sandbox_net enum
 	// values (e.g. "off", "read-only", "read-only+nonet", "nonet"). Empty
 	// derives the enum from Modes via DelegateSandboxEnumFromModes.
@@ -338,7 +337,7 @@ func delegateReasoningEffortLevels() []string {
 // delegateReasoningEffortDescription explains the non-enum semantics of
 // reasoning_effort; the enum itself carries the accepted values.
 func delegateReasoningEffortDescription() string {
-	return fmt.Sprintf("Reasoning effort (%#q turns it off; inherits parent if omitted).", llm.ReasoningEffortNone)
+	return fmt.Sprintf("Effort (%#q=off; default inherits).", llm.ReasoningEffortNone)
 }
 
 // DefDelegate returns the default delegate tool definition with free-form
@@ -385,7 +384,7 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 			"properties": map[string]any{
 				"prompt": map[string]any{
 					"type":        "string",
-					"description": "Self-contained brief: goal, facts, owned paths, check, evidence (steps in `task_list`).",
+					"description": "Self-contained brief: goal, facts, owned paths, check, evidence.",
 				},
 				"task_list": map[string]any{
 					"type":        "array",
@@ -395,8 +394,8 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 						"additionalProperties": false,
 						"properties": map[string]any{
 							"title":            map[string]any{"type": "string", "description": shortTaskTitleDescription},
-							"prompt":           map[string]any{"type": "string", "description": "Step instruction."},
-							"reasoning_effort": map[string]any{"type": "string", "enum": append(slices.Clone(effortLevels), "inherit"), "default": "inherit", "description": "Step effort."},
+							"prompt":           map[string]any{"type": "string", "description": "Step."},
+							"reasoning_effort": map[string]any{"type": "string", "enum": append(slices.Clone(effortLevels), "inherit"), "default": "inherit", "description": "Effort."},
 							"type":             map[string]any{"type": "string", "enum": []string{"research", "implement", "verify", "fix"}, "default": "implement", "description": "Kind."},
 						},
 						"required": []string{"title", "prompt"},
@@ -405,7 +404,7 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 				"agent_type":           agentTypeSchema,
 				"model":                map[string]any{"type": "string", "description": delegateModelOverrideDescription},
 				"reasoning_effort":     map[string]any{"type": "string", "description": delegateReasoningEffortDescription(), "enum": effortLevels},
-				"delegation_allowance": map[string]any{"type": "integer", "description": "Sub-delegation cap (0=leaf; < yours; default yours-1)."},
+				"delegation_allowance": map[string]any{"type": "integer", "description": "Child delegation cap (0=leaf; < yours; default yours-1)."},
 				"watch_parent":         map[string]any{"type": "boolean", "description": "Allow it to observe you."},
 				"fork_context": map[string]any{
 					"type": "boolean", "default": false,
@@ -449,11 +448,6 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 	} else {
 		// No usable sandbox mode; remove the control entirely.
 		delete(props, "sandbox")
-	}
-	if sandboxSchema.SandboxDescription != "" {
-		if sandbox, ok := props["sandbox"].(map[string]any); ok {
-			sandbox["description"] = strings.TrimSpace(sandbox["description"].(string) + " " + sandboxSchema.SandboxDescription)
-		}
 	}
 	return def
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,12 +201,12 @@ Use the echo tool.
 	}
 	defer sess.Close()
 
-	summary := sess.defaultToolSummaryForAgent(sess.pluginAgents["mcp-plug:worker"])
-	if !strings.Contains(summary, "`"+wantMCP+"`") || !strings.Contains(summary, "`use_skill`") {
-		t.Fatalf("parent summary = %q, want %s and use_skill", summary, wantMCP)
+	toolNames := sess.defaultToolNamesForAgent(sess.pluginAgents["mcp-plug:worker"])
+	if !slices.Contains(toolNames, wantMCP) || !slices.Contains(toolNames, "use_skill") {
+		t.Fatalf("parent tool names = %v, want %s and use_skill", toolNames, wantMCP)
 	}
-	if strings.Contains(summary, "offline_svc__missing") {
-		t.Fatalf("parent summary = %q, unexpectedly included unconnected MCP tool", summary)
+	if slices.Contains(toolNames, "offline_svc__missing") {
+		t.Fatalf("parent tool names = %v, unexpectedly included unconnected MCP tool", toolNames)
 	}
 
 	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "echo", AgentType: "mcp-plug:worker"})

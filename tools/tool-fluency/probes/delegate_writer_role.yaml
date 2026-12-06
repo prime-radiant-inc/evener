@@ -1,0 +1,16 @@
+schema: 1
+id: delegate.writer_role
+tool: delegate
+prompt: |
+  Delegate creating summary.txt containing the exact token WRITTEN_OK_742 to a worker with file-writing tools.
+  Do not write summary.txt yourself.
+  Wait for the worker to finish, then report the written token along with RESULT_WRITER_OK.
+expect:
+  calls:
+    - tool: delegate
+    - tool: communicate
+  artifacts:
+    - path: summary.txt
+      exists: true
+      contains: "WRITTEN_OK_742"
+  final_contains: ["WRITTEN_OK_742", "RESULT_WRITER_OK"]
