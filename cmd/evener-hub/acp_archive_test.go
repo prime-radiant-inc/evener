@@ -357,6 +357,38 @@ func TestSavedACPReattachLiveOwner(t *testing.T) {
 	}
 }
 
+// A resume that lands on a history-only owner (the harness could not serve
+// the restore) still succeeds as a resume: the saved history is readable, so
+// the response must carry the owner's failure envelope. The envelope's
+// failure title is what the clients render to explain the read-only
+// conversation, so a hub that dropped it would leave nothing to show.
+func TestSavedACPResumeCarriesHarnessFailure(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	title := "Saved conversation. This harness could not restore its session."
+	thread := appwire.Thread{ID: id, SessionID: id, Source: "local", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusSystemError}, Evener: appwire.EvenerThread{Ref: localAppRef(id), Harness: "fixture", InstanceID: "history-only", Capabilities: appwire.ThreadCapabilities{WindowRead: true}, Failure: &appwire.ThreadFailure{Title: title}}}
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "owner", SourceID: "local"})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadList, func(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+		return appwire.ThreadListResponse{Data: []appwire.Thread{thread}}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{Thread: thread}, nil
+	})
+	owner := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	defer owner.Close()
+	writeRendezvous(t, cfg.RunDir, rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(owner.URL, "http"), SourceID: "local", ThreadID: id, SessionID: id})
+	cfg.Spawner = &HubSpawner{EvenerBinary: filepath.Join(t.TempDir(), "must-not-spawn")}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	var response appwire.ThreadResumeResponse
+	if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: thread.Evener.Ref}, &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Thread.Status.Type != appwire.ThreadStatusSystemError || response.Thread.Evener.Failure == nil || response.Thread.Evener.Failure.Title != title || response.Thread.Evener.Capabilities.Send {
+		t.Fatalf("resumed failed generation: status=%s failure=%+v send=%t", response.Thread.Status.Type, response.Thread.Evener.Failure, response.Thread.Evener.Capabilities.Send)
+	}
+}
+
 func acpMarkerPath(t *testing.T, cfg hubcore.WebConfig, id string) string {
 	t.Helper()
 	entry, ok := cfg.Past.Find(id)

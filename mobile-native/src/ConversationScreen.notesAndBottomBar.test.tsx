@@ -716,6 +716,25 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		await press(tree, "Send");
 		expect(mutations().map((request) => request.method)).toEqual(["thread/resume", "turn/start"]);
 	});
+
+	// The failed-restore face of the same bar: the harness generation is gone
+	// (the vendor could not serve the resume), history stays readable, and the
+	// envelope's failure title explains why there is no composer instead of
+	// leaving a silently read-only conversation.
+	it("explains a conversation whose harness generation failed", async () => {
+		const ref = "ref-acp-harness-failed";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		Object.assign(served, { status: { type: "systemError" } });
+		Object.assign(served.evener, {
+			capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+			failure: { title: "Saved conversation. This harness could not restore its session." },
+		});
+		const { tree } = await mount(served);
+		await settle();
+		expect(markers(tree, "session-notice")).toEqual(["harnessFailed"]);
+		expect(field(tree)).toBeUndefined();
+	});
 });
 
 it("Retry continues an image-only failed turn without reattaching it", async () => {

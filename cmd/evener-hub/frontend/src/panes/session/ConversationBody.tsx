@@ -927,6 +927,16 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
     <>
       {showRestartNotice && <RestartRequiredNotice sessionRef={sessionRef} ownerRef={ownerRef} />}
       {needsHarnessReconnect(model) && <HarnessReconnect key={sessionRef} sessionRef={sessionRef} />}
+      {/* An owner whose harness generation failed serves a read-only transcript
+          and names the reason in the envelope's failure title: the restore
+          failure or vendor exit no transcript row explains. Nothing in this
+          conversation can restart that generation, so the notice carries the
+          title's own way out ("start a new thread") rather than an action. */}
+      {model.status.type === "systemError" && model.failureTitle && (
+        <InlineNotice live="alert" data-testid="harness-failure-notice">
+          {model.failureTitle}
+        </InlineNotice>
+      )}
       {reconciliationFailed && (
         <InlineNotice live="alert" data-testid="message-recovery-pending">
           Message recovery has not completed. Sending will resume after recovery succeeds.

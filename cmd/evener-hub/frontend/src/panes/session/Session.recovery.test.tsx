@@ -543,6 +543,36 @@ test("a reconciliation-failed Send-resumes face keeps its recovery notice", asyn
   expect(sendResumesModel(ref)).toBe(true);
 });
 
+// An owner whose harness generation failed (a restore the vendor could not
+// serve, or a vendor that exited mid-flight) serves a read-only transcript
+// and names the reason in the envelope's failure title. Without this notice
+// the conversation sits silently read-only: Send is gone and nothing explains
+// the state or the way out.
+test("a conversation whose harness generation failed explains itself", async () => {
+  const fake = connectReadyFakeClient();
+  const ref = "local:harness-generation-failed";
+  const title = "Saved conversation. This harness could not restore its session.";
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "systemError" },
+      evener: {
+        ref,
+        capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        failure: { title },
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
+  const notice = await screen.findByTestId("harness-failure-notice");
+  expect(notice.textContent).toContain(title);
+});
+
 // Every descendant read carries mutationStateAuthoritative=false, so a plain
 // "is this ref retained?" test would put the owner notice on every subagent
 // pane. The notice belongs only to a child that actually has work its owner

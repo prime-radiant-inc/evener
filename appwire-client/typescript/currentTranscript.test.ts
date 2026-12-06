@@ -2333,4 +2333,25 @@ describe("current transcript checkpoints", () => {
     expect(after.quotaWaitStartedAt).toBeUndefined();
     expect(after.quotaWaitEndedStamp).toBe(3);
   });
+
+  // A conversation whose harness generation failed (an ACP owner that could
+  // not restore its session, or one whose vendor exited mid-flight) explains
+  // itself through the envelope's failure title: no transcript row carries
+  // that title, so the model must hold it for the panes to render. Fresh
+  // reads own the field exactly as they own the harness identity.
+  it("hydrates the failure title a failed harness generation explains itself with", () => {
+    const ref = "local:harness-generation-failed";
+    const title = "Saved conversation. This harness could not restore its session.";
+    const failed = currentRead(ref);
+    failed.thread = {
+      ...failed.thread,
+      status: { type: "systemError" },
+      evener: { ...failed.thread.evener, failure: { title } },
+    };
+    const model = hydrateThread(failed, ref, 10);
+    expect(model.failureTitle).toBe(title);
+
+    const after = applyReadModel(model, hydrateThread(currentRead(ref), ref, 11));
+    expect(after.failureTitle).toBeUndefined();
+  });
 });

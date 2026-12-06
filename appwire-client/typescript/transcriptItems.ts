@@ -573,6 +573,7 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
     name: thread.name ?? "",
     status: thread.status,
     ...(thread.evener.harness === undefined ? {} : { harness: thread.evener.harness }),
+    ...(thread.evener.failure?.title === undefined ? {} : { failureTitle: thread.evener.failure.title }),
     resumeRequired: thread.evener.resumeRequired ?? false,
     resumeOnlyFoldable: thread.evener.resumeOnlyFoldable ?? false,
     // A read's fields are merged over the existing model, so omitting the key

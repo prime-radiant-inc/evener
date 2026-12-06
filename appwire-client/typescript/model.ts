@@ -461,6 +461,13 @@ export interface ThreadModel {
   status: ThreadStatus;
   /** Foreign runtime on the owning host. Native sessions omit it. */
   harness?: string;
+  // The envelope failure's title (EvenerThread.Failure.Title): the sanitized
+  // explanation an owner whose harness generation failed serves alongside a
+  // read-only transcript — a restore failure or a mid-flight vendor exit. No
+  // transcript row carries it, so the panes read it from the model. Snapshot-
+  // authoritative like the harness identity: a fresh read without it clears
+  // a held title.
+  failureTitle?: string;
   // ResumeRequired is the hub's recovery fence, carried straight from
   // appwire.EvenerThread.ResumeRequired on the snapshot: recovery stopped this
   // session and every action waits for an explicit thread/resume, while saved

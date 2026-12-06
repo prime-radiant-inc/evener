@@ -2012,6 +2012,11 @@ function ConversationScreenView({
 	const foreignHarness = conversation !== null && hasForeignHarness(conversation);
 	const acceptsAttachments = conversation !== null && !foreignHarness;
 	const reconnectHarness = conversation != null && needsHarnessReconnect(conversation);
+	// A failed harness generation serves a read-only transcript and names the
+	// reason in the envelope's failure title; the bar explains it in the
+	// composer's place because no input can reach that generation.
+	const harnessFailed =
+		conversation != null && conversation.status.type === "systemError" && !!conversation.failureTitle;
 	const canCompose =
 		!reconnectHarness &&
 		(!conversation || conversation.status.type !== "restartRequired") &&
@@ -4159,6 +4164,8 @@ function ConversationScreenView({
 								error={controlsState?.lastAction === "resume" ? controlsState.error : null}
 								onPress={() => void controls?.resume()}
 							/>
+						) : harnessFailed ? (
+							<SessionNotice kind="harnessFailed" busy={false} text={conversation.failureTitle} />
 						) : null}
 					</BarFrame>
 				</View>

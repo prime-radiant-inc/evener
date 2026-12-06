@@ -1234,6 +1234,9 @@ export function applyReadResponse<M extends ThreadModel>(
     servingFacts: _previousFacts,
     pendingAcpPermissions: _previousPermissions,
     harness: _previousHarness,
+    // Fresh-authoritative with the harness identity: a read without the
+    // title means the serving owner no longer reports a failed generation.
+    failureTitle: _previousFailureTitle,
     ...base
   } = model;
   // The spread keeps any field this read omits. A snapshot that no longer
@@ -1815,6 +1818,9 @@ export function applyReadModel<M extends ThreadModel>(
     servingFacts: _previousFacts,
     pendingAcpPermissions: _previousPermissions,
     harness: _previousHarness,
+    // Fresh-authoritative with the harness identity: a read without the
+    // title means the serving owner no longer reports a failed generation.
+    failureTitle: _previousFailureTitle,
     ...base
   } = model;
   // Same rule as applyReadResponse: a freshly hydrated model that carries no
