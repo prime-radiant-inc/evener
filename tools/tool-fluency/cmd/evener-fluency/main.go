@@ -33,6 +33,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
@@ -1379,7 +1380,7 @@ func runLiveProbe(ctx context.Context, cfg runConfig, probe probeFile, res *prob
 // round cap derives from the runner's --max-rounds flag, not a hardcoded
 // value, so the documented flag is authoritative in both harnesses (#187).
 func buildLiveSessionConfig(cfg runConfig, stateDir string) agent.SessionConfig {
-	return agent.SessionConfig{
+	sessCfg := agent.SessionConfig{
 		MaxToolRoundsPerInput: cmdutil.MaxRoundsToConfig(cfg.maxRounds),
 		StateDir:              stateDir,
 		SystemPromptAppend:    cfg.systemPromptAppend,
@@ -1387,6 +1388,12 @@ func buildLiveSessionConfig(cfg runConfig, stateDir string) agent.SessionConfig 
 		ContextStrategy:       "compact",
 		DisableMemory:         !cfg.inheritOperatorEnv,
 	}
+	if cfg.inheritOperatorEnv {
+		if root, err := userdirs.DefaultStateRoot(); err == nil {
+			sessCfg.MemoryStateRoot = root
+		}
+	}
+	return sessCfg
 }
 
 func trySubmitLiveKick(kicks chan<- liveKick, kick liveKick) {

@@ -8,7 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/llm"
 )
 
 func TestCliProbeArgsHermeticDisablesMemoryByDefault(t *testing.T) {
@@ -47,14 +51,44 @@ func TestCliProbeArgsHermeticDisablesMemoryByDefault(t *testing.T) {
 }
 
 func TestBuildLiveSessionConfigHermeticDisablesMemory(t *testing.T) {
-	t.Parallel()
-	hermetic := buildLiveSessionConfig(runConfig{maxRounds: 10}, "/state")
-	if !hermetic.DisableMemory {
-		t.Fatal("hermetic buildLiveSessionConfig must set DisableMemory=true")
+	xdgState := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", xdgState)
+
+	hasTool := func(defs []llm.ToolDefinition, name string) bool {
+		for _, td := range defs {
+			if td.Name == name {
+				return true
+			}
+		}
+		return false
 	}
-	inherit := buildLiveSessionConfig(runConfig{maxRounds: 10, inheritOperatorEnv: true}, "/state")
-	if inherit.DisableMemory {
-		t.Fatal("inherit-operator-env buildLiveSessionConfig must leave DisableMemory=false")
+
+	newLive := func(inherit bool) (agent.SessionConfig, *agent.Session) {
+		t.Helper()
+		cfg := buildLiveSessionConfig(runConfig{maxRounds: 10, inheritOperatorEnv: inherit}, t.TempDir())
+		sess, err := agent.NewSession(llm.NewClient(), provider.NewOpenAIProfile("gpt-5.4-mini"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
+		if err != nil {
+			t.Fatalf("NewSession(inherit=%v): %v", inherit, err)
+		}
+		t.Cleanup(sess.CloseDiscardingScratch)
+		return cfg, sess
+	}
+
+	hermeticCfg, hermeticSess := newLive(false)
+	if !hermeticCfg.DisableMemory || hermeticCfg.MemoryStateRoot != "" {
+		t.Fatalf("hermetic cfg = (DisableMemory=%v, MemoryStateRoot=%q), want (true, \"\")", hermeticCfg.DisableMemory, hermeticCfg.MemoryStateRoot)
+	}
+	if hasTool(hermeticSess.ToolDefinitions(), "memory_read") {
+		t.Fatal("hermetic live session unexpectedly advertised memory_read")
+	}
+
+	inheritCfg, inheritSess := newLive(true)
+	wantRoot := filepath.Join(xdgState, "evener")
+	if inheritCfg.DisableMemory || inheritCfg.MemoryStateRoot != wantRoot {
+		t.Fatalf("inherit cfg = (DisableMemory=%v, MemoryStateRoot=%q), want (false, %q)", inheritCfg.DisableMemory, inheritCfg.MemoryStateRoot, wantRoot)
+	}
+	if !hasTool(inheritSess.ToolDefinitions(), "memory_read") {
+		t.Fatal("inherit-operator-env live session did not advertise memory_read")
 	}
 }
 
