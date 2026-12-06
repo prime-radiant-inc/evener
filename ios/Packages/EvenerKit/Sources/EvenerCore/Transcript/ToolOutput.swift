@@ -123,16 +123,22 @@ private func tailStart(_ text: NSString) -> Int {
 /// The registry appends an intervention after a blank line, and it may hold
 /// blank lines of its own, so a reader takes the first tail that reads as
 /// the tool's.
+private func outputTailEnds(_ ns: NSString) -> [Int] {
+    var ends = [ns.length]
+    let floor = tailStart(ns)
+    var limit = ns.length
+    while limit - floor >= 2, ends.count <= maxOutputTailCuts {
+        let cut = ns.range(of: "\n\n", options: .backwards, range: NSRange(location: floor, length: limit - floor))
+        guard cut.location != NSNotFound, cut.location > 0 else { break }
+        ends.append(cut.location)
+        limit = cut.location + 1
+    }
+    return ends
+}
+
 func outputTails(_ output: String) -> [String] {
     let ns = output as NSString
-    var tails = [output]
-    let floor = tailStart(ns)
-    var cut = lastIndex(of: "\n\n", in: ns)
-    while cut > 0, cut >= floor, tails.count <= maxOutputTailCuts {
-        tails.append(ns.substring(to: cut))
-        cut = lastIndex(of: "\n\n", in: ns, from: cut - 1)
-    }
-    return tails
+    return outputTailEnds(ns).map { $0 == ns.length ? output : ns.substring(to: $0) }
 }
 
 /// A tool's JSON object result, read before any intervention the registry
@@ -145,19 +151,15 @@ func toolJSONResult(_ output: String?) -> [String: JSONValue]? {
     return nil
 }
 
-private func readBracketed(_ text: String) -> ShellOutput? {
-    let ns = text as NSString
-    let start = tailStart(ns)
-    let tail = ns.substring(from: start)
+private func readBracketed(_ ns: NSString, end: Int) -> ShellOutput? {
+    let start = max(0, end - outputTailWindow)
+    let tail = ns.substring(with: NSRange(location: start, length: end - start))
     let tailNS = tail as NSString
-    var footer: NSTextCheckingResult?
-    for match in bracketed.matches(in: tail, range: NSRange(location: 0, length: tailNS.length)) {
-        let segments = (match.group(1, in: tail) ?? "").components(separatedBy: " · ")
-        let rest = tailNS.substring(from: match.range.location + match.range.length)
-        if footerFirstSegment.matches(segments.first ?? ""), rest.trimmed.isEmpty { footer = match }
-    }
-    guard let footer else { return nil }
+    guard let footer = bracketed.matches(in: tail, range: NSRange(location: 0, length: tailNS.length)).last,
+        tailNS.substring(from: NSMaxRange(footer.range)).trimmed.isEmpty
+    else { return nil }
     let segments = (footer.group(1, in: tail) ?? "").components(separatedBy: " · ")
+    guard footerFirstSegment.matches(segments.first ?? "") else { return nil }
     let body = trailingReminder.replacing(in: ns.substring(to: start + footer.range.location))
     var result = ShellOutput(text: withoutTrailingNewlines(body))
     for segment in segments {
@@ -171,14 +173,16 @@ private func readBracketed(_ text: String) -> ShellOutput? {
     return result
 }
 
-private func readBuffered(_ text: String) -> ShellOutput? {
-    let trimmed = withoutTrailingNewlines(text)
-    let last = lastLine(trimmed)
+private func readBuffered(_ ns: NSString, end: Int) -> ShellOutput? {
+    var lineEnd = end
+    while lineEnd > 0, ns.character(at: lineEnd - 1) == 10 { lineEnd -= 1 }
+    guard lineEnd > 0 else { return nil }
+    let cut = lastIndex(of: "\n", in: ns, from: lineEnd - 1)
+    let start = cut + 1
+    let last = ns.substring(with: NSRange(location: start, length: lineEnd - start))
     guard let trailer = bufferedTrailer.firstMatch(in: last),
         let code = trailer.group(1, in: last).flatMap({ Int($0) })
     else { return nil }
-    let ns = trimmed as NSString
-    let cut = lastIndex(of: "\n", in: ns)
     let body = cut == -1 ? "" : environmentError.replacing(in: ns.substring(to: cut))
     return ShellOutput(text: withoutTrailingNewlines(body), exitCode: code, timedOut: trailer.group(2, in: last) == "true")
 }
@@ -188,9 +192,10 @@ private func readBuffered(_ text: String) -> ShellOutput? {
 /// it, with what the footer says. Only the tail is read, so a bracket the
 /// command printed itself stays output.
 public func shellOutput(_ output: String) -> ShellOutput {
-    let text = output.replacingOccurrences(of: "\r\n", with: "\n")
-    for tail in outputTails(text) {
-        if let read = readBracketed(tail) ?? readBuffered(tail) { return read }
+    let text = output.utf8.contains(0x0D) ? output.replacingOccurrences(of: "\r\n", with: "\n") : output
+    let ns = text as NSString
+    for end in outputTailEnds(ns) {
+        if let read = readBracketed(ns, end: end) ?? readBuffered(ns, end: end) { return read }
     }
     return ShellOutput(text: withoutTrailingNewlines(text))
 }
