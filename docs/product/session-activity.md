@@ -960,8 +960,8 @@ The activity lists have a category switcher. Opening a job or delegate
 from a list keeps that list in the sheet's navigation stack. Closing the sheet
 reveals the underlying transcript at its reading position with its unsent draft.
 
-The conversation toolbar offers a session switcher with New session, recent
-conversations, and other sessions that need attention. Previous worked session
+The conversation toolbar offers New session directly. The session switcher opens the Board,
+recent conversations, and other sessions that need attention. Previous worked session
 returns to the most recently visited conversation with turn activity. Next unseen
 session uses the Board's attention order and shared seen state. The session
 actions offer Archive for an eligible stopped top-level session. Settings holds

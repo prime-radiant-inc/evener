@@ -29,8 +29,8 @@ change how much room reading and browsing use. These appearance choices stay
 on the phone across launches and hub changes. **Settings → Transcript
 verbosity** changes this iPhone’s override immediately and edits the hub's
 mobile and desktop defaults, including custom reasoning, tool and diagnostic
-visibility. **Sessions** offers a new session and shortcuts to recent and
-needs-you conversations. The nearby arrows return to the previous worked
+visibility. **New session** opens the launcher directly. **Sessions** opens
+the Board or switches to recent and needs-you conversations. The nearby arrows return to the previous worked
 session or continue to the next unseen session when available. Settings and
 Session details use Close to dismiss the sheet. Chat keeps user and assistant messages and authored
 steering visible. Chat hides timing, token count and cost rows while keeping

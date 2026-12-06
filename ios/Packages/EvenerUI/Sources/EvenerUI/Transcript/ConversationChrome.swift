@@ -107,6 +107,15 @@ private struct SessionNavigationBar: View {
         HStack(spacing: 4) {
             SwitchSessionMenu(app: app, items: items)
                 .equatable()
+            Button { app.router.present(.newSession) } label: {
+                Label("New session", systemImage: "square.and.pencil")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+            .accessibilityIdentifier("conversation.newSession")
             Spacer(minLength: 0)
             if let previous = items.previous {
                 shortcut("Previous worked session", symbol: "chevron.backward", id: "previousWorked", to: previous)
@@ -209,8 +218,7 @@ private struct SwitchSessionMenu: View, Equatable {
 
     var body: some View {
         Menu {
-            Button("New session", systemImage: "square.and.pencil") { app.router.present(.newSession) }
-                .accessibilityIdentifier("conversation.newSession")
+            Button("All sessions", systemImage: "list.bullet") { app.router.closeConversation() }
             if !items.recent.isEmpty || !items.waiting.isEmpty { Divider() }
             destinations(items.recent, group: "recent")
             if !items.recent.isEmpty && !items.waiting.isEmpty { Divider() }

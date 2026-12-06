@@ -44,7 +44,6 @@ final class ShellTests: EvenerUITestCase {
         tap("conversation.previousWorked")
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
 
-        tap("conversation.switchSession")
         tap("conversation.newSession")
         waitFor("newSession.prompt")
     }
