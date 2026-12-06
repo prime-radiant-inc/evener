@@ -284,11 +284,11 @@ export function atomLabel(node: ProseMirrorNode): string {
 
 /** The UTF-16 length an atom occupies in serialized text. */
 export function atomLabelLength(node: ProseMirrorNode): number {
-  return node.type.name === "file" ? node.attrs.name.length : node.attrs.name.length + 1;
+  return atomLabel(node).length;
 }
 
 /** The ComposerMention kind of a skill, command, or file atom. */
-function atomKind(node: ProseMirrorNode): ComposerMention["kind"] {
+export function atomKind(node: ProseMirrorNode): ComposerMention["kind"] {
   return node.type.name === "skill" ? "skill" : node.type.name === "command" ? "command" : "file";
 }
 

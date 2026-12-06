@@ -581,6 +581,11 @@ describe("completeFileMentionAt", () => {
     expect(completeFileMentionAt("see @docs/a.md now", 8, "@docs/a.md")).toBe(false);
   });
 
+  it("carries the label's own open brackets the way the token parser does", () => {
+    expect(completeFileMentionAt("@docs/[0].txt ok", 0, "@docs/[0].txt")).toBe(true);
+    expect(completeFileMentionAt("@docs/[0]rest", 0, "@docs/[0")).toBe(false);
+  });
+
   it("accepts whole quoted mentions regardless of the text after them", () => {
     expect(completeFileMentionAt('see @"my file.txt" ok', 4, '@"my file.txt"')).toBe(true);
     expect(completeFileMentionAt('x@"my file.txt"', 1, '@"my file.txt"')).toBe(false);

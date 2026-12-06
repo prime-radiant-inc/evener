@@ -15,6 +15,7 @@ import { flushSync } from "react-dom";
 import { hasClipboardFiles } from "./attachments/clipboard";
 import { sameImageRanges, sameMarkers, sameMentions, sameStrings } from "./selection";
 import {
+  atomKind,
   atomLabel,
   atomLabelLength,
   completeSkillReferenceAt,
@@ -102,14 +103,13 @@ function deleteAtom(direction: -1 | 1): Command {
 /** Each atom's UTF-16 offset in the serialized text, with its doc position. */
 function skillAtomOffsets(
   doc: ProseMirrorNode,
-): { offset: number; pos: number; name: string; kind: "skill" | "command" | "file" }[] {
-  const atoms: { offset: number; pos: number; name: string; kind: "skill" | "command" | "file" }[] = [];
+): { offset: number; pos: number; name: string; kind: "skill" | "command" | "file"; length: number }[] {
+  const atoms: { offset: number; pos: number; name: string; kind: "skill" | "command" | "file"; length: number }[] = [];
   let offset = 0;
   doc.forEach((node, pos) => {
     if (node.isText) offset += node.nodeSize;
     else {
-      const kind = node.type.name === "command" ? "command" : node.type.name === "file" ? "file" : "skill";
-      atoms.push({ offset, pos, name: node.attrs.name, kind });
+      atoms.push({ offset, pos, name: node.attrs.name, kind: atomKind(node), length: atomLabelLength(node) });
       offset += atomLabelLength(node);
     }
   });
@@ -174,16 +174,7 @@ const skillIntegrity = new Plugin({
 
 /** Whether a serialized offset falls strictly inside an atom's own label. */
 function atomInteriorAt(doc: ProseMirrorNode, offset: number): boolean {
-  let textOffset = 0;
-  let interior = false;
-  doc.forEach((node) => {
-    const length = node.isText ? node.nodeSize : atomLabelLength(node);
-    // Only atoms are indivisible; an offset inside a text run is an ordinary
-    // patch point.
-    if (!node.isText && offset > textOffset && offset < textOffset + length) interior = true;
-    textOffset += length;
-  });
-  return interior;
+  return skillAtomOffsets(doc).some((atom) => offset > atom.offset && offset < atom.offset + atom.length);
 }
 
 /** Marks a transaction that applies the controlled value rather than an edit. */
@@ -226,14 +217,15 @@ function createState(value: SkillEditorValue): EditorState {
 function updateDetails(dom: HTMLElement, name: string, props: SkillEditorProps) {
   // A file chip's label is its own human-readable mention text, so the label
   // doubles as its description; skills and commands append their details.
+  if (dom.dataset.fileName !== undefined) {
+    dom.title = name;
+    dom.setAttribute("aria-label", name);
+    return;
+  }
   const details =
-    dom.dataset.commandName !== undefined
-      ? props.commandDetails?.(name)
-      : dom.dataset.skillName !== undefined
-        ? props.skillDetails?.(name)
-        : name;
-  dom.title = details ?? name;
-  dom.setAttribute("aria-label", dom.dataset.fileName !== undefined ? name : `/${name}: ${details ?? name}`);
+    (dom.dataset.commandName !== undefined ? props.commandDetails?.(name) : props.skillDetails?.(name)) ?? name;
+  dom.title = details;
+  dom.setAttribute("aria-label", `/${name}: ${details}`);
 }
 
 /** RFC 2483 text/uri-list: one URI per line, `#` comment lines ignored. */

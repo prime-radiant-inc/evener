@@ -145,25 +145,46 @@ export function parseFileMentionToken(
         }
       }
     }
-    let end = caret;
-    while (end < maxEnd) {
-      const ch = text.charAt(end);
-      if (UNQUOTED_STOP_RE.test(ch)) break;
-      if (ch === "[") {
-        bracketDepth += 1;
-      } else if (ch === "]") {
-        if (bracketDepth === 0) break;
-        bracketDepth -= 1;
-      }
-      end += 1;
-    }
-    while (end > caret && UNQUOTED_TRAILING_PUNCT_RE.test(text.charAt(end - 1))) {
-      end -= 1;
-    }
+    const end = unquotedMentionEnd(text, caret, maxEnd, bracketDepth);
     return { start: i, end, query, quoted: false };
   }
 
   return null;
+}
+
+/** Net bracket depth of a mention's own query text, by the token parser's
+ * own rule: `[` opens, `]` closes only while a `[` is open. */
+function mentionBracketDepth(query: string): number {
+  let depth = 0;
+  for (const ch of query) {
+    if (ch === "[") depth += 1;
+    else if (ch === "]" && depth > 0) depth -= 1;
+  }
+  return depth;
+}
+
+/** The unquoted mention end the token parser chooses from `caret`: scan
+ * forward to the next stop character (an unmatched `]` stops it too), then
+ * strip trailing punctuation back no further than the caret. `bracketDepth`
+ * carries the query's own open brackets, so a label like `@docs/[0` keeps
+ * consuming `]` past it exactly as the parser's forward extension does. */
+function unquotedMentionEnd(text: string, caret: number, maxEnd: number, bracketDepth: number): number {
+  let end = caret;
+  while (end < maxEnd) {
+    const ch = text.charAt(end);
+    if (UNQUOTED_STOP_RE.test(ch)) break;
+    if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]") {
+      if (bracketDepth === 0) break;
+      bracketDepth -= 1;
+    }
+    end += 1;
+  }
+  while (end > caret && UNQUOTED_TRAILING_PUNCT_RE.test(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return end;
 }
 
 /** The mention text one path serializes to: `@path`, or `@"path"` when the
@@ -193,19 +214,7 @@ export function completeFileMentionAt(text: string, offset: number, label: strin
   if (offset > 0 && !isValidFileMentionBoundary(text.charAt(offset - 1))) return false;
   if (label.startsWith('@"') && label.endsWith('"')) return true;
   const caret = offset + label.length;
-  let end = caret;
-  let bracketDepth = 0;
-  while (end < text.length) {
-    const ch = text.charAt(end);
-    if (UNQUOTED_STOP_RE.test(ch)) break;
-    if (ch === "[") bracketDepth += 1;
-    else if (ch === "]") {
-      if (bracketDepth === 0) break;
-      bracketDepth -= 1;
-    }
-    end += 1;
-  }
-  while (end > caret && UNQUOTED_TRAILING_PUNCT_RE.test(text.charAt(end - 1))) end -= 1;
+  const end = unquotedMentionEnd(text, caret, text.length, mentionBracketDepth(label.slice(1)));
   return end === caret;
 }
 
