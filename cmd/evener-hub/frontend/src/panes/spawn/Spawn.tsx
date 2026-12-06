@@ -3379,10 +3379,22 @@ function SpawnForm({
               <p className={CLASS.accessNote} data-testid="spawn-access-note">
                 {accessNote}
               </p>
-              {advancedSandboxOverride && (
-                <Button variant="quiet" size="xs" type="button" onClick={focusAccessOwner}>
-                  Change in Advanced
+              {acpConfinement ? (
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  type="button"
+                  data-testid="spawn-access-clear"
+                  onClick={() => changeAccessMode("")}
+                >
+                  Clear the restriction
                 </Button>
+              ) : (
+                advancedSandboxOverride && (
+                  <Button variant="quiet" size="xs" type="button" onClick={focusAccessOwner}>
+                    Change in Advanced
+                  </Button>
+                )
               )}
             </Disclosure>
           </div>

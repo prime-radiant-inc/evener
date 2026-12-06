@@ -209,6 +209,61 @@ test("clearing the Access choice releases an Advanced-override confinement", asy
   expect(draft.fields.getState().advancedOverrides.sandbox).toBeUndefined();
 });
 
+test("the held ACP row clears an Advanced-only restriction with an explicit action", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ advancedOverrides: { sandbox: "read-only" } });
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    // The host's schema must offer the sandbox field, or the native phase
+    // strips the remembered override before the harness ever switches.
+    f.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "sandbox",
+          wireField: "sandbox",
+          label: "Sandbox",
+          group: "sandbox",
+          kind: "select",
+          perLaunch: true,
+          choices: ["", "off", "read-only", "workspace-write", "restricted"].map((value) => ({
+            value,
+            label: value,
+          })),
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(toastKinds()).toContain("error"));
+  // Access sits at its default and the restriction lives only in the
+  // Advanced override: a browser select at its default fires no change
+  // event for its own value picked again, so the held row carries an
+  // explicit clear that releases the hold without the select.
+  await user.click(accessRowTrigger());
+  await user.click(await screen.findByTestId("spawn-access-clear"));
+  expect(draft.fields.getState().advancedOverrides.sandbox).toBeUndefined();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
 test("a whitespace-only sandbox override holds nothing on an ACP harness", async () => {
   const user = setupUser();
   const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
