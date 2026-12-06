@@ -104,11 +104,12 @@ extension ToolEvidence {
             self = .written(path: filePath(args), content: args.string("content"))
             return
         case "shell", "exec_command", "run_shell_command":
+            let output = shellOutput(item.output ?? "")
             self = .command(
                 CommandEvidence(
                     command: strippingRedundantCd(shellCommand(args), cwd: cwd).trimmed,
-                    output: shellOutput(item.output ?? ""),
-                    exitCode: toolExitCode(item)
+                    output: output,
+                    exitCode: item.exitCode ?? output.exitCode
                 ))
             return
         case "read_file":
