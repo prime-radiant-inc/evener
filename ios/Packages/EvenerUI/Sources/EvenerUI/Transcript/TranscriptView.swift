@@ -102,6 +102,9 @@ private struct TranscriptPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.readingCodeDynamicType) private var codeSize
+    @Environment(\.readingTextScale) private var textScale
+    @Environment(\.readingCodeScale) private var codeScale
+    @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @State private var position: ScrollPosition
     // Keyboard actions read the latest geometry without invalidating the
@@ -153,7 +156,15 @@ private struct TranscriptPage: View {
             }
             .safeAreaBar(edge: .top, spacing: 0) {
                 if presentation.find != nil {
-                    FindBar(presentation: presentation, near: { position.viewID(type: String.self) })
+                    VStack(spacing: 0) {
+                        if presentation.boardHitOutsideWindow {
+                            Text("Indexed match is outside the loaded history.")
+                                .textStyle(.caption)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .accessibilityIdentifier("transcript.find.boardHit")
+                        }
+                        FindBar(presentation: presentation, near: { position.viewID(type: String.self) })
+                    }
                 }
             }
             .fullScreenCover(item: $viewing) { image in
@@ -195,7 +206,7 @@ private struct TranscriptPage: View {
     }
 
     /// The list, with everything that follows where the person is in it.
-    private var followed: some View {
+    private var scrollFollowed: some View {
         list
             .onScrollGeometryChange(for: EndWatch.self, of: EndWatch.init) { old, new in
                 readingWindow.top = new.readableTop
@@ -242,6 +253,7 @@ private struct TranscriptPage: View {
             }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
+                if phase == .interacting { presentation.cancelBoardHit() }
                 // Once the person scrolls, where they go is theirs.
                 if phase == .interacting, opening != nil {
                     opening = nil
@@ -262,8 +274,14 @@ private struct TranscriptPage: View {
                     presentation.settled(on: top)
                 }
             }
+    }
+
+    private var followed: some View {
+        scrollFollowed
             .onChange(of: textSize) { restoreReadingPlace() }
             .onChange(of: codeSize) { restoreReadingPlace() }
+            .onChange(of: textScale) { restoreReadingPlace() }
+            .onChange(of: codeScale) { restoreReadingPlace() }
             .onChange(of: comfortableSpacing) { restoreReadingPlace() }
             .onChange(of: presentation.arrangedVerbosity) { previous, _ in
                 if previous != nil { restoreReadingPlace() }
@@ -278,6 +296,9 @@ private struct TranscriptPage: View {
             }
             .onChange(of: presentation.resultReveals) {
                 if let found = presentation.find?.selected { show(found.anchor) }
+            }
+            .onChange(of: presentation.boardHitReveals) {
+                if let anchor = presentation.boardHitAnchor { show(anchor) }
             }
             .onChange(of: presentation.sends) {
                 // The person sent something: they see it go, and follow
@@ -355,8 +376,7 @@ private struct TranscriptPage: View {
     }
 
     private func keyboardScroll(by direction: CGFloat, page: Bool) {
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(textSize))
-        let line = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).lineHeight
+        let line = bodyFont.lineHeight
         opening = nil
         presentation.leftEnd()
         position.scrollTo(y: max(0, readingWindow.top + direction * (page ? max(line, readingWindow.height - line) : line)))

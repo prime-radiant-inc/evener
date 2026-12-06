@@ -22,8 +22,9 @@ public final class BoardSearch {
     /// This query's request is out.
     public private(set) var searching = false
     public private(set) var failed = false
+    public private(set) var includesSubagents = false
 
-    public typealias Search = @MainActor (String) async throws -> SearchResponse
+    public typealias Search = @MainActor (SearchParams) async throws -> SearchResponse
 
     @ObservationIgnored private let search: Search
     @ObservationIgnored private let clock: any SessionClock
@@ -41,10 +42,20 @@ public final class BoardSearch {
     }
 
     public convenience init(session: HubSession) {
-        self.init(search: { [weak session] query in
+        self.init(search: { [weak session] params in
             guard let session else { throw CancellationError() }
-            return try await session.call(.evenerSearch, SearchParams(query: query))
+            return try await session.call(.evenerSearch, params)
         }, clock: session.clock)
+    }
+
+    public func setIncludesSubagents(_ include: Bool) {
+        guard include != includesSubagents else { return }
+        abandon()
+        includesSubagents = include
+        results = nil
+        searching = false
+        failed = false
+        if !query.isEmpty { askOnceTypingRests() }
     }
 
     /// The search field's text.
@@ -107,13 +118,13 @@ public final class BoardSearch {
         guard connected, !query.isEmpty else { return }
         request += 1
         let request = request
-        let query = query
+        let params = SearchParams(query: query, sessionKind: includesSubagents ? "all" : "root")
         searching = true
         failed = false
         pending = Task { [weak self] in
             guard let self else { return }
             do {
-                let answer = try await search(query)
+                let answer = try await search(params)
                 guard request == self.request else { return }
                 results = answer
                 searching = false
@@ -140,14 +151,44 @@ public final class BoardSearch {
     /// A live session the hub files as archived is not on the Board's Live
     /// list, so it is listed with the past ones, ahead of them as the
     /// newest, and its row says it is archived.
-    public func sessionResults(liveOnly: Bool = false) -> [SearchResultRow] {
+    public func sessionResults(liveOnly: Bool = false, knownRoots: Set<String> = []) -> [SearchResultRow] {
         guard let results else { return [] }
-        let live = results.live.filter { !$0.archived }
-        if liveOnly { return Self.group(live: live, past: []).live }
-        let archivedLive = results.live.filter(\.archived)
+        let confirmedRoots = knownRoots.union(results.live.map(\.ref))
+        let matches = results.inSessions.filter { row in
+            includesSubagents || (!row.isSubagent && row.topLevel == nil
+                && (results.sessionKind == "root" || confirmedRoots.contains(row.ref)))
+        }
+        let messages = Dictionary(matches.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
+        var seenTitles = Set<String>()
+        let titles = (results.live + results.past).filter {
+            (includesSubagents || (!$0.isSubagent && $0.topLevel == nil)) && seenTitles.insert($0.ref).inserted
+        }
+        func withMessages(_ title: SearchResult) -> SearchResult {
+            guard let message = messages[title.ref] else { return title }
+            var row = title
+            row.hits = message.hits
+            row.hitCount = message.hitCount
+            return row
+        }
         let liveRefs = Set(results.live.map(\.ref))
-        let grouped = Self.group(live: live, past: archivedLive + results.past.filter { !liveRefs.contains($0.ref) })
+        let titleRefs = Set(titles.map(\.ref))
+        let admitted = titles.map(withMessages)
+        let live = admitted.filter { liveRefs.contains($0.ref) && !$0.archived }
+        if liveOnly { return Self.group(live: live, past: []).live }
+        var seen = Set(live.map(\.ref))
+        let rest = (admitted + matches.filter { !titleRefs.contains($0.ref) }).filter {
+            seen.insert($0.ref).inserted
+        }
+        let grouped = Self.group(live: live, past: rest)
         return grouped.live + grouped.past
+    }
+
+    /// An older hub does not stamp a root-only response. Keep its unclassified
+    /// transcript hits out of the default results, even when the hub capped the set.
+    public func hasUnconfirmedRootScope(knownRoots: Set<String> = []) -> Bool {
+        guard let results, results.sessionKind.isEmpty else { return false }
+        let confirmed = knownRoots.union(results.live.map(\.ref))
+        return results.inSessions.contains { !$0.isSubagent && $0.topLevel == nil && !confirmed.contains($0.ref) }
     }
 
     /// The loaded projects whose name or working directory holds the query,
@@ -228,7 +269,7 @@ public final class BoardSearch {
             } else if childrenByAnchor[row.ref] != nil {
                 openGroup(row.ref, nil)
             } else {
-                pastRows.append(SearchResultRow(result: row, nested: false, indirect: false))
+                pastRows.append(SearchResultRow(result: row, nested: row.isSubagent, indirect: false))
             }
         }
         return (liveRows, pastRows)
@@ -253,4 +294,9 @@ public struct SearchResultRow: Hashable, Sendable {
     public let indirect: Bool
     /// The session is on the Board's Live list: live and not archived.
     public var live = false
+
+    public var firstHit: SearchHit? {
+        result.hits.first { !$0.transcriptKey.isEmpty && $0.snippet.contains(where: \.match) }
+            ?? result.hits.first { !$0.transcriptKey.isEmpty }
+    }
 }

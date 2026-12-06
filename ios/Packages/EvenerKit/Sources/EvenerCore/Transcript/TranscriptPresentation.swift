@@ -43,6 +43,13 @@ public final class TranscriptPresentation {
     /// Find, while it is open.
     public private(set) var find: TranscriptFind?
     public private(set) var resultReveals = 0
+    public private(set) var boardHitAnchor: String?
+    public private(set) var boardHitReveals = 0
+    public private(set) var boardHitOutsideWindow = false
+    @ObservationIgnored private var boardHit: SearchHit?
+    @ObservationIgnored private var boardHitQuery = ""
+    @ObservationIgnored private var boardHitLoad: Task<Void, Never>?
+    @ObservationIgnored private var boardHitRequest = 0
     public private(set) var searchingEarlier = false
     private var hasUndownloadedHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
     public var canSearchEarlier: Bool { thread.isConnectionReady && hasUndownloadedHistory }
@@ -182,14 +189,91 @@ public final class TranscriptPresentation {
 
     /// Opens Find with no words yet.
     public func beginFind() {
+        cancelBoardHit()
         if find == nil { find = TranscriptFind(query: "", results: [], current: nil) }
+    }
+
+    /// Publishes a jump only for the indexed item. A small finite page budget
+    /// covers nearby history, after which the ordinary Find owns further work.
+    public func revealBoardHit(_ hit: SearchHit, query: String) {
+        cancelBoardHit()
+        boardHit = hit
+        boardHitQuery = query
+        if find != nil { endFind() }
+        continueBoardHit()
+    }
+
+    public func cancelBoardHit() {
+        guard boardHit != nil || boardHitLoad != nil || boardHitOutsideWindow else { return }
+        boardHitRequest += 1
+        boardHitLoad?.cancel()
+        boardHitLoad = nil
+        boardHit = nil
+        boardHitQuery = ""
+        boardHitOutsideWindow = false
+    }
+
+    private func continueBoardHit() {
+        guard let hit = boardHit, isReady else { return }
+        let term = hit.snippet.first(where: \.match)?.text ?? ""
+        let source = thread.model?.history?.turns.lazy.flatMap(\.items).first {
+            $0.transcriptKey == hit.transcriptKey
+        }
+        let candidates = blocks.filter {
+            $0.rowKey == hit.transcriptKey || (source?.position != nil && $0.position == source?.position)
+        }
+        if let block = candidates.first(where: {
+            !term.isEmpty && $0.searchText.localizedCaseInsensitiveContains(term)
+        }) ?? candidates.first {
+            boardHit = nil
+            leftEnd()
+            settled(on: block.id)
+            boardHitAnchor = block.id
+            boardHitReveals += 1
+            return
+        }
+        guard boardHitLoad == nil, thread.isConnectionReady else { return }
+        let request = boardHitRequest
+        boardHitLoad = Task { [weak self] in
+            guard let self else { return }
+            let reader = "board-search-hit-\(request)"
+            let release = thread.olderPages.activate(reader)
+            defer {
+                thread.olderPages.cancel(reader)
+                release()
+                if boardHitRequest == request { boardHitLoad = nil }
+            }
+            for _ in 0..<2 {
+                guard !Task.isCancelled, boardHit == hit, thread.model?.olderCursor != nil else { break }
+                let cursor = thread.model?.olderCursor
+                do { try await thread.olderPages.request(reader).value } catch { break }
+                guard !Task.isCancelled, boardHitRequest == request, boardHit == hit else { return }
+                transcript.project()
+                arrange()
+                // Body decoding can settle after the page merges. Keep the
+                // exact target pending if the source has joined the window.
+                if thread.model?.history?.turns.lazy.flatMap(\.items).contains(where: {
+                    $0.transcriptKey == hit.transcriptKey
+                }) == true, boardHit == hit { return }
+                if thread.model?.olderCursor == cursor { break }
+            }
+            guard !Task.isCancelled else { return }
+            if boardHit == hit {
+                boardHit = nil
+                let query = boardHitQuery.isEmpty ? term : boardHitQuery
+                find = TranscriptFind(query: "", results: [], current: nil)
+                setFindQuery(query, near: startBlockID, selectsMatch: false)
+                boardHitOutsideWindow = true
+            }
+        }
     }
 
     /// Searches the arranged transcript for `query`, ignoring case and
     /// accents. The current match is the first at or after `blockID`, where
     /// the person is reading, else the last one before it.
-    public func setFindQuery(_ query: String, near blockID: String?) {
+    public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
+        boardHitOutsideWindow = false
         stopSearchingEarlier()
         searchFailed = false
         find = TranscriptFind(query: query, results: [], current: nil)
@@ -197,7 +281,7 @@ public final class TranscriptPresentation {
         arrange()
         let matches = matches(for: query)
         var current: Int?
-        if !matches.isEmpty {
+        if selectsMatch, !matches.isEmpty {
             current = matches.count - 1
             if let blockID, let from = blocks.firstIndex(where: { $0.id == blockID }) {
                 let later = Set(blocks[from...].map(\.id))
@@ -209,6 +293,7 @@ public final class TranscriptPresentation {
 
     public func selectMatch(_ id: TranscriptMatch.ID) {
         guard var find, let index = find.results.firstIndex(where: { $0.id == id }) else { return }
+        boardHitOutsideWindow = false
         find.current = index
         self.find = find
         resultReveals += 1
@@ -229,6 +314,7 @@ public final class TranscriptPresentation {
     /// Closes Find.
     public func endFind() {
         stopSearchingEarlier()
+        boardHitOutsideWindow = false
         find = nil
         transcript.enableFullSearch(false)
         arrange()
@@ -376,7 +462,8 @@ public final class TranscriptPresentation {
         let matches = matches(for: find.query)
         guard matches != find.results else { return }
         find.results = matches
-        find.current = was.flatMap { id in matches.firstIndex { $0.id == id } } ?? (matches.isEmpty ? nil : matches.count - 1)
+        find.current = was.flatMap { id in matches.firstIndex { $0.id == id } }
+            ?? (matches.isEmpty || boardHitOutsideWindow ? nil : matches.count - 1)
         self.find = find
     }
 
@@ -385,6 +472,7 @@ public final class TranscriptPresentation {
     /// The scope closed: nothing is arranged from now on.
     func close() {
         stopSearchingEarlier()
+        cancelBoardHit()
         closed = true
     }
 
@@ -468,6 +556,7 @@ public final class TranscriptPresentation {
         if news != hasNewBelow { hasNewBelow = news }
         refreshFind()
         continueSearchingEarlier()
+        continueBoardHit()
     }
 
     /// Keep the reading preset's normal rows. Find can temporarily reveal a

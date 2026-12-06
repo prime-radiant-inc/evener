@@ -1,4 +1,5 @@
 import EvenerCore
+import AppWireTypes
 import EvenerDesign
 import SwiftUI
 import UIKit
@@ -74,6 +75,10 @@ struct CommandPalette: View {
                 .padding(.horizontal).padding(.vertical, 6)
                 ScrollViewReader { proxy in
                     PaperList {
+                        if !query.isEmpty {
+                            Toggle("Include subagents", isOn: Binding(get: { search.includesSubagents }, set: search.setIncludesSubagents))
+                                .accessibilityIdentifier("palette.includeSubagents")
+                        }
                         section("Commands", commands, selected: selected?.id)
                         section("Sessions", sessions, selected: selected?.id)
                         if !query.isEmpty && hub.session.isConnected && search.results == nil {
@@ -203,16 +208,17 @@ struct CommandPalette: View {
     private var sessionChoices: [Choice] {
         var seen = Set<String>()
         var choices: [Choice] = []
-        func add(ref: String, title: String, project: String) {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        func add(ref: String, title: String, project: String, hit: SearchHit? = nil) {
             guard !ref.isEmpty, seen.insert(ref).inserted else { return }
-            choices.append(Choice("session." + ref, title.isEmpty ? ref : title, "bubble.left", detail: project) {
-                finish { app.router.open(ref); app.router.path = [] }
+            let detail = hit.map { $0.snippet.map(\.text).joined() } ?? project
+            choices.append(Choice("session." + ref, title.isEmpty ? ref : title, "bubble.left", detail: detail) {
+                finish { app.openSearchResult(ref: ref, hit: hit, query: needle) }
             })
         }
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !needle.isEmpty, search.query == needle, search.results != nil {
-            for row in search.sessionResults() where !row.indirect {
-                add(ref: row.result.ref, title: row.result.title, project: row.result.project)
+            for row in search.sessionResults(knownRoots: hub.board.knownSearchRoots) where !row.indirect {
+                add(ref: row.result.ref, title: row.result.title, project: row.result.project, hit: row.firstHit)
             }
         } else {
             for recent in hub.recentConversations where matches(recent.title + " " + recent.ref) {
@@ -243,8 +249,6 @@ private struct PaletteField: UIViewControllerRepresentable {
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
         field.returnKeyType = .go
-        field.font = .preferredFont(forTextStyle: .body)
-        field.adjustsFontForContentSizeCategory = true
         field.textColor = UIColor(Theme.ink)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.accessibilityIdentifier = "palette.query"
@@ -253,6 +257,8 @@ private struct PaletteField: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: FieldController, context: Context) {
         let field = controller.field
+        let font = context.environment.readingBodyFont
+        if field.font != font { field.font = font }
         field.onChange = { text = $0 }
         field.handle = handle
         field.placeholder = sessionsOnly ? String(localized: "Search sessions") : String(localized: "Search commands and sessions")

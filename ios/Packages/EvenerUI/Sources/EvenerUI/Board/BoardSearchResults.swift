@@ -11,7 +11,7 @@ struct BoardSearchResults: View {
 
     var body: some View {
         let search = hub.board.search
-        let sessions = search.sessionResults()
+        let sessions = search.sessionResults(knownRoots: hub.board.knownSearchRoots)
         let projects = search.projectResults(in: hub.board.projects.rows)
         let projectsFirst = projects.first.map(search.isExactMatch) == true
         let groups = Dictionary(hub.board.projectGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -19,6 +19,11 @@ struct BoardSearchResults: View {
         let boardRows = Dictionary(
             (bands.needsYou + bands.working + bands.idle).map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
         LazyVStack(alignment: .leading, spacing: 0) {
+            Toggle("Include subagents", isOn: Binding(get: { search.includesSubagents }, set: search.setIncludesSubagents))
+                .toggleStyle(.switch)
+                .textStyle(.supporting)
+                .padding(.bottom, 12)
+                .accessibilityIdentifier("board.search.includeSubagents")
             if projectsFirst { projectSection(projects, groups: groups, followsSessions: false) }
             if !sessions.isEmpty {
                 SectionHeader("Sessions", count: sessions.count)
@@ -27,6 +32,7 @@ struct BoardSearchResults: View {
                 ForEach(sessions, id: \.result.ref) { found in
                     BoardSearchRow(
                         found: found,
+                        query: search.query,
                         age: BoardSearchAge(
                             result: found.result, boardRow: boardRows[found.result.ref], isLive: found.live),
                         isLast: found.result.ref == sessions.last?.result.ref)
@@ -37,6 +43,11 @@ struct BoardSearchResults: View {
             }
             BoardSearchNote(search: search, catalog: hub.board.servesNavigation == false ? nil : hub.board.projects,
                             foundSomething: !(sessions.isEmpty && projects.isEmpty))
+            if !search.includesSubagents, search.hasUnconfirmedRootScope(knownRoots: hub.board.knownSearchRoots) {
+                Text("Some older hub results lack session ancestry.")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+            }
         }
         .padding(.top, 8)
         .padding(.bottom, 32)
@@ -125,6 +136,7 @@ private enum BoardSearchAge {
 /// One session the search found.
 private struct BoardSearchRow: View {
     let found: SearchResultRow
+    let query: String
     let age: BoardSearchAge
     let isLast: Bool
 
@@ -134,7 +146,7 @@ private struct BoardSearchRow: View {
         let result = found.result
         let state = BoardSearch.state(of: result)
         Button {
-            app.router.open(result.ref)
+            app.openSearchResult(ref: result.ref, hit: found.firstHit, query: query)
         } label: {
             MarkedRow {
                 if let signal = state.signal { StatusMark(signal) }
@@ -151,6 +163,12 @@ private struct BoardSearchRow: View {
                             Text(verbatim: result.project)
                                 .textStyle(.supporting)
                                 .foregroundStyle(Theme.inkSecondary)
+                        }
+                        if let hit = found.firstHit {
+                            SearchSnippet(hit: hit)
+                                .textStyle(.supporting)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .lineLimit(2)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -192,5 +210,18 @@ private struct BoardSearchRow: View {
         .overlay(alignment: .bottom) {
             if !isLast { RowSeparator() }
         }
+    }
+}
+
+private struct SearchSnippet: View {
+    let hit: SearchHit
+
+    var body: some View {
+        let snippet = hit.snippet.reduce(into: AttributedString()) { text, part in
+            var run = AttributedString(part.text)
+            if part.match { run.inlinePresentationIntent = .stronglyEmphasized }
+            text.append(run)
+        }
+        Text(snippet)
     }
 }

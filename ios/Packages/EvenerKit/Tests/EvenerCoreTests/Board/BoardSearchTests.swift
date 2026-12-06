@@ -24,7 +24,45 @@ struct BoardSearchTests {
         #expect(palette.sessionResults().isEmpty)
     }
 
-    let calls = PendingCalls<String, SearchResponse>()
+    @Test func opensTheIndexedMessageAndRequiresOptInForChildTranscriptHits() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        let search = hub.board.search
+        let rootQuery = "sliding ten-minute window"
+        search.setQuery(rootQuery)
+        try await settled("the root transcript search answered") { search.results?.sessionKind == "root" }
+        let rootRef = DemoHub.ref(of: .working)
+        let result = try #require(search.sessionResults().first { $0.result.ref == rootRef })
+        let hit = try #require(result.firstHit)
+        harness.app.openSearchResult(ref: rootRef, hit: hit, query: rootQuery)
+        let presentation = try #require(hub.conversation?.presentation)
+        try await settled("the indexed item is revealed") { presentation.boardHitAnchor != nil }
+        let block = try #require(presentation.blocks.first { $0.id == presentation.boardHitAnchor })
+        #expect(block.position == hit.position)
+        #expect(block.searchText.contains(rootQuery))
+
+        search.setQuery("12 attempts")
+        try await settled("the root-only answer landed") { search.results?.sessionKind == "root" }
+        #expect(search.sessionResults().isEmpty)
+        search.setIncludesSubagents(true)
+        try await settled("the all-session answer landed") { search.results?.sessionKind == "all" }
+        #expect(search.sessionResults().contains { $0.nested && $0.firstHit != nil })
+    }
+
+    @Test func aMissingIndexedMessageHandsTheOriginalQueryToFindWithoutSelectingAnotherMatch() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        let ref = DemoHub.ref(of: .working)
+        let query = "sliding ten-minute window"
+        let hit = SearchHit(transcriptKey: "missing-item", snippet: [SearchSnippetPart(text: "window", match: true)])
+        harness.app.openSearchResult(ref: ref, hit: hit, query: query)
+        let presentation = try #require(hub.conversation?.presentation)
+        try await settled("Find explains the unavailable indexed hit") { presentation.boardHitOutsideWindow }
+        #expect(presentation.find?.query == query)
+        #expect(presentation.find?.results.isEmpty == false)
+        #expect(presentation.find?.selected == nil)
+        #expect(presentation.boardHitAnchor == nil)
+    }
+
+    let calls = PendingCalls<SearchParams, SearchResponse>()
     let clock = ManualClock()
 
     func makeSearch(connected: Bool = true) -> BoardSearch {
@@ -50,7 +88,8 @@ struct BoardSearchTests {
         #expect(calls.count == 0)
         await rest()
         await until { calls.count == 1 }
-        #expect(calls.params(0) == "eve")
+        #expect(calls.params(0)?.query == "eve")
+        #expect(calls.params(0)?.sessionKind == "root")
         #expect(search.searching)
         calls.resolve(0, answer("local:a"))
         await until { search.results != nil }
@@ -139,7 +178,7 @@ struct BoardSearchTests {
         #expect(!search.failed)
         await rest()
         await until { calls.count == 2 }
-        #expect(calls.params(1) == "other")
+        #expect(calls.params(1)?.query == "other")
         calls.drain()
     }
 
@@ -172,7 +211,7 @@ struct BoardSearchTests {
         #expect(search.results?.live.map(\.ref) == ["local:a"])
         await rest()
         await until { calls.count == 2 }
-        #expect(calls.params(1) == "eve")
+        #expect(calls.params(1)?.query == "eve")
         #expect(search.results?.live.map(\.ref) == ["local:a"])
         calls.resolve(1, answer("local:b"))
         await until { search.results?.live.map(\.ref) == ["local:b"] }
@@ -219,14 +258,52 @@ struct BoardSearchTests {
         rows.map { "\($0.nested ? "  " : "")\($0.result.ref)\($0.indirect ? " (indirect)" : "")" }
     }
 
-    func searchWith(_ response: SearchResponse) async -> BoardSearch {
+    func searchWith(_ response: SearchResponse, includingSubagents: Bool = true) async -> BoardSearch {
         let search = makeSearch()
+        search.setIncludesSubagents(includingSubagents)
         search.setQuery("q")
         await rest()
         await until { calls.count == 1 }
         calls.resolve(0, response)
         await until { search.results != nil }
         return search
+    }
+
+    @Test func appliesScopeBeforeShowingResultsAndFencesLateScopeReplies() async {
+        let search = makeSearch()
+        search.setQuery("release")
+        await rest()
+        await until { calls.count == 1 }
+        search.setIncludesSubagents(true)
+        #expect(search.results == nil)
+        await rest()
+        await until { calls.count == 2 }
+        #expect(calls.params(1)?.sessionKind == "all")
+        let hit = SearchHit(transcriptKey: "message", snippet: [SearchSnippetPart(text: "release", match: true)])
+        let child = SearchResult(ref: "local:child", hits: [hit], topLevel: SearchTopLevel(ref: "local:parent"))
+        calls.resolve(1, SearchResponse(inSessions: [child], sessionKind: "all"))
+        await until { search.results != nil }
+        calls.resolve(0, SearchResponse(sessionKind: "root"))
+        await settle()
+        #expect(search.sessionResults().last?.firstHit == hit)
+        #expect(search.sessionResults().last?.nested == true)
+    }
+
+    @Test func mergesTitleAndMessageHitsAndKeepsUnknownLegacyMatchesOutOfRootScope() async {
+        let hit = SearchHit(transcriptKey: "message", snippet: [SearchSnippetPart(text: "release", match: true)])
+        let response = SearchResponse(
+            live: [SearchResult(title: "Release", ref: "local:live")],
+            inSessions: [
+                SearchResult(ref: "local:live", hits: [hit]),
+                SearchResult(ref: "local:cold", hits: [hit]),
+                SearchResult(ref: "local:unclassified", hits: [hit]),
+            ])
+        let search = await searchWith(response, includingSubagents: false)
+        let rows = search.sessionResults(knownRoots: ["local:cold"])
+        #expect(rows.map(\.result.ref) == ["local:live", "local:cold"])
+        #expect(rows.first?.result.title == "Release")
+        #expect(rows.map(\.firstHit) == [hit, hit])
+        #expect(search.hasUnconfirmedRootScope(knownRoots: ["local:cold"]))
     }
 
     @Test func listsLiveResultsThenPastOnesAndALiveSessionOnce() async {
