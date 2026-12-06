@@ -268,7 +268,7 @@ private struct CommandEvidenceView: View {
                 EvidenceNote(Text("No output"))
             }
         } else {
-            CommandOutputView(TerminalOutput(parsing: command.output.text), surface: .plain, title: "Output")
+            CommandOutputView(TerminalOutput(parsing: command.output.text), title: "Output")
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.output")
         }
@@ -305,7 +305,7 @@ private struct SearchEvidenceView: View {
             EvidenceSection(Text("Results")) { ToolProse(source: search.lines.joined(separator: "\n"), compact: false) }
                 .accessibilityIdentifier("evidence.output")
         } else {
-            CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")), surface: .plain, title: "Results")
+            CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")), title: "Results")
                 .accessibilityIdentifier("evidence.output")
         }
     }

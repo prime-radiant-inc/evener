@@ -23,7 +23,7 @@ public struct CommandOutputView: View {
     ///   - command: The command line that printed it, shown in the header.
     ///   - exitStatus: The command's exit status, shown in the header when
     ///     given. Leave it nil while the command runs.
-    ///   - title: A section heading when the command is shown separately.
+    ///   - title: A section heading for full output on a page with its own Copy action.
     public init(_ output: TerminalOutput, command: String? = nil, exitStatus: Int? = nil, surface: BlockSurfaceStyle = .inset,
                 title: LocalizedStringResource? = nil) {
         self.output = output
@@ -34,11 +34,25 @@ public struct CommandOutputView: View {
     }
 
     public var body: some View {
+        if let title {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.inkSecondary)
+                    .accessibilityAddTraits(.isHeader)
+                MonospacedLines(text: Text(AttributedString(terminalLines: output.lines)), inset: false)
+            }
+        } else {
+            block
+        }
+    }
+
+    private var block: some View {
         let lineCount = output.lines.count
         let isLong = lineCount > BlockMetrics.lineLimit && !showsEveryLine
         let shown = isLong && !isExpanded ? output.lines.prefix(BlockMetrics.previewLines) : output.lines[...]
-        let hasLabel = title != nil || command != nil || exitStatus != nil
-        BlockSurface(
+        let hasLabel = command != nil || exitStatus != nil
+        return BlockSurface(
             copies: output.plainText,
             copyLabel: LocalizedStringResource("Copy output", comment: "Button on a block of command output: copies the output."),
             hasLabel: hasLabel,
@@ -47,7 +61,7 @@ public struct CommandOutputView: View {
             style: surface,
             isExpanded: $isExpanded
         ) {
-            CommandLabel(title: title, command: command, exitStatus: exitStatus)
+            CommandLabel(command: command, exitStatus: exitStatus)
         } content: {
             MonospacedLines(
                 text: Text(AttributedString(terminalLines: shown)),
@@ -149,18 +163,12 @@ extension AttributedString {
 }
 
 private struct CommandLabel: View {
-    let title: LocalizedStringResource?
     let command: String?
     let exitStatus: Int?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if let title {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.inkSecondary)
-                    .accessibilityAddTraits(.isHeader)
-            } else if let command {
+            if let command {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: "$")
                         .foregroundStyle(Theme.inkTertiary)
