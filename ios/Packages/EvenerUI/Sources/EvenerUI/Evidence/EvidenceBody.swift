@@ -89,6 +89,21 @@ struct EvidenceBody: View {
     @ViewBuilder private var recordedCall: some View {
         let payload = ToolPayload(activity.item)
         let parts = payload.resultsFollowingAgentRows(in: scope, item: activity.item)
+        if let input = payload.input, input != .object([:]) {
+            if activity.toolName == "delegate", case .object(let fields) = input,
+               let prompt = fields["prompt"]?.stringValue, !prompt.isEmpty {
+                EvidenceMarkdown(title: Text("Assignment"), source: prompt)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("evidence.assignment")
+                let names = scope.inlineAgents(for: activity.item).map(\.name)
+                let other = fields.filter { key, value in
+                    key != "prompt" && !(key == "name" && value.stringValue.map(names.contains) == true)
+                }
+                if !other.isEmpty { arguments(.object(other)) }
+            } else {
+                arguments(input)
+            }
+        }
         if !parts.isEmpty, activity.item.error?.isEmpty != false {
             EvidenceSection(payload.isError ? Text("Error") : Text("Result")) {
                 ToolResultContent(parts: parts, scope: scope)
@@ -99,14 +114,15 @@ struct EvidenceBody: View {
             EvidenceNote(Text("No output"))
         }
         EvidenceImages(scope: scope, images: Self.uniqueImages((activity.item.outputImages ?? []) + activity.images.map(\.image)))
-        if let input = payload.input, input != .object([:]) {
-            EvidenceSection(Text("Arguments")) { ToolValueContent(value: input) }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("evidence.arguments")
-        }
         if !payload.metadata.isEmpty {
             DisclosureGroup("Result details") { ToolValueContent(value: .object(payload.metadata)) }
         }
+    }
+
+    private func arguments(_ input: JSONValue) -> some View {
+        EvidenceSection(Text("Arguments")) { ToolValueContent(value: input) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("evidence.arguments")
     }
 
     @ViewBuilder private func housekeeping(_ fields: HousekeepingEvidence) -> some View {
