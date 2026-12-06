@@ -22,6 +22,7 @@ struct BoardSearchResults: View {
             Toggle("Include subagents", isOn: Binding(get: { search.includesSubagents }, set: search.setIncludesSubagents))
                 .toggleStyle(.switch)
                 .textStyle(.supporting)
+                .padding(.horizontal, Metrics.pageMargin)
                 .padding(.bottom, 12)
                 .accessibilityIdentifier("board.search.includeSubagents")
             if projectsFirst { projectSection(projects, groups: groups, followsSessions: false) }
@@ -164,8 +165,8 @@ private struct BoardSearchRow: View {
                                 .textStyle(.supporting)
                                 .foregroundStyle(Theme.inkSecondary)
                         }
-                        if let hit = found.firstHit {
-                            SearchSnippet(hit: hit)
+                        if let preview = found.hitPreview {
+                            Text(preview)
                                 .textStyle(.supporting)
                                 .foregroundStyle(Theme.inkSecondary)
                                 .lineLimit(2)
@@ -210,18 +211,5 @@ private struct BoardSearchRow: View {
         .overlay(alignment: .bottom) {
             if !isLast { RowSeparator() }
         }
-    }
-}
-
-private struct SearchSnippet: View {
-    let hit: SearchHit
-
-    var body: some View {
-        let snippet = hit.snippet.reduce(into: AttributedString()) { text, part in
-            var run = AttributedString(part.text)
-            if part.match { run.inlinePresentationIntent = .stronglyEmphasized }
-            text.append(run)
-        }
-        Text(snippet)
     }
 }

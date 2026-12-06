@@ -209,23 +209,23 @@ struct CommandPalette: View {
         var seen = Set<String>()
         var choices: [Choice] = []
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        func add(ref: String, title: String, project: String, hit: SearchHit? = nil) {
+        func add(ref: String, title: String, detail: String, hit: SearchHit? = nil) {
             guard !ref.isEmpty, seen.insert(ref).inserted else { return }
-            let detail = hit.map { $0.snippet.map(\.text).joined() } ?? project
             choices.append(Choice("session." + ref, title.isEmpty ? ref : title, "bubble.left", detail: detail) {
                 finish { app.openSearchResult(ref: ref, hit: hit, query: needle) }
             })
         }
         if !needle.isEmpty, search.query == needle, search.results != nil {
             for row in search.sessionResults(knownRoots: hub.board.knownSearchRoots) where !row.indirect {
-                add(ref: row.result.ref, title: row.result.title, project: row.result.project, hit: row.firstHit)
+                let detail = row.hitPreview.map { String($0.characters) } ?? row.result.project
+                add(ref: row.result.ref, title: row.result.title, detail: detail, hit: row.firstHit)
             }
         } else {
             for recent in hub.recentConversations where matches(recent.title + " " + recent.ref) {
-                add(ref: recent.ref, title: recent.title, project: "")
+                add(ref: recent.ref, title: recent.title, detail: "")
             }
             for row in hub.board.live.rows where matches([row.title, row.project, row.ref].joined(separator: " ")) {
-                add(ref: row.ref, title: row.title, project: row.project)
+                add(ref: row.ref, title: row.title, detail: row.project)
             }
         }
         return choices

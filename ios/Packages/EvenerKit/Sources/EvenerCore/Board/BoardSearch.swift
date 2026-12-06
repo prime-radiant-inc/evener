@@ -299,4 +299,40 @@ public struct SearchResultRow: Hashable, Sendable {
         result.hits.first { !$0.transcriptKey.isEmpty && $0.snippet.contains(where: \.match) }
             ?? result.hits.first { !$0.transcriptKey.isEmpty }
     }
+
+    /// A narrow result row gives the match priority over surrounding context.
+    /// Parsing inline Markdown removes link destinations without making links
+    /// inside the row independently actionable.
+    public var hitPreview: AttributedString? {
+        guard let hit = firstHit else { return nil }
+        func plain(_ text: String) -> String {
+            let decoded = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+            return (decoded.map { String($0.characters) } ?? text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let literal = hit.snippet.map(\.text).joined()
+        let terms = hit.snippet.filter(\.match).map { plain($0.text) }.filter { !$0.isEmpty }
+        func firstMark(in text: String) -> String.Index? {
+            terms.compactMap { text.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
+        }
+        var display = plain(literal)
+        if !terms.isEmpty, firstMark(in: display) == nil {
+            // A token may have matched a Markdown destination discarded by the parser.
+            display = literal.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        guard !display.isEmpty else { return nil }
+        let mark = firstMark(in: display) ?? display.startIndex
+        let leading = display[..<mark]
+        let keptLeading = leading.suffix(16)
+        let rest = display[mark...]
+        let keptRest = rest.prefix(112)
+        let snippet = (keptLeading.startIndex == leading.startIndex ? "" : "…")
+            + String(keptLeading) + String(keptRest) + (keptRest.endIndex == rest.endIndex ? "" : "…")
+        var preview = AttributedString(snippet)
+        for term in terms {
+            if let range = preview.range(of: term, options: .caseInsensitive) {
+                preview[range].inlinePresentationIntent = .stronglyEmphasized
+            }
+        }
+        return preview
+    }
 }

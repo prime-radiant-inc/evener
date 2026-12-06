@@ -33,6 +33,9 @@ struct BoardSearchTests {
         let rootRef = DemoHub.ref(of: .working)
         let result = try #require(search.sessionResults().first { $0.result.ref == rootRef })
         let hit = try #require(result.firstHit)
+        let preview = try #require(result.hitPreview)
+        #expect(String(preview.characters).contains(rootQuery))
+        #expect(!String(preview.characters).contains("(task:4)"))
         harness.app.openSearchResult(ref: rootRef, hit: hit, query: rootQuery)
         let presentation = try #require(hub.conversation?.presentation)
         try await settled("the indexed item is revealed") { presentation.boardHitAnchor != nil }
