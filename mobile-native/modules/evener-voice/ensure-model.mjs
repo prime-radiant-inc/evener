@@ -57,8 +57,8 @@ async function ensureAsset(asset, base) {
 	return { file: asset.file, sha256: asset.sha256 };
 }
 
-// Postinstall passes --skip-if-excluded so an app build that excludes this module
-// does not download models it never ships.
+// An Expo integration can pass --skip-if-excluded to honor its app-level
+// autolinking configuration.
 async function appExcludesVoiceModule() {
 	let appPackage;
 	try {

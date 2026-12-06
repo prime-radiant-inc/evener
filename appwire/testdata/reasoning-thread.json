@@ -1,6 +1,8 @@
 {
   "id": "th_reasoning",
-  "ref": "local:th_reasoning",
+  "evener": {
+    "ref": "local:th_reasoning"
+  },
   "sessionId": "sess_reasoning",
   "source": "local",
   "status": {

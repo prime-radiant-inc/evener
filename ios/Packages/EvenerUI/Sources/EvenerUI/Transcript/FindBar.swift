@@ -1,0 +1,203 @@
+import EvenerCore
+import EvenerDesign
+import SwiftUI
+
+/// The toolbar button that opens Find, and closes it again.
+struct FindButton: View {
+    let presentation: TranscriptPresentation
+
+    var body: some View {
+        Button {
+            if presentation.find == nil { presentation.beginFind() } else { presentation.endFind() }
+        } label: {
+            Label {
+                Text("Find", comment: "Toolbar button that opens Find in a conversation's transcript.")
+            } icon: {
+                Image(systemName: "magnifyingglass")
+            }
+        }
+        .accessibilityIdentifier("conversation.find")
+    }
+}
+
+/// Find's bar: the words, how many blocks of the transcript hold them and
+/// which one the person is on, and the way to the one before and after.
+///
+/// The previous match can be in an older history page.
+struct FindBar: View {
+    let presentation: TranscriptPresentation
+    /// The block at the top of the transcript, where the search starts from.
+    let near: () -> String?
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @FocusState private var isFocused: Bool
+    @State private var showsResults = false
+
+    var body: some View {
+        let find = presentation.find
+        let hasMatches = find?.results.isEmpty == false
+        GlassEffectContainer(spacing: 8) {
+            // At the largest sizes the field needs the whole width to show
+            // what was typed, so the controls move under it.
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+            layout {
+                field(find)
+                HStack(spacing: 8) {
+                    GlassIconButton("Previous match", systemImage: "chevron.up") { presentation.findPrevious() }
+                        .disabled((!hasMatches && (find?.query.isEmpty != false || !presentation.canSearchEarlier)) || presentation.searchingEarlier)
+                        .accessibilityIdentifier("find.previous")
+                    GlassIconButton("Next match", systemImage: "chevron.down") { presentation.findNext() }
+                        .disabled((!hasMatches && !presentation.canSearchEarlier) || find?.query.isEmpty != false || presentation.searchingEarlier)
+                        .accessibilityIdentifier("find.next")
+                    GlassIconButton("Close Find", systemImage: "xmark") { presentation.endFind() }
+                        .accessibilityIdentifier("find.done")
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .onAppear { isFocused = true }
+        .sheet(isPresented: $showsResults) {
+            NavigationStack {
+                List {
+                    if presentation.canSearchEarlier || presentation.earlierSearchIncomplete {
+                        if presentation.searchingEarlier {
+                            HStack { ProgressView(); Text("Searching conversation…") }
+                        } else if presentation.canSearchEarlier {
+                            Button {
+                                presentation.searchEntireConversation()
+                            } label: { Label("Search entire conversation", systemImage: "magnifyingglass") }
+                            .accessibilityIdentifier("find.searchEntire")
+                        } else if presentation.earlierSearchIncomplete {
+                            Label("Showing downloaded history", systemImage: "arrow.down.circle")
+                        }
+                    }
+                    ForEach(presentation.find?.results ?? []) { result in
+                        Button {
+                            presentation.selectMatch(result.id)
+                            showsResults = false
+                        } label: {
+                            FindPassage(result: result)
+                                .lineLimit(3)
+                        }
+                        .accessibilityIdentifier("find.result.\(result.id.block).\(result.id.occurrence)")
+                    }
+                }
+                .overlay {
+                    if presentation.find?.results.isEmpty == true && !presentation.canSearchEarlier && !presentation.earlierSearchIncomplete {
+                        ContentUnavailableView.search(text: presentation.find?.query ?? "")
+                    }
+                }
+                .navigationTitle("Search results")
+                .searchable(text: Binding(
+                    get: { presentation.find?.query ?? "" },
+                    set: { if $0 != presentation.find?.query { presentation.setFindQuery($0, near: near()) } }
+                ), prompt: "Find in conversation")
+                .task(id: presentation.canSearchEarlier ? presentation.find?.query : nil) {
+                    guard presentation.canSearchEarlier else { return }
+                    // The sheet searches the entire session. Let the reader
+                    // finish typing before starting the next body sweep.
+                    do { try await Task.sleep(for: .milliseconds(240)) }
+                    catch { return }
+                    presentation.searchEntireConversation()
+                }
+                .onDisappear { presentation.stopSearchingEarlier() }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { showsResults = false } label: { Label("Close", systemImage: "xmark") }
+                    }
+                }
+            }
+        }
+    }
+
+    private func field(_ find: TranscriptFind?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Theme.inkTertiary)
+                .accessibilityHidden(true)
+            TextField(
+                text: Binding(
+                    get: { presentation.find?.query ?? "" },
+                    set: { if $0 != presentation.find?.query { presentation.setFindQuery($0, near: near()) } })
+            ) {
+                Text("Find in conversation", comment: "Placeholder of the field that searches a conversation's transcript.")
+            }
+            .focused($isFocused)
+            .submitLabel(.search)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .onSubmit { presentation.findNext() }
+            .accessibilityIdentifier("find.field")
+            if let find, !find.query.trimmingCharacters(in: .whitespaces).isEmpty {
+                Button {
+                    isFocused = false
+                    showsResults = true
+                } label: {
+                    HStack(spacing: 3) {
+                        count(find)
+                        Image(systemName: "list.bullet").accessibilityHidden(true)
+                    }
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.accentInk)
+                    .lineLimit(1)
+                    .frame(minHeight: Metrics.minimumTarget)
+                }
+                .layoutPriority(1)
+                .accessibilityLabel(count(find))
+                .accessibilityHint("Show matching passages")
+                .accessibilityIdentifier("find.count")
+            }
+        }
+        .textStyle(.message)
+        .foregroundStyle(Theme.ink)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget)
+        .glassEffect(.regular, in: Capsule())
+    }
+
+    private func count(_ find: TranscriptFind) -> Text {
+        if presentation.searchingEarlier { return Text("Searching earlier…") }
+        guard let current = find.current else {
+            if presentation.earlierSearchIncomplete { return Text("Search incomplete") }
+            if presentation.canSearchEarlier { return Text("Search earlier ↑") }
+            return Text("No matches", comment: "In Find's bar: nothing in the transcript holds the words.")
+        }
+        if presentation.earlierSearchIncomplete {
+            return Text("\(current + 1) of \(find.results.count) downloaded")
+        }
+        return Text(
+            "\(current + 1) of \(find.results.count)",
+            comment: "In Find's bar: which match the person is on, and how many there are.")
+    }
+}
+
+/// The same exact source passage in the results list and at its destination.
+struct FindPassage: View {
+    let result: TranscriptMatch
+
+    var body: some View {
+        if let field = result.agentReceiptField {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Agent · \(ToolValueContent.label(field))")
+                    .textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                passage
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            passage
+        }
+    }
+
+    private var passage: some View {
+        var text = AttributedString(result.before)
+        var found = AttributedString(result.matched)
+        found.inlinePresentationIntent = .stronglyEmphasized
+        found.backgroundColor = Theme.accentInk.opacity(0.20)
+        text.append(found)
+        text.append(AttributedString(result.after))
+        return Text(text).foregroundStyle(Theme.ink)
+    }
+}

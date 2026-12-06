@@ -419,9 +419,9 @@ identity-only placeholders never becomes a read baseline: the client fetches a
 full window and replaces that durable row, so the poisoned entry heals on the
 next open.
 
-Inside the iPhone app, `HubWebView` advertises `EvenerSQLiteCache/1` and
-answers cache frames through a chunked `(docNonce, id)` bridge. When the token
-is present, the outline sync selects
+In earlier iPhone builds that host the web workspace, `HubWebView` advertises
+`EvenerSQLiteCache/1` and answers cache frames through a chunked `(docNonce, id)`
+bridge. When the token is present, the outline sync selects
 [`IOSQLiteTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/iosSQLiteTranscriptCache.ts)
 instead of IndexedDB. The port rotates its document nonce on a `pageshow`
 restore, rejecting in-flight work as a clean miss, and a storage fault or the

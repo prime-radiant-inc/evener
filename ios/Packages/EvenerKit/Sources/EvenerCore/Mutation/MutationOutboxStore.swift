@@ -1,0 +1,517 @@
+import AppWireTypes
+import Foundation
+import Observation
+
+// Ported from mobile-native/src/mutationOutboxStorage.ts (MutationOutboxSQLite),
+// the native implementation of the MutationOutboxStorage port in
+// appwire-client/typescript/state/mutation/outbox.ts. Its contract is
+// appwire-client/typescript/testing/mutationOutboxStorageConformance.ts.
+//
+// Every record lives in one snapshot saved under one Persistence key. A write
+// changes a copy and saves the copy whole; only a save that succeeded becomes
+// the current state. That makes every compound write (Stop's cancel, its
+// epoch bump and its interrupt; a settlement across three stores) one atomic
+// step, which is what SQLite savepoints gave the reference.
+
+/// The durable mutation records for one hub: the outbox waiting to be
+/// applied, accepted copies waiting to be seen in a read, and recovery rows
+/// the hub refused.
+@MainActor
+@Observable
+public final class MutationOutboxStore {
+    static func key(for hubID: UUID) -> String { "outbox.\(hubID.uuidString.lowercased())" }
+
+    struct Snapshot: Codable, Equatable {
+        var outbox: [MutationRecord] = []
+        var accepted: [MutationRecord] = []
+        var recovery: [MutationRecord] = []
+        var targets: [String: TargetCounters] = [:]
+    }
+
+    struct TargetCounters: Codable, Equatable {
+        var lastSequence = 0
+        var stopEpoch = 0
+        // The draft's ownership receipt outlives its mutation row settling.
+        var submittedDraft: UUID?
+    }
+
+    public enum StoreError: Error, Equatable {
+        case pairingBeingRemoved
+        /// An enqueue named no target.
+        case targetRequired
+        /// The id generator repeated an id still held by a record.
+        case duplicateMutationId(String)
+    }
+
+    private(set) var snapshot = Snapshot()
+    public private(set) var readIssue: SavedWorkReadIssue? = .cannotRead
+
+    @ObservationIgnored private let persistence: any Persistence
+    @ObservationIgnored private let key: String
+    @ObservationIgnored private let makeID: () -> String
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored var canWrite: () -> Bool = { true }
+
+    /// A read failure keeps the queue unavailable until it can be restored.
+    public init(
+        persistence: any Persistence,
+        key: String,
+        makeID: @escaping () -> String = ClientMutationID.make,
+        now: @escaping () -> Date
+    ) {
+        self.persistence = persistence
+        self.key = key
+        self.makeID = makeID
+        self.now = now
+        retryRead()
+    }
+
+    func retryRead() {
+        guard readIssue != nil else { return }
+        do {
+            snapshot = try persistence.load(Snapshot.self, forKey: key) ?? Snapshot()
+            readIssue = nil
+        } catch {
+            readIssue = SavedWorkReadIssue(error)
+        }
+    }
+
+    private func commit<T>(_ change: (inout Snapshot) throws -> T) throws -> T {
+        guard canWrite() else { throw StoreError.pairingBeingRemoved }
+        if let readIssue {
+            // A Stop or Send pressed against the placeholder has no reliable queue epoch.
+            retryRead()
+            throw readIssue
+        }
+        var next = snapshot
+        let result = try change(&next)
+        if next != snapshot {
+            try persistence.save(next, forKey: key)
+            snapshot = next
+        }
+        return result
+    }
+
+    // MARK: Reads
+
+    func hasSubmittedDraft(_ id: UUID, for ref: String) throws -> Bool {
+        retryRead()
+        if let readIssue { throw readIssue }
+        return snapshot.targets[ref]?.submittedDraft == id
+    }
+
+    public func outbox(_ clientMutationId: String) -> MutationRecord? {
+        snapshot.outbox.first { $0.clientMutationId == clientMutationId }
+    }
+
+    public func accepted(_ clientMutationId: String) -> MutationRecord? {
+        snapshot.accepted.first { $0.clientMutationId == clientMutationId }
+    }
+
+    public func recovery(_ clientMutationId: String) -> MutationRecord? {
+        snapshot.recovery.first { $0.clientMutationId == clientMutationId }
+    }
+
+    /// A target's outbox rows in sequence order.
+    public func outbox(for targetRef: String) -> [MutationRecord] {
+        snapshot.outbox.filter { $0.targetRef == targetRef }.sorted { $0.intentSequence < $1.intentSequence }
+    }
+
+    /// A target's accepted copies in sequence order.
+    public func accepted(for targetRef: String) -> [MutationRecord] {
+        snapshot.accepted.filter { $0.targetRef == targetRef }.sorted { $0.intentSequence < $1.intentSequence }
+    }
+
+    /// A target's recovery rows in sequence order.
+    public func recovery(for targetRef: String) -> [MutationRecord] {
+        snapshot.recovery.filter { $0.targetRef == targetRef }.sorted { $0.intentSequence < $1.intentSequence }
+    }
+
+    /// Every target with an outbox row or an accepted copy, sorted.
+    public func targetRefs() -> [String] {
+        Array(Set(snapshot.outbox.map(\.targetRef) + snapshot.accepted.map(\.targetRef))).sorted()
+    }
+
+    /// The target's durable stop epoch; 0 for a target never stopped.
+    public func stopEpoch(of targetRef: String) -> Int {
+        snapshot.targets[targetRef]?.stopEpoch ?? 0
+    }
+
+    /// The FIFO head when it may go out: the lowest-sequence row still in
+    /// play, unless that row's outcome is unknown. A cancelled row never left
+    /// the phone and never holds the line; an unknown one may already be
+    /// applied, so everything behind it on the same target waits.
+    public func nextDispatchable(_ targetRef: String) -> MutationRecord? {
+        let head = outbox(for: targetRef).first { $0.state == .submitting || $0.state == .blockedUnknown }
+        guard let head, head.state == .submitting else { return nil }
+        return head
+    }
+
+    // MARK: Enqueue
+
+    /// A resumed daemon can replace the source identity. Move the journal
+    /// as one write, preserving wire IDs and ordering after existing work.
+    func adoptResumedTarget(_ target: MutationTarget, from ref: String, stopped: Bool) throws {
+        try commit { snapshot in
+            var counters = snapshot.targets[target.ref] ?? TargetCounters()
+            func move(_ rows: inout [MutationRecord]) {
+                let indices = rows.indices.filter {
+                    let row = rows[$0]
+                    return row.targetRef == ref && row.state != .canceled
+                        && (ref != target.ref || (row.state == .submitting && !row.attempted))
+                }
+                    .sorted { rows[$0].intentSequence < rows[$1].intentSequence }
+                for index in indices {
+                    if stopped, rows[index].state == .submitting, !rows[index].attempted {
+                        rows[index].state = .canceled
+                    }
+                    rows[index].resumeForSend = nil
+                    rows[index].threadId = target.threadId
+                    rows[index].instanceId = target.expectedInstanceId
+                    rows[index].payload.retarget(target)
+                    if ref != target.ref {
+                        counters.lastSequence += 1
+                        rows[index].targetRef = target.ref
+                        rows[index].intentSequence = counters.lastSequence
+                        rows[index].stopEpochAtEnqueue = counters.stopEpoch
+                    }
+                }
+            }
+            move(&snapshot.outbox)
+            move(&snapshot.accepted)
+            move(&snapshot.recovery)
+            snapshot.targets[target.ref] = counters
+        }
+    }
+
+    /// Writes `intent` as a new outbox row with a fresh id. A barrier whose
+    /// epoch a Stop has since passed makes the row commit cancelled.
+    @discardableResult
+    public func enqueue(_ intent: MutationIntent, barrier: MutationStopBarrier? = nil) throws -> MutationRecord {
+        try enqueue(intent, barrier: barrier, clientMutationId: nil)
+    }
+
+    /// Writes `intent` as a new outbox row under `clientMutationId` when
+    /// given, else a fresh id. Reusing the id of a refused message whose
+    /// delivery is uncertain lets the hub's journal replay the resend instead
+    /// of applying it twice; the id must be held by no record.
+    @discardableResult
+    public func enqueue(
+        _ intent: MutationIntent, barrier: MutationStopBarrier?, clientMutationId: String?, submittedDraft: UUID? = nil
+    ) throws -> MutationRecord {
+        guard !intent.targetRef.trimmingCharacters(in: .whitespaces).isEmpty else { throw StoreError.targetRequired }
+        return try commit { snapshot in
+            let epoch = snapshot.targets[intent.targetRef]?.stopEpoch ?? 0
+            let cancelled = barrier.map { epoch > $0.stopEpoch } ?? false
+            if let submittedDraft { snapshot.targets[intent.targetRef, default: TargetCounters()].submittedDraft = submittedDraft }
+            return try insert(
+                intent, state: cancelled ? .canceled : .submitting, id: clientMutationId ?? makeID(), into: &snapshot
+            )
+        }
+    }
+
+    /// Stop, as one write: cancels the target's rows that were never
+    /// attempted, raises its stop epoch, and enqueues the interrupt. An
+    /// attempted row may already be on the wire, so it stays as it is.
+    @discardableResult
+    public func enqueueInterruptAndCancel(_ intent: MutationIntent) throws -> MutationRecord {
+        guard !intent.targetRef.trimmingCharacters(in: .whitespaces).isEmpty else { throw StoreError.targetRequired }
+        return try commit { snapshot in
+            Self.holdUnsentInputs(intent.targetRef, in: &snapshot)
+            // The interrupt is the press the epoch records, so it captures the
+            // epoch it just raised: a refusal of the interrupt itself
+            // redelivers instead of cancelling its own Stop.
+            return try insert(intent, state: .submitting, id: makeID(), into: &snapshot)
+        }
+    }
+
+    func holdInputsBeforeShutdown(_ ref: String) throws {
+        try commit { Self.holdUnsentInputs(ref, in: &$0) }
+    }
+
+    private static func holdUnsentInputs(_ ref: String, in snapshot: inout Snapshot) {
+        for index in snapshot.outbox.indices
+        where snapshot.outbox[index].targetRef == ref
+            && (snapshot.outbox[index].state == .submitting || snapshot.outbox[index].state == .blockedUnknown)
+            && !snapshot.outbox[index].attempted {
+            snapshot.outbox[index].state = .canceled
+        }
+        snapshot.targets[ref, default: TargetCounters()].stopEpoch += 1
+    }
+
+    private func insert(
+        _ intent: MutationIntent, state: MutationState, id: String, into snapshot: inout Snapshot
+    ) throws -> MutationRecord {
+        snapshot.targets[intent.targetRef, default: TargetCounters()].lastSequence += 1
+        let counters = snapshot.targets[intent.targetRef] ?? TargetCounters()
+        // An id is unique across all three stores: a record that moved on to
+        // accepted or recovery still owns it, and a settlement keyed on the id
+        // would otherwise reach the wrong record.
+        let held = (snapshot.outbox + snapshot.accepted + snapshot.recovery).contains { $0.clientMutationId == id }
+        if held { throw StoreError.duplicateMutationId(id) }
+        let record = MutationRecord(
+            intent: intent,
+            clientMutationId: id,
+            intentSequence: counters.lastSequence,
+            createdAt: now(),
+            state: state,
+            stopEpoch: counters.stopEpoch
+        )
+        snapshot.outbox.append(record)
+        return record
+    }
+
+    // MARK: Attempts
+
+    /// Records an attempt before the request goes out. Only a submitting row
+    /// can be attempted.
+    @discardableResult
+    public func markAttempted(_ clientMutationId: String) throws -> Bool {
+        try commit { snapshot in
+            guard let index = snapshot.outbox.firstIndex(where: { $0.clientMutationId == clientMutationId }),
+                snapshot.outbox[index].state == .submitting
+            else { return false }
+            snapshot.outbox[index].attempted = true
+            snapshot.outbox[index].unresolvedAttempts += 1
+            return true
+        }
+    }
+
+    /// Rolls back one attempt the hub refused in band without queueing it.
+    /// True only when the row is back in its never-attempted, dispatchable
+    /// shape. Evidence of another unresolved attempt survives. A Stop that
+    /// landed while the attempt was out holds the row cancelled instead, so
+    /// it cannot overtake the interrupt that Stop queued.
+    @discardableResult
+    public func unmarkAttempted(_ clientMutationId: String) throws -> Bool {
+        try commit { snapshot in
+            guard let index = snapshot.outbox.firstIndex(where: { $0.clientMutationId == clientMutationId }) else {
+                return false
+            }
+            var row = snapshot.outbox[index]
+            let stopped = (snapshot.targets[row.targetRef]?.stopEpoch ?? 0) > row.stopEpochAtEnqueue
+            defer { snapshot.outbox[index] = row }
+            switch row.state {
+            case .blockedUnknown where row.unresolvedAttempts > 1:
+                row.unresolvedAttempts -= 1
+                return false
+            case .blockedUnknown:
+                // The refusal proves the park's only attempt never landed.
+                row.state = stopped ? .canceled : .submitting
+                row.attempted = false
+                row.unresolvedAttempts = 0
+                return !stopped
+            case .submitting:
+                let remaining = max(0, row.unresolvedAttempts - 1)
+                if remaining == 0, stopped {
+                    row.state = .canceled
+                    row.attempted = false
+                    row.unresolvedAttempts = 0
+                    return false
+                }
+                row.attempted = remaining > 0
+                row.unresolvedAttempts = remaining
+                return remaining == 0
+            case .canceled, .accepted:
+                return false
+            }
+        }
+    }
+
+    /// Parks a row whose outcome nobody can vouch for. Never touches a
+    /// cancelled row: that is the person's decision. With `onlyAttempted`, a
+    /// row that never went out is left alone.
+    @discardableResult
+    public func markUnknown(_ clientMutationId: String, onlyAttempted: Bool = false) throws -> Bool {
+        try commit { snapshot in
+            guard let index = snapshot.outbox.firstIndex(where: { $0.clientMutationId == clientMutationId }),
+                snapshot.outbox[index].state != .canceled,
+                !onlyAttempted || snapshot.outbox[index].attempted
+            else { return false }
+            snapshot.outbox[index].state = .blockedUnknown
+            return true
+        }
+    }
+
+    // MARK: Settlement
+
+    /// Records a receipt. A pending receipt for an input-bearing message or a
+    /// note keeps an accepted copy until a read shows it; anything else is
+    /// retired from every store that holds it.
+    @discardableResult
+    public func settleReceipt(
+        _ clientMutationId: String,
+        projectionState: MutationProjectionState,
+        queueEntryIds: [String] = []
+    ) throws -> Bool {
+        try commit { snapshot in
+            let fromOutbox = snapshot.outbox.first { $0.clientMutationId == clientMutationId }
+            let fromRecovery = snapshot.recovery.first { $0.clientMutationId == clientMutationId }
+            let fromAccepted = snapshot.accepted.first { $0.clientMutationId == clientMutationId }
+            guard var source = fromOutbox ?? fromRecovery ?? fromAccepted else { return false }
+            Self.discardSupersededNoteRecovery(by: source, in: &snapshot)
+            if case .clear = source.payload {
+                snapshot.outbox.removeAll {
+                    $0.targetRef == source.targetRef && $0.state == .canceled && $0.intentSequence < source.intentSequence
+                }
+            }
+            if source.retainsAcceptedCopy(projectionState: projectionState) {
+                if !queueEntryIds.isEmpty { source.queueEntryIds = queueEntryIds }
+                source.state = .accepted
+                source.attempted = false
+                source.unresolvedAttempts = 0
+                source.recoveryKind = nil
+                source.recoveryReason = nil
+                source.deliveryUncertain = false
+                // A read already out when this receipt landed never saw the
+                // record, so its absence there must not retire it.
+                source.acceptedAt = now()
+                snapshot.accepted.removeAll { $0.clientMutationId == clientMutationId }
+                snapshot.accepted.append(source)
+            } else {
+                snapshot.accepted.removeAll { $0.clientMutationId == clientMutationId }
+            }
+            snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
+            snapshot.recovery.removeAll { $0.clientMutationId == clientMutationId }
+            return true
+        }
+    }
+
+    /// Removes a record the hub has applied from every store that holds it.
+    /// Returns the record it settled, or nil when nothing held the id.
+    @discardableResult
+    public func settleApplied(_ clientMutationId: String) throws -> MutationRecord? {
+        try commit { snapshot in
+            let source =
+                snapshot.outbox.first { $0.clientMutationId == clientMutationId }
+                ?? snapshot.accepted.first { $0.clientMutationId == clientMutationId }
+                ?? snapshot.recovery.first { $0.clientMutationId == clientMutationId }
+            guard let source else { return nil }
+            Self.discardSupersededNoteRecovery(by: source, in: &snapshot)
+            snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
+            snapshot.accepted.removeAll { $0.clientMutationId == clientMutationId }
+            snapshot.recovery.removeAll { $0.clientMutationId == clientMutationId }
+            return source
+        }
+    }
+
+    /// A settled note supersedes the same target's earlier note recovery rows,
+    /// whatever their kind: a later save is the note editor's only retry.
+    private static func discardSupersededNoteRecovery(by source: MutationRecord, in snapshot: inout Snapshot) {
+        guard source.isHumanNote else { return }
+        snapshot.recovery.removeAll {
+            $0.isHumanNote && $0.targetRef == source.targetRef && $0.intentSequence < source.intentSequence
+        }
+    }
+
+    /// Moves an outbox row to recovery with the hub's reason, and whether the
+    /// refusal left its delivery uncertain.
+    @discardableResult
+    public func transferToRecovery(
+        _ clientMutationId: String,
+        kind: MutationRecoveryKind,
+        reason: String? = nil,
+        deliveryUncertain: Bool = false
+    ) throws -> MutationRecord? {
+        try commit { snapshot in
+            guard let index = snapshot.outbox.firstIndex(where: { $0.clientMutationId == clientMutationId }) else {
+                return nil
+            }
+            var record = snapshot.outbox.remove(at: index)
+            record.recoveryKind = kind
+            record.recoveryReason = reason
+            record.deliveryUncertain = deliveryUncertain
+            snapshot.recovery.removeAll { $0.clientMutationId == clientMutationId }
+            snapshot.recovery.append(record)
+            return record
+        }
+    }
+
+    /// Reopens the target's parked rows an authoritative read does not name.
+    /// Returns the reopened rows in sequence order.
+    @discardableResult
+    public func restoreProvenAbsent(_ targetRef: String, authoritativeIds: Set<String>) throws -> [MutationRecord] {
+        try commit { snapshot in
+            var restored: [MutationRecord] = []
+            for index in snapshot.outbox.indices
+            where snapshot.outbox[index].targetRef == targetRef && snapshot.outbox[index].state == .blockedUnknown
+                && !authoritativeIds.contains(snapshot.outbox[index].clientMutationId)
+            {
+                snapshot.outbox[index].state = .submitting
+                restored.append(snapshot.outbox[index])
+            }
+            return restored.sorted { $0.intentSequence < $1.intentSequence }
+        }
+    }
+
+    /// Retires accepted turn-verb copies a complete, authoritative read no
+    /// longer lists. The daemon stops listing a start or queue once its turn
+    /// is incorporated, so absence is proof. Only copies accepted no later
+    /// than `acceptedBefore` (the read's start) take part. Returns the
+    /// retired ids in sequence order.
+    @discardableResult
+    public func pruneUnlistedAccepted(
+        _ targetRef: String,
+        acceptedBefore: Date,
+        authoritativeIds: Set<String>
+    ) throws -> [String] {
+        try commit { snapshot in
+            let pruned = snapshot.accepted.filter { record in
+                guard record.targetRef == targetRef, record.payload.isPendingTurn,
+                    let acceptedAt = record.acceptedAt, acceptedAt <= acceptedBefore
+                else { return false }
+                return !authoritativeIds.contains(record.clientMutationId)
+            }
+            let ids = Set(pruned.map(\.clientMutationId))
+            snapshot.accepted.removeAll { ids.contains($0.clientMutationId) }
+            return pruned.sorted { $0.intentSequence < $1.intentSequence }.map(\.clientMutationId)
+        }
+    }
+
+    // MARK: The person's own decisions
+
+    /// Discards a recovery row on its target.
+    @discardableResult
+    public func discardRecovery(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        try commit { snapshot in
+            let before = snapshot.recovery.count
+            snapshot.recovery.removeAll { $0.clientMutationId == clientMutationId && $0.targetRef == targetRef }
+            return snapshot.recovery.count != before
+        }
+    }
+
+    /// Discards the person's own message that a Stop held or whose delivery
+    /// could not be confirmed. A submitting row is still owed to the hub and
+    /// is never discarded.
+    @discardableResult
+    public func discardUndelivered(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        try commit { snapshot in
+            let before = snapshot.outbox.count
+            snapshot.outbox.removeAll {
+                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
+                    && ($0.state == .blockedUnknown || $0.state == .canceled)
+            }
+            return snapshot.outbox.count != before
+        }
+    }
+
+    /// "Send now" on a message a Stop held: moves it to the back of its
+    /// target's line, so it never overtakes the interrupt, unless a Stop
+    /// landed after the press `barrier` captured.
+    @discardableResult
+    public func releaseCanceled(_ clientMutationId: String, targetRef: String, barrier: MutationStopBarrier) throws -> Bool {
+        try commit { snapshot in
+            guard let index = snapshot.outbox.firstIndex(where: { $0.clientMutationId == clientMutationId }),
+                snapshot.outbox[index].state == .canceled, snapshot.outbox[index].targetRef == targetRef
+            else { return false }
+            let counters = snapshot.targets[targetRef] ?? TargetCounters()
+            guard counters.stopEpoch <= barrier.stopEpoch else { return false }
+            snapshot.targets[targetRef, default: TargetCounters()].lastSequence += 1
+            snapshot.outbox[index].state = .submitting
+            snapshot.outbox[index].intentSequence = counters.lastSequence + 1
+            // The release re-authorizes the row past the Stop it was held by.
+            snapshot.outbox[index].stopEpochAtEnqueue = counters.stopEpoch
+            return true
+        }
+    }
+}

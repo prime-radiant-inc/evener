@@ -1,0 +1,192 @@
+import AppWireTypes
+import EvenerCore
+import EvenerDesign
+import SwiftUI
+
+/// Completion lives at the insertion point, including edits in the middle of a draft.
+struct CompletionStrip: View {
+    enum Target {
+        case session(SessionScope)
+        case launch(LaunchStore)
+    }
+
+    let target: Target
+    @Binding var selection: TextSelection?
+    let focused: Bool
+    @Binding var problem: ComposerProblem?
+    @State private var files: [FileSearchItem] = []
+    @State private var filesFailed = false
+    @Binding var command: SessionCommand?
+
+    @State private var launchCatalog: [CatalogSelection] = []
+    @State private var catalogFailed = false
+
+    private var text: String {
+        switch target {
+        case .session(let scope): scope.composer.draft.text
+        case .launch(let launch): launch.prompt
+        }
+    }
+
+    private var selections: [CatalogSelection] {
+        switch target {
+        case .session(let scope): scope.composer.draft.selections
+        case .launch(let launch): launch.selections
+        }
+    }
+
+    private var controls: [SessionCommand] {
+        guard case .session(let scope) = target else { return [] }
+        return SessionCommand.allCases.filter(scope.supports)
+    }
+
+    private var launchContext: [String]? {
+        guard case .launch(let launch) = target, token?.first == "/" else { return nil }
+        return [launch.source, launch.cwd, launch.harness, launch.accessMode?.rawValue ?? "",
+                launch.enabledPlugins == nil ? "default" : "explicit"] + (launch.enabledPlugins ?? [])
+    }
+
+    private func edit(_ text: String?, selection: CatalogSelection?) throws {
+        switch target {
+        case .session(let scope):
+            if let selection { try scope.composer.toggleSelection(selection, updatingText: text) }
+            else if let text { try scope.composer.setText(text) }
+        case .launch(let launch):
+            if let selection { launch.toggleSelection(selection, updatingText: text) }
+            else if let text { launch.setPrompt(text) }
+        }
+    }
+    private var caret: String.Index? {
+        guard focused else { return nil }
+        guard let selection else { return text.endIndex }
+        guard case .selection(let range) = selection.indices, range.isEmpty, range.lowerBound <= text.endIndex else { return nil }
+        return range.lowerBound
+    }
+
+    private var fileMention: FileMention? { caret.flatMap { FileMention.at($0, in: text) } }
+
+    private var tokenRange: Range<String.Index>? {
+        guard let caret else { return nil }
+        let start = text[..<caret].lastIndex(where: \.isWhitespace).map { text.index(after: $0) } ?? text.startIndex
+        guard start < caret, text[start] == "/" else { return nil }
+        let end = text[caret...].firstIndex(where: \.isWhitespace) ?? text.endIndex
+        return start..<end
+    }
+
+    private var token: String? { fileMention.map { "@" + $0.query } ?? tokenRange.map { String(text[$0]) } }
+    private var catalog: [CatalogSelection] {
+        guard case .session(let scope) = target else { return launchCatalog }
+        guard let model = scope.thread.model else { return [] }
+        return CatalogSelection.offered(
+            skills: model.capabilities.skillInput ? model.skills : [],
+            commands: model.capabilities.commandInput ? model.diagnostics?.commands ?? [] : [])
+    }
+
+    var body: some View {
+        if !selections.isEmpty {
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(selections, id: \.self) { item in
+                        Button {
+                            do { try edit(nil, selection: item) } catch { problem = .draftNotSaved }
+                        } label: {
+                            Label("/" + item.name, systemImage: "xmark.circle")
+                        }
+                        .accessibilityHint("Remove from this message")
+                        .accessibilityIdentifier("completion.selected." + item.name)
+                    }
+                }
+            }
+            .font(.caption).buttonStyle(.borderless).scrollIndicators(.hidden)
+        }
+        if let token {
+            ScrollView(.horizontal) {
+                HStack(spacing: 14) {
+                    if token.first == "/" {
+                        let query = String(token.dropFirst())
+                        ForEach(controls.filter { matches($0.rawValue, query) }) { action in
+                            Button {
+                                if replaceToken(with: "") { command = action }
+                            } label: {
+                                Label("/" + action.rawValue, systemImage: action.icon)
+                            }
+                        }
+                        ForEach(catalog.filter { matches($0.name, query) && !selections.contains($0) }, id: \.self) { item in
+                            Button {
+                                _ = replaceToken(with: "", item: item)
+                            } label: {
+                                Label("/" + item.name, systemImage: item.icon)
+                            }
+                            .accessibilityIdentifier("completion." + item.identifier)
+                        }
+                        if catalogFailed { Text("Command catalog unavailable").foregroundStyle(Theme.inkSecondary) }
+                    } else {
+                        ForEach(files, id: \.path) { item in
+                            Button {
+                                guard let mention = fileMention else { return }
+                                let insertion = mention.inserting(item, in: text)
+                                do {
+                                    try edit(insertion.text, selection: nil)
+                                    selection = TextSelection(insertionPoint: insertion.caret)
+                                } catch { problem = .draftNotSaved }
+                            } label: { Label(item.path, systemImage: item.kind == "dir" ? "folder" : "doc") }
+                            .accessibilityIdentifier("completion.file." + item.path)
+                        }
+                        if filesFailed { Text("File search unavailable").foregroundStyle(Theme.inkSecondary) }
+                    }
+                }
+            }
+            .font(.subheadline).buttonStyle(.borderless).scrollIndicators(.hidden)
+            .task(id: launchContext) {
+                guard case .launch(let launch) = target, launchContext != nil else { return }
+                launchCatalog = []
+                catalogFailed = false
+                do {
+                    let entries = try await launch.slashCatalog()
+                    if !Task.isCancelled { launchCatalog = entries }
+                } catch { if !Task.isCancelled { catalogFailed = true } }
+            }
+            .task(id: token) {
+                files = []
+                filesFailed = false
+                guard token.first == "@" else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                    let query = String(token.dropFirst())
+                    let matches: [FileSearchItem]
+                    switch target {
+                    case .session(let scope): matches = try await scope.fileMatches(query)
+                    case .launch(let launch): matches = try await launch.fileMatches(query)
+                    }
+                    if !Task.isCancelled { files = matches }
+                } catch { if !Task.isCancelled { filesFailed = true } }
+            }
+        }
+    }
+
+    private func matches(_ name: String, _ query: String) -> Bool {
+        query.isEmpty || name.localizedCaseInsensitiveContains(query)
+    }
+
+    @discardableResult
+    private func replaceToken(with replacement: String, item: CatalogSelection? = nil) -> Bool {
+        guard let range = tokenRange else { return false }
+        let offset = text.distance(from: text.startIndex, to: range.lowerBound) + replacement.count
+        let next = text.replacingCharacters(in: range, with: replacement)
+        do {
+            try edit(next, selection: item)
+            selection = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
+            return true
+        } catch { problem = .draftNotSaved; return false }
+    }
+}
+
+private extension CatalogSelection {
+    var icon: String { if case .skill = self { "sparkles" } else { "terminal" } }
+    var identifier: String {
+        switch self {
+        case .skill(let name): "skill." + name
+        case .command(let name): "command." + name
+        }
+    }
+}

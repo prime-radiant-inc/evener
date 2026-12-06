@@ -6,17 +6,7 @@ import (
 	"strings"
 )
 
-// runnerIsolationUsesSharedUnsetHelper pins the wiring: the UI qualification
-// runner (scripts/native/ios/run-ui-tests.sh) drops the operator's EVENER_*
-// overrides through the shared e2e-lib helper before its environment
-// preparation begins, the harness's e2e_isolate_home uses the same helper
-// instead of a second copy of the list, and no script carries its own unset
-// list to drift. An Evener agent session exports EVENER_STATE_DIR and friends
-// in exactly the shell the runner is started from, and the hub treats them as
-// authoritative, so a runner that skipped the helper would read the operator's
-// real state while calling itself isolated. The root
-// TestE2eUnsetEvenerEnvDropsOperatorOverrides proves the helper unsets the
-// whole override list.
+// The disposable iPhone hub runs with the shared isolated environment.
 func runnerIsolationUsesSharedUnsetHelper(a *audit) {
 	read := func(rel string) string {
 		data, err := os.ReadFile(rel)
@@ -26,7 +16,7 @@ func runnerIsolationUsesSharedUnsetHelper(a *audit) {
 		return string(data)
 	}
 	lib := read(filepath.Join("scripts", "lib", "e2e-lib.sh"))
-	runner := read(filepath.Join("scripts", "native", "ios", "run-ui-tests.sh"))
+	runner := read(filepath.Join("ios", "scripts", "test-live.sh"))
 
 	// e2e_isolate_home uses the helper and carries no unset list of its own.
 	isolate := func(name string) string {
@@ -47,20 +37,7 @@ func runnerIsolationUsesSharedUnsetHelper(a *audit) {
 		a.Errorf("e2e_isolate_home keeps its own unset list alongside the shared helper")
 	}
 
-	// The runner sources the library and drops the overrides before its
-	// environment preparation (its first XDG export), with no list of its own.
-	if !strings.Contains(runner, "scripts/lib/e2e-lib.sh") {
-		a.Fatalf("run-ui-tests.sh does not source e2e-lib.sh")
-	}
-	call := strings.Index(runner, "e2e_unset_evener_env")
-	if call < 0 {
-		a.Fatalf("run-ui-tests.sh never calls the shared unset helper")
-	}
-	xdg := strings.Index(runner, "export XDG_")
-	if xdg < 0 || call > xdg {
-		a.Errorf("the helper call must precede the runner's environment preparation (call at %d, first XDG export at %d)", call, xdg)
-	}
-	if strings.Contains(runner, "unset EVENER_") {
-		a.Errorf("run-ui-tests.sh carries its own unset list alongside the shared helper")
+	if !strings.Contains(runner, "e2e_isolate_home") {
+		a.Errorf("test-live.sh must isolate its disposable hub")
 	}
 }

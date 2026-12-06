@@ -1,0 +1,149 @@
+import EvenerCore
+import EvenerDesign
+import SwiftUI
+
+// The Board's words. The stores say what is so, as kinds, counts, instants
+// and spans; this file says it, the same way wherever it shows. Each has a
+// short form for the eye and a spoken one for VoiceOver, which reads "4m" as
+// four metres.
+
+enum BoardWords {
+    /// A span of time at a glance: "40s", "4m", "2h". Spoken: "4 minutes".
+    static func span(_ span: Duration, spoken: Bool = false) -> String {
+        span.formatted(
+            .units(allowed: [.hours, .minutes, .seconds], width: spoken ? .wide : .narrow, maximumUnitCount: 1))
+    }
+
+    /// How long ago `date` was, as of `now`: "now", "12m", "3h", "2d", then
+    /// the day itself. Spoken: "12 minutes ago".
+    static func age(of date: Date, now: Date, spoken: Bool = false) -> Text {
+        let elapsed = max(0, now.timeIntervalSince(date))
+        if elapsed < 60 {
+            return spoken
+                ? Text("just now", comment: "Spoken age of something under a minute old.")
+                : Text("now", comment: "Age of something under a minute old, as short as it can be said.")
+        }
+        if elapsed < 7 * 24 * 3600 {
+            let span = Duration.seconds(elapsed).formatted(
+                .units(allowed: [.days, .hours, .minutes], width: spoken ? .wide : .narrow, maximumUnitCount: 1))
+            return spoken
+                ? Text("\(span) ago", comment: "Spoken age. The placeholder is a span such as 12 minutes.")
+                : Text(verbatim: span)
+        }
+        return Text(date, format: spoken ? .dateTime.day().month(.wide) : .dateTime.day().month(.abbreviated))
+    }
+
+    /// The instant a usage limit lifts: the time, with the weekday when it is
+    /// not today.
+    static func instant(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date)
+            ? date.formatted(.dateTime.hour().minute())
+            : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
+}
+
+extension BoardReason {
+    /// What a working session is doing, in one line; nil when there is no
+    /// more to say than that it is working, which its mark already says.
+    func words(spoken: Bool = false) -> Text? {
+        switch self {
+        case .quotaWait(let resumesAt):
+            // True before the instant and after it: the wait holds until
+            // the session's daemon clears it.
+            Text(
+                "Waiting on a usage limit that lifts at \(BoardWords.instant(resumesAt))",
+                comment: "A working session's state line. The placeholder is a time, with a weekday when it is not today.")
+        case .runningSubagents(let count):
+            count == 1
+                ? Text("1 agent running", comment: "A working session's state line: one of its agents is running.")
+                : Text("\(count) agents running", comment: "A working session's state line. The placeholder is how many of its agents are running.")
+        case .stuck(let silence):
+            Text(
+                "No updates for \(BoardWords.span(silence, spoken: spoken)). It may be stuck.",
+                comment: "A working session's state line after a long silence. The placeholder is a span such as 12m.")
+        case .quiet(let silence):
+            Text(
+                "Quiet for \(BoardWords.span(silence, spoken: spoken))",
+                comment: "A working session's state line. The placeholder is a span such as 40s.")
+        case .intent(let intent), .jobIntent(let intent):
+            Text(verbatim: intent)
+        case .jobCommand(let command):
+            Text(
+                "Running \(Text(verbatim: command).font(.system(.subheadline, design: .monospaced)))",
+                comment: "A working session's state line. The placeholder is the shell command a job runs.")
+        case .working, .attention:
+            nil
+        }
+    }
+
+    /// A session quiet for so long that someone should look.
+    var asksForALook: Bool {
+        if case .stuck = self { true } else { false }
+    }
+}
+
+extension BoardRow {
+    /// The session's name, or what stands in for one it does not have yet.
+    var titleText: Text {
+        title.isEmpty
+            ? Text("Untitled session", comment: "Stands in for the name of a session that has none yet.")
+            : Text(verbatim: title)
+    }
+
+    /// When the session last finished a turn, else when it last changed.
+    var settledAt: Date? { turnEndedAt ?? updatedAt }
+
+    /// The line under the title, for a row in any state: what a working
+    /// session is doing, why a session needs the person, or the opening of
+    /// an idle session's last message. Nil when there is nothing to say.
+    func secondLine(spoken: Bool = false) -> Text? {
+        if summary.offline { return Text("Host offline") }
+        switch state {
+        case .working:
+            return reason?.words(spoken: spoken)
+        case .failed, .question, .approval, .awaitingAnswer, .warning, .restartNeeded:
+            guard let word = state.word, let signal = state.signal else { return needsYouReason }
+            return Text(
+                "\(word.fontWeight(.semibold).foregroundStyle(signal.ink))  \(needsYouReason)",
+                comment: "A row's second line for a session that needs the person: its state word, then why. Keep the order the sentence reads in.")
+        case .idle, .shutDown:
+            return lastMessageText
+        }
+    }
+
+    /// The opening of the agent's last message. It is Markdown, so its
+    /// inline marks (code, emphasis, links) are set rather than shown as
+    /// backticks and asterisks; text that does not parse shows as written.
+    var lastMessageText: Text? {
+        guard let lastMessage else { return nil }
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var attributed = try? AttributedString(markdown: lastMessage, options: options) else {
+            return Text(verbatim: lastMessage)
+        }
+        // A tap on the row opens the session, never a link inside it.
+        attributed.link = nil
+        return Text(attributed)
+    }
+
+    /// The whole row for VoiceOver, as one sentence-like label: the name,
+    /// then its state, then what the eye reads beside it.
+    func spokenLabel(now: Date, includeProject: Bool) -> Text {
+        var parts: [Text] = [titleText]
+        if summary.manager { parts.append(Text("Manager")) }
+        switch state {
+        case .working:
+            parts.append(Text("Working", comment: "Spoken state of a session whose agent is working."))
+            if let line = reason?.words(spoken: true) { parts.append(line) }
+        case .failed, .question, .approval, .awaitingAnswer, .warning, .restartNeeded:
+            if let word = state.word { parts.append(word) }
+            parts.append(needsYouReason)
+        case .idle, .shutDown:
+            if unseen { parts.append(Text("Unread", comment: "Spoken mark of a session with a reply the person has not seen.")) }
+            if summary.offline { parts.append(Text("Host offline")) }
+            if let lastMessageText { parts.append(lastMessageText) }
+            if let settledAt { parts.append(BoardWords.age(of: settledAt, now: now, spoken: true)) }
+        }
+        if includeProject, !project.isEmpty { parts.append(Text(verbatim: project)) }
+        return parts.dropFirst().reduce(parts[0]) { sentence, part in Text("\(sentence), \(part)") }
+    }
+}

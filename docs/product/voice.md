@@ -1,12 +1,10 @@
 # Voice conversations
 
-The native iOS app has a voice module that can bind voice to an existing live
-manager session. The app build excludes that module: `mobile-native/package.json`
-sets `expo.autolinking.ios.exclude` to `evener-voice`, so the installed app has
-no voice controls. The voice code, tests and resources stay in the tree, and
-removing the exclusion returns the module to the app. With the module built,
-voice is an additional input and presentation channel for that session. The
-manager keeps its normal tools, context, typed input and durable transcript.
+The standalone voice module can bind voice to an existing live manager session.
+The Swift iPhone app has no voice controls. The repository retains the voice
+module's code, tests and resources for standalone development. The module adds
+an input and presentation channel for a session. The manager keeps its tools,
+context, typed input and durable transcript.
 
 Voice makes that one session a persistent spoken chief of staff: the person
 asks what is happening, starts work through the manager's existing tools,
@@ -222,16 +220,10 @@ cleanup. Ordinary deletion works again when the blocking condition clears.
 
 ## Client and qualification boundaries
 
-Voice controls are native iOS controls owned by the voice module that the app
-build excludes, so the installed app shows no voice controls; browser and
-ordinary text input retain their existing owners. With the module built,
-persistent voice targets the phone, including listening while it is locked: the
-app ships the `audio` background mode (`mobile-native/app.config.js`), and
-locked-phone lifetime is a qualification gate, not a deferral. Browser-tab voice
-is not part of this scope. The module exposes Talk, Stop speaking and a local
-openWakeWord detector. Its default classifier is the custom **Hey Evener.** at
-threshold **0.99**, not pretrained Alexa; the app ships that default only when
-it builds the module. The model is integrated, not physically qualified.
+The voice module exposes Talk, Stop speaking and a local openWakeWord detector.
+Its default classifier is the custom **Hey Evener.** at threshold **0.99**.
+Listening on a locked phone requires the `audio` background mode and physical
+iPhone qualification.
 Attached presentation evidence supports references such as "the second one";
 model reference-resolution quality requires a separate live qualification.
 

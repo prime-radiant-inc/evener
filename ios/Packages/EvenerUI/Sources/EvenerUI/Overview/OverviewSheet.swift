@@ -1,0 +1,285 @@
+import AppWireTypes
+import EvenerCore
+import EvenerDesign
+import SwiftUI
+
+/// Session details and the conversations, logs, and evidence opened from them
+/// share one stack so Back returns to the collection that opened the item.
+struct OverviewSheet: View {
+    let scope: SessionScope
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        @Bindable var router = app.router
+        NavigationStack(path: $router.inspectorPath) {
+            OverviewPage(scope: scope, section: nil)
+                .navigationDestination(for: InspectorPage.self) { page in
+                    if let hub = app.hub {
+                        switch page {
+                        case let .task(ref, id):
+                            SessionScopeReader(hub: hub, ref: ref) { owner in
+                                TaskDetail(scope: owner, id: id)
+                                    .sessionMarkdownLinks(scope: owner)
+                            }
+                        case let .overview(ref, section):
+                            if ref == scope.ref {
+                                OverviewPage(scope: scope, section: section)
+                            } else {
+                                SessionScopeReader(hub: hub, ref: ref) { child in
+                                    OverviewPage(scope: child, section: section)
+                                }
+                            }
+                        case let .conversation(push):
+                            PushedView(hub: hub, push: push)
+                        }
+                    }
+                }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Theme.paper)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sheet.overview")
+    }
+}
+
+/// A visible directory reads the subtree summary. Only a visible collection
+/// keeps its rows live. Jobs and watches belong to this session; agents to its subtree.
+struct InspectorDemand: ViewModifier {
+    let scope: SessionScope
+    let section: OverviewSection?
+    @State private var observation: ActivityObservation?
+
+    func body(content: Content) -> some View {
+        let tasks = section == .tasks ? scope.tasks : nil
+        return content
+            .task(id: tasks.map(ObjectIdentifier.init)) {
+                guard !Task.isCancelled else { return }
+                observation?.release()
+                switch section {
+                case nil: observation = scope.delegates.observeSummary()
+                case .agents: observation = scope.delegates.observe(.delegates)
+                case .jobs: observation = scope.activity.observe(.jobs)
+                case .watches: observation = scope.activity.observe(.watches)
+                case .tasks: observation = tasks?.observe()
+                case .links, .notes, .about: observation = nil
+                }
+            }
+            .onDisappear {
+                observation?.release()
+                observation = nil
+            }
+    }
+}
+
+private struct OverviewPage: View {
+    let scope: SessionScope
+    let section: OverviewSection?
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        page
+            .modifier(InspectorDemand(scope: scope, section: section))
+            .id(InspectorPage.overview(ref: scope.ref, section: section))
+    }
+
+    @ViewBuilder private var page: some View {
+        if let section {
+            category(section)
+        } else {
+            PaperList(.flat) {
+                directoryGroup("Activity", sections: [.agents, .jobs, .watches, .tasks])
+                directoryGroup("Session", sections: [.links, .notes, .about])
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Session details")
+            .navigationSubtitle(Text(verbatim: scope.title))
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar { doneButton }
+            .task { await scope.notes.retryKeptNote() }
+        }
+    }
+
+    private func directoryGroup(_ title: LocalizedStringKey, sections: [OverviewSection]) -> some View {
+        Section {
+            ForEach(sections, id: \.self) { section in
+                NavigationLink(value: InspectorPage.overview(ref: scope.ref, section: section)) {
+                    HStack(spacing: 14) {
+                        Image(systemName: section.symbol)
+                            .font(.body)
+                            .frame(width: 24)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .accessibilityHidden(true)
+                        Text(section.title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                        Spacer(minLength: 6)
+                        if let count = directoryCount(for: section) {
+                            count
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(Theme.inkSecondary)
+                        }
+                    }
+                    .frame(minHeight: Metrics.minimumTarget)
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: Metrics.pageMargin, bottom: 0, trailing: Metrics.pageMargin))
+                .listRowSeparatorTint(Theme.hairline)
+                .accessibilityIdentifier("overview.directory.\(section.rawValue)")
+            }
+        } header: {
+            Text(title)
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkSecondary)
+                .textCase(nil)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private func directoryCount(for section: OverviewSection) -> Text? {
+        switch section {
+        case .agents: return activityCount(scope.delegates.summary?.delegates)
+        case .jobs: return activityCount(scope.activity.summary?.jobs)
+        case .watches: return activityCount(scope.activity.summary?.watches, showsRunning: false)
+        case .tasks: return scope.thread.model?.tasks.map { Text($0.total, format: .number) }
+        case .links: return scope.thread.model.map { Text($0.sessionUrls.count, format: .number) }
+        case .notes:
+            guard let model = scope.thread.model else { return nil }
+            let count = [scope.notes.text, model.agentNote].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+            return Text(count, format: .number)
+        case .about: return nil
+        }
+    }
+
+    private func activityCount(_ counts: SessionActivityCounts?, showsRunning: Bool = true) -> Text? {
+        guard let counts, counts.known else { return nil }
+        if showsRunning, counts.active > 0 {
+            return Text("\(counts.active) of \(counts.total) running")
+        }
+        return Text(counts.total, format: .number)
+    }
+
+    private func category(_ section: OverviewSection) -> some View {
+        PaperList(.flat) { rows(for: section) }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(Text(section.title))
+            .navigationSubtitle(Text(verbatim: scope.title))
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        ForEach(OverviewSection.allCases, id: \.self) { destination in
+                            Button {
+                                guard section != destination, let current = app.router.inspectorPath.indices.last else { return }
+                                app.router.inspectorPath[current] = .overview(ref: scope.ref, section: destination)
+                            } label: {
+                                Label {
+                                    Text(destination.title)
+                                } icon: {
+                                    Image(systemName: destination == section ? "checkmark" : destination.symbol)
+                                }
+                            }
+                            .accessibilityIdentifier("overview.jump.\(destination.rawValue)")
+                        }
+                    } label: {
+                        Label("Switch section", systemImage: "list.bullet")
+                    }
+                    .accessibilityIdentifier("overview.sections")
+                }
+                doneButton
+            }
+    }
+
+    @ToolbarContentBuilder private var doneButton: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button { app.router.dismissSheet() } label: { Label("Done", systemImage: "checkmark") }
+                .accessibilityIdentifier("sheet.overview.done")
+        }
+    }
+
+    @ViewBuilder private func rows(for section: OverviewSection) -> some View {
+        switch section {
+        case .agents:
+            if let id = app.router.unresolvedAgentID {
+                Text("The hub couldn’t identify a transcript for \(id).")
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .accessibilityIdentifier("overview.agent.unavailable")
+            }
+            OverviewAgents(store: scope.delegates, canStop: scope.thread.model?.capabilities.stopSubagent == true) { ref in
+                app.router.push(.delegate(ref: ref))
+            }
+            collectionStatus(scope.delegates.delegates, empty: "No agents")
+        case .jobs:
+            OverviewJobs(store: scope.activity) { row in
+                app.router.push(.jobLog(ownerRef: row.ownerRef, jobId: row.job.jobId))
+            }
+            collectionStatus(scope.activity.jobs, empty: "No jobs")
+        case .watches:
+            OverviewWatches(scope: scope)
+            collectionStatus(scope.activity.watches, empty: "No watches")
+        case .tasks:
+            if let store = scope.tasks {
+                if store.failure != nil || store.unsupported {
+                    message("Tasks unavailable").accessibilityIdentifier("overview.tasks.unavailable")
+                } else if let tasks = store.tasks {
+                    if tasks.isEmpty { message("No tasks") }
+                } else { loading }
+                if let tasks = store.tasks, !tasks.isEmpty { OverviewTasks(scope: scope, tasks: tasks) }
+            } else { threadStatus }
+        case .links:
+            if let model = scope.thread.model {
+                if model.sessionUrls.isEmpty { message("No saved links") }
+                else {
+                    OverviewLinks(notes: scope.notes, links: model.sessionUrls, writable: model.capabilities.sharedNotes)
+                        .sessionMarkdownLinks(scope: scope)
+                }
+            } else { threadStatus }
+        case .notes:
+            if let model = scope.thread.model {
+                OverviewNotes(notes: scope.notes, agentNote: model.agentNote, writable: model.capabilities.sharedNotes)
+                    .sessionMarkdownLinks(scope: scope)
+                    .task { await scope.notes.retryKeptNote() }
+            } else { threadStatus }
+        case .about:
+            if let model = scope.thread.model {
+                OverviewAbout(model: model, scope: scope, host: host)
+            } else { threadStatus }
+        }
+    }
+
+    @ViewBuilder private func collectionStatus<Row>(_ collection: ActivityCollection<Row>, empty: LocalizedStringKey) -> some View {
+        if collection.read.failure != nil || collection.read.unavailable || !collection.issues.isEmpty {
+            if collection.rows.isEmpty { message("Activity unavailable") }
+            else { message("Some activity is unavailable") }
+        } else if collection.rows.isEmpty && !collection.hasMore {
+            if collection.complete { message(empty) } else { loading }
+        }
+    }
+
+    @ViewBuilder private var threadStatus: some View {
+        if scope.thread.readFailure == nil {
+            loading
+        } else {
+            message("Session details unavailable")
+        }
+    }
+
+    private func message(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .textStyle(.supporting)
+            .foregroundStyle(Theme.inkSecondary)
+            .inspectorRowPadding()
+            .listRowSeparator(.hidden)
+    }
+
+    private var loading: some View {
+        ProgressView("Loading…")
+            .frame(maxWidth: .infinity)
+            .listRowSeparator(.hidden)
+    }
+
+    private var host: String? {
+        guard let hostId = scope.boardRow?.hostId else { return nil }
+        return LaunchHost.isLocal(hostId) ? app.hubName : hostId
+    }
+}
