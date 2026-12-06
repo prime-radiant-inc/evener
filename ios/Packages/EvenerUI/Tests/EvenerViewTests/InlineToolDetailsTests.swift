@@ -42,11 +42,29 @@ struct InlineToolDetailsTests {
         var item = ItemModel(id: "write", turnId: "turn", type: "commandExecution")
         item.toolName = "write_file"
         item.argumentsJSON = #"{"file_path":"Fixtures/example.json","content":"{\"answer\":[3,1]}\n"}"#
+        item.output = "Wrote Fixtures/example.json."
         let started = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: false)
         #expect(started.submittedSource == nil)
         #expect(started.arguments == nil)
         let finished = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
         #expect(finished.submittedSource == source)
         #expect(finished.result.isEmpty)
+    }
+
+    @Test func aFileEditPreviewsTheChangedLinesOrTheDiagnostic() {
+        var item = ItemModel(id: "edit", turnId: "turn", type: "commandExecution")
+        item.toolName = "edit_file"
+        item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"before","new_string":"after"}]}"#
+        item.output = "Applied 1 edit to example.json."
+        let finished = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        #expect(finished.changes == "-before\n+after")
+        #expect(finished.result.isEmpty)
+
+        item.output = nil
+        item.error = "The file changed before this edit."
+        let failed = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: false)
+        #expect(failed.changes == nil)
+        #expect(failed.isError)
+        #expect(!failed.result.isEmpty)
     }
 }

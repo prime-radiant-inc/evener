@@ -1,6 +1,7 @@
 import AppWireTypes
 import EvenerCore
 import EvenerDesign
+import EvenerMarkdown
 import SwiftUI
 
 /// The first part of an expanded call. Its row opens the complete evidence.
@@ -11,7 +12,7 @@ struct InlineToolPreview: View {
     var body: some View {
         let details = InlineToolDetails(activity.item, summary: activity.summary,
                                         intent: activity.intent, completed: activity.state == .completed, scope: scope)
-        let needsResultLabel = details.arguments != nil || details.submittedSource != nil
+        let needsResultLabel = details.arguments != nil || details.submittedSource != nil || details.changes != nil
         if let input = details.arguments {
             ToolPreviewSection(title: Text("Arguments"), identifier: "transcript.toolInput") {
                 ToolValueContent(value: input, compact: true)
@@ -26,6 +27,11 @@ struct InlineToolPreview: View {
                 }
             }
         }
+        if let changes = details.changes {
+            ToolPreviewSection(title: Text("Changes"), identifier: "transcript.toolChanges") {
+                ToolResultContent(parts: [.literal(changes)], compact: true, scope: scope)
+            }
+        }
         if !details.result.isEmpty {
             ToolPreviewSection(title: details.isError ? Text("Error") : (needsResultLabel ? Text("Output") : nil), identifier: "transcript.toolOutput") {
                 ToolResultContent(parts: details.result, compact: true,
@@ -38,19 +44,51 @@ struct InlineToolPreview: View {
 struct InlineToolDetails {
     let arguments: JSONValue?
     let submittedSource: String?
+    let changes: String?
     let result: [ToolPayload.Part]
     let isError: Bool
 
     @MainActor init(_ item: ItemModel, summary: ToolSummary?, intent: String?, completed: Bool, scope: SessionScope? = nil) {
         let payload = ToolPayload(item)
         arguments = Self.extraInput(payload.input, summary: summary, intent: intent)
-        submittedSource = completed && item.toolName == "write_file" ? payload.input?["content"]?.stringValue : nil
-        if let scope, item.toolName == "job_list" {
+        let evidence: ToolEvidence?
+        switch item.toolName {
+        case "write_file", "edit_file", "apply_patch":
+            evidence = completed && !payload.isError ? ToolEvidence(item) : nil
+        default:
+            evidence = nil
+        }
+        switch evidence {
+        case .written(_, let source):
+            submittedSource = source
+            changes = nil
+        case .edit(_, let diff, _):
+            submittedSource = nil
+            changes = Self.changedText(diff, keepsPaths: false)
+        case .patch(_, let diff, _):
+            submittedSource = nil
+            changes = Self.changedText(diff, keepsPaths: true)
+        default:
+            submittedSource = nil
+            changes = nil
+        }
+        if submittedSource != nil || changes != nil {
+            result = []
+        } else if let scope, item.toolName == "job_list" {
             result = payload.resultsFollowingAgentRows(in: scope, item: item)
         } else {
             result = Self.parts(payload, item: item, summary: summary)
         }
         isError = payload.isError
+    }
+
+    private static func changedText(_ diff: UnifiedDiff, keepsPaths: Bool) -> String? {
+        let lines = diff.lines.filter { line in
+            line.kind == .added || line.kind == .removed
+                || (keepsPaths && line.kind == .fileHeader && line.text != "*** Begin Patch" && line.text != "*** End Patch")
+        }
+        guard lines.contains(where: { $0.kind == .added || $0.kind == .removed }) else { return nil }
+        return UnifiedDiff(lines: lines).patchText
     }
 
     /// File operations, searches and shell commands already name their

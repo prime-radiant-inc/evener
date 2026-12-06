@@ -61,6 +61,7 @@ struct StepLine: View, Equatable {
             // A command with no authored intent can speak for itself. The
             // terminal symbol supplies the context on the compact row.
             let commandTitle: String? = if case .shell = activity.summary, activity.intent == nil { target } else { nil }
+            let linksFile = file != nil && agents.isEmpty
             let label = MachineryLine(
                 title: commandTitle.map { Text(verbatim: $0).monospaced() } ?? Text(verbatim: words.intent),
                 symbol: words.symbol,
@@ -68,7 +69,7 @@ struct StepLine: View, Equatable {
                 titleLineLimit: commandTitle == nil ? nil : 2
             ) {
                 StepTarget(
-                    target: commandTitle == nil ? target : nil, exitCode: activity.exitCode, failed: failed)
+                    target: commandTitle == nil && !linksFile ? target : nil, exitCode: activity.exitCode, failed: failed)
             }
             if activity.toolName == "job_list", !agents.isEmpty {
                 Button(action: openEvidence) { label }
@@ -83,7 +84,7 @@ struct StepLine: View, Equatable {
                     .accessibilityIdentifier("transcript.agent.\(agent.id)")
                     .contextMenu { evidenceAction }
             } else {
-                HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 0) {
                     Button(action: openEvidence) { label }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .combine)
@@ -91,12 +92,17 @@ struct StepLine: View, Equatable {
                         .accessibilityIdentifier("transcript.step")
                     if let file {
                         Button { openFile(file) } label: {
-                            Label("Open \(file.name)", systemImage: "folder")
-                                .labelStyle(.iconOnly)
-                                .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                            Text(verbatim: target ?? file.name)
+                                .underline()
+                                .textStyle(.code)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: Metrics.minimumTarget, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.accentInk)
+                        .accessibilityHint(Text("Opens the current working file"))
                         .accessibilityIdentifier("transcript.step.file." + file.name)
                     }
                 }

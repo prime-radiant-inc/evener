@@ -180,6 +180,10 @@ draft. For a full block, choose **Quote in reply** directly from the message men
 Notes, link changes and compaction requests have native evidence views showing
 the recorded text, additional arguments and diagnostics.
 
+Expanded tool steps show changed lines for edits, submitted source for writes,
+and recorded diagnostics for failures. Tap the tool title for its complete
+recorded evidence. A linked file path opens the current working file.
+
 Three or more consecutive tool calls in a settled run share a summary.
 Show and Hide expand the summary in place. Tool titles, targets and previews
 start at the conversation margin. Tap a colored tool title to open its details. Failed calls stay visible when the run
@@ -379,6 +383,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
 | `transcript.step`, `transcript.fold`, `transcript.opened` | A tool call's line; the line a long run folds to; the text a thought or a notice opens to |
+| `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
 | `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
 | `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
