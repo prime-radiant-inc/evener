@@ -220,7 +220,7 @@ struct EvidenceSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             title
-                .textStyle(.state)
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.inkSecondary)
                 .accessibilityAddTraits(.isHeader)
             content
@@ -265,14 +265,10 @@ private struct CommandEvidenceView: View {
     var body: some View {
         if command.output.text.isEmpty {
             if !running {
-                EvidenceNote(noOutput)
+                EvidenceNote(Text("No output"))
             }
         } else {
-            CommandOutputView(
-                TerminalOutput(parsing: command.output.text),
-                exitStatus: running ? nil : command.exitCode,
-                surface: .plain
-            )
+            CommandOutputView(TerminalOutput(parsing: command.output.text), surface: .plain, title: "Output")
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.output")
         }
@@ -281,14 +277,6 @@ private struct CommandEvidenceView: View {
         }
         if command.output.stillRunning {
             EvidenceNote(Text("The command kept running as a background job", comment: "Evidence: the command outlived the call and became a background job."))
-        }
-    }
-
-    private var noOutput: Text {
-        if let code = command.exitCode {
-            Text("No output · exit \(code)", comment: "Evidence: a command printed nothing. The variable is its exit status.")
-        } else {
-            Text("No output", comment: "Evidence: a command printed nothing.")
         }
     }
 }
@@ -317,7 +305,7 @@ private struct SearchEvidenceView: View {
             EvidenceSection(Text("Results")) { ToolProse(source: search.lines.joined(separator: "\n"), compact: false) }
                 .accessibilityIdentifier("evidence.output")
         } else {
-            CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")))
+            CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")), surface: .plain, title: "Results")
                 .accessibilityIdentifier("evidence.output")
         }
     }

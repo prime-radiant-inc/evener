@@ -41,7 +41,7 @@ final class EvidenceTests: EvenerUITestCase {
     /// Opens the long session's first call of `kind` and waits for its page.
     private func openEvidence(_ kind: String, in session: String = "long") {
         launch("-demo", "-session", session, "-push", "evidence:\(kind)")
-        waitFor("evidence.kind")
+        waitFor("evidence")
     }
 
     func testAnEditShowsItsDiff() {
@@ -185,12 +185,13 @@ final class EvidenceTests: EvenerUITestCase {
         shot("native-note-table")
     }
 
-    func testAFailedCommandSaysSoAboveEverythingElse() {
+    func testAFailedCommandShowsItsStatusBetweenCommandAndOutput() {
         openEvidence("failed")
+        let command = waitFor("evidence.subject")
         let state = waitFor("evidence.state")
-        let heading = waitFor("evidence.kind")
-        XCTAssertLessThan(state.frame.minY, heading.frame.minY)
-        waitFor("evidence.output")
+        let output = waitFor("evidence.output")
+        XCTAssertLessThan(command.frame.minY, state.frame.minY)
+        XCTAssertLessThan(state.frame.minY, output.frame.minY)
         shot("evidence-command-failed")
     }
 

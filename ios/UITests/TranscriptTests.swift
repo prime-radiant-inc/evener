@@ -262,7 +262,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript.jumpToLatest")
         let passage = readingRow().label
         step.tap()
-        waitFor("evidence.kind")
+        waitFor("evidence")
         tap("BackButton")
         waitFor("transcript.jumpToLatest")
         waitUntil("the parent passage is visible again") { self.row(reading: passage) != nil }

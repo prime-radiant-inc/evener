@@ -102,7 +102,7 @@ private struct EvidencePage: View, Equatable {
         let files: [DiffFile] = if case .patch(_, let diff, _) = evidence { diff.files } else { [] }
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     EvidenceHeader(activity: activity, evidence: evidence, summary: summary)
                     let agents = scope.inlineAgents(for: activity.item)
                     if !agents.isEmpty {
@@ -180,30 +180,13 @@ private struct PatchFileMenu: View {
 
 // MARK: Header
 
-/// The top of the page: the call's state when it is not a plain success,
-/// what the agent said it was doing, what it acted on, and the facts.
+/// The exact input, followed by the agent's context and the call's outcome.
 private struct EvidenceHeader: View {
     let activity: Activity
     let evidence: ToolEvidence
     let summary: ToolSummary
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let state {
-                EvidenceState(signal: state.signal, word: state.word)
-            }
-            Group {
-                if let intent = activity.intent {
-                    Text(verbatim: intent)
-                } else {
-                    summary.evidenceTitle
-                }
-            }
-            .textStyle(.sectionTitle)
-            .foregroundStyle(Theme.ink)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityAddTraits(.isHeader)
-            // The heading says what kind of thing the call did.
-            .accessibilityIdentifier("evidence.kind")
             if let subject = evidence.subject {
                 if case .command = evidence {
                     CodeText(subject)
@@ -218,7 +201,7 @@ private struct EvidenceHeader: View {
                 } else {
                     Text(verbatim: subject)
                         .textStyle(.code)
-                        .foregroundStyle(Theme.inkSecondary)
+                        .foregroundStyle(Theme.ink)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .contextMenu {
@@ -226,6 +209,17 @@ private struct EvidenceHeader: View {
                         }
                         .accessibilityIdentifier("evidence.subject")
                 }
+            }
+            if let intent = activity.intent?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !intent.isEmpty, intent != evidence.subject {
+                Text(verbatim: intent)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("evidence.intent")
+            }
+            if let state {
+                EvidenceState(signal: state.signal, word: state.word)
             }
             if let facts {
                 Text(verbatim: facts)
@@ -252,7 +246,7 @@ private struct EvidenceHeader: View {
                 return (.failed, Text("Exited with status \(code)", comment: "Evidence state: the command failed. The variable is its exit status."))
             }
         }
-        if activity.state == .failed {
+        if activity.state == .failed, activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
             return (.failed, Text("Failed", comment: "Evidence state: the tool call failed."))
         }
         return nil
@@ -263,9 +257,6 @@ private struct EvidenceHeader: View {
     private var facts: String? {
         var facts: [String] = []
         switch summary {
-        case .applyPatch(let files, let diff):
-            facts.append(Self.inflected(AttributedString(localized: "^[\(files.count) file](inflect: true)", comment: "Number of files in a patch.")))
-            facts.append("+\(diff.added)  −\(diff.removed)")
         case .readFile(_, let lines?):
             facts.append(String(localized: "Lines \(lines.first)–\(lines.last)", comment: "Evidence fact: the line range a file read returned."))
         case .grep(_, _, _, let hits?), .glob(_, let hits?):
@@ -279,8 +270,12 @@ private struct EvidenceHeader: View {
         default:
             break
         }
+        if case .command(let command) = evidence, activity.state != .running,
+           let code = command.exitCode, code == 0 || command.output.timedOut {
+            facts.append(String(localized: "Exit \(code)", comment: "Evidence fact: a shell command's exit code."))
+        }
         if let duration = activity.duration, duration >= 0 {
-            facts.append(String(localized: "Took \(elapsed(duration))", comment: "Evidence fact: how long the tool call took."))
+            facts.append(elapsed(duration))
         }
         return facts.isEmpty ? nil : facts.joined(separator: " · ")
     }
@@ -334,17 +329,13 @@ private struct EvidenceError: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                FirstLineMark(signal: .failed)
-                Text("The tool returned an error", comment: "Heading over the error a failed tool call returned.")
-                    .textStyle(.state)
-                    .foregroundStyle(Signal.failed.ink)
-            }
+            Text("Error", comment: "Heading over the error a tool call returned.")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Signal.failed.ink)
+                .accessibilityAddTraits(.isHeader)
             ToolResultContent(parts: parts, scope: scope)
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Signal.failed.tint, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contextMenu {
             CopyMenuItem(LocalizedStringResource("Copy error", comment: "Menu item: copies a tool call's error."), text: text)
         }

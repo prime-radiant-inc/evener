@@ -107,7 +107,7 @@ final class ShellTests: EvenerUITestCase {
 
     func testAToolCallsEvidenceIsPushed() {
         launch("-demo", "-session", "long", "-push", "evidence")
-        waitFor("evidence.kind")
+        waitFor("evidence")
         shot("shell-push-evidence")
     }
 

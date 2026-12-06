@@ -224,8 +224,10 @@ the conversation and navigate between occurrences in one tool result.
 Swift renders tool evidence from the recorded input, result and structured
 state. It lays out code, diffs, messages and fields at reading width. Agent
 reports preview the opening Markdown blocks. Shell commands show in full with
-Bash syntax coloring above their terminal output. Agent navigation resolves a producer-local child
-reference against the owning session’s host.
+Bash syntax coloring above their wrapped terminal output. Evidence presents
+the failed or running state once, alongside the recorded input and result.
+Agent navigation resolves a producer-local child reference against the
+owning session’s host.
 Appearance, text size, code size and spacing are device preferences shared
 across hubs and screens. The hub owns separate mobile and desktop transcript
 defaults and shared keyboard bindings. The phone can override its reading
