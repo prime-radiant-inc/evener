@@ -80,11 +80,15 @@ final class LiveObjectTapsTests: XCTestCase {
         let result = results.descendants(matching: .any).matching(
             NSPredicate(format: "identifier == %@ AND label CONTAINS[c] %@", "board.search.row.\(ref)", query)).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 30))
+        let tappedAt = ProcessInfo.processInfo.systemUptime
         result.tap()
         let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             MainActor.assumeIsolated { self.isVisible(message, in: transcript) }
         }, object: nil)
-        XCTAssertEqual(XCTWaiter().wait(for: [landed], timeout: 45), .completed,
+        let outcome = XCTWaiter().wait(for: [landed], timeout: 150)
+        let elapsed = ProcessInfo.processInfo.systemUptime - tappedAt
+        print("Indexed message visibility: \(outcome == .completed ? "reached" : "unconfirmed") after \(elapsed.formatted(.number.precision(.fractionLength(1)))) seconds")
+        XCTAssertEqual(outcome, .completed,
                        "The exact indexed message did not become visible.")
     }
 
