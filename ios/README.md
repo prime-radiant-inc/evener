@@ -184,12 +184,21 @@ Expanded tool steps show changed lines for edits, submitted source for writes,
 and recorded diagnostics for failures. Tap the tool title for its complete
 recorded evidence. A linked file path opens the current working file.
 
+In a conversation draft, choose a skill or command from slash completion to
+insert it as an inline pill. Its slash reference stays in the draft text and
+travels with the structured selection when sent. Backspace removes the pill
+in one step. File mentions and staged attachment markers are highlighted
+inline and retain their editable text. The completion list scrolls vertically.
+
 Three or more consecutive tool calls in a settled run share a summary.
 Show and Hide expand the summary in place. Tool titles, targets and previews
-start at the conversation margin. Tap a colored tool title to open its details. Failed calls stay visible when the run
-is collapsed. Full verbosity opens the run and shows short previews inline.
-Tap an individual call to read its complete input and result, or the folder
-button on a file operation to open the current file.
+start at the conversation margin. Failed calls stay visible when the run is
+collapsed. Full verbosity opens the run and shows short previews inline.
+
+A recorded job list preserves the order and status returned by the tool.
+Tap a shell job to read its log or an agent to read its transcript. Watch
+previews show the recorded condition and note. A progress notification
+describes an update, while an output-match notification names the match.
 
 Tap a task to read its dependencies, prompt and progress notes, or a watch
 to see its recipient, schedule and recent deliveries. A live delegate opens

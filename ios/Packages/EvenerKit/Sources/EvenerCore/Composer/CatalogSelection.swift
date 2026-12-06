@@ -11,6 +11,39 @@ public enum CatalogSelection: Codable, Hashable, Sendable {
         }
     }
 
+    /// Exact slash references in text order. A catalog selection activates
+    /// once, even when the draft repeats its visible reference.
+    public static func references(in text: String, selections: [Self]) -> [(selection: Self, range: Range<String.Index>)] {
+        let candidates = selections.sorted { $0.name.count > $1.name.count }
+        guard !candidates.isEmpty else { return [] }
+        return text.indices.compactMap { start in
+            guard text[start] == "/", start == text.startIndex || !continuesReference(text[text.index(before: start)]) else { return nil }
+            let nameStart = text.index(after: start)
+            for candidate in candidates where !candidate.name.isEmpty && text[nameStart...].hasPrefix(candidate.name) {
+                let end = text.index(nameStart, offsetBy: candidate.name.count)
+                if end == text.endIndex || !continuesReference(text[end]) {
+                    return (candidate, start..<end)
+                }
+                let following = text.index(after: end)
+                if ".:".contains(text[end]), following == text.endIndex || !continuesReference(text[following]) {
+                    return (candidate, start..<end)
+                }
+            }
+            return nil
+        }
+    }
+
+    private static func continuesReference(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || "_./:-".contains(character)
+    }
+
+    var mentionKind: String {
+        switch self {
+        case .skill: "skill"
+        case .command: "command"
+        }
+    }
+
     public static func offered(skills: [EvenerSkillInfo], commands: [CommandDescriptor]) -> [Self] {
         var offered = skills.filter { $0.available && $0.userInvocable }.map { Self.skill($0.name) }
         offered += commands.map { command in
@@ -22,9 +55,7 @@ public enum CatalogSelection: Codable, Hashable, Sendable {
     }
 
     static func inputs(_ selections: [Self]) -> [InputItem] {
-        let skills = selections.compactMap { if case .skill(let name) = $0 { name } else { nil as String? } }
-        let commands = selections.compactMap { if case .command(let name) = $0 { name } else { nil as String? } }
-        return ComposerInput.build(text: "", skillNames: skills, commandNames: commands)
+        ComposerInput.build(text: "", catalog: selections)
     }
 
     static func from(_ item: InputItem) -> Self? {

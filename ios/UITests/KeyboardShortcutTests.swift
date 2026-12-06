@@ -1,6 +1,22 @@
 import XCTest
 
 final class KeyboardShortcutTests: EvenerUITestCase {
+    func testASelectedSkillStaysInlineAndCanBeDeletedAsOnePiece() {
+        launch("-demo", "idle", "-session", "working")
+        let draft = waitFor("dock.field")
+        draft.tap()
+        draft.typeText("Try /test")
+        tap("completion.skill.test-plan")
+        waitUntil("the selected skill is part of the draft text") {
+            draft.value as? String == "Try /test-plan "
+        }
+        XCTAssertFalse(element("completion.selected.test-plan").exists)
+        draft.typeText(XCUIKeyboardKey.delete.rawValue + XCUIKeyboardKey.delete.rawValue)
+        waitUntil("deleting the skill preserves the surrounding text") {
+            draft.value as? String == "Try "
+        }
+    }
+
     func testRebindingFindFromSettingsChangesTheHardwareShortcutWhileEditing() {
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         tap("settings.keyboard")

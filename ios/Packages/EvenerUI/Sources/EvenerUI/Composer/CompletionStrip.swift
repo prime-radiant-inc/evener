@@ -20,6 +20,8 @@ struct CompletionStrip: View {
 
     @State private var launchCatalog: [CatalogSelection] = []
     @State private var catalogFailed = false
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var text: String {
         switch target {
@@ -83,10 +85,12 @@ struct CompletionStrip: View {
     }
 
     var body: some View {
-        if !selections.isEmpty {
+        let inline = Set(CatalogSelection.references(in: text, selections: selections).map(\.selection))
+        let separate = selections.filter { !inline.contains($0) }
+        if !separate.isEmpty {
             ScrollView(.horizontal) {
                 HStack {
-                    ForEach(selections, id: \.self) { item in
+                    ForEach(separate, id: \.self) { item in
                         Button {
                             do { try edit(nil, selection: item) } catch { problem = .draftNotSaved }
                         } label: {
@@ -100,26 +104,36 @@ struct CompletionStrip: View {
             .font(.caption).buttonStyle(.borderless).scrollIndicators(.hidden)
         }
         if let token {
-            ScrollView(.horizontal) {
-                HStack(spacing: 14) {
+            let query = String(token.dropFirst())
+            let commands = controls.filter { matches($0.rawValue, query) }
+            let offered = catalog.filter { item in
+                matches(item.name, query) && !selections.contains(where: { $0.name == item.name })
+            }
+            let rows = token.first == "/" ? commands.count + offered.count + (catalogFailed ? 1 : 0) : files.count + (filesFailed ? 1 : 0)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if token.first == "/" {
-                        let query = String(token.dropFirst())
-                        ForEach(controls.filter { matches($0.rawValue, query) }) { action in
+                        ForEach(commands) { action in
                             Button {
                                 if replaceToken(with: "") { command = action }
                             } label: {
-                                Label("/" + action.rawValue, systemImage: action.icon)
+                                row(Label("/" + action.rawValue, systemImage: action.icon))
                             }
                         }
-                        ForEach(catalog.filter { matches($0.name, query) && !selections.contains($0) }, id: \.self) { item in
+                        ForEach(offered, id: \.self) { item in
                             Button {
-                                _ = replaceToken(with: "", item: item)
+                                let replacement: String
+                                switch target {
+                                case .session: replacement = "/" + item.name + (tokenRange?.upperBound == text.endIndex ? " " : "")
+                                case .launch: replacement = ""
+                                }
+                                _ = replaceToken(with: replacement, item: item)
                             } label: {
-                                Label("/" + item.name, systemImage: item.icon)
+                                row(Label("/" + item.name, systemImage: item.icon))
                             }
                             .accessibilityIdentifier("completion." + item.identifier)
                         }
-                        if catalogFailed { Text("Command catalog unavailable").foregroundStyle(Theme.inkSecondary) }
+                        if catalogFailed { row(Text("Command catalog unavailable").foregroundStyle(Theme.inkSecondary)) }
                     } else {
                         ForEach(files, id: \.path) { item in
                             Button {
@@ -129,14 +143,17 @@ struct CompletionStrip: View {
                                     try edit(insertion.text, selection: nil)
                                     selection = TextSelection(insertionPoint: insertion.caret)
                                 } catch { problem = .draftNotSaved }
-                            } label: { Label(item.path, systemImage: item.kind == "dir" ? "folder" : "doc") }
+                            } label: { row(Label(item.path, systemImage: item.kind == "dir" ? "folder" : "doc")) }
                             .accessibilityIdentifier("completion.file." + item.path)
                         }
-                        if filesFailed { Text("File search unavailable").foregroundStyle(Theme.inkSecondary) }
+                        if filesFailed { row(Text("File search unavailable").foregroundStyle(Theme.inkSecondary)) }
                     }
                 }
             }
-            .font(.subheadline).buttonStyle(.borderless).scrollIndicators(.hidden)
+            .frame(height: min(CGFloat(rows) * rowHeight, verticalSizeClass == .compact ? 110 : 220))
+            .font(.subheadline)
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("completion.results")
             .task(id: launchContext) {
                 guard case .launch(let launch) = target, launchContext != nil else { return }
                 launchCatalog = []
@@ -162,6 +179,11 @@ struct CompletionStrip: View {
                 } catch { if !Task.isCancelled { filesFailed = true } }
             }
         }
+    }
+
+    private func row(_ content: some View) -> some View {
+        content.frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
     }
 
     private func matches(_ name: String, _ query: String) -> Bool {

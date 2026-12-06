@@ -136,6 +136,33 @@ struct ComposerStoreTests {
         #expect(reopened.draft.selections.isEmpty)
     }
 
+    @Test func inlineCommandsRetainTextAndEditingOffsetsOnSend() throws {
+        source.thread?.capabilities.commandInput = true
+        let (composer, _) = try makeComposer()
+        let command = CatalogSelection.command("team:status")
+        try composer.toggleSelection(command, updatingText: "🧪 /team:status /team:status")
+        try composer.setText("🧪 ready /team:status")
+        let (reopened, _) = try makeComposer()
+        #expect(reopened.draft.selections == [command])
+        let record = try reopened.send()
+        #expect(record.displayInput?.first?.text == "🧪 ready /team:status")
+        #expect(record.displayInput?.first?.mentions == [InputMention(kind: "command", name: "team:status", offset: 9)])
+        #expect(record.displayInput?.filter { $0.type == "command" }.map(\.name) == ["team:status"])
+    }
+
+    @Test func editingTheLastCompleteReferenceRemovesItsSelection() throws {
+        let (composer, _) = try makeComposer()
+        let skill = CatalogSelection.skill("review")
+        try composer.toggleSelection(skill, updatingText: "Try /review, then /review.")
+        try composer.setText("Try /review, then /reviews.")
+        #expect(composer.draft.selections == [skill])
+        try composer.setText("Try ./review, then /reviews.")
+        #expect(composer.draft.selections.isEmpty)
+        let (reopened, _) = try makeComposer()
+        #expect(reopened.draft.text == "Try ./review, then /reviews.")
+        #expect(reopened.draft.selections.isEmpty)
+    }
+
     @Test func quotingRepeatedSelectionsPreservesDraftAndSelectedWhitespaceOnReopen() throws {
         let (composer, _) = try makeComposer()
         let original = "Inspection  "

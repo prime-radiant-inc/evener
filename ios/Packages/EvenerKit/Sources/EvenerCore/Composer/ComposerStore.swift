@@ -35,6 +35,14 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
         self.nextMarker = nextMarker
     }
 
+    mutating func replaceText(_ next: String) {
+        let before = Set(CatalogSelection.references(in: text, selections: selections).map(\.selection))
+        let after = Set(CatalogSelection.references(in: next, selections: selections).map(\.selection))
+        let remaining = selections.filter { !before.contains($0) || after.contains($0) }
+        catalog = remaining.isEmpty ? nil : remaining
+        text = next
+    }
+
     var isEmpty: Bool { text.isEmpty && attachments.isEmpty && selections.isEmpty }
 }
 
@@ -136,7 +144,7 @@ public final class ComposerStore {
 
     /// Replaces the draft's text and saves the draft.
     public func setText(_ text: String) throws {
-        try save { $0.text = text }
+        try save { $0.replaceText(text) }
     }
 
     /// Appends the selected words as Markdown, preserving the existing draft
@@ -161,11 +169,12 @@ public final class ComposerStore {
 
     public func toggleSelection(_ selection: CatalogSelection, updatingText text: String? = nil) throws {
         try save { draft in
+            let isSelected = draft.selections.contains(selection)
+            if let text { draft.replaceText(text) }
             var selected = draft.selections
-            if let index = selected.firstIndex(of: selection) { selected.remove(at: index) }
+            if isSelected { selected.removeAll { $0 == selection } }
             else { selected.append(selection) }
             draft.catalog = selected.isEmpty ? nil : selected
-            if let text { draft.text = text }
         }
     }
 
@@ -476,8 +485,7 @@ public final class ComposerStore {
         if let rejection = AttachmentLimits.capsRejection(current.attachments.map { ($0.kind, $0.data.count) }) {
             throw ComposerSubmitError.attachments(rejection)
         }
-        let input = ComposerInput.build(text: current.text, attachments: current.attachments)
-            + CatalogSelection.inputs(current.selections)
+        let input = ComposerInput.build(text: current.text, attachments: current.attachments, catalog: current.selections)
         return try submitCurrentDraft { id in
             try runtime.submit(
                 verb,

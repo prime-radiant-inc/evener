@@ -63,20 +63,28 @@ public enum ComposerInput {
         text: String,
         attachments: [ComposerAttachment] = [],
         skillNames: [String] = [],
-        commandNames: [String] = []
+        commandNames: [String] = [],
+        catalog: [CatalogSelection] = []
     ) -> [InputItem] {
         let translated = translateAttachmentMarkers(text, attachments: attachments)
         var input: [InputItem] = []
         if !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            input.append(InputItem(type: InputItemTypeValue.text, text: translated))
+            let mentions = CatalogSelection.references(in: text, selections: catalog).map { reference in
+                let prefix = String(text[..<reference.range.lowerBound])
+                let offset = translateAttachmentMarkers(prefix, attachments: attachments).utf16.count
+                return InputMention(kind: reference.selection.mentionKind, name: reference.selection.name, offset: offset)
+            }
+            input.append(InputItem(type: InputItemTypeValue.text, text: translated, mentions: mentions))
         }
         for attachment in attachments {
             input.append(attachmentItem(attachment))
         }
-        for name in canonicalNames(skillNames) {
+        let selectedSkills = catalog.compactMap { if case .skill(let name) = $0 { name } else { nil as String? } }
+        let selectedCommands = catalog.compactMap { if case .command(let name) = $0 { name } else { nil as String? } }
+        for name in canonicalNames(skillNames + selectedSkills) {
             input.append(InputItem(type: InputItemTypeValue.skill, name: name))
         }
-        for name in canonicalNames(commandNames) {
+        for name in canonicalNames(commandNames + selectedCommands) {
             input.append(InputItem(type: InputItemTypeValue.command, name: name))
         }
         return input

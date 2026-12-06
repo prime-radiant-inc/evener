@@ -344,7 +344,8 @@ private struct DraftField: View {
                         problem = .draftNotSaved
                     }
                 }),
-            selection: $selection, focused: focused, lines: mostLines, enterToSend: app.settings.enterToSend,
+            selection: $selection, focused: focused, catalog: composer.draft.selections,
+            attachments: composer.draft.attachments, lines: mostLines, enterToSend: app.settings.enterToSend,
             send: { if sends { send() } },
             steer: { if steers { ComposerSubmission(problem: $problem).run { try composer.steer() } } })
         .overlay(alignment: .topLeading) {
