@@ -304,6 +304,18 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(shape(blocks) == ["user", "warning", "prose0", "prose1", "warning"])
     }
 
+    @Test func shellSearchMatchesAcrossTerminalColorChanges() async {
+        let phrase = "failure in phase two"
+        var command = tool("colored", "shell")
+        command.output = "failure\u{1b}[31m in phase\u{1b}[0m two"
+        var file = tool("source", "read_file")
+        file.output = command.output
+        let rows = await arrange([makeTurn([command, file])])
+        let matches = rows.flatMap { TranscriptMatch.occurrences(of: phrase, in: $0.searchText, block: $0.id) }
+        #expect(matches.count == 1)
+        #expect(rows.first { $0.id == matches.first?.id.block }?.searchText.contains(phrase) == true)
+    }
+
     @Test func aBlocksSearchTextIsWhatItShows() async {
         let blocks = await arrange([
             makeTurn([user("where is the budget"), reply("r", "The **budget** lives in `dispatch`.\n\n```go\nfunc Allow() {}\n```")])

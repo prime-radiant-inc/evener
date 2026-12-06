@@ -113,8 +113,8 @@ private struct EvidencePage: View, Equatable {
                             }
                         }
                     }
-                    if let error = activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
-                        EvidenceError(text: error, parts: errorParts(evidence), scope: scope)
+                    if let error = specializedError(for: evidence) {
+                        error
                     }
                     EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files, jobs: jobs)
                 }
@@ -141,14 +141,14 @@ private struct EvidencePage: View, Equatable {
         .accessibilityIdentifier("evidence")
     }
 
-    /// Specialized bodies already show the command's output, file or diff.
-    /// A generic failure can carry its partial result in this same section.
-    private func errorParts(_ evidence: ToolEvidence) -> [ToolPayload.Part] {
+    /// Generic evidence places the error after the recorded arguments.
+    private func specializedError(for evidence: ToolEvidence) -> EvidenceError? {
+        if case .raw = evidence { return nil }
+        guard let text = activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         var item = activity.item
-        if case .raw = evidence { return ToolPayload(item).result }
         item.output = nil
         item.raw = nil
-        return ToolPayload(item).result
+        return EvidenceError(text: text, parts: ToolPayload(item).result, scope: scope)
     }
 }
 
@@ -323,7 +323,7 @@ private struct FirstLineMark: View {
 }
 
 /// The error a failed call returned, set apart so it cannot be missed.
-private struct EvidenceError: View {
+struct EvidenceError: View {
     let text: String
     let parts: [ToolPayload.Part]
     let scope: SessionScope

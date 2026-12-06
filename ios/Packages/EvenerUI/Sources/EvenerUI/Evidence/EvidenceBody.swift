@@ -117,7 +117,9 @@ struct EvidenceBody: View {
                 arguments(input)
             }
         }
-        if let jobs {
+        if let error = activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
+            EvidenceError(text: error, parts: payload.result, scope: scope)
+        } else if let jobs {
             RecordedJobRows(list: jobs, scope: scope)
         } else if !parts.isEmpty, activity.item.error?.isEmpty != false {
             EvidenceSection(payload.isError ? Text("Error") : Text("Result")) {

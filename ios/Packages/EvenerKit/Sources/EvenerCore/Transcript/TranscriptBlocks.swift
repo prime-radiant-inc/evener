@@ -357,7 +357,11 @@ extension TranscriptRow {
                 fields += activity.summary?.searchTerms ?? []
                 fields += arguments.sorted(by: { $0.key < $1.key }).map { $0.value.displayText }
                 if arguments.isEmpty { fields.append(item.argumentsJSON) }
-                fields += [item.outlineMeta?.summaryTarget, item.outlineMeta?.summaryDetail, item.output, item.text]
+                let output = item.output.map { text in
+                    toolFamily(item.toolName ?? "") == .shell && text.contains("\u{1b}")
+                        ? TerminalOutput(parsing: text).plainText : text
+                }
+                fields += [item.outlineMeta?.summaryTarget, item.outlineMeta?.summaryDetail, output, item.text]
             }
             fields.append(item.error)
             var seen = Set<String>()
