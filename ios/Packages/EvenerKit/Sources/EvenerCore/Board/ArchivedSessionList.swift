@@ -1,6 +1,30 @@
 import Foundation
 import Observation
 
+public enum ArchiveRecency: Hashable, Sendable {
+    case today, yesterday, pastWeek, pastMonth, month(Date), undated
+
+    public init(date: Date?, now: Date, calendar: Calendar = .autoupdatingCurrent) {
+        guard let date else { self = .undated; return }
+        let today = calendar.startOfDay(for: now)
+        let age = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day ?? 0
+        switch age {
+        case ...0: self = .today
+        case 1: self = .yesterday
+        case 2...7: self = .pastWeek
+        case 8...30: self = .pastMonth
+        default: self = calendar.dateInterval(of: .month, for: date).map { .month($0.start) } ?? .undated
+        }
+    }
+
+    public static func ordered(_ buckets: some Collection<Self>) -> [Self] {
+        let months = buckets.compactMap { bucket -> Date? in
+            if case .month(let date) = bucket { date } else { nil }
+        }.sorted(by: >)
+        return [.today, .yesterday, .pastWeek, .pastMonth] + months.map(Self.month) + [.undated]
+    }
+}
+
 @MainActor
 @Observable
 public final class ArchivedSessionList {
@@ -22,8 +46,8 @@ public final class ArchivedSessionList {
     public private(set) var busy = false
     public private(set) var error: String?
 
-    /// Re-read the depth already visible when the revision moves. A cursor
-    /// belongs to its list revision, so rows from different revisions never mix.
+    /// Each demand reads one page. If the revision changes, restart at the
+    /// first page so a cursor never mixes rows from different revisions.
     public func read(more: Bool) async {
         if more && (busy || cursor.isEmpty) { return }
         request += 1
@@ -37,26 +61,14 @@ public final class ArchivedSessionList {
             error = nil
             if page.unchanged { return }
             if more && page.revision == revision {
-                rows.append(contentsOf: page.rows.filter { row in !rows.contains { $0.ref == row.ref } })
+                var refs = Set(rows.map(\.ref))
+                rows.append(contentsOf: page.rows.filter { refs.insert($0.ref).inserted })
                 pages += 1
             } else {
-                let desired = max(1, pages + (more ? 1 : 0))
                 if more { page = try await organization.archivedSessions(project: project, catalog: catalog) }
-                var fresh = page.rows
-                var depth = 1
-                while depth < desired && !page.nextCursor.isEmpty {
-                    let next = try await organization.archivedSessions(project: project, catalog: catalog, cursor: page.nextCursor)
-                    guard ticket == request, !Task.isCancelled else { return }
-                    // Keep the last coherent page. The next tap can continue
-                    // against the current revision if the hub changed mid-walk.
-                    guard next.revision == page.revision else { break }
-                    fresh.append(contentsOf: next.rows)
-                    page = next
-                    depth += 1
-                }
                 guard ticket == request, !Task.isCancelled else { return }
-                rows = fresh
-                pages = depth
+                rows = page.rows
+                pages = 1
             }
             cursor = page.nextCursor
             revision = page.revision

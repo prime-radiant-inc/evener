@@ -206,7 +206,12 @@ or give the speech provider manager tools.
 
 The Swift iPhone client owns the S03 workspace. Its Board, conversation,
 workspace file browser and host settings use the paired hub's AppWire and file
-APIs. Directory listings run on the selected host, recursive file search uses
+APIs. A Board question keeps its attention signal and opens the conversation
+to read and answer it. Project launch sets the working directory and the
+project's owning host together. Archived sessions unfold within the project by
+local calendar recency and older months. They use bounded cursor pages and
+restart on a changed list revision. Tapping a session opens its transcript.
+Directory listings run on the selected host, recursive file search uses
 the session reference, and preview, save and share use the session-owned document
 route. Its Session details sheet owns scoped activity navigation, delegate
 triage, and task-link focus while the conversation retains the reader's place

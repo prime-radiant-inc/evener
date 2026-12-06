@@ -254,24 +254,43 @@ struct BoardProjectRows: View {
     let isLast: Bool
     var host: String?
     var showHosts = false
+    @Environment(AppModel.self) private var app
     @State private var managing = false
     @State private var showingArchive = false
 
     var body: some View {
         let board = hub.board
         let isOpen = group?.expanded == true
-        Button {
-            if isOpen { board.collapse(projectKey: project.key) } else { board.expand(projectKey: project.key) }
-        } label: {
-            BoardProjectLabel(project: project, isOpen: isOpen)
-        }
-        .buttonStyle(BoardRowButtonStyle(isSelected: false))
-        .accessibilityIdentifier("board.project.\(project.key)")
-        .contextMenu {
-            if project.key != "no-project" { Button("Manage project", systemImage: "folder") { managing = true } }
+        HStack(spacing: 0) {
+            Button {
+                if isOpen { board.collapse(projectKey: project.key) } else { board.expand(projectKey: project.key) }
+            } label: {
+                BoardProjectLabel(project: project, isOpen: isOpen)
+            }
+            .buttonStyle(BoardRowButtonStyle(isSelected: false))
+            .accessibilityIdentifier("board.project.\(project.key)")
+            .contextMenu {
+                if project.key != "no-project" { Button("Manage project", systemImage: "folder") { managing = true } }
+            }
+            if board.launchHost(for: project, on: host) != nil {
+                Button {
+                    if let source = board.launchHost(for: project, on: host),
+                        hub.launch.selectProject(project.workingDir, on: source) {
+                        app.router.present(.newSession)
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityLabel("New session in \(project.name)")
+                .accessibilityIdentifier("board.projectLaunch.\(project.key)")
+                .padding(.trailing, Metrics.pageMargin - 8)
+            }
         }
         .sheet(isPresented: $managing) { BoardManagementSheet(hub: hub, target: .project(project)) }
-        .sheet(isPresented: $showingArchive) { BoardArchivedSessions(hub: hub, project: project, catalog: board.visibleCatalog, host: host) }
         .overlay(alignment: .bottom) {
             if !isLast || isOpen { RowSeparator() }
         }
@@ -286,10 +305,17 @@ struct BoardProjectRows: View {
                 }
             } else { BoardRowList(hub: hub, rows: sessions, isNested: true) }
             if project.moreArchived > 0 || project.isArchived {
-                Button("Archived sessions", systemImage: "archivebox") { showingArchive = true }
+                Button("Archived sessions", systemImage: showingArchive ? "chevron.down" : "chevron.right") {
+                    showingArchive.toggle()
+                }
                     .textStyle(.supporting).frame(minHeight: Metrics.minimumTarget)
                     .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
+                    .accessibilityValue(showingArchive ? Text("Expanded") : Text("Collapsed"))
                     .accessibilityIdentifier("board.project.archive")
+                if showingArchive {
+                    BoardArchivedSessions(hub: hub, project: project, catalog: board.visibleCatalog, host: host)
+                        .id(board.visibleCatalog)
+                }
             } else if sessions.isEmpty {
                 BoardProjectNote(group: group)
             }

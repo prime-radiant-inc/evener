@@ -522,60 +522,23 @@ struct AppModelTests {
 
     // MARK: The Needs-you deck
 
-    @Test func answeringACardClearsItAndAdvancesTheDeck() async throws {
-        let (_, hub) = try await AppHarness.exploring()
-        let before = hub.deck.cards.map(\.ref)
-        let card = try #require(hub.deck.cards.first { $0.row.state == .question })
-        // The card shows the question from the Board's row at once.
-        #expect(card.row.question?.options.isEmpty == false)
-        let following = try #require(before.drop { $0 != card.ref }.dropFirst().first)
-
-        try await settled("the card becomes answerable") { card.isAnswerable }
-        let question = try #require(card.question)
-        #expect(question.options.map(\.label) == card.row.question?.options)
-        // Choosing only chooses; Send sends.
-        card.choose(question.options[0])
-        #expect(card.answer?.resolution == .option(labels: [question.options[0].label]))
-        #expect(card.scope?.questions.questions.isEmpty == false)
-        #expect(card.sendAnswers() == .sent)
-
-        try await settled("the card leaves the deck") { !hub.deck.cards.contains { $0.ref == card.ref } }
-        // It left on the person's answer, before the Board heard of it.
-        #expect(hub.board.bands.needsYou.contains { $0.ref == card.ref })
-        #expect(hub.deck.cards.map(\.ref) == before.filter { $0 != card.ref })
-        #expect(hub.deck.next(after: card.ref)?.ref == before.first { $0 != card.ref })
-        #expect(hub.deck.cards.contains { $0.ref == following })
-        // The answer went through the session's own scope, to the hub.
-        let scope = hub.open(card.ref).scope
-        try await settled("the hub has the answer") { scope.thread.model?.askPending == false }
-        try await settled("the Board row leaves Needs you") {
-            !hub.board.bands.needsYou.contains { $0.ref == card.ref }
-        }
-    }
-
-    // A session that asked two questions shows them on its card one after
-    // another: choosing an answer to the first moves on to the second, whose
-    // options combine, and Send sends both.
-    @Test func aCardAnswersSeveralQuestionsOneAfterAnother() async throws {
-        let (_, hub) = try await AppHarness.exploring(.busy)
+    @Test func questionCardsOnlyLoadTheirQuestionsWhenOpened() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.busy)
         let card = try #require(hub.deck.cards.first { ($0.row.question?.count ?? 0) > 1 })
+        #expect(card.scope == nil)
         hub.deck.prepare(card.ref)
-        try await settled("the card becomes answerable") { card.isAnswerable }
+        #expect(card.scope == nil)
 
-        let first = try #require(card.question)
-        #expect(!first.multiSelect)
-        // The second question has not been on show, so Send cannot answer it.
-        #expect(card.sendAnswers() == .notReady)
-        card.choose(first.options[0])
-        let second = try #require(card.question)
-        #expect(second.key != first.key)
-        #expect(second.multiSelect)
-        card.choose(second.options[0])
-        card.choose(second.options[1])
-        #expect(card.answer?.resolution == .option(labels: [second.options[0].label, second.options[1].label]))
-        #expect(card.sendAnswers() == .sent)
-
-        try await settled("the card leaves the deck") { !hub.deck.cards.contains { $0.ref == card.ref } }
+        harness.app.router.open(card.ref)
+        let scope = try #require(hub.conversation)
+        try await settled("questions loaded in the conversation") { scope.questions.questions.count > 1 }
+        let batch = try #require(scope.questions.batches.first)
+        for question in batch.questions {
+            let option = try #require(question.options.first)
+            scope.questions.setResolution(.option(labels: [option.label]), for: question.key)
+        }
+        #expect(scope.questions.send(batch.id) == .sent)
+        try await settled("the Board row leaves Needs you") { !hub.deck.cards.contains { $0.ref == card.ref } }
     }
 
     @Test func resolvingAnApprovalFromItsCardClearsIt() async throws {
@@ -655,13 +618,13 @@ struct AppModelTests {
 
     @Test func aCardAndAConversationShareOneScope() async throws {
         let (harness, hub) = try await AppHarness.exploring()
-        let card = try #require(hub.deck.cards.first { $0.row.state == .question })
+        let card = try #require(hub.deck.cards.first { $0.row.state == .approval })
         try await settled("the card becomes answerable") { card.isAnswerable }
 
         harness.app.router.open(card.ref)
 
         let scope = try #require(hub.conversation)
-        #expect(scope.questions.questions.map(\.key) == card.question.map { [$0.key] })
+        #expect(scope === card.scope)
         #expect(scope.thread === hub.threads.store(for: card.ref))
     }
 

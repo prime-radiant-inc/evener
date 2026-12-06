@@ -706,11 +706,29 @@ public final class LaunchStore {
             if refresh { await loadModels() }
             return
         }
+        _ = selectProject(value, on: source)
+        if refresh { await loadModels() }
+    }
+
+    /// Places the draft on the project owner before opening the form.
+    @discardableResult
+    public func selectProject(_ value: String, on host: String) -> Bool {
+        guard editable else { return false }
+        if host == source, trimmed(value) == trimmed(cwd) { return true }
+        let hostChanged = host != source
         movePlacement()
         loadedContext = nil
         catalog += 1
         refreshingModels = false
         update {
+            if hostChanged {
+                source = host
+                harnessAnswer = nil
+                harness = ""
+                enabledPlugins = nil
+                projects = []
+                projectsFailed = false
+            }
             cwd = value
             hostMove = nil
             modelCatalog = ModelListResponse()
@@ -718,7 +736,7 @@ public final class LaunchStore {
             reasoning = ""
             loadingModels = false
         }
-        if refresh { await loadModels() }
+        return true
     }
 
     /// Chooses a model from `models`, or the hub's default with nil. The

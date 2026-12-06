@@ -575,6 +575,26 @@ struct LaunchStoreTests {
         await hub.shutDown()
     }
 
+    @Test func projectLaunchUsesTheNamedHostAndPreservesThePrompt() async throws {
+        let hub = try LaunchHub()
+        await hub.connect()
+        let store = makeStore(hub)
+        await store.setCwd("/src/local", refresh: false)
+        store.setPrompt("project launch")
+        #expect(store.selectProject("/src/remote", on: "paradise-park"))
+        await store.open()
+        #expect(store.prompt == "project launch")
+        #expect(store.hostMove == nil)
+        let starting = Task { await store.start() }
+        let start = await hub.request("thread/start")
+        let params = try startParams(start)
+        #expect(params.cwd == "/src/remote")
+        #expect(params.source == "paradise-park")
+        hub.reply(start, startedThread("paradise-park:t"))
+        #expect(createdRef(await starting.value) == "paradise-park:t")
+        await hub.shutDown()
+    }
+
     @Test func keepsTheProjectTheNewHostHasAndMovesItWithANoteWhenItDoesNot() async throws {
         let hub = try LaunchHub()
         await hub.connect()

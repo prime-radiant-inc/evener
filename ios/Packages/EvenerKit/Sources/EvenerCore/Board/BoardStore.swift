@@ -304,6 +304,25 @@ public final class BoardStore {
 
     // MARK: Projects
 
+    /// A host-grouped project targets its own host. A merged project uses
+    /// the same owner order as the web rail, with this hub first.
+    public func launchHost(for project: NavigationProjectSummary, on host: String?) -> String? {
+        guard !project.isArchived, project.key != "no-project", !project.workingDir.isEmpty else { return nil }
+        let owners = project.sources.isEmpty ? [LaunchHost.local] : project.sources
+        let sources = manifest?.sources ?? []
+        if let host {
+            guard owners.contains(host),
+                LaunchHost.isLocal(host) || sources.contains(where: { $0.id == host && $0.online })
+            else { return nil }
+            return host
+        }
+        if owners.contains(LaunchHost.local) { return LaunchHost.local }
+        return sources.filter { $0.online && owners.contains($0.id) }.min {
+            let order = $0.label.localizedCompare($1.label)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }?.id
+    }
+
     /// Projects is on screen: read the catalog, once per connection.
     public func showProjects() {
         projectsShown = true
