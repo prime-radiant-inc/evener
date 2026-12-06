@@ -620,7 +620,7 @@ func TestHistoryWireReadsAtARealItemBoundary(t *testing.T) {
 		t.Fatalf("unexpected projected history: %+v", items)
 	}
 	hints := historyRead(t, client, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: "full", ItemLimit: 4,
-		ThreadWindowParams: appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Turn: initial.Thread.Turns[0].ID}}})
+		TurnWindow: &appwire.ThreadTurnWindow{Turn: initial.Thread.Turns[0].ID}})
 	boundaries := outlineItems(hints.Thread.Turns)
 	if hints.Snapshot == nil {
 		t.Fatal("owning turn had no snapshot")
