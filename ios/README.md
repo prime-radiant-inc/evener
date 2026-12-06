@@ -200,8 +200,9 @@ collapsed. Full verbosity opens the run and shows short previews inline.
 
 A recorded job list preserves the order and status returned by the tool.
 Tap a shell job to read its log or an agent to read its transcript. Watch
-previews show the recorded condition and note. A progress notification
-describes an update, while an output-match notification names the match.
+previews show the recorded condition and note. When a watch matches output,
+the transcript shows the actual text that fired it, with surrounding log output
+when supplied. Open the watch for its rule or the source job for its log.
 
 Tap a task to read its dependencies, prompt and progress notes, or a watch
 to see its recipient, schedule and recent deliveries. A live delegate opens
