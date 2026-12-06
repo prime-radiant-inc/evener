@@ -502,8 +502,15 @@ func (s *Session) steerToolRoundSchemaDisclosures(d toolRoundDisclosures) {
 	for _, skillName := range d.skillNames {
 		add("", skillDeferredToolGroups[skillName])
 	}
+	var jobTools []string
+	if d.needDelegateSend {
+		jobTools = append(jobTools, "delegate_send")
+	}
 	if d.guideWants[0] {
-		add(d.jobLeadNote, skillDeferredToolGroups[skill.RunningJobsSkillName])
+		jobTools = append(jobTools, skillDeferredToolGroups[skill.RunningJobsSkillName]...)
+	}
+	if len(jobTools) > 0 {
+		add(d.jobLeadNote, jobTools)
 	}
 	if d.needReadTranscript {
 		add("", []string{"read_transcript"})
@@ -512,7 +519,7 @@ func (s *Session) steerToolRoundSchemaDisclosures(d toolRoundDisclosures) {
 		return
 	}
 	kind := events.SteeringKindTranscriptPointer
-	if d.guideWants[0] || len(d.skillNames) > 0 {
+	if d.guideWants[0] || d.needDelegateSend || len(d.skillNames) > 0 {
 		kind = events.SteeringKindNotification
 	}
 	if err := s.steerKind(strings.Join(blocks, "\n"), kind); err != nil {

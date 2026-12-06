@@ -170,7 +170,7 @@ func TestAvailableAgentsSection_WithAgents(t *testing.T) {
 	// the prompt roster, so assert them where the model reads them.
 	roster := sess.delegateCapabilityRoster()
 	for _, want := range []string{"communicate", "grep_files", "read_file", "task_list"} {
-		if !strings.Contains(roster, "`"+want+"`") {
+		if !strings.Contains(roster, want) {
 			t.Errorf("reviewer capability roster = %q, want %q", roster, want)
 		}
 	}

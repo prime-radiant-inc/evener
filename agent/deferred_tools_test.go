@@ -161,8 +161,8 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 	for _, td := range captured.Tools {
 		byName[td.Name] = td
 	}
-	// Default preloaded tools include web_fetch, task_list, delegate, delegate_send, and tool_search upfront with full schemas.
-	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "use_skill", "web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+	// Default preloaded tools include web_fetch, task_list, delegate, and tool_search upfront with full schemas (delegate_send is deferred until delegate runs).
+	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "use_skill", "web_fetch", "tool_search", "delegate", "task_list"} {
 		td, ok := byName[preloaded]
 		if !ok {
 			t.Errorf("Turn 1 req.Tools missing preloaded tool %q", preloaded)
@@ -199,7 +199,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			t.Errorf("promptData.HasTool(%q) = false for advertised deferred stub, want true", deferred)
 		}
 	}
-	for _, preloaded := range []string{"web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+	for _, preloaded := range []string{"web_fetch", "tool_search", "delegate", "task_list"} {
 		if !data.HasTool(preloaded) {
 			t.Errorf("promptData.HasTool(%q) = false, want true for preloaded tool", preloaded)
 		}
@@ -232,7 +232,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		}
 	}
 
-	// Headless OpenAI session keeps 14 preloaded tools upfront (including web_fetch, task_list, delegate, delegate_send, tool_search) plus minimal stubs.
+	// Headless OpenAI session keeps 13 preloaded tools upfront (including web_fetch, task_list, delegate, tool_search) plus minimal stubs (including delegate_send).
 	var headlessReq llm.Request
 	hc := llm.NewClient()
 	hc.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
@@ -261,7 +261,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 	for _, td := range headlessReq.Tools {
 		headlessByName[td.Name] = td
 	}
-	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "list_dir", "use_skill", "web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "list_dir", "use_skill", "web_fetch", "tool_search", "delegate", "task_list"} {
 		td, ok := headlessByName[preloaded]
 		if !ok {
 			t.Errorf("headless Turn 1 req.Tools missing preloaded tool %q", preloaded)
@@ -276,11 +276,11 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			headlessStubs++
 		}
 	}
-	if got, want := len(headlessReq.Tools), 14+headlessStubs; got != want {
-		t.Errorf("headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
+	if got, want := len(headlessReq.Tools), 13+headlessStubs; got != want {
+		t.Errorf("headless Turn 1 req.Tools count = %d (%v), want %d (13 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(headlessReq.Tools), want, headlessStubs)
 	}
-	t.Logf("openai headless Turn 1: tools=%d (preloaded=14 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
+	t.Logf("openai headless Turn 1: tools=%d (preloaded=13 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
 		len(headlessReq.Tools), headlessStubs, llm.ToolsJSONBytes(headlessReq.Tools), len(headless.cachedSystemPrompt),
 		llm.ToolsJSONBytes(headlessReq.Tools)+len(headless.cachedSystemPrompt), toolNamesFromDefinitions(headlessReq.Tools))
 
@@ -311,11 +311,11 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			dsStubs++
 		}
 	}
-	if got, want := len(dsReq.Tools), 14+dsStubs; got != want {
-		t.Errorf("deepseek headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
+	if got, want := len(dsReq.Tools), 13+dsStubs; got != want {
+		t.Errorf("deepseek headless Turn 1 req.Tools count = %d (%v), want %d (13 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(dsReq.Tools), want, dsStubs)
 	}
-	t.Logf("deepseek headless Turn 1: tools=%d (preloaded=14 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
+	t.Logf("deepseek headless Turn 1: tools=%d (preloaded=13 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
 		len(dsReq.Tools), dsStubs, llm.ToolsJSONBytes(dsReq.Tools), len(dsSess.cachedSystemPrompt),
 		llm.ToolsJSONBytes(dsReq.Tools)+len(dsSess.cachedSystemPrompt), toolNamesFromDefinitions(dsReq.Tools))
 
@@ -346,8 +346,8 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			antStubs++
 		}
 	}
-	if got, want := len(antReq.Tools), 14+antStubs; got != want {
-		t.Errorf("anthropic headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
+	if got, want := len(antReq.Tools), 13+antStubs; got != want {
+		t.Errorf("anthropic headless Turn 1 req.Tools count = %d (%v), want %d (13 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(antReq.Tools), want, antStubs)
 	}
 	t.Logf("anthropic headless Turn 1: tools=%d (preloaded=%d stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
@@ -404,6 +404,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 
 		wantDeferred := []string{
 			"compact_context",
+			"delegate_send",
 			"doctor_evener",
 			"find_session_transcripts",
 			"job_list",
@@ -432,7 +433,6 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			"communicate",
 			"custom_probe",
 			"delegate",
-			"delegate_send",
 			"glob",
 			"grep",
 			"list_dir",
@@ -560,7 +560,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 				t.Errorf("tool_search(%s) missing %q:\n%s", args, want, listRes.Output)
 			}
 		}
-		for _, upfront := range []string{"read_file", "web_fetch", "delegate", "delegate_send", "task_list"} {
+		for _, upfront := range []string{"read_file", "web_fetch", "delegate", "task_list"} {
 			if strings.Contains(listRes.Output, "- "+upfront+":") {
 				t.Errorf("tool_search(%s) listed preloaded %q as deferred:\n%s", args, upfront, listRes.Output)
 			}
@@ -586,9 +586,9 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		ID:        "ts-preloaded",
 		Name:      "tool_search",
 		Type:      "function",
-		Arguments: json.RawMessage(`{"names":["read_file","web_fetch","delegate","delegate_send","task_list"],"intent":"Checking preloaded tools"}`),
+		Arguments: json.RawMessage(`{"names":["read_file","web_fetch","delegate","task_list"],"intent":"Checking preloaded tools"}`),
 	}, "")
-	for _, upfront := range []string{"read_file", "web_fetch", "delegate", "delegate_send", "task_list"} {
+	for _, upfront := range []string{"read_file", "web_fetch", "delegate", "task_list"} {
 		if preloadedRes.IsError || !strings.Contains(preloadedRes.Output, upfront) {
 			t.Fatalf("tool_search(names=[preloaded]) = isErr:%v out:%q, want non-error naming %s", preloadedRes.IsError, preloadedRes.Output, upfront)
 		}
@@ -1461,7 +1461,7 @@ func TestPreloadToolsConfigRespectsCeilings(t *testing.T) {
 
 	// Preloading ALL registered deferred tools omits tool_search completely.
 	allSecondaryBuiltins := []string{
-		"job_list", "job_status", "job_stop", "job_watch",
+		"delegate_send", "job_list", "job_status", "job_stop", "job_watch",
 		"manage_worktree", "read_transcript", "find_session_transcripts",
 		"doctor_evener", "compact_context", "model_list",
 		"notes_agent_set", "notes_read", "urls_add", "urls_remove",
@@ -2129,7 +2129,7 @@ func TestManagerAndWatchParentKeepJobsUpfront(t *testing.T) {
 	for _, td := range obsFirstReq.Tools {
 		obsReqByName[td.Name] = td
 	}
-	for _, want := range []string{"job_list", "job_status", "job_watch", "job_stop", "delegate_send", "task_list", "read_transcript"} {
+	for _, want := range []string{"job_list", "job_status", "job_watch", "job_stop", "task_list", "read_transcript"} {
 		if !obsTools[want] {
 			t.Errorf("watch_parent observer missing upfront tool %q", want)
 			continue

@@ -93,9 +93,38 @@ func (s *Session) delegateCapabilityRoster() string {
 	if s.reg != nil {
 		registered = s.reg.RegisteredNames()
 	}
+	perRole := make([][]string, len(names))
+	for i, name := range names {
+		perRole[i] = s.defaultToolsForAgent(registered, s.pluginAgents[name])
+	}
+	if len(names) >= 2 {
+		shared := slices.Clone(perRole[0])
+		for _, roleTools := range perRole[1:] {
+			shared = slices.DeleteFunc(shared, func(tn string) bool {
+				return !slices.Contains(roleTools, tn)
+			})
+		}
+		if len(shared) >= 2 {
+			additions := make([]string, 0, len(names))
+			for i, name := range names {
+				extras := slices.DeleteFunc(slices.Clone(perRole[i]), func(tn string) bool {
+					return slices.Contains(shared, tn)
+				})
+				if len(extras) > 0 {
+					additions = append(additions, fmt.Sprintf("%s (+%s)", name, strings.Join(extras, ", ")))
+				} else {
+					additions = append(additions, name+" (shared only)")
+				}
+			}
+			return fmt.Sprintf("Shared by all roles: %s. Role additions: %s", strings.Join(shared, ", "), strings.Join(additions, "; "))
+		}
+	}
 	capabilities := make([]string, 0, len(names))
-	for _, name := range names {
-		tools := formatToolNamesForPrompt(s.defaultToolsForAgent(registered, s.pluginAgents[name]))
+	for i, name := range names {
+		tools := "none"
+		if len(perRole[i]) > 0 {
+			tools = strings.Join(perRole[i], ", ")
+		}
 		capabilities = append(capabilities, fmt.Sprintf("%s: %s", name, tools))
 	}
 	return strings.Join(capabilities, "; ")
@@ -325,7 +354,6 @@ var defaultPreloadedTools = map[string]bool{
 	"use_skill":       true,
 	"task_list":       true,
 	"delegate":        true,
-	"delegate_send":   true,
 	"ask_user":        true,
 	"communicate":     true,
 	"update_goal":     true,
@@ -366,7 +394,7 @@ func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string
 			return true
 		}
 	}
-	if s.hubEnabled && canonicalName == "model_list" {
+	if s.hubEnabled && (canonicalName == "model_list" || canonicalName == "delegate_send") {
 		return true
 	}
 	return false

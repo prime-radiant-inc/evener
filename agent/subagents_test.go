@@ -61,7 +61,7 @@ func TestDefaultToolSummaryMatchesSpawnCeiling(t *testing.T) {
 	regProps, _ := regDef.Parameters["properties"].(map[string]any)
 	regAgentType, _ := regProps["agent_type"].(map[string]any)
 	regDesc, _ := regAgentType["description"].(string)
-	if !strings.Contains(regDesc, "explorer:") || !strings.Contains(regDesc, "read_transcript") {
+	if !strings.Contains(regDesc, "explorer") || !strings.Contains(regDesc, "read_transcript") {
 		t.Fatalf("registered delegate tool in reg description = %q, want explorer with read_transcript", regDesc)
 	}
 
@@ -75,7 +75,7 @@ func TestDefaultToolSummaryMatchesSpawnCeiling(t *testing.T) {
 	props, _ := delegateDef.Parameters["properties"].(map[string]any)
 	agentTypeProp, _ := props["agent_type"].(map[string]any)
 	desc, _ := agentTypeProp["description"].(string)
-	if !strings.Contains(desc, "explorer:") || !strings.Contains(desc, "read_transcript") {
+	if !strings.Contains(desc, "explorer") || !strings.Contains(desc, "read_transcript") {
 		t.Fatalf("delegate enum description = %q, want explorer with read_transcript", desc)
 	}
 
