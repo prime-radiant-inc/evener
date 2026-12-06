@@ -8,6 +8,7 @@ import {
   patchSelectionText,
   serializeSkillDocument,
   stagedImageRangesAddedBy,
+  submissionMentions,
   textOffsetToDocumentPosition,
 } from "./skillDocument";
 
@@ -475,5 +476,47 @@ describe("kind-qualified staged marks", () => {
       if (anchor) anchored.push({ text: node.text ?? "", kind: anchor.attrs.kind });
     });
     expect(anchored).toEqual([{ text: "[file 1]", kind: "file" }]);
+  });
+
+  it("judges submission locations on the document a recovery restores", () => {
+    // A durable record never carries file identity, so the row a recovery
+    // restores renders file pills as prose. A submission must decide its
+    // skill and command locations on that same degraded document, or an
+    // unchanged resend serializes differently and the outbox mints a fresh
+    // mutation identity for work that may already have been delivered.
+    const sent = {
+      text: "/review @docs/a.md now",
+      skillNames: ["review"],
+      mentions: [
+        { kind: "skill" as const, name: "review", offset: 0 },
+        { kind: "file" as const, name: "@docs/a.md", offset: 8 },
+      ],
+    };
+    expect(submissionMentions(sent)).toBeUndefined();
+    // The recovered draft holds exactly the degraded document: names alone
+    // re-derive the unambiguous skill pill, so the resend agrees.
+    const recovered = {
+      text: "/review @docs/a.md now",
+      skillNames: ["review"],
+    };
+    expect(submissionMentions(recovered)).toBeUndefined();
+
+    // Same-spelling prose needs the location, on both the sent and the
+    // recovered document, so the resend still replays the same identity.
+    const ambiguousSent = {
+      text: "/review or /review @docs/a.md",
+      skillNames: ["review"],
+      mentions: [
+        { kind: "skill" as const, name: "review", offset: 0 },
+        { kind: "file" as const, name: "@docs/a.md", offset: 17 },
+      ],
+    };
+    expect(submissionMentions(ambiguousSent)).toEqual([{ kind: "skill", name: "review", offset: 0 }]);
+    const ambiguousRecovered = {
+      text: "/review or /review @docs/a.md",
+      skillNames: ["review"],
+      mentions: [{ kind: "skill" as const, name: "review", offset: 0 }],
+    };
+    expect(submissionMentions(ambiguousRecovered)).toEqual([{ kind: "skill", name: "review", offset: 0 }]);
   });
 });

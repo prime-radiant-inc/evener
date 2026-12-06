@@ -137,13 +137,15 @@ except where a line says so itself.
   the integrity rule that separates a chip from joined typing covers file atoms:
   text typed against a pill's label gains a space on the colliding side only,
   while punctuation that already bounds the mention is left as typed. The
-  completeness check bounds a bracket-free label at an enclosing closer, so
-  a pick inside prose like `(@pick)—text` keeps the pick byte-identical to
-  the plain splice and still reloads as a pill. Every other character
-  answers the token parser's own scan, so text typed against the label - an
-  extension like `.bak` or an em dash - gains a separator, while a
-  sentence-ending period bounds by the parser's trailing rule and stays
-  adjacent.
+  integrity rule distinguishes a pick from a keystroke: a fresh pick answers
+  the splice's own suffix rule, so punctuation that already bounds the
+  mention - an enclosing closer, an ellipsis - keeps the pick byte-identical
+  to the plain splice, and a saved draft restores it as a pill. Text the
+  person then types against the label is judged by the token parser's own
+  scan against the text the edit replaced, so an extension like `.bak` or
+  an em dash gains a separator, while a sentence-ending period bounds by
+  the parser's trailing rule and stays adjacent and untouched surroundings
+  keep the judgment the edit that produced them already earned.
 - File mention identity is editing-layer only. Structured drafts persist it
   (a reload restores the pill), while wire input, server queue state and
   dehydrated recovery records never carry it, so a queued message, a recovered

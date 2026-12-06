@@ -1,6 +1,8 @@
 import {
   adoptedMarkerRanges,
   completeFileMentionAt,
+  fileMentionConsumedSuffix,
+  fileMentionExtendsAt,
   isFileMentionSuffixBoundary,
   isValidFileMentionBoundary,
   validMarkerRanges,
@@ -125,16 +127,45 @@ function skillAtomOffsets(
 // instead, in the same edit, so the label stays whole and nothing the user
 // typed is lost. Only the side the typed run actually collided with gains a
 // space; characters that already bound the reference (`/skill-1,`,
-// `@docs/a.md.`) are left exactly as typed.
+// `@docs/a.md.`) are left exactly as typed. A file chip's suffix side
+// distinguishes a pick from a keystroke: a fresh pick answers the splice's
+// own suffix rule so the commit stays byte-identical to the plain splice
+// (`(@pick)—then`, `@pick...then`), while text the person just typed against
+// an existing pill answers the parser's own scan (`.bak` separates, a
+// sentence-ending period stays adjacent), and untouched surroundings keep
+// the judgment the edit that produced them already earned.
 const skillIntegrity = new Plugin({
-  appendTransaction: (transactions, _oldState, newState) => {
+  appendTransaction: (transactions, oldState, newState) => {
     if (!transactions.some((transaction) => transaction.docChanged)) return null;
     const text = serializeSkillDocument(newState.doc).text;
-    const broken = skillAtomOffsets(newState.doc).filter((atom) =>
-      atom.kind === "file"
-        ? !completeFileMentionAt(text, atom.offset, atom.name)
-        : completeSkillReferenceAt(text, atom.offset, [atom.name]) !== atom.name,
-    );
+    // Match this edit's file atoms to their pre-edit selves by kind, name,
+    // and order: the pair says whether the character beside the label is the
+    // one that was already judged (a pick's surroundings) or a fresh one.
+    const oldText = serializeSkillDocument(oldState.doc).text;
+    const oldAtoms = skillAtomOffsets(oldState.doc);
+    let oldIndex = 0;
+    const suffixBlockedFiles = new Set<number>();
+    const broken: Array<{ pos: number; offset: number; kind: "skill" | "command" | "file"; name: string }> = [];
+    for (const atom of skillAtomOffsets(newState.doc)) {
+      const old = oldAtoms[oldIndex];
+      const matched = old !== undefined && old.kind === atom.kind && old.name === atom.name;
+      if (matched) oldIndex += 1;
+      if (atom.kind !== "file") {
+        if (completeSkillReferenceAt(text, atom.offset, [atom.name]) !== atom.name) broken.push(atom);
+        continue;
+      }
+      if (!matched) {
+        if (!completeFileMentionAt(text, atom.offset, atom.name)) broken.push(atom);
+        continue;
+      }
+      const prefixBlocked = atom.offset > 0 && !isValidFileMentionBoundary(text.charAt(atom.offset - 1));
+      const suffixChanged =
+        fileMentionConsumedSuffix(oldText, old.offset, old.name) !==
+        fileMentionConsumedSuffix(text, atom.offset, atom.name);
+      const suffixBlocked = suffixChanged && fileMentionExtendsAt(text, atom.offset, atom.name);
+      if (suffixBlocked) suffixBlockedFiles.add(atom.pos);
+      if (prefixBlocked || suffixBlocked) broken.push(atom);
+    }
     if (broken.length === 0) return null;
     // Deliberately NOT closeHistory: the separator exists only because of the
     // edit that broke the reference, so it belongs to that edit's history
@@ -162,9 +193,15 @@ const skillIntegrity = new Plugin({
           : isSkillTokenCharacter(text.charAt(atom.offset - 1)));
       const separated = prefixBlocked ? `${text.slice(0, atom.offset)} ${text.slice(atom.offset)}` : text;
       const recheckOffset = atom.offset + (prefixBlocked ? 1 : 0);
+      // A file atom's suffix side was judged against the pre-edit pair in the
+      // detection pass: the prefix fix never changes the text after the
+      // label, so the precomputed verdict stands and a pick's bounding
+      // punctuation is never re-separated. A skill atom's suffix verdict
+      // stays a recheck on the prefix-fixed text so a both-sides collision
+      // still separates each side.
       const suffixBlocked =
         atom.kind === "file"
-          ? !completeFileMentionAt(separated, recheckOffset, atom.name)
+          ? suffixBlockedFiles.has(atom.pos)
           : completeSkillReferenceAt(separated, recheckOffset, [atom.name]) !== atom.name;
       if (suffixBlocked && !spaced.has(atom.pos + 1)) {
         tr.insertText(" ", atom.pos + 1);

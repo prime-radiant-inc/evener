@@ -11,6 +11,7 @@ import {
   FILE_MENTION_DEFAULT_LIMIT,
   FILE_MENTION_MAX_QUERY_LENGTH,
   type FileMentionToken,
+  fileMentionExtendsAt,
   formatFileMention,
   matchFileMentionPositions,
   parseFileMentionToken,
@@ -592,24 +593,30 @@ describe("completeFileMentionAt", () => {
     expect(completeFileMentionAt('@"my file.txt"x', 0, '@"my file.txt"')).toBe(true);
   });
 
-  it("bounds a bracket-free label at an enclosing closer even when prose continues past it", () => {
-    // A closer directly after the label ends its reading, so a pick inside
-    // prose like `(@pick)—then` stays byte-identical to the plain splice.
-    // Anything else answers the token parser's own scan: a sentence-ending
-    // period bounds via the trailing strip, while a period followed by more
-    // path-like text (`.bak`) extends the reading and must separate. A label
-    // carrying its own open brackets keeps the parser's bracket grammar
-    // instead: a `]` that closes one belongs to the label.
+  it("bounds a bracket-free label at the splice's own suffix punctuation even when prose continues past it", () => {
+    // The completeness check is the judgment a fresh pick and a draft restore
+    // answer, so it takes the splice's whole suffix class: punctuation that
+    // already bounds the mention - closers, an apostrophe, an ellipsis -
+    // keeps the pick byte-identical to the plain splice. Text the person
+    // then types against the label answers fileMentionExtendsAt instead. A
+    // label carrying its own open brackets keeps the parser's bracket
+    // grammar instead: a `]` that closes one belongs to the label.
     expect(completeFileMentionAt("(@docs/a.md)—then compare", 1, "@docs/a.md")).toBe(true);
     expect(completeFileMentionAt("@docs/a.md}—then", 0, "@docs/a.md")).toBe(true);
-    expect(completeFileMentionAt("@docs/a.md).txt", 0, "@docs/a.md")).toBe(true);
     expect(completeFileMentionAt("'@docs/a.md'—then", 1, "@docs/a.md")).toBe(true);
     expect(completeFileMentionAt("@docs/a.md's notes", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md...then rerun", 0, "@docs/a.md")).toBe(true);
     expect(completeFileMentionAt("@docs/a.md. then", 0, "@docs/a.md")).toBe(true);
-    expect(completeFileMentionAt("@docs/a.md.—then", 0, "@docs/a.md")).toBe(false);
-    expect(completeFileMentionAt("@docs/a.md.bak", 0, "@docs/a.md")).toBe(false);
     expect(completeFileMentionAt("@docs/a.md—then", 0, "@docs/a.md")).toBe(false);
     expect(completeFileMentionAt("@docs/[0]rest", 0, "@docs/[0")).toBe(false);
+  });
+
+  it("extends the label by the token parser's own scan for text typed against it", () => {
+    expect(fileMentionExtendsAt("@docs/a.md.bak", 0, "@docs/a.md")).toBe(true);
+    expect(fileMentionExtendsAt("@docs/a.md...then rerun", 0, "@docs/a.md")).toBe(true);
+    expect(fileMentionExtendsAt("@docs/a.md. then", 0, "@docs/a.md")).toBe(false);
+    expect(fileMentionExtendsAt("@docs/a.md rest", 0, "@docs/a.md")).toBe(false);
+    expect(fileMentionExtendsAt('@"my file.txt"x', 0, '@"my file.txt"')).toBe(false);
   });
 });
 

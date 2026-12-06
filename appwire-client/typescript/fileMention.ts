@@ -18,7 +18,6 @@ const VALID_AT_BOUNDARY_RE = /^[\s([{<"'`]$/u;
 const PUNCTUATION_OR_SPACE_HEAD_RE = /^(?:[\s.,;:!?)\]}'"])/u;
 const UNQUOTED_STOP_RE = /[\s",;:!?]/u;
 const UNQUOTED_TRAILING_PUNCT_RE = /[.,;:!?)}'"]/u;
-const UNQUOTED_ENCLOSING_CLOSER_RE = /^[)}\]']$/u;
 
 export interface FileMentionToken {
   start: number;
@@ -214,27 +213,50 @@ export function isFileMentionSuffixBoundary(character: string): boolean {
  * valid `@` boundary, and the text after an unquoted label must not extend
  * the path (the token parser's stop and trailing-punctuation rules, applied
  * from the label's end). A quoted label is bounded by its closing quote, so
- * nothing after it can extend the mention. An enclosing closer directly
- * after a bracket-free label bounds it - the closers, and an apostrophe
- * whether it closes a quoted mention (`'@pick'—text`) or a possessive
- * (`@pick's notes`) - so a pick inside that prose stays byte-identical to
- * the plain splice; every other character answers the parser's own scan, so
- * a sentence-ending period bounds via the trailing strip while a typed
- * extension like `.bak` extends the reading and must separate. A label
- * carrying its own open brackets keeps the parser's bracket grammar
- * instead, where a `]` that closes one belongs to the label. Locality
- * matters: delegating to the whole-text token scan would let an earlier
- * abandoned `@"` query swallow the check and drive a separator into a whole
- * chip on every edit. */
+ * nothing after it can extend the mention. Suffix-rule punctuation directly
+ * after a bracket-free label bounds it, so a pick inside prose like
+ * `(@pick)—then` or `@pick...then` stays byte-identical to the plain splice
+ * and a saved draft restores it as a pill; text the person later types
+ * against the label answers fileMentionExtendsAt instead, so an extension
+ * like `.bak` separates while a sentence-ending period bounds by the
+ * parser's trailing strip. A label carrying its own open brackets keeps the
+ * parser's bracket grammar, where a `]` that closes one belongs to the
+ * label. Locality matters: delegating to the whole-text token scan would
+ * let an earlier abandoned `@"` query swallow the check and drive a
+ * separator into a whole chip on every edit. */
 export function completeFileMentionAt(text: string, offset: number, label: string): boolean {
   if (offset < 0 || !text.startsWith(label, offset)) return false;
   if (offset > 0 && !isValidFileMentionBoundary(text.charAt(offset - 1))) return false;
   if (label.startsWith('@"') && label.endsWith('"')) return true;
   const caret = offset + label.length;
   const depth = mentionBracketDepth(label.slice(1));
-  if (depth === 0 && UNQUOTED_ENCLOSING_CLOSER_RE.test(text.charAt(caret))) return true;
+  if (depth === 0 && isFileMentionSuffixBoundary(text.charAt(caret))) return true;
   const end = unquotedMentionEnd(text, caret, text.length, depth);
   return end === caret;
+}
+
+/** The text the token parser's own forward scan reads past an unquoted
+ * label's end: empty when something bounds the label, the would-be
+ * extension otherwise. The integrity rule compares this region across an
+ * edit: a region that changed is text the person just shaped against the
+ * pill and answers the scan, while an unchanged region keeps the judgment
+ * the edit that produced it already earned. */
+export function fileMentionConsumedSuffix(text: string, offset: number, label: string): string {
+  if (label.startsWith('@"') && label.endsWith('"')) return "";
+  const caret = offset + label.length;
+  const depth = mentionBracketDepth(label.slice(1));
+  return text.slice(caret, unquotedMentionEnd(text, caret, text.length, depth));
+}
+
+/** Whether the token parser's own forward scan reads past an unquoted
+ * label's end, with no suffix-boundary shortcut. The integrity rule applies
+ * this only to text the person just typed against an existing pill: a fresh
+ * pick answers the splice's suffix rule instead (completeFileMentionAt), so
+ * the commit stays byte-identical to the plain splice, while typed
+ * extensions separate and a sentence-ending period bounds by the scan's
+ * own trailing-punctuation strip. */
+export function fileMentionExtendsAt(text: string, offset: number, label: string): boolean {
+  return fileMentionConsumedSuffix(text, offset, label) !== "";
 }
 
 export function spliceFileMention(

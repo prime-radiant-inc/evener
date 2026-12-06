@@ -158,6 +158,13 @@ describe("file mention atoms", () => {
     const quoted = mount({ text: "See '@\"README\"'—then compare", skillNames: [] });
     act(() => quoted.ref.current?.insertFile(5, 14, "@README.md"));
     expect(quoted.value().text).toBe("See '@README.md'—then compare");
+    quoted.unmount();
+    // A fresh pick answers the splice's own suffix rule for ALL bounding
+    // punctuation: an ellipsis that already follows the query stays exactly
+    // as the plain splice wrote it, with no separator.
+    const ellipsis = mount({ text: 'Check @"README"...then rerun', skillNames: [] });
+    act(() => ellipsis.ref.current?.insertFile(6, 15, "@README.md"));
+    expect(ellipsis.value().text).toBe("Check @README.md...then rerun");
   });
 
   it("restores a pill whose label a closer bounds even with prose after it", () => {

@@ -428,6 +428,26 @@ function documentMentions(value: SkillEditorValue): ComposerMention[] {
   return mentions;
 }
 
+/** Skill and command locations a submission or a durable record carries,
+ * judged on the document with file pills rendered as prose. A durable record
+ * never carries file identity, so the row a recovery restores holds exactly
+ * that degraded document: deciding locations the same way here keeps an
+ * unchanged resend byte-identical to the original send, so the outbox
+ * replays it under the same mutation identity instead of delivering twice.
+ * Names alone still re-derive an unambiguous pill on that restore, so the
+ * degraded judgment is also the restore-safe one. Drafts keep the raw list
+ * from updateDetails: there the file entry exists to survive the reload. */
+export function submissionMentions(value: SkillEditorValue): ComposerMention[] | undefined {
+  const wireMentions = value.mentions?.filter((mention) => mention.kind !== "file");
+  const degraded: SkillEditorValue = { ...value, mentions: wireMentions?.length ? wireMentions : undefined };
+  const mentions = documentMentions(degraded);
+  const needsMentions =
+    mentions.some((mention) => mention.kind === "command") ||
+    (degraded.skillNames.length > 0 &&
+      !parseSkillDocument({ ...degraded, mentions: undefined }).eq(parseSkillDocument(degraded)));
+  return needsMentions ? mentions : undefined;
+}
+
 /** Active skill/command atoms wholly contained within `[start, end)`, with offsets relative to `start`.
  * A file atom never travels: the queue's server-side state validates mention
  * kinds as skill or command only, and the atom's text already carries the

@@ -352,6 +352,8 @@ export {
   FILE_MENTION_DEBOUNCE_MS,
   FILE_MENTION_DEFAULT_LIMIT,
   FILE_MENTION_MAX_QUERY_LENGTH,
+  fileMentionConsumedSuffix,
+  fileMentionExtendsAt,
   formatFileMention,
   isFileMentionSuffixBoundary,
   isValidFileMentionBoundary,
