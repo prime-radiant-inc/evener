@@ -12,7 +12,7 @@ struct ComposerTextView: UIViewRepresentable {
     @Binding var selection: TextSelection?
     var focused: Binding<Bool>
     let mentions: () -> [InputMention]
-    let attachments: [ComposerAttachment]
+    let attachmentRanges: () -> [NSRange]
     let lines: Int
     let enterToSend: Bool
     let send: () -> Void
@@ -55,7 +55,7 @@ struct ComposerTextView: UIViewRepresentable {
                 if view.text != text { view.text = text }
                 coordinator.lastModelText = text
             }
-            view.updatePills(mentions: mentions(), attachments: attachments)
+            view.updatePills(mentions: mentions(), attachmentRanges: view.text == text ? attachmentRanges() : [])
             if view.text == text, let selection, case .selection(let range) = selection.indices,
                range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex {
                 let desired = view.snappingSelection(NSRange(range, in: text))
@@ -101,7 +101,7 @@ struct ComposerTextView: UIViewRepresentable {
                 lastModelText = field.text()
             }
             if let input = view as? Input {
-                input.updatePills(mentions: field.mentions(), attachments: field.attachments)
+                input.updatePills(mentions: field.mentions(), attachmentRanges: field.attachmentRanges())
                 let snapped = input.snappingSelection(view.selectedRange)
                 if snapped != view.selectedRange {
                     updating = true
@@ -121,34 +121,33 @@ struct ComposerTextView: UIViewRepresentable {
         var send: (() -> Void)?
         var steer: (() -> Void)?
         fileprivate var pillStorage: NSTextStorage?
-        private var slashPills: [NSRange] = []
+        private var atomicPills: [NSRange] = []
 
-        func updatePills(mentions: [InputMention], attachments: [ComposerAttachment]) {
+        func updatePills(mentions: [InputMention], attachmentRanges: [NSRange]) {
             guard let layout = layoutManager as? ComposerPillLayout else { return }
             let draft = text ?? ""
-            slashPills = mentions.compactMap { $0.range(in: draft).map { NSRange($0, in: draft) } }
+            atomicPills = mentions.compactMap { $0.range(in: draft).map { NSRange($0, in: draft) } } + attachmentRanges
             let files = draft.matches(of: #/(?:^|[\s(\[{"<'])(@(?:"(?:[^"\\\r\n]|\\.)+"|[^\s@"(),;!?\[\]{}]+))/#)
                 .map { $0.1.startIndex..<$0.1.endIndex }
-            let anchors = attachments.flatMap { draft.ranges(of: $0.markerText) }
-            layout.pills = slashPills + (files + anchors).map { NSRange($0, in: draft) }
+            layout.pills = atomicPills + files.map { NSRange($0, in: draft) }
         }
 
         func snappingSelection(_ selection: NSRange) -> NSRange {
             let start = selection.location
             let end = NSMaxRange(selection)
-            let first = slashPills.first { $0.location < start && start < NSMaxRange($0) }
+            let first = atomicPills.first { $0.location < start && start < NSMaxRange($0) }
             if start == end, let first {
                 let nearest = start - first.location < NSMaxRange(first) - start ? first.location : NSMaxRange(first)
                 return NSRange(location: nearest, length: 0)
             }
-            let last = slashPills.first { $0.location < end && end < NSMaxRange($0) }
+            let last = atomicPills.first { $0.location < end && end < NSMaxRange($0) }
             let lower = first?.location ?? start
             return NSRange(location: lower, length: (last.map(NSMaxRange) ?? end) - lower)
         }
 
         override func deleteBackward() {
             if markedTextRange == nil, selectedRange.length == 0,
-               let pill = slashPills.first(where: { NSMaxRange($0) == selectedRange.location }) {
+               let pill = atomicPills.first(where: { NSMaxRange($0) == selectedRange.location }) {
                 selectedRange = pill
                 // UIKit's smart deletion also consumes neighboring spaces
                 // for selected words. The pill owns only its slash reference.
@@ -190,19 +189,29 @@ private final class ComposerPillLayout: NSLayoutManager {
     var pills: [NSRange] = [] {
         didSet {
             guard pills != oldValue, let textStorage else { return }
-            invalidateDisplay(forCharacterRange: NSRange(location: 0, length: textStorage.length))
+            let all = NSRange(location: 0, length: textStorage.length)
+            removeTemporaryAttribute(.foregroundColor, forCharacterRange: all)
+            for pill in pills where NSMaxRange(pill) <= textStorage.length {
+                addTemporaryAttribute(.foregroundColor, value: UIColor(Theme.accentInk), forCharacterRange: pill)
+            }
+            invalidateDisplay(forCharacterRange: all)
         }
     }
 
     override func drawBackground(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
-        UIColor(Theme.accentInk).withAlphaComponent(0.14).setFill()
+        let accent = UIColor(Theme.accentInk)
+        accent.withAlphaComponent(0.18).setFill()
+        accent.withAlphaComponent(0.40).setStroke()
         for pill in pills {
             let range = NSIntersectionRange(glyphs, glyphRange(forCharacterRange: pill, actualCharacterRange: nil))
             guard range.length > 0, let container = textContainer(forGlyphAt: range.location, effectiveRange: nil) else { continue }
             enumerateEnclosingRects(forGlyphRange: range, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
                                     in: container) { rect, _ in
                 let frame = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -2, dy: 1)
-                UIBezierPath(roundedRect: frame, cornerRadius: 5).fill()
+                let shape = UIBezierPath(roundedRect: frame, cornerRadius: frame.height / 2)
+                shape.lineWidth = 0.5
+                shape.fill()
+                shape.stroke()
             }
         }
         super.drawBackground(forGlyphRange: glyphs, at: origin)

@@ -359,6 +359,41 @@ final class DockTests: EvenerUITestCase {
 
     func testAPhotoFromTheLibraryIsAttachedAndRemoved() {
         launch("-demo", "-session", "long")
+        attachLibraryPhoto()
+        let chip = waitFor("dock.attachment")
+        // A photo alone is a message.
+        XCTAssertTrue(waitFor("dock.send").isEnabled)
+        shot("dock-attachment")
+
+        tap("dock.attachment.remove")
+        waitUntilGone(chip)
+        XCTAssertFalse(element("dock.send").isEnabled)
+    }
+
+    func testSelectedSkillAndPhotoAppearInlineAmongDraftText() {
+        launch("-demo", "idle", "-session", "working")
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor(app.keyboards.firstMatch)
+        field.typeText("keep /test")
+        tap("completion.skill.test-plan")
+        waitUntil("the selected skill is in the draft") { field.value as? String == "keep /test-plan " }
+        field.typeText("and ")
+        attachLibraryPhoto()
+        waitFor("dock.attachment")
+        waitUntil("the staged image is in the draft") { field.value as? String == "keep /test-plan and [image 1] " }
+        shot("composer-inline-skill-and-image")
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        waitUntil("backspace first removes the space after the image") {
+            field.value as? String == "keep /test-plan and [image 1]"
+        }
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        waitUntil("the attachment marker deletes as a whole") { field.value as? String == "keep /test-plan and " }
+        XCTAssertTrue(element("dock.attachment").exists)
+    }
+
+    private func attachLibraryPhoto() {
         tap("dock.add")
         shot("dock-add-menu")
         tap("dock.add.photos")
@@ -372,15 +407,6 @@ final class DockTests: EvenerUITestCase {
         let done = app.buttons.matching(NSPredicate(format: "label == 'Done' AND isEnabled == true")).firstMatch
         shot("dock-photo-picked")
         waitFor(done).tap()
-
-        let chip = waitFor("dock.attachment")
-        // A photo alone is a message.
-        XCTAssertTrue(waitFor("dock.send").isEnabled)
-        shot("dock-attachment")
-
-        tap("dock.attachment.remove")
-        waitUntilGone(chip)
-        XCTAssertFalse(element("dock.send").isEnabled)
     }
 
     // MARK: The draft

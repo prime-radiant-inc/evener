@@ -173,6 +173,40 @@ struct ComposerStoreTests {
         #expect(reopened.draft.mentions.isEmpty)
     }
 
+    @Test func deletingAnAttachmentPillLeavesItsTileAndIdenticalProseIntact() throws {
+        let (composer, _) = try makeComposer()
+        let prose = "🧪 [image 1] "
+        try composer.setText(prose)
+        let image = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: "p.png",
+                                               insertingAt: prose.endIndex..<prose.endIndex)
+        let anchoredLength = image.markerText.utf16.count
+        try composer.setText(prose + " ", replacing: NSRange(location: prose.utf16.count, length: anchoredLength))
+        let (reopened, _) = try makeComposer()
+        #expect(reopened.draft.attachments.map(\.marker) == [image.marker])
+        #expect(reopened.draft.attachmentAnchors.isEmpty)
+        let record = try reopened.send()
+        #expect(record.displayInput?.first?.text == prose + " ")
+        #expect(record.displayInput?.filter { $0.type == "image" }.count == 1)
+    }
+
+    @Test func removingAnAttachmentTileRemovesOnlyItsOwnMarkedOccurrence() throws {
+        let (composer, _) = try makeComposer()
+        let prose = "🧪 [image 1] "
+        try composer.setText(prose)
+        let first = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: "first.png",
+                                               insertingAt: prose.endIndex..<prose.endIndex)
+        let current = composer.draft.text
+        let second = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([2]), name: "second.png",
+                                                insertingAt: current.startIndex..<current.startIndex)
+        try composer.removeAttachment(marker: first.marker)
+        let (reopened, _) = try makeComposer()
+        #expect(reopened.draft.text == "[image 2] " + prose + " ")
+        #expect(reopened.draft.attachmentAnchors == [ComposerAttachmentAnchor(marker: second.marker, offset: 0)])
+        let record = try reopened.send()
+        #expect(record.displayInput?.first?.text == "(attached image 2: second.png) " + prose + " ")
+        #expect(record.displayInput?.filter { $0.type == "image" }.map(\.name) == ["second.png"])
+    }
+
     @Test func quotingRepeatedSelectionsPreservesDraftAndSelectedWhitespaceOnReopen() throws {
         let (composer, _) = try makeComposer()
         let original = "Inspection  "

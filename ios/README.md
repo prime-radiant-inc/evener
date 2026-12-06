@@ -187,8 +187,10 @@ recorded evidence. A linked file path opens the current working file.
 In a conversation draft, choose a skill or command from slash completion to
 insert it as an inline pill. Its slash reference stays in the draft text and
 travels with the structured selection when sent. Backspace removes the pill
-in one step. File mentions and staged attachment markers are highlighted
-inline and retain their editable text. The completion list scrolls vertically.
+in one step. Staging an attachment inserts a matching pill at the caret.
+Deleting its marker leaves the attachment staged, while removing its tile
+removes its marked reference. File mentions retain their editable text. The
+completion list scrolls vertically.
 
 Three or more consecutive tool calls in a settled run share a summary.
 Show and Hide expand the summary in place. Tool titles, targets and previews

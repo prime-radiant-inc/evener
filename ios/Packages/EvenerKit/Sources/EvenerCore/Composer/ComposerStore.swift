@@ -7,12 +7,26 @@ import Observation
 // (mobile-native/src/session/sendAction.ts), and the verbs it submits through
 // the mutation runtime.
 
+/// The specific marker occurrence written by staging an attachment.
+public struct ComposerAttachmentAnchor: Codable, Hashable, Sendable {
+    public let marker: Int
+    public var offset: Int
+
+    public func range(in text: String, attachment: ComposerAttachment) -> Range<String.Index>? {
+        let literal = attachment.markerText
+        guard offset >= 0, let range = Range(NSRange(location: offset, length: literal.utf16.count), in: text),
+              text[range] == literal else { return nil }
+        return range
+    }
+}
+
 /// The draft as persisted: what the person typed and staged, kept as they
 /// type so a fold, a relaunch or a crash loses nothing.
 public struct ComposerDraft: Codable, Hashable, Sendable {
     public var text: String
     var catalog: [CatalogSelection]?
     fileprivate var inlineSelections: [InputMention]?
+    var stagedAnchors: [ComposerAttachmentAnchor]?
     var adoptedForMutation: String?
     var receivedShares: Set<UUID>?
     var pendingSubmission: UUID?
@@ -23,6 +37,7 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
     var pendingMove: Move?
     public var separateSelections: [CatalogSelection] { catalog ?? [] }
     public var mentions: [InputMention] { inlineSelections ?? [] }
+    public var attachmentAnchors: [ComposerAttachmentAnchor] { stagedAnchors ?? [] }
     public var selections: [CatalogSelection] { separateSelections + mentions.compactMap(CatalogSelection.init) }
     public var attachments: [ComposerAttachment]
     /// The next attachment marker; only grows, so a marker is never reused
@@ -44,12 +59,20 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
             Range(range, in: text).map { _ in range }
         } ?? Self.changedRange(from: text, to: next)
         let delta = next.utf16.count - text.utf16.count
+        func adjusted(_ offset: Int, length: Int) -> Int? {
+            if offset + length <= change.location { return offset }
+            return offset >= NSMaxRange(change) ? offset + delta : nil
+        }
         inlineSelections = inlineSelections?.compactMap { mention in
-            let end = mention.offset + 1 + mention.name.utf16.count
-            if end <= change.location { return mention.range(in: next) == nil ? nil : mention }
-            guard mention.offset >= NSMaxRange(change) else { return nil }
-            let shifted = mention.shifted(by: delta)
+            guard let offset = adjusted(mention.offset, length: 1 + mention.name.utf16.count) else { return nil }
+            let shifted = mention.shifted(by: offset - mention.offset)
             return shifted.range(in: next) == nil ? nil : shifted
+        }
+        stagedAnchors = stagedAnchors?.compactMap { anchor in
+            guard let attachment = attachments.first(where: { $0.marker == anchor.marker }),
+                  let offset = adjusted(anchor.offset, length: attachment.markerText.utf16.count) else { return nil }
+            let shifted = ComposerAttachmentAnchor(marker: anchor.marker, offset: offset)
+            return shifted.range(in: next, attachment: attachment) == nil ? nil : shifted
         }
         text = next
     }
@@ -64,12 +87,16 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
         return NSRange(location: prefix, length: old.count - prefix - suffix)
     }
 
-    mutating func append(_ addition: String, mentions added: [InputMention], separate: [CatalogSelection]) {
+    mutating func append(_ addition: String, mentions added: [InputMention], separate: [CatalogSelection],
+                         anchors: [ComposerAttachmentAnchor]? = nil) {
         let combined = ComposerInput.mergeDraftText(text, adding: addition)
         let offset = combined.utf16.count - addition.utf16.count
         replaceText(combined)
         inlineSelections = mentions + added.map { $0.shifted(by: offset) }
         catalog = separateSelections + separate.filter { !separateSelections.contains($0) }
+        if let anchors {
+            stagedAnchors = attachmentAnchors + anchors.map { ComposerAttachmentAnchor(marker: $0.marker, offset: $0.offset + offset) }
+        }
     }
 
     mutating func transformText(_ transform: (String) -> String) {
@@ -232,7 +259,8 @@ public final class ComposerStore {
     /// returns it; the view places its `markerText` in the draft. An image
     /// should already be prepared (`ImagePreparation`).
     @discardableResult
-    public func addAttachment(kind: AttachmentKind, mediaType: String, data: Data, name: String?) throws -> ComposerAttachment {
+    public func addAttachment(kind: AttachmentKind, mediaType: String, data: Data, name: String?,
+                              insertingAt selection: Range<String.Index>? = nil) throws -> ComposerAttachment {
         let fileBytes = draft.attachments.filter { $0.kind == .file }.reduce(0) { $0 + $1.data.count }
         let totalBytes = draft.attachments.reduce(0) { $0 + $1.data.count }
         // The caller already chose the kind; a file is measured as a file
@@ -250,6 +278,17 @@ public final class ComposerStore {
         try save {
             $0.attachments.append(attachment)
             $0.nextMarker += 1
+            if let selection {
+                let text = $0.text
+                let before = text[..<selection.lowerBound]
+                let after = text[selection.upperBound...]
+                let leading = before.last.map { $0.isWhitespace ? "" : " " } ?? ""
+                let trailing = after.first.map { $0.isWhitespace ? "" : " " } ?? " "
+                let replacement = leading + attachment.markerText + trailing
+                $0.replaceText(text.replacingCharacters(in: selection, with: replacement), replacing: NSRange(selection, in: text))
+                let anchor = ComposerAttachmentAnchor(marker: attachment.marker, offset: before.utf16.count + leading.utf16.count)
+                $0.stagedAnchors = ($0.stagedAnchors ?? []) + [anchor]
+            }
         }
         return attachment
     }
@@ -258,8 +297,16 @@ public final class ComposerStore {
     public func removeAttachment(marker: Int) throws {
         guard let attachment = draft.attachments.first(where: { $0.marker == marker }) else { return }
         try save {
+            if let anchors = $0.stagedAnchors {
+                for anchor in anchors.filter({ $0.marker == marker }).sorted(by: { $0.offset > $1.offset }) {
+                    if let range = anchor.range(in: $0.text, attachment: attachment) {
+                        $0.replaceText($0.text.replacingCharacters(in: range, with: ""), replacing: NSRange(range, in: $0.text))
+                    }
+                }
+            } else {
+                $0.transformText { $0.replacingOccurrences(of: attachment.markerText, with: "") }
+            }
             $0.attachments.removeAll { $0.marker == marker }
-            $0.transformText { $0.replacingOccurrences(of: attachment.markerText, with: "") }
         }
     }
 
@@ -334,17 +381,34 @@ public final class ComposerStore {
                 if next.isEmpty {
                     next = incoming
                 } else {
-                    var anchors: [String: String] = [:]
+                    var renumbered: [Int: ComposerAttachment] = [:]
                     for var attachment in incoming.attachments {
-                        let old = "\(attachment.kind.rawValue):\(attachment.marker)"
+                        let old = attachment.marker
                         attachment.marker = next.nextMarker
                         next.nextMarker += 1
                         next.attachments.append(attachment)
-                        anchors[old] = attachment.markerText
+                        renumbered[old] = attachment
+                    }
+                    let transform: (String) -> String = { text in
+                        if let anchors = incoming.stagedAnchors {
+                            return ComposerInput.replacingAttachmentAnchors(in: text, anchors: anchors, attachments: incoming.attachments) {
+                                renumbered[$0.marker]?.markerText
+                            }
+                        }
+                        let names = Dictionary(uniqueKeysWithValues: incoming.attachments.compactMap { item in
+                            renumbered[item.marker].map { ("\(item.kind.rawValue):\(item.marker)", $0.markerText) }
+                        })
+                        return ComposerInput.remapMarkers(in: text, using: names)
+                    }
+                    let movedAnchors = incoming.stagedAnchors?.compactMap { anchor -> ComposerAttachmentAnchor? in
+                        guard let old = incoming.attachments.first(where: { $0.marker == anchor.marker }),
+                              let item = renumbered[anchor.marker], let range = anchor.range(in: incoming.text, attachment: old) else { return nil }
+                        let offset = transform(String(incoming.text[..<range.lowerBound])).utf16.count
+                        return ComposerAttachmentAnchor(marker: item.marker, offset: offset)
                     }
                     var moved = incoming
-                    moved.transformText { ComposerInput.remapMarkers(in: $0, using: anchors) }
-                    next.append(moved.text, mentions: moved.mentions, separate: moved.separateSelections)
+                    moved.transformText(transform)
+                    next.append(moved.text, mentions: moved.mentions, separate: moved.separateSelections, anchors: movedAnchors)
                     next.earlierCopy = next.earlierCopy ?? incoming.earlierCopy
                     next.earlierCopy?.restoredText = nil
                 }
@@ -534,7 +598,7 @@ public final class ComposerStore {
             throw ComposerSubmitError.attachments(rejection)
         }
         let input = ComposerInput.build(text: current.text, attachments: current.attachments, catalog: current.selections,
-                                        mentions: current.mentions)
+                                        mentions: current.mentions, attachmentAnchors: current.stagedAnchors)
         return try submitCurrentDraft { id in
             try runtime.submit(
                 verb,

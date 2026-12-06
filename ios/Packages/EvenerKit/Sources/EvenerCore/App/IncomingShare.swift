@@ -111,13 +111,24 @@ extension ComposerDraft {
         let sizes = (attachments + incoming).map { ($0.kind, $0.data.count) }
         if let rejection = AttachmentLimits.capsRejection(sizes) { throw ComposerSubmitError.attachments(rejection) }
         var parts = shared.isEmpty ? [] : [shared]
+        var inserted: [ComposerAttachmentAnchor] = []
         for var item in incoming {
             item.marker = nextMarker
             nextMarker += 1
             attachments.append(item)
+            let offset = parts.reduce(0) { $0 + $1.utf16.count + 1 }
+            inserted.append(ComposerAttachmentAnchor(marker: item.marker, offset: offset))
             parts.append(item.markerText)
         }
         guard !parts.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-        text = ComposerInput.mergeDraftText(text, adding: parts.joined(separator: "\n"))
+        let addition = parts.joined(separator: "\n")
+        let combined = ComposerInput.mergeDraftText(text, adding: addition)
+        let offset = combined.utf16.count - addition.utf16.count
+        replaceText(combined)
+        if !inserted.isEmpty {
+            stagedAnchors = attachmentAnchors + inserted.map {
+                ComposerAttachmentAnchor(marker: $0.marker, offset: $0.offset + offset)
+            }
+        }
     }
 }
