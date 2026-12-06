@@ -17,6 +17,7 @@ import {
 import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
 import {
   archivedListKey,
+  archivedListStore,
   loadMoreArchivedList,
   refreshArchivedList,
   useArchivedLists,
@@ -985,7 +986,20 @@ function NavigationRail({
           "Couldn't update archive state",
           archiving ? { kind: "hideSession", ref: session.ref } : undefined,
           true,
-          () => void syncOutlineCacheArchived(session.ref, archiving),
+          async () => {
+            if (
+              !archiving &&
+              selectSessionArchived(session.ref, navigationStore.getState(), archivedListStore.getState().lists) ===
+                undefined
+            ) {
+              try {
+                await navigationStore.getState().lookupLocation(session.ref);
+              } catch {
+                // Unconfirmed unarchive leaves cached archive state intact.
+              }
+            }
+            void syncOutlineCacheArchived(session.ref, archiving);
+          },
         );
       },
       onDeleteSession: async (session) => {
