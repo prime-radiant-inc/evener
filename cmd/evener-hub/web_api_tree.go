@@ -37,9 +37,13 @@ var (
 )
 
 type navigationSnapshot struct {
-	ownershipErr      error
-	metas             []schema.SessionMeta
-	live              []hubcore.LiveEntry
+	ownershipErr error
+	metas        []schema.SessionMeta
+	live         []hubcore.LiveEntry
+	// acpThreadIDs names the threads a foreign harness owns, keyed by session
+	// ID: neither the saved archive nor the live owner accepts their rename,
+	// so every navigation row for one must not offer it.
+	acpThreadIDs      map[string]bool
 	projects          map[string]identifier.Project
 	projectIdentities map[string][]identifier.Project
 	projectConflicts  map[string]bool
@@ -256,7 +260,7 @@ func (s *WebServer) navigationSnapshot(ctx context.Context) navigationSnapshot {
 // snapshot assembly to the pure navigation projector. It accepts every row
 // decoration explicitly: the projector never reaches back into WebServer,
 // Roster, or a decision store while walking a node tree.
-func navigationBuildInputsFromTreeSnapshot(generationID string, revision uint64, tree hubcore.Tree, sources []hubapi.Source, attention hubapi.AttentionSummary, live []hubcore.LiveEntry, sessionFavorites, projectFavorites map[hubcore.ArchiveKey]bool, pinSections []hubcore.PinSection, pinAssignments map[hubcore.ArchiveKey]hubcore.SessionPin) navigationBuildInputs {
+func navigationBuildInputsFromTreeSnapshot(generationID string, revision uint64, tree hubcore.Tree, sources []hubapi.Source, attention hubapi.AttentionSummary, live []hubcore.LiveEntry, sessionFavorites, projectFavorites map[hubcore.ArchiveKey]bool, pinSections []hubcore.PinSection, pinAssignments map[hubcore.ArchiveKey]hubcore.SessionPin, acpThreadIDs map[string]bool) navigationBuildInputs {
 	liveBySession := make(map[string]bool, len(live))
 	renameable := make(map[string]bool)
 	for _, entry := range live {
@@ -281,7 +285,7 @@ func navigationBuildInputsFromTreeSnapshot(generationID string, revision uint64,
 	var indexRenameable func([]hubcore.TreeNode)
 	indexRenameable = func(rows []hubcore.TreeNode) {
 		for _, row := range rows {
-			if isLocalRouteID(row.ID) {
+			if isLocalRouteID(row.ID) && !acpThreadIDs[row.ID] {
 				renameable[row.ID] = true
 			}
 			indexRenameable(row.Children)
@@ -305,7 +309,7 @@ func navigationBuildInputsFromTreeSnapshot(generationID string, revision uint64,
 			aliases = append(aliases, favoriteSessionAliases(entry.WorkspaceRef)...)
 		}
 		for _, alias := range aliases {
-			renameable[alias] = isLocalRouteID(alias) && entry.Status != appwire.ThreadStatusRestartRequired
+			renameable[alias] = isLocalRouteID(alias) && !acpThreadIDs[entry.SessionID] && entry.Status != appwire.ThreadStatusRestartRequired
 		}
 	}
 	return navigationBuildInputs{
@@ -395,6 +399,15 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		metas = make([]schema.SessionMeta, 0, len(pastEntries))
 		for _, entry := range pastEntries {
 			metas = append(metas, entry.Meta)
+		}
+	}
+	// The indexed harness label is the row-scope ownership fact the archived
+	// read also labels with; a snapshot walks every row, so it pays no journal
+	// read for the sessions the index has not labeled.
+	acpThreadIDs := make(map[string]bool, len(pastEntries))
+	for _, entry := range pastEntries {
+		if entry.Meta.ACPHarness != "" {
+			acpThreadIDs[entry.Meta.ID] = true
 		}
 	}
 	// Healthy navigation snapshots need no persisted ownership scan.
@@ -524,6 +537,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		ownershipErr:        ownershipErr,
 		metas:               metas,
 		live:                live,
+		acpThreadIDs:        acpThreadIDs,
 		projects:            projects,
 		projectIdentities:   projectIdentities,
 		projectConflicts:    projectConflicts,

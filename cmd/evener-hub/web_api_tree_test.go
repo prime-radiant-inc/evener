@@ -28,7 +28,7 @@ func TestProjectFavoritePresentationIsSourceQualified(t *testing.T) {
 		{Kind: "project", ID: "shared", Source: "host-a"}: true,
 		{Kind: "project", ID: "mine", Source: ""}:         true,
 	}
-	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, hubcore.Tree{}, nil, hubapi.AttentionSummary{}, nil, nil, projectFavoritePresentation(presentation), nil, nil)
+	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, hubcore.Tree{}, nil, hubapi.AttentionSummary{}, nil, nil, projectFavoritePresentation(presentation), nil, nil, nil)
 
 	if !inputs.ProjectFavorite[projectFavoriteKey("host-a", "shared")] {
 		t.Fatalf("remote favorite not registered under its source: %v", inputs.ProjectFavorite)
@@ -60,7 +60,7 @@ func TestProjectFavoriteBareDecisionResolvesRemoteProject(t *testing.T) {
 	}}
 	classified := hubcore.ClassifyFavoriteDecisions(map[hubcore.ArchiveKey]bool{bare: true}, authority)
 	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, hubcore.Tree{}, nil, hubapi.AttentionSummary{}, nil, nil,
-		projectFavoritePresentation(classified.Presentation), nil, nil)
+		projectFavoritePresentation(classified.Presentation), nil, nil, nil)
 
 	if !projectFavoriteForSources(inputs.ProjectFavorite, hubcore.TreeProject{Key: projectID, Sources: []string{"host-a"}}) {
 		t.Fatalf("bare remote favorite did not present on the project: %v", inputs.ProjectFavorite)

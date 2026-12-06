@@ -1878,7 +1878,7 @@ func (s webNavigationSource) Capture(ctx context.Context, generation string, now
 	assignments, sections = dropSubagentPins(assignments, sections, subagents)
 	pinView := classifySessionPins(assignments, authority)
 	assignments = canonicalPinAssignments(assignments, pinView)
-	inputs := navigationBuildInputsFromTreeSnapshot(generation, 0, tree, s.web.apiTreeSources(), attention, snapshot.live, favoriteView, projectFavoritePresentation(favoriteView), sections, assignments)
+	inputs := navigationBuildInputsFromTreeSnapshot(generation, 0, tree, s.web.apiTreeSources(), attention, snapshot.live, favoriteView, projectFavoritePresentation(favoriteView), sections, assignments, snapshot.acpThreadIDs)
 	inputs.SessionSeen = seen
 	// Retained rows and saved metadata remain positive read evidence during
 	// an incomplete ownership scan. They cannot authorize local daemon writes.
