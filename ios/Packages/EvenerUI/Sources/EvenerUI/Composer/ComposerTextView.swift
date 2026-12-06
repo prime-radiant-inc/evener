@@ -48,9 +48,12 @@ struct ComposerTextView: UIViewRepresentable {
         view.send = send
         view.steer = steer
         if view.markedTextRange == nil {
-            if view.text != text { view.text = text }
+            if coordinator.lastModelText != text {
+                if view.text != text { view.text = text }
+                coordinator.lastModelText = text
+            }
             view.updatePills(catalog: catalog, attachments: attachments)
-            if let selection, case .selection(let range) = selection.indices,
+            if view.text == text, let selection, case .selection(let range) = selection.indices,
                range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex {
                 let desired = view.snappingSelection(NSRange(range, in: text))
                 if view.selectedRange != desired { view.selectedRange = desired }
@@ -69,18 +72,23 @@ struct ComposerTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var field: ComposerTextView
         var updating = false
+        // An unchanged binding does not replace UIKit's uncommitted text.
+        var lastModelText: String?
         init(_ field: ComposerTextView) { self.field = field }
 
         func textViewDidChange(_ view: UITextView) {
             guard !updating, view.markedTextRange == nil else { return }
-            field.text = view.text
-            (view as? Input)?.updatePills(catalog: field.catalog, attachments: field.attachments)
             textViewDidChangeSelection(view)
             view.invalidateIntrinsicContentSize()
         }
         func textViewDidChangeSelection(_ view: UITextView) {
-            guard !updating, view.markedTextRange == nil, view.text == field.text else { return }
+            guard !updating, view.markedTextRange == nil, field.text == lastModelText else { return }
+            if view.text != field.text {
+                field.text = view.text
+                lastModelText = field.text
+            }
             if let input = view as? Input {
+                input.updatePills(catalog: field.catalog, attachments: field.attachments)
                 let snapped = input.snappingSelection(view.selectedRange)
                 if snapped != view.selectedRange {
                     updating = true
