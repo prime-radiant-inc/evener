@@ -35,6 +35,7 @@ struct MachineryLine<Detail: View>: View {
 
 /// One tool call: its glyph, the agent's stated intent, and its target.
 struct StepLine: View, Equatable {
+    @Environment(AppModel.self) private var app
     let step: TranscriptRow
     let scope: SessionScope
     let agents: [InlineAgent]
@@ -50,6 +51,10 @@ struct StepLine: View, Equatable {
 
     var body: some View {
         if case .activity(let activity) = step.content {
+            let recordedJobs = activity.intentOnly ? nil : scope.recordedJobList(for: activity.item)
+            let recordedStatus = activity.intentOnly ? nil : scope.recordedJobStatus(for: activity.item)
+            let statusAgent: InlineAgent? = if case .agent(let agent) = recordedStatus?.destination { agent } else { nil }
+            let shellStatus: RecordedJob? = if case .log = recordedStatus?.destination { recordedStatus } else { nil }
             let words = StepWords(activity, cwd: scope.thread.model?.cwd)
             let failed = activity.state == .failed
             let summaryTarget: String? = if case .askUser(let headers) = activity.summary {
@@ -57,7 +62,8 @@ struct StepLine: View, Equatable {
             } else {
                 activity.item.outlineMeta?.summaryTarget
             }
-            let target = agents.count == 1 ? agents[0].name : (activity.intentOnly ? nil : (words.target ?? summaryTarget))
+            let agentName = agents.count == 1 ? agents[0].name : statusAgent?.name
+            let target = agentName ?? (activity.intentOnly ? nil : (words.target ?? summaryTarget))
             // A command with no authored intent can speak for itself. The
             // terminal symbol supplies the context on the compact row.
             let commandTitle: String? = if case .shell = activity.summary, activity.intent == nil { target } else { nil }
@@ -71,12 +77,35 @@ struct StepLine: View, Equatable {
                 StepTarget(
                     target: commandTitle == nil && !linksFile ? target : nil, exitCode: activity.exitCode, failed: failed)
             }
-            if activity.toolName == "job_list", !agents.isEmpty {
+            if let list = recordedJobs {
+                Button(action: openEvidence) { label }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("transcript.step")
+                RecordedJobRows(list: list, scope: scope, showEvidence: openEvidence)
+            } else if let job = shellStatus, let destination = job.destination {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await app.router.open(destination, from: scope) }
+                    } label: {
+                        RecordedJobRow(job: job, showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(Text("Opens the job log"))
+                    .accessibilityIdentifier("transcript.job.\(job.id)")
+                    Button(action: openEvidence) {
+                        Label("Show tool details", systemImage: "doc.text.magnifyingglass")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("transcript.step")
+                }
+            } else if activity.toolName == "job_list", !agents.isEmpty {
                 Button(action: openEvidence) { label }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("transcript.step")
                 AgentTranscriptRows(agents: agents, identifier: "transcript.listAgent", showAll: openEvidence, open: openAgent)
-            } else if let agent = agents.first {
+            } else if let agent = agents.first ?? statusAgent {
                 Button { openAgent(agent) } label: { label }
                     .buttonStyle(.plain)
                     .accessibilityElement(children: .combine)
@@ -107,7 +136,8 @@ struct StepLine: View, Equatable {
                     }
                 }
             }
-            if expandsTools, !activity.intentOnly, agents.isEmpty || failed || activity.toolName == "job_list" {
+            if expandsTools, !activity.intentOnly, recordedJobs == nil, shellStatus == nil, statusAgent == nil,
+               agents.isEmpty || failed || activity.toolName == "job_list" {
                 InlineToolPreview(activity: activity, scope: scope)
             }
         }

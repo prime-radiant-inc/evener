@@ -66,4 +66,23 @@ final class AgentNavigationTests: EvenerUITestCase {
             waitFor(replies.matching(NSPredicate(format: "label == %@", passage)).firstMatch)
         }
     }
+
+    func testTheShellJobInAMixedListOpensItsLogAndReturnsToTheParent() {
+        launch("-demo", "idle", "-session", "working", "-push", "evidence:job_list")
+        let evidence = waitFor("evidence")
+        let shell = waitFor(first("evidence.job.", in: evidence))
+        let agents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.agent."))
+        waitUntil("the recorded job is between the two agents") {
+            guard agents.count == 2 else { return false }
+            let rows = agents.allElementsBoundByIndex
+            return rows[0].frame.minY < shell.frame.minY && shell.frame.minY < rows[1].frame.minY
+        }
+        shell.tap()
+        XCTAssertEqual(waitFor("jobLog.command").label, "go vet ./...")
+        tap("BackButton")
+        waitFor(shell)
+        tap("BackButton")
+        waitFor("transcript")
+        waitUntilGone(evidence)
+    }
 }

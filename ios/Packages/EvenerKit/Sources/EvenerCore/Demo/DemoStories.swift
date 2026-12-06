@@ -66,14 +66,22 @@ extension DemoWorld {
             markSeen(loadTest)
         }
 
-        let roster: [JSONValue] = session.delegates.map { delegate in
+        addFinishedJob(to: session, command: "go vet ./...", intent: "Vet the dispatcher package", minutesAgo: 34,
+                       output: "", exitCode: 0)
+        let check = session.jobs.last!.row
+        var roster: [JSONValue] = session.delegates.map { delegate in
             let row = delegate.row
             return .object(["type": .string("delegate"), "id": .string(row.delegateId), "name": .string(row.name),
                             "description": .string(row.description), "status": .string(row.status),
                             "transcript_ref": .string(row.childRef)])
         }
-        let list = DemoTool(name: "job_list", arguments: "{}", intent: "Check the survey and load test",
-                            output: session.delegates.map { $0.row.name + " · " + $0.row.status }.joined(separator: "\n"),
+        let shell: JSONValue = .object(["type": "shell", "id": .string(check.jobId), "description": .string(check.description),
+                                       "status": .string(check.status), "owner_session_id": .string(check.ownerSessionId),
+                                       "transcript_ref": .string(check.transcriptRef)])
+        roster.insert(shell, at: 1)
+        let list = DemoTool(name: "job_list", arguments: "{}", intent: "Check the survey, vet run, and load test",
+                            output: roster.map { ($0["name"]?.stringValue ?? $0["description"]?.stringValue ?? "") + " · " + ($0["status"]?.stringValue ?? "") }
+                                .joined(separator: "\n"),
                             raw: .object(["items": .array(roster), "count": .int(Int64(roster.count)), "total": .int(Int64(roster.count))]))
         addHistory(session, [DemoTurnScript(input: .user("""
         Add a per-endpoint retry budget to the dispatcher so one failing receiver can't use up all our retry \
@@ -93,7 +101,7 @@ extension DemoWorld {
 
                       The [retry survey](session:\(survey.ref)) is ready. Next I'll add a `Budget` type keyed by endpoint
                       and [load test the budget](task:4) with a sliding ten-minute window.
-                      """, tools: (live ? [] : [list]) + [
+                      """, tools: [list,
                         DemoTool(name: "write_file", arguments: DemoToolArguments.writeFile("docs/retry-budget.md",
                             content: "# Retry budget\n\nDefault window: 10 minutes.\n"),
                             intent: "Record the retry window", output: "Wrote docs/retry-budget.md."),
@@ -116,8 +124,6 @@ extension DemoWorld {
         session.humanNote = "Keep the default generous; ops will tune it per customer."
         session.urls = [SessionURL(id: "url_1", url: "https://git.harbor.example/harbor/harbor/pulls/412",
                                    label: "Draft pull request", addedBy: "agent", addedAt: nowMs - 30 * 60_000)]
-        addFinishedJob(to: session, command: "go vet ./...", intent: "Vet the dispatcher package", minutesAgo: 34,
-                       output: "", exitCode: 0)
         guard live else {
             markSeen(session)
             return

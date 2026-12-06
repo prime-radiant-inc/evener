@@ -98,6 +98,7 @@ private struct EvidencePage: View, Equatable {
     var body: some View {
         let evidence = ToolEvidence(activity.item, cwd: cwd?.isEmpty == false ? cwd : nil)
         let summary = activity.summary ?? ToolSummary(activity.item, cwd: cwd)
+        let jobs = scope.recordedJobList(for: activity.item)
         let actions = EvidenceActions(evidence, item: activity.item)
         let files: [DiffFile] = if case .patch(_, let diff, _) = evidence { diff.files } else { [] }
         ScrollViewReader { reader in
@@ -105,7 +106,7 @@ private struct EvidencePage: View, Equatable {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     EvidenceHeader(activity: activity, evidence: evidence, summary: summary)
                     let agents = scope.inlineAgents(for: activity.item)
-                    if !agents.isEmpty {
+                    if jobs == nil, !agents.isEmpty {
                         VStack(alignment: .leading, spacing: 0) {
                             AgentTranscriptRows(agents: agents, identifier: "evidence.agent") { agent in
                                 Task { await app.router.open(agent, from: scope) }
@@ -115,7 +116,7 @@ private struct EvidencePage: View, Equatable {
                     if let error = activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
                         EvidenceError(text: error, parts: errorParts(evidence), scope: scope)
                     }
-                    EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files)
+                    EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files, jobs: jobs)
                 }
                 .padding(.horizontal, Metrics.pageMargin)
                 .padding(.top, 8)

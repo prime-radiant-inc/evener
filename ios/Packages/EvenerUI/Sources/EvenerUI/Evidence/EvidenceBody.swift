@@ -12,6 +12,7 @@ struct EvidenceBody: View {
     let activity: Activity
     let evidence: ToolEvidence
     let patchFiles: [DiffFile]
+    let jobs: RecordedJobList?
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -76,10 +77,22 @@ struct EvidenceBody: View {
                 QuestionEvidenceView(question: questions[index], position: index + 1)
             }
         case .watch(let operation, let state):
-            EvidenceSection(Text("Watch \(operation)", comment: "Evidence: heading over a job watch's state. The variable is the operation: create, list, inspect or clear.")) {
-                ToolValueContent(value: state)
+            EvidenceSection(Text("Watches")) {
+                if let watches = WatchToolResult(operation: operation, state: state) {
+                    WatchToolRows(result: watches, scope: scope)
+                } else {
+                    ToolValueContent(value: state)
+                }
             }
         case .raw:
+            if let job = scope.recordedJobStatus(for: activity.item), let destination = job.destination, case .log = destination {
+                Button {
+                    Task { await app.router.open(destination, from: scope) }
+                } label: {
+                    Label("Open job log", systemImage: "terminal")
+                }
+                .accessibilityIdentifier("evidence.job.\(job.id)")
+            }
             recordedCall
         case .housekeeping(let fields):
             housekeeping(fields)
@@ -104,7 +117,9 @@ struct EvidenceBody: View {
                 arguments(input)
             }
         }
-        if !parts.isEmpty, activity.item.error?.isEmpty != false {
+        if let jobs {
+            RecordedJobRows(list: jobs, scope: scope)
+        } else if !parts.isEmpty, activity.item.error?.isEmpty != false {
             EvidenceSection(payload.isError ? Text("Error") : Text("Result")) {
                 ToolResultContent(parts: parts, scope: scope)
             }
@@ -114,8 +129,9 @@ struct EvidenceBody: View {
             EvidenceNote(Text("No output"))
         }
         EvidenceImages(scope: scope, images: Self.uniqueImages((activity.item.outputImages ?? []) + activity.images.map(\.image)))
-        if !payload.metadata.isEmpty {
-            DisclosureGroup("Result details") { ToolValueContent(value: .object(payload.metadata)) }
+        let metadata = jobs == nil ? payload.metadata : payload.metadata.filter { $0.key != "count" && $0.key != "total" }
+        if !metadata.isEmpty {
+            DisclosureGroup("Result details") { ToolValueContent(value: .object(metadata)) }
         }
     }
 
