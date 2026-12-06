@@ -23,6 +23,7 @@ extension ToolPayload {
 struct ToolResultContent: View {
     let parts: [ToolPayload.Part]
     var compact = false
+    var rendersTerminalOutput = false
     let scope: SessionScope
     @State private var limit = 20
 
@@ -37,7 +38,11 @@ struct ToolResultContent: View {
                     if compact {
                         let preview = text.prefix(320)
                         let end = preview.lastIndex(where: { !$0.isNewline }).map { preview.index(after: $0) } ?? preview.startIndex
-                        Text(verbatim: String(preview[..<end])).textStyle(.code).lineLimit(3)
+                        let window = String(preview[..<end])
+                        let output = rendersTerminalOutput
+                            ? Text(AttributedString(terminalLines: TerminalOutput(parsing: window).lines))
+                            : Text(verbatim: window)
+                        output.textStyle(.code).lineLimit(3)
                     } else {
                         CodeBlockView(code: text, surface: .plain)
                     }

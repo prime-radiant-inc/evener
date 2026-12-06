@@ -202,6 +202,28 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-chat-only")
     }
 
+    func testInlineShellOutputRendersTerminalEscapes() throws {
+        openLongConversation()
+        tap("conversation.actions")
+        tap("conversation.verbosity")
+        tap("settings.verbosity.full")
+        tap("conversation.verbosity.done")
+
+        let failedOutput = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                       "TestReplayCopiesHeaders", "X-Harbor-Signature")
+        let transcript = waitFor("transcript")
+        var output = onScreen(failedOutput).first
+        for _ in 0..<18 {
+            if output != nil { break }
+            transcript.swipeDown()
+            output = onScreen(failedOutput).first
+        }
+        let preview = try XCTUnwrap(output)
+        XCTAssertFalse(preview.label.contains("[31m"))
+        XCTAssertFalse(preview.label.contains("[0m"))
+        shot("transcript-inline-terminal")
+    }
+
     func testAConversationWithNothingUnseenOpensAtTheLiveEnd() {
         // A fresh install has seen nothing of the session, so there is no
         // unseen reply to open at: it opens at the live end and stays there
