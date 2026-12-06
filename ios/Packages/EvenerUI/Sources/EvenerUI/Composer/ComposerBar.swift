@@ -345,10 +345,9 @@ private struct DraftField: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.quoteFocus) private var quoteFocus
-    @State private var command: SessionCommand?
 
     var body: some View {
-        CompletionStrip(target: .session(scope), selection: $selection, focused: focused.wrappedValue, problem: $problem, command: $command)
+        CompletionStrip(target: .session(scope), selection: $selection, focused: focused.wrappedValue, problem: $problem)
         ComposerTextView(
             text: { composer.draft.text },
             didEdit: { text, range in
@@ -388,7 +387,6 @@ private struct DraftField: View {
             problem = nil
         }
         .accessibilityLabel(ComposerWords.placeholder(decision))
-        .sheet(item: $command) { SessionCommandSheet(command: $0, scope: scope) }
     }
 
     /// The capsule grows to this many lines and then scrolls: fewer where

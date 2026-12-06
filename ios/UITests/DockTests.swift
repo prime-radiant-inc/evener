@@ -36,12 +36,15 @@ final class DockTests: EvenerUITestCase {
         waitForField(message + " " + urls.joined(separator: " "))
     }
 
-    func testTypedSlashGoalChangesTheObjectiveWithoutSendingItsCommand() {
+    func testCompletingSlashGoalWaitsForAnArgumentAndSubmit() {
         launch("-demo", "-session", "long")
         waitFor(first("transcript.row."))
         let objective = "Check the retry budget"
         let command = "/goal " + objective
-        type(command, into: "dock.field")
+        type("/go", into: "dock.field")
+        tap("completion.builtin.goal")
+        waitForField("/goal ")
+        element("dock.field").typeText(objective)
         tap("dock.send")
         waitForField(command, gone: true)
         XCTAssertFalse(element("transcript.row.user", holding: command).exists)

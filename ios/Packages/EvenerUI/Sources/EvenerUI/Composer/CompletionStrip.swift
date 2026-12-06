@@ -16,7 +16,6 @@ struct CompletionStrip: View {
     @Binding var problem: ComposerProblem?
     @State private var files: [FileSearchItem] = []
     @State private var filesFailed = false
-    @Binding var command: SessionCommand?
 
     @State private var launchCatalog: [CatalogSelection] = []
     @State private var catalogFailed = false
@@ -113,10 +112,11 @@ struct CompletionStrip: View {
                     if token.first == "/" {
                         ForEach(commands) { action in
                             Button {
-                                if replaceToken(with: "") { command = action }
+                                _ = replaceToken(with: "/" + action.rawValue + (tokenRange?.upperBound == text.endIndex ? " " : ""))
                             } label: {
                                 row(Label("/" + action.rawValue, systemImage: action.icon))
                             }
+                            .accessibilityIdentifier("completion.builtin." + action.rawValue)
                         }
                         ForEach(offered, id: \.self) { item in
                             Button {

@@ -204,7 +204,7 @@ private struct PromptSection: View {
             .padding(.vertical, 4)
             .accessibilityIdentifier("newSession.prompt")
             CompletionStrip(target: .launch(launch), selection: $selection, focused: focused.wrappedValue,
-                            problem: $completionProblem, command: .constant(nil))
+                            problem: $completionProblem)
             LaunchAttachmentRow(launch: launch)
         }
     }
