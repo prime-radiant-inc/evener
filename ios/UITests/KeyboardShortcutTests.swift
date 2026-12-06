@@ -5,20 +5,28 @@ final class KeyboardShortcutTests: EvenerUITestCase {
         launch("-demo", "idle", "-session", "working")
         let draft = waitFor("dock.field")
         draft.tap()
-        draft.typeText("Try /test")
+        waitFor(app.keyboards.firstMatch)
+        draft.typeText("keep /")
+        waitUntil("the draft contains the exact input before completion") {
+            draft.value as? String == "keep /"
+        }
+        let results = waitFor("completion.results")
+        XCTAssertGreaterThanOrEqual(results.frame.height, 132)
+        shot("composer-completions")
+        draft.typeText("test")
         tap("completion.skill.test-plan")
         waitUntil("the selected skill is part of the draft text") {
-            draft.value as? String == "Try /test-plan "
+            draft.value as? String == "keep /test-plan "
         }
         XCTAssertFalse(element("completion.selected.test-plan").exists)
         shot("composer-inline-skill")
         draft.typeText(XCUIKeyboardKey.delete.rawValue)
         waitUntil("the first deletion removes only the trailing space") {
-            draft.value as? String == "Try /test-plan"
+            draft.value as? String == "keep /test-plan"
         }
         draft.typeText(XCUIKeyboardKey.delete.rawValue)
         waitUntil("deleting the skill preserves the surrounding text") {
-            draft.value as? String == "Try "
+            draft.value as? String == "keep "
         }
     }
 
