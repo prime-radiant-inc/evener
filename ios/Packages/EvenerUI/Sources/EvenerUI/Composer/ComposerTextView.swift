@@ -63,13 +63,10 @@ struct ComposerTextView: UIViewRepresentable {
                 coordinator.lastModelText = text
             }
             view.updatePills(mentions: mentions(), attachmentRanges: view.text == text ? attachmentRanges() : [], repaint: replaced)
-            if view.text == text, let selection, case .selection(let range) = selection.indices,
+            if replaced, let selection, case .selection(let range) = selection.indices,
                range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex {
                 let desired = view.snappingSelection(NSRange(range, in: text))
-                if replaced || coordinator.lastMirroredSelection != desired {
-                    coordinator.lastMirroredSelection = desired
-                    if view.selectedRange != desired { view.selectedRange = desired }
-                }
+                if view.selectedRange != desired { view.selectedRange = desired }
             }
         }
         let shouldFocus = focused.wrappedValue && view.isEditable
@@ -88,7 +85,6 @@ struct ComposerTextView: UIViewRepresentable {
         var updating = false
         // An unchanged binding does not replace UIKit's uncommitted text.
         var lastModelText: String?
-        var lastMirroredSelection: NSRange?
         private var pendingEdit: (result: String, range: NSRange)?
         init(_ field: ComposerTextView) { self.field = field }
 
@@ -100,18 +96,21 @@ struct ComposerTextView: UIViewRepresentable {
             return true
         }
         func textViewDidChange(_ view: UITextView) {
-            guard !updating, view.markedTextRange == nil else { return }
-            textViewDidChangeSelection(view)
+            guard !updating, view.markedTextRange == nil, field.text() == lastModelText else { return }
+            reconcileText(view)
             view.invalidateIntrinsicContentSize()
         }
-        func textViewDidChangeSelection(_ view: UITextView) {
-            guard !updating, view.markedTextRange == nil, field.text() == lastModelText else { return }
+        private func reconcileText(_ view: UITextView) {
             if view.text != field.text() {
                 let edit = pendingEdit.flatMap { $0.result == view.text ? $0.range : nil }
                 pendingEdit = nil
                 field.didEdit(view.text, edit)
                 lastModelText = field.text()
             }
+        }
+        func textViewDidChangeSelection(_ view: UITextView) {
+            guard !updating, view.markedTextRange == nil, field.text() == lastModelText else { return }
+            reconcileText(view)
             if let input = view as? Input {
                 let nativeSelection = view.selectedRange
                 updating = true
@@ -121,7 +120,6 @@ struct ComposerTextView: UIViewRepresentable {
                 updating = false
             }
             guard let range = Range(view.selectedRange, in: field.text()) else { return }
-            lastMirroredSelection = view.selectedRange
             field.selection = TextSelection(range: range)
         }
         func textViewDidBeginEditing(_ view: UITextView) { field.focused.wrappedValue = true }
@@ -153,7 +151,10 @@ struct ComposerTextView: UIViewRepresentable {
                 textStorage.endEditing()
                 paintedPills = atomicPills
             }
-            layout.pills = atomicPills + files.map { NSRange($0, in: draft) }
+            let caret = selectedRange.location
+            let inactiveFiles = files.map { NSRange($0, in: draft) }
+                .filter { caret < $0.location || caret > NSMaxRange($0) }
+            layout.pills = atomicPills + inactiveFiles
         }
 
         func snappingSelection(_ selection: NSRange) -> NSRange {
