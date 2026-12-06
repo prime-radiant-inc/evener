@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 
 extension EnvironmentValues {
+    @Entry public var readingTextScale: CGFloat = 1
+    @Entry public var readingCodeScale: CGFloat = 1
     /// The spacing chosen for transcript blocks, Markdown paragraphs and lists.
     @Entry public var comfortableSpacing = true
     /// An absolute size so nested code views apply the preference exactly once.
