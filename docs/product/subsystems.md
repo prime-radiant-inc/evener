@@ -213,7 +213,9 @@ triage, and task-link focus while the conversation retains the reader's place
 and draft. Returning to the Board while
 wide stays on the Board; if the Board is selected when the window widens from
 compact, the most recent session reopens. Session input and drafts persist per
-hub on the device. The Share extension saves incoming files, photos,
+hub on the device. The conversation composer inserts selected slash commands
+and skills inline and sends their visible text with typed catalog selections
+and editing offsets. The Share extension saves incoming files, photos,
 URLs and text until the user adds them to a draft. Recent conversations share a
 100 MB on-device history budget. With outline support the online subscription
 revalidates the saved history. Reading, opening details and searching fetch
