@@ -844,6 +844,10 @@ const LIFECYCLE_EVENT_KINDS = new Set([
 	// recorded. The package shows it at every level; like the web, the phone
 	// draws it as a plain notice line, not a failure.
 	"interrupted",
+	// The explanation a settled turn recorded for an unconfirmed outcome: the
+	// harness stopped before its reply, so the row is the one account of why
+	// the work may or may not have happened.
+	"turn_uncertain",
 	// The deleted family classified this lifecycle (its map read
 	// "notes-context": "lifecycle"); the re-home dropped it and its pin with
 	// the oracle (RoboRev panel) — restored here so the canonical set is not

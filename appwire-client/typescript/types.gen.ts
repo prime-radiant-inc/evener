@@ -7152,6 +7152,7 @@ export const THREAD_ITEM_EVENT_KINDS = [
   "tool_repair",
   "model_switch",
   "error",
+  "turn_uncertain",
   "environment",
   "notes-context",
   "warning",

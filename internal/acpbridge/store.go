@@ -539,7 +539,14 @@ func (s *Store) settle(a *admission, terminal bool) error {
 		if a.Status == StatusUncertain {
 			status = schema.TurnInterrupted
 		}
-		turn := schema.NewTurn(schema.TurnCompletion, llm.System(a.Reason))
+		// Only an unconfirmed outcome records an explanation: the message is
+		// what the transcript projects as the turn's uncertain-outcome row, so
+		// a confirmed or a plainly refused outcome stays status-only like the
+		// native completion record and renders nothing.
+		turn := schema.Turn{Kind: schema.TurnCompletion, Timestamp: time.Now().UTC()}
+		if a.Status == StatusUncertain {
+			turn.Message = llm.System(a.Reason)
+		}
 		turn.Completion = &schema.TurnCompletionInfo{Status: status, CompletedAt: turn.Timestamp}
 		if err := s.record(turn, transcript.PlaceInTurn(a.TurnID)); err != nil {
 			return err

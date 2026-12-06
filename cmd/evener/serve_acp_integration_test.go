@@ -608,6 +608,29 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if status[first.Turn.ID] != appwire.TurnStatusCompleted || status[blocked.Turn.ID] != appwire.TurnStatusInterrupted || status[crashed.Turn.ID] != appwire.TurnStatusInterrupted {
 			t.Fatalf("saved turn outcomes: %v", status)
 		}
+		// The turn that settled without a confirmed outcome carries its
+		// recorded explanation as a row; a confirmed turn carries none.
+		crashedExplained, firstClean := 0, 0
+		for _, turn := range row.Turns {
+			for _, item := range turn.Items {
+				if item.Type != "systemMessage" || item.EventKind != appwire.ThreadItemEventKindTurnUncertain {
+					continue
+				}
+				if strings.TrimSpace(item.Text) == "" {
+					t.Fatalf("uncertain outcome row without text: %+v", item)
+				}
+				if turn.ID == crashed.Turn.ID {
+					crashedExplained++
+				} else if turn.ID == first.Turn.ID {
+					firstClean++
+				} else {
+					t.Fatalf("uncertain outcome row on turn %s: %+v", turn.ID, item)
+				}
+			}
+		}
+		if crashedExplained == 0 || firstClean != 0 {
+			t.Fatalf("uncertain outcome rows: crashed=%d first=%d", crashedExplained, firstClean)
+		}
 	}
 	checkArchive()
 	closeOwner()

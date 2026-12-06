@@ -73,8 +73,13 @@ func TestCrashBoundaryKeepsOneSendAndProjectsInterruption(t *testing.T) {
 		}
 	}
 	win := indexed(t, s)
-	if len(win.Candidates) != 1 || win.Candidates[0].Turn.Status != appwire.TurnStatusInterrupted || win.Candidates[0].Item.Text != "hello" {
+	if len(win.Candidates) != 2 || win.Candidates[0].Turn.Status != appwire.TurnStatusInterrupted || win.Candidates[0].Item.Text != "hello" {
 		t.Fatalf("history: %+v", win.Candidates)
+	}
+	// The uncertain settle recorded its explanation: the second candidate is
+	// the row a reloaded transcript renders for the unconfirmed outcome.
+	if item := win.Candidates[1].Item; item.Type != "systemMessage" || item.EventKind != appwire.ThreadItemEventKindTurnUncertain || item.Text == "" {
+		t.Fatalf("uncertain explanation row: %+v", item)
 	}
 }
 
@@ -421,7 +426,13 @@ func TestInterruptRedeliveryNeverTargetsLaterPrompt(t *testing.T) {
 			if replay, send, err := s.Interrupt("fresh", second.TurnID); !errors.Is(err, ErrConflict) || send {
 				t.Fatalf("retargeted idle stop: %+v %v %v", replay, send, err)
 			}
-			if win := indexed(t, s); len(win.Candidates) != 2 {
+			wantItems := 2
+			if crash {
+				// The crash-recovered settle recorded its explanation, so the
+				// unconfirmed turn adds the row that says why.
+				wantItems = 3
+			}
+			if win := indexed(t, s); len(win.Candidates) != wantItems {
 				t.Fatalf("stop introduced history item: %+v", win.Candidates)
 			}
 		})
