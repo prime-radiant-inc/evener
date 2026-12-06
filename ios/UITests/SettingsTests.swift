@@ -87,8 +87,9 @@ final class SettingsTests: EvenerUITestCase {
         waitUntil("code follows the phone's size again") {
             abs(code.frame.height - startingHeight) < 1
         }
-        let textSize = scrolledTo("appearance.textSize")
-        for _ in 0..<3 { textSize.buttons.element(boundBy: 0).tap() }
+        app.swipeDown()
+        let decrease = waitFor("appearance.textSize").buttons.element(boundBy: 0)
+        for _ in 0..<3 { decrease.tap() }
         waitUntil("the smallest reading size fits more transcript text") {
             prose.frame.height < proseHeight * 0.8
         }
