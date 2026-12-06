@@ -153,6 +153,9 @@ struct NewSessionSheet: View {
             Text("Needs a prompt.", comment: "VoiceOver hint of a dimmed Start while the prompt is empty.")
         case .needsProject:
             Text("Needs a project.", comment: "VoiceOver hint of a dimmed Start while no project is chosen.")
+        case .harnessConfinement:
+            Text("Clear the access choice to start.",
+                 comment: "VoiceOver hint of a dimmed Start while a remembered confinement holds it on an installed harness.")
         default: nil
         }
     }
@@ -440,46 +443,63 @@ private struct AgentSection: View {
 
     var body: some View {
         Section {
-            NavigationLink {
-                ModelPicker(launch: launch)
-                    .onAppear(perform: openingPicker)
-            } label: {
-                LabeledContent {
-                    ModelValue(launch: launch)
+            // The model is a native launch option; an installed harness
+            // brings its own, and the hub refuses a chosen one there.
+            if launch.usesEvenerHarness {
+                NavigationLink {
+                    ModelPicker(launch: launch)
+                        .onAppear(perform: openingPicker)
                 } label: {
-                    Label {
-                        Text("Model", comment: "Label of the New session row for the model and its effort.")
-                    } icon: {
-                        Image(systemName: "cpu")
+                    LabeledContent {
+                        ModelValue(launch: launch)
+                    } label: {
+                        Label {
+                            Text("Model", comment: "Label of the New session row for the model and its effort.")
+                        } icon: {
+                            Image(systemName: "cpu")
+                        }
                     }
                 }
+                .accessibilityIdentifier("newSession.model")
             }
-            .accessibilityIdentifier("newSession.model")
-            NavigationLink {
-                AccessPicker(launch: launch)
-                    .onAppear(perform: openingPicker)
-            } label: {
-                LabeledContent {
-                    if let mode = launch.knownAccessMode {
-                        LaunchWords.title(mode).foregroundStyle(Theme.ink)
-                    } else {
-                        LaunchWords.hubDefault.foregroundStyle(Theme.inkSecondary)
-                    }
+            // The Access row stays for an installed harness while a
+            // confinement is held, so the remembered choice stays visible
+            // and can be cleared; nothing else about access applies there.
+            if launch.usesEvenerHarness || launch.heldHarnessConfinement != nil {
+                NavigationLink {
+                    AccessPicker(launch: launch)
+                        .onAppear(perform: openingPicker)
                 } label: {
-                    Label {
-                        Text("Access", comment: "Label of the New session row for the agent's access mode.")
-                    } icon: {
-                        Image(systemName: "lock.shield")
+                    LabeledContent {
+                        if let mode = launch.knownAccessMode {
+                            LaunchWords.title(mode).foregroundStyle(Theme.ink)
+                        } else {
+                            LaunchWords.hubDefault.foregroundStyle(Theme.inkSecondary)
+                        }
+                    } label: {
+                        Label {
+                            Text("Access", comment: "Label of the New session row for the agent's access mode.")
+                        } icon: {
+                            Image(systemName: "lock.shield")
+                        }
                     }
                 }
+                .accessibilityIdentifier("newSession.access")
             }
-            .accessibilityIdentifier("newSession.access")
         } footer: {
-            if case .modelUnconfirmed(let model) = launch.startBlockReason {
+            switch launch.startBlockReason {
+            case .harnessConfinement:
+                Text("An installed harness runs outside the sandbox, so this access choice can't be applied to it. Clear it in Access to start.",
+                     comment: "Shown under the New session rows while a remembered confinement holds Start on an installed harness.")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+            case .modelUnconfirmed(let model):
                 Text("Couldn't load this host's models, so \(LaunchWords.model(model)) can't be checked. The hub default still starts.",
                      comment: "Shown when the chosen model cannot be confirmed. The placeholder is the model's name.")
                     .textStyle(.caption)
                     .foregroundStyle(Theme.inkSecondary)
+            default:
+                EmptyView()
             }
         }
     }

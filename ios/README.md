@@ -386,6 +386,9 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.facts` | The liveness line |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
 | `dock.approval`, `dock.approval.allow`, `dock.approval.deny` | The approval dock |
+| `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
+| `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
+| `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
 | `dock.decisions` | Allow and Deny, and a question's Send, which stay in sight below the part of the dock that scrolls |
 | `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question dock |
 | `dock.next` | "Next: <session>" after something is resolved |

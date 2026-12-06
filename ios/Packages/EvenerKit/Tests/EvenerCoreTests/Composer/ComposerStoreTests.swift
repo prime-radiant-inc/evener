@@ -48,6 +48,32 @@ struct ComposerStoreTests {
         #expect(try reopened.send().displayInput?.first?.name == file.name)
     }
 
+    @Test func anInstalledHarnessTakesOnlyTextSoStagedAttachmentsHoldSend() throws {
+        source.thread = threadModel(status: ThreadStatusValue.idle)
+        source.thread?.capabilities.fileInput = true
+        let (composer, _) = try makeComposer()
+        try composer.setText("look")
+        // A native session keeps photo support.
+        let native = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: "native.png")
+        #expect(composer.actions.send.isAvailable)
+        try composer.removeAttachment(marker: native.marker)
+
+        // The rule keys on the harness identity, not a capability: even a
+        // foreign harness whose descriptor offers file input takes text
+        // only (mobile-native's acceptsAttachments).
+        source.thread?.harness = "codex"
+        let photo = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([2]), name: "shot.png")
+        #expect(!composer.actions.send.isAvailable)
+        #expect(!composer.actions.steer.isAvailable)
+        #expect(throws: ComposerSubmitError.unavailable) { try composer.send() }
+        // The staged photo stays visible and removable, and the remaining
+        // text submits once it is gone.
+        #expect(composer.draft.attachments == [photo])
+        try composer.removeAttachment(marker: photo.marker)
+        #expect(composer.actions.send.isAvailable)
+        #expect(try composer.send().payload.methodName == "turn/start")
+    }
+
     @Test func offlineAMessageWaitsAsAQueuedMessage() throws {
         connection.isConnected = false
         let (composer, _) = try makeComposer()

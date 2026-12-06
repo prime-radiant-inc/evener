@@ -47,6 +47,37 @@ struct AcpProjectionTests {
         #expect(!K.hydrate(read(harness: "")).model.hasForeignHarness)
     }
 
+    @Test func aFailedHarnessGenerationNamesItselfInARead() {
+        var failed = read(harness: "codex")
+        failed.thread.status = ThreadStatus(type: ThreadStatusValue.systemError)
+        failed.thread.evener.failure = ThreadFailure(title: "This harness could not restore its session.")
+        let model = K.hydrate(failed).model
+        #expect(model.failureTitle == "This harness could not restore its session.")
+        // The notice beside the disabled composer shows only while the
+        // thread rests on the system error that failed the generation.
+        #expect(model.harnessFailedTitle == "This harness could not restore its session.")
+
+        var resting = read(harness: "codex")
+        resting.thread.evener.failure = ThreadFailure(title: "waited out")
+        let held = K.hydrate(resting).model
+        #expect(held.failureTitle == "waited out")
+        #expect(held.harnessFailedTitle == nil)
+    }
+
+    @Test func aFreshReadWithoutAFailureClearsTheHeldTitle() {
+        var failed = read(harness: "codex")
+        failed.thread.status = ThreadStatus(type: ThreadStatusValue.systemError)
+        failed.thread.evener.failure = ThreadFailure(title: "This harness could not restore its session.")
+        var state = K.hydrate(failed)
+        #expect(state.model.harnessFailedTitle != nil)
+        // A read without the title means the serving owner no longer
+        // reports a failed generation: fresh-authoritative with the
+        // harness identity, never carried over by the merge.
+        state = state.reading(read(harness: "codex"))
+        #expect(state.model.failureTitle.isEmpty)
+        #expect(state.model.harnessFailedTitle == nil)
+    }
+
     @Test func permissionsChangedReplacesTheWholeSetAndStampsLiveness() {
         let model = K.hydrate(read(permissions: [permission("req-1")]))
         let frame = ThreadNotification.acpPermissionsChanged(

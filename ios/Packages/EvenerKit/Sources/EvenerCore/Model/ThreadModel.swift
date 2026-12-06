@@ -21,6 +21,13 @@ public struct ThreadModel: Hashable, Sendable {
     /// The wire's EvenerThread.harness: the foreign runtime (an ACP
     /// harness) that owns this thread. Native sessions omit it.
     public var harness: String
+    /// The envelope failure's title (EvenerThread.Failure.Title): the
+    /// sanitized explanation an owner whose harness generation failed serves
+    /// alongside a read-only transcript — a restore failure or a mid-flight
+    /// vendor exit. No transcript row carries it, so views read it from the
+    /// model. Fresh-authoritative with the harness identity: a read without
+    /// the title clears a held one.
+    public var failureTitle: String
     /// The session that serves this thread's image bytes: the wire
     /// Thread.sessionId trimmed, else the thread id trimmed. Never the ref.
     public var imageSessionId: String
@@ -146,6 +153,7 @@ public struct ThreadModel: Hashable, Sendable {
         self.name = ""
         self.status = ThreadStatus()
         self.harness = ""
+        self.failureTitle = ""
         self.resumeRequired = false
         self.resumeOnlyFoldable = false
         self.manager = false
@@ -190,6 +198,15 @@ public struct ThreadModel: Hashable, Sendable {
     /// A saved foreign thread must reconnect before either client may submit
     /// a prompt: resume is the person's own action, never Send's.
     public var needsHarnessReconnect: Bool { hasForeignHarness && resumeRequired }
+
+    /// A failed harness generation's explanation, for the notice beside the
+    /// composer this thread can no longer feed: the failure title, shown
+    /// only while the thread rests on the system error that failed the
+    /// generation.
+    public var harnessFailedTitle: String? {
+        guard status.type == ThreadStatusType.systemError, !failureTitle.isEmpty else { return nil }
+        return failureTitle
+    }
 }
 
 /// Whether a wire `harness` value names a foreign runtime rather than a

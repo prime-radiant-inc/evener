@@ -43,6 +43,7 @@ struct ComposerBar: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
+                        acceptsAttachments: scope.thread.model?.hasForeignHarness != true,
                         preparing: preparing, stage: stage, pasteText: appendPastedText) { prefix in
                     let text = scope.composer.draft.text
                     let space = text.last.map { $0.isWhitespace ? "" : " " } ?? ""
@@ -160,6 +161,9 @@ enum ComposerProblem: Hashable {
 struct AddMenu: View {
     let count: Int
     let acceptsFiles: Bool
+    /// Whether anything may be attached at all: an installed harness takes
+    /// text only, so its photo, camera and file actions are not offered.
+    let acceptsAttachments: Bool
     let preparing: Int
     let stage: ([AttachmentSource]) -> Void
     let pasteText: (String) -> Void
@@ -186,22 +190,24 @@ struct AddMenu: View {
                     "A message carries up to \(AttachmentLimits.maxAttachments) attachments",
                     comment: "Line in the composer's add menu once the draft holds as many attachments as a message can.")
             }
-            item("dock.add.photos", "photo.on.rectangle", Text("Photo Library", comment: "Item of the composer's add menu.")) {
-                picking = .photos
-            }
-            .disabled(room <= 0)
-            // A device with no camera has none to offer.
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                item("dock.add.camera", "camera", Text("Camera", comment: "Item of the composer's add menu.")) {
-                    picking = .camera
+            if acceptsAttachments {
+                item("dock.add.photos", "photo.on.rectangle", Text("Photo Library", comment: "Item of the composer's add menu.")) {
+                    picking = .photos
                 }
                 .disabled(room <= 0)
+                // A device with no camera has none to offer.
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    item("dock.add.camera", "camera", Text("Camera", comment: "Item of the composer's add menu.")) {
+                        picking = .camera
+                    }
+                    .disabled(room <= 0)
+                }
+                item("dock.add.files", "folder", Text("Files", comment: "Item of the composer's add menu.")) {
+                    picking = .files
+                }
+                .disabled(room <= 0 || !acceptsFiles)
+                Divider()
             }
-            item("dock.add.files", "folder", Text("Files", comment: "Item of the composer's add menu.")) {
-                picking = .files
-            }
-            .disabled(room <= 0 || !acceptsFiles)
-            Divider()
             item(
                 "dock.add.paste", "doc.on.clipboard",
                 Text("Paste", comment: "Item of the composer's add menu: paste an image or text."), action: paste)
@@ -247,7 +253,7 @@ struct AddMenu: View {
         let pasteboard = UIPasteboard.general
         // hasStrings also succeeds for a URL, and string then returns only the first address.
         let offersText = pasteboard.types.contains { UTType($0)?.conforms(to: .plainText) == true }
-        if pasteboard.hasImages, let images = pasteboard.images, !images.isEmpty {
+        if acceptsAttachments, pasteboard.hasImages, let images = pasteboard.images, !images.isEmpty {
             stage(images.map { .image($0, name: nil) })
         } else if (offersText || !pasteboard.hasURLs), let text = pasteboard.string, !text.isEmpty {
             pasteText(text)

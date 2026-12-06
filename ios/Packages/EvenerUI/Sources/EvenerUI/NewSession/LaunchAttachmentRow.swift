@@ -9,6 +9,7 @@ struct LaunchAttachmentRow: View {
     var body: some View {
         HStack {
             AddMenu(count: launch.stagedAttachments.count, acceptsFiles: launch.acceptsFiles,
+                    acceptsAttachments: launch.usesEvenerHarness,
                     preparing: launch.preparingAttachments, stage: stage,
                     pasteText: { launch.setPrompt(launch.prompt + $0) })
             Text("Attach to first message")
@@ -28,7 +29,15 @@ struct LaunchAttachmentRow: View {
                     .labelStyle(.iconOnly)
             }
         }
-        if launch.filesUnsupported { Text("This host and harness must support files to start with these attachments.") }
+        if launch.attachmentsUnsupported {
+            if launch.usesEvenerHarness {
+                Text("This host and harness must support files to start with these attachments.")
+            } else {
+                // An installed harness takes text only, whatever its
+                // descriptor offers; the staged attachments stay removable.
+                Text("This harness accepts only text. Remove the attachments to start.")
+            }
+        }
         if let error { Text(verbatim: error).foregroundStyle(Theme.ink) }
     }
 

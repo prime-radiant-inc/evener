@@ -81,6 +81,7 @@ struct ConversationDock: View {
                     // The composer keeps its whole height whatever is above
                     // it.
                     HarnessReconnectBar(scope: scope)
+                    HarnessFailureBar(scope: scope)
                     ComposerBar(scope: scope)
                         .fixedSize(horizontal: false, vertical: true)
                 }
