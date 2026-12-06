@@ -54,8 +54,9 @@ shared cap (2026-12-06).
 
 1. **Raise the shared cap (selected):** 320px → 560px on the bubble's
    `max-width`, 296px → 536px on `.card` and `.stack.compact`. Short
-   cards stay small (`max-content`), long-content cards read at ~68 mono
-   characters per line. Jesse picked this.
+   cards stay small (`max-content`); the Command row's mono value column
+   (~428px, inside the 96px label column) reads at ~55 mono characters
+   per line. Jesse picked this.
 2. **`wide` opt-in prop on HoverCard:** per-caller decision for the same
    outcome; more code, no added control.
 3. **JS-measured label width:** overkill; `max-content` plus the cap
