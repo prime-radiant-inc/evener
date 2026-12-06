@@ -129,6 +129,13 @@ struct ComposerTextView: UIViewRepresentable {
             if markedTextRange == nil, selectedRange.length == 0,
                let pill = slashPills.first(where: { NSMaxRange($0) == selectedRange.location }) {
                 selectedRange = pill
+                // UIKit's smart deletion also consumes neighboring spaces
+                // for selected words. The pill owns only its slash reference.
+                let original = smartInsertDeleteType
+                smartInsertDeleteType = .no
+                super.deleteBackward()
+                smartInsertDeleteType = original
+                return
             }
             super.deleteBackward()
         }

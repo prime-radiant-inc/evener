@@ -11,7 +11,12 @@ final class KeyboardShortcutTests: EvenerUITestCase {
             draft.value as? String == "Try /test-plan "
         }
         XCTAssertFalse(element("completion.selected.test-plan").exists)
-        draft.typeText(XCUIKeyboardKey.delete.rawValue + XCUIKeyboardKey.delete.rawValue)
+        shot("composer-inline-skill")
+        draft.typeText(XCUIKeyboardKey.delete.rawValue)
+        waitUntil("the first deletion removes only the trailing space") {
+            draft.value as? String == "Try /test-plan"
+        }
+        draft.typeText(XCUIKeyboardKey.delete.rawValue)
         waitUntil("deleting the skill preserves the surrounding text") {
             draft.value as? String == "Try "
         }
