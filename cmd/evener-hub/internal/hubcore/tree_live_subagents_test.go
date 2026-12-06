@@ -198,9 +198,11 @@ func TestBuildTreeLiveKeepsUnlabeledForkOriginalAsItsOwnRow(t *testing.T) {
 	}
 	// The original records no ForkLabel, the way a worktree-lane fork leaves
 	// it: the fork is two independent sessions running side by side, and the
-	// live continuation must not take the original's own Live row away.
+	// live continuation must not take the original's own Live row away. The
+	// original carries a pending question, so the needs-you tier must also
+	// still list it: the labeled-fork exclusion never reaches it.
 	live := []LiveEntry{
-		{PID: 1, SessionID: "orig", Status: appwire.ThreadStatusActive},
+		{PID: 1, SessionID: "orig", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
 		{PID: 2, SessionID: "cont", Status: appwire.ThreadStatusActive},
 	}
 
@@ -218,6 +220,16 @@ func TestBuildTreeLiveKeepsUnlabeledForkOriginalAsItsOwnRow(t *testing.T) {
 	}
 	if !ids["cont"] {
 		t.Error("live fork continuation missing from the Live tier")
+	}
+	needsYou := make(map[string]bool, len(tree.NeedsYou))
+	for _, node := range tree.NeedsYou {
+		needsYou[node.ID] = true
+	}
+	if !needsYou["orig"] {
+		t.Error("unlabeled fork original with a pending question missing from the needs-you tier while its continuation runs")
+	}
+	if needsYou["cont"] {
+		t.Error("working fork continuation appeared in the needs-you tier")
 	}
 }
 
