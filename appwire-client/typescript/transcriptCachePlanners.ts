@@ -126,7 +126,15 @@ function durableItems(write: OutlineCacheWrite): CachedOutlineItem[] {
 function mergeOutlineItem(rows: Map<string, TranscriptOutlineRow>, row: TranscriptOutlineRow): void {
   const key = positionKey(row.position);
   const existing = rows.get(key);
-  if (existing === undefined || row.version > existing.version) rows.set(key, row);
+  // An identity-only row is a bodyless placeholder, so any real row at the
+  // same version is strictly richer and replaces it.
+  if (
+    existing === undefined ||
+    row.version > existing.version ||
+    (row.version === existing.version && existing.identityOnly === true && row.identityOnly !== true)
+  ) {
+    rows.set(key, row);
+  }
 }
 
 function mergeTurn(rows: Map<string, TranscriptTurnRow>, row: TranscriptTurnRow): void {

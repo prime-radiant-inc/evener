@@ -18,6 +18,7 @@ import type {
 } from "@evener/appwire-client";
 import {
   acquireThreadSubscription,
+  ErrorTranscriptHistoryFailed,
   itemIsIdentityOnly,
   itemTextPresence,
   markItemIdentityOnly,
@@ -59,7 +60,10 @@ import {
 import {
   acquireBackgroundThread,
   clearCachedSessions,
+  installHydrationRetrySchedulerForTests,
+  previewCachedThread,
   putThreadModel,
+  releaseCachedThreadPreview,
   resetThreadsStoreForTests,
   threadsStore,
 } from "./threads";
@@ -166,6 +170,58 @@ async function seedCachedOutline(
   };
   const outcome = await port.putOutline(write);
   expect(outcome).toBe("applied");
+  return fence;
+}
+
+async function seedMixedCachedOutline(port: TranscriptCachePort): Promise<CacheFence> {
+  const fence = await port.readFence(HUB, [REF]);
+  const cacheKey = outlineCacheKey(HUB, REF, INCARNATION);
+  const older = itemFixture({
+    id: "item_old",
+    turnId: "turn_0",
+    text: "older intact reply",
+    position: { entry: 1, item: 0 },
+  });
+  const poisoned = itemFixture({ id: "item_poisoned", turnId: "turn_1", position: { entry: 2, item: 0 } });
+  const write: OutlineCacheWrite = {
+    hubScope: HUB,
+    cacheKey,
+    mode: "replace",
+    fence,
+    sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength: 42 },
+    meta: metaFor(cacheKey, 42),
+    items: [
+      {
+        transcriptKey: "key_old",
+        position: { entry: 1, item: 0 },
+        version: 1,
+        item: {
+          ...wireItemToModel(older),
+          transcriptKey: "key_old",
+          position: { entry: 1, item: 0 },
+          version: 1,
+        },
+      },
+      {
+        transcriptKey: "key_poisoned",
+        position: { entry: 2, item: 0 },
+        version: 1,
+        textOmitted: true,
+        identityOnly: true,
+        item: {
+          ...wireItemToModel(poisoned),
+          transcriptKey: "key_poisoned",
+          position: { entry: 2, item: 0 },
+          version: 1,
+        },
+      },
+    ],
+    turns: [
+      { turnId: "turn_0", version: 1, metadata: {} as never },
+      { turnId: "turn_1", version: 1, metadata: {} as never },
+    ],
+  };
+  expect(await port.putOutline(write)).toBe("applied");
   return fence;
 }
 
@@ -409,6 +465,214 @@ describe("cached outline open", () => {
     expect(itemIsIdentityOnly(item!)).toBe(true);
   });
 
+  it("refetches a full outline and heals a durable row poisoned with identity-only rows", async () => {
+    await seedCachedOutline(port, 40, { textOmitted: true, identityOnly: true });
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        return responseFixture({
+          snapshot: { incarnation: INCARNATION, length: 41 },
+          turns: [
+            turnFixture("turn_1", [
+              itemFixture({
+                id: "item_healed",
+                turnId: "turn_1",
+                transcriptKey: "key_healed",
+                position: { entry: 2, item: 0 },
+                text: "healed body",
+              }),
+            ]),
+          ],
+        });
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    expect(readCalls).toHaveLength(1);
+    expect(readCalls[0]?.heldSnapshot).toBeUndefined();
+    const shown = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(shown?.some((item) => itemIsIdentityOnly(item))).toBe(false);
+    expect(shown?.some((item) => item.text === "healed body")).toBe(true);
+
+    await settleOutlineWritesForTests();
+    const stored = await port.getSessionByRef(HUB, REF);
+    expect(stored.session?.items.some((row) => row.identityOnly === true)).toBe(false);
+    expect(stored.session?.items.some((row) => row.item.text === "healed body")).toBe(true);
+    threadsStore.getState().releaseThread(REF);
+  });
+
+  it("never paints a durable row poisoned with identity-only rows as a preview", async () => {
+    await seedCachedOutline(port, 40, { textOmitted: true, identityOnly: true });
+    await previewCachedThread(REF);
+    expect(threadsStore.getState().threads.has(REF)).toBe(false);
+    releaseCachedThreadPreview(REF);
+  });
+
+  it("previews the intact rows of a cached outline that also holds an identity-only placeholder", async () => {
+    await seedMixedCachedOutline(port);
+    await previewCachedThread(REF);
+    const preview = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(preview?.some((item) => item.text === "older intact reply")).toBe(true);
+    expect(preview?.some((item) => itemIsIdentityOnly(item))).toBe(false);
+    releaseCachedThreadPreview(REF);
+  });
+
+  it("keeps intact older cached rows when a poisoned repair read answers from the saved index", async () => {
+    await seedMixedCachedOutline(port);
+
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    let authoritative = false;
+    let fallbackResponse: ThreadReadResponse | undefined;
+    const parked = deferred<ThreadReadResponse>();
+    connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        const response = responseFixture({
+          snapshot: { incarnation: INCARNATION, length: authoritative ? 43 : 42 },
+          turns: [
+            turnFixture("turn_2", [
+              itemFixture({
+                id: "item_new",
+                turnId: "turn_2",
+                text: "fallback latest",
+                position: { entry: 3, item: 0 },
+              }),
+            ]),
+          ],
+          response: (authoritative
+            ? { servedFrom: "live-daemon" }
+            : {
+                servedFrom: "saved-index",
+                fallbackReason: "live-read-failed",
+                bootGeneration: "daemonless",
+              }) as never,
+        });
+        if (!authoritative) fallbackResponse = response;
+        return authoritative ? response : parked.promise;
+      });
+    });
+
+    const ensuring = threadsStore.getState().ensureThread(REF);
+    await flushUntil(
+      () =>
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.turns.flatMap((turn) => turn.items)
+          .some((item) => item.text === "older intact reply") === true,
+      "the filtered cached preview",
+    );
+    const preview = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(preview?.some((item) => itemIsIdentityOnly(item))).toBe(false);
+    if (fallbackResponse === undefined) throw new Error("missing fallback response");
+    parked.resolve(fallbackResponse);
+    await ensuring;
+    expect(readCalls).toHaveLength(1);
+    expect(readCalls[0]?.heldSnapshot).toBeUndefined();
+    const shown = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(shown?.some((item) => item.text === "older intact reply")).toBe(true);
+    expect(shown?.some((item) => item.text === "fallback latest")).toBe(true);
+    expect(shown?.some((item) => itemIsIdentityOnly(item))).toBe(false);
+
+    authoritative = true;
+    await threadsStore.getState().refreshThread(REF);
+    const refreshed = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items);
+    expect(refreshed?.some((item) => item.text === "fallback latest")).toBe(true);
+    await settleOutlineWritesForTests();
+    const stored = await port.getSessionByRef(HUB, REF);
+    expect(stored.session?.items.some((row) => row.identityOnly === true)).toBe(false);
+    expect(stored.session?.items.some((row) => row.item.text === "fallback latest")).toBe(true);
+    threadsStore.getState().releaseThread(REF);
+  });
+
+  it("settles a poisoned cached open as failed when the repair read answers history-failed", async () => {
+    await seedCachedOutline(port, 40, { textOmitted: true, identityOnly: true });
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        throw new WireError("thread history failed", -32603, {
+          evenerErrorInfo: ErrorTranscriptHistoryFailed,
+        });
+      });
+    });
+    const retries: Array<() => void> = [];
+    const restoreScheduler = installHydrationRetrySchedulerForTests((_attempt, retry) => {
+      retries.push(retry);
+      return () => {};
+    });
+    try {
+      const opening = threadsStore
+        .getState()
+        .ensureThread(REF)
+        .catch(() => undefined);
+      await flushUntil(() => readCalls.length === 1, "poisoned repair read");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // A settled open leaves nothing for the retry lifecycle to re-arm.
+      for (const retry of retries.splice(0)) retry();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const current = threadsStore.getState().threads.get(REF);
+      expect(readCalls).toHaveLength(1);
+      expect(readCalls[0]?.heldSnapshot).toBeUndefined();
+      expect(current?.history?.failed).toBeDefined();
+      expect(current?.turns.flatMap((turn) => turn.items).some((item) => itemIsIdentityOnly(item)) ?? true).toBe(false);
+      await opening;
+    } finally {
+      restoreScheduler();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
+  it("refreshes a pruned model with a full window instead of its identity rows as a held snapshot", async () => {
+    const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readCalls.push({ heldSnapshot: params.heldSnapshot });
+        return responseFixture({
+          turns: [
+            turnFixture("turn_0", [
+              itemFixture({
+                id: "item_0",
+                turnId: "turn_0",
+                text: "fresh body",
+                position: { entry: 1, item: 0 },
+                transcriptKey: "key_0",
+              }),
+            ]),
+          ],
+        });
+      });
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    const current = threadsStore.getState().threads.get(REF);
+    if (current === undefined) throw new Error("missing model");
+    putThreadModel(REF, pruneBackgroundHistoryBodies(current));
+    await port.clear(HUB);
+    const readsBefore = readCalls.length;
+    await threadsStore.getState().refreshThread(REF);
+    expect(readCalls.length).toBeGreaterThan(readsBefore);
+    expect(readCalls[readsBefore]?.heldSnapshot).toBeUndefined();
+    threadsStore.getState().releaseThread(REF);
+  });
+
   it("restores the overlay persisted beside a cached outline", async () => {
     const noticeItem = itemFixture({
       id: "notice:3",
@@ -577,6 +841,50 @@ describe("outline read commits", () => {
       model,
     );
     expect(port.writes.length).toBe(before);
+  });
+
+  it("refuses to commit a read whose model still holds identity-only rows", async () => {
+    const identity = markItemIdentityOnly(
+      markItemTextOmitted({ id: "row", turnId: "turn_1", type: "agentMessage", text: "" }),
+    );
+    const model = testThread(REF) as unknown as ThreadModel;
+    model.history = {
+      bootGeneration: "1",
+      epoch: 1,
+      incarnation: INCARNATION,
+      length: 41,
+      appliedGeneration: 0,
+      issuedGeneration: 0,
+      deferredPages: [],
+      turns: [{ id: "turn_1", items: [identity] }] as never,
+    };
+    const writesBefore = port.writes.length;
+    const result = await commitOutlineRead({
+      client: featureClient(),
+      ref: REF,
+      model: model as never,
+      response: responseFixture({
+        response: {
+          deltaOnly: true,
+          changes: {
+            turns: [
+              {
+                id: "turn_1",
+                status: "completed",
+                itemsView: "outline",
+                items: [itemFixture({ id: "item_live", turnId: "turn_1", position: { entry: 2, item: 0 } })],
+              },
+            ],
+          },
+        },
+        snapshot: { incarnation: INCARNATION, length: 41 },
+      }),
+      fence: await port.readFence(HUB, [REF]),
+      cachedKey: outlineCacheKey(HUB, REF, INCARNATION),
+    });
+    expect(result).toBeUndefined();
+    expect(port.writes.length).toBe(writesBefore);
+    expect((await portsSession())?.meta.snapshotLength).toBe(40);
   });
 
   it("writes a delta whose only rows are flat changes.items", async () => {
@@ -2559,15 +2867,22 @@ describe("outline review regressions", () => {
       );
     });
 
-    // Background owner warms and prunes the complete outline to identity-only rows.
+    // Background owner warms the session; its slim outline row stays in memory.
     const bg = acquireBackgroundThread(REF);
     try {
       await bg.ready;
       await settleOutlineWritesForTests();
-      const prunedItem = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
-      expect(prunedItem).toBeDefined();
-      if (prunedItem === undefined) throw new Error("missing pruned shell item");
-      expect(itemIsIdentityOnly(prunedItem)).toBe(true);
+      const backgroundItem = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(backgroundItem).toBeDefined();
+      if (backgroundItem === undefined) throw new Error("missing background shell item");
+      expect(itemIsIdentityOnly(backgroundItem)).toBe(false);
+      expect(backgroundItem.bodyOmitted).toBe(true);
+
+      // A model pruned by an earlier background pass must still restore its
+      // shell metadata from the durable outline on a foreground open.
+      const current = threadsStore.getState().threads.get(REF);
+      if (current === undefined) throw new Error("missing background model");
+      putThreadModel(REF, pruneBackgroundHistoryBodies(current));
 
       // Opening from foreground merges the cached outline with zero wire reads and restores shell metadata.
       const readsBefore = fake.calls.filter((call) => call.method === "thread/read").length;
@@ -2654,7 +2969,7 @@ describe("outline review regressions", () => {
     expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_69", version: 1 })).toBeUndefined();
   });
 
-  it("restores a background-pruned multi-page session from cache and avoids heldSnapshot empty-delta when cache is missing", async () => {
+  it("keeps a background multi-page session's slim rows in memory and avoids heldSnapshot empty-delta when a pruned cache is missing", async () => {
     const readCalls: Array<{ heldSnapshot?: unknown }> = [];
     const fake = connectOutlineClient((client) => {
       client.on("thread/read", (params) => {
@@ -2681,16 +2996,18 @@ describe("outline review regressions", () => {
       });
     });
 
-    // Background warms a multi-page session (outlineComplete=false) and prunes in-memory rows.
+    // Background warms a multi-page session (outlineComplete=false) and keeps
+    // its slim outline rows resident instead of pruning them to identity.
     const bg = acquireBackgroundThread(REF);
     try {
       await bg.ready;
       await settleOutlineWritesForTests();
       expect(outlineSessionForTests(REF)?.outlineComplete).toBe(false);
-      const pruned = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
-      expect(pruned && itemIsIdentityOnly(pruned)).toBe(true);
+      const backgroundRows = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(backgroundRows && itemIsIdentityOnly(backgroundRows)).toBe(false);
+      expect(backgroundRows?.text).toBe("multi page body");
 
-      // Foreground promotion restores the cached outline rows even though older pages remain.
+      // Foreground promotion keeps those rows even though older pages remain.
       const readsBeforePromotion = readCalls.length;
       await threadsStore.getState().ensureThread(REF);
       expect(readCalls).toHaveLength(readsBeforePromotion);
@@ -2719,15 +3036,14 @@ describe("outline review regressions", () => {
     }
   });
 
-  it("re-reads a background-pruned legacy full-view session on foreground open", async () => {
+  it("normalizes heavy bodies in a background legacy session and re-reads its full window on foreground open", async () => {
+    const fullLegacyText = "legacy full body ".repeat(1200);
     const readParams: Array<{ itemsView?: string; heldSnapshot?: unknown }> = [];
     connectReadyFakeClient((client) => {
       client.on("thread/read", (params) => {
         readParams.push({ itemsView: params.itemsView, heldSnapshot: params.heldSnapshot });
         return responseFixture({
-          turns: [
-            turnFixture("turn_0", [itemFixture({ id: "item_legacy", turnId: "turn_0", text: "legacy full body" })]),
-          ],
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_legacy", turnId: "turn_0", text: fullLegacyText })])],
         });
       });
     });
@@ -2735,16 +3051,79 @@ describe("outline review regressions", () => {
     const bg = acquireBackgroundThread(REF);
     try {
       await bg.ready;
-      const pruned = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
-      expect(pruned && itemIsIdentityOnly(pruned)).toBe(true);
+      // A legacy background session keeps its row and only drops the heavy
+      // body; it never becomes an identity-only shell.
+      const normalized = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(normalized && itemIsIdentityOnly(normalized)).toBe(false);
+      expect(normalized?.bodyOmitted).toBe(true);
+      expect(normalized?.text).not.toBe(fullLegacyText);
+      expect(normalized?.text.startsWith("legacy full body")).toBe(true);
 
       const readsBefore = readParams.length;
       await threadsStore.getState().ensureThread(REF);
       expect(readParams.length).toBe(readsBefore + 1);
       expect(readParams[readsBefore]?.itemsView).toBe("full");
       expect(readParams[readsBefore]?.heldSnapshot).toBeUndefined();
-      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.text).toBe("legacy full body");
+      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.text).toBe(fullLegacyText);
       threadsStore.getState().releaseThread(REF);
+    } finally {
+      await bg.release();
+    }
+  });
+
+  it("publishes a terminal history failure against a background-normalized legacy model", async () => {
+    const fullLegacyText = "legacy full body ".repeat(1200);
+    const readParams: Array<{ heldSnapshot?: unknown }> = [];
+    let failing = false;
+    connectReadyFakeClient((client) => {
+      client.on("thread/read", (params) => {
+        readParams.push({ heldSnapshot: params.heldSnapshot });
+        if (failing) {
+          throw new WireError("thread history failed", -32603, {
+            evenerErrorInfo: ErrorTranscriptHistoryFailed,
+          });
+        }
+        return responseFixture({
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_legacy", turnId: "turn_0", text: fullLegacyText })])],
+        });
+      });
+    });
+
+    const bg = acquireBackgroundThread(REF);
+    try {
+      await bg.ready;
+      const preview = threadsStore.getState().threads.get(REF)?.history?.turns[0]?.items[0];
+      expect(preview?.bodyOmitted).toBe(true);
+      expect(preview?.text.startsWith("legacy full body")).toBe(true);
+
+      const retries: Array<() => void> = [];
+      const restoreScheduler = installHydrationRetrySchedulerForTests((_attempt, retry) => {
+        retries.push(retry);
+        return () => {};
+      });
+      try {
+        failing = true;
+        const readsBefore = readParams.length;
+        await threadsStore
+          .getState()
+          .refreshThread(REF)
+          .catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // Flush anything the failed attempt re-armed; a settled failure has none.
+        for (const retry of retries.splice(0)) retry();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(readParams.length).toBe(readsBefore + 1);
+        expect(readParams[readsBefore]?.heldSnapshot).toBeUndefined();
+        expect(retries).toHaveLength(0);
+        const current = threadsStore.getState().threads.get(REF);
+        expect(current?.history?.failed).toBeDefined();
+        const shown = current?.turns[0]?.items[0];
+        expect(shown?.bodyOmitted).toBe(true);
+        expect(shown?.text.startsWith("legacy full body")).toBe(true);
+      } finally {
+        restoreScheduler();
+      }
     } finally {
       await bg.release();
     }
@@ -3016,10 +3395,16 @@ describe("outline review regressions", () => {
       await bg.ready;
       await settleOutlineWritesForTests();
       expect(outlineSessionForTests(REF)?.outlineComplete).toBe(false);
-      const prunedModel = threadsStore.getState().threads.get(REF);
+      const backgroundModel = threadsStore.getState().threads.get(REF);
       expect(
-        prunedModel?.history?.turns[0]?.items[0] && itemIsIdentityOnly(prunedModel.history.turns[0].items[0]),
-      ).toBe(true);
+        backgroundModel?.history?.turns[0]?.items[0] && itemIsIdentityOnly(backgroundModel.history.turns[0].items[0]),
+      ).toBe(false);
+
+      // A model pruned by an earlier background pass still restores from the
+      // durable outline on a foreground open, with zero reads and live fields
+      // intact.
+      if (backgroundModel === undefined) throw new Error("missing background model");
+      putThreadModel(REF, pruneBackgroundHistoryBodies(backgroundModel));
 
       // Seed both a live streaming overlay and a notice before foreground open.
       fake.emitNotification({

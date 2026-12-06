@@ -539,15 +539,22 @@ function authorityFromMeta(meta: CachedSessionMeta): CacheSourceAuthority {
 function outlineRowOf(item: ItemModel): CachedOutlineItem | undefined {
   if (item.position === undefined || item.transcriptKey === undefined) return undefined;
   if (item.ephemeralFlush === true) return undefined;
+  // A placeholder carries no body to persist; writing it would poison the
+  // durable row with data no later page can distinguish from a real outline.
+  if (itemIsIdentityOnly(item)) return undefined;
   const textOmitted = itemTextPresence(item) === "omitted";
   return {
     transcriptKey: item.transcriptKey,
     position: item.position,
     version: item.version ?? 0,
     ...(textOmitted ? { textOmitted: true } : {}),
-    ...(textOmitted && itemIsIdentityOnly(item) ? { identityOnly: true } : {}),
     item: normalizeItemToOutline(item),
   };
+}
+
+/** True when a model's history still holds background-pruned identity-only placeholders. */
+export function hasIdentityOnlyRows(model: ThreadModel | undefined): boolean {
+  return model?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
 }
 
 function outlineItemsOfModel(model: ThreadModel): CachedOutlineItem[] {
@@ -1101,6 +1108,7 @@ export function commitOutlineRead(input: OutlineCommitInput): Promise<OutlineCom
   if (outlineReadsDisabled(input.ref)) return Promise.resolve(undefined);
   const authority = authorityOf(input.response);
   if (authority === undefined || historyFallback(input.response)) return Promise.resolve(undefined);
+  if (hasIdentityOnlyRows(input.model)) return Promise.resolve(undefined);
   // Authorize synchronously before queuing behind an earlier write: the read
   // can publish and retire its pending hydration before its queue turn runs.
   if (input.stillValid?.() === false) return Promise.resolve(undefined);
