@@ -189,6 +189,38 @@ func TestBuildTreeLivePrunesNonLiveForkOriginals(t *testing.T) {
 	}
 }
 
+func TestBuildTreeLiveKeepsUnlabeledForkOriginalAsItsOwnRow(t *testing.T) {
+	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
+	dir := schema.EnvironmentInfo{WorkingDir: "/projects/evener"}
+	metas := []schema.SessionMeta{
+		{ID: "orig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
+		{ID: "cont", ParentSessionID: "orig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
+	}
+	// The original records no ForkLabel, the way a worktree-lane fork leaves
+	// it: the fork is two independent sessions running side by side, and the
+	// live continuation must not take the original's own Live row away.
+	live := []LiveEntry{
+		{PID: 1, SessionID: "orig", Status: appwire.ThreadStatusActive},
+		{PID: 2, SessionID: "cont", Status: appwire.ThreadStatusActive},
+	}
+
+	tree := buildTreeAtResolved(metas, live, nil, now)
+
+	ids := make(map[string]bool, len(tree.Live))
+	for _, node := range tree.Live {
+		ids[node.ID] = true
+		if node.ID == "cont" && len(node.Children) != 0 {
+			t.Errorf("continuation row nested the unlabeled original: %+v", node.Children)
+		}
+	}
+	if !ids["orig"] {
+		t.Error("live unlabeled fork original missing its own top-level Live row while its continuation runs")
+	}
+	if !ids["cont"] {
+		t.Error("live fork continuation missing from the Live tier")
+	}
+}
+
 // A crashed daemon stays in the roster for the crash-retention window carrying
 // the in-process children it last reported, and Roster.List hands those records
 // to the tree unfiltered. Nothing is running those delegates, so the project

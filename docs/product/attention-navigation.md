@@ -32,8 +32,10 @@ A delegate row never drives a waiting-for-human state. Only a top-level
 session carries Needs-you membership: `tierEligible`
 ([attention.go](../../cmd/evener-hub/internal/hubcore/attention.go)) excludes
 any session its persisted meta marks a subagent, any session a live entry
-reports as its running child, and any fork-superseded parent nested under its
-active continuation. A subagent waiting on its parent is internal bookkeeping;
+reports as its running child, and any fork original its ForkLabel marks
+superseded, nested under its active continuation. An unlabeled fork is two
+independent sessions: the original keeps its own Live row and stays
+eligible. A subagent waiting on its parent is internal bookkeeping;
 surfacing it as human attention would create false alarms and duplicate
 notifications. Client delegate rows follow the same rule: the wire's delegate
 phase vocabulary is `idle`, `running`, `settling`, `stopping` and `closed` —
