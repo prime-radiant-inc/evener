@@ -122,11 +122,26 @@ except where a line says so itself.
   every row regardless of owner, and rows recorded before owners existed are
   never restored automatically.
 
-### Atomic skill and command selections
+### Atomic skill, command, and file selections
 
 - Session and launcher composers share the real ProseMirror editor. Explicit
   completion creates distinct indivisible skill or command atoms anywhere in
   the prompt. Plain inline typed/pasted references remain prose.
+- A file picked from the `@` completion menu creates a distinct indivisible
+  file atom whose serialized label is the exact mention text a plain splice
+  would have produced (`@path`, or `@"path with spaces"`), including the same
+  trailing-space rule before non-punctuation suffixes. Directory picks keep
+  the drill-down splice and the menu stays open. Typed or pasted `@path`
+  prose remains prose.
+- Backspace/Delete remove a file atom in one step, undo restores it, and the
+  integrity rule that separates a chip from joined typing covers file atoms:
+  text typed against a pill's label gains a space on the colliding side only,
+  while punctuation that already bounds the mention is left as typed.
+- File mention identity is editing-layer only. Structured drafts persist it
+  (a reload restores the pill), while wire input, server queue state and
+  dehydrated recovery records never carry it, so a queued or recovered message
+  restores its mention as ordinary text. Submitting sends the mention text
+  with no file mention metadata.
 - Backspace/Delete remove an atom in one step. Undo/redo restore its kind and
   canonical name. IME composition refuses completion without dismissing the menu.
 - Command atoms submit `{type: "command", name}` with empty arguments, while
