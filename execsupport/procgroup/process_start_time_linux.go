@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -52,21 +53,34 @@ func ProcessStartTime(pid int) (time.Time, bool) {
 // systemBootTime reads the kernel's btime from /proc/stat. It is reported to
 // whole seconds, so a derived start time can read up to a second EARLY —
 // never late, which is the safe direction for the identity comparisons
-// callers make.
+// callers make. btime is constant for the machine's uptime, so it is read
+// once per process.
+var (
+	bootTimeOnce sync.Once
+	bootTime     time.Time
+	bootTimeErr  error
+)
+
 func systemBootTime() (time.Time, error) {
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return time.Time{}, err
-	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if !strings.HasPrefix(line, "btime ") {
-			continue
-		}
-		seconds, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "btime ")), 10, 64)
+	bootTimeOnce.Do(func() {
+		data, err := os.ReadFile("/proc/stat")
 		if err != nil {
-			return time.Time{}, err
+			bootTimeErr = err
+			return
 		}
-		return time.Unix(seconds, 0), nil
-	}
-	return time.Time{}, errors.New("/proc/stat carries no btime")
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if !strings.HasPrefix(line, "btime ") {
+				continue
+			}
+			seconds, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "btime ")), 10, 64)
+			if err != nil {
+				bootTimeErr = err
+				return
+			}
+			bootTime = time.Unix(seconds, 0)
+			return
+		}
+		bootTimeErr = errors.New("/proc/stat carries no btime")
+	})
+	return bootTime, bootTimeErr
 }

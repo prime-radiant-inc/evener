@@ -69,6 +69,12 @@ die() {
 	exit 2
 }
 
+# Replaces are read from `go mod edit -json` through jq. A missing jq must
+# fail loudly here: inside the read loop its absence would read as "the
+# module declares no replaces" and silently judge the upstream requirements
+# instead of the pinned forks.
+command -v jq >/dev/null 2>&1 || die "jq is required to read a module's replaces"
+
 # An explicit GOWORK wins (the tests use one); otherwise the checkout's own
 # go.work is the workspace. Do not ask `go env`, which needs a usable module
 # cache before it can answer and would turn an environment failure into a
@@ -211,46 +217,28 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 	# same replaces never fetched. Directory replaces stay out (the consumer
 	# already replaces every workspace module, and a relative path would not
 	# resolve from the scratch directory), as does a replace onto a workspace
-	# module. Tool-managed go.mod files carry single-line replaces; a block
-	# form is not parsed and fails the probe loudly rather than silently.
+	# module. The replaces are read through go's own parser (`go mod edit -json`),
+	# so every syntax it accepts is carried; a directory replace (no version on
+	# the new module) stays out because the consumer already replaces every
+	# workspace module and a relative path would not resolve from the scratch
+	# directory, as does a replace onto a workspace module.
 	while IFS='|' read -r old oldver new newver; do
-		[ -n "$newver" ] || continue
 		case "$new" in
 		./* | ../*) continue ;;
 		esac
-		skip=0
-		w=0
-		while [ "$w" -lt "${#paths[@]}" ]; do
-			if [ "$new" = "${paths[$w]}" ]; then
-				skip=1
-				break
-			fi
-			w=$((w + 1))
-		done
-		if [ "$skip" -ne 0 ]; then
+		if printf '%s\n' "${paths[@]}" | grep -qxf "$new"; then
 			continue
 		fi
 		if [ -n "$oldver" ]; then
 			old="$old@$oldver"
 		fi
 		edit_args+=(-replace="$old=$new@$newver")
-	done < <(awk '
-		/^replace[ \t]/ {
-			sub(/#.*/, "")
-			line = $0
-			sub(/^replace[ \t]+/, "", line)
-			if (line ~ /^\(/) next
-			n = split(line, tok, /[ \t]+/)
-			arrow = 0
-			for (i = 1; i <= n; i++) if (tok[i] == "=>") { arrow = i; break }
-			if (!arrow) next
-			old = tok[1]
-			oldver = (arrow > 2) ? tok[2] : ""
-			new = tok[arrow + 1]
-			newver = (arrow + 2 <= n) ? tok[arrow + 2] : ""
-			print old "|" oldver "|" new "|" newver
-		}
-	' "$dir/go.mod")
+	done < <(GOWORK=off GOFLAGS= go mod edit -json "$dir/go.mod" | jq -r '
+		.Replace[]?
+		| select(.New.Version != null and .New.Version != "")
+		| [.Old.Path, (.Old.Version // ""), .New.Path, .New.Version]
+		| join("|")
+	')
 	(
 		cd "$consumer" || exit 2
 		GOWORK=off GOFLAGS= go mod edit "${edit_args[@]}"

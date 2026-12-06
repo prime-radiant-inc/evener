@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"io/fs"
 	"maps"
@@ -346,10 +345,14 @@ func inspect(dst string, arts []artifact) (bool, error) {
 					break
 				}
 			}
-			if actual, ok := got[name]; ok && !strings.HasPrefix(name, "@") {
-				mismatch = &changedFileError{mismatch, filepath.Join(bin, name), actual}
-			} else if _, ok := got[name]; !ok && !strings.HasPrefix(name, "@") {
-				mismatch = &absentFileError{mismatch, filepath.Join(bin, name)}
+			if !strings.HasPrefix(name, "@") {
+				// Only a recorded file (never a component pin) carries the
+				// per-file damage guard: present means changed, absent means gone.
+				if actual, ok := got[name]; ok {
+					mismatch = &changedFileError{mismatch, filepath.Join(bin, name), actual}
+				} else {
+					mismatch = &absentFileError{mismatch, filepath.Join(bin, name)}
+				}
 			}
 			return false, mismatch
 		}
@@ -380,11 +383,12 @@ func readReceipt(dst string) (map[string]string, error) {
 
 // RecordedFilesFingerprint summarizes an installation's recorded shape
 // without hashing file contents or walking unrecorded directories: every
-// receipt name with its size and change time. Only Inspect establishes byte
-// integrity; a changed fingerprint is the ambient hint that the bytes deserve
-// another full verification, so an in-place edit of a recorded file is
-// noticed without a byte walk on every poll. An empty fingerprint means the
-// shape cannot be read, which never equals a readable one.
+// receipt name with its size and change time, concatenated in name order.
+// Only Inspect establishes byte integrity; a changed fingerprint is the
+// ambient hint that the bytes deserve another full verification, so an
+// in-place edit of a recorded file is noticed without a byte walk on every
+// poll. An empty fingerprint means the shape cannot be read, which never
+// equals a readable one.
 func RecordedFilesFingerprint(stateDir, id string) string {
 	dst, err := location(stateDir, id)
 	if err != nil {
@@ -407,15 +411,15 @@ func RecordedFilesFingerprint(stateDir, id string) string {
 		return ""
 	}
 	defer func() { _ = bin.Close() }()
-	h := fnv.New64a()
+	var shape strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(sums)) {
 		st, err := bin.Lstat(name)
 		if err != nil || !st.Mode().IsRegular() {
 			return ""
 		}
-		_, _ = fmt.Fprintf(h, "%s|%d|%d\n", name, st.Size(), st.ModTime().UnixNano())
+		_, _ = fmt.Fprintf(&shape, "%s|%d|%d\n", name, st.Size(), st.ModTime().UnixNano())
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return shape.String()
 }
 
 // snapshot records every shipped dependency, not just the entry point.

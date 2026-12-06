@@ -2159,22 +2159,30 @@ function SpawnForm({
       );
     }
   }
-  const accessValue = acpConfinement
-    ? (accessModeForSandbox(sandboxOverride ?? "")?.label ?? sandboxOverride)
-    : resolveStatus === "ready"
-      ? (effectiveAccess?.label ?? (effectiveSandbox || "inherited"))
-      : resolveStatus === "error"
-        ? "Unresolved"
-        : "Resolving…";
-  const accessNote = acpConfinement
-    ? "An installed harness runs outside Evener's sandbox, so this choice cannot be applied to it. Clear it to start."
-    : resolveStatus === "ready"
-      ? `${advancedSandboxOverride ? "Set by the Advanced sandbox override." : "Set by Access mode."}${
-          effectiveAccessDescription ? ` ${effectiveAccessDescription}` : ""
-        }`
-      : resolveStatus === "error"
-        ? "Effective access is unresolved because launch settings could not be resolved."
-        : "Effective access is being resolved.";
+  // The ACP-held row shows the retained mode; the native row shows the
+  // resolved effective access. Both stay derived once, read where the row and
+  // the dialog agree.
+  function accessRowValue(): string {
+    if (acpConfinement) return accessModeForSandbox(sandboxOverride ?? "")?.label ?? sandboxOverride;
+    if (resolveStatus === "ready") return effectiveAccess?.label ?? (effectiveSandbox || "inherited");
+    if (resolveStatus === "error") return "Unresolved";
+    return "Resolving…";
+  }
+  function accessRowNote(): string {
+    if (acpConfinement) {
+      return "An installed harness runs outside Evener's sandbox, so this choice cannot be applied to it. Clear it to start.";
+    }
+    if (resolveStatus === "ready") {
+      return `${advancedSandboxOverride ? "Set by the Advanced sandbox override." : "Set by Access mode."}${
+        effectiveAccessDescription ? ` ${effectiveAccessDescription}` : ""
+      }`;
+    }
+    if (resolveStatus === "error")
+      return "Effective access is unresolved because launch settings could not be resolved.";
+    return "Effective access is being resolved.";
+  }
+  const accessValue = accessRowValue();
+  const accessNote = accessRowNote();
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [cwdPickerOpen, setCwdPickerOpen] = useState(false);

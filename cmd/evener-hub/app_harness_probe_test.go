@@ -78,16 +78,26 @@ func TestHarnessProbePeer(t *testing.T) {
 }
 
 func TestHarnessProbe(t *testing.T) {
-	for _, tc := range []struct{ mode, want string }{
-		{"opened", "opened"}, {"login", "loginRequired"}, {"broken", "failed"}, {"hang", "failed"}, {"restricted", "failed"},
+	for _, tc := range []struct {
+		mode, want string
+		// probeMode is the peer script's mode; launchSandbox, when set, is
+		// written to launch.toml verbatim.
+		probeMode     string
+		launchSandbox string
+	}{
+		{"opened", "opened", "opened", ""},
+		{"login", "loginRequired", "login", ""},
+		{"broken", "failed", "broken", ""},
+		{"hang", "failed", "hang", ""},
+		{"restricted", "failed", "restricted", "restricted"},
 		// The launch-config parser accepts case- and whitespace-variant Off
 		// the way evener's --sandbox does; admission must not read that as
 		// a confinement requirement.
-		{"offcase", "opened"},
+		{"offcase", "opened", "opened", "Off"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			dir := acpTestHost(t)
-			if tc.mode == "opened" || tc.mode == "offcase" {
+			if tc.probeMode == "opened" {
 				alias := filepath.Join(dir, "temp")
 				if err := os.Symlink(t.TempDir(), alias); err != nil {
 					t.Fatal(err)
@@ -108,11 +118,7 @@ func TestHarnessProbe(t *testing.T) {
 			}
 			trace := filepath.Join(dir, "trace")
 			t.Setenv("PROBE_TRACE", trace)
-			probeMode := tc.mode
-			if probeMode == "offcase" {
-				probeMode = "opened"
-			}
-			t.Setenv("PROBE_MODE", probeMode)
+			t.Setenv("PROBE_MODE", tc.probeMode)
 			t.Setenv("EVENER_PROBE_SECRET", "local")
 			cfg := hubcore.WebConfig{LaunchConfigRoot: t.TempDir()}
 			profile, err := lookupACPProfile("probe")
@@ -121,13 +127,8 @@ func TestHarnessProbe(t *testing.T) {
 			}
 			observation := profile.TurnObservation(root)
 			observation.RecordLoginRequired(true)
-			if tc.mode == "restricted" {
-				if err := os.WriteFile(filepath.Join(cfg.LaunchConfigRoot, "launch.toml"), []byte("sandbox='restricted'\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.mode == "offcase" {
-				if err := os.WriteFile(filepath.Join(cfg.LaunchConfigRoot, "launch.toml"), []byte("sandbox='Off'\n"), 0600); err != nil {
+			if tc.launchSandbox != "" {
+				if err := os.WriteFile(filepath.Join(cfg.LaunchConfigRoot, "launch.toml"), []byte(fmt.Sprintf("sandbox='%s'\n", tc.launchSandbox)), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
