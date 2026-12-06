@@ -540,6 +540,10 @@ public final class BoardStore {
         loadedSummaries.first { $0.ref == ref }
     }
 
+    /// Navigation publishes top-level rows. Older search replies do not mark
+    /// the ancestry of message hits, so only these already known refs qualify.
+    public var knownSearchRoots: Set<String> { Set(loadedSummaries.map(\.ref)) }
+
     private var loadedSummaries: [NavigationSessionSummary] {
         guard let readers else { return [] }
         var rows = shown(readers.live, kept.live).rows + shown(readers.needsYou, kept.needsYou).rows

@@ -14,6 +14,20 @@ delivered message and note. When the delivery includes surrounding output,
 the notice highlights the matched bytes within it. Watch details show the
 configured rule.
 
+Native Board and command-palette search combine session names with the hub's
+indexed transcript hits. Search starts with top-level sessions and includes
+subagents only when selected. One session appears once, with its newest
+matching message when available. The hub returns up to 20 metadata hits in
+its Past group and 20 sessions with three transcript hits each. Older hubs may leave message
+ancestry unknown. The native root view uses only known roots in those replies
+and indicates the limitation.
+
+Opening a transcript result targets the indexed item in the existing
+conversation. The client can read up to two nearby history pages. If the hit
+lies farther back, Find opens with the original query and says the indexed
+location is outside the loaded window. It does not treat a disjoint history
+page as contiguous or advance the reader to an unrelated message.
+
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,
