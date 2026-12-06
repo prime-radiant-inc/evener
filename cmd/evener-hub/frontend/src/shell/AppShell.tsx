@@ -30,6 +30,7 @@ import {
   selectSessionArchived,
 } from "../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../stores/navigation/store";
+import { startNavigationArchiveSync } from "../stores/navigationArchiveSync";
 import { setOutlineArchivedReader } from "../stores/outlineTranscriptSync";
 import { syncSettingsHostToRoute } from "../stores/settingsHost";
 import { initTranscriptDisplay, transcriptDisplayStore, useTranscriptDisplayStore } from "../stores/transcriptDisplay";
@@ -146,7 +147,15 @@ function startWorkspaceBackground() {
   setOutlineArchivedReader((ref) =>
     selectSessionArchived(ref, navigationStore.getState(), archivedListStore.getState().lists),
   );
-  return startBackgroundTranscripts(navigationStore);
+  const stopArchiveSync = startNavigationArchiveSync(navigationStore);
+  const transcripts = startBackgroundTranscripts(navigationStore);
+  return {
+    dispose: async () => {
+      stopArchiveSync();
+      await transcripts.dispose();
+    },
+    settled: () => transcripts.settled(),
+  };
 }
 
 // Hand-rolled rather than react-router (see Task 1's report for the
