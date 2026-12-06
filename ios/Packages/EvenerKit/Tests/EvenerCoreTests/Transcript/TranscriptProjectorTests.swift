@@ -76,12 +76,19 @@ import Testing
                 makeItem("error", "systemMessage") { $0.eventKind = .error },
                 makeItem("warning", "systemMessage") { $0.eventKind = .warning },
                 makeItem("interrupted", "systemMessage") { $0.eventKind = .interrupted },
+                // An unconfirmed outcome's explanation is a terminal notice like
+                // the interrupted marker: the row is the only place the turn
+                // says its result was never confirmed, so it survives a
+                // system-events-off verbosity instead of folding away.
+                makeItem("uncertain", "systemMessage", text: "The harness stopped before its outcome was confirmed.") {
+                    $0.eventKind = .turnUncertain
+                },
                 makeItem("decision", "systemMessage") { $0.eventKind = .approvalDecision },
                 makeItem("quiet", "systemMessage") { $0.eventKind = .quietYield },
                 makeItem("memory", "systemMessage") { $0.eventKind = .memoryContext },
             ])
         ])
-        #expect(projected.map(\.kind.name) == ["critical", "critical", "critical", "item", "item", "item"])
+        #expect(projected.map(\.kind.name) == ["critical", "critical", "critical", "critical", "item", "item", "item"])
     }
 
     @Test func onlyANonzeroHookExitShows() {

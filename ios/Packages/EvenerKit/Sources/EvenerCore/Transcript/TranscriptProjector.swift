@@ -84,7 +84,7 @@ private func isInterruptMarker(_ item: ItemModel) -> Bool {
             || item.steeringKind == SteeringKind.interruptedSalvage.rawValue)
 }
 
-private let criticalSystemEventKinds:Set<ThreadItemEventKind> = [.error, .warning, .interrupted]
+private let criticalSystemEventKinds:Set<ThreadItemEventKind> = [.error, .warning, .interrupted, .turnUncertain]
 
 private func systemDecision(_ item: ItemModel, verbosity: TranscriptVerbosity) -> Decision {
     guard let kind = item.eventKind, !kind.rawValue.isEmpty, ThreadItemEventKind.allKnown.contains(kind) else {
