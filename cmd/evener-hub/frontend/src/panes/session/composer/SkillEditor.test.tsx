@@ -165,6 +165,32 @@ describe("file mention atoms", () => {
     expect(restored.editor.querySelectorAll("[data-file-name]")).toHaveLength(1);
   });
 
+  it("separates a typed extension but keeps a sentence-ending period adjacent", async () => {
+    // Typing `.bak` at the label's end would let the prompt read
+    // `@README.md.bak` as one path the picker never offered, so the integrity
+    // rule separates it. A period that ends the sentence bounds the mention
+    // by the parser's own trailing rule and stays beside the label.
+    const user = userEvent.setup();
+    const picked = mount({
+      text: "@README.md ",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@README.md", offset: 0 }],
+    });
+    selectEditorText(picked.editor, 10);
+    await user.keyboard(".bak");
+    expect(picked.value().text).toBe("@README.md .bak ");
+    picked.unmount();
+
+    const sentence = mount({
+      text: "@README.md ",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@README.md", offset: 0 }],
+    });
+    selectEditorText(sentence.editor, 10);
+    await user.keyboard(". Then");
+    expect(sentence.value().text).toBe("@README.md. Then ");
+  });
+
   it("separates text typed against an existing pill and keeps its identity", async () => {
     const user = userEvent.setup();
     const result = mount({
