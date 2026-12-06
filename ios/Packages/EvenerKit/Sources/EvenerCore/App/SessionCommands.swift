@@ -6,6 +6,20 @@ public enum SessionCommand: String, CaseIterable, Identifiable, Sendable {
     case model, effort = "reasoning-effort", goal, compact, clear, aside
 
     public var id: String { rawValue }
+    public var acceptsArgument: Bool {
+        switch self {
+        case .model, .effort, .goal: true
+        case .compact, .clear, .aside: false
+        }
+    }
+}
+
+extension ComposerDraft {
+    /// A built-in command consumes the draft itself, so the draft must hold
+    /// a leading slash without any separate input to deliver.
+    public var acceptsSessionCommand: Bool {
+        text.first == "/" && selections.isEmpty && attachments.isEmpty
+    }
 }
 
 enum SessionCommandError: LocalizedError {
@@ -36,10 +50,9 @@ extension SessionScope {
     public func submitComposer() async throws -> SessionCommand? {
         let draft = composer.draft
         let words = draft.text.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard draft.selections.isEmpty, draft.attachments.isEmpty,
-              draft.text.first == "/", let first = words.first,
+        guard draft.acceptsSessionCommand, let first = words.first,
               let action = first == "/effort" ? .effort : SessionCommand(rawValue: String(first.dropFirst())),
-              words.count == 1 || [.model, .effort, .goal].contains(action) else {
+              words.count == 1 || action.acceptsArgument else {
             try composer.send()
             return nil
         }

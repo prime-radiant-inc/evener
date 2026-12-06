@@ -53,6 +53,20 @@ final class DockTests: EvenerUITestCase {
         waitFor(element("overview.about.goal", holding: objective))
     }
 
+    func testInlineProseDoesNotOfferTheSessionGoalCommand() {
+        launch("-demo", "idle", "-session", "working")
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor(app.keyboards.firstMatch)
+        let draft = "Discuss /go"
+        field.typeText(draft)
+        waitForField(draft)
+        // Inline catalog completion remains available in the same draft.
+        XCTAssertFalse(element("completion.builtin.goal").exists)
+        field.typeText(" /test")
+        waitFor("completion.skill.test-plan")
+    }
+
     func testSessionSettingsChangesTheGoalWithoutLosingTheDraft() {
         launch("-demo", "-session", "long")
         waitFor(first("transcript.row."))

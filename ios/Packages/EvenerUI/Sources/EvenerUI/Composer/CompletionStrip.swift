@@ -44,8 +44,10 @@ struct CompletionStrip: View {
     }
 
     private var controls: [SessionCommand] {
-        guard case .session(let scope) = target else { return [] }
-        return SessionCommand.allCases.filter(scope.supports)
+        guard case .session(let scope) = target, scope.composer.draft.acceptsSessionCommand,
+              let range = tokenRange, range.lowerBound == text.startIndex else { return [] }
+        let hasArgument = text[range.upperBound...].contains { !$0.isWhitespace }
+        return SessionCommand.allCases.filter { (!hasArgument || $0.acceptsArgument) && scope.supports($0) }
     }
 
     private var launchContext: [String]? {
