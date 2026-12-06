@@ -184,13 +184,14 @@ Expanded tool steps show changed lines for edits, submitted source for writes,
 and recorded diagnostics for failures. Tap the tool title for its complete
 recorded evidence. A linked file path opens the current working file.
 
-In a conversation draft, choose a skill or command from slash completion to
+In New Session or a conversation, choose a catalog skill or command to
 insert it as an inline pill. Its slash reference stays in the draft text and
 travels with the structured selection when sent. Backspace removes the pill
 in one step. Staging an attachment inserts a matching pill at the caret.
 Deleting its marker leaves the attachment staged, while removing its tile
 removes its marked reference. File mentions retain their editable text. The
-completion list scrolls vertically.
+completion list scrolls vertically. Choosing a built-in session action such as
+`/goal` inserts its invocation so you can edit the argument before sending.
 
 Three or more consecutive tool calls in a settled run share a summary.
 Show and Hide expand the summary in place. Tool titles, targets and previews
