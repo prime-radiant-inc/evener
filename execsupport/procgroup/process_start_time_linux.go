@@ -58,14 +58,14 @@ func ProcessStartTime(pid int) (time.Time, bool) {
 var (
 	bootTimeOnce sync.Once
 	bootTime     time.Time
-	bootTimeErr  error
+	errBootTime  error
 )
 
 func systemBootTime() (time.Time, error) {
 	bootTimeOnce.Do(func() {
 		data, err := os.ReadFile("/proc/stat")
 		if err != nil {
-			bootTimeErr = err
+			errBootTime = err
 			return
 		}
 		for line := range strings.SplitSeq(string(data), "\n") {
@@ -74,13 +74,13 @@ func systemBootTime() (time.Time, error) {
 			}
 			seconds, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "btime ")), 10, 64)
 			if err != nil {
-				bootTimeErr = err
+				errBootTime = err
 				return
 			}
 			bootTime = time.Unix(seconds, 0)
 			return
 		}
-		bootTimeErr = errors.New("/proc/stat carries no btime")
+		errBootTime = errors.New("/proc/stat carries no btime")
 	})
-	return bootTime, bootTimeErr
+	return bootTime, errBootTime
 }

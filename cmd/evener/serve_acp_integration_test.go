@@ -619,11 +619,12 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 				if strings.TrimSpace(item.Text) == "" {
 					t.Fatalf("uncertain outcome row without text: %+v", item)
 				}
-				if turn.ID == crashed.Turn.ID {
+				switch turn.ID {
+				case crashed.Turn.ID:
 					crashedExplained++
-				} else if turn.ID == first.Turn.ID {
+				case first.Turn.ID:
 					firstClean++
-				} else {
+				default:
 					t.Fatalf("uncertain outcome row on turn %s: %+v", turn.ID, item)
 				}
 			}
