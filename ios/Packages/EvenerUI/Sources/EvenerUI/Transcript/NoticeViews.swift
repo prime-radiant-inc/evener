@@ -100,10 +100,8 @@ private struct FoldingCaption: View {
                 Button(action: toggle) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         words.caption
-                        Image(systemName: "chevron.right")
-                            .font(.system(.caption2, design: .default, weight: .semibold))
-                            .rotationEffect(.degrees(isOpen ? 90 : 0))
-                            .accessibilityHidden(true)
+                        (isOpen ? Text("Hide") : Text("Show"))
+                            .foregroundStyle(Theme.accentInk)
                     }
                     .textStyle(.caption)
                     .foregroundStyle(Theme.inkTertiary)
@@ -293,14 +291,12 @@ private struct CardBody: View {
                 title
                 outcome
                 Spacer(minLength: 8)
-                chevron
             }
             VStack(alignment: .leading, spacing: 2) {
                 title
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     outcome
                     Spacer(minLength: 0)
-                    chevron
                 }
             }
         }
@@ -314,7 +310,7 @@ private struct CardBody: View {
                 .accessibilityHidden(true)
             Text(verbatim: words.title)
                 .textStyle(.rowTitle)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(action == nil ? Theme.ink : Theme.accentInk)
                 .lineLimit(2)
         }
     }
@@ -328,14 +324,6 @@ private struct CardBody: View {
         }
     }
 
-    @ViewBuilder private var chevron: some View {
-        if action != nil {
-            Image(systemName: "chevron.right")
-                .font(.system(.caption, design: .default, weight: .semibold))
-                .foregroundStyle(Theme.inkTertiary)
-                .accessibilityHidden(true)
-        }
-    }
 }
 
 /// A short reading sample of the report. The card opens the complete conversation.

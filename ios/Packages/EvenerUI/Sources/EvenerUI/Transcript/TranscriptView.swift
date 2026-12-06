@@ -450,7 +450,6 @@ private struct TranscriptList: View {
             row(block, words: words)
             FindPassage(result: match)
                 .textStyle(.message)
-                .padding(.leading, 16)
                 .padding(.vertical, 8)
                 .id(match.anchor)
                 .accessibilityIdentifier("find.passage")

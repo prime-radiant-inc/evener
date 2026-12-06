@@ -181,7 +181,8 @@ Notes, link changes and compaction requests have native evidence views showing
 the recorded text, additional arguments and diagnostics.
 
 Three or more consecutive tool calls in a settled run share a summary.
-Tap it to see the calls in order. Failed calls stay visible when the run
+Show and Hide expand the summary in place. Tool titles, targets and previews
+start at the conversation margin. Tap a colored tool title to open its details. Failed calls stay visible when the run
 is collapsed. Full verbosity opens the run and shows short previews inline.
 Tap an individual call to read its complete input and result, or the folder
 button on a file operation to open the current file.

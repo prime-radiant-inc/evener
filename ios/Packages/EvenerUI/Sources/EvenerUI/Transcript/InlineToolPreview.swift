@@ -92,7 +92,6 @@ private struct ToolPreviewSection<Content: View>: View {
                 .environment(\.wrapsToolContent, true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, 28)
         .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)

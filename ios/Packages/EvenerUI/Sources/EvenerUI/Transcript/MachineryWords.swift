@@ -171,7 +171,7 @@ enum MachineryWords {
             switch only.family {
             case .read: return inflected("^[\(count) file read](inflect: true)")
             case .edit: return inflected("^[\(count) edit](inflect: true)")
-            case .search: return inflected("Ran ^[\(count) search](inflect: true)")
+            case .search: return inflected("^[\(count) search](inflect: true)")
             default: break
             }
         }

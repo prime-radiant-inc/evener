@@ -138,12 +138,16 @@ final class TranscriptTests: EvenerUITestCase {
         let readable = readableArea()
         XCTAssertGreaterThanOrEqual(source.frame.minX, readable.minX)
         XCTAssertLessThanOrEqual(source.frame.maxX, readable.maxX + 1)
+        let sourceText = source.staticTexts.firstMatch
+        XCTAssertTrue(sourceText.exists)
+        let sourceLeading = sourceText.frame.minX
         shot("inline-write-source")
 
         let file = scrollBack(to: "transcript.step.file.retry-budget.md")
         let call = onScreen(NSPredicate(format: "identifier == %@", "transcript.step"))
             .first { $0.frame.minY <= file.frame.midY && $0.frame.maxY >= file.frame.midY }
         guard let call else { return XCTFail("The file action has no corresponding recorded tool row") }
+        XCTAssertEqual(sourceLeading, call.frame.minX, accuracy: 2)
         call.tap()
         waitFor("evidence.writeSource")
         waitFor("evidence.writeReceipt")
