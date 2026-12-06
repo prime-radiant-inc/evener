@@ -5,11 +5,13 @@ import rankCasesRaw from "../../testdata/filesearch/rank_cases.json?raw";
 import type { AppwireClientLike } from "./clientLike";
 import { WireError } from "./errors";
 import {
+  completeFileMentionAt,
   createFileMentionStore,
   FILE_MENTION_DEBOUNCE_MS,
   FILE_MENTION_DEFAULT_LIMIT,
   FILE_MENTION_MAX_QUERY_LENGTH,
   type FileMentionToken,
+  formatFileMention,
   matchFileMentionPositions,
   parseFileMentionToken,
   rankFileMentions,
@@ -550,6 +552,39 @@ describe("spliceFileMention", () => {
       query: "@modal/",
       quoted: true,
     });
+  });
+});
+
+describe("formatFileMention", () => {
+  it("quotes and escapes only when the path requires it", () => {
+    expect(formatFileMention("docs/a.md")).toBe("@docs/a.md");
+    expect(formatFileMention("my file.txt")).toBe('@"my file.txt"');
+    expect(formatFileMention("a\\b.txt")).toBe("@a\\b.txt");
+    expect(formatFileMention("a b\\c.txt")).toBe('@"a b\\\\c.txt"');
+    expect(formatFileMention('say "hi".txt')).toBe('@"say \\"hi\\".txt"');
+    expect(formatFileMention("@weird.md")).toBe('@"@weird.md"');
+  });
+});
+
+describe("completeFileMentionAt", () => {
+  it("accepts only whole unquoted mentions bounded like the token parser", () => {
+    expect(completeFileMentionAt("see @docs/a.md now", 4, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md.", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md,", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md)", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("(@docs/a.md)", 1, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md]", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.mdx", 0, "@docs/a.md")).toBe(false);
+    expect(completeFileMentionAt("@docs/a.md[", 0, "@docs/a.md")).toBe(false);
+    expect(completeFileMentionAt("x@docs/a.md", 1, "@docs/a.md")).toBe(false);
+    expect(completeFileMentionAt("see @docs/a.md now", 8, "@docs/a.md")).toBe(false);
+  });
+
+  it("accepts whole quoted mentions regardless of the text after them", () => {
+    expect(completeFileMentionAt('see @"my file.txt" ok', 4, '@"my file.txt"')).toBe(true);
+    expect(completeFileMentionAt('x@"my file.txt"', 1, '@"my file.txt"')).toBe(false);
+    expect(completeFileMentionAt('@"my file.txt"x', 0, '@"my file.txt"')).toBe(true);
   });
 });
 

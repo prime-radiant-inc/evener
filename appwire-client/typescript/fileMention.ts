@@ -166,6 +166,28 @@ export function parseFileMentionToken(
   return null;
 }
 
+/** The mention text one path serializes to: `@path`, or `@"path"` when the
+ * path contains whitespace or quotes or starts with its own `@`. */
+export function formatFileMention(path: string): string {
+  const needsQuotes = path.startsWith("@") || /[\s"]/u.test(path);
+  return needsQuotes ? `@"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : `@${path}`;
+}
+
+/** Whether `label` at `offset` still reads as one whole mention: the token
+ * parser, asked with a caret the label itself pins, must find exactly the
+ * label's span and nothing wider, so boundary and suffix rules stay the
+ * parser's own. A quoted label pins its caret at the closing quote, the one
+ * position the parser accepts it from; an unquoted label pins its caret at
+ * the label's end and requires nothing past it that the parser would keep. */
+export function completeFileMentionAt(text: string, offset: number, label: string): boolean {
+  if (offset < 0 || !text.startsWith(label, offset)) return false;
+  const quoted = label.startsWith('@"') && label.endsWith('"');
+  const caret = quoted ? offset + label.length - 1 : offset + label.length;
+  if (caret > text.length) return false;
+  const token = parseFileMentionToken(text, caret);
+  return token !== null && token.start === offset && token.end === offset + label.length && token.quoted === quoted;
+}
+
 export function spliceFileMention(
   text: string,
   token: FileMentionToken,
@@ -176,11 +198,10 @@ export function spliceFileMention(
 
   const isDir = item.kind === "dir";
   const rawPath = isDir ? `${item.path.replace(/\/+$/, "")}/` : item.path;
-  const needsQuotes = rawPath.startsWith("@") || /[\s"]/u.test(rawPath);
-  const formatted = needsQuotes ? `@"${rawPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : `@${rawPath}`;
+  const formatted = formatFileMention(rawPath);
 
   if (isDir) {
-    const caretOffset = needsQuotes ? formatted.length - 1 : formatted.length;
+    const caretOffset = formatted.startsWith('@"') ? formatted.length - 1 : formatted.length;
     return {
       text: before + formatted + suffix,
       caret: before.length + caretOffset,
