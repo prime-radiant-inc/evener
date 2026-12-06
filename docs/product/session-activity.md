@@ -9,6 +9,10 @@ agent's dependency order, prompt and progress notes.
 Watch tool rows show the recorded conditions and state. Transcript notices
 identify output matches and periodic updates, and open the identified watch
 in the receiving session or the source job's log in its owning session.
+An output-match notice shows the bytes that matched and preserves the
+delivered message and note. When the delivery includes surrounding output,
+the notice highlights the matched bytes within it. Watch details show the
+configured rule.
 
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. The primary navigation rail reduces each navigation summary to a

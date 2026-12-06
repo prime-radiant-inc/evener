@@ -142,18 +142,20 @@ extension DemoWorld {
             ownerRef: session.ref, sourceRef: session.ref, receiverRef: session.ref, state: .armed,
             watch: EvenerWatchInfo(id: watchID,
                                    source: job.jobId, target: "self", note: "Tell me if the race run fails",
-                                   outputMatch: "FAIL|DATA RACE", deliveries: 0,
+                                   outputMatch: #"(?m)^(?:--- FAIL:|WARNING: DATA RACE)[^\n]*"#, deliveries: 0,
                                    createdAt: DemoTime.rfc3339(nowMs - 2 * 60_000), active: true))]
-        keepWorking(session, retryBudgetTurns(watchFire: Self.watchFire(jobID: job.jobId, watchID: watchID)))
+        keepWorking(session, retryBudgetTurns(
+            progress: Self.watchFire(jobID: job.jobId, watchID: watchID, reason: "progress_tick"),
+            match: Self.watchFire(jobID: job.jobId, watchID: watchID,
+                                  reason: "output_match: --- FAIL: TestRetryBudget/endpoint_07 (0.00s)")))
     }
 
-    /// A watch's progress tick as it reaches its receiver: a job
-    /// notification that names its job only by id (agent/job_notify.go).
-    static func watchFire(jobID: String, watchID: String) -> ThreadItem {
+    /// The daemon sends the matched bytes in the reason even when it sends no separate excerpt.
+    static func watchFire(jobID: String, watchID: String, reason: String) -> ThreadItem {
         ThreadItem(
             type: DemoValue.steering,
             text: """
-                <job-notification job_id="\(jobID)" event="watch" status="watch" reason="progress_tick" watch_id="\(watchID)">
+                <job-notification job_id="\(jobID)" event="watch" status="watch" reason="\(reason)" output_bytes="0" watch_id="\(watchID)">
                 Job \(jobID) watch.
                 Note: Tell me if the race run fails
                 </job-notification>
@@ -161,14 +163,14 @@ extension DemoWorld {
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 
-    private func retryBudgetTurns(watchFire: ThreadItem) -> [DemoTurnScript] {
+    private func retryBudgetTurns(progress: ThreadItem, match: ThreadItem) -> [DemoTurnScript] {
         let goal = DemoInput.steering(
             "Continue toward the goal: every outbound webhook respects a per-endpoint retry budget.",
             kind: .goalObjective)
         return [
             DemoTurnScript(input: goal, rounds: [
-                DemoRound(preface: [watchFire], prose: "The race run is still going, and nothing has failed yet."),
-                DemoRound(thinking: "The scheduler needs to ask the budget before it enqueues a retry.",
+                DemoRound(preface: [progress], prose: "The race run is still going, and nothing has failed yet."),
+                DemoRound(preface: [match], thinking: "The scheduler needs to ask the budget before it enqueues a retry.",
                           prose: "Wiring the budget check into the retry scheduler.", tools: [
                             DemoTools.read("internal/dispatch/retry.go", "Read the retry scheduler", """
                             func (s *Scheduler) ScheduleRetry(d Delivery) error {

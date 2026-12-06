@@ -154,6 +154,7 @@ private struct JobProgress: View {
 /// One watch: what it watches and how often it has fired.
 private struct WatchRowView: View {
     let row: WatchRow
+    var showsOutputRule = true
 
     var body: some View {
         MarkedRow {
@@ -180,7 +181,7 @@ private struct WatchRowView: View {
                         .foregroundStyle(Theme.inkSecondary)
                         .lineLimit(2)
                 }
-                if let match = row.outputMatch {
+                if showsOutputRule, let match = row.outputMatch {
                     Text(verbatim: match)
                         .textStyle(.code)
                         .foregroundStyle(Theme.inkSecondary)
@@ -270,7 +271,7 @@ private struct WatchDetailRows: View {
 
     var body: some View {
         Section {
-            WatchRowView(row: row)
+            WatchRowView(row: row, showsOutputRule: false)
                 .accessibilityIdentifier("overview.watch.summary")
             if !row.watch.receiverRef.isEmpty {
                 LabeledContent("Notifies", value: row.watch.receiverRef)
@@ -282,6 +283,14 @@ private struct WatchDetailRows: View {
             }
             if !row.watch.watch.endReason.isEmpty {
                 LabeledContent("Ended", value: row.watch.watch.endReason)
+            }
+        }
+        if let outputRule = row.outputMatch {
+            Section("Output rule") {
+                Text(verbatim: outputRule)
+                    .textStyle(.code)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("overview.watch.outputRule")
             }
         }
         if !row.watch.watch.cadence.isEmpty {

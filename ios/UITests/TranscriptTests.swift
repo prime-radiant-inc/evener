@@ -201,6 +201,19 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(waitFor("jobLog.command").label, "go test ./internal/dispatch/... -race -count=5")
     }
 
+    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() {
+        launch("-demo", "-session", "working")
+        let notice = scrollToWatchAction("transcript.watch.match")
+        let match = waitFor("transcript.watch.matchedOutput")
+        XCTAssertTrue(match.label.contains("--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"))
+        waitFor("transcript.watch.note")
+        shot("watch-match-notice")
+        notice.tap()
+        let rule = waitFor("overview.watch.outputRule")
+        XCTAssertTrue(rule.label.contains("WARNING: DATA RACE"))
+        shot("watch-match-rule")
+    }
+
     private func scrollToWatchAction(_ identifier: String) -> XCUIElement {
         let transcript = waitFor("transcript")
         let target = element(identifier)

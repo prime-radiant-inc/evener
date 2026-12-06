@@ -50,12 +50,12 @@ struct WatchToolRows: View {
             if let source = row.source {
                 Label(subject(source), systemImage: "eye")
             }
-            if let id = row.id, row.source == nil || result.operation == "list" {
+            if let id = row.id, row.source == nil || (result.operation == "list" && !compact) {
                 Text(verbatim: id).textStyle(.code)
             }
             status(row).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
             if compact {
-                if let condition = compactCondition(row) { Text(verbatim: condition).lineLimit(1) }
+                if let condition = compactCondition(row) { Text(verbatim: condition).lineLimit(2) }
                 if let note = row.note { Text(verbatim: note).lineLimit(2) }
             } else {
                 conditions(row)
@@ -76,7 +76,8 @@ struct WatchToolRows: View {
             Text("Progress every \(MachineryWords.duration(interval))")
         }
         if let match = row.outputMatch {
-            Text("Output matches \(match)")
+            Text("Output rule").textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+            Text(verbatim: match).textStyle(.code)
         }
         if !row.events.isEmpty {
             Text("Events: \(row.events.map(toolNameWords).joined(separator: ", "))")
@@ -104,7 +105,11 @@ struct WatchToolRows: View {
         if let delay = row.delay { return String(localized: "After \(MachineryWords.duration(delay))") }
         if let interval = row.repeatInterval { return String(localized: "Repeats every \(MachineryWords.duration(interval))") }
         if let match = row.outputMatch { return String(localized: "Output matches \(match)") }
-        if !row.events.isEmpty { return row.events.map(toolNameWords).joined(separator: ", ") }
+        if !row.events.isEmpty {
+            let qualifiers = [row.filterTool, row.filterStatus].compactMap { $0 }.map(toolNameWords)
+            let events = row.events.map(toolNameWords).joined(separator: ", ")
+            return ([events] + qualifiers).joined(separator: " · ")
+        }
         if let interval = row.progressInterval { return String(localized: "Progress every \(MachineryWords.duration(interval))") }
         return row.condition.flatMap { conditionClauses($0, note: row.note).first }
     }
@@ -196,8 +201,8 @@ enum WatchToolWords {
             if let interval = row?.repeatInterval {
                 return String(localized: "Set reminder every \(MachineryWords.duration(interval))")
             }
-            if let match = row?.outputMatch {
-                return String(localized: "Watching for \(match)")
+            if row?.outputMatch != nil {
+                return String(localized: "Set an output watch")
             }
             if let interval = row?.progressInterval {
                 return String(localized: "Watching for progress every \(MachineryWords.duration(interval))")
