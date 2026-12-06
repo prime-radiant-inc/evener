@@ -63,13 +63,22 @@ final class LiveObjectTapsTests: XCTestCase {
         app.launch()
         let board = app.descendants(matching: .any).matching(identifier: "board.title").firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 30))
-        app.typeKey("k", modifierFlags: .command)
-        let field = app.descendants(matching: .any).matching(identifier: "palette.query").firstMatch
+        let field = app.searchFields.firstMatch
+        if !field.exists {
+            let newSession = app.descendants(matching: .any).matching(identifier: "board.newSession").firstMatch
+            XCTAssertTrue(newSession.waitForExistence(timeout: 20))
+            let bars = [app.navigationBars, app.toolbars].map {
+                $0.containing(.button, identifier: "board.newSession").firstMatch
+            }
+            let bar = bars.first(where: \.exists) ?? bars[0]
+            bar.buttons.matching(NSPredicate(format: "identifier == ''")).firstMatch.tap()
+        }
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         field.tap()
         field.typeText(query)
-        let result = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier == %@ AND label CONTAINS[c] %@", "palette.session.\(ref)", query)).firstMatch
+        let results = app.descendants(matching: .any).matching(identifier: "board.search.results").firstMatch
+        let result = results.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label CONTAINS[c] %@", "board.search.row.\(ref)", query)).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 30))
         result.tap()
         let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
