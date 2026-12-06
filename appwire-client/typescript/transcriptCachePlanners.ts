@@ -240,6 +240,7 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
 
   const finalItems = [...items.values()].sort(compareOutlineRows);
   const finalTurns = [...turns.values()].sort((left, right) => left.turnId.localeCompare(right.turnId));
+  const archived = write.meta.archived ?? stored?.archived;
   const meta: CachedSessionMeta = {
     cacheKey,
     hubScope: write.hubScope,
@@ -256,6 +257,7 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
     cachedHeader: write.meta.cachedHeader ?? stored?.cachedHeader,
     savedAt: write.meta.savedAt,
     accessedAt: now,
+    ...(archived === undefined ? {} : { archived }),
     outlineBytes: outlineBytesOf(finalItems, finalTurns),
     bodyBytes: 0,
   };
@@ -266,6 +268,7 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
  * store with a composite identity can keep its own delete fields. */
 export interface EvictionSession<Key extends string = string> {
   readonly key: Key;
+  readonly archived?: boolean;
   readonly outlineBytes: number;
   readonly bodyBytes: number;
   readonly accessedAt: number;
@@ -291,6 +294,8 @@ export interface EvictionPlanInput<
   readonly maxBytes: number;
   readonly ttlMs: number;
   readonly now: number;
+  /** Expire only sessions the caller marks archived; unarchived rows stay. */
+  readonly expireOnlyArchived?: boolean;
   /** Stored rows the incoming write replaces; never evict them. */
   readonly replacedBodies?: readonly { readonly key: Key; readonly transcriptKey: string }[];
 }
@@ -307,12 +312,20 @@ export interface EvictionPlan<
   readonly used: number;
 }
 
+/** True when a cached session has expired on TTL. */
+export function isExpiredSession(
+  session: Pick<EvictionSession, "archived" | "accessedAt">,
+  now: number,
+  ttlMs: number,
+  expireOnlyArchived = false,
+): boolean {
+  return (!expireOnlyArchived || session.archived === true) && now - session.accessedAt > ttlMs;
+}
+
 /**
- * Orders eviction for one write: expired sessions first, then non-active
- * bodies, then active bodies, then whole non-active sessions. It deletes only
- * as much as the incoming bytes need, never the active session's outline, and
- * reports the resulting total so a caller can skip optional bytes that still
- * do not fit.
+ * Orders eviction: expired sessions, then archived bodies, unarchived bodies,
+ * active bodies, then whole non-active sessions (archived first). It deletes
+ * only what the incoming bytes need and never the active session's outline.
  */
 export function planEviction<Key extends string, Session extends EvictionSession<Key>, Body extends EvictionBody<Key>>(
   input: EvictionPlanInput<Key, Session, Body>,
@@ -323,7 +336,7 @@ export function planEviction<Key extends string, Session extends EvictionSession
   }
   const deleteSessions: Session[] = [];
   for (const [key, state] of states) {
-    if (key !== input.activeKey && input.now - state.session.accessedAt > input.ttlMs) {
+    if (key !== input.activeKey && isExpiredSession(state.session, input.now, input.ttlMs, input.expireOnlyArchived)) {
       state.deleted = true;
       deleteSessions.push(state.session);
     }
@@ -334,22 +347,25 @@ export function planEviction<Key extends string, Session extends EvictionSession
   }
   const deleteBodies: Body[] = [];
   const replaced = new Set((input.replacedBodies ?? []).map((row) => JSON.stringify([row.key, row.transcriptKey])));
+  const archivedRank = (archived: boolean | undefined): number => (archived === true ? 0 : 1);
   if (used + input.incomingBytes > input.maxBytes) {
     const bodies = input.bodies
       .filter(
         (row) => states.get(row.key)?.deleted === false && !replaced.has(JSON.stringify([row.key, row.transcriptKey])),
       )
+      .map((row) => ({ row, archived: archivedRank(states.get(row.key)?.session.archived) }))
       .sort((left, right) => {
-        const leftActive = left.key === input.activeKey ? 1 : 0;
-        const rightActive = right.key === input.activeKey ? 1 : 0;
+        const leftActive = left.row.key === input.activeKey ? 1 : 0;
+        const rightActive = right.row.key === input.activeKey ? 1 : 0;
         return (
           leftActive - rightActive ||
-          left.accessedAt - right.accessedAt ||
-          left.key.localeCompare(right.key) ||
-          left.transcriptKey.localeCompare(right.transcriptKey)
+          left.archived - right.archived ||
+          left.row.accessedAt - right.row.accessedAt ||
+          left.row.key.localeCompare(right.row.key) ||
+          left.row.transcriptKey.localeCompare(right.row.transcriptKey)
         );
       });
-    for (const row of bodies) {
+    for (const { row } of bodies) {
       if (used + input.incomingBytes <= input.maxBytes) break;
       const state = states.get(row.key);
       if (state === undefined || state.deleted) continue;
@@ -362,7 +378,10 @@ export function planEviction<Key extends string, Session extends EvictionSession
     const sessions = [...states]
       .filter(([key, state]) => !state.deleted && key !== input.activeKey)
       .sort(
-        (left, right) => left[1].session.accessedAt - right[1].session.accessedAt || left[0].localeCompare(right[0]),
+        (left, right) =>
+          archivedRank(left[1].session.archived) - archivedRank(right[1].session.archived) ||
+          left[1].session.accessedAt - right[1].session.accessedAt ||
+          left[0].localeCompare(right[0]),
       );
     for (const [, state] of sessions) {
       if (used + input.incomingBytes <= input.maxBytes) break;

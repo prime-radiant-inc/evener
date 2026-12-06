@@ -5,6 +5,7 @@ import type {
   NavigationManifest,
   NavigationProjectResource,
   NavigationReadParams,
+  NavigationSessionLocation,
   NavigationSessionSummary,
   NavigationSnapshot,
 } from "@evener/appwire-client";
@@ -37,8 +38,10 @@ import {
 import { setCacheChannelFactoryForTests } from "../../stores/cacheLifetime";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { resetOutlineTranscriptSyncForTests, setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
+import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
 import buttonStyles from "../../widgets/button/button.module.css";
 import { SHOW_DELAY_MS } from "../../widgets/hovercard/useFloatingLabel";
 import { getToasts, resetToastStoreForTests } from "../../widgets/toast/store";
@@ -73,6 +76,12 @@ function summary(overrides: Partial<NavigationSessionSummary> = {}): NavigationS
     children: [],
     ...overrides,
   };
+}
+class ArchiveRecordingPort extends MemoryTranscriptCachePort {
+  readonly calls: Array<{ refs: readonly string[]; archived: boolean }> = [];
+  override async setSessionArchived(_hubScope: string, refs: readonly string[], archived: boolean): Promise<void> {
+    this.calls.push({ refs, archived });
+  }
 }
 function manifest(overrides: Partial<NavigationManifest> = {}): NavigationManifest {
   return {
@@ -229,12 +238,33 @@ function projectResource(
     },
   );
 }
+function locationResource(
+  ref: string,
+  projectKey: string,
+  tier: string,
+  archived: boolean,
+): ResourceState<NavigationSessionLocation> {
+  return rawResource(
+    { kind: "location", ref },
+    {
+      generation_id: "g1",
+      revision: 1,
+      ref,
+      top_level_ref: ref,
+      top_level: true,
+      project_key: projectKey,
+      tier,
+      session: summary({ ref, archived }),
+    },
+  );
+}
 function catalogResource(
   projects: Array<{
     key: string;
     name: string;
     session_count: number;
     default_expanded?: boolean;
+    is_archived?: boolean;
     sources?: string[];
     working_dir?: string;
   }>,
@@ -376,6 +406,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
+  resetOutlineTranscriptSyncForTests();
   vi.unstubAllGlobals();
 });
 
@@ -3112,6 +3143,102 @@ describe("resource-backed Rail", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(client.calls.filter((call) => call.method === "evener/project/delete")).toEqual([]);
     expect(getToasts().some((toast) => /deletion is local-only/.test(toast.text))).toBe(true);
+  });
+  test("archiving a project reconciles its cached sessions from settled navigation", async () => {
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    const ref = "local:s1";
+    installState([
+      catalogResource([{ key: "p", name: "Project", session_count: 1 }]),
+      projectResource("p", [summary({ ref })]),
+      locationResource(ref, "p", "recent", false),
+    ]);
+    const settled = locationResource(ref, "p", "archived", true);
+    navigationStore.setState({
+      applyNavigationMutation: vi.fn(async () => {
+        navigationStore.setState((state) => ({
+          resources: new Map([...state.resources, [keyID(settled.key), settled]]),
+        }));
+      }),
+    });
+    const client = new FakeClient();
+    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    connectionStore.getState().connect(client);
+    render(<Rail />, client);
+
+    fireEvent.click(screen.getByRole("button", { name: /actions for project/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive project" }));
+    await act(async () => undefined);
+
+    expect(port.calls).toContainEqual({ refs: [ref, "s1"], archived: true });
+  });
+  test("unarchiving a project clears confirmed sessions without clearing an individually archived sibling", async () => {
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    const first = "local:s1";
+    const second = "local:s2";
+    installState([
+      catalogResource([{ key: "p", name: "Project", session_count: 2, is_archived: true }]),
+      projectResource("p", [summary({ ref: first }), summary({ ref: second })]),
+      locationResource(first, "p", "archived", true),
+      locationResource(second, "p", "archived", true),
+    ]);
+    const settledFirst = locationResource(first, "p", "recent", false);
+    const settledSecond = locationResource(second, "p", "archived", true);
+    navigationStore.setState({
+      applyNavigationMutation: vi.fn(async () => {
+        navigationStore.setState((state) => ({
+          resources: new Map([
+            ...state.resources,
+            [keyID(settledFirst.key), settledFirst],
+            [keyID(settledSecond.key), settledSecond],
+          ]),
+        }));
+      }),
+    });
+    const client = new FakeClient();
+    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    connectionStore.getState().connect(client);
+    render(<Rail />, client);
+
+    fireEvent.click(screen.getByRole("button", { name: /actions for project/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unarchive project" }));
+    await act(async () => undefined);
+
+    expect(port.calls).toContainEqual({ refs: [first, "s1"], archived: false });
+    expect(port.calls).toContainEqual({ refs: [second, "s2"], archived: true });
+    expect(port.calls.some((call) => call.refs.includes(second) && call.archived === false)).toBe(false);
+  });
+  test("a partial project archive leaves unconfirmed session cache flags alone", async () => {
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    const confirmed = "local:s1";
+    const unconfirmed = "local:s2";
+    installState([
+      catalogResource([{ key: "p", name: "Merged", session_count: 2, sources: ["local", "host-a"] }]),
+      projectResource("p", [summary({ ref: confirmed }), summary({ ref: unconfirmed })]),
+    ]);
+    const settled = locationResource(confirmed, "p", "archived", true);
+    navigationStore.setState({
+      applyNavigationMutation: vi.fn(async () => {
+        // The answered owner's row settles archived; the failed owner's row has
+        // no settled navigation answer at all.
+        navigationStore.setState({ resources: new Map([[keyID(settled.key), settled]]) });
+      }),
+    });
+    const client = new FakeClient();
+    client.on("evener/archive/set", (params) => {
+      if (params.source === "host-a") throw new Error("host-a archive store unreachable");
+      return { ok: true, navigation: { generation_id: "g1", targets: [] } };
+    });
+    connectionStore.getState().connect(client);
+    render(<Rail />, client);
+
+    fireEvent.click(screen.getByRole("button", { name: /actions for merged/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive project" }));
+    await act(async () => undefined);
+
+    expect(port.calls).toEqual([{ refs: [confirmed, "s1"], archived: true }]);
   });
   test("deletes a controller-only project through the dialog with no source field", async () => {
     installState([

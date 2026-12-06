@@ -41,6 +41,7 @@ import {
   flushLiveWrite,
   getOutlineAdmissionSnapshotForTests,
   hydrateOmittedAskUser,
+  markOutlineCacheArchived,
   openCachedOutline,
   outlineCacheKey,
   outlineDeltaDiscarded,
@@ -50,6 +51,7 @@ import {
   prefetchOlderOutlineAtMidpoint,
   prefetchOlderOutlineChunk,
   resetOutlineTranscriptSyncForTests,
+  setOutlineArchivedReader,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
   setTranscriptCachePortForTests,
@@ -346,6 +348,12 @@ class ClearOnFencePort extends MemoryTranscriptCachePort {
 
 class FailingLookupPort extends MemoryTranscriptCachePort {
   override async getSessionByRef(_hubScope: string, _ref: string): Promise<never> {
+    throw new Error("storage unavailable");
+  }
+}
+
+class FailingArchivePort extends MemoryTranscriptCachePort {
+  override async setSessionArchived(): Promise<void> {
     throw new Error("storage unavailable");
   }
 }
@@ -843,6 +851,38 @@ describe("outline read commits", () => {
     expect(port.writes.length).toBe(before);
   });
 
+  it("clears a stale archive flag when an empty delta confirms the held snapshot", async () => {
+    await port.setSessionArchived(HUB, [REF], true);
+    const before = await portsSession();
+    expect(before?.meta.archived).toBe(true);
+
+    setOutlineArchivedReader(() => false);
+    await commitResponse(
+      responseFixture({
+        response: { deltaOnly: true, changes: { turns: [], items: [] } },
+      }),
+      testThread(REF) as never,
+    );
+
+    const after = await portsSession();
+    expect(after?.meta.archived).toBe(false);
+    expect(after?.items).toEqual(before?.items);
+    expect(after?.turns).toEqual(before?.turns);
+  });
+
+  it("keeps a stored archive flag when an empty delta has no navigation answer", async () => {
+    await port.setSessionArchived(HUB, [REF], true);
+    setOutlineArchivedReader(() => undefined);
+    await commitResponse(
+      responseFixture({
+        response: { deltaOnly: true, changes: { turns: [], items: [] } },
+      }),
+      testThread(REF) as never,
+    );
+
+    expect((await portsSession())?.meta.archived).toBe(true);
+  });
+
   it("refuses to commit a read whose model still holds identity-only rows", async () => {
     const identity = markItemIdentityOnly(
       markItemTextOmitted({ id: "row", turnId: "turn_1", type: "agentMessage", text: "" }),
@@ -917,6 +957,58 @@ describe("outline read commits", () => {
       model as never,
     );
     expect(port.writes.at(-1)).toBe("delta");
+  });
+
+  it("persists the navigation archive flag, keeps a stored decision, and clears it on an explicit unarchive", async () => {
+    setOutlineArchivedReader((ref) => (ref === REF ? true : undefined));
+    await commitResponse(
+      responseFixture({
+        response: {
+          deltaOnly: true,
+          changes: {
+            turns: [],
+            items: [itemFixture({ id: "item_archived", turnId: "turn_1", position: { entry: 2, item: 0 } })],
+          },
+        },
+        snapshot: { incarnation: INCARNATION, length: 41 },
+      }),
+      testThread(REF) as never,
+    );
+    expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(true);
+
+    // A later write whose navigation answer omits the flag keeps the stored decision.
+    setOutlineArchivedReader(() => undefined);
+    await commitResponse(
+      responseFixture({
+        response: {
+          deltaOnly: true,
+          changes: {
+            turns: [],
+            items: [itemFixture({ id: "item_archived_2", turnId: "turn_1", position: { entry: 3, item: 0 } })],
+          },
+        },
+        snapshot: { incarnation: INCARNATION, length: 42 },
+      }),
+      testThread(REF) as never,
+    );
+    expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(true);
+
+    // An explicit unarchive from another client clears the stored decision.
+    setOutlineArchivedReader(() => false);
+    await commitResponse(
+      responseFixture({
+        response: {
+          deltaOnly: true,
+          changes: {
+            turns: [],
+            items: [itemFixture({ id: "item_archived_3", turnId: "turn_1", position: { entry: 4, item: 0 } })],
+          },
+        },
+        snapshot: { incarnation: INCARNATION, length: 43 },
+      }),
+      testThread(REF) as never,
+    );
+    expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(false);
   });
 
   it("keeps a truncated outline incomplete when a delta read confirms the held snapshot", async () => {
@@ -1042,6 +1134,19 @@ describe("outline read commits", () => {
       requestGeneration: 3,
       heldSnapshot: { incarnation: INCARNATION, length: 40 },
     });
+  });
+});
+
+describe("archive state", () => {
+  it("marks a cached session archived by ref", async () => {
+    await seedCachedOutline(port);
+    await markOutlineCacheArchived([REF], true);
+    expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(true);
+  });
+
+  it("never rejects when the cache port cannot store the flag", async () => {
+    setTranscriptCachePortForTests(new FailingArchivePort());
+    await expect(markOutlineCacheArchived([REF], true)).resolves.toBeUndefined();
   });
 });
 
