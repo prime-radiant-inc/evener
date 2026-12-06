@@ -57,9 +57,9 @@ struct ComposerTextView: UIViewRepresentable {
         view.steer = steer
         if view.markedTextRange == nil {
             let text = text()
-            let replaced = coordinator.lastModelText != text
-            if replaced {
-                if view.text != text { view.text = text }
+            let replaced = coordinator.lastModelText != text && view.text != text
+            if replaced { view.text = text }
+            if view.text == text {
                 coordinator.lastModelText = text
             }
             view.updatePills(mentions: mentions(), attachmentRanges: view.text == text ? attachmentRanges() : [], repaint: replaced)
@@ -104,6 +104,7 @@ struct ComposerTextView: UIViewRepresentable {
             if view.text != field.text() {
                 let edit = pendingEdit.flatMap { $0.result == view.text ? $0.range : nil }
                 pendingEdit = nil
+                lastModelText = view.text
                 field.didEdit(view.text, edit)
                 lastModelText = field.text()
             }
