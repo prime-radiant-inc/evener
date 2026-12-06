@@ -1,12 +1,22 @@
 import type { AttachmentKind } from "./attachmentLimits";
 import { translateAttachmentMarkers } from "./attachmentMarkers";
+import { completeFileMentionAt } from "./fileMention";
 import type { InputItem } from "./types.gen";
 
-/** Editing-only identity and UTF-16 position on a text item, never activation authority. */
+/** Editing-only identity and UTF-16 position on a text item, never activation
+ * authority. A `file` mention's `name` is its full serialized label (leading
+ * `@` and any quotes included); it never leaves the client on the wire, whose
+ * server side accepts only skill and command mention kinds. */
 export interface ComposerMention {
-  kind: "skill" | "command";
+  kind: "skill" | "command" | "file";
   name: string;
   offset: number;
+}
+
+/** Serialized label length: `/{name}` for a skill or command, the full mention
+ * text for a file (its `name` already carries the `@` and any quotes). */
+function mentionLabelLength(mention: ComposerMention): number {
+  return mention.kind === "file" ? mention.name.length : mention.name.length + 1;
 }
 
 /** Length of the leading UTF-16 run two serialized values share. */
@@ -48,12 +58,12 @@ export function completeSkillReferenceAt(text: string, offset: number, names: re
 }
 
 function hasCompleteComposerReference(text: string, mention: ComposerMention): boolean {
-  const end = mention.offset + mention.name.length + 1;
-  return (
-    mention.offset >= 0 &&
-    completeSkillReferenceAt(text, mention.offset, [mention.name]) === mention.name &&
-    end <= text.length
-  );
+  const end = mention.offset + mentionLabelLength(mention);
+  const complete =
+    mention.kind === "file"
+      ? completeFileMentionAt(text, mention.offset, mention.name)
+      : completeSkillReferenceAt(text, mention.offset, [mention.name]) === mention.name;
+  return mention.offset >= 0 && complete && end <= text.length;
 }
 
 /** Shift existing identities across a text splice, dropping edited labels, never selecting new prose. */
@@ -70,7 +80,8 @@ export function reconcileComposerMentions(
   const oldEnd = before.length - suffix;
   const delta = after.length - before.length;
   return mentions.flatMap((item) => {
-    if (item.offset + item.name.length + 1 <= prefix) return hasCompleteComposerReference(after, item) ? [item] : [];
+    if (item.offset + mentionLabelLength(item) <= prefix)
+      return hasCompleteComposerReference(after, item) ? [item] : [];
     if (item.offset >= oldEnd) {
       const shifted = { ...item, offset: item.offset + delta };
       return hasCompleteComposerReference(after, shifted) ? [shifted] : [];
@@ -135,7 +146,14 @@ function assembleInput(
     input.push({
       type: "text",
       text,
-      ...(mentions?.length ? { mentions: mentions.map((item) => ({ ...item })) } : {}),
+      // The wire's server side validates mention kinds as skill or command
+      // only, so a file mention (editing-layer identity) never rides a text
+      // item off the client.
+      ...(mentions?.length
+        ? {
+            mentions: mentions.filter((item) => item.kind !== "file").map((item) => ({ ...item })),
+          }
+        : {}),
     });
   for (const attachment of attachments ?? []) {
     input.push(buildAttachmentItem(attachment, dehydrated));

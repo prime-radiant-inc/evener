@@ -7,6 +7,7 @@ import {
   buildDehydratedInput,
   buildInput,
   CLIENT_ATTACHMENT_METADATA_KEYS,
+  type ComposerMention,
   estimatedInputAttachmentBytes,
   formatQuoteBlock,
   inputHasFileItems,
@@ -171,6 +172,25 @@ test("preserves complete repeated labels at shifted nonBMP UTF-16 offsets", () =
   expect(reconcileComposerMentions(before, "😀 /skillExtra /skill", mentions)).toEqual([
     { kind: "skill", name: "skill", offset: "😀 /skillExtra ".length },
   ]);
+});
+
+test("reconcile shifts and drops file mentions by the whole-mention rule", () => {
+  const mention = { kind: "file" as const, name: "@docs/a.md", offset: 0 };
+  expect(reconcileComposerMentions("@docs/a.md", "pre @docs/a.md", [mention])).toEqual([{ ...mention, offset: 4 }]);
+  expect(reconcileComposerMentions("@docs/a.md", "@docs/a.md!", [mention])).toEqual([mention]);
+  expect(reconcileComposerMentions("@docs/a.md", "x@docs/a.md", [mention])).toEqual([]);
+  expect(reconcileComposerMentions("@docs/a.md", "@docs/a.md", [])).toEqual([]);
+});
+
+test("input assembly never carries file mentions to the wire", () => {
+  const text = "see @docs/a.md /same";
+  const mentions: ComposerMention[] = [
+    { kind: "file", name: "@docs/a.md", offset: 4 },
+    { kind: "skill", name: "same", offset: 16 },
+  ];
+  const input = buildComposerInput(text, [], ["same"], [], mentions);
+  expect(input[0]?.mentions).toEqual([{ kind: "skill", name: "same", offset: 16 }]);
+  expect(input[0]?.text).toBe(text);
 });
 
 // --- unified attachment input builders -------------------------------------
