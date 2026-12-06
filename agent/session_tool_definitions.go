@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
 
@@ -93,15 +94,17 @@ func (s *Session) delegateCapabilityRoster() string {
 	if s.reg != nil {
 		registered = s.reg.RegisteredNames()
 	}
+	parentMode, _, parentWriteBlocked := parentSandboxFloorForEnv(s.env)
+	parentReadOnly := parentMode == sandbox.ModeReadOnly || parentWriteBlocked
 	capabilities := make([]string, 0, len(names))
 	for _, name := range names {
 		canonical := s.canonicalToolsForAgent(registered, s.pluginAgents[name])
-		capabilities = append(capabilities, fmt.Sprintf("%s (%s)", name, s.roleCapabilitySummary(canonical)))
+		capabilities = append(capabilities, fmt.Sprintf("%s (%s)", name, s.roleCapabilitySummary(canonical, parentReadOnly)))
 	}
 	return strings.Join(capabilities, "; ")
 }
 
-func (s *Session) roleCapabilitySummary(canonical []string) string {
+func (s *Session) roleCapabilitySummary(canonical []string, parentReadOnly bool) string {
 	if len(canonical) == 0 {
 		return "none"
 	}
@@ -126,7 +129,7 @@ func (s *Session) roleCapabilitySummary(canonical []string) string {
 		}
 	}
 	tags := make([]string, 0, 6+len(custom))
-	if subagentToolScopeIsReadOnly(false, canonical) {
+	if parentReadOnly || subagentToolScopeIsReadOnly(false, canonical) {
 		tags = append(tags, "read-only")
 	} else {
 		tags = append(tags, "read/write")

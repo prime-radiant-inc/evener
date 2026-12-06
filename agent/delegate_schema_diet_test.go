@@ -78,6 +78,41 @@ func TestDelegateCapabilityRosterDistinguishingSummary(t *testing.T) {
 	}
 }
 
+func TestDelegateCapabilityRosterHonorsReadOnlyParentSandbox(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	env := execenv.NewLocalExecutionEnvironment(dir)
+	env.Sandbox = &sandbox.ResolvedPolicy{
+		Mode:         sandbox.ModeReadOnly,
+		WriteBlocked: true,
+	}
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), env, SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+		NonInteractive:   true,
+		TurnEndsProcess:  true,
+		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	sess.mu.Lock()
+	roster := sess.delegateCapabilityRoster()
+	sess.mu.Unlock()
+	if strings.Contains(roster, "read/write") {
+		t.Fatalf("read-only sandboxed parent advertised read/write roles: %s", roster)
+	}
+	for _, want := range []string{"default (read-only", "subagent (read-only", "doctor (read-only", "explorer (read-only)"} {
+		if !strings.Contains(roster, want) {
+			t.Errorf("read-only parent roster missing %q:\n%s", want, roster)
+		}
+	}
+}
+
 func TestDelegateSendDeferredUntilDelegateStarts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

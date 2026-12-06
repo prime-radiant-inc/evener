@@ -65,9 +65,9 @@ func TestDefaultToolSummaryMatchesSpawnCeiling(t *testing.T) {
 		t.Fatalf("registered delegate tool in reg description = %q, want explorer (read-only)", regDesc)
 	}
 
-	summary := s.defaultToolSummaryForAgent(explorer)
-	if !strings.Contains(summary, "`read_transcript`") {
-		t.Fatalf("explorer defaultToolSummary = %q, want read_transcript", summary)
+	toolNames := s.defaultToolNamesForAgent(explorer)
+	if !slices.Contains(toolNames, "read_transcript") {
+		t.Fatalf("explorer defaultToolNames = %v, want read_transcript", toolNames)
 	}
 
 	// delegate tool definition enum description roster must also classify explorer accurately

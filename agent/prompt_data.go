@@ -262,17 +262,6 @@ func agentTaskEntries(tasks []task.TaskTemplate) []agentTaskEntry {
 	return entries
 }
 
-func formatToolNamesForPrompt(names []string) string {
-	if len(names) == 0 {
-		return "none"
-	}
-	parts := make([]string, 0, len(names))
-	for _, name := range names {
-		parts = append(parts, "`"+name+"`")
-	}
-	return strings.Join(parts, ", ")
-}
-
 // HasTool reports whether the session can actually call the named tool, by its
 // canonical name. Prompt sections call it — `{{ if .HasTool "read_transcript" }}`
 // — so instruction text is written only for tools the session has; a typed

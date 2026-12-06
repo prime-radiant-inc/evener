@@ -374,10 +374,6 @@ func (s *Session) cliMCPToolNamesSnapshot() map[string]bool {
 	return s.cliMCPToolNames
 }
 
-func (s *Session) defaultToolSummaryForAgent(agent plugin.Agent) string {
-	return formatToolNamesForPrompt(s.defaultToolNamesForAgent(agent))
-}
-
 func (s *Session) defaultToolNamesForAgent(agent plugin.Agent) []string {
 	var registered map[string]bool
 	if s.reg != nil {

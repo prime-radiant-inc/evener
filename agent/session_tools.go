@@ -164,7 +164,7 @@ func (s *Session) canonicalizeToolNames(names []string) []string {
 
 // providerVisibleToolNames reads s.profile directly: its prompt-composition
 // caller chain (buildPromptData -> availableAgentEntries ->
-// defaultToolSummaryForAgent) already runs under a held s.mu, and s.mu is not
+// delegateCapabilityRoster) already runs under a held s.mu, and s.mu is not
 // reentrant, so taking the lock here would deadlock prompt rendering.
 func (s *Session) providerVisibleToolNames(names []string) []string {
 	if s == nil || s.profile == nil {
