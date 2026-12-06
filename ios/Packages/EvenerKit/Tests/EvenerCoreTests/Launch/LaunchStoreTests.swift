@@ -47,6 +47,37 @@ func startParams(_ request: LaunchHub.Request) throws -> ThreadStartParams {
 struct LaunchStoreTests {
     // MARK: Starting
 
+    @Test func aReopenedLaunchSendsOnlyTheSelectedOccurrenceAndTranslatesOnlyTheStagedAnchor() async throws {
+        let hub = try LaunchHub()
+        await hub.connect()
+        let storage = InMemoryPersistence()
+        let store = LaunchStore(session: hub.session, persistence: storage)
+        await store.setCwd("/project", refresh: false)
+        store.setPrompt("📦 [image 1] /tools:status then /tools:sta")
+        let completion = try #require(store.prompt.range(of: "/tools:sta", options: .backwards))
+        store.insertSelection(.command("tools:status"), replacing: completion, with: "/tools:status")
+        let staging = store.prepareAttachment(insertingAt: { $0.startIndex..<$0.startIndex }) {
+            ComposerAttachment(marker: 0, kind: .image, mediaType: "image/png", data: Data([1, 2, 3]), name: "proof.png")
+        }
+        try await staging.value
+
+        let reopened = LaunchStore(session: hub.session, persistence: storage)
+        #expect(reopened.promptAttachmentAnchors.map(\.offset) == [0])
+        #expect(reopened.promptMentions == store.promptMentions)
+        let starting = Task { await reopened.start() }
+        let request = await hub.request("thread/start")
+        let input = try startParams(request).input
+        let prompt = "(attached image 1: proof.png) 📦 [image 1] /tools:status then /tools:status"
+        let selected = try #require(prompt.range(of: "/tools:status", options: .backwards))
+        #expect(input.first?.text == prompt)
+        #expect(input.first?.mentions == [InputMention(kind: "command", name: "tools:status", offset: NSRange(selected, in: prompt).location)])
+        #expect(input.filter { $0.type == InputItemTypeValue.image }.map(\.data) == [Data([1, 2, 3])])
+        #expect(input.filter { $0.type == InputItemTypeValue.command }.map(\.name) == ["tools:status"])
+        hub.reply(request, startedThread())
+        #expect(createdRef(await starting.value) != nil)
+        await hub.shutDown()
+    }
+
     @Test func launchCatalogUsesProspectivePluginsAndStagesInvocationsInTheFirstTurn() async throws {
         let hub = try LaunchHub()
         await hub.connect()

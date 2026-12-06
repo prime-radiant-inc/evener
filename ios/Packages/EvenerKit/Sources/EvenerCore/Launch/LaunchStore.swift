@@ -17,6 +17,9 @@ public struct LaunchDraft: Codable, Hashable, Sendable {
     public var manager: Bool?
     public var enabledPlugins: [String]?
     public var catalog: [CatalogSelection]?
+    var promptMentions: [InputMention]? = nil
+    var promptAnchors: [ComposerAttachmentAnchor]? = nil
+    var nextPromptMarker: Int? = nil
     var advanced: [SavedLaunchOptions]?
 }
 
@@ -108,7 +111,7 @@ public final class LaunchStore {
 
     @ObservationIgnored private let session: HubSession
     @ObservationIgnored private let persistence: any Persistence
-    @ObservationIgnored private let encodeFirstMessage: @MainActor (String, [ComposerAttachment]) -> [InputItem]
+    @ObservationIgnored private let encodeFirstMessage: @MainActor (ComposerDraft) -> [InputItem]
     @ObservationIgnored private let memory: LaunchMemory
     @ObservationIgnored private let clock: any SessionClock
     @ObservationIgnored private let draftKey: String
@@ -120,6 +123,11 @@ public final class LaunchStore {
     public private(set) var source = LaunchHost.local
     public private(set) var cwd = ""
     public private(set) var prompt = ""
+    private var inlineSelections: [InputMention]?
+    private var stagedAnchors: [ComposerAttachmentAnchor]?
+    private var nextPromptMarker: Int?
+    public var promptMentions: [InputMention] { inlineSelections ?? [] }
+    public var promptAttachmentAnchors: [ComposerAttachmentAnchor] { stagedAnchors ?? [] }
     public private(set) var harness = ""
     public private(set) var manager = false
     public private(set) var enabledPlugins: [String]?
@@ -280,7 +288,7 @@ public final class LaunchStore {
         self.init(
             session: session,
             persistence: persistence,
-            encode: { text, attachments in ComposerInput.build(text: text, attachments: attachments) },
+            encode: Self.composerInput,
             clock: clock
         )
     }
@@ -297,8 +305,16 @@ public final class LaunchStore {
         self.init(
             session: session,
             persistence: persistence,
-            encode: { text, attachments in
-                encodeFirstMessage(text, ComposerInput.build(text: "", attachments: attachments))
+            encode: { draft in
+                let encoded = Self.composerInput(draft)
+                let text = encoded.first { $0.type == InputItemTypeValue.text }
+                let hasInlineContent = !draft.mentions.isEmpty || draft.stagedAnchors != nil
+                let prompt = hasInlineContent ? (text?.text ?? "") : draft.text
+                var input = encodeFirstMessage(prompt, ComposerInput.build(text: "", attachments: draft.attachments))
+                if let text, let index = input.firstIndex(where: { $0.type == InputItemTypeValue.text && $0.text == prompt }) {
+                    input[index].mentions = text.mentions
+                }
+                return input + CatalogSelection.inputs(draft.selections)
             },
             clock: clock
         )
@@ -307,7 +323,7 @@ public final class LaunchStore {
     private init(
         session: HubSession,
         persistence: any Persistence,
-        encode: @escaping @MainActor (String, [ComposerAttachment]) -> [InputItem],
+        encode: @escaping @MainActor (ComposerDraft) -> [InputItem],
         clock: (any SessionClock)?
     ) {
         self.session = session
@@ -549,25 +565,65 @@ public final class LaunchStore {
 
     // MARK: Editing
 
-    public func setPrompt(_ value: String) {
+    private static func composerInput(_ draft: ComposerDraft) -> [InputItem] {
+        ComposerInput.build(text: draft.text, attachments: draft.attachments, catalog: draft.selections,
+                            mentions: draft.mentions, attachmentAnchors: draft.stagedAnchors)
+    }
+
+    private var promptDraft: ComposerDraft {
+        let nextMarker = max(nextPromptMarker ?? 1, (stagedAttachments.map(\.marker).max() ?? 0) + 1)
+        var draft = ComposerDraft(text: prompt, attachments: stagedAttachments, nextMarker: nextMarker)
+        draft.inlineSelections = inlineSelections
+        draft.stagedAnchors = stagedAnchors
+        draft.catalog = selections
+        return draft
+    }
+
+    private func adoptPrompt(_ draft: ComposerDraft) {
+        prompt = draft.text
+        inlineSelections = draft.inlineSelections
+        stagedAnchors = draft.stagedAnchors
+        nextPromptMarker = draft.nextMarker > 1 ? draft.nextMarker : nil
+        stagedAttachments = draft.attachments
+    }
+
+    public func setPrompt(_ value: String, replacing edit: NSRange? = nil) {
         guard editable else { return }
-        update { prompt = value }
+        var draft = promptDraft
+        draft.replaceText(value, replacing: edit)
+        update { adoptPrompt(draft) }
+    }
+
+    public func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) {
+        guard editable else { return }
+        var draft = promptDraft
+        draft.insertSelection(selection, replacing: range, with: replacement)
+        update { adoptPrompt(draft) }
+    }
+
+    public func removeAttachment(marker: Int) {
+        guard editable, let item = stagedAttachments.first(where: { $0.marker == marker }) else { return }
+        var draft = promptDraft
+        draft.removeAttachment(item)
+        update { adoptPrompt(draft) }
     }
 
     func acceptShare(id: UUID, text: String, attachments incoming: [ComposerAttachment], pending: Set<UUID> = []) throws {
         if receivedShares?.contains(id) == true { return }
         guard editable, !retired, !unconfirmedCreation else { throw ComposerSubmitError.unavailable }
-        var message = ComposerDraft(text: prompt, attachments: stagedAttachments, nextMarker: (stagedAttachments.map(\.marker).max() ?? 0) + 1)
+        var message = promptDraft
         try message.appendShare(text: text, attachments: incoming)
         var record = snapshot()
         record.draft = Self.textOnly(record.draft)
         record.draft.prompt = message.text
+        record.draft.promptMentions = message.inlineSelections
+        record.draft.promptAnchors = message.stagedAnchors
+        record.draft.nextPromptMarker = message.nextMarker > 1 ? message.nextMarker : nil
         record.importedAttachments = message.attachments
         record.receivedShares = (receivedShares ?? []).intersection(pending).union([id])
         if !hasLaunchChoices && !hasFirstMessage { record.needsInitialPlacement = true }
         try persistence.save(record, forKey: draftKey)
-        prompt = message.text
-        stagedAttachments = message.attachments
+        adoptPrompt(message)
         receivedShares = record.receivedShares
         needsInitialPlacement = record.needsInitialPlacement == true
         lastSaved = snapshot()
@@ -577,6 +633,8 @@ public final class LaunchStore {
     /// Registers the pick in tap order. Reading can outlive the sheet; an
     /// explicitly discarded draft can never receive a late pick.
     public func prepareAttachment(
+        insertingAt selection: (@MainActor (String) -> Range<String.Index>)? = nil,
+        didStage: (@MainActor (ComposerAttachment) -> Void)? = nil,
         _ read: @escaping @Sendable () async throws -> ComposerAttachment
     ) -> Task<Void, any Error> {
         let generation = attachmentDraft
@@ -593,12 +651,16 @@ public final class LaunchStore {
             guard editable, !retired, attachmentDraft == generation else { throw CancellationError() }
             var attachment = try await read()
             guard editable, !retired, attachmentDraft == generation else { throw CancellationError() }
-            attachment.marker = (stagedAttachments.map(\.marker).max() ?? 0) + 1
-            let next = stagedAttachments + [attachment]
-            if let rejection = AttachmentLimits.capsRejection(next.map { ($0.kind, $0.data.count) }) {
+            var draft = promptDraft
+            attachment.marker = draft.nextMarker
+            draft.attachments.append(attachment)
+            if let rejection = AttachmentLimits.capsRejection(draft.attachments.map { ($0.kind, $0.data.count) }) {
                 throw ComposerSubmitError.attachments(rejection)
             }
-            setStagedAttachments(next)
+            draft.nextMarker += 1
+            if let selection { draft.insertAttachmentAnchor(attachment, at: selection(draft.text)) }
+            update { adoptPrompt(draft) }
+            didStage?(attachment)
         }
         preparation = task
         return task
@@ -729,7 +791,11 @@ public final class LaunchStore {
         update {
             if let index = selections.firstIndex(of: selection) { selections.remove(at: index) }
             else { selections.append(selection) }
-            if let text { prompt = text }
+            if let text {
+                var draft = promptDraft
+                draft.replaceText(text)
+                adoptPrompt(draft)
+            }
         }
     }
 
@@ -1066,7 +1132,7 @@ public final class LaunchStore {
             harness: harness,
             source: LaunchHost.isLocal(source) ? "" : source,
             cwd: trimmed(cwd),
-            input: encodeFirstMessage(prompt, stagedAttachments) + CatalogSelection.inputs(selections),
+            input: encodeFirstMessage(promptDraft),
             modelProvider: model?.provider ?? "",
             model: model?.model ?? "",
             reasoningEffort: reasoningEffort,
@@ -1234,6 +1300,9 @@ public final class LaunchStore {
             self.hostMove = nil
             self.cwd = ""
             self.prompt = ""
+            self.inlineSelections = nil
+            self.stagedAnchors = nil
+            self.nextPromptMarker = nil
             self.harness = ""
             self.manager = false
             self.enabledPlugins = nil
@@ -1260,6 +1329,7 @@ public final class LaunchStore {
             reasoning: reasoning,
             accessMode: accessMode, harness: harness.isEmpty ? nil : harness, manager: manager ? true : nil,
             enabledPlugins: enabledPlugins, catalog: selections.isEmpty ? nil : selections,
+            promptMentions: inlineSelections, promptAnchors: stagedAnchors, nextPromptMarker: nextPromptMarker,
             advanced: advancedDrafts.isEmpty ? nil : advancedDrafts
         )
     }
@@ -1368,6 +1438,9 @@ public final class LaunchStore {
                 source = draft.source.isEmpty ? LaunchHost.local : draft.source
                 cwd = draft.cwd
                 prompt = draft.prompt
+                inlineSelections = draft.promptMentions
+                stagedAnchors = draft.promptAnchors
+                nextPromptMarker = draft.nextPromptMarker
                 model = draft.model.map { ModelDescriptor(provider: $0.provider, model: $0.model) }
                 reasoning = draft.reasoning
                 accessMode = draft.accessMode

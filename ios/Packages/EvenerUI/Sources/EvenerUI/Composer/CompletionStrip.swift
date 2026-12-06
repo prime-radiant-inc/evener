@@ -36,6 +36,13 @@ struct CompletionStrip: View {
         }
     }
 
+    private var mentions: [InputMention] {
+        switch target {
+        case .session(let scope): scope.composer.draft.mentions
+        case .launch(let launch): launch.promptMentions
+        }
+    }
+
     private var controls: [SessionCommand] {
         guard case .session(let scope) = target else { return [] }
         return SessionCommand.allCases.filter(scope.supports)
@@ -71,8 +78,7 @@ struct CompletionStrip: View {
         let start = text[..<caret].lastIndex(where: \.isWhitespace).map { text.index(after: $0) } ?? text.startIndex
         guard start < caret, text[start] == "/" else { return nil }
         let end = text[caret...].firstIndex(where: \.isWhitespace) ?? text.endIndex
-        if case .session(let scope) = target,
-           scope.composer.draft.mentions.contains(where: { $0.range(in: text) == start..<end }) { return nil }
+        if mentions.contains(where: { $0.range(in: text) == start..<end }) { return nil }
         return start..<end
     }
 
@@ -120,11 +126,7 @@ struct CompletionStrip: View {
                         }
                         ForEach(offered, id: \.self) { item in
                             Button {
-                                let replacement: String
-                                switch target {
-                                case .session: replacement = "/" + item.name + (tokenRange?.upperBound == text.endIndex ? " " : "")
-                                case .launch: replacement = ""
-                                }
+                                let replacement = "/" + item.name + (tokenRange?.upperBound == text.endIndex ? " " : "")
                                 _ = replaceToken(with: replacement, item: item)
                             } label: {
                                 row(Label("/" + item.name, systemImage: item.icon))
@@ -197,8 +199,9 @@ struct CompletionStrip: View {
             if case .session(let scope) = target {
                 if let item { try scope.composer.insertSelection(item, replacing: range, with: replacement) }
                 else { try scope.composer.setText(next, replacing: NSRange(range, in: text)) }
-            } else {
-                try edit(next, selection: item)
+            } else if case .launch(let launch) = target {
+                if let item { launch.insertSelection(item, replacing: range, with: replacement) }
+                else { launch.setPrompt(next, replacing: NSRange(range, in: text)) }
             }
             selection = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
             return true
