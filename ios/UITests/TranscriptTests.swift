@@ -742,7 +742,8 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("overview.task.detail")
         XCTAssertFalse(element("overview.task.removed").exists)
         tap("BackButton")
-        waitFor("overview.task")
+        let linked = waitFor("overview.task.linked.4")
+        XCTAssertTrue(linked.isHittable)
         tap("sheet.overview.done")
 
         session.tap()

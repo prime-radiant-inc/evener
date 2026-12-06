@@ -3,9 +3,8 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The delegate tree under the session: each delegate's state, phase and
-/// what it is doing, indented under the delegate that started it. Tapping
-/// one pushes its transcript; a running one can be stopped.
+/// Failed and active delegate branches, with routine finished work folded.
+/// Tapping a delegate pushes its transcript; a running one can be stopped.
 ///
 /// Absent until the first read has rows, so it never shows empty.
 struct OverviewAgents: View {
@@ -18,25 +17,27 @@ struct OverviewAgents: View {
     /// Stops this sheet asked for whose answer has not come back.
     @State private var stopsSent: Set<String> = []
     @State private var problem: StopProblem?
+    @State private var finishedExpanded = false
 
     var body: some View {
-        let rows = subagentRows
-        if !rows.isEmpty || store.delegates.hasMore {
+        let triage = store.presentation.root.map(DelegateTriage.init)
+        let priority = triage?.priority ?? []
+        let finished = triage?.finished ?? []
+        if !priority.isEmpty || !finished.isEmpty || store.delegates.hasMore {
             Section {
-                ForEach(rows) { row in
-                    let stopping = stopsSent.contains(row.id) || row.delegate.phase == DelegatePhase.stopping.rawValue
-                    AgentRow(row: row, target: row.transcript(in: store.ref), stopping: stopping, open: open)
-                        // A delegate already stopping has nothing more to stop.
-                        .modifier(StopOffer(row: row, offered: canStop && row.state == .running && !stopping) {
-                            confirming = row
-                        })
-                        .overviewRow()
-                }
+                agentRows(priority)
                 if store.delegates.hasMore {
-                    MoreActivity(title: "More agents", loading: store.delegates.read.loading) {
+                    MoreActivity(title: moreTitle, loading: store.delegates.read.loading) {
                         await store.loadMore(.delegates)
                     }
                     .accessibilityIdentifier("overview.more.agents")
+                }
+                if !finished.isEmpty {
+                    OverviewDisclosure(isExpanded: $finishedExpanded) {
+                        Text("^[\(finished.count) finished agent](inflect: true)")
+                    }
+                    .accessibilityIdentifier("overview.agents.finished")
+                    if finishedExpanded { agentRows(finished) }
                 }
             }
             .confirmationDialog(
@@ -71,13 +72,23 @@ struct OverviewAgents: View {
         }
     }
 
-    /// The delegates in the tree's own depth-first order, so each sits under
-    /// the one that started it.
-    private var subagentRows: [SubagentRow] {
-        guard let root = store.presentation.root else { return [] }
-        return flattenActivity(root).compactMap { row in
-            if case .subagent(let subagent) = row { return subagent }
-            return nil
+    private var moreTitle: LocalizedStringResource {
+        let loaded = store.delegates.rows.count
+        if let counts = store.summary?.delegates, counts.known, counts.total > loaded {
+            return "More agents (\(loaded) of \(counts.total) loaded)"
+        }
+        return "More agents"
+    }
+
+    private func agentRows(_ rows: [SubagentRow]) -> some View {
+        ForEach(rows) { row in
+            let stopping = stopsSent.contains(row.id) || row.delegate.phase == DelegatePhase.stopping.rawValue
+            AgentRow(row: row, target: row.transcript(in: store.ref), stopping: stopping, open: open)
+                // A delegate already stopping has nothing more to stop.
+                .modifier(StopOffer(row: row, offered: canStop && row.state == .running && !stopping) {
+                    confirming = row
+                })
+                .overviewRow()
         }
     }
 
@@ -176,6 +187,12 @@ private struct AgentRow: View {
                             .textStyle(.rowTitle)
                             .foregroundStyle(Theme.ink)
                             .lineLimit(3)
+                        if let nesting {
+                            nesting
+                                .textStyle(.caption)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .lineLimit(2)
+                        }
                         if let doing {
                             doing
                                 .textStyle(.supporting)
@@ -197,7 +214,6 @@ private struct AgentRow: View {
         .buttonStyle(.plain)
         .disabled(target == nil)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(nesting ?? Text(verbatim: ""))
         .accessibilityHint(target == nil ? Text("Transcript unavailable") : Text("Opens its transcript."))
         .accessibilityIdentifier("overview.agent")
     }
@@ -220,7 +236,7 @@ private struct AgentRow: View {
 
     private var nesting: Text? {
         guard let parent = row.parentTitle else { return nil }
-        return Text("Started by \(parent)", comment: "VoiceOver: the delegate that started this one.")
+        return Text("Started by \(parent)", comment: "The delegate that started this one.")
     }
 
     /// What the delegate is doing, or how it ended. A delegate that finished

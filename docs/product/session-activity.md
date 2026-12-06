@@ -924,10 +924,16 @@ for these shared ownership contracts.
 
 In the Swift iPhone client, every transcript has a Session details button,
 including a read-only delegate opened from a transcript card or the Agents list.
-It opens details for the session being read. Tasks shows that session's checklist.
-Agents covers the selected session's delegate subtree. Jobs and Watches show
-activity owned by that session. Counts describe the requested scope independently
-of the number of rows loaded. Tasks, Links, Notes and About also open separately.
+It opens details for the session being read. Tasks puts current steps first,
+followed by remaining steps and a collapsed finished group. Each group keeps
+the agent's plan order. A task link opens the exact task; returning to its list
+reveals the linked row. Agents covers the selected session's delegate subtree.
+Failed branches appear first, followed by active branches; both keep the
+ancestors of loaded descendants visible. Routine finished agents sit behind
+a count of the loaded rows in that group. More agents stays above that history
+and reports loaded and hub totals when the hub knows the total. Jobs and
+Watches show activity owned by that session. Tasks, Links, Notes and About
+also open separately.
 Readers can switch categories from anywhere in a list. Opening a job or delegate
 from a list keeps that list in the sheet's navigation stack. Closing the sheet
 reveals the underlying transcript at its reading position with its unsent draft.

@@ -98,7 +98,10 @@ extension AppRouter {
             push(.jobLog(ownerRef: "\(scope.ref[..<colon]):\(owner)", jobId: id), fromBoard: boardSource)
         case .task(let id):
             present(.overview(ref: scope.ref, section: .tasks))
-            inspectorPath.append(.task(ref: scope.ref, id: id))
+            inspectorPath.replaceSubrange((inspectorPath.count - 1)..., with: [
+                .overview(ref: scope.ref, section: .tasks, taskID: id),
+                .task(ref: scope.ref, id: id),
+            ])
         case .agent(let id):
             let selection = selectedSession
             let sourcePath = path

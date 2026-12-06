@@ -21,12 +21,12 @@ struct OverviewSheet: View {
                                 TaskDetail(scope: owner, id: id)
                                     .sessionMarkdownLinks(scope: owner)
                             }
-                        case let .overview(ref, section):
+                        case let .overview(ref, section, taskID):
                             if ref == scope.ref {
-                                OverviewPage(scope: scope, section: section)
+                                OverviewPage(scope: scope, section: section, taskID: taskID)
                             } else {
                                 SessionScopeReader(hub: hub, ref: ref) { child in
-                                    OverviewPage(scope: child, section: section)
+                                    OverviewPage(scope: child, section: section, taskID: taskID)
                                 }
                             }
                         case let .conversation(push):
@@ -49,6 +49,7 @@ struct InspectorDemand: ViewModifier {
     let scope: SessionScope
     let section: OverviewSection?
     @State private var observation: ActivityObservation?
+    @State private var summaryObservation: ActivityObservation?
 
     func body(content: Content) -> some View {
         let tasks = section == .tasks ? scope.tasks : nil
@@ -56,6 +57,8 @@ struct InspectorDemand: ViewModifier {
             .task(id: tasks.map(ObjectIdentifier.init)) {
                 guard !Task.isCancelled else { return }
                 observation?.release()
+                summaryObservation?.release()
+                summaryObservation = section == .agents ? scope.delegates.observeSummary() : nil
                 switch section {
                 case nil: observation = scope.delegates.observeSummary()
                 case .agents: observation = scope.delegates.observe(.delegates)
@@ -68,6 +71,8 @@ struct InspectorDemand: ViewModifier {
             .onDisappear {
                 observation?.release()
                 observation = nil
+                summaryObservation?.release()
+                summaryObservation = nil
             }
     }
 }
@@ -75,12 +80,13 @@ struct InspectorDemand: ViewModifier {
 private struct OverviewPage: View {
     let scope: SessionScope
     let section: OverviewSection?
+    var taskID: Int? = nil
     @Environment(AppModel.self) private var app
 
     var body: some View {
         page
             .modifier(InspectorDemand(scope: scope, section: section))
-            .id(InspectorPage.overview(ref: scope.ref, section: section))
+            .id(InspectorPage.overview(ref: scope.ref, section: section, taskID: taskID))
     }
 
     @ViewBuilder private var page: some View {
@@ -159,7 +165,14 @@ private struct OverviewPage: View {
     }
 
     private func category(_ section: OverviewSection) -> some View {
-        PaperList(.flat) { rows(for: section) }
+        ScrollViewReader { reader in
+            PaperList(.flat) { rows(for: section) }
+                .task(id: visibleTaskID) {
+                    guard let id = visibleTaskID else { return }
+                    await Task.yield()
+                    if !Task.isCancelled { reader.scrollTo(id, anchor: .center) }
+                }
+        }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(Text(section.title))
             .navigationSubtitle(Text(verbatim: scope.title))
@@ -187,6 +200,14 @@ private struct OverviewPage: View {
                 }
                 closeButton
             }
+    }
+
+    private var visibleTaskID: Int? {
+        guard let taskID,
+              app.router.inspectorPath.last == .overview(ref: scope.ref, section: .tasks, taskID: taskID),
+              scope.tasks?.tasks?.contains(where: { $0.id == taskID }) == true
+        else { return nil }
+        return taskID
     }
 
     @ToolbarContentBuilder private var closeButton: some ToolbarContent {
@@ -224,7 +245,7 @@ private struct OverviewPage: View {
                 } else if let tasks = store.tasks {
                     if tasks.isEmpty { message("No tasks") }
                 } else { loading }
-                if let tasks = store.tasks, !tasks.isEmpty { OverviewTasks(scope: scope, tasks: tasks) }
+                if let tasks = store.tasks, !tasks.isEmpty { OverviewTasks(scope: scope, tasks: tasks, taskID: taskID) }
             } else { threadStatus }
         case .links:
             if let model = scope.thread.model {
