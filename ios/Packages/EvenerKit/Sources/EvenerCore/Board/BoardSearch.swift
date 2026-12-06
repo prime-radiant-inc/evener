@@ -144,7 +144,7 @@ public final class BoardSearch {
     // MARK: Results
 
     /// The session results, grouped: live rows first, a matched live parent
-    /// followed by its ended subagent hits, then the past groups, each
+    /// followed by its subagent hits, then the past groups, each
     /// matching subagent under its top-level session's row. A live session
     /// shows once, as its live result. `liveOnly` keeps live rows alone.
     ///
@@ -153,7 +153,7 @@ public final class BoardSearch {
     /// newest, and its row says it is archived.
     public func sessionResults(liveOnly: Bool = false, knownRoots: Set<String> = []) -> [SearchResultRow] {
         guard let results else { return [] }
-        let confirmedRoots = knownRoots.union(results.live.map(\.ref))
+        let confirmedRoots = knownRoots.union(results.live.filter { !$0.isSubagent && $0.topLevel == nil }.map(\.ref))
         let matches = results.inSessions.filter { row in
             includesSubagents || (!row.isSubagent && row.topLevel == nil
                 && (results.sessionKind == "root" || confirmedRoots.contains(row.ref)))
@@ -174,9 +174,8 @@ public final class BoardSearch {
         let titleRefs = Set(titles.map(\.ref))
         let admitted = titles.map(withMessages)
         let live = admitted.filter { liveRefs.contains($0.ref) && !$0.archived }
-        if liveOnly { return Self.group(live: live, past: []).live }
         var seen = Set(live.map(\.ref))
-        let rest = (admitted + matches.filter { !titleRefs.contains($0.ref) }).filter {
+        let rest = liveOnly ? [] : (admitted + matches.filter { !titleRefs.contains($0.ref) }).filter {
             seen.insert($0.ref).inserted
         }
         let grouped = Self.group(live: live, past: rest)
@@ -187,7 +186,7 @@ public final class BoardSearch {
     /// transcript hits out of the default results, even when the hub capped the set.
     public func hasUnconfirmedRootScope(knownRoots: Set<String> = []) -> Bool {
         guard let results, results.sessionKind.isEmpty else { return false }
-        let confirmed = knownRoots.union(results.live.map(\.ref))
+        let confirmed = knownRoots.union(results.live.filter { !$0.isSubagent && $0.topLevel == nil }.map(\.ref))
         return results.inSessions.contains { !$0.isSubagent && $0.topLevel == nil && !confirmed.contains($0.ref) }
     }
 
@@ -228,25 +227,28 @@ public final class BoardSearch {
     /// `topLevel`. A group renders at its first member's place.
     static func group(live: [SearchResult], past: [SearchResult]) -> (live: [SearchResultRow], past: [SearchResultRow]) {
         let liveRefs = Set(live.map(\.ref))
+        let liveRoots = live.filter { $0.topLevel == nil }
+        let rootRefs = Set(liveRoots.map(\.ref))
+        let grouped = live.filter { $0.topLevel != nil } + past
         var anchorRows: [String: SearchResult] = [:]
         var childrenByAnchor: [String: [SearchResult]] = [:]
         var liveChildren: [String: [SearchResult]] = [:]
-        for row in past {
+        for row in grouped {
             guard let topLevel = row.topLevel else {
                 anchorRows[row.ref] = row
                 continue
             }
-            if liveRefs.contains(topLevel.ref) {
+            if rootRefs.contains(topLevel.ref) {
                 liveChildren[topLevel.ref, default: []].append(row)
             } else {
                 childrenByAnchor[topLevel.ref, default: []].append(row)
             }
         }
         var liveRows: [SearchResultRow] = []
-        for row in live {
-            liveRows.append(SearchResultRow(result: row, nested: false, indirect: false, live: true))
+        for row in liveRoots {
+            liveRows.append(SearchResultRow(result: row, nested: row.isSubagent, indirect: false, live: true))
             for child in liveChildren[row.ref] ?? [] {
-                liveRows.append(SearchResultRow(result: child, nested: true, indirect: false))
+                liveRows.append(SearchResultRow(result: child, nested: true, indirect: false, live: liveRefs.contains(child.ref)))
             }
         }
         var pastRows: [SearchResultRow] = []
@@ -259,12 +261,12 @@ public final class BoardSearch {
                 pastRows.append(SearchResultRow(result: anchorRow(topLevel), nested: false, indirect: true))
             }
             for child in childrenByAnchor[ref] ?? [] {
-                pastRows.append(SearchResultRow(result: child, nested: true, indirect: false))
+                pastRows.append(SearchResultRow(result: child, nested: true, indirect: false, live: liveRefs.contains(child.ref)))
             }
         }
-        for row in past {
+        for row in grouped {
             if let topLevel = row.topLevel {
-                if liveRefs.contains(topLevel.ref) { continue }
+                if rootRefs.contains(topLevel.ref) { continue }
                 openGroup(topLevel.ref, topLevel)
             } else if childrenByAnchor[row.ref] != nil {
                 openGroup(row.ref, nil)

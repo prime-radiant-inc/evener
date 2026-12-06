@@ -341,10 +341,17 @@ struct BoardSearchTests {
     }
 
     @Test func nestsALiveParentsEndedSubagentHitsUnderItsRow() async {
+        let hit = SearchHit(transcriptKey: "live-child-message")
         let search = await searchWith(
-            SearchResponse(live: [result("parent")], past: [result("child", topLevel: "parent"), result("ended")]))
-        #expect(rows(search.sessionResults()) == ["parent", "  child", "ended"])
-        #expect(rows(search.sessionResults(liveOnly: true)) == ["parent"])
+            SearchResponse(live: [result("parent"), result("running", topLevel: "parent"),
+                                  result("runner", topLevel: "unmatched")],
+                           past: [result("child", topLevel: "parent"), result("ended")],
+                           inSessions: [SearchResult(ref: "running", hits: [hit])]))
+        #expect(rows(search.sessionResults()) == ["parent", "  running", "  child", "unmatched (indirect)", "  runner", "ended"])
+        let live = search.sessionResults(liveOnly: true)
+        #expect(rows(live) == ["parent", "  running", "unmatched (indirect)", "  runner"])
+        #expect(live.first { $0.result.ref == "running" }?.live == true)
+        #expect(live.first { $0.result.ref == "running" }?.firstHit == hit)
     }
 
     @Test func groupsUnderTheSessionsOwnRowWhenTheResponseCarriesIt() async {
