@@ -17,6 +17,7 @@ final class NewSessionTests: EvenerUITestCase {
         let prompt = waitFor("newSession.prompt")
         waitUntil("the skill stays inline at the insertion point") { (prompt.value as? String)?.contains("/test-plan") == true }
         prompt.typeText("@README")
+        waitUntil("typing continues after the inline skill") { prompt.value as? String == "/test-plan @README" }
         tap("completion.file.README.md")
         tap("newSession.start")
         waitFor("dock.field")
