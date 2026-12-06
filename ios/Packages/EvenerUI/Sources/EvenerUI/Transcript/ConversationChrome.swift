@@ -322,8 +322,7 @@ private struct TitleAndStateLine: ViewModifier {
     func body(content: Content) -> some View {
         let facts = ConversationFacts(scope)
         content
-            .navigationTitle(Text(verbatim: scope.title))
-            .navigationSubtitle(Text(verbatim: facts.line(now: now)))
+            .conversationTitle(scope: scope, stateLine: facts.line(now: now))
             .task(id: facts.workingSince) {
                 guard let since = facts.workingSince else { return }
                 now = .now

@@ -53,6 +53,11 @@ final class OverviewTests: EvenerUITestCase {
         openOverview("agents")
         tap("overview.agent")
         waitFor(first("transcript.row.", in: element("sheet.overview")))
+        tap("conversation.agentIdentity")
+        waitFor("conversation.identity.name")
+        waitFor("conversation.identity.parent")
+        tap("conversation.identity.close")
+        waitUntilGone(element("conversation.identity.close"))
         tap("BackButton")
         waitFor("overview.agent")
     }

@@ -18,6 +18,7 @@ final class AgentNavigationTests: EvenerUITestCase {
         body.tap()
         waitUntilGone(report)
         let back = waitFor("BackButton")
+        let fromReport = readIdentity()
         let replies = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == %@ AND label != ''", "transcript.row.assistant"))
         let passage = waitFor(replies.firstMatch).label
@@ -28,6 +29,20 @@ final class AgentNavigationTests: EvenerUITestCase {
         let ref = String(waitFor(launch).identifier.dropFirst(prefix.count))
         self.launch("-demo", "idle", "-session", ref)
         waitFor(replies.matching(NSPredicate(format: "label == %@", passage)).firstMatch)
+        XCTAssertEqual(readIdentity(), fromReport)
+    }
+
+    private func readIdentity() -> [String] {
+        let title = waitFor("conversation.agentIdentity")
+        title.tap()
+        let name = waitFor("conversation.identity.name").label
+        let parent = waitFor("conversation.identity.parent").label
+        XCTAssertFalse(name.isEmpty)
+        XCTAssertFalse(parent.isEmpty)
+        tap("conversation.identity.close")
+        waitUntilGone(element("conversation.identity.close"))
+        waitUntil("the compact title shows the agent alias") { title.exists && !title.label.isEmpty && title.label != name }
+        return [title.label, name, parent]
     }
 
     func testEachAgentInARecordedListOpensItsOwnTranscript() {

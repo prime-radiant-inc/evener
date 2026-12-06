@@ -3,6 +3,12 @@ import AppWireTypes
 import Foundation
 import Observation
 
+public struct DelegateConversationIdentity: Equatable, Sendable {
+    public let alias: String?
+    public let parentRef: String
+    public let parentName: String?
+}
+
 // The thread store is what the mutation layer reads the session through and
 // settles by: its `model` is the thread, and its `reread()` is the
 // authoritative latest-window read.
@@ -170,6 +176,18 @@ public final class SessionScope {
     public var title: String {
         if let name = thread.model?.name, !name.isEmpty { return name }
         return boardRow?.title.nonEmpty ?? transcript.savedCheckpoint?.title ?? ""
+    }
+
+    public var delegateIdentity: DelegateConversationIdentity? {
+        guard let model = thread.model, model.ref == ref else { return nil }
+        // Activity and thread reads settle independently when a session behind a ref changes.
+        let identity = activity.context.flatMap { $0.ref == ref && $0.sessionId == model.imageSessionId ? $0 : nil }
+        guard let parentRef = identity?.parentRef.nonEmpty ?? model.parentRef?.nonEmpty, parentRef != ref else { return nil }
+        let parent = identity?.ancestors.first { $0.ref == parentRef }
+        return DelegateConversationIdentity(
+            alias: identity?.delegateName.nonEmpty, parentRef: parentRef,
+            parentName: parent?.title.nonEmpty ?? parent?.delegateName.nonEmpty ?? context.boardRow(parentRef)?.title.nonEmpty
+        )
     }
 
     // MARK: The transcript on a screen

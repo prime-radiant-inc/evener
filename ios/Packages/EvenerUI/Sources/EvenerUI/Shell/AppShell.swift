@@ -341,7 +341,7 @@ struct PushedView: View {
                 } else {
                     TranscriptView(scope: scope)
                         .sessionMarkdownLinks(scope: scope)
-                        .navigationTitle(Text(verbatim: scope.title))
+                        .conversationTitle(scope: scope)
                         .toolbarTitleDisplayMode(.inline)
                         .toolbar {
                             TranscriptToolbar(scope: scope)

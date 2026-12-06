@@ -170,6 +170,10 @@ mounted delegate card, notification, or inline entity reference misses in an
 incomplete subtree delegate result, it advances that binding's pagination to
 recover settled state under the resolved session owner.
 
+On iPhone, the child transcript uses its activity alias as the compact title.
+Tapping the title reveals the conversation name and the immediate parent from
+the child's activity context, including when a link opens a nested child directly.
+
 ## Navigation session status
 
 A top-level session's Broken/Failed status comes from its own `errored` state.
