@@ -1456,8 +1456,8 @@ func TestHubRPCRealLocalReadCarriesTheDaemonHistoryIdentity(t *testing.T) {
 		t.Fatal("backfill page has no positioned items")
 	}
 	tail := older[0]
-	params := appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: "full", ItemLimit: 40}
-	params.TurnWindow = &appwire.ThreadTurnWindow{Since: tail.TurnID, Limit: 2}
+	params := appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: "full", ItemLimit: 40,
+		TurnWindow: &appwire.ThreadTurnWindow{Since: tail.TurnID, Limit: 2}}
 	hints, err := client.ThreadHistoryRead(t.Context(), params)
 	if err != nil {
 		t.Fatalf("forward turn hints: %v", err)
