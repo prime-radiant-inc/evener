@@ -696,7 +696,24 @@ export function useFindInSession({
         live.key === null || live.item === null
           ? -1
           : indexOfMatch(refreshed, { key: live.key, itemId: live.item, roundId: live.round });
-      if (direction === "older") return index < 0 ? refreshed.at(-1) : refreshed[index - 1];
+      if (direction === "older") {
+        if (index >= 0) return refreshed[index - 1];
+        if (anchorOrder === undefined) return refreshed.at(-1);
+        // The anchor itself disappeared during the sweep (for example a false
+        // preview whose body turned out not to match): land on the newest hit
+        // strictly older than that anchor rather than jumping to refreshed.at(-1).
+        const liveOrder = entrySearchOrder(rowsRef.current);
+        const anchorLiveOrder = anchorItemId === null ? undefined : liveOrder.get(anchorItemId);
+        const orderOf = anchorLiveOrder !== undefined ? liveOrder : searchOrder;
+        const boundaryOrder = anchorLiveOrder ?? anchorOrder;
+        for (let i = refreshed.length - 1; i >= 0; i -= 1) {
+          const hit = refreshed[i];
+          if (hit === undefined) continue;
+          const order = orderOf.get(hit.itemId);
+          if (order !== undefined && order < boundaryOrder) return hit;
+        }
+        return undefined;
+      }
       return index < 0 ? undefined : refreshed[index + 1];
     };
     const waitForOlder = () => {
