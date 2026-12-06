@@ -47,7 +47,8 @@ the Board opens saved conversations and you can keep writing a draft. On
 reconnect, Evener subscribes to live updates with the saved snapshot identity.
 An unchanged transcript needs no message bodies. On a hub with outline support,
 the phone reads the outline first. Scrolling, opening evidence and searching
-fetch the bodies those actions need. Unchanged items keep their existing files
+fetch the bodies those actions need. Visible passages from the same reply share
+one body request. Unchanged items keep their existing files
 on the phone when a new message arrives. If the hub replaces the history or
 can no longer supply the intervening changes, the phone reads a fresh window.
 An older saved response cannot restore messages that a more recent page omitted.

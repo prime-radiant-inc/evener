@@ -18,12 +18,13 @@ private struct SessionMarkdownLinks: ViewModifier {
     func body(content: Content) -> some View {
         content.environment(\.markdownLinks) { source in
             guard let scope else { return MarkdownLinks.externalOnly(source) }
-            let model = scope.thread.model
-            let files = model.map { WorkingFile.linkingPaths(in: source, model: $0) } ?? source
+            // Plain prose need not observe the live thread. Only a file
+            // destination depends on the session's current roots.
+            let files = WorkingFile.linkingPaths(in: source, model: scope.thread.model)
             let linked = SessionEntityLink.linkingBareIDs(in: files)
             return MarkdownLinks.keepingLinks(in: linked) { url in
                 if MarkdownLinks.isExternal(url) || SessionEntityLink(url.absoluteString) != nil { return true }
-                return model.flatMap { WorkingFile(url: url, model: $0) } != nil
+                return scope.thread.model.flatMap { WorkingFile(url: url, model: $0) } != nil
             }
         }
         .environment(\.openURL, OpenURLAction { url in

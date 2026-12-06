@@ -6,6 +6,26 @@ import Testing
 
 @MainActor
 struct WorkingFileTests {
+    @Test func ordinaryMarkdownDoesNotReadTheLiveThreadToResolveFiles() {
+        var model = ThreadModel(ref: "local:reader", threadId: "reader", lastFrameAt: .now)
+        model.cwd = "/workspace"
+        var reads = 0
+        func readModel() -> ThreadModel {
+            reads += 1
+            return model
+        }
+
+        let prose = AttributedString("Version 1.2 is ready. See https://example.com/docs for the overview.")
+        #expect(WorkingFile.linkingPaths(in: prose, model: readModel()) == prose)
+        #expect(reads == 0)
+
+        var filename = AttributedString("README.md")
+        filename.inlinePresentationIntent = .code
+        let linked = WorkingFile.linkingPaths(in: filename, model: readModel())
+        #expect(linked.runs.compactMap(\.link) == [URL(filePath: "/workspace/README.md")])
+        #expect(reads == 1)
+    }
+
     @Test func foldingKeepsTheFileAndItsSourceOnTheSameNavigationPath() throws {
         var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
         model.cwd = "/workspace"

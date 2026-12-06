@@ -104,11 +104,16 @@ private struct TranscriptPage: View {
     @Environment(\.readingCodeDynamicType) private var codeSize
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @State private var position: ScrollPosition
-    // Keyboard actions read the latest geometry without invalidating the
-    // transcript on every point of a finger scroll.
-    private final class ReadingWindow { var top: CGFloat = 0; var height: CGFloat = 0 }
+    // Keep measurements and visible identities without redrawing the page
+    // for each row a scroll passes. Only changes in the bodies the page
+    // needs to fetch should renew its hydration task.
+    private final class ReadingWindow {
+        var top: CGFloat = 0
+        var height: CGFloat = 0
+        var blocks: [String] = []
+    }
     @State private var readingWindow = ReadingWindow()
-    @State private var visibleBlocks: [String] = []
+    @State private var viewportDemandRevision = 0
     @State private var shelf = TranscriptImageShelf()
     /// The image opened to the full screen.
     @State private var viewing: AttachmentImage?
@@ -163,7 +168,11 @@ private struct TranscriptPage: View {
 
     /// The list, in a column of readable width.
     private var list: some View {
-        let demand = presentation.visibleDemand(for: visibleBlocks)
+        // The viewport and the model can both change demand. Reading the
+        // model here also covers refreshes that omit or replace a body
+        // while the same row remains visible.
+        let _ = viewportDemandRevision
+        let demand = presentation.visibleDemand(for: readingWindow.blocks)
         return ScrollView {
             TranscriptList(scope: scope, presentation: presentation, shelf: shelf, openImage: { viewing = $0 })
                 .frame(maxWidth: measure, alignment: .leading)
@@ -181,7 +190,13 @@ private struct TranscriptPage: View {
             .top: { opening = nil; presentation.leftEnd(); position.scrollTo(edge: .top) },
             .bottom: { goToEnd(animated: false) }
         ])
-        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visibleBlocks = $0 }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { blocks in
+            let previous = presentation.visibleDemand(for: readingWindow.blocks)
+            readingWindow.blocks = blocks
+            if presentation.visibleDemand(for: blocks) != previous {
+                viewportDemandRevision &+= 1
+            }
+        }
         .task(id: demand) { await presentation.hydrateVisible(demand) }
         // The transcript opens at its live end and stays there while the
         // person does: new content pushes the old up, not off the bottom.
@@ -198,19 +213,26 @@ private struct TranscriptPage: View {
     private var followed: some View {
         list
             .onScrollGeometryChange(for: EndWatch.self, of: EndWatch.init) { old, new in
+                let heightChanged = new.contentHeight != old.contentHeight
                 readingWindow.top = new.readableTop
                 readingWindow.height = new.viewportHeight
                 isAtEnd = new.atEnd
-                if opening != nil {
+                if let opening {
                     // The place the transcript opened at is held while the
                     // list measures around it, and the end may pass through
                     // the screen meanwhile. That is not the person reading
                     // there: it neither forgets their place nor pins them.
                     if !new.atEnd { presentation.leftEnd() }
+                    if heightChanged {
+                        position.scrollTo(id: opening, anchor: .top)
+                    }
                     return
                 }
                 if new.atEnd {
                     presentation.reachedEnd()
+                    // The end threshold includes room for a short line of
+                    // growth. A reader following the reply still sees it.
+                    if heightChanged, phase == .idle { pinToEnd() }
                 } else if !presentation.isFollowing {
                     return
                 } else if phase == .interacting || phase == .decelerating || new.scrolledBack(from: old) {
@@ -227,18 +249,6 @@ private struct TranscriptPage: View {
             .onScrollGeometryChange(for: Bool.self, of: Self.isNearTop) { _, near in
                 nearTop = near
                 if near { readOlder() }
-            }
-            .onScrollGeometryChange(for: CGFloat.self, of: \.contentSize.height) { _, _ in
-                // The content grew, or the list thought again about how tall
-                // the rows it has not built are: the end stays in sight, and
-                // a place the transcript opened at stays at the top.
-                if let opening {
-                    position.scrollTo(id: opening, anchor: .top)
-                } else if presentation.isFollowing, phase == .idle {
-                    // A finger on the list is the person's: an older page
-                    // landing while they drag never pulls them to the end.
-                    pinToEnd()
-                }
             }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
