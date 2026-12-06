@@ -81,19 +81,28 @@ private struct LivenessPill: View {
                     case .agents: app.router.present(.overview(ref: scope.ref, section: .agents))
                     }
                 } label: {
-                    line
-                        .glassEffect(.regular.interactive(), in: Capsule())
+                    surface(interactive: true)
                         .frame(minHeight: Metrics.minimumTarget)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint(destination.hint)
             } else {
-                line.glassEffect(.regular, in: Capsule())
+                surface(interactive: false)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("dock.facts")
+    }
+
+    @ViewBuilder private func surface(interactive: Bool) -> some View {
+        if typeSize.isAccessibilitySize {
+            line
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            line.glassEffect(.regular.interactive(interactive), in: Capsule())
+        }
     }
 
     private var line: some View {
@@ -102,8 +111,7 @@ private struct LivenessPill: View {
             words.line
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.ink)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                .truncationMode(.tail)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             if words.destination != nil {
                 Image(systemName: "chevron.forward")
                     .font(.caption2.weight(.semibold))
