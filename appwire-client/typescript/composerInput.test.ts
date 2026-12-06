@@ -186,10 +186,10 @@ test("input assembly never carries file mentions to the wire", () => {
   const text = "see @docs/a.md /same";
   const mentions: ComposerMention[] = [
     { kind: "file", name: "@docs/a.md", offset: 4 },
-    { kind: "skill", name: "same", offset: 16 },
+    { kind: "skill", name: "same", offset: 15 },
   ];
   const input = buildComposerInput(text, [], ["same"], [], mentions);
-  expect(input[0]?.mentions).toEqual([{ kind: "skill", name: "same", offset: 16 }]);
+  expect(input[0]?.mentions).toEqual([{ kind: "skill", name: "same", offset: 15 }]);
   expect(input[0]?.text).toBe(text);
 });
 

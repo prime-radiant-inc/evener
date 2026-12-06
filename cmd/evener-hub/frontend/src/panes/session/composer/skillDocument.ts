@@ -4,6 +4,7 @@ import {
   attachmentMarkerRanges,
   type ComposerMention,
   canonicalSkillNames,
+  completeFileMentionAt,
   completeSkillReferenceAt,
   type ImageMarkerRange,
   imageMarkerNumbersOf,
@@ -94,6 +95,20 @@ export const skillSchema = new Schema({
         `/${node.attrs.name}`,
       ],
       leafText: (node) => `/${node.attrs.name}`,
+    },
+    // A file inclusion picked from the @ completion menu. Its serialized label
+    // is the whole mention text (`@path`, or `@"path with spaces"`), so the
+    // submitted text is exactly what a plain splice would have produced. The
+    // label rides attrs.name for uniformity with skill/command atoms; only the
+    // label length differs (no added slash), which atomLabelLength owns.
+    file: {
+      inline: true,
+      group: "inline",
+      atom: true,
+      selectable: false,
+      attrs: { name: {} },
+      toDOM: (node) => ["span", { "data-file-name": node.attrs.name, contenteditable: "false" }, node.attrs.name],
+      leafText: (node) => node.attrs.name,
     },
   },
   marks: {
@@ -220,7 +235,7 @@ export function stagedAnchorSpans(doc: ProseMirrorNode): StagedAnchorSpan[] {
   let text = "";
   doc.forEach((node, position) => {
     noteMarkSpans(node, position, text.length, "stagedAnchor", spans);
-    text += node.isText ? (node.text ?? "") : `/${node.attrs.name}`;
+    text += node.isText ? (node.text ?? "") : atomLabel(node);
   });
   return intactStagedAnchors(doc, text, spans);
 }
@@ -261,6 +276,22 @@ function textNodes(
   return nodes;
 }
 
+/** An atom's serialized label: `/{name}` for skills and commands, the mention
+ * text itself for files (its `name` already carries the `@` and any quotes). */
+export function atomLabel(node: ProseMirrorNode): string {
+  return node.type.name === "file" ? node.attrs.name : `/${node.attrs.name}`;
+}
+
+/** The UTF-16 length an atom occupies in serialized text. */
+export function atomLabelLength(node: ProseMirrorNode): number {
+  return node.type.name === "file" ? node.attrs.name.length : node.attrs.name.length + 1;
+}
+
+/** The ComposerMention kind of a skill, command, or file atom. */
+function atomKind(node: ProseMirrorNode): ComposerMention["kind"] {
+  return node.type.name === "skill" ? "skill" : node.type.name === "command" ? "command" : "file";
+}
+
 /** Only complete visible mentions in skillNames become atoms; never append hidden selections. */
 export function parseSkillDocument(value: SkillEditorValue): ProseMirrorNode {
   const skills = canonicalSkillNames(value.skillNames);
@@ -271,10 +302,30 @@ export function parseSkillDocument(value: SkillEditorValue): ProseMirrorNode {
   const adopted = adoptedMarkerRanges(value.text, value.adoptedImageMarkers, value.adoptedImageRanges);
   const staged = validMarkerRanges(value.text, value.stagedImageRanges);
   const names = [...new Set([...skills, ...commands])].sort((a, b) => b.length - a.length);
+  // A file atom exists only where a recorded mention says one was picked: a
+  // typed or pasted `@path` is never a pill, exactly like typed `/names`.
+  const files = new Map<number, string>();
+  for (const mention of value.mentions ?? []) {
+    if (mention.kind === "file" && !files.has(mention.offset)) files.set(mention.offset, mention.name);
+  }
   const usedSkills = new Set<string>();
   const nodes: ProseMirrorNode[] = [];
   let textStart = 0;
   for (let offset = 0; offset < value.text.length; offset++) {
+    const fileLabel = files.get(offset);
+    if (
+      fileLabel !== undefined &&
+      value.text.startsWith(fileLabel, offset) &&
+      completeFileMentionAt(value.text, offset, fileLabel)
+    ) {
+      nodes.push(...textNodes(value.text.slice(textStart, offset), textStart, adopted, staged));
+      nodes.push(skillSchema.nodes.file.create({ name: fileLabel }));
+      // The loop's own increment moves past the label, as the skill branch's
+      // name-length skip does for its longer-by-one serialized form.
+      offset += fileLabel.length - 1;
+      textStart = offset + 1;
+      continue;
+    }
     const name = completeSkillReferenceAt(value.text, offset, names);
     if (!name) continue;
     const mention = value.mentions?.find((item) => item.offset === offset && item.name === name);
@@ -311,10 +362,13 @@ export function serializeSkillDocument(doc: ProseMirrorNode): SkillEditorValue {
     if (node.isText) {
       text += node.text ?? "";
     } else {
-      const kind = node.type.name === "command" ? "command" : "skill";
+      const kind = atomKind(node);
       mentions.push({ kind, name: node.attrs.name, offset: text.length });
-      text += `/${node.attrs.name}`;
-      (kind === "command" ? commands : names).push(node.attrs.name);
+      text += atomLabel(node);
+      // A file atom contributes editing identity only; it has no canonical
+      // selection list, so its label never reaches skillNames or commandNames.
+      if (kind === "command") commands.push(node.attrs.name);
+      else if (kind === "skill") names.push(node.attrs.name);
     }
   });
   // The marks are the truth, but only where the run really is one whole marker
@@ -344,11 +398,14 @@ export function serializeSkillDocument(doc: ProseMirrorNode): SkillEditorValue {
     ...(stagedImageRanges.length ? { stagedImageRanges } : {}),
   };
   // Names alone suffice only when every matching reference is an actual skill
-  // atom. Keep locations when commands or same-spelling prose need distinct
-  // intent, including after deletion of the final command. The re-parse carries
-  // the document's own adoption so a marked occurrence cannot read as prose
-  // the parse would have re-derived differently.
-  const needsMentions = commands.length > 0 || (value.skillNames.length > 0 && !parseSkillDocument(value).eq(doc));
+  // atom. Keep locations when commands, file atoms, or same-spelling prose need
+  // distinct intent, including after deletion of the final command. The
+  // re-parse carries the document's own adoption so a marked occurrence
+  // cannot read as prose the parse would have re-derived differently.
+  const needsMentions =
+    commands.length > 0 ||
+    mentions.some((mention) => mention.kind === "file") ||
+    (value.skillNames.length > 0 && !parseSkillDocument(value).eq(doc));
   return {
     ...value,
     ...(commands.length ? { commandNames: canonicalSkillNames(commands) } : {}),
@@ -356,7 +413,7 @@ export function serializeSkillDocument(doc: ProseMirrorNode): SkillEditorValue {
   };
 }
 
-/** Mentions of every active skill/command atom inside `value`, in document order. */
+/** Mentions of every active skill/command/file atom inside `value`, in document order. */
 function documentMentions(value: SkillEditorValue): ComposerMention[] {
   const mentions: ComposerMention[] = [];
   let offset = 0;
@@ -365,19 +422,23 @@ function documentMentions(value: SkillEditorValue): ComposerMention[] {
       offset += (node.text ?? "").length;
       return;
     }
-    const kind = node.type.name === "command" ? "command" : "skill";
-    mentions.push({ kind, name: node.attrs.name, offset });
-    offset += node.attrs.name.length + 1;
+    mentions.push({ kind: atomKind(node), name: node.attrs.name, offset });
+    offset += atomLabelLength(node);
   });
   return mentions;
 }
 
-/** Active skill/command atoms wholly contained within `[start, end)`, with offsets relative to `start`. */
+/** Active skill/command atoms wholly contained within `[start, end)`, with offsets relative to `start`.
+ * A file atom never travels: the queue's server-side state validates mention
+ * kinds as skill or command only, and the atom's text already carries the
+ * inclusion itself, so a queued entry restored into a composer reads the
+ * mention as ordinary text. */
 export function extractMentionsInRange(value: SkillEditorValue, start: number, end: number): ComposerMention[] {
   if (end <= start) return [];
   const captured: ComposerMention[] = [];
   for (const mention of documentMentions(value)) {
-    const mentionEnd = mention.offset + mention.name.length + 1;
+    if (mention.kind === "file") continue;
+    const mentionEnd = mention.offset + (mention.kind === "file" ? mention.name.length : mention.name.length + 1);
     if (mention.offset >= start && mentionEnd <= end) {
       captured.push({ kind: mention.kind, name: mention.name, offset: mention.offset - start });
     }
@@ -484,7 +545,7 @@ function reconcileAdoptionAcrossSplice(value: SkillEditorValue, text: string, sp
 export function maskSkillAtoms(value: SkillEditorValue): string {
   let text = "";
   parseSkillDocument(value).forEach((node) => {
-    text += node.isText ? node.text : " ".repeat(node.attrs.name.length + 1);
+    text += node.isText ? node.text : " ".repeat(atomLabelLength(node));
   });
   return text;
 }
@@ -539,8 +600,8 @@ export function skillAtomMentions(doc: ProseMirrorNode): ComposerMention[] {
   doc.forEach((node) => {
     if (node.isText) offset += node.nodeSize;
     else {
-      mentions.push({ kind: node.type.name === "command" ? "command" : "skill", name: node.attrs.name, offset });
-      offset += node.attrs.name.length + 1;
+      mentions.push({ kind: atomKind(node), name: node.attrs.name, offset });
+      offset += atomLabelLength(node);
     }
   });
   return mentions;
@@ -551,7 +612,7 @@ export function textOffsetToDocumentPosition(doc: ProseMirrorNode, offset: numbe
   let textOffset = 0;
   let result = doc.content.size;
   doc.forEach((node, position) => {
-    const length = node.isText ? node.nodeSize : node.attrs.name.length + 1;
+    const length = node.isText ? node.nodeSize : atomLabelLength(node);
     if (offset >= textOffset && offset <= textOffset + length) {
       if (node.isText) {
         result = position + offset - textOffset;
@@ -570,7 +631,7 @@ export function documentPositionToTextOffset(doc: ProseMirrorNode, position: num
   let offset = 0;
   doc.forEach((node, start) => {
     if (position <= start) return;
-    offset += node.isText ? Math.min(position - start, node.nodeSize) : node.attrs.name.length + 1;
+    offset += node.isText ? Math.min(position - start, node.nodeSize) : atomLabelLength(node);
   });
   return offset;
 }
