@@ -55,7 +55,6 @@ import {
 import { type ConversationState, olderPageKey } from "./conversation/state/conversation";
 import type { ConversationMutationContext } from "./conversation/state/conversationMutation";
 import { useAlertedRecently, useNextUsed } from "./alerts/alertsContext";
-import type { SharedPayload } from "./share/sharePayload";
 import { ApprovalControls } from "./approvalControls";
 import { useMarkSeenInFront } from "./board/sessionSeen";
 import { openProviders } from "./board/BoardNotices";
@@ -268,9 +267,6 @@ export type Routes = {
 		hubId: string;
 		hubName: string;
 	};
-	/** Where a share goes (spec: share intent): a modal sheet listing New
-	 * session, the hub's live sessions and search results. */
-	ShareTarget: { item: SharedPayload };
 	/** openedBy says Next opened this session (ruling 2), so Next from it
 	 * replaces it. slideFrom says the title's swipe opened it as the
 	 * previous ("left") or next ("right") session in Live order, the side it

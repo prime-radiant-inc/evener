@@ -1,0 +1,54 @@
+import XCTest
+
+final class AgentNavigationTests: EvenerUITestCase {
+    func testTappingAReportBodyOpensTheSameChildAsItsLaunch() {
+        launch("-demo", "idle", "-session", "working")
+        let transcript = waitFor("transcript")
+        let report = element("transcript.agentReport")
+        let header = element("transcript.card")
+        func canTapReportBody() -> Bool {
+            guard report.exists, header.exists else { return false }
+            let y = header.frame.maxY + 9
+            return y > app.navigationBars.firstMatch.frame.maxY && y < min(report.frame.maxY, element("dock.field").frame.minY)
+        }
+        for _ in 0..<12 where !canTapReportBody() { transcript.swipeDown() }
+        XCTAssertTrue(canTapReportBody())
+        let body = report.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: 18, dy: header.frame.maxY - report.frame.minY + 9))
+        body.tap()
+        waitUntilGone(report)
+        let back = waitFor("BackButton")
+        let replies = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND label != ''", "transcript.row.assistant"))
+        let passage = waitFor(replies.firstMatch).label
+        back.tap()
+        let prefix = "transcript.agent."
+        let launch = first(prefix)
+        for _ in 0..<12 where !launch.isHittable { transcript.swipeDown() }
+        let ref = String(waitFor(launch).identifier.dropFirst(prefix.count))
+        self.launch("-demo", "idle", "-session", ref)
+        waitFor(replies.matching(NSPredicate(format: "label == %@", passage)).firstMatch)
+    }
+
+    func testEachAgentInARecordedListOpensItsOwnTranscript() {
+        launch("-demo", "idle", "-session", "working", "-push", "evidence:job_list")
+        let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.agent."))
+        waitUntil("both recorded agents are available") { choices.count == 2 }
+        let refs = choices.allElementsBoundByIndex.map { String($0.identifier.dropFirst("evidence.agent.".count)) }
+        XCTAssertEqual(Set(refs).count, 2)
+        var passages: [String] = []
+        let replies = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND label != ''", "transcript.row.assistant"))
+        for ref in refs {
+            tap("evidence.agent." + ref)
+            passages.append(waitFor(replies.firstMatch).label)
+            tap("BackButton")
+            waitFor("evidence.agent." + ref)
+        }
+        XCTAssertNotEqual(passages.first, passages.last)
+        for (ref, passage) in zip(refs, passages) {
+            launch("-demo", "idle", "-session", ref)
+            waitFor(replies.matching(NSPredicate(format: "label == %@", passage)).firstMatch)
+        }
+    }
+}

@@ -1,0 +1,102 @@
+import Accessibility
+import EvenerDesign
+import SwiftUI
+
+enum BoardDestination: String {
+    case needsYou, working, recent, projects
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .needsYou: "Needs you"
+        case .working: "Working"
+        case .recent: "Recent"
+        case .projects: "Projects"
+        }
+    }
+}
+
+/// The sections with something to see. Each count jumps past intervening
+/// cards without collapsing them or changing which session is selected.
+struct BoardIndex: View {
+    let needsYou: Int
+    let working: Int
+    let recent: Int
+    let projects: Int
+    let hasMoreLiveSessions: Bool
+    let scroll: ScrollViewProxy
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let sections: [(destination: BoardDestination, count: Int)] = [
+            (.needsYou, needsYou), (.working, working), (.recent, recent), (.projects, projects)
+        ].filter { $0.1 > 0 }
+        if sections.count > 1 {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(sections, id: \.destination) { section in
+                        Button {
+                            jump(to: section.destination)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 1) {
+                                count(section.count, in: section.destination)
+                                    .textStyle(.sectionTitle)
+                                    .monospacedDigit()
+                                Text(section.destination.title)
+                                    .textStyle(.caption)
+                                    .foregroundStyle(Theme.inkSecondary)
+                            }
+                            .fixedSize()
+                            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(section.destination.title))
+                        .accessibilityValue(count(section.count, in: section.destination, spoken: true))
+                        .accessibilityHint("Jumps to this section")
+                        .accessibilityIdentifier("board.jump.\(section.destination.rawValue)")
+                    }
+                }
+                Menu {
+                    ForEach(sections, id: \.destination) { section in
+                        Button {
+                            jump(to: section.destination)
+                        } label: {
+                            Text("\(Text(section.destination.title)) (\(count(section.count, in: section.destination)))")
+                        }
+                        .accessibilityLabel(Text(section.destination.title))
+                        .accessibilityValue(count(section.count, in: section.destination, spoken: true))
+                        .accessibilityIdentifier("board.jump.\(section.destination.rawValue)")
+                    }
+                } label: {
+                    Label("Jump to section", systemImage: "list.bullet")
+                        .textStyle(.supporting)
+                        .frame(minHeight: Metrics.minimumTarget)
+                }
+                .accessibilityIdentifier("board.jump.menu")
+            }
+            .foregroundStyle(Theme.ink)
+            .padding(.vertical, 4)
+            .overlay(alignment: .top) { Hairline() }
+            .overlay(alignment: .bottom) { Hairline() }
+            .padding(.horizontal, Metrics.pageMargin)
+            .padding(.bottom, 18)
+        }
+    }
+
+    private func count(_ value: Int, in section: BoardDestination, spoken: Bool = false) -> Text {
+        // Live pages can add both working and recent sessions.
+        if hasMoreLiveSessions, section == .working || section == .recent {
+            return spoken ? Text("At least \(value)") : Text("\(value)+")
+        }
+        return Text(value, format: .number)
+    }
+
+    private func jump(to section: BoardDestination) {
+        withAnimation(reduceMotion ? nil : .snappy) {
+            scroll.scrollTo(section, anchor: .top)
+        } completion: {
+            AccessibilityNotification.PageScrolled(String(localized: section.title)).post()
+        }
+    }
+}

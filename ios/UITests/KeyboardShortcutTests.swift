@@ -1,0 +1,55 @@
+import XCTest
+
+final class KeyboardShortcutTests: EvenerUITestCase {
+    func testRebindingFindFromSettingsChangesTheHardwareShortcutWhileEditing() {
+        launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+        tap("settings.keyboard")
+        let find = element("keyboard.action.transcript.find")
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<6 {
+            if find.isHittable { break }
+            form.swipeUp()
+        }
+        waitFor(find).tap()
+        let field = waitFor("keyboard.chord")
+        tap("keyboard.clear")
+        field.tap()
+        field.typeText("Meta+(KeyG|KeyH)")
+        tap("keyboard.save")
+        waitUntilGone(field)
+        tap("BackButton")
+        tap("sheet.settings.done")
+        let draft = waitFor("dock.field")
+        draft.tap()
+        draft.typeText("Keep my place.")
+        draft.typeKey("f", modifierFlags: .command)
+        XCTAssertFalse(element("find.field").exists)
+        draft.typeKey("g", modifierFlags: .command)
+        waitFor("find.field")
+        XCTAssertEqual(draft.value as? String, "Keep my place.")
+    }
+
+    func testFindStaysInItsConversationWhileSettingsOwnsTheKeyboard() {
+        launch("-demo", "idle", "-session", "working")
+        let draft = waitFor("dock.field")
+        draft.tap()
+        draft.typeText("Keep this draft")
+        draft.typeKey("f", modifierFlags: .command)
+        let find = waitFor("find.field")
+        tap("find.done")
+        waitUntilGone(find)
+        draft.tap()
+        draft.typeText("!")
+        let saved = draft.value as? String
+        XCTAssertEqual(saved?.replacingOccurrences(of: "!", with: ""), "Keep this draft")
+        XCTAssertTrue(saved?.contains("!") == true)
+        draft.typeKey(",", modifierFlags: .control)
+        let settings = waitFor("sheet.settings.done")
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertTrue(settings.exists)
+        settings.tap()
+        waitUntilGone(settings)
+        XCTAssertFalse(element("find.field").exists)
+        XCTAssertEqual(draft.value as? String, saved)
+    }
+}

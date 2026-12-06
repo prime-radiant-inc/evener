@@ -1,0 +1,587 @@
+import AppWire
+import AppWireTypes
+import Foundation
+import Testing
+@testable import EvenerCore
+
+// Translated from mobile-native/src/nativeMutationRuntime.test.ts and the
+// dispatcher rules of appwire-client/typescript/state/mutation/dispatcher.ts.
+
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct MutationRuntimeTests {
+    let connection = FakeHubConnection()
+    let persistence = InMemoryPersistence()
+    let clock = ManualClock()
+
+    func makeRuntime() throws -> MutationRuntime {
+        let store = MutationOutboxStore(persistence: persistence, key: "hub-1", now: { [clock] in clock.wallTime() })
+        return MutationRuntime(store: store, connection: connection, clock: clock)
+    }
+
+    /// Moves time past the longest settle backoff, then scans.
+    private func scanPastBackoff(_ runtime: MutationRuntime) async {
+        clock.advance(by: RetryBackoff.delay(afterFailures: .max))
+        await runtime.scan()
+    }
+
+    private func text(_ value: String) -> [InputItem] {
+        [InputItem(type: InputItemTypeValue.text, text: value)]
+    }
+
+    /// Answers every history read with `read`, and every turn/start with an
+    /// applied pending receipt.
+    private func answerReadsAndStarts(_ read: @escaping @MainActor () -> ThreadHistoryReadResponse = { historyRead() }) {
+        connection.on(.evenerThreadHistoryRead) { _ in read() }
+        connection.on(.turnStart) { params in
+            TurnStartResponse(turn: Turn(id: "turn-1"), receipt: receipt(params.clientMutationId))
+        }
+    }
+
+    @Test func aTargetStaysClosedUntilAnAuthoritativeReadOpensIt() async throws {
+        let runtime = try makeRuntime()
+        let read = Gate()
+        connection.on(.evenerThreadHistoryRead) { _ in
+            await read.wait()
+            return historyRead()
+        }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { read.arrivals == 1 })
+        #expect(connection.calls(to: .turnStart).isEmpty)
+        #expect(!runtime.isOpen(testTarget.ref))
+
+        read.open()
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        let sent = try #require(try connection.params(of: .turnStart).first)
+        #expect(sent.clientMutationId == record.clientMutationId)
+        #expect(sent.ref == testTarget.ref)
+        #expect(sent.expectedInstanceId == "instance-1")
+        #expect(sent.input == text("hello"))
+        // The pending receipt keeps an accepted copy until a read shows it.
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.id) == [record.clientMutationId])
+    }
+
+    @Test func aRecordIsWrittenBeforeAnyCallAndSurvivesARelaunch() async throws {
+        connection.isConnected = false
+        let record: MutationRecord
+        do {
+            // The first launch ends before it ever connects.
+            let first = try makeRuntime()
+            record = try first.submit(.queue, to: testTarget, input: text("offline"), barrier: first.stopBarrier(for: testTarget.ref))
+        }
+        #expect(connection.calls.isEmpty)
+
+        let relaunched = try makeRuntime()
+        #expect(relaunched.store.outbox(record.clientMutationId)?.state == .submitting)
+        connection.isConnected = true
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
+        await relaunched.connected(generation: 1)
+        let sent = try connection.params(of: .turnQueue)
+        #expect(sent.map(\.clientMutationId) == [record.clientMutationId])
+        #expect(relaunched.store.accepted(record.clientMutationId)?.queueEntryIds == ["q1"])
+        #expect(relaunched.pendingInputs(for: testTarget.ref).map(\.delivery) == [.queued])
+    }
+
+    @Test func messagesGoOneAtATimeInOrder() async throws {
+        let runtime = try makeRuntime()
+        let reply = Gate()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.turnStart) { params in
+            await reply.wait()
+            return TurnStartResponse(receipt: receipt(params.clientMutationId))
+        }
+        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let first = try runtime.submit(.send, to: testTarget, input: text("one"), barrier: barrier)
+        let second = try runtime.submit(.queue, to: testTarget, input: text("two"), barrier: barrier)
+        #expect(await settled { reply.arrivals == 1 })
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+        reply.open()
+        #expect(await settled { connection.calls(to: .turnQueue).count == 1 })
+        #expect(connection.calls.map(\.method).filter { $0 != "evener/thread/history/read" } == ["turn/start", "turn/queue"])
+        #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [first.clientMutationId])
+        #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == [second.clientMutationId])
+    }
+
+    @Test func aLostReplyIsSentAgainUnderTheSameIdOnTheNextScan() async throws {
+        let runtime = try makeRuntime()
+        var failNext = true
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.handlers["turn/start"] = { params in
+            if failNext {
+                failNext = false
+                throw HubConnectionError.connectionLost
+            }
+            let id = try params.decode(TurnStartParams.self).clientMutationId
+            return try JSONValue(encoding: TurnStartResponse(receipt: receipt(id)))
+        }
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        #expect(await settled { runtime.store.outbox(record.clientMutationId)?.attempted == true })
+        #expect(runtime.store.outbox(record.clientMutationId)?.state == .submitting)
+
+        await runtime.scan()
+        let sent = try connection.params(of: .turnStart).map(\.clientMutationId)
+        #expect(sent == [record.clientMutationId, record.clientMutationId])
+        #expect(runtime.store.accepted(record.clientMutationId) != nil)
+    }
+
+    @Test func anUnknownOutcomeIsNeverResentUntilAReadSettlesIt() async throws {
+        let runtime = try makeRuntime()
+        var reads = 0
+        connection.on(.evenerThreadHistoryRead) { _ in
+            reads += 1
+            return historyRead()
+        }
+        var refuse = true
+        connection.handlers["turn/start"] = { params in
+            let id = try params.decode(TurnStartParams.self).clientMutationId
+            if refuse {
+                refuse = false
+                throw mutationError(id, outcome: .unknown, retry: .blocked)
+            }
+            return try JSONValue(encoding: TurnStartResponse(receipt: receipt(id)))
+        }
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(record.clientMutationId)?.state == .blockedUnknown })
+        #expect(!runtime.isOpen(testTarget.ref))
+        let readsBefore = reads
+
+        // A read that names the id proves it landed: nothing is resent.
+        connection.on(.evenerThreadHistoryRead) { _ in
+            reads += 1
+            return historyRead(recorded: [record.clientMutationId])
+        }
+        await runtime.scan()
+        #expect(reads == readsBefore + 1)
+        #expect(runtime.store.outbox(record.clientMutationId) == nil)
+        #expect(connection.calls(to: .turnStart).count == 1)
+        #expect(runtime.isOpen(testTarget.ref))
+    }
+
+    @Test func anAuthoritativeReadThatProvesAParkedMessageAbsentSendsItAgainUnderItsId() async throws {
+        let runtime = try makeRuntime()
+        var refuse = true
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.handlers["turn/start"] = { params in
+            let id = try params.decode(TurnStartParams.self).clientMutationId
+            if refuse {
+                refuse = false
+                throw mutationError(id, outcome: .unknown, retry: .blocked)
+            }
+            return try JSONValue(encoding: TurnStartResponse(receipt: receipt(id)))
+        }
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(record.clientMutationId)?.state == .blockedUnknown })
+        await runtime.scan()
+        #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [record.clientMutationId, record.clientMutationId])
+        #expect(runtime.store.accepted(record.clientMutationId) != nil)
+    }
+
+    @Test func aNonAuthoritativeReadParksAttemptedWorkInsteadOfResendingIt() async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.timedOut }
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(record.clientMutationId)?.attempted == true })
+
+        connection.generation = 2
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false) }
+        await runtime.connected(generation: 2)
+        #expect(runtime.store.outbox(record.clientMutationId)?.state == .blockedUnknown)
+        #expect(connection.calls(to: .turnStart).count == 1)
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.uncertain])
+
+        // The scan keeps reading until a read can tell, with no reconnect.
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(recorded: [record.clientMutationId]) }
+        await scanPastBackoff(runtime)
+        #expect(runtime.store.outbox(record.clientMutationId) == nil)
+        #expect(connection.calls(to: .turnStart).count == 1)
+    }
+
+    @Test(arguments: [(ThreadStatusValue.restartRequired, false), (ThreadStatusValue.idle, true)])
+    func aSessionNeedingARestartOrResumeHoldsEvenUnattemptedWork(status: String, resumeRequired: Bool) async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts { historyRead(status: status, resumeRequired: resumeRequired) }
+        let record = try runtime.submit(.send, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        await runtime.settle([testTarget.ref])
+        #expect(!runtime.isOpen(testTarget.ref))
+        #expect(connection.calls(to: .turnStart).isEmpty)
+
+        answerReadsAndStarts()
+        await scanPastBackoff(runtime)
+        #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [record.clientMutationId])
+    }
+
+    @Test func aReconnectClosesEveryTargetUntilItsNextRead() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        await runtime.connected(generation: 1)
+        try runtime.submit(.send, to: testTarget, input: text("first"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.isOpen(testTarget.ref) })
+
+        connection.generation = 2
+        #expect(!runtime.isOpen(testTarget.ref))
+        await runtime.connected(generation: 2)
+        #expect(runtime.isOpen(testTarget.ref))
+    }
+
+    @Test func stopCancelsWaitingMessagesAndTheInterruptStillGoes() async throws {
+        let runtime = try makeRuntime()
+        connection.isConnected = false
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let queued = try runtime.submit(.queue, to: testTarget, input: text("never sent"), barrier: barrier)
+        let interrupt = try runtime.stop(testTarget)
+        #expect(runtime.store.outbox(queued.clientMutationId)?.state == .canceled)
+        #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [queued.clientMutationId])
+
+        connection.isConnected = true
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(status: ThreadStatusValue.active) }
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+        await runtime.connected(generation: 1)
+        #expect(try connection.params(of: .turnInterrupt).map(\.clientMutationId) == [interrupt.clientMutationId])
+        #expect(try connection.params(of: .turnInterrupt).first?.expectedInstanceId == "instance-1")
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+        // Stop keeps no copy once applied.
+        #expect(runtime.store.outbox(interrupt.clientMutationId) == nil)
+        #expect(runtime.store.accepted(interrupt.clientMutationId) == nil)
+    }
+
+    @Test func aSendPressedBeforeAStopThatLandedFirstIsBornHeld() async throws {
+        let runtime = try makeRuntime()
+        connection.isConnected = false
+        let press = runtime.stopBarrier(for: testTarget.ref)
+        try runtime.stop(testTarget)
+        let late = try runtime.submit(.send, to: testTarget, input: text("late"), barrier: press)
+        #expect(late.state == .canceled)
+
+        connection.isConnected = true
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        await runtime.connected(generation: 1)
+        #expect(connection.calls(to: .turnStart).isEmpty)
+
+        // Send now moves it behind the interrupt and sends it.
+        #expect(try runtime.releaseCanceled(late.clientMutationId, on: testTarget.ref, barrier: runtime.stopBarrier(for: testTarget.ref)))
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+    }
+
+    @Test func discardingAnUncertainHeadLetsTheNextMessageGo() async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false) }
+        connection.handlers["turn/start"] = { params in
+            let id = try params.decode(TurnStartParams.self).clientMutationId
+            throw mutationError(id, outcome: .unknown, retry: .blocked)
+        }
+        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let head = try runtime.submit(.send, to: testTarget, input: text("uncertain"), barrier: barrier)
+        #expect(await settled { runtime.store.outbox(head.clientMutationId)?.state == .blockedUnknown })
+        let next = try runtime.submit(.queue, to: testTarget, input: text("next"), barrier: barrier)
+        await scanPastBackoff(runtime)
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+
+        #expect(try runtime.discardUndelivered(head.clientMutationId, on: testTarget.ref))
+        await scanPastBackoff(runtime)
+        #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == [next.clientMutationId])
+    }
+
+    @Test func aDrainsReceiptSettlesTheQueuedMessagesItConsumed() async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(status: ThreadStatusValue.active, queued: []) }
+        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let queued = try runtime.submit(.queue, to: testTarget, input: text("queued"), barrier: barrier)
+        #expect(await settled { runtime.store.accepted(queued.clientMutationId) != nil })
+
+        connection.on(.turnDrainAsSteer) {
+            TurnDrainAsSteerResponse(receipt: receipt($0.clientMutationId, consumed: [queued.clientMutationId]))
+        }
+        let drain = try runtime.submit(.drain(expectedQueueRevision: 7), to: testTarget, input: text("now"), barrier: barrier)
+        #expect(await settled { connection.calls(to: .turnDrainAsSteer).count == 1 })
+        #expect(await settled { runtime.store.accepted(queued.clientMutationId) == nil })
+        let sent = try #require(try connection.params(of: .turnDrainAsSteer).first)
+        #expect(sent.expectedQueueRevision == 7)
+        #expect(sent.clientMutationId == drain.clientMutationId)
+        #expect(sent.input == text("now"))
+    }
+
+    @Test func aPromoteNamesItsQueuedEntryAndShowsTheQueuedText() async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(status: ThreadStatusValue.active) }
+        connection.on(.turnPromoteQueuedAsSteer) {
+            TurnPromoteQueuedAsSteerResponse(receipt: receipt($0.clientMutationId, projection: .reflected))
+        }
+        let record = try runtime.submit(
+            .promote(index: 2, entryId: "entry-2"),
+            to: testTarget,
+            input: [],
+            display: text("queued words"),
+            barrier: runtime.stopBarrier(for: testTarget.ref)
+        )
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.text) == ["queued words"])
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.kind) == [.promote])
+        #expect(await settled { connection.calls(to: .turnPromoteQueuedAsSteer).count == 1 })
+        let sent = try #require(try connection.params(of: .turnPromoteQueuedAsSteer).first)
+        #expect(sent.index == 2)
+        #expect(sent.expectedEntryId == "entry-2")
+        #expect(sent.clientMutationId == record.clientMutationId)
+    }
+
+    @Test func anAuthoritativeReadRetiresAnAcceptedCopyItCannotName() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+
+        clock.advance(by: .seconds(1))
+        await runtime.settle([testTarget.ref])
+        #expect(runtime.store.accepted(record.clientMutationId) == nil)
+        #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+    }
+
+    @Test func aReadNamingAnAcceptedCopyInItsPendingProjectionSettlesIt() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+        // Named anywhere in an authoritative read means the hub holds it;
+        // from here the thread's own projection shows it.
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false, pending: [record.clientMutationId]) }
+        await runtime.settle([testTarget.ref])
+        #expect(runtime.store.accepted(record.clientMutationId) == nil)
+    }
+
+    @Test func aNonAuthoritativeReadNeverRetiresAnAcceptedCopy() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+        clock.advance(by: .seconds(1))
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false) }
+        await runtime.settle([testTarget.ref])
+        #expect(runtime.store.accepted(record.clientMutationId) != nil)
+    }
+
+    @Test func pendingInputsListOldestFirstAcrossAcceptedAndWaitingMessages() throws {
+        connection.isConnected = false
+        let runtime = try makeRuntime()
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let older = try runtime.submit(.send, to: testTarget, input: text("older"), barrier: barrier)
+        try runtime.store.settleReceipt(older.clientMutationId, projectionState: .pending)
+        clock.advance(by: .seconds(1))
+        let newer = try runtime.submit(.queue, to: testTarget, input: text("newer"), barrier: barrier)
+
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.id) == [older.clientMutationId, newer.clientMutationId])
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.kind) == [.send, .queue])
+    }
+
+    @Test func liveFramesSettleOnlyTheIdsTheyName() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+
+        var other = HistoryUpdatedParams()
+        var item = ThreadItem()
+        item.clientMutationId = "someone-else"
+        other.items = [item]
+        runtime.settleIdentities(settledMutationIds(other))
+        #expect(runtime.store.accepted(record.clientMutationId) != nil)
+
+        var mine = HistoryUpdatedParams()
+        item.clientMutationId = record.clientMutationId
+        mine.items = [item]
+        runtime.settleIdentities(settledMutationIds(mine))
+        #expect(runtime.store.accepted(record.clientMutationId) == nil)
+    }
+
+    @Test func theStatusCallAsksAboutUnnamedAcceptedCopiesOnlyBehindItsFlag() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+        // A copy accepted after the read began is not pruned by absence.
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false) }
+        await runtime.settle([testTarget.ref])
+        #expect(connection.calls(to: .evenerMutationStatus).isEmpty)
+
+        connection.features.mutationStatusV1 = true
+        connection.on(.evenerMutationStatus) { params in
+            MutationStatusResponse(receipts: params.clientMutationIds.map { receipt($0, projection: .reflected) })
+        }
+        await runtime.settle([testTarget.ref])
+        let asked = try #require(try connection.params(of: .evenerMutationStatus).first)
+        #expect(asked.clientMutationIds == [record.clientMutationId])
+        #expect(asked.ref == testTarget.ref)
+        #expect(runtime.store.accepted(record.clientMutationId) == nil)
+    }
+
+    @Test func aStatusCallOnAHubWithoutTheMethodSettlesNothing() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+        connection.features.mutationStatusV1 = true
+        connection.handlers["evener/mutation/status"] = { _ in
+            throw WireCallError(code: JSONRPCCode.methodNotFound, message: "no", data: nil)
+        }
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false) }
+        await runtime.settle([testTarget.ref])
+        #expect(runtime.store.accepted(record.clientMutationId) != nil)
+    }
+
+    @Test func acceptedCopiesUnderOneRefConsultTheirOwnJournals() async throws {
+        let runtime = try makeRuntime()
+        connection.features.mutationStatusV1 = true
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false) }
+        var ids: [String: String] = [:]
+        for journal in ["first", "replacement", ""] {
+            var intent = textIntent("input", target: testTarget.ref, displayed: true)
+            intent.threadId = journal.nonEmpty
+            let record = try runtime.store.enqueue(intent)
+            try runtime.store.settleReceipt(record.clientMutationId, projectionState: .pending)
+            ids[journal] = record.clientMutationId
+        }
+        let expected = ids
+        try #require(runtime.store.accepted(for: testTarget.ref).count == expected.count)
+        connection.on(.evenerMutationStatus) { params in
+            guard let id = expected[params.threadId], params.clientMutationIds == [id] else {
+                return MutationStatusResponse()
+            }
+            return MutationStatusResponse(receipts: [receipt(id, projection: .reflected)])
+        }
+        await runtime.settle([testTarget.ref])
+        #expect(runtime.store.accepted(for: testTarget.ref).isEmpty)
+        #expect(try Set(connection.params(of: .evenerMutationStatus).map(\.threadId)) == Set(expected.keys))
+    }
+
+    @Test func theScanRetriesAFailedSettleRead() async throws {
+        let runtime = try makeRuntime()
+        connection.handlers["evener/thread/history/read"] = { _ in throw HubConnectionError.timedOut }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { connection.calls(to: .evenerThreadHistoryRead).count == 1 })
+        #expect(connection.calls(to: .turnStart).isEmpty)
+
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        await scanPastBackoff(runtime)
+        #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [record.clientMutationId])
+    }
+
+    @Test func aHubWithoutTheHistoryReadIsSettledWithThreadRead() async throws {
+        let runtime = try makeRuntime()
+        connection.handlers["evener/thread/history/read"] = { _ in
+            throw WireCallError(code: JSONRPCCode.methodNotFound, message: "no", data: nil)
+        }
+        connection.on(.threadRead) { _ in
+            let read = historyRead()
+            return ThreadReadResponse(thread: read.thread)
+        }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        let read = try #require(try connection.params(of: .threadRead).first)
+        #expect(read.includeTurns)
+        #expect(read.itemsView == TurnItemsView.full.rawValue)
+        #expect(!read.subscribe)
+    }
+
+    @Test func anAttachedThreadStoreDoesTheSettleRead() async throws {
+        let runtime = try makeRuntime()
+        let source = FakeThreadSource()
+        source.response = historyRead()
+        runtime.attach(source, to: testTarget.ref)
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        #expect(source.rereads == 1)
+        #expect(connection.calls(to: .evenerThreadHistoryRead).isEmpty)
+    }
+
+    @Test func aRuntimeDroppedWithoutCloseStopsScanning() async throws {
+        let counting = CountingClock()
+        weak var dropped: MutationRuntime?
+        do {
+            let store = MutationOutboxStore(persistence: persistence, key: "hub-1", now: { counting.wallTime() })
+            let runtime = MutationRuntime(store: store, connection: connection, clock: counting)
+            runtime.start()
+            dropped = runtime
+            await counting.clock.waitForSleeper()
+        }
+        #expect(await settled { dropped == nil })
+        for _ in 0..<3 {
+            counting.clock.advance(by: MutationRuntime.scanInterval)
+            _ = await settled { false }
+        }
+        #expect(counting.sleepsBegun <= 1)
+    }
+
+    @Test func aParkedTargetIsRereadWithBackoff() async throws {
+        let runtime = try makeRuntime()
+        var reads = 0
+        connection.on(.evenerThreadHistoryRead) { _ in
+            reads += 1
+            return historyRead(authoritative: false)
+        }
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.timedOut }
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(record.clientMutationId)?.attempted == true })
+        connection.generation = 2
+        await runtime.connected(generation: 2)
+        #expect(runtime.store.outbox(record.clientMutationId)?.state == .blockedUnknown)
+
+        // Each read that leaves the row parked doubles the wait before the
+        // scan reads again: 1, 2, 4 seconds.
+        var readsAt: [Int] = []
+        for second in 1...8 {
+            clock.advance(by: .seconds(1))
+            let before = reads
+            await runtime.scan()
+            if reads > before { readsAt.append(second) }
+        }
+        #expect(readsAt == [1, 3, 7])
+    }
+
+    @Test func theIntervalScanRunsOnTheInjectedClock() async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        var attempts = 0
+        connection.handlers["turn/start"] = { params in
+            attempts += 1
+            if attempts == 1 { throw HubConnectionError.connectionLost }
+            let id = try params.decode(TurnStartParams.self).clientMutationId
+            return try JSONValue(encoding: TurnStartResponse(receipt: receipt(id)))
+        }
+        runtime.start()
+        defer { runtime.close() }
+        let record = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { attempts == 1 && runtime.store.outbox(record.clientMutationId)?.attempted == true })
+        await clock.waitForSleeper()
+        clock.advance(by: MutationRuntime.scanInterval)
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+        #expect(attempts == 2)
+    }
+}
+
+/// A thread store that answers rereads with a canned response.
+@MainActor
+final class FakeThreadSource: MutationThreadSource {
+    var thread: ThreadModel?
+    var response = ThreadHistoryReadResponse()
+    var failure: (any Error)?
+    private(set) var rereads = 0
+    var onReread: (@MainActor () async -> Void)?
+
+    func reread() async throws -> ThreadHistoryReadResponse {
+        rereads += 1
+        await onReread?()
+        if let failure { throw failure }
+        return response
+    }
+}

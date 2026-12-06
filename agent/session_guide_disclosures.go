@@ -22,10 +22,11 @@ type toolRoundDisclosures struct {
 	skillNames         []string
 	jobLeadNote        string
 	needReadTranscript bool
+	needDelegateSend   bool
 }
 
 func (d toolRoundDisclosures) hasSchemaTriggers() bool {
-	return len(d.skillNames) > 0 || d.guideWants[0] || d.needReadTranscript
+	return len(d.skillNames) > 0 || d.guideWants[0] || d.needReadTranscript || d.needDelegateSend
 }
 
 func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results []tool.ExecResult) toolRoundDisclosures {
@@ -72,6 +73,7 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 				if json.Unmarshal([]byte(cmp.Or(res.FullOutput, res.Output)), &created) == nil && created.DelegateID != "" {
 					out.guideWants[0] = true
 					out.needReadTranscript = true
+					out.needDelegateSend = true
 					out.jobLeadNote = "Delegate started. Manage or inspect delegates directly:"
 				}
 			}

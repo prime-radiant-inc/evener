@@ -830,6 +830,8 @@ export interface CachedSessionMeta {
   readonly cachedHeader?: CachedSessionHeader;
   readonly savedAt: number;
   readonly accessedAt: number;
+  /** The rail's archive decision, so eviction can spare unarchived sessions. */
+  readonly archived?: boolean;
   readonly outlineBytes: number;
   readonly bodyBytes: number;
 }

@@ -2,8 +2,6 @@
 
 # dependencies
 node_modules
-/.bundle/
-/vendor/bundle/
 
 # Expo
 .expo/
@@ -42,5 +40,5 @@ yarn-error.*
 /ios
 /android
 
-# xcodebuild -derivedDataPath output (a simulator build leaves it here)
+# Local build output
 /build

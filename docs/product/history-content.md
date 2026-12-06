@@ -409,9 +409,19 @@ refetch from the server. The outline is written per snapshot while item bodies
 hydrate in batches, so a browser never rewrites a live session model to record
 one update.
 
-Inside the iPhone app, `HubWebView` advertises `EvenerSQLiteCache/1` and
-answers cache frames through a chunked `(docNonce, id)` bridge. When the token
-is present, the outline sync selects
+A background-held outline session keeps its slim outline in memory while the
+body hydrator reclaims heavy tool outputs, arguments, reasoning, and oversized
+prose on tab leave, so every Chat, Intent, and Tools summary survives and
+returning to the session is immediate. A legacy background session without an
+outline normalizes the same heavy payloads in place without dropping summaries,
+messages, or event kinds. A cached row written by an older build that held only
+identity-only placeholders never becomes a read baseline: the client fetches a
+full window and replaces that durable row, so the poisoned entry heals on the
+next open.
+
+In earlier iPhone builds that host the web workspace, `HubWebView` advertises
+`EvenerSQLiteCache/1` and answers cache frames through a chunked `(docNonce, id)`
+bridge. When the token is present, the outline sync selects
 [`IOSQLiteTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/iosSQLiteTranscriptCache.ts)
 instead of IndexedDB. The port rotates its document nonce on a `pageshow`
 restore, rejecting in-flight work as a clean miss, and a storage fault or the
@@ -435,9 +445,12 @@ Two durable fences bound every write. A Clear for one hub bumps that hub's
 `refGenerations`. A writer reads the fence before it writes, and the port
 refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction. The default budget is 256 MiB with a
-30-day session TTL. One oversized write deletes exactly what it needs, never
-the active session's outline, and reports the resulting total so optional
-bodies that still do not fit are skipped.
+30-day session TTL. Unarchived sessions never expire on the TTL; archived
+sessions and their bodies go first under budget pressure, with archived bodies
+evicted before unarchived bodies and archived outlines before unarchived
+outlines. One oversized write deletes exactly what it needs, never the active
+session's outline, and reports the resulting total so optional bodies that
+still do not fit are skipped.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
 Opening a session paints the cached outline first: it reads the session by ref

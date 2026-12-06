@@ -164,7 +164,10 @@ func TestStampAwaitingAnswerLeavesEverythingElseAlone(t *testing.T) {
 func TestRecordedStatusFrameCarriesAwaitingAnswer(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.awaitingAnswer = true })
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
+		e.awaitingAnswer = true
+		e.awaitingAnswerTurnID = "t_paused"
+	})
 
 	startExecution(srv, "th_1", "t_go")
 
@@ -176,11 +179,15 @@ func TestRecordedStatusFrameCarriesAwaitingAnswer(t *testing.T) {
 	if active.AwaitingAnswer == nil || !*active.AwaitingAnswer {
 		t.Fatalf("recorded awaitingAnswer=%v, want the envelope's own value", active.AwaitingAnswer)
 	}
-	if !srv.appThread().Evener.AwaitingAnswer {
-		t.Fatal("thread snapshot lost the awaitingAnswer the status frame announced")
+	evener := srv.appThread().Evener
+	if !evener.AwaitingAnswer || evener.AwaitingAnswerTurnID != "t_paused" {
+		t.Fatalf("thread snapshot = (awaitingAnswer=%v, turnID=%q), want (true, %q)", evener.AwaitingAnswer, evener.AwaitingAnswerTurnID, "t_paused")
 	}
 
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.awaitingAnswer = false })
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
+		e.awaitingAnswer = false
+		e.awaitingAnswerTurnID = "t_stale"
+	})
 	srv.RecordAppEvent(events.SessionEvent{
 		Kind:      events.EventSessionEnd,
 		SessionID: "th_1",
@@ -192,7 +199,8 @@ func TestRecordedStatusFrameCarriesAwaitingAnswer(t *testing.T) {
 	if settled.AwaitingAnswer == nil || *settled.AwaitingAnswer {
 		t.Fatalf("recorded awaitingAnswer=%v after the reply, want an explicit false", settled.AwaitingAnswer)
 	}
-	if srv.appThread().Evener.AwaitingAnswer {
-		t.Fatal("thread snapshot kept a wait the status frame cleared")
+	evener = srv.appThread().Evener
+	if evener.AwaitingAnswer || evener.AwaitingAnswerTurnID != "" {
+		t.Fatalf("thread snapshot after clear = (awaitingAnswer=%v, turnID=%q), want cleared", evener.AwaitingAnswer, evener.AwaitingAnswerTurnID)
 	}
 }

@@ -1,0 +1,348 @@
+import AppWireTypes
+import Foundation
+import Testing
+@testable import EvenerCore
+
+/// The demo's long conversation, open, with its transcript arranged.
+@MainActor
+private func longConversation() async throws -> (AppHarness, SessionScope) {
+    let (harness, hub) = try await AppHarness.exploring()
+    harness.app.router.open(DemoHub.ref(of: .long))
+    let scope = try #require(hub.conversation)
+    try await settled("the transcript is arranged") { scope.presentation.isReady }
+    return (harness, scope)
+}
+
+private func isProse(_ block: TranscriptBlock) -> Bool {
+    if case .prose = block.content { return true }
+    return false
+}
+
+@MainActor
+@Suite(.timeLimit(.minutes(2)))
+struct TranscriptPresentationTests {
+    @Test func aLoadedConversationIsArrangedIntoBlocksWithIdentitiesOfTheirOwn() async throws {
+        let (_, scope) = try await longConversation()
+        let blocks = scope.presentation.blocks
+
+        #expect(blocks.contains(where: isProse))
+        #expect(Set(blocks.map(\.id)).count == blocks.count)
+        // Every reply the transcript holds is on the page.
+        let replies = scope.transcript.rows.filter { row in
+            if case .assistant = row.content { return true }
+            return false
+        }
+        #expect(Set(blocks.filter(isProse).compactMap(\.rowKey)) == Set(replies.map(\.key)))
+    }
+
+    @Test func aStreamingReplyKeepsItsBlocksFromItsFirstWordsToItsRecording() async throws {
+        let (harness, scope) = try await longConversation()
+        let presentation = scope.presentation
+        let before = Set(presentation.blocks.map(\.id))
+        try scope.composer.setText("Does the replay also cover batch deliveries?")
+        try scope.composer.send()
+
+        // The first block of the reply, taken while it still streams.
+        var streamed: String?
+        try await harness.advancing(until: "a reply streams", step: .milliseconds(200)) {
+            let fresh = presentation.blocks.first { block in
+                guard case .prose(let prose) = block.content else { return false }
+                return prose.reply.isStreaming && !before.contains(block.id)
+            }
+            streamed = fresh?.id
+            return fresh != nil
+        }
+        try await harness.advancing(until: "the turn ends") {
+            scope.thread.model?.runningTurnId == nil && scope.transcript.pending.shown.isEmpty
+        }
+        try await settled("the recorded reply is arranged") {
+            presentation.blocks.contains { block in
+                guard case .prose(let prose) = block.content else { return false }
+                return block.id == streamed && !prose.reply.isStreaming
+            }
+        }
+    }
+
+    @Test func aThoughtOpensAndClosesWhereItStands() async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        func thought() -> (id: String, isOpen: Bool)? {
+            for block in presentation.blocks {
+                guard case .row(let row, let isOpen) = block.content, case .activity(let activity) = row.content,
+                    activity.family == .reasoning
+                else { continue }
+                return (block.id, isOpen)
+            }
+            return nil
+        }
+        let folded = try #require(thought())
+        #expect(!folded.isOpen)
+        let count = presentation.blocks.count
+
+        presentation.toggle(folded.id)
+
+        #expect(thought()?.isOpen == true)
+        #expect(thought()?.id == folded.id)
+        #expect(presentation.blocks.count == count)
+
+        presentation.toggle(folded.id)
+
+        #expect(thought()?.isOpen == false)
+    }
+
+    @Test func findStepsThroughTheBlocksThatHoldTheWords() async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        #expect(presentation.find == nil)
+
+        presentation.beginFind()
+        presentation.setFindQuery("BUDGET", near: nil)
+
+        let find = try #require(presentation.find)
+        #expect(find.matches.count > 1)
+        let byID = Dictionary(uniqueKeysWithValues: presentation.blocks.map { ($0.id, $0) })
+        for match in find.matches {
+            #expect(byID[match]?.searchText.localizedCaseInsensitiveContains("budget") == true)
+        }
+        // With no place to start from, the newest match is the current one.
+        #expect(find.current == find.matches.count - 1)
+
+        presentation.findNext()
+        try await settled("forward wrap reaches the earliest match across pages") { !presentation.searchingEarlier }
+        #expect(presentation.find?.current == 0)
+        presentation.findNext()
+        #expect(presentation.find?.current == 1)
+        presentation.findPrevious()
+        #expect(presentation.find?.current == 0)
+
+        presentation.setFindQuery("no such words anywhere", near: nil)
+        #expect(presentation.find?.matches.isEmpty == true)
+        #expect(presentation.find?.current == nil)
+
+        presentation.endFind()
+        #expect(presentation.find == nil)
+    }
+
+    @Test func findStartsAtTheMatchNearestWhereThePersonIsReading() async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("budget", near: nil)
+        let matches = try #require(presentation.find?.matches)
+        try #require(matches.count > 1)
+
+        presentation.setFindQuery("budget", near: matches[0])
+
+        #expect(presentation.find?.current == 0)
+    }
+
+    @Test func findWaitsForAnOlderCursorBeforeOfferingToSearchEarlier() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .long))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("cmd/harbor", near: nil)
+        #expect(!presentation.canSearchEarlier)
+        presentation.findPrevious()
+        #expect(!presentation.searchingEarlier)
+        try await settled("a known cursor enables search") { presentation.canSearchEarlier }
+    }
+
+    @Test func findReadsEarlierPagesAndLandsOnTheMatchingBlock() async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        let before = try #require(scope.thread.model?.olderCursor)
+        presentation.beginFind()
+        presentation.setFindQuery("cmd/harbor", near: nil)
+        #expect(presentation.find?.currentBlockID == nil)
+        presentation.findPrevious()
+        try await settled("a match is found in older history") {
+            !presentation.searchingEarlier && presentation.find?.currentBlockID != nil
+        }
+        let match = try #require(presentation.find?.currentBlockID)
+        #expect(scope.thread.model?.olderCursor != before)
+        #expect(presentation.blocks.contains { $0.id == match && $0.searchText.contains("cmd/harbor") })
+    }
+
+    @Test(arguments: [false, true])
+    func aDisconnectedFindWrapsDownloadedMatchesAndReleasesOnlyItsOwnPage(_ anotherReader: Bool) async throws {
+        let latest = Kit.turn("latest", 9, [Kit.item("latest", 5), Kit.item("latest", 8)])
+        let wire = try BoardHarness()
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(Kit.ref)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        func answerLatest() async throws {
+            let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+            let params = try frame.params(as: ThreadReadParams.self)
+            wire.reply(frame, Kit.read([latest], requestGeneration: params.requestGeneration, olderCursor: "previous"))
+        }
+        try await answerLatest()
+        try await settled("two downloaded items are ready") { presentation.isReady }
+        presentation.beginFind()
+        presentation.setFindQuery("entry", near: nil)
+        try #require(presentation.find?.results.count == 2)
+        let pages = scope.thread.olderPages
+        let leave = pages.activate("reader")
+        defer { leave() }
+        presentation.findNext()
+        let pageMethod = WireMethod.evenerThreadHistoryTurnsList.name
+        _ = try #require(await wire.next(pageMethod))
+        if anotherReader { pages.request("reader") }
+        await wire.drop()
+        try await settled("the disconnected search returns to its downloaded matches", within: .seconds(2)) {
+            !presentation.searchingEarlier && !pages.state.loading
+        }
+        #expect(pages.state.pending == anotherReader)
+        #expect(presentation.earlierSearchIncomplete)
+        #expect(!presentation.canSearchEarlier)
+        #expect(presentation.find?.current == 0)
+        presentation.findPrevious()
+        #expect(presentation.find?.current == 1)
+        presentation.findNext()
+        #expect(presentation.find?.current == 0)
+        presentation.setFindQuery("undownloaded phrase", near: nil)
+        presentation.searchEntireConversation()
+        #expect(presentation.find?.current == nil)
+        #expect(presentation.earlierSearchIncomplete)
+        #expect(!presentation.searchingEarlier)
+        #expect(pages.state.pending == anotherReader)
+
+        presentation.setFindQuery("entry", near: nil)
+        try await wire.connect()
+        try await answerLatest()
+        try await settled("whole conversation search is available again") { presentation.canSearchEarlier && !scope.thread.isReading }
+        presentation.searchEntireConversation()
+        wire.clock.advance(by: .seconds(30))
+        let page = try #require(await wire.next(pageMethod))
+        wire.reply(page, Kit.page([Kit.turn("older", 3, [Kit.item("older", 1)])]))
+        try await settled("the online search includes the earlier item") {
+            !presentation.searchingEarlier && presentation.find?.results.count == 3
+        }
+        #expect(!presentation.earlierSearchIncomplete)
+        #expect(!pages.state.pending)
+    }
+
+    @Test func findRevealsTheThoughtThatMatchedAndRestoresItsFold() async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        let thought = try #require(presentation.blocks.first {
+            if case .row(let row, false) = $0.content, case .activity(let activity) = row.content {
+                return activity.family == .reasoning && activity.thought?.isEmpty == false
+            }
+            return false
+        })
+        guard case .row(let row, _) = thought.content, case .activity(let activity) = row.content else { return }
+        let needle = try #require(activity.thought)
+        presentation.beginFind()
+        presentation.setFindQuery(needle, near: thought.id)
+        #expect(presentation.find?.currentBlockID == thought.id)
+        #expect(presentation.blocks.first { $0.id == thought.id }?.searchText == needle)
+        presentation.endFind()
+        #expect(presentation.blocks.first { $0.id == thought.id }?.searchText.isEmpty == true)
+    }
+
+    @Test func thePlaceThePersonSettledOnIsRememberedAndTheEndForgetsIt() async throws {
+        let (harness, scope) = try await longConversation()
+        let presentation = scope.presentation
+        #expect(presentation.isFollowing)
+        #expect(presentation.startBlockID == nil)
+        let place = try #require(presentation.blocks.first(where: isProse))
+
+        presentation.leftEnd()
+        presentation.settled(on: place.id)
+
+        #expect(!presentation.isFollowing)
+        #expect(presentation.startBlockID == place.id)
+        #expect(scope.transcript.readingAnchor == place.rowKey)
+        #expect(!presentation.hasNewBelow)
+
+        // Something arrives at the end while the person reads further up.
+        try scope.composer.setText("One more thing about replays")
+        try scope.composer.send()
+        try await harness.advancing(until: "the message is recorded") {
+            scope.recordedMessages.contains("One more thing about replays")
+        }
+        try await settled("the new blocks are noticed") { presentation.hasNewBelow }
+
+        presentation.reachedEnd()
+
+        #expect(presentation.isFollowing)
+        #expect(!presentation.hasNewBelow)
+        #expect(presentation.startBlockID == nil)
+        #expect(scope.transcript.readingAnchor == nil)
+    }
+
+    @Test func aMessageThePersonSendsIsCountedOnce() async throws {
+        let (harness, scope) = try await longConversation()
+        let presentation = scope.presentation
+        let before = presentation.sends
+
+        try scope.composer.setText("Show me the replay path again")
+        try scope.composer.send()
+
+        try await settled("the send is counted") { presentation.sends == before + 1 }
+        // Its recording, and the reply that follows, are not sends.
+        try await harness.advancing(until: "the turn ends") {
+            scope.thread.model?.runningTurnId == nil && scope.transcript.pending.shown.isEmpty
+                && scope.recordedMessages.contains("Show me the replay path again")
+        }
+        try await settled("the transcript is arranged") {
+            presentation.blocks.allSatisfy { block in
+                if case .pending = block.content { return false }
+                return true
+            }
+        }
+        #expect(presentation.sends == before + 1)
+    }
+
+    @Test func aSavedPlaceIsWhereTheConversationOpensAgain() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        let ref = DemoHub.ref(of: .long)
+        harness.app.router.open(ref)
+        var scope = try #require(hub.conversation)
+        try await settled("the transcript is arranged") { scope.presentation.isReady }
+        let place = try #require(scope.presentation.blocks.first(where: isProse))
+        scope.presentation.leftEnd()
+        scope.presentation.settled(on: place.id)
+
+        // Closing the conversation closes its scope; opening it again builds
+        // a new one from what was saved.
+        harness.app.router.closeConversation()
+        harness.app.router.open(ref)
+        scope = try #require(hub.conversation)
+        try await settled("the transcript is arranged again") { scope.presentation.isReady }
+
+        #expect(!scope.presentation.isFollowing)
+        let start = try #require(scope.presentation.startBlockID)
+        #expect(scope.presentation.blocks.first { $0.id == start }?.rowKey == place.rowKey)
+    }
+
+    @Test func aPlaceInsideALongReplyOpensAtThatBlockAgain() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        let ref = DemoHub.ref(of: .long)
+        harness.app.router.open(ref)
+        var scope = try #require(hub.conversation)
+        try await settled("the transcript is arranged") { scope.presentation.isReady }
+        // A block of a reply that is not the reply's first.
+        let blocks = scope.presentation.blocks
+        let place = try #require(
+            blocks.indices.dropFirst().first { index in
+                isProse(blocks[index]) && blocks[index - 1].rowKey == blocks[index].rowKey
+            }.map { blocks[$0] })
+        scope.presentation.leftEnd()
+        scope.presentation.settled(on: place.id)
+
+        harness.app.router.closeConversation()
+        harness.app.router.open(ref)
+        scope = try #require(hub.conversation)
+        try await settled("the transcript is arranged again") { scope.presentation.isReady }
+
+        #expect(scope.presentation.startBlockID == place.id)
+    }
+}

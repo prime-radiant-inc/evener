@@ -3263,9 +3263,20 @@ func (s *Session) quietlyYielded() bool {
 // human partner. It takes only mu, so an envelope sample can read it without
 // touching the execution frontier.
 func (s *Session) AwaitingAnswer() bool {
+	awaiting, _ := s.AwaitingAnswerState()
+	return awaiting
+}
+
+// AwaitingAnswerState reports whether the session rests on an accepted
+// communicate(next="send_and_await_answer") reply together with the execution
+// turn ID that paused it, sampled atomically under mu.
+func (s *Session) AwaitingAnswerState() (bool, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.awaitingAnswer
+	if !s.awaitingAnswer {
+		return false, ""
+	}
+	return true, s.awaitingAnswerTurnID
 }
 
 // applyAwaitingAnswerLocked sets or clears the awaiting-answer pause; the

@@ -35,12 +35,12 @@ func TestEvenerSupportsEnabledPluginsReadsHelp(t *testing.T) {
 		// A mention in another flag's description is not the flag.
 		{"  --plugin-dir <dir>   extra plugins, added to --enabled-plugins", false},
 	} {
-		got, err := evenerHelpListsEnabledPlugins(fakeEvenerWithHelp(t, tc.help))
+		got, err := evenerHelpFlags(fakeEvenerWithHelp(t, tc.help))
 		if err != nil {
 			t.Fatalf("help %q: %v", tc.help, err)
 		}
-		if got != tc.want {
-			t.Errorf("help %q: supports = %v, want %v", tc.help, got, tc.want)
+		if got.enabledPlugins != tc.want {
+			t.Errorf("help %q: enabledPlugins = %v, want %v", tc.help, got.enabledPlugins, tc.want)
 		}
 	}
 }
@@ -55,8 +55,8 @@ func TestEvenerSupportsEnabledPluginsFailingHelpIsAnError(t *testing.T) {
 	if err := os.Chmod(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := evenerHelpListsEnabledPlugins(bin); err == nil {
-		t.Fatalf("failing --help: supports = %v with no error, want an error", got)
+	if got, err := evenerHelpFlags(bin); err == nil {
+		t.Fatalf("failing --help: flags = %+v with no error, want an error", got)
 	}
 }
 
@@ -65,9 +65,9 @@ func TestEvenerSupportsEnabledPluginsFailingHelpIsAnError(t *testing.T) {
 // version's results are written beside a version that could not run. Not
 // parallel: it replaces the check TestMain stubs and runMatrixSuite.
 func TestMatrixRefusesOldEvenerBeforeAnyCellRuns(t *testing.T) {
-	stub := evenerSupportsEnabledPlugins
-	t.Cleanup(func() { evenerSupportsEnabledPlugins = stub })
-	evenerSupportsEnabledPlugins = evenerHelpListsEnabledPlugins
+	stub := evenerHermeticFlags
+	t.Cleanup(func() { evenerHermeticFlags = stub })
+	evenerHermeticFlags = evenerHelpFlags
 	orig := runMatrixSuite
 	t.Cleanup(func() { runMatrixSuite = orig })
 	ran := 0
@@ -93,9 +93,9 @@ func TestMatrixRefusesOldEvenerBeforeAnyCellRuns(t *testing.T) {
 // still runs it. Not parallel: it restores the check TestMain stubs and sets
 // process env.
 func TestHermeticRunRefusesEvenerThatPredatesEnabledPlugins(t *testing.T) {
-	stub := evenerSupportsEnabledPlugins
-	t.Cleanup(func() { evenerSupportsEnabledPlugins = stub })
-	evenerSupportsEnabledPlugins = evenerHelpListsEnabledPlugins
+	stub := evenerHermeticFlags
+	t.Cleanup(func() { evenerHermeticFlags = stub })
+	evenerHermeticFlags = evenerHelpFlags
 	t.Setenv(envvars.EVENERNoUserSkills.Name, "1")
 
 	dir := t.TempDir()

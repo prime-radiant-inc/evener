@@ -150,7 +150,9 @@ func (s wireProbeEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestion,
 	}
 	return nil, nil
 }
-func (s wireProbeEnvelopeSource) AwaitingAnswer() bool                   { return s.awaitingAnswer }
+func (s wireProbeEnvelopeSource) AwaitingAnswerState() (bool, string) {
+	return s.awaitingAnswer, ""
+}
 func (s wireProbeEnvelopeSource) RestingFailure() *appwire.ThreadFailure { return s.failure }
 func (s wireProbeEnvelopeSource) PendingEscalations() []appwire.SandboxEscalationRequested {
 	return s.escalations

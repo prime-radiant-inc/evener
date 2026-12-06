@@ -936,8 +936,11 @@ func (c *countingThreadEnvelopeSource) ReasoningInfo() (string, []string, bool, 
 }
 
 func (c *countingThreadEnvelopeSource) LatestExecutionTurnID() string { c.hit(); return "" }
-func (c *countingThreadEnvelopeSource) AwaitingAnswer() bool          { c.hit(); return false }
-func (c *countingThreadEnvelopeSource) VisionModel() string           { c.hit(); return "" }
+func (c *countingThreadEnvelopeSource) AwaitingAnswerState() (bool, string) {
+	c.hit()
+	return false, ""
+}
+func (c *countingThreadEnvelopeSource) VisionModel() string { c.hit(); return "" }
 func (c *countingThreadEnvelopeSource) WorkMetrics() (int64, *appwire.EvenerUsage, int64) {
 	c.hit()
 	return 0, nil, 0

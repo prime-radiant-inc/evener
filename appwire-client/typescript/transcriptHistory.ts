@@ -197,21 +197,17 @@ export function mergeTranscriptItemVersioned(
   incomingVersion: number,
   fullBodyView = true,
 ): ItemModel {
-  // A full-body view may replace a held row whose body a previous outline
-  // view stripped: both projections share the item version, so the version
-  // rule alone would keep the preview. An outline fragment never upgrades a
-  // held row, and a newer held version still wins.
-  if (
+  // An identity-only placeholder carries no body at all, so any real row of
+  // the same version is strictly richer and replaces it whatever view
+  // delivered it. A real outline row otherwise only gains a full body from a
+  // full-body view: both projections share the item version, so the version
+  // rule alone would keep the preview. A newer held version still wins.
+  const incomingFillsHeld =
     held !== undefined &&
-    !supersedes(heldVersion, incomingVersion) &&
-    !(
-      fullBodyView &&
-      heldVersion === incomingVersion &&
-      !itemIsIdentityOnly(incoming) &&
-      incoming.bodyOmitted !== true &&
-      (itemIsIdentityOnly(held) || held.bodyOmitted === true)
-    )
-  ) {
+    heldVersion === incomingVersion &&
+    !itemIsIdentityOnly(incoming) &&
+    (itemIsIdentityOnly(held) || (fullBodyView && incoming.bodyOmitted !== true && held.bodyOmitted === true));
+  if (held !== undefined && !supersedes(heldVersion, incomingVersion) && !incomingFillsHeld) {
     if (heldVersion === incomingVersion && fillsAskEvidence(held, incoming)) {
       return withAskEvidence(held, incoming);
     }
@@ -786,12 +782,21 @@ export function buildDisplayTurn(
       return overlayItem && !item.completedAtEntry ? layOverHistoryItem(item, overlayItem) : item;
     });
   }
+  // Identity-only rows are versioned placeholders whose bodies a background
+  // pass reclaimed; they exist for history merging, never for the screen.
+  // Filtering here, before the turn is registered, keeps displayTurnSources
+  // pointing at the exact object a reader renders.
+  items = withoutIdentityOnly(items);
   const turn: TurnModel = {
     ...(source.recorded ?? { id, status: "inProgress" }),
     items: trailing.length > 0 ? [...items, ...trailing] : items,
   };
   displayTurnSources.set(turn, source);
   return turn;
+}
+
+function withoutIdentityOnly(items: ItemModel[]): ItemModel[] {
+  return items.some(itemIsIdentityOnly) ? items.filter((item) => !itemIsIdentityOnly(item)) : items;
 }
 
 // The display turns for recorded turns and an overlay: recorded turns in
@@ -806,6 +811,10 @@ function displayTurns(
   runningTurnId: string | undefined,
   transcriptStartLoaded: boolean,
 ): TurnModel[] {
+  const visible = (turn: TurnModel): TurnModel => {
+    const items = withoutIdentityOnly(turn.items);
+    return items === turn.items ? turn : { ...turn, items };
+  };
   const byTurn = new Map<string, OverlayItem[]>();
   for (const overlayItem of Object.values(overlay)) {
     const id = overlayTurnId(overlayItem, recorded, runningTurnId, transcriptStartLoaded);
@@ -814,11 +823,11 @@ function displayTurns(
     if (list) list.push(overlayItem);
     else byTurn.set(id, [overlayItem]);
   }
-  if (byTurn.size === 0) return recorded;
+  if (byTurn.size === 0) return visibleTurns(recorded, visible);
   const previousById = new Map(previous.map((turn) => [turn.id, turn]));
   const display = (id: string, recordedTurn: TurnModel | undefined): TurnModel => {
     const overlayItems = byTurn.get(id);
-    if (!overlayItems && recordedTurn) return recordedTurn;
+    if (!overlayItems && recordedTurn) return visible(recordedTurn);
     const source: DisplayTurnSource = { recorded: recordedTurn, overlay: overlayItems ?? [] };
     const prior = previousById.get(id);
     const priorSource = prior && displayTurnSources.get(prior);
@@ -838,6 +847,18 @@ function displayTurns(
     if (!held.has(id)) turns.push(display(id, undefined));
   }
   return turns;
+}
+
+// Applies the display filter while keeping the array's identity when nothing
+// was dropped, so unchanged turns stay referentially stable for readers.
+function visibleTurns(turns: TurnModel[], visible: (turn: TurnModel) => TurnModel): TurnModel[] {
+  let changed = false;
+  const shown = turns.map((turn) => {
+    const next = visible(turn);
+    if (next !== turn) changed = true;
+    return next;
+  });
+  return changed ? shown : turns;
 }
 
 export function modelImageSessionRoute(model: ThreadModel): string | undefined {
@@ -910,14 +931,7 @@ export function pruneBackgroundHistoryBodies<M extends ThreadModel>(model: M): T
       ),
     })),
   };
-  const projected = withDisplay(model, history, model.overlay ?? {});
-  return publicModel<M>({
-    ...projected,
-    turns: projected.turns.map((turn) => ({
-      ...turn,
-      items: turn.items.filter((item) => !itemIsIdentityOnly(item)),
-    })),
-  });
+  return publicModel<M>(withDisplay(model, history, model.overlay ?? {}));
 }
 
 // The read identity a history update, resync push or page names. A resync the

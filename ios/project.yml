@@ -1,0 +1,123 @@
+name: Evener
+options:
+  deploymentTarget:
+    iOS: "27.1"
+  createIntermediateGroups: true
+  groupSortPosition: top
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+settings:
+  configs:
+    Debug:
+      EVENER_APP_IDENTIFIER: com.primeradiant.evener.ios
+      EVENER_SHARE_IDENTIFIER: com.primeradiant.evener.ios.Share
+    Release:
+      EVENER_APP_IDENTIFIER: com.primeradiant.evener.native
+      EVENER_SHARE_IDENTIFIER: com.primeradiant.evener.native.ShareExtension
+packages:
+  EvenerKit:
+    path: Packages/EvenerKit
+  EvenerUI:
+    path: Packages/EvenerUI
+targets:
+  Evener:
+    type: application
+    platform: iOS
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: EvenerUI
+        product: EvenerUI
+      - target: EvenerShareExtension
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(EVENER_APP_IDENTIFIER)"
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/ShareGroup.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Evener
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSCameraUsageDescription: "Scan the pairing code shown in Evener on your computer, or take a photo to attach to a conversation."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect to your Evener hubs on your local network."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Save images from your Evener conversations to your photo library."
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+  EvenerShareExtension:
+    type: app-extension
+    platform: iOS
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
+    sources:
+      - path: ShareExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(EVENER_SHARE_IDENTIFIER)"
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: Config/ShareGroup.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "6.0"
+        SKIP_INSTALL: YES
+  # Drives the app through its accessibility identifiers. Run it with
+  # scripts/ui-test.sh.
+  EvenerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Evener
+    settings:
+      base:
+        TEST_TARGET_NAME: Evener
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.primeradiant.evener.ios.uitests
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+  EvenerShareTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ShareTests
+      - path: ShareExtension/SwiftShareController.swift
+      - path: ShareExtension/ShareStaging.swift
+    dependencies:
+      - package: EvenerUI
+        product: EvenerUI
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.primeradiant.evener.ios.sharetests
+        SWIFT_VERSION: "6.0"
+schemes:
+  Evener:
+    build:
+      targets:
+        Evener: all
+        EvenerUITests: [test]
+        EvenerShareTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - EvenerUITests
+        - EvenerShareTests

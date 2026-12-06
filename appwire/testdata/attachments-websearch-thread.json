@@ -1,6 +1,8 @@
 {
   "id": "th_attach",
-  "ref": "local:th_attach",
+  "evener": {
+    "ref": "local:th_attach"
+  },
   "sessionId": "sess_attach",
   "source": "local",
   "status": {

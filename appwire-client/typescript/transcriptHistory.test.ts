@@ -20,6 +20,7 @@ import {
   applyReadModel,
   applyReadResponse,
   collectAuthoritativeMutationIds,
+  displayTurnSources,
   frontierFromCursor,
   hydrateThread,
   issueLatestWindowRead,
@@ -29,8 +30,9 @@ import {
   mergeTranscriptTurnVersioned,
   olderFrontierOf,
   pruneBackgroundHistoryBodies,
+  withDisplay,
 } from "./transcriptHistory";
-import { markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
+import { itemIsIdentityOnly, markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
 import type { OverlayItem, Thread, ThreadHistoryTurnsListResponse, ThreadReadResponse, Turn } from "./types.gen";
 
 // A v6 read response for the standard test thread. `olderCursor` absent is a
@@ -3119,16 +3121,33 @@ test("a saved fallback stays additive even when the read also replaced its windo
   expect(itemIds(next)).toEqual(expect.arrayContaining(["kept", "fallback"]));
 });
 
-test("an outline view never upgrades an equal-version identity-only row", () => {
+test("an equal-version real row upgrades an identity-only placeholder", () => {
   const heldItem = markItemIdentityOnly(
     markItemTextOmitted({ id: "row", turnId: "turn_1", type: "agentMessage", text: "" }),
   );
   const incoming: ItemModel = { id: "row", turnId: "turn_1", type: "agentMessage", text: "body", version: 1 };
-  expect(mergeTranscriptItemVersioned(heldItem, 1, incoming, 1, false)).toBe(heldItem);
+  expect(mergeTranscriptItemVersioned(heldItem, 1, incoming, 1, false)).toMatchObject({ text: "body" });
   expect(mergeTranscriptItemVersioned(heldItem, 1, incoming, 1)).toMatchObject({ text: "body" });
 });
 
-test("an observed outline read never upgrades an equal-version identity-only row", () => {
+test("an equal-version omitted outline row upgrades an identity-only placeholder", () => {
+  const heldItem = markItemIdentityOnly(
+    markItemTextOmitted({ id: "row", turnId: "turn_1", type: "agentMessage", text: "" }),
+  );
+  const incoming: ItemModel = {
+    id: "row",
+    turnId: "turn_1",
+    type: "agentMessage",
+    text: "preview",
+    bodyOmitted: true,
+    version: 1,
+  };
+  const merged = mergeTranscriptItemVersioned(heldItem, 1, incoming, 1, false);
+  expect(itemIsIdentityOnly(merged)).toBe(false);
+  expect(merged).toMatchObject({ text: "preview", bodyOmitted: true });
+});
+
+test("an observed outline read upgrades an equal-version identity-only row and a full read restores its body", () => {
   const rowTurn = (text: string, outline: boolean): Turn => ({
     id: "turn_1",
     status: "completed",
@@ -3159,9 +3178,9 @@ test("an observed outline read never upgrades an equal-version identity-only row
     ...read,
     thread: testThread({ turns: [rowTurn("preview", true)] }),
   } as ThreadReadResponse;
-  // A preview is not the body: the identity-only row stays upgradable by the
-  // full-body read that follows instead of being replaced by stripped data.
-  expect(itemById(applyReadResponse(held, outline, 2000), "row").text).toBe("");
+  // Any real outline row is strictly richer than a bodyless placeholder; the
+  // full-body read that follows still restores the body itself.
+  expect(itemById(applyReadResponse(held, outline, 2000), "row").text).toBe("preview");
   const full = {
     ...read,
     thread: testThread({ turns: [rowTurn("body", false)] }),
@@ -3239,7 +3258,7 @@ test("an equal-version outline refresh never replaces a held full row", () => {
   expect(itemById(merged, "row").bodyOmitted).toBeUndefined();
 });
 
-test("an observed outline page never upgrades an equal-version identity-only row", () => {
+test("an observed outline page upgrades an equal-version identity-only row", () => {
   const rowTurn = (text: string, outline: boolean): Turn => ({
     id: "turn_1",
     status: "completed",
@@ -3274,7 +3293,53 @@ test("an observed outline page never upgrades an equal-version identity-only row
     instanceId: "daemon",
     asOf: "2026-11-08T00:00:00Z",
   } as ThreadHistoryTurnsListResponse;
-  expect(itemById(mergeOlderItemPage(held, page), "row").text).toBe("");
+  expect(itemById(mergeOlderItemPage(held, page), "row").text).toBe("preview");
+});
+
+test("withDisplay never projects identity-only placeholder rows onto displayed turns", () => {
+  const model = hydrateThread(historyRead(), "ref_t", 1000);
+  const placeholder = markItemIdentityOnly(
+    markItemTextOmitted({ id: "placeholder", turnId: "turn_1", type: "agentMessage", text: "" }),
+  );
+  const real: ItemModel = { id: "real", turnId: "turn_1", type: "agentMessage", text: "hello" };
+  const turn: TurnModel = { id: "turn_1", status: "completed", items: [placeholder, real] };
+  const history = { ...model.history!, turns: [turn] };
+
+  const shown = withDisplay(model, history, {});
+  expect(shown.turns.flatMap((displayTurn) => displayTurn.items).map((item) => item.id)).toEqual(["real"]);
+  expect(itemIsIdentityOnly(shown.history?.turns[0]?.items[0] ?? real)).toBe(true);
+
+  const overlay: Record<string, OverlayItem> = {
+    "stream:1": {
+      key: "stream:1",
+      kind: "stream",
+      turnId: "turn_1",
+      streamId: "1",
+      item: { id: "live", turnId: "turn_1", type: "agentMessage", text: "live reply" },
+    },
+  };
+  const shownWithOverlay = withDisplay(model, history, overlay);
+  const displayedIds = shownWithOverlay.turns.flatMap((displayTurn) => displayTurn.items).map((item) => item.id);
+  expect(displayedIds).toContain("real");
+  expect(displayedIds).toContain("live");
+  expect(displayedIds).not.toContain("placeholder");
+
+  // The displayed turn must be the exact object buildDisplayTurn registered, or
+  // a streaming delta cannot find its overlay source and re-derives the whole
+  // projection instead of rebuilding just that turn.
+  const overlayTurn = shownWithOverlay.turns.find((displayTurn) => displayTurn.id === "turn_1");
+  expect(overlayTurn && displayTurnSources.get(overlayTurn)?.overlay.map((item) => item.key)).toEqual(["stream:1"]);
+  const streamed = applyNotification(
+    shownWithOverlay,
+    {
+      method: "overlay/delta",
+      params: { threadId: "thr_t", ref: "ref_t", key: "stream:1", field: "text", delta: "!" },
+    },
+    1005,
+  );
+  expect(streamed.turns.flatMap((displayTurn) => displayTurn.items).find((item) => item.id === "live")?.text).toBe(
+    "live reply!",
+  );
 });
 
 test("a higher-version stripped row never grafts the held full body", () => {

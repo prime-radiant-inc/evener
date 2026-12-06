@@ -1,0 +1,17 @@
+name: Generate the Swift iPhone project
+description: Generate the app and share targets with XcodeGen and seed Xcode with the committed Swift package resolution.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        tools_dir="$(mktemp -d "$RUNNER_TEMP/evener-xcodegen.XXXXXX")"
+        curl --fail --silent --show-error --location --retry 3 \
+          https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o "$tools_dir/xcodegen.zip"
+        (cd "$tools_dir" && echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  xcodegen.zip" | shasum -a 256 -c -)
+        unzip -q "$tools_dir/xcodegen.zip" -d "$tools_dir"
+        "$tools_dir/xcodegen/bin/xcodegen" generate --spec ios/project.yml
+        resolution="ios/Evener.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
+        mkdir -p "$resolution"
+        cp ios/Package.resolved "$resolution/Package.resolved"

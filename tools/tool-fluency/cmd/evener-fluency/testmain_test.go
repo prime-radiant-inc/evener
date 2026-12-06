@@ -27,7 +27,9 @@ import (
 // maintenance.
 func TestMain(m *testing.M) {
 	runnerLoadRegistry = func() (*registry.Registry, error) { return provider.EmbeddedRegistry(), nil }
-	evenerSupportsEnabledPlugins = func(string) (bool, error) { return true, nil }
+	evenerHermeticFlags = func(string) (hermeticFlags, error) {
+		return hermeticFlags{enabledPlugins: true, disableMemory: true}, nil
+	}
 	removeGitConfig, err := gittest.IsolateProcess()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "evener-fluency TestMain: %v\n", err)

@@ -32,16 +32,17 @@ type LocalExecutionEnvironment struct {
 	ignoreMatchers *ignoreMatcherCache
 
 	// commandFactory, inheritedEnv, lookPath, sandboxTmpBase, terminationGrace,
-	// and outputCaptureCap are instance-local test seams. Nil/empty values retain
-	// production os/exec, os.Environ, exec.LookPath, os.TempDir, terminateGrace,
-	// and maxCapturedOutputBytes behavior. Keeping them on the environment avoids
-	// global swaps in deterministic fuzzers.
+	// outputCaptureCap, and grepTimeout are instance-local test seams. Nil/empty
+	// values retain production os/exec, os.Environ, exec.LookPath, os.TempDir,
+	// terminateGrace, maxCapturedOutputBytes, and defaultGrepTimeout behavior.
+	// Keeping them on the environment avoids global swaps in deterministic fuzzers.
 	commandFactory   commandRuntimeFactory
 	inheritedEnv     func() []string
 	lookPath         func(string) (string, error)
 	sandboxTmpBase   string
 	terminationGrace *time.Duration
 	outputCaptureCap *int
+	grepTimeout      *time.Duration
 
 	// Sandbox is the resolved sandbox policy for this environment, or nil for the
 	// default (off) — exactly today's behavior. M2 consults it in the FILE tools
@@ -373,6 +374,7 @@ func (e *LocalExecutionEnvironment) WithWorkingDirectory(dir string) *LocalExecu
 		sandboxTmpBase:      e.sandboxTmpBase,
 		terminationGrace:    e.terminationGrace,
 		outputCaptureCap:    e.outputCaptureCap,
+		grepTimeout:         e.grepTimeout,
 		LoginPATH:           e.LoginPATH,
 		LoginPATHProbeError: e.LoginPATHProbeError,
 	}
@@ -474,6 +476,19 @@ func (e *LocalExecutionEnvironment) terminationGraceDuration() time.Duration {
 		return *e.terminationGrace
 	}
 	return terminateGrace
+}
+
+// defaultGrepTimeout bounds one Grep or GrepConfinedFiles call across both the
+// rg subprocess watchdog and the native directory walk.
+const defaultGrepTimeout = 10 * time.Second
+
+// effectiveGrepTimeout returns one search call's wall-clock budget: the seam's
+// positive value when a test sets one, else defaultGrepTimeout.
+func (e *LocalExecutionEnvironment) effectiveGrepTimeout() time.Duration {
+	if e.grepTimeout != nil && *e.grepTimeout > 0 {
+		return *e.grepTimeout
+	}
+	return defaultGrepTimeout
 }
 
 // outputCaptureCapBytes is the per-stream capture bound for buffered commands:

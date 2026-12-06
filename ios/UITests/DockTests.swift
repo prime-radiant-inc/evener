@@ -1,0 +1,457 @@
+import XCTest
+
+/// The conversation's dock, driven on the demo hub: the composer, queued
+/// messages, a question, an approval, and the way on to the next session.
+///
+/// The demo's approval session is a turn that stays running until the
+/// person decides, so the tests that need an agent at work use it: nothing
+/// in them races a scripted turn's end.
+final class DockTests: EvenerUITestCase {
+    // Plain words, so the keyboard has nothing to correct.
+    private let message = "Then update the changelog"
+
+    /// Waits until the composer's field holds `text`, or, with `gone`, no
+    /// longer holds it. An empty field reports its placeholder as its
+    /// value, so emptiness is told by what is no longer there.
+    private func waitForField(
+        _ text: String, gone: Bool = false, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let format = gone ? "NOT (value CONTAINS %@)" : "value == %@"
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: format, text), object: element("dock.field"))
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [expectation], timeout: Self.patience), .completed,
+            "the field never \(gone ? "let go of" : "held") \"\(text)\"", file: file, line: line)
+    }
+
+    // MARK: Sending
+
+    func testPastingURLItemsAppendsBothAddressesToTheDraft() {
+        let urls = ["https://evener.example/first", "https://evener.example/second"]
+        launch("-demo", "-session", "long", "-clipboardURL", urls[0], "-clipboardURL", urls[1])
+        waitFor(first("transcript.row."))
+        type(message + " ", into: "dock.field")
+        tap("dock.add")
+        tap("dock.add.paste")
+        waitForField(message + " " + urls.joined(separator: " "))
+    }
+
+    func testTypedSlashGoalChangesTheObjectiveWithoutSendingItsCommand() {
+        launch("-demo", "-session", "long")
+        waitFor(first("transcript.row."))
+        let objective = "Check the retry budget"
+        let command = "/goal " + objective
+        type(command, into: "dock.field")
+        tap("dock.send")
+        waitForField(command, gone: true)
+        XCTAssertFalse(element("transcript.row.user", holding: command).exists)
+        tap("conversation.overview")
+        tap("overview.directory.about")
+        waitFor(element("overview.about.goal", holding: objective))
+    }
+
+    func testSessionSettingsChangesTheGoalWithoutLosingTheDraft() {
+        launch("-demo", "-session", "long")
+        waitFor(first("transcript.row."))
+        type(message, into: "dock.field")
+        tap("conversation.actions")
+        tap("conversation.manage")
+        tap("session.settings.goal")
+        let objective = String(UUID().uuidString.prefix(8))
+        type(objective, into: "session.goal.editor")
+        tap("session.goal.save")
+        waitFor(element("session.settings.goal", holding: objective))
+        tap("manage.close")
+        waitForField(message)
+        tap("conversation.overview")
+        tap("overview.directory.about")
+        waitFor(element("overview.about.goal", holding: objective))
+    }
+
+    func testQualifiedModelSearchChangesAndRemembersTheSelectedModel() {
+        launch("-demo", "-session", "long")
+        waitFor(first("transcript.row."))
+        let options = app.buttons.matching(identifier: "session.model.option")
+        let search = app.searchFields.firstMatch
+        let requested = "meridian/meridian-swift-2"
+
+        type("/model", into: "dock.field")
+        tap("dock.send")
+        waitFor("session.model.provider")
+        waitFor(search).tap()
+        search.typeText(requested)
+        waitUntil("one matching model") { options.count == 1 }
+        XCTAssertFalse(options.firstMatch.isSelected)
+        options.firstMatch.tap()
+        waitForField("/model", gone: true)
+
+        type("/model", into: "dock.field")
+        tap("dock.send")
+        waitFor("session.model.provider")
+        waitFor(search).tap()
+        search.typeText(requested)
+        waitUntil("the chosen entry is selected") { options.count == 1 && options.firstMatch.isSelected }
+    }
+
+    func testSoftwareKeyboardKeepsAMultilineDraftWhenHardwareReturnSends() {
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        tap("settings.keyboard")
+        let preference = waitFor("keyboard.enterToSend")
+        XCTAssertEqual(preference.value as? String, "0")
+        flip(preference)
+        XCTAssertEqual(preference.value as? String, "1")
+        tap("BackButton")
+        tap("sheet.settings.done")
+        let draft = waitFor("dock.field")
+        draft.tap()
+        draft.typeText("First line\nSecond line")
+        XCTAssertEqual(draft.value as? String, "First line\nSecond line")
+        tap("dock.send")
+        waitFor(element("transcript.row.user", holding: "Second line"))
+        XCTAssertEqual(count(of: "transcript.row.user", holding: "First line"), 1)
+    }
+
+    func testAMessageIsSentAndTheDraftIsCleared() {
+        launch("-demo", "-session", "long")
+        waitFor(first("transcript.row."))
+        // Nothing to send yet, and nothing running to stop.
+        XCTAssertFalse(waitFor("dock.send").isEnabled)
+        XCTAssertFalse(element("dock.stop").exists)
+        shot("dock-idle")
+
+        type(message, into: "dock.field")
+        XCTAssertTrue(element("dock.send").isEnabled)
+        shot("dock-idle-typed")
+        tap("dock.send")
+
+        // The draft is the message now, and the message reaches the
+        // transcript once.
+        waitForField(message, gone: true)
+        waitFor(element("transcript.row.user", holding: message))
+        waitUntilGone(element("transcript.pending", holding: message))
+        XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
+        shot("dock-sent")
+    }
+
+    func testAMultilineDraftGrowsTheCapsuleAndThenScrolls() {
+        launch("-demo", "-session", "long")
+        let field = waitFor("dock.field")
+        let oneLine = field.frame.height
+        field.tap()
+        field.typeText("one\ntwo\nthree")
+        let threeLines = element("dock.field").frame.height
+        XCTAssertGreaterThan(threeLines, oneLine)
+        shot("dock-three-lines")
+
+        field.typeText("\nfour\nfive\nsix\nseven\neight\nnine\nten")
+        // Past its tallest the capsule holds still, and the transcript
+        // keeps its room above it.
+        let tallest = element("dock.field").frame.height
+        field.typeText("\neleven\ntwelve")
+        XCTAssertEqual(element("dock.field").frame.height, tallest, accuracy: 1)
+        XCTAssertGreaterThan(waitFor("transcript").frame.height, 60)
+        shot("dock-tallest")
+    }
+
+    // MARK: While the agent works
+
+    func testAMessageQueuedBehindAWorkingTurnCanBeSteeredEditedAndRemoved() {
+        launch("-demo", "-session", "approval")
+        // The agent is working: with nothing typed the action is Stop.
+        waitFor("dock.stop")
+        waitFor("dock.approval")
+        XCTAssertFalse(element("dock.send").exists)
+        shot("dock-working")
+
+        // With text the action queues, and Steer is offered beside it.
+        type(message, into: "dock.field")
+        waitFor("dock.steer")
+        XCTAssertTrue(waitFor("dock.send").isEnabled)
+        XCTAssertFalse(element("dock.stop").exists)
+        shot("dock-working-typed")
+        tap("dock.send")
+        waitForField(message, gone: true)
+        let queued = waitFor(element("dock.waiting.row", holding: message))
+        waitFor("dock.stop")
+        shot("dock-queued")
+
+        // Steer now takes it out of the queue and into the turn.
+        tap("dock.waiting.steerNow")
+        waitUntilGone(queued)
+        waitFor(element("transcript.row.user", holding: message))
+        shot("dock-steered-now")
+
+        // Edit brings a queued message back into the draft.
+        let second = "Second thought"
+        type(second, into: "dock.field")
+        tap("dock.send")
+        waitFor(element("dock.waiting.row", holding: second))
+        tap("dock.waiting.more")
+        shot("dock-queued-menu")
+        tap("dock.waiting.edit")
+        waitUntilGone(element("dock.waiting.row", holding: second))
+        waitForField(second)
+
+        // Remove takes one out of the queue for good.
+        tap("dock.send")
+        waitFor(element("dock.waiting.row", holding: second))
+        tap("dock.waiting.more")
+        tap("dock.waiting.remove")
+        waitUntilGone(element("dock.waiting.row", holding: second))
+        waitForField(second, gone: true)
+        XCTAssertEqual(count(of: "transcript.row.user", holding: second), 0)
+    }
+
+    func testSteerAllDeliversQueuedMessagesTogetherWhileStopRemainsAvailable() {
+        launch("-demo", "-session", "approval")
+        let messages = ["Check the invoice", "Then verify the total"]
+        for text in messages {
+            type(text, into: "dock.field")
+            tap("dock.send")
+            waitForField(text, gone: true)
+            waitFor(element("dock.waiting.row", holding: text))
+        }
+        waitFor("dock.stop")
+        tap("dock.waiting.steerAll")
+        for text in messages {
+            waitUntilGone(element("dock.waiting.row", holding: text))
+            waitFor(element("transcript.row.user", holding: text))
+        }
+        waitFor("dock.stop")
+    }
+
+    func testSteeringSendsTheDraftIntoTheRunningTurn() {
+        launch("-demo", "-session", "approval")
+        waitFor("dock.stop")
+        type(message, into: "dock.field")
+        tap("dock.steer")
+        waitForField(message, gone: true)
+        // It never waits in the queue: it is in the turn.
+        waitFor(element("transcript.row.user", holding: message))
+        XCTAssertFalse(element("dock.waiting.row", holding: message).exists)
+        shot("dock-steered")
+    }
+
+    func testStopEndsTheRunningTurn() {
+        launch("-demo", "-session", "approval")
+        let stop = waitFor("dock.stop")
+        // This fixture keeps the turn active by waiting on its approval.
+        waitFor("dock.approval")
+        _ = XCTWaiter().wait(for: [XCTestExpectation(description: "Stop arms")], timeout: 1)
+        stop.tap()
+        waitUntilGone(element("dock.stop"))
+        waitUntilGone(element("dock.facts"))
+        XCTAssertFalse(waitFor("dock.send").isEnabled)
+        shot("dock-stopped")
+    }
+
+    // MARK: A question
+
+    func testAnsweringAQuestionSendsItAndOffersTheNextSession() {
+        launch("-demo", "-session", "question")
+        waitFor("dock.question")
+        waitFor("dock.question.text")
+        // Nothing is chosen, so there is nothing to send.
+        XCTAssertFalse(waitFor("dock.question.send").isEnabled)
+        XCTAssertFalse(element("dock.next").exists)
+        shot("dock-question")
+
+        tap("dock.question.option.1")
+        XCTAssertTrue(element("dock.question.option.1").isSelected)
+        XCTAssertFalse(element("dock.question.option.0").isSelected)
+        XCTAssertTrue(element("dock.question.send").isEnabled)
+        shot("dock-question-chosen")
+        tap("dock.question.send")
+
+        // The question leaves, and another session that needs the person is
+        // one tap away.
+        waitUntilGone(element("dock.question"))
+        let next = waitFor("dock.next")
+        shot("dock-next")
+        next.tap()
+        waitUntilGone(element("dock.next"))
+        waitFor(first("transcript.row."))
+        shot("dock-next-opened")
+    }
+
+    /// Drags across `target` the ways a scroll or a swipe that starts on it
+    /// would: sideways along it, a short way down inside it, and from it
+    /// down past the options below.
+    private func drag(across target: XCUIElement) {
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            target.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        // Leftward: a rightward swipe anywhere goes back to the Board.
+        point(0.85, 0.5).press(forDuration: 0.05, thenDragTo: point(0.15, 0.5))
+        point(0.5, 0.2).press(forDuration: 0.05, thenDragTo: point(0.5, 0.8))
+        point(0.5, 0.5).press(forDuration: 0.05, thenDragTo: point(0.5, 2.5))
+    }
+
+    func testDraggingAcrossTheOptionsChoosesAndSendsNothing() {
+        launch("-demo", "-session", "question")
+        waitFor("dock.question.text")
+        // The first two options, which show without a scroll on any screen.
+        let options = (0..<2).map { element("dock.question.option.\($0)") }
+        let chosenBefore = options.map(\.isSelected)
+        for (index, option) in options.enumerated().reversed() {
+            drag(across: waitFor(option))
+            shot("dock-question-dragged-\(index)")
+        }
+        shot("dock-question-dragged")
+        XCTAssertEqual(options.map(\.isSelected), chosenBefore, "a drag chose an option")
+        XCTAssertTrue(element("dock.question").exists, "a drag sent the answer")
+    }
+
+    func testATapOnlyChoosesAndSendSends() {
+        launch("-demo", "-session", "question")
+        let option = waitFor("dock.question.option.2")
+        option.tap()
+        XCTAssertTrue(option.isSelected)
+        // Chosen, and still waiting for Send.
+        _ = XCTWaiter().wait(for: [XCTestExpectation(description: "nothing more happens")], timeout: 1)
+        XCTAssertTrue(element("dock.question").exists)
+        tap("dock.question.send")
+        waitUntilGone(element("dock.question"))
+    }
+
+    func testAQuestionIsAnsweredInThePersonsOwnWords() {
+        launch("-demo", "-session", "question")
+        tap("dock.question.other")
+        let field = waitFor("dock.question.otherField")
+        XCTAssertFalse(element("dock.question.send").isEnabled)
+        let answer = "Keep a week and ask again later"
+        field.typeText(answer)
+        XCTAssertTrue(element("dock.question.send").isEnabled)
+        shot("dock-question-own-words")
+
+        // An option taken instead puts the field away.
+        tap("dock.question.option.0")
+        waitUntilGone(element("dock.question.otherField"))
+        tap("dock.question.other")
+        waitFor("dock.question.otherField").typeText(answer)
+        tap("dock.question.send")
+        waitUntilGone(element("dock.question"))
+        waitFor(element("transcript.row.user", holding: answer))
+    }
+
+    // MARK: An approval
+
+    func testAllowingAnApprovalClearsItAndTheWorkGoesOn() {
+        launch("-demo", "-session", "approval")
+        waitFor("dock.approval")
+        XCTAssertTrue(waitFor("dock.approval.allow").isEnabled)
+        XCTAssertTrue(waitFor("dock.approval.deny").isEnabled)
+        shot("dock-approval")
+        tap("dock.approval.allow")
+        waitUntilGone(element("dock.approval"))
+        waitFor("dock.next")
+        shot("dock-approval-allowed")
+    }
+
+    func testDenyingAnApprovalClearsIt() {
+        launch("-demo", "-session", "approval")
+        tap("dock.approval.deny")
+        waitUntilGone(element("dock.approval"))
+        waitFor("dock.next")
+    }
+
+    // MARK: Attachments
+
+    func testAPhotoFromTheLibraryIsAttachedAndRemoved() {
+        launch("-demo", "-session", "long")
+        tap("dock.add")
+        shot("dock-add-menu")
+        tap("dock.add.photos")
+
+        // The system's picker has no identifiers of ours: a cell of its
+        // grid, then its confirming button, which carries the system's own
+        // label and none of ours. It sits in a top bar, or in the Duo's
+        // vertical bar.
+        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        waitFor(photo).tap()
+        let done = app.buttons.matching(NSPredicate(format: "label == 'Done' AND isEnabled == true")).firstMatch
+        shot("dock-photo-picked")
+        waitFor(done).tap()
+
+        let chip = waitFor("dock.attachment")
+        // A photo alone is a message.
+        XCTAssertTrue(waitFor("dock.send").isEnabled)
+        shot("dock-attachment")
+
+        tap("dock.attachment.remove")
+        waitUntilGone(chip)
+        XCTAssertFalse(element("dock.send").isEnabled)
+    }
+
+    // MARK: The draft
+
+    func testTheDraftIsThereAfterLeavingTheConversationAndComingBack() {
+        launch("-demo")
+        // On a short screen Recent starts below the Needs-you cards, and a
+        // lazy stack builds its rows only once they come into view.
+        let row = first("board.row.", in: waitFor("board.section.recent"))
+        for _ in 0..<6 where !(row.waitForExistence(timeout: 2) && row.isHittable) {
+            app.swipeUp()
+        }
+        waitFor(row)
+        let session = row.identifier
+        row.tap()
+        type(message, into: "dock.field")
+
+        // Back to the Board, and into the same session again. The system's
+        // back button is in a top bar or in the Duo's vertical bar.
+        tap("BackButton")
+        waitFor("board.title")
+        tap(session)
+        waitForField(message)
+        shot("dock-draft-restored")
+    }
+
+    func testRotatingWhileTypingKeepsTheDraftAndTheKeyboard() {
+        launch("-demo", "-session", "question")
+        type(message, into: "dock.field")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        waitForField(message)
+        // The field still has the keyboard: typing goes on where it was.
+        element("dock.field").typeText(" today")
+        waitForField(message + " today")
+        XCTAssertGreaterThan(waitFor("transcript").frame.height, 40)
+        shot("dock-landscape-typing")
+
+        XCUIDevice.shared.orientation = .portrait
+        waitForField(message + " today")
+        shot("dock-portrait-again")
+    }
+
+    func testADraftTypedAsAnApprovalArrivesIsKept() {
+        launch("-demo", "-session", "failed")
+        // Retried, the demo's failed session works a while, then asks for
+        // an approval.
+        tap("transcript.retry")
+        waitFor("dock.stop")
+        type(message, into: "dock.field")
+        waitFor("dock.approval")
+        element("dock.field").typeText(" today")
+        shot("dock-draft-approval-arrived")
+        waitForField(message + " today")
+        // With text and the agent at work, the action queues, with Steer
+        // beside it.
+        waitFor("dock.steer")
+        XCTAssertTrue(waitFor("dock.send").isEnabled)
+        XCTAssertFalse(element("dock.stop").exists)
+    }
+
+    func testTypingOnRightAfterSendingKeepsWhatIsTyped() {
+        launch("-demo", "-session", "long")
+        type(message, into: "dock.field")
+        tap("dock.send")
+        // The turn starts while the person types the next message.
+        element("dock.field").typeText("And the readme")
+        waitFor("dock.steer")
+        waitForField("And the readme")
+        XCTAssertTrue(waitFor("dock.send").isEnabled)
+        XCTAssertFalse(element("dock.stop").exists)
+        shot("dock-typing-after-send")
+    }
+}

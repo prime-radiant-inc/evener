@@ -1,0 +1,104 @@
+import Foundation
+
+/// One occurrence in the text of an arranged row, including an expanded
+/// step's evidence. The ordinal distinguishes repeated words in one block.
+public struct TranscriptMatch: Identifiable, Hashable, Sendable {
+    public struct ID: Hashable, Sendable {
+        public let block: String
+        public let occurrence: Int
+    }
+    public let id: ID
+    public let before: String
+    public let matched: String
+    public let after: String
+    public let line: Int
+    /// The recorded delegate receipt member containing the entire occurrence.
+    public let agentReceiptField: String?
+    private let passageStart: Int
+    public var anchor: String { "find:\(id.block):\(id.occurrence)" }
+
+    /// The surrounding source for a tall Markdown block. The active passage
+    /// gets its own scroll target, even in a single paragraph with no newline.
+    public func surroundingText(in source: String) -> (before: Substring, after: Substring)? {
+        let end = passageStart + before.utf16.count + matched.utf16.count + after.utf16.count
+        guard end <= source.utf16.count else { return nil }
+        let startIndex = String.Index(utf16Offset: passageStart, in: source)
+        let endIndex = String.Index(utf16Offset: end, in: source)
+        return (source[..<startIndex], source[endIndex...])
+    }
+
+    @MainActor static func occurrences(of query: String, in block: TranscriptBlock) -> [Self] {
+        let text = block.searchText
+        switch block.content {
+        case .step(let row), .row(let row, _):
+            if case .activity(let activity) = row.content,
+               activity.toolName == "delegate" || activity.toolName == "job_status",
+               let output = activity.item.output, output.range(of: query, options: searchOptions) != nil,
+               parseJSONObject(output)?.string("type") == "delegate",
+               let receipt = text.range(of: output, options: [.literal, .backwards]) {
+                return occurrences(of: query, in: text, block: block.id, fields: receiptFields(in: text[receipt]))
+            }
+        default: break
+        }
+        return occurrences(of: query, in: text, block: block.id)
+    }
+
+    static func occurrences(of query: String, in text: String, block: String) -> [Self] {
+        occurrences(of: query, in: text, block: block, fields: [])
+    }
+
+    private static let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+    private typealias ReceiptField = (name: String, value: Substring)
+
+    /// Work from the recorded spelling so duplicate values and JSON syntax keep their exact targets.
+    /// A scalar or an array entry belongs to its top-level field. Nested records keep their source passage.
+    private static func receiptFields(in receipt: Substring) -> [ReceiptField] {
+        var fields: [ReceiptField] = []
+        var field: String?
+        var objectDepth = 0
+        for token in receipt.matches(of: #/[{}]|"((?:[^"\\]|\\.)*)"(\s*:)?|(true|false|null)/#) {
+            switch token.0 {
+            case "{": objectDepth += 1
+            case "}": objectDepth -= 1
+            default:
+                guard objectDepth == 1 else { continue }
+                if token.2 != nil { field = token.1.map(String.init) }
+                else if let field, let value = token.1 ?? token.3 {
+                    fields.append((field, value))
+                }
+            }
+        }
+        return fields
+    }
+
+    private static func occurrences(of query: String, in text: String, block: String, fields: [ReceiptField]) -> [Self] {
+        guard !query.isEmpty else { return [] }
+        var results: [Self] = []
+        var start = text.startIndex
+        var line = 1
+        var offset = 0
+        var remaining = fields[...]
+        while start < text.endIndex,
+              let found = text.range(of: query, options: searchOptions, range: start..<text.endIndex) {
+            let intervening = text[start..<found.lowerBound]
+            line += intervening.count(where: \.isNewline)
+            offset += intervening.utf16.count
+            while let first = remaining.first, first.value.endIndex <= found.lowerBound { remaining.removeFirst() }
+            let field = remaining.first.flatMap {
+                $0.value.startIndex <= found.lowerBound && $0.value.endIndex >= found.upperBound ? $0 : nil
+            }
+            let context = field?.value ?? text[...]
+            let left = context[..<found.lowerBound].suffix(64)
+            let right = context[found.upperBound...].prefix(96)
+            let before = String(left.suffix(from: left.lastIndex(where: \.isNewline).map { left.index(after: $0) } ?? left.startIndex))
+            let after = String(right.prefix(while: { !$0.isNewline }))
+            results.append(Self(id: ID(block: block, occurrence: results.count), before: before,
+                matched: String(text[found]), after: after, line: line, agentReceiptField: field?.name,
+                passageStart: offset - before.utf16.count))
+            line += text[found].count(where: \.isNewline)
+            offset += text[found].utf16.count
+            start = found.upperBound
+        }
+        return results
+    }
+}

@@ -963,6 +963,7 @@ export type {
 } from "./transcriptCachePlanners";
 export {
   compareOutlineRows,
+  isExpiredSession,
   outlineRow,
   planBodyWrite,
   planEviction,
