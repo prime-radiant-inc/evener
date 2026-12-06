@@ -56,6 +56,7 @@ final class EvidenceTests: EvenerUITestCase {
         waitFor("evidence.subject")
         waitFor("evidence.diff")
         shot("evidence-edit")
+        expectRecordedReceipt(containing: "internal/deadletter/replay.go")
     }
 
     func testARecordedEditOpensTheCurrentWorkingFile() {
@@ -125,6 +126,17 @@ final class EvidenceTests: EvenerUITestCase {
         waitFor("evidence.diff.file.0")
         waitFor("evidence.diff.file.1")
         shot("evidence-patch")
+        expectRecordedReceipt(containing: "internal/deadletter/replay_signature_test.go")
+    }
+
+    private func expectRecordedReceipt(containing path: String, file: StaticString = #filePath, line: UInt = #line) {
+        let receipt = element("evidence.fileReceipt")
+        let evidence = element("evidence")
+        for _ in 0..<5 where !receipt.isHittable { evidence.swipeUp() }
+        let shown = waitFor(receipt, file: file, line: line)
+        XCTAssertTrue(shown.label.contains(path) ||
+                      shown.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", path)).firstMatch.exists,
+                      file: file, line: line)
     }
 
     func testFileMenuScrollsToTheSelectedDiff() {

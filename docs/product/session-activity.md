@@ -38,6 +38,8 @@ the lookup failure without selecting another message.
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. Native tool evidence links to recorded jobs and watches and
 lets the reader expand the original result after live state changes.
+Evidence for file changes shows the recorded tool receipt after the submitted
+source or diff.
 The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of

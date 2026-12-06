@@ -22,6 +22,7 @@ struct EvidenceBody: View {
             DiffView(diff)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.diff")
+            fileReceipt()
         case .patch:
             ForEach(patchFiles.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 8) {
@@ -32,6 +33,7 @@ struct EvidenceBody: View {
                     .accessibilityIdentifier("evidence.diff.file.\(index)")
                     .id(index)
             }
+            fileReceipt()
         case .written(let path, let content):
             openFile(path)
             if activity.state == .completed, let content {
@@ -48,11 +50,7 @@ struct EvidenceBody: View {
             } else if activity.state == .completed && activity.item.bodyOmitted != true {
                 EvidenceNote(Text("The call carried no content", comment: "Evidence: a file write whose arguments held no text."))
             }
-            if activity.item.error?.isEmpty != false, let receipt = activity.item.output, !receipt.isEmpty {
-                EvidenceSection(Text("Recorded result")) { ToolResultContent(parts: ToolPayload(activity.item).result, scope: scope) }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("evidence.writeReceipt")
-            }
+            fileReceipt(identifier: "evidence.writeReceipt")
         case .command(let command):
             CommandEvidenceView(command: command, running: activity.state == .running)
         case .file(let path, let content, let images):
@@ -97,6 +95,17 @@ struct EvidenceBody: View {
             recordedCall
         case .housekeeping(let fields):
             housekeeping(fields)
+        }
+    }
+
+    @ViewBuilder private func fileReceipt(identifier: String = "evidence.fileReceipt") -> some View {
+        if activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+            let parts = ToolPayload(activity.item).result
+            if !parts.isEmpty {
+                EvidenceSection(Text("Recorded result")) { ToolResultContent(parts: parts, scope: scope) }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(identifier)
+            }
         }
     }
 
