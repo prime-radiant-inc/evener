@@ -237,6 +237,9 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         }
         #expect(fold.summary.steps == 3)
         #expect(fold.summary.failed == 1)
+        let failures = ["a", "b", "c"].map { tool($0, failed: true) }
+        let allFailed = await arrange([makeTurn(failures)])
+        #expect(shape(allFailed) == ["step:a", "step:b", "step:c"])
     }
 
     @Test func anOpenedFoldShowsEveryCallInPlace() async {

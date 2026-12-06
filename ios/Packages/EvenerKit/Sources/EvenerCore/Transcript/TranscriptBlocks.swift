@@ -179,6 +179,7 @@ extension TranscriptBlock {
                 }
             case .run(let run):
                 let folds = row.id != liveRunID && run.steps.count > runFoldLimit
+                    && run.steps.contains(where: { !$0.isFailedStep })
                 var showsSteps = true
                 if folds {
                     let id = "fold:\(run.key)"
