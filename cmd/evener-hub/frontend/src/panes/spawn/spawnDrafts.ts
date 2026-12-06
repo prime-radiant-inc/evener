@@ -597,7 +597,9 @@ export function applySpawnURL(onNavigation = false): void {
         draft.fields.setState({ pendingShares: [] });
       }
       setDraftField(draft, "prompt", prefill.prompt);
-      draft.fields.setState({ skillNames: [], commandNames: [], mentions: undefined });
+      // The prefill is fresh prose: it stages nothing, so the replaced
+      // prompt's staged record must not survive to mark a literal in it.
+      draft.fields.setState({ skillNames: [], commandNames: [], mentions: undefined, stagedImageRanges: [] });
     }
     // The rail's project-copy launch hands its host over as ?host=; Spawn's
     // host picker owns the fallback when that host is unknown or offline.

@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { defaultsKeyFor, GLOBAL_MODEL_KEY, GLOBAL_WORKING_DIR_KEY } from "./spawnDefaults";
 import {
+  applySpawnURL,
   markModelChoice,
   reseedSpawnDirectory,
   resetSpawnDraftsForTests,
@@ -171,6 +172,21 @@ describe("staged image marker ranges", () => {
     expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 3, start: 3, end: 12 }]);
 
     updateSpawnPrompt(draft, { text: "hi", skillNames: [] });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([]);
+  });
+
+  test("a prompt prefill retires the staged record of the prompt it replaces", () => {
+    window.history.pushState({}, "", "/new?dir=/tmp/prefill-staged");
+    applySpawnURL();
+    const draft = selectSpawnDirectory("/tmp/prefill-staged");
+    updateSpawnPrompt(draft, "[image 1] go", undefined, { start: 0, end: 0, insertedLength: 9 });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 1, start: 0, end: 9 }]);
+
+    window.history.pushState({}, "", "/new?dir=/tmp/prefill-staged&prompt=%5Bimage%201%5D%20fresh");
+    applySpawnURL();
+    expect(draft.fields.getState().prompt).toBe("[image 1] fresh");
+    // The prefill is fresh prose: nothing in it was staged by this composer,
+    // so its literal must not inherit the replaced prompt's pill.
     expect(draft.fields.getState().stagedImageRanges).toEqual([]);
   });
 });
