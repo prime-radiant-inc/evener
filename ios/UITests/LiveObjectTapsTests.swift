@@ -7,9 +7,18 @@ final class LiveObjectTapsTests: XCTestCase {
     func testFile() throws {
         let (app, id, expected) = try open("FILE")
         try tap(id, in: app, scroll: element("transcript", in: app), towardHistory: true)
-        try verify("file.contents", in: app, contains: expected)
         let name = String(id.split(separator: ".").dropFirst(3).joined(separator: "."))
-        try verify("file.contents", in: app, contains: name)
+        try wait(in: app, for: "The file navigation title did not match the selected filename.") {
+            app.navigationBars.matching(identifier: name).firstMatch.exists
+                || app.navigationBars.staticTexts.matching(identifier: name).firstMatch.exists
+        }
+        _ = try require("file.contents", in: app)
+        try wait(in: app, for: "The selected file did not display the expected contents.") {
+            let matches = app.descendants(matching: .any).matching(identifier: "file.contents").allElementsBoundByIndex
+            let fileScroll = app.scrollViews.containing(.any, identifier: "file.contents").firstMatch
+            let rendered = fileScroll.exists ? fileScroll.descendants(matching: .any).allElementsBoundByIndex : []
+            return self.matches(expected, in: matches + rendered)
+        }
     }
 
     func testJob() throws {
@@ -56,7 +65,8 @@ final class LiveObjectTapsTests: XCTestCase {
 
     private func require(_ id: String, in app: XCUIApplication) throws -> XCUIElement {
         let target = element(id, in: app)
-        return try XCTUnwrap(target.waitForExistence(timeout: 20) ? target : nil, "Missing \(id)")
+        if !target.waitForExistence(timeout: 20) { try fail("Missing \(id)", in: app) }
+        return target
     }
 
     private func tap(_ id: String, in app: XCUIApplication, scroll: XCUIElement? = nil,
@@ -74,19 +84,46 @@ final class LiveObjectTapsTests: XCTestCase {
             }
             if towardHistory { surface.swipeDown() } else { surface.swipeUp() }
         }
-        XCTFail("Could not reach \(id)")
+        try fail("Could not reach \(id)", in: app)
     }
 
     private func verify(_ id: String, in app: XCUIApplication, contains expected: String) throws {
         let destination = try require(id, in: app)
+        try wait(in: app, for: "The expected data did not appear in \(id).") {
+            self.matches(expected, in: [destination] + destination.descendants(matching: .any).allElementsBoundByIndex)
+        }
+    }
+
+    private func matches(_ expected: String, in elements: [XCUIElement]) -> Bool {
         let alternatives = expected.split(separator: "|").map(String.init)
+        return elements.contains { element in
+            let actual = [element.label, element.value as? String ?? ""]
+            return alternatives.contains { expected in actual.contains { $0.localizedCaseInsensitiveContains(expected) } }
+        }
+    }
+
+    private func wait(in app: XCUIApplication, for message: String, until condition: @escaping @MainActor () -> Bool) throws {
         let predicate = NSPredicate { _, _ in
-            MainActor.assumeIsolated {
-                let values = [destination.label] + destination.descendants(matching: .any).allElementsBoundByIndex.map(\.label)
-                return alternatives.contains { expected in values.contains { $0.localizedCaseInsensitiveContains(expected) } }
-            }
+            MainActor.assumeIsolated { condition() }
         }
         let observed = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: 15)
-        XCTAssertEqual(observed, .completed, "The expected data did not appear in \(id).")
+        if observed != .completed { try fail(message, in: app) }
+    }
+
+    private func fail(_ message: String, in app: XCUIApplication) throws -> Never {
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "Accessibility tree"
+        tree.lifetime = .keepAlways
+        add(tree)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Live check screenshot"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        throw LiveMismatch(message: message)
+    }
+
+    private struct LiveMismatch: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
     }
 }
