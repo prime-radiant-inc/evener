@@ -133,6 +133,7 @@ struct BoardManagementTests {
         defer { observation.end() }
         #expect(await hub.board.archive(row) == .confirmed)
         await archive.read(more: false)
+        #expect(archive.orderedByActivity)
         let archived = try #require(archive.rows.first { $0.ref == row.ref })
         await archive.read(more: false)
         #expect(archive.rows.contains { $0.ref == row.ref })
@@ -153,6 +154,7 @@ struct BoardManagementTests {
             let params = try request.params(as: ArchivedListParams.self)
             #expect(params.cursor == cursor)
             #expect(params.limit == 50)
+            #expect(params.sortKey == ProjectSessionOrder.lastActivity.rawValue)
             let rows = try JSONValue(encoding: [NavigationSessionSummary(ref: ref)])
             harness.reply(request, ArchivedListResponse(sessions: rows, nextCursor: next, total: 150, revision: revision))
             if cursor == "second" {
@@ -166,6 +168,7 @@ struct BoardManagementTests {
 
         try await answer(revision: "v1", next: "first", ref: "local:a")
         #expect(archive.rows.map(\.ref) == ["local:a"])
+        #expect(!archive.orderedByActivity)
         try await answer(cursor: "first", revision: "v1", next: "second", ref: "local:b")
         #expect(archive.rows.map(\.ref) == ["local:a", "local:b"])
         try await answer(cursor: "second", revision: "v2", next: "third", ref: "local:c")

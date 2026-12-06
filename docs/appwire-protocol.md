@@ -530,6 +530,7 @@ Underlying Go kind: `string` (no struct fields).
 | `projectKey` | string |  |  |
 | `cursor` | string | yes |  |
 | `limit` | int | yes |  |
+| `sortKey` | string | yes |  |
 | `revision` | string | yes |  |
 
 
@@ -541,6 +542,7 @@ Underlying Go kind: `string` (no struct fields).
 | `nextCursor` | string | yes |  |
 | `total` | int |  |  |
 | `catalog` | string | yes |  |
+| `sortKey` | string | yes |  |
 | `revision` | string | yes |  |
 | `unchanged` | bool | yes |  |
 

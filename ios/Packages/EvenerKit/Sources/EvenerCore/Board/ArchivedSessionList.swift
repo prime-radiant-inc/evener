@@ -42,6 +42,7 @@ public final class ArchivedSessionList {
     public private(set) var cursor = ""
     public private(set) var revision = ""
     public private(set) var pages = 0
+    public private(set) var orderedByActivity = false
     private var request = 0
     public private(set) var busy = false
     public private(set) var error: String?
@@ -60,7 +61,7 @@ public final class ArchivedSessionList {
             guard ticket == request, !Task.isCancelled else { return }
             error = nil
             if page.unchanged { return }
-            if more && page.revision == revision {
+            if more && page.revision == revision && page.orderedByActivity == orderedByActivity {
                 var refs = Set(rows.map(\.ref))
                 rows.append(contentsOf: page.rows.filter { refs.insert($0.ref).inserted })
                 pages += 1
@@ -72,6 +73,7 @@ public final class ArchivedSessionList {
             }
             cursor = page.nextCursor
             revision = page.revision
+            orderedByActivity = page.orderedByActivity
         } catch {
             if ticket == request, !Task.isCancelled { self.error = error.localizedDescription }
         }

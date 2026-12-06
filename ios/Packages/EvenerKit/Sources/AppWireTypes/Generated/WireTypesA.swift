@@ -463,6 +463,9 @@ public struct ArchivedListParams: Codable, Hashable, Sendable {
     public var projectKey: String
     public var cursor: String
     public var limit: Int
+    /// SortKey is "lastActivity" for most recent activity first, or omitted
+    /// for most recent creation first. Continue with the same sort key.
+    public var sortKey: String
     /// Revision is the revision of the list the caller holds (a response's
     /// Revision). When it is still the list's, the response says Unchanged and
     /// carries no rows. An older hub ignores it and answers the page.
@@ -473,12 +476,14 @@ public struct ArchivedListParams: Codable, Hashable, Sendable {
         projectKey: String = "",
         cursor: String = "",
         limit: Int = 0,
+        sortKey: String = "",
         revision: String = ""
     ) {
         self.catalog = catalog
         self.projectKey = projectKey
         self.cursor = cursor
         self.limit = limit
+        self.sortKey = sortKey
         self.revision = revision
     }
 
@@ -487,6 +492,7 @@ public struct ArchivedListParams: Codable, Hashable, Sendable {
         case projectKey
         case cursor
         case limit
+        case sortKey
         case revision
     }
 
@@ -500,6 +506,7 @@ public struct ArchivedListParams: Codable, Hashable, Sendable {
         self.projectKey = try container.decodeIfPresent(String.self, forKey: .projectKey) ?? ""
         self.cursor = try container.decodeIfPresent(String.self, forKey: .cursor) ?? ""
         self.limit = try container.decodeIfPresent(Int.self, forKey: .limit) ?? 0
+        self.sortKey = try container.decodeIfPresent(String.self, forKey: .sortKey) ?? ""
         self.revision = try container.decodeIfPresent(String.self, forKey: .revision) ?? ""
     }
 
@@ -515,6 +522,9 @@ public struct ArchivedListParams: Codable, Hashable, Sendable {
         if self.limit != 0 {
             try container.encode(self.limit, forKey: .limit)
         }
+        if !self.sortKey.isEmpty {
+            try container.encode(self.sortKey, forKey: .sortKey)
+        }
         if !self.revision.isEmpty {
             try container.encode(self.revision, forKey: .revision)
         }
@@ -526,6 +536,8 @@ public struct ArchivedListResponse: Codable, Hashable, Sendable {
     public var nextCursor: String
     public var total: Int
     public var catalog: String
+    /// SortKey confirms the non-default order the hub applied.
+    public var sortKey: String
     /// Revision fingerprints the whole list read, the same on every page of it;
     /// it changes when any row a page could show changes. An older hub sends
     /// none. It vouches for the rows a client holds only when every page it
@@ -541,6 +553,7 @@ public struct ArchivedListResponse: Codable, Hashable, Sendable {
         nextCursor: String = "",
         total: Int = 0,
         catalog: String = "",
+        sortKey: String = "",
         revision: String = "",
         unchanged: Bool = false
     ) {
@@ -548,6 +561,7 @@ public struct ArchivedListResponse: Codable, Hashable, Sendable {
         self.nextCursor = nextCursor
         self.total = total
         self.catalog = catalog
+        self.sortKey = sortKey
         self.revision = revision
         self.unchanged = unchanged
     }
@@ -557,6 +571,7 @@ public struct ArchivedListResponse: Codable, Hashable, Sendable {
         case nextCursor
         case total
         case catalog
+        case sortKey
         case revision
         case unchanged
     }
@@ -571,6 +586,7 @@ public struct ArchivedListResponse: Codable, Hashable, Sendable {
         self.nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor) ?? ""
         self.total = try container.decodeIfPresent(Int.self, forKey: .total) ?? 0
         self.catalog = try container.decodeIfPresent(String.self, forKey: .catalog) ?? ""
+        self.sortKey = try container.decodeIfPresent(String.self, forKey: .sortKey) ?? ""
         self.revision = try container.decodeIfPresent(String.self, forKey: .revision) ?? ""
         self.unchanged = try container.decodeIfPresent(Bool.self, forKey: .unchanged) ?? false
     }
@@ -584,6 +600,9 @@ public struct ArchivedListResponse: Codable, Hashable, Sendable {
         try container.encode(self.total, forKey: .total)
         if !self.catalog.isEmpty {
             try container.encode(self.catalog, forKey: .catalog)
+        }
+        if !self.sortKey.isEmpty {
+            try container.encode(self.sortKey, forKey: .sortKey)
         }
         if !self.revision.isEmpty {
             try container.encode(self.revision, forKey: .revision)

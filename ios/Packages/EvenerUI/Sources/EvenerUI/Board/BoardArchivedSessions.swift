@@ -26,6 +26,12 @@ struct BoardArchivedSessions: View {
                 ArchiveRecency(date: $0.updatedAt ?? $0.createdAt, now: timeline.date)
             }
             LazyVStack(alignment: .leading, spacing: 0) {
+                if archive.pages > 0, !archive.orderedByActivity, !rows.isEmpty || !archive.cursor.isEmpty {
+                    Text("This hub pages archived sessions by creation date.")
+                        .textStyle(.caption)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
+                }
                 ForEach(ArchiveRecency.ordered(groups.keys), id: \.self) { bucket in
                     if let bucketRows = groups[bucket] {
                         bucket.title

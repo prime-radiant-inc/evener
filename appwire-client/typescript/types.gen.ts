@@ -95,6 +95,11 @@ export interface ArchivedListParams {
   cursor?: string;
   limit?: number;
   /**
+   * SortKey is "lastActivity" for most recent activity first, or omitted
+   * for most recent creation first. Continue with the same sort key.
+   */
+  sortKey?: string;
+  /**
    * Revision is the revision of the list the caller holds (a response's
    * Revision). When it is still the list's, the response says Unchanged and
    * carries no rows. An older hub ignores it and answers the page.
@@ -107,6 +112,10 @@ export interface ArchivedListResponse {
   nextCursor?: string;
   total: number;
   catalog?: string;
+  /**
+   * SortKey confirms the non-default order the hub applied.
+   */
+  sortKey?: string;
   /**
    * Revision fingerprints the whole list read, the same on every page of it;
    * it changes when any row a page could show changes. An older hub sends

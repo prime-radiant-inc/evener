@@ -12,16 +12,19 @@ public struct BoardOrganization {
         public let nextCursor: String
         public let revision: String
         public let unchanged: Bool
+        public let orderedByActivity: Bool
     }
 
     public func archivedSessions(
         project: String, catalog: NavigationCatalog, cursor: String = "", revision: String = ""
     ) async throws -> ArchivePage {
         let result = try await session.call(.evenerArchivedList, ArchivedListParams(
-            catalog: catalog.rawValue, projectKey: project, cursor: cursor, limit: 50, revision: revision))
+            catalog: catalog.rawValue, projectKey: project, cursor: cursor, limit: 50,
+            sortKey: ProjectSessionOrder.lastActivity.wireValue, revision: revision))
         let summaries = result.unchanged || result.total == 0 ? [] : try result.sessions.decode([NavigationSessionSummary].self)
         return ArchivePage(rows: summaries.map(BoardClassifier().row), nextCursor: result.nextCursor,
-            revision: result.revision, unchanged: result.unchanged)
+            revision: result.revision, unchanged: result.unchanged,
+            orderedByActivity: result.sortKey == ProjectSessionOrder.lastActivity.wireValue)
     }
 
     public func location(_ ref: String) async throws -> NavigationSessionLocation {

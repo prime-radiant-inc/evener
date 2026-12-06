@@ -63,6 +63,12 @@ badge lit. An age-archived session does leave Live while it stays in
 needs-you: the badge is right, and the row joins the band from the hub's tier
 rather than from Live's loaded pages.
 
+The iPhone unfolds archived sessions under their project and groups the
+results by last activity. It requests the hub's last-activity archive order
+so the newest activity appears first across cursor pages. The web archive
+keeps its creation order. When a hub does not confirm the requested archive
+order, the iPhone identifies its creation-ordered pages in the archive.
+
 ## Live bands on the rail
 
 The rail's Live section answers "who needs me" before anything else. It reads

@@ -388,13 +388,16 @@ type SessionSeenSetResponse struct {
 // between Projects and Archived projects is read from the one holding it now
 // (a test-runs hint has no such fallback); with no hint, the first of
 // projects, archived_projects and test_runs holding the key. Cursor is the
-// previous page's NextCursor, bound to the same hint and key; Limit defaults
+// previous page's NextCursor, bound to the same hint, key and order; Limit defaults
 // to 50.
 type ArchivedListParams struct {
 	Catalog    string `json:"catalog,omitempty"`
 	ProjectKey string `json:"projectKey"`
 	Cursor     string `json:"cursor,omitempty"`
 	Limit      int    `json:"limit,omitempty"`
+	// SortKey is "lastActivity" for most recent activity first, or omitted
+	// for most recent creation first. Continue with the same sort key.
+	SortKey string `json:"sortKey,omitempty"`
 	// Revision is the revision of the list the caller holds (a response's
 	// Revision). When it is still the list's, the response says Unchanged and
 	// carries no rows. An older hub ignores it and answers the page.
@@ -413,6 +416,8 @@ type ArchivedListResponse struct {
 	NextCursor string          `json:"nextCursor,omitempty"`
 	Total      int             `json:"total"`
 	Catalog    string          `json:"catalog,omitempty"`
+	// SortKey confirms the non-default order the hub applied.
+	SortKey string `json:"sortKey,omitempty"`
 	// Revision fingerprints the whole list read, the same on every page of it;
 	// it changes when any row a page could show changes. An older hub sends
 	// none. It vouches for the rows a client holds only when every page it
