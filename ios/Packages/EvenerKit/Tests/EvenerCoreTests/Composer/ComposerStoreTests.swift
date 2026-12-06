@@ -194,7 +194,8 @@ struct ComposerStoreTests {
         let prose = "🧪 [image 1] "
         try composer.setText(prose)
         let first = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: "first.png",
-                                               insertingAt: prose.endIndex..<prose.endIndex)
+                                               insertingAt: prose.startIndex..<prose.endIndex)
+        #expect(composer.draft.text.hasPrefix(prose))
         let current = composer.draft.text
         let second = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([2]), name: "second.png",
                                                 insertingAt: current.startIndex..<current.startIndex)

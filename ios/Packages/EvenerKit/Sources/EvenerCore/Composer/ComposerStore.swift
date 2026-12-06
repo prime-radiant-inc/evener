@@ -119,13 +119,14 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
     }
 
     mutating func insertAttachmentAnchor(_ attachment: ComposerAttachment, at selection: Range<String.Index>) {
-        let before = text[..<selection.lowerBound]
-        let after = text[selection.upperBound...]
+        let insertion = selection.upperBound..<selection.upperBound
+        let before = text[..<insertion.lowerBound]
+        let after = text[insertion.upperBound...]
         let leading = before.last.map { $0.isWhitespace ? "" : " " } ?? ""
         let trailing = after.first.map { $0.isWhitespace ? "" : " " } ?? " "
         let replacement = leading + attachment.markerText + trailing
         let anchor = ComposerAttachmentAnchor(marker: attachment.marker, offset: before.utf16.count + leading.utf16.count)
-        replaceText(text.replacingCharacters(in: selection, with: replacement), replacing: NSRange(selection, in: text))
+        replaceText(text.replacingCharacters(in: insertion, with: replacement), replacing: NSRange(insertion, in: text))
         stagedAnchors = (stagedAnchors ?? []) + [anchor]
     }
 
