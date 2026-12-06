@@ -953,11 +953,19 @@ Failed branches appear first, followed by active branches; both keep the
 ancestors of loaded descendants visible. Routine finished agents sit behind
 a count of the loaded rows in that group. More agents stays above that history
 and reports loaded and hub totals when the hub knows the total. Jobs and
-Watches show activity owned by that session. Tasks, Links, Notes and About
-also open separately.
-Readers can switch categories from anywhere in a list. Opening a job or delegate
+Watches show activity owned by that session. Files browses the workspace of
+the session being read, including a delegate's workspace. Tasks, Links, Notes
+and About also open separately.
+The activity lists have a category switcher. Opening a job or delegate
 from a list keeps that list in the sheet's navigation stack. Closing the sheet
 reveals the underlying transcript at its reading position with its unsent draft.
+
+The conversation toolbar offers a session switcher with New session, recent
+conversations, and other sessions that need attention. Previous worked session
+returns to the most recently visited conversation with turn activity. Next unseen
+session uses the Board's attention order and shared seen state. The session
+actions offer Archive for an eligible stopped top-level session. Settings holds
+the iPhone's transcript verbosity and the hub defaults.
 
 ## Native activity histories
 

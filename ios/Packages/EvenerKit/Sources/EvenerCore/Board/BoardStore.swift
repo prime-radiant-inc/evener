@@ -414,6 +414,23 @@ public final class BoardStore {
         BoardArchive.target(row.summary) != nil
     }
 
+    /// A stopped session can be archived from its conversation. A source
+    /// going offline does not stop its sessions.
+    public func stoppedSessionToArchive(_ ref: String) async -> BoardRow? {
+        let generation = session.generation
+        guard session.servesNavigationReads,
+            let location = try? await BoardOrganization(session: session).location(ref),
+            session.generation == generation, !Task.isCancelled,
+            location.topLevel, location.tier != BoardArchive.archivedTier,
+            let row = location.session, row.ref == ref, !row.offline, !row.dormant,
+            BoardArchive.target(row) != nil
+        else { return nil }
+        switch Attention.normalize(row.state) {
+        case WireSessionState.ended, WireSessionState.notLoaded: return BoardClassifier().row(row)
+        default: return nil
+        }
+    }
+
     /// An archive or unarchive of `row` is on its way or unresolved; the
     /// row dims until the hub's navigation settles it.
     public func isArchiving(_ row: BoardRow) -> Bool {

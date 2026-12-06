@@ -2,18 +2,6 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-struct BrowseWorkspaceFilesButton: View {
-    let workspace: FileWorkspace
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        Button { app.router.push(.files(workspace)) } label: {
-            Label("Browse files", systemImage: "folder")
-        }
-        .accessibilityIdentifier("conversation.files")
-    }
-}
-
 /// One directory on the visible conversation or inspector stack. Search is
 /// session-wide, so matches include their containing path.
 struct WorkspaceFilesView: View {

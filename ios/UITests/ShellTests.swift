@@ -35,21 +35,30 @@ final class ShellTests: EvenerUITestCase {
         launch("-demo", "-session", "long")
         let draft = "Check the retry budget before shipping"
         type(draft, into: "dock.field")
-        switchToFirstSession()
+        tap("conversation.switchSession")
+        waitFor(first("conversation.needsYou.")).tap()
         waitFor("dock.field")
         XCTAssertNotEqual(element("dock.field").value as? String, draft)
-        switchToFirstSession()
+        waitFor("conversation.previousWorked")
+        shot("conversation-session-shortcuts", wholeScreen: true)
+        tap("conversation.previousWorked")
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+
+        tap("conversation.switchSession")
+        tap("conversation.newSession")
+        waitFor("newSession.prompt")
     }
 
-    private func switchToFirstSession() {
-        tap("conversation.actions")
-        tap("conversation.switchSession")
-        // The native submenu exposes its destination buttons inside cells,
-        // but strips their identifiers once it opens.
-        let destination = app.collectionViews.containing(.image, identifier: "arrow.left.arrow.right")
-            .firstMatch.cells.buttons.firstMatch
-        waitFor(destination).tap()
+    func testNextUnseenMovesToAnotherConversation() {
+        launch("-demo", "-session", "long")
+        waitFor("transcript")
+        let draft = "Check the retry budget before shipping"
+        type(draft, into: "dock.field")
+        shot("conversation-session-navigation", wholeScreen: true)
+        tap("conversation.nextUnseen")
+        waitUntil("the next session is open") { self.element("dock.field").value as? String != draft }
+        tap("conversation.previousWorked")
+        waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
     }
 
     func testOpeningASessionAndSendingALine() {

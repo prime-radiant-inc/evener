@@ -233,15 +233,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testChatVerbosityShowsConversationRowsInTheLongSession() {
-        openLongConversation()
-        tap("conversation.actions")
-        tap("conversation.verbosity")
-        let chat = waitFor("settings.verbosity.chat")
-        XCTAssertFalse(element("verbosity.scope").exists)
-        XCTAssertFalse(element("verbosity.save").exists)
-        chat.tap()
-        waitUntil("Chat is selected") { chat.isSelected }
-        tap("conversation.verbosity.done")
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("chat")
 
         scrollBack(to: "transcript.row.user")
         XCTAssertNotNil(onScreen("transcript.row.assistant"))
@@ -256,11 +249,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testInlineShellOutputRendersTerminalEscapes() throws {
-        openLongConversation()
-        tap("conversation.actions")
-        tap("conversation.verbosity")
-        tap("settings.verbosity.full")
-        tap("conversation.verbosity.done")
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("full")
 
         let failedOutput = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
                                        "TestReplayCopiesHeaders", "X-Harbor-Signature")
@@ -705,18 +695,23 @@ final class TranscriptTests: EvenerUITestCase {
     // MARK: Session actions
 
     func testArchivingLeavesTheConversationForTheBoard() {
-        let session = openARestingSession()
-        waitFor("conversation.find")
-
-        // The session's actions live in the toolbar's menu, there for a
-        // session the Board can archive, as every demo session at rest is.
+        launch("-demo", "-session", "ended")
+        waitFor("transcript")
+        // The archive menu reads the stopped session's organization location.
         tap("conversation.actions")
         shot("transcript-menu")
         tap("conversation.archive")
 
         waitFor("board.title")
-        waitUntilGone(element(session))
+        waitUntilGone(element("transcript"))
         shot("transcript-archived")
+    }
+
+    func testLiveConversationDoesNotOfferArchive() {
+        openLongConversation()
+        tap("conversation.actions")
+        waitFor("conversation.manage")
+        XCTAssertFalse(element("conversation.archive").exists)
     }
 
     // MARK: Find
@@ -770,15 +765,10 @@ final class TranscriptTests: EvenerUITestCase {
     // MARK: A failed turn
 
     func testChatOffersRetryOutsideTheTranscript() {
-        launch("-demo", "-session", "failed")
+        launch("-demo", "-session", "failed", "-sheet", "settings")
+        setTranscriptVerbosity("chat")
         let transcript = waitFor("transcript")
         waitFor("transcript.retry")
-        tap("conversation.actions")
-        tap("conversation.verbosity")
-        let chat = waitFor("settings.verbosity.chat")
-        chat.tap()
-        waitUntil("Chat is selected") { chat.isSelected }
-        tap("conversation.verbosity.done")
 
         let dock = waitFor("conversation.dock.bar")
         let retry = waitFor(dock.buttons.matching(identifier: "transcript.retry").firstMatch)
@@ -789,6 +779,15 @@ final class TranscriptTests: EvenerUITestCase {
         retry.tap()
         waitUntilGone(retry)
         waitFor("dock.approval")
+    }
+
+    private func setTranscriptVerbosity(_ preset: String) {
+        tap("settings.verbosity")
+        let option = waitFor("settings.verbosity.\(preset)")
+        option.tap()
+        waitUntil("the transcript preference is selected") { option.isSelected }
+        tap("BackButton")
+        tap("sheet.settings.done")
     }
 
     func testAFailedTurnEndsInACapThatRetries() {

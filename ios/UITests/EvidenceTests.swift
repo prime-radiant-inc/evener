@@ -8,8 +8,8 @@ final class EvidenceTests: EvenerUITestCase {
         launch("-demo", "idle", "-session", "working")
         let draft = "Compare the current retry budget."
         type(draft, into: "dock.field")
-        tap("conversation.actions")
-        tap("conversation.files")
+        tap("conversation.overview")
+        tap("overview.directory.files")
         tap("files.folder.docs")
         let entry = waitFor("files.file.retry-budget.md")
         shot("workspace-docs")
@@ -35,6 +35,8 @@ final class EvidenceTests: EvenerUITestCase {
             close.element.tap()
         }
         tap("BackButton")
+        waitFor("overview.directory.files")
+        tap("sheet.overview.done")
         XCTAssertEqual(waitFor("dock.field").value as? String, draft)
     }
 

@@ -34,7 +34,7 @@ struct SettingsSheet: View {
                     } label: { Label("Keyboard shortcuts", systemImage: "keyboard") }
                     .accessibilityIdentifier("settings.keyboard")
                     NavigationLink {
-                        TranscriptDisplaySettings(settings: settings, store: app.hub?.transcriptDisplay, deviceOnly: false)
+                        TranscriptDisplaySettings(settings: settings, store: app.hub?.transcriptDisplay)
                     } label: {
                         LabeledContent {
                             Text((app.hub?.transcriptDisplay.effective ?? settings.transcriptOverride ?? .intent).displayName)

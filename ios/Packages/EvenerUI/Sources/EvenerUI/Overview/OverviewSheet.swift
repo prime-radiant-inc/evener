@@ -99,7 +99,7 @@ private struct OverviewPage: View {
             category(section)
         } else {
             PaperList(.flat) {
-                directoryGroup("Activity", sections: [.agents, .jobs, .watches, .tasks])
+                directoryGroup("Activity", sections: [.agents, .jobs, .watches, .tasks], workspace: FileWorkspace(scope.thread.model))
                 directoryGroup("Session", sections: [.links, .notes, .about])
             }
             .scrollDismissesKeyboard(.interactively)
@@ -111,31 +111,25 @@ private struct OverviewPage: View {
         }
     }
 
-    private func directoryGroup(_ title: LocalizedStringKey, sections: [OverviewSection]) -> some View {
+    private func directoryGroup(
+        _ title: LocalizedStringKey, sections: [OverviewSection], workspace: FileWorkspace? = nil
+    ) -> some View {
         Section {
             ForEach(sections, id: \.self) { section in
                 NavigationLink(value: InspectorPage.overview(ref: scope.ref, section: section)) {
-                    HStack(spacing: 14) {
-                        Image(systemName: section.symbol)
-                            .font(.body)
-                            .frame(width: 24)
-                            .foregroundStyle(Theme.inkSecondary)
-                            .accessibilityHidden(true)
-                        Text(section.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(Theme.ink)
-                        Spacer(minLength: 6)
-                        if let count = directoryCount(for: section) {
-                            count
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(Theme.inkSecondary)
-                        }
-                    }
-                    .frame(minHeight: Metrics.minimumTarget)
+                    directoryRow(Text(section.title), symbol: section.symbol, count: directoryCount(for: section))
                 }
                 .listRowInsets(EdgeInsets(top: 0, leading: Metrics.pageMargin, bottom: 0, trailing: Metrics.pageMargin))
                 .listRowSeparatorTint(Theme.hairline)
                 .accessibilityIdentifier("overview.directory.\(section.rawValue)")
+            }
+            if let workspace {
+                NavigationLink(value: InspectorPage.conversation(.files(workspace))) {
+                    directoryRow(Text("Files"), symbol: "folder")
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: Metrics.pageMargin, bottom: 0, trailing: Metrics.pageMargin))
+                .listRowSeparatorTint(Theme.hairline)
+                .accessibilityIdentifier("overview.directory.files")
             }
         } header: {
             Text(title)
@@ -144,6 +138,26 @@ private struct OverviewPage: View {
                 .textCase(nil)
                 .accessibilityAddTraits(.isHeader)
         }
+    }
+
+    private func directoryRow(_ title: Text, symbol: String, count: Text? = nil) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.body)
+                .frame(width: 24)
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityHidden(true)
+            title
+                .font(.body.weight(.medium))
+                .foregroundStyle(Theme.ink)
+            Spacer(minLength: 6)
+            if let count {
+                count
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Theme.inkSecondary)
+            }
+        }
+        .frame(minHeight: Metrics.minimumTarget)
     }
 
     private func directoryCount(for section: OverviewSection) -> Text? {

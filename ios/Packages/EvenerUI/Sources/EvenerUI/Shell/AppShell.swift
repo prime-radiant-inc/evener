@@ -343,14 +343,7 @@ struct PushedView: View {
                         .sessionMarkdownLinks(scope: scope)
                         .conversationTitle(scope: scope)
                         .toolbarTitleDisplayMode(.inline)
-                        .toolbar {
-                            TranscriptToolbar(scope: scope)
-                            if let workspace = FileWorkspace(scope.thread.model) {
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    BrowseWorkspaceFilesButton(workspace: workspace)
-                                }
-                            }
-                        }
+                        .toolbar { TranscriptToolbar(scope: scope) }
                 }
             }
         case .jobLog(let ownerRef, let jobId):

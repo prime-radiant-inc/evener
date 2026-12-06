@@ -237,11 +237,13 @@ the failed or running state once, alongside the recorded input and result.
 Agent navigation resolves a producer-local child reference against the
 owning session’s host.
 Appearance, text size, code size and spacing are device preferences shared
-across hubs and screens. The hub owns separate mobile and desktop transcript
-defaults and shared keyboard bindings. The phone can override its reading
-settings locally from the conversation menu. Native Settings edits the hub
-defaults, operates controller updates, inspects and retires resident daemons,
-and approves a selected client’s pairing key.
+across hubs and screens. Text and code sizes include two compact choices.
+The smallest text choice also sizes native controls, while iOS accessibility
+text sizes remain the minimum. Settings holds this iPhone’s transcript
+verbosity override and the hub’s separate mobile and desktop defaults.
+The hub owns shared keyboard bindings. Native Settings operates controller
+updates, inspects and retires resident daemons, and approves a selected
+client’s pairing key.
 A fresh hub read establishes the current identity
 before a resumed send is dispatched.
 The host owns its credentials, plugin registry, agent instructions and

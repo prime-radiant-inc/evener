@@ -22,16 +22,17 @@ Open the recorded question in the transcript to reread its prompt and choices.
 **Settings → Appearance** controls the Board, conversations, session details,
 hub settings and editors on this iPhone. Choose System, Light or Dark. Text
 size follows iPhone Dynamic Type by default. Adjust it for Evener, or size
-code separately for commands, files, diffs and logs. Compact and Comfortable
-spacing change how much room reading and browsing use. These appearance choices
-stay on the phone across launches and hub changes. **Settings → Transcript
-verbosity** edits the hub's mobile and desktop defaults, including custom
-reasoning, tool and diagnostic visibility. In a conversation, **Session
-actions → This iPhone’s transcript** changes the phone override immediately
-or returns the phone to the mobile default. **Switch session** groups recent
-and needs-you conversations below the actions for the open session. Settings,
-Session details and the quick transcript controls use Close to dismiss the
-sheet. Chat keeps user and assistant messages and authored
+code separately for commands, files, diffs and logs. Smallest and Very small
+are available for both, with Smallest text also sizing native controls.
+Accessibility text sizes remain the minimum. Compact and Comfortable spacing
+change how much room reading and browsing use. These appearance choices stay
+on the phone across launches and hub changes. **Settings → Transcript
+verbosity** changes this iPhone’s override immediately and edits the hub's
+mobile and desktop defaults, including custom reasoning, tool and diagnostic
+visibility. **Sessions** offers a new session and shortcuts to recent and
+needs-you conversations. The nearby arrows return to the previous worked
+session or continue to the next unseen session when available. Settings and
+Session details use Close to dismiss the sheet. Chat keeps user and assistant messages and authored
 steering visible. Chat hides timing, token count and cost rows while keeping
 those preferences for other presets. In Chat, the conversation dock shows the
 latest turn's failure details and offers Retry when eligible, alongside the
@@ -335,7 +336,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | Argument | What it does |
 |---|---|
 | `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle` or `empty`. |
-| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can). |
+| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), or `ended` (a stopped top-level session). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. Without `-session` the demo's `working` session is opened. |
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
@@ -404,10 +405,9 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.jumpToLatest`, `transcript.newBelow` | The control that leads back to the live end, and the same control once something arrived there |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
-| `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.newSession`, `conversation.manage` | Conversation tools and session actions |
+| `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.manage` | Conversation tools and session actions |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
-| `conversation.verbosity.done` | Closes the conversation’s transcript verbosity sheet |
-| `conversation.switchSession` | Opens the conversation menu’s session switcher |
+| `conversation.switchSession`, `conversation.newSession`, `conversation.previousWorked`, `conversation.nextUnseen` | Session switcher, launch entry, and direct shortcuts |
 | `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
 | `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
@@ -427,7 +427,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.note`, `overview.note.count`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
 | `overview.about.goal`, `.context`, `.directory`, `.host`, `.branch`, `.model`, `.effort` | Overview's About facts |
 | `overview.copy` | Copy in the long-press menu of a fact or the agent's note |
-| `conversation.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | Workspace folders, recursive search and hidden files |
+| `overview.directory.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | The inspected workspace, folders, recursive search and hidden files |
 | `file.contents`, `file.save`, `file.share`, `file.closeBeside` | Current contents, full-file exports and closing the companion reader |
 | `settings.launchField.browse`, `hostPath.parent`, `hostPath.entry.<name>`, `hostPath.useFolder` | Choosing a configuration path on its host |
 | `sheet.newSession.cancel`, `newSession.keepDraft`, `.deleteDraft`, `newSession.prompt`, `.host`, `.project`, `.model`, `.access`, `.start`, `.problem`, `.storageProblem`, `.starting` | New session |
