@@ -1451,6 +1451,47 @@ func TestHubRPCRealLocalReadCarriesTheDaemonHistoryIdentity(t *testing.T) {
 		t.Fatalf("backfill page identity = boot %q epoch %d snapshot %+v, want the daemon's %q %d %+v",
 			page.BootGeneration, page.Epoch, page.Snapshot, initial.BootGeneration, initial.Epoch, *initial.Snapshot)
 	}
+	older := flattenTestItems(page.Data)
+	if len(older) == 0 || older[0].Position == nil {
+		t.Fatal("backfill page has no positioned items")
+	}
+	tail := older[0]
+	params := appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: "full", ItemLimit: 40}
+	params.TurnWindow = &appwire.ThreadTurnWindow{Since: tail.TurnID, Limit: 2}
+	hints, err := client.ThreadHistoryRead(t.Context(), params)
+	if err != nil {
+		t.Fatalf("forward turn hints: %v", err)
+	}
+	if hints.Snapshot == nil || hints.BootGeneration != page.BootGeneration || hints.Epoch != page.Epoch {
+		t.Fatal("forward hints do not describe the same live daemon generation")
+	}
+	source := hints.Snapshot.Incarnation
+	for strings.HasPrefix(source, "window1.") {
+		unwrapped, ok := appwire.ThreadWindowSourceIncarnation(source)
+		if !ok {
+			t.Fatal("forward snapshot has a malformed view incarnation")
+		}
+		source = unwrapped
+	}
+	if source != page.Snapshot.Incarnation || hints.Snapshot.Length != page.Snapshot.Length {
+		t.Fatalf("forward snapshot source = %q, want item-page incarnation %q", source, page.Snapshot.Incarnation)
+	}
+	newer := flattenTestItems(hints.Thread.Turns)
+	if len(newer) == 0 || newer[0].Position == nil || newer[0].Position.Entry <= tail.Position.Entry {
+		t.Fatal("forward hint did not supply a newer boundary")
+	}
+	later, err := client.ThreadHistoryTurnsList(t.Context(), appwire.ThreadTurnsListParams{
+		Ref: ref, ItemsView: "full", ItemLimit: 40, Before: newer[0].Position,
+	})
+	if err != nil {
+		t.Fatalf("page at forward boundary: %v", err)
+	}
+	if later.Snapshot == nil || *later.Snapshot != *page.Snapshot ||
+		!slices.ContainsFunc(flattenTestItems(later.Data), func(item appwire.ThreadItem) bool {
+			return item.TranscriptKey == tail.TranscriptKey && item.Position != nil && *item.Position == *tail.Position
+		}) {
+		t.Fatal("forward boundary did not return an overlapping page")
+	}
 }
 
 // realDaemonBehindHub serves a session of n items (item-00, item-01, ...) from a
@@ -1469,10 +1510,10 @@ func realDaemonBehindHub(t *testing.T, sessionID string, n int) (*appwire.Client
 
 	runDir := t.TempDir()
 	writeRendezvous(t, runDir, rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
+		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
 	})
-	roster := hubcore.NewRoster(runDir, nil)
+	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
 	t.Cleanup(hub.Close)

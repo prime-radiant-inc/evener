@@ -622,8 +622,13 @@ public final class ThreadStore {
         var answer = try await history.read(
             ThreadReadParams(ref: ref, includeTurns: true, itemsView: TurnItemsView.full.rawValue,
                              itemLimit: Self.itemPageSize, turnWindow: window), apply: { _ in })
-        if let incarnation = answer.snapshot?.incarnation, incarnation.hasPrefix("window1.") {
-            answer.snapshot?.incarnation = Self.windowSourceIncarnation(incarnation) ?? ""
+        if var snapshot = answer.snapshot {
+            // The hub and its upstream daemon can each fence their view.
+            while snapshot.incarnation.hasPrefix("window1.") {
+                guard let source = Self.windowSourceIncarnation(snapshot.incarnation) else { throw CancellationError() }
+                snapshot.incarnation = source
+            }
+            answer.snapshot = snapshot
         }
         try validateIndexedHistory(identity, snapshot: answer.snapshot, boot: answer.bootGeneration, epoch: answer.epoch)
         return answer

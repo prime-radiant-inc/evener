@@ -264,7 +264,14 @@ struct TranscriptPresentationTests {
         let hint = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let following = Kit.item("target", 4)
         let boundary = Kit.item("target", 6)
-        wire.reply(hint, Kit.read([Kit.turn("target", 7, [body, following, boundary])], incarnation: turnWindowIncarnation))
+        let relayedIncarnation = Data(turnWindowIncarnation.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let wrapped = "window1.\(String(repeating: "A", count: 43)):\(relayedIncarnation)"
+        wire.reply(hint, Kit.read([Kit.turn("target", 7, [body, following, boundary])], incarnation: wrapped))
+        try await settled("the relay's real newer boundary is requested", within: .seconds(2)) {
+            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == method }.count == 3
+        }
         let unjoined = try #require(await wire.next(method))
         #expect(try unjoined.params(as: ThreadTurnsListParams.self).before == boundary.position)
         let unrelated = Kit.item("gap", 15)
