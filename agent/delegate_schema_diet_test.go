@@ -16,7 +16,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestDelegateCapabilityRosterSharedBaseAndDelta(t *testing.T) {
+func TestDelegateCapabilityRosterDistinguishingSummary(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t, withConfig(SessionConfig{
 		MaxSubagentDepth: 2,
@@ -25,7 +25,7 @@ func TestDelegateCapabilityRosterSharedBaseAndDelta(t *testing.T) {
 	}))
 
 	// Add a plugin MCP tool and two plugin roles: one adding a specialist tool
-	// and one carrying only the shared core tool subset.
+	// and one read-only core role.
 	sess.registerTool("plugin_auditor_sec__security_scan_db", "Scan a SQLite DB.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{},
@@ -41,56 +41,40 @@ func TestDelegateCapabilityRosterSharedBaseAndDelta(t *testing.T) {
 		PluginName: "minimal",
 		Tools:      []string{"read_file", "grep", "glob", "task_list", "use_skill", "communicate", "compact_context", "job_list", "job_status", "job_stop", "job_watch", "read_transcript"},
 	}
-
-	registered := sess.reg.RegisteredNames()
-	names := sess.delegatableAgentNames()
-	expectedByRole := make(map[string][]string, len(names))
-	for _, name := range names {
-		expectedByRole[name] = sess.defaultToolsForAgent(registered, sess.pluginAgents[name])
-	}
 	roster := sess.delegateCapabilityRoster()
+
+	// Dropping parent delegation_allowance to 1 makes children leaves so
+	// "delegate" must disappear from every role's live capability summary.
+	sess.delegationAllowance = 1
+	leafRoster := sess.delegateCapabilityRoster()
 	sess.mu.Unlock()
 
-	// Compute the mathematical intersection across all delegatable roles.
-	shared := slices.Clone(expectedByRole[names[0]])
-	for _, name := range names[1:] {
-		roleSet := make(map[string]bool, len(expectedByRole[name]))
-		for _, tn := range expectedByRole[name] {
-			roleSet[tn] = true
-		}
-		shared = slices.DeleteFunc(shared, func(tn string) bool { return !roleSet[tn] })
-	}
-	if len(shared) < 2 {
-		t.Fatalf("fixture error: expected >=2 shared tools across roles, got %v", shared)
-	}
-
-	// Shared tools must appear once (not repeated per role), and backticks must
-	// not inflate every tool name.
 	if strings.Contains(roster, "`") {
 		t.Errorf("roster still wraps tool names in backticks: %s", roster)
 	}
-	for _, commonTool := range shared {
-		if count := strings.Count(roster, commonTool); count != 1 {
-			t.Errorf("shared tool %q repeated %d times in roster (want 1): %s", commonTool, count, roster)
+	// Shared boilerplate tools must not drown out role-distinguishing signals.
+	for _, noise := range []string{"communicate", "compact_context", "job_list", "job_watch", "task_list", "use_skill"} {
+		if strings.Contains(roster, noise) {
+			t.Errorf("distinguishing roster still includes universal boilerplate tool %q: %s", noise, roster)
 		}
 	}
-	// Every role and every role-specific addition must still be represented.
-	sharedSet := make(map[string]bool, len(shared))
-	for _, tn := range shared {
-		sharedSet[tn] = true
-	}
-	for _, name := range names {
-		if !strings.Contains(roster, name) {
-			t.Errorf("roster missing role %q: %s", name, roster)
-		}
-		for _, tn := range expectedByRole[name] {
-			if !sharedSet[tn] && !strings.Contains(roster, tn) {
-				t.Errorf("roster missing role-specific tool %q for role %q: %s", tn, name, roster)
-			}
+	// Every role must be classified accurately from live registry capabilities.
+	for _, want := range []string{
+		"auditor:sec (read-only, plugin_auditor_sec__security_scan_db)",
+		"explorer (read-only)",
+		"minimal:core (read-only)",
+		"doctor (read/write, doctor_evener)",
+		"subagent (read/write, delegate, web_fetch)",
+	} {
+		if !strings.Contains(roster, want) {
+			t.Errorf("roster missing %q:\n%s", want, roster)
 		}
 	}
-	if !strings.Contains(roster, "plugin_auditor_sec__security_scan_db") {
-		t.Errorf("roster missing plugin specialist tool plugin_auditor_sec__security_scan_db: %s", roster)
+	if !strings.Contains(roster, "default (read/write, delegate, doctor_evener") {
+		t.Errorf("default role summary missing live capabilities:\n%s", roster)
+	}
+	if strings.Contains(leafRoster, "delegate") {
+		t.Errorf("leaf-allowance roster still advertises delegate capability:\n%s", leafRoster)
 	}
 }
 

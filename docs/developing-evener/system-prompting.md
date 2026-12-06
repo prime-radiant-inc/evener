@@ -129,7 +129,7 @@ Five design invariants govern the deferred tool surface:
 Hiding delegation completely suppresses delegation on multi-part work, even when parallel subagents would finish faster and cleaner. Whenever `delegate` is available in the session, retain a compact Turn-1 delegation cue:
 
 - a single-sentence cue stating when to delegate;
-- a compact `<available_agents>` roster (role names, brief descriptions, and default task summaries, with authoritative per-role tool lists computed dynamically in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) as a lossless shared-base plus per-role delta list so the frozen launch prompt and live `delegate` schema never disagree);
+- a compact `<available_agents>` roster (role names, brief descriptions, and default task summaries, with authoritative per-role distinguishing capability summaries computed dynamically from the live registry in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) so the frozen launch prompt and live `delegate` schema never disagree);
 - a one-line `delegate` usage hint.
 
 When delegation is unavailable (`CanDelegate == false` or `delegate` unregistered), omit all delegation prose and `<available_agents>` completely.

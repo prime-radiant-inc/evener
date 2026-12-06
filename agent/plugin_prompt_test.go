@@ -166,12 +166,12 @@ func TestAvailableAgentsSection_WithAgents(t *testing.T) {
 	if tester, ok := byName["my-plugin:tester"]; !ok || tester.Description != "Generates test cases" {
 		t.Fatalf("tester entry = %+v (present %v)", tester, ok)
 	}
-	// The reviewer's callable tools are stated in the delegate schema, not in
-	// the prompt roster, so assert them where the model reads them.
+	// The reviewer's callable capabilities are stated in the delegate schema, not
+	// in the prompt roster, so assert them where the model reads them.
 	roster := sess.delegateCapabilityRoster()
-	for _, want := range []string{"communicate", "grep_files", "read_file", "task_list"} {
+	for _, want := range []string{"my-plugin:reviewer (read-only)", "my-plugin:tester (read/write"} {
 		if !strings.Contains(roster, want) {
-			t.Errorf("reviewer capability roster = %q, want %q", roster, want)
+			t.Errorf("capability roster = %q, want %q", roster, want)
 		}
 	}
 	if len(reviewer.TaskList) != 2 || reviewer.TaskList[0].ReplacedByParentTasks || !reviewer.TaskList[1].ReplacedByParentTasks {

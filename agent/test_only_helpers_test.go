@@ -383,7 +383,7 @@ func (s *Session) defaultToolNamesForAgent(agent plugin.Agent) []string {
 	if s.reg != nil {
 		registered = s.reg.RegisteredNames()
 	}
-	return s.defaultToolsForAgent(registered, agent)
+	return s.providerVisibleToolNames(s.canonicalToolsForAgent(registered, agent))
 }
 
 func delegateToolNameCeiling(reg *tool.Registry, resultToolName string, allTools bool, allowed, denied []string, canDelegate bool, isolation string) []string {
