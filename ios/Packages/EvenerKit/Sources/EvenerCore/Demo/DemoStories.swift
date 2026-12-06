@@ -734,11 +734,12 @@ extension DemoWorld {
             if seen { markSeen(session) }
         }
 
-        for (project, title, minutesAgo) in [
-            (DemoProjects.harbor, "Write the receiver signing guide", 7_200),
-            (DemoProjects.orchard, "Prototype the dedupe heuristic", 12_900),
+        for (project, title, minutesAgo, forkedFrom) in [
+            (DemoProjects.harbor, "Write the receiver signing guide", 7_200, DemoSessionAlias.long as DemoSessionAlias?),
+            (DemoProjects.orchard, "Prototype the dedupe heuristic", 12_900, nil),
         ] {
             let session = addSession(title, in: project, minutesAgo: minutesAgo)
+            if let origin = forkedFrom?.identity { session.forkedFromID = Self.sessionID(title: origin.title, in: origin.project) }
             addHistory(session, [exchange("\(title).", [], answer: "Done; the notes are in the pull request.")])
             markSeen(session)
             session.status = .ended

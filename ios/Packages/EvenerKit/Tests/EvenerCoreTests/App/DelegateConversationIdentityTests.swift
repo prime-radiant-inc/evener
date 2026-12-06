@@ -5,6 +5,28 @@ import Testing
 
 @MainActor
 struct DelegateConversationIdentityTests {
+    @Test(arguments: ["fork", "subagent"])
+    func aThreadParentAloneDoesNotMakeAForkADelegate(kind: String) async throws {
+        let ref = "local:child"
+        let parent = "local:parent"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.evener.parentRef = parent
+        history.thread.evener.kind = kind
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        ])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        try await settled("the thread read lands") { handle.scope.thread.model?.kind == kind }
+        #expect(handle.scope.delegateIdentity?.parentRef == (kind == "subagent" ? parent : nil))
+        await wire.close()
+    }
+
     @Test(arguments: [false, true])
     func aDirectReadUsesTheOwningParentEvenWhenAChildIsNested(nested: Bool) async throws {
         let root = SessionActivityAncestor(ref: "local:root", sessionId: "root", title: "fixture-root-title")

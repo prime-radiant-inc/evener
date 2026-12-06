@@ -975,8 +975,10 @@ The conversation toolbar offers New session directly. The session switcher opens
 recent conversations, and other sessions that need attention. Previous worked session
 returns to the most recently visited conversation with turn activity. Next unseen
 session uses the Board's attention order and shared seen state. The session
-actions offer Archive for an eligible stopped top-level session. Settings holds
-the iPhone's transcript verbosity and the hub defaults.
+actions offer Archive for an eligible stopped top-level session, including a
+fork continuation. Delegate identity comes from the thread type or the
+matching activity record. Settings holds the iPhone's transcript verbosity
+and the hub defaults.
 
 ## Native activity histories
 

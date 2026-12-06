@@ -136,7 +136,7 @@ public final class SessionScope {
         guard let model = thread.model, model.ref == ref else { return false }
         let identity = activity.context
         if let identity, identity.ref != ref || identity.sessionId != model.imageSessionId { return false }
-        guard model.parentRef?.isEmpty == false || identity?.delegateId.isEmpty == false else { return false }
+        guard isDelegateConversation else { return false }
         let offers = model.capabilities
         return offers.send || offers.queue || offers.steer || offers.interrupt
             || (model.mutationStateAuthoritative && model.resumeRequired)
@@ -178,16 +178,30 @@ public final class SessionScope {
         return boardRow?.title.nonEmpty ?? transcript.savedCheckpoint?.title ?? ""
     }
 
+    /// A fork can also have a parent ref. It does not belong to the
+    /// parent's delegate roster.
+    public var isDelegateConversation: Bool {
+        guard let model = thread.model, model.ref == ref else { return false }
+        return model.kind == "subagent" || delegateContext(for: model) != nil
+    }
+
     public var delegateIdentity: DelegateConversationIdentity? {
         guard let model = thread.model, model.ref == ref else { return nil }
-        // Activity and thread reads settle independently when a session behind a ref changes.
-        let identity = activity.context.flatMap { $0.ref == ref && $0.sessionId == model.imageSessionId ? $0 : nil }
+        let identity = delegateContext(for: model)
+        guard model.kind == "subagent" || identity != nil else { return nil }
         guard let parentRef = identity?.parentRef.nonEmpty ?? model.parentRef?.nonEmpty, parentRef != ref else { return nil }
         let parent = identity?.ancestors.first { $0.ref == parentRef }
         return DelegateConversationIdentity(
             alias: identity?.delegateName.nonEmpty, parentRef: parentRef,
             parentName: parent?.title.nonEmpty ?? parent?.delegateName.nonEmpty ?? context.boardRow(parentRef)?.title.nonEmpty
         )
+    }
+
+    private func delegateContext(for model: ThreadModel) -> SessionActivityContext? {
+        // Activity and thread reads settle independently when the session behind a ref changes.
+        guard let identity = activity.context, identity.ref == ref,
+              identity.sessionId == model.imageSessionId, !identity.delegateId.isEmpty else { return nil }
+        return identity
     }
 
     // MARK: The transcript on a screen

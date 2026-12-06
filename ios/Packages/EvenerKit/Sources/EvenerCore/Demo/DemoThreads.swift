@@ -90,7 +90,8 @@ extension DemoWorld {
                                       calls: session.pendingAskCalls, bootGeneration: session.bootGeneration)
                     : nil,
                 manager: session.manager, ref: session.ref, instanceId: session.instanceID,
-                parentRef: session.parentID.map { "\(DemoValue.localSource):\($0)" } ?? "",
+                parentRef: (session.parentID ?? session.forkedFromID).map { "\(DemoValue.localSource):\($0)" } ?? "",
+                kind: session.threadKind,
                 profile: session.model.provider,
                 turnCount: session.turns.count, activeTurnId: session.activeTurnID ?? "",
                 contextPressure: Double(session.contextUsed) / 200_000, contextUsed: session.contextUsed,

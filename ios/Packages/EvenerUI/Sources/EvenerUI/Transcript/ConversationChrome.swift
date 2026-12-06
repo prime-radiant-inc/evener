@@ -90,7 +90,7 @@ private struct ConversationActions: View {
 
     private var archiveRef: String? {
         guard app.router.selectedSession == scope.ref, hub.reach == .connected,
-            let thread = scope.thread.model, thread.parentRef?.isEmpty != false,
+            let thread = scope.thread.model,
             thread.status.type == ThreadStatusType.closed || thread.status.type == ThreadStatusType.notLoaded
         else { return nil }
         return scope.ref

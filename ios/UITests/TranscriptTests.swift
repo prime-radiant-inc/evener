@@ -694,10 +694,11 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: Session actions
 
-    func testArchivingLeavesTheConversationForTheBoard() {
+    func testArchivingAStoppedForkLeavesTheConversationForTheBoard() {
         launch("-demo", "-session", "ended")
-        waitFor("transcript")
-        // The archive menu reads the stopped session's organization location.
+        waitFor(first("transcript.row."))
+        XCTAssertFalse(element("conversation.agentIdentity").exists)
+        // The fork carries a parent ref, but its organization location is top-level.
         tap("conversation.actions")
         shot("transcript-menu")
         let archive = waitFor("conversation.archive")
