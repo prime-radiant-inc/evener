@@ -386,7 +386,7 @@ public final class TranscriptPresentation {
 
     private func indexedBoundary(for hit: SearchHit, snapshot: SnapshotIdentity) async throws -> Turn? {
         func matches(_ item: ThreadItem) -> Bool {
-            item.transcriptKey == hit.transcriptKey && item.position == hit.position && !item.bodyOmitted
+            item.transcriptKey == hit.transcriptKey && item.position == hit.position && !item.bodyOmitted && !item.truncated
         }
         do {
             guard let fetched = try await thread.indexedHistoryItem(at: hit.position, snapshot: snapshot),
@@ -499,18 +499,25 @@ public final class TranscriptPresentation {
             let selectors = next.tailTurnIsComplete ? [since] : [ThreadTurnWindow(turn: next.tail.turnId), since]
             for selector in selectors {
                 try Task.checkCancellation()
-                guard let hints = try? await thread.indexedHistoryTurns(selector) else { continue }
+                guard let hints = try? await thread.indexedHistoryTurns(selector), let snapshot = hints.snapshot else { continue }
                 let candidates = hints.thread.turns.flatMap { turn in
                     turn.items.compactMap { item -> (ThreadItemPosition, Turn)? in
-                        guard let position = item.position, !item.bodyOmitted, comparePositions(position, tail) == .orderedDescending
+                        guard let position = item.position, comparePositions(position, tail) == .orderedDescending
                         else { return nil }
                         return (position, boundaryItem(item, in: turn))
                     }
                 }.sorted { comparePositions($0.0, $1.0) == .orderedAscending }
-                for (boundary, turn) in candidates.prefix(3).reversed() {
+                for (boundary, var turn) in candidates.prefix(3).reversed() {
                     try Task.checkCancellation()
-                    if let page = try? await thread.indexedHistoryPage(before: boundary), page.snapshot == hints.snapshot,
-                       next.append(page.data + [turn], imageSessionRoute: route) { return }
+                    guard let page = try? await thread.indexedHistoryPage(before: boundary), page.snapshot == snapshot,
+                          let candidate = turn.items.first else { continue }
+                    if candidate.truncated || candidate.bodyOmitted {
+                        guard let body = try? await thread.indexedHistoryItem(at: boundary, snapshot: snapshot),
+                              body.position == candidate.position, body.transcriptKey == candidate.transcriptKey,
+                              body.version == candidate.version, !body.bodyOmitted, !body.truncated else { continue }
+                        turn.items = [body]
+                    }
+                    if next.append(page.data + [turn], imageSessionRoute: route) { return }
                 }
             }
         }

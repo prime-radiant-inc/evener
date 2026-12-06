@@ -417,7 +417,10 @@ struct TranscriptPresentationTests {
         defer { handle.release(); hub.shutDown() }
         let presentation = handle.scope.presentation
         let target = Kit.item("target", 2)
-        let newer = Kit.item("target", 7)
+        let newer = Kit.item("target", 7) { $0.text = "Start of reply. End of recorded reply." }
+        var preview = newer
+        preview.text = "Start of reply."
+        preview.truncated = true
         let boot = BootGeneration.daemonless
         let pages = WireMethod.evenerThreadHistoryTurnsList.name
         let reads = WireMethod.evenerThreadHistoryRead.name
@@ -435,13 +438,54 @@ struct TranscriptPresentationTests {
         try #require(sent.contains { $0.method == reads })
         let hints = try #require(await wire.next(reads))
         #expect(try hints.params(as: ThreadReadParams.self).turnWindow?.turn == target.turnId)
-        wire.reply(hints, Kit.read([Kit.turn("target", 8, [target, newer])],
+        wire.reply(hints, Kit.read([Kit.turn("target", 8, [target, preview])],
                                    bootGeneration: boot, incarnation: turnWindowIncarnation))
         let page = try #require(await wire.next(pages))
         #expect(try page.params(as: ThreadTurnsListParams.self).before == newer.position)
+        let bodyMethod = WireMethod.evenerThreadHistoryItemsFetch.name
         wire.reply(page, Kit.page([Kit.turn("target", 3, [target])], bootGeneration: boot))
-        try await settled("the newer saved message is displayed") { presentation.blocks.contains { $0.position == newer.position } }
+        try await settled("the client asks for the complete boundary", within: .seconds(2)) {
+            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == bodyMethod }.count == 2
+        }
+        #expect(!presentation.blocks.contains { $0.position == newer.position })
+        let body = try #require(await wire.next(bodyMethod))
+        #expect(try body.params(as: ThreadHistoryItemsFetchParams.self).positions == [try #require(newer.position)])
+        wire.reply(body, ThreadHistoryItemsFetchResponse(items: [newer],
+                   snapshot: SnapshotIdentity(incarnation: "inc_a", length: 100), bootGeneration: boot))
+        try await settled("the complete newer message is displayed") {
+            presentation.blocks.contains { $0.position == newer.position && $0.searchText.contains("End of recorded reply.") }
+        }
         #expect(!presentation.locatedHistoryFailed)
+    }
+
+    @Test func aTruncatedIndexedTurnFallsBackToOrdinaryHistoryWhenItemFetchIsUnavailable() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation(positioned: true, turnWindows: true)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        let target = Kit.item("target", 2) { $0.text = "Opening statement. The indexed phrase." }
+        var preview = target
+        preview.text = "Opening statement."
+        preview.truncated = true
+        let pages = WireMethod.evenerThreadHistoryTurnsList.name
+        let position = try #require(target.position)
+        presentation.revealBoardHit(SearchHit(transcriptKey: target.transcriptKey, position: position), query: "indexed phrase")
+        wire.reply(await wire.next(pages), Kit.page([]))
+        wire.fail(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name), code: -32601)
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([Kit.turn("target", 3, [preview])], incarnation: turnWindowIncarnation))
+
+        try await settled("the client asks for the ordinary older page", within: .seconds(2)) {
+            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == pages }.count == 2
+        }
+        let older = try #require(await wire.next(pages))
+        #expect(try older.params(as: ThreadTurnsListParams.self).cursor == "page-0")
+        #expect(presentation.boardHitAnchor == nil)
+        wire.reply(older, Kit.page([Kit.turn("target", 3, [target])]))
+        try await settled("the full indexed message is shown") {
+            presentation.boardHitAnchor != nil
+                && presentation.blocks.contains { $0.position == position && $0.searchText.contains("The indexed phrase.") }
+        }
+        #expect(!presentation.showingLocatedHistory)
     }
 
     private func indexedSearchConversation(positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false) async throws
