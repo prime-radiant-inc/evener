@@ -187,16 +187,36 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testWatchNoticeOpensItsDetailsAndSourceJob() {
         launch("-demo", "-session", "working")
-        scrollBack(to: "transcript.watch.progress").tap()
+        scrollToWatchAction("transcript.watch.progress").tap()
         let detail = waitFor("overview.watch.detail")
         waitFor("overview.watch.summary")
         XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
+        shot("watch-notice-detail")
         tap("BackButton")
         waitFor("overview.watch")
         tap("BackButton")
         tap("sheet.overview.done")
-        scrollBack(to: "transcript.watch.sourceJob").tap()
+        scrollToWatchAction("transcript.watch.sourceJob").tap()
         waitFor("jobLog.output")
+        XCTAssertEqual(waitFor("jobLog.command").label, "go test ./internal/dispatch/... -race -count=5")
+    }
+
+    private func scrollToWatchAction(_ identifier: String) -> XCUIElement {
+        let transcript = waitFor("transcript")
+        let target = element(identifier)
+        for _ in 0..<12 {
+            let area = readableArea()
+            if target.exists, area.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)), target.isHittable {
+                return target
+            }
+            let earlier = target.exists && target.frame.midY < area.minY
+            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
+            (earlier ? upper : lower).press(forDuration: 0.04, thenDragTo: earlier ? lower : upper,
+                                            withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        XCTFail("Watch action never entered the reading area: \(identifier)")
+        return target
     }
 
     func testChatVerbosityShowsConversationRowsInTheLongSession() {

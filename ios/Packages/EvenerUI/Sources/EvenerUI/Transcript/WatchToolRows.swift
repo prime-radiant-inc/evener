@@ -26,38 +26,43 @@ struct WatchToolRows: View {
         }
     }
 
-    private func watchRow(_ row: WatchToolResult.Row) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            VStack(alignment: .leading, spacing: 4) {
-                if let source = row.source {
-                    Label(subject(source), systemImage: "eye")
-                }
-                if let id = row.id, row.source == nil || result.operation == "list" {
-                    Text(verbatim: id).textStyle(.code)
-                }
-                status(row).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                if compact {
-                    if let condition = compactCondition(row) { Text(verbatim: condition).lineLimit(1) }
-                    if let note = row.note { Text(verbatim: note).lineLimit(2) }
-                } else {
-                    conditions(row)
-                }
+    @ViewBuilder private func watchRow(_ row: WatchToolResult.Row) -> some View {
+        if showsDestinations, let id = row.id {
+            Button {
+                app.router.openWatch(id, receiverRef: scope.ref,
+                                     recorded: WatchToolResult(operation: result.operation, row: row))
+            } label: {
+                watchFacts(row)
+                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .textStyle(.supporting)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("transcript.watch.result")
-            if showsDestinations, let id = row.id {
-                Button {
-                    app.router.openWatch(id, receiverRef: scope.ref,
-                                         recorded: WatchToolResult(operation: result.operation, row: row))
-                } label: {
-                    Label("Open watch", systemImage: "chevron.forward")
-                        .textStyle(.caption)
-                        .frame(minHeight: Metrics.minimumTarget)
-                }
-                .accessibilityIdentifier("transcript.watch.open.\(id)")
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accentInk)
+            .accessibilityHint(Text("Opens watch details"))
+            .accessibilityIdentifier("transcript.watch.open.\(id)")
+        } else {
+            watchFacts(row).accessibilityIdentifier("transcript.watch.result")
+        }
+    }
+
+    private func watchFacts(_ row: WatchToolResult.Row) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let source = row.source {
+                Label(subject(source), systemImage: "eye")
+            }
+            if let id = row.id, row.source == nil || result.operation == "list" {
+                Text(verbatim: id).textStyle(.code)
+            }
+            status(row).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+            if compact {
+                if let condition = compactCondition(row) { Text(verbatim: condition).lineLimit(1) }
+                if let note = row.note { Text(verbatim: note).lineLimit(2) }
+            } else {
+                conditions(row)
             }
         }
+        .textStyle(.supporting)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private func conditions(_ row: WatchToolResult.Row) -> some View {
@@ -134,9 +139,10 @@ struct WatchToolRows: View {
                 condition = condition.replacingOccurrences(of: "; \(clause)", with: "")
             }
         }
-        return condition.components(separatedBy: "; ").map { clause in
+        let separator = #/; (?=(?:after_seconds|repeat_seconds|progress_interval_ms|output_match|events|note):)/#
+        return condition.split(separator: separator).map { clause in
             let parts = clause.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2 else { return clause }
+            guard parts.count == 2 else { return String(clause) }
             let value = parts[1].trimmingCharacters(in: .whitespaces)
             if let seconds = Double(value), seconds.isFinite, seconds > 0, seconds < Double(Int.max) {
                 switch parts[0] {
@@ -150,7 +156,7 @@ struct WatchToolRows: View {
             case "output_match": return String(localized: "Output matches \(value)")
             case "events": return String(localized: "Events: \(value)")
             case "note": return value
-            default: return clause
+            default: return String(clause)
             }
         }
     }
