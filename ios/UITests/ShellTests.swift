@@ -35,16 +35,21 @@ final class ShellTests: EvenerUITestCase {
         launch("-demo", "-session", "long")
         let draft = "Check the retry budget before shipping"
         type(draft, into: "dock.field")
-        tap("conversation.actions")
-        XCTAssertFalse(first("conversation.needsYou.").exists)
-        tap("conversation.switchSession")
-        waitFor(first("conversation.needsYou.")).tap()
+        switchToFirstSession()
         waitFor("dock.field")
         XCTAssertNotEqual(element("dock.field").value as? String, draft)
+        switchToFirstSession()
+        waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+    }
+
+    private func switchToFirstSession() {
         tap("conversation.actions")
         tap("conversation.switchSession")
-        waitFor(first("conversation.recent.")).tap()
-        waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+        // The native submenu exposes its destination buttons inside cells,
+        // but strips their identifiers once it opens.
+        let destination = app.collectionViews.containing(.image, identifier: "arrow.left.arrow.right")
+            .firstMatch.cells.buttons.firstMatch
+        waitFor(destination).tap()
     }
 
     func testOpeningASessionAndSendingALine() {
