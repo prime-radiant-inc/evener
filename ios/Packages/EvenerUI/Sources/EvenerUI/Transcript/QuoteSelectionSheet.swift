@@ -93,10 +93,7 @@ private struct SelectableMessageText: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        let category = UIContentSizeCategory(context.environment.dynamicTypeSize)
-        let traits = UITraitCollection(preferredContentSizeCategory: category)
-        let base = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-        let font = base.withSize(base.pointSize * context.environment.readingTextScale)
+        let font = context.environment.readingBodyFont
         if view.font != font { view.font = font }
     }
 

@@ -48,9 +48,7 @@ struct ComposerTextView: UIViewRepresentable {
         coordinator.field = self
         coordinator.updating = true
         defer { coordinator.updating = false }
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
-        let base = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-        let font = base.withSize(base.pointSize * context.environment.readingTextScale)
+        let font = context.environment.readingBodyFont
         if view.font != font, view.markedTextRange == nil { view.font = font }
         view.enterToSend = enterToSend
         if view.isEditable != context.environment.isEnabled { view.isEditable = context.environment.isEnabled }
