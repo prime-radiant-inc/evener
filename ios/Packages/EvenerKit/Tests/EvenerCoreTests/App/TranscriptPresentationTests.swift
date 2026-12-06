@@ -412,7 +412,39 @@ struct TranscriptPresentationTests {
         "window1.\(String(repeating: "A", count: 43)):aW5jX2E"
     }
 
-    private func indexedSearchConversation(positioned: Bool = false, turnWindows: Bool = false) async throws
+    @Test func laterExtendsAStoppedSessionsSavedHistoryWithoutTheWindowFlag() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation(positioned: true, saved: true)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        let target = Kit.item("target", 2)
+        let newer = Kit.item("target", 7)
+        let boot = BootGeneration.daemonless
+        let pages = WireMethod.evenerThreadHistoryTurnsList.name
+        let reads = WireMethod.evenerThreadHistoryRead.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: target.transcriptKey, position: try #require(target.position)),
+                                    query: "entry 2")
+        wire.reply(await wire.next(pages), Kit.page([], bootGeneration: boot))
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name),
+                   ThreadHistoryItemsFetchResponse(items: [target],
+                    snapshot: SnapshotIdentity(incarnation: "inc_a", length: 100), bootGeneration: boot))
+        try await settled("the indexed message is open") { presentation.boardHitAnchor != nil }
+        try #require(presentation.locatedHistoryHasLater)
+        presentation.pageLocatedHistory(earlier: false)
+
+        let sent = await wire.sentBeforeProbe()
+        try #require(sent.contains { $0.method == reads })
+        let hints = try #require(await wire.next(reads))
+        #expect(try hints.params(as: ThreadReadParams.self).turnWindow?.turn == target.turnId)
+        wire.reply(hints, Kit.read([Kit.turn("target", 8, [target, newer])],
+                                   bootGeneration: boot, incarnation: turnWindowIncarnation))
+        let page = try #require(await wire.next(pages))
+        #expect(try page.params(as: ThreadTurnsListParams.self).before == newer.position)
+        wire.reply(page, Kit.page([Kit.turn("target", 3, [target])], bootGeneration: boot))
+        try await settled("the newer saved message is displayed") { presentation.blocks.contains { $0.position == newer.position } }
+        #expect(!presentation.locatedHistoryFailed)
+    }
+
+    private func indexedSearchConversation(positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false) async throws
         -> (BoardHarness, HubScope, SessionScopeHandle) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
@@ -426,6 +458,10 @@ struct TranscriptPresentationTests {
                             requestGeneration: params.requestGeneration, olderCursor: "page-0")
         read.thread.evener.capabilities.pageBefore = positioned
         read.thread.evener.capabilities.windowRead = turnWindows
+        if saved {
+            read.bootGeneration = BootGeneration.daemonless
+            read.servedFrom = ThreadWireValues.ServedFrom.savedIndex
+        }
         wire.reply(frame, read)
         try await settled("the latest history is arranged") { handle.scope.presentation.isReady }
         return (wire, hub, handle)

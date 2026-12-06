@@ -397,7 +397,7 @@ public final class TranscriptPresentation {
             // This wire key includes the owning turn. Older peers can still
             // return a full turn, which must independently verify the hit.
             let parts = hit.transcriptKey.split(separator: ":", omittingEmptySubsequences: false)
-            guard thread.model?.capabilities.windowRead == true, hit.position.entry != 0, parts.count >= 4,
+            guard canReadLocatedTurns, hit.position.entry != 0, parts.count >= 4,
                   parts[0] == "apptranscript-item-v1" || parts[0] == "apptranscript-item-v2" else { return nil }
             let turnId = parts.dropFirst().dropLast(2).joined(separator: ":")
             guard !turnId.isEmpty else { return nil }
@@ -475,6 +475,15 @@ public final class TranscriptPresentation {
 
     private enum LocatedHistoryError: Error { case unavailable }
 
+    private var canReadLocatedTurns: Bool {
+        guard let model = thread.model else { return false }
+        // A saved-index response comes from the hub, which serves turn
+        // windows even when it has no daemon capability to report.
+        return model.capabilities.windowRead
+            || (model.servingFacts?.servedFrom == ThreadWireValues.ServedFrom.savedIndex
+                && model.history?.bootGeneration == BootGeneration.daemonless)
+    }
+
     public func locatedHistoryRow(forKey key: String) -> TranscriptRow? {
         guard let locatedHistory else { return nil }
         return TranscriptRows.unrolled(transcript.rows(inLocatedHistory: locatedHistory.turns,
@@ -485,7 +494,7 @@ public final class TranscriptPresentation {
     private func loadLaterLocatedHistory(_ next: inout IndexedTranscriptWindow) async throws {
         guard let tail = next.tail.position else { throw LocatedHistoryError.unavailable }
         let route = thread.model?.imageSessionRoute
-        if thread.model?.capabilities.windowRead == true {
+        if canReadLocatedTurns {
             let since = ThreadTurnWindow(since: next.tail.turnId, limit: 2)
             let selectors = next.tailTurnIsComplete ? [since] : [ThreadTurnWindow(turn: next.tail.turnId), since]
             for selector in selectors {

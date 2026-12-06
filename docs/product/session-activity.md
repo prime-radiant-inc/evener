@@ -30,7 +30,8 @@ around that result with its surrounding messages, using the indexed message's
 position and verified body. Earlier and Later extend the visible history with
 adjacent messages at positions returned by the hub. Live restores the previous
 reading place and the conversation's live updates continue while reading
-history. When a position read is unavailable, the client pages older history
+history. The hub's saved index serves these pages for stopped sessions.
+When a position read is unavailable, the client pages older history
 without a depth limit and fetches the target's full body when served an outline.
 Leaving the conversation or cancelling stops the seek. If the indexed
 location no longer exists, Find opens with the original query and explains

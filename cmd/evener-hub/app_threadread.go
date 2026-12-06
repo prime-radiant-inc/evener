@@ -515,6 +515,8 @@ func pastEntryItemReadResponseOwned(
 			BootGeneration:    appwire.DaemonlessBootGeneration,
 		}, true, nil
 	}
+	// The hub's saved index serves bounded turn reads without a daemon.
+	thread.Evener.Capabilities.WindowRead = true
 	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
