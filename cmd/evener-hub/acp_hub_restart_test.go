@@ -10,6 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,11 +20,80 @@ import (
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
+
+func TestACPSpawnTimeoutEndsStalledHarness(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the detached worker")
+	}
+	e2ecap.RequireLoopbackBind(t)
+	e2ecap.RequireProcessInspect(t)
+	bin := filepath.Join(liveStackBinaries(t, repoRootForTestMain()), "evener")
+	home := t.TempDir()
+	state := filepath.Join(home, "state", "evener")
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hubExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The spawner builds the worker's environment from this process, so the
+	// fixture state root and the harness's hang mode must live here too.
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("TMPDIR", home)
+	t.Setenv("EVENER_OFFLINE", "1")
+	t.Setenv("EVENER_HUB_TOKEN", "token")
+	trace := filepath.Join(home, "stalled-trace")
+	t.Setenv("PROBE_TRACE", trace)
+	t.Setenv("PROBE_MODE", "hang")
+	profile := fmt.Sprintf("[[harness]]\nid='probe'\ncommand=%q\nargs=['-test.run=^TestHarnessProbePeer$','--','harness-probe-peer']\nenv=['PROBE_TRACE','PROBE_MODE']\n", hubExe)
+	if err := os.WriteFile(filepath.Join(state, "acp-harnesses.toml"), []byte(profile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.SpawnTimeout = 3 * time.Second
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: filepath.Join(state, "run"), HubToken: "token"}
+	if _, err := spawner.Spawn(t.Context(), hubcore.SpawnRequest{ACPHarness: "probe", StateDir: state, WorkingDir: home}); err == nil {
+		t.Fatal("stalled harness start succeeded")
+	}
+	var harness int
+	testwait.Until(t, "stalled harness to record its pid", func() bool {
+		data, err := os.ReadFile(trace)
+		if err != nil {
+			return false
+		}
+		fields := strings.Fields(string(data))
+		if len(fields) < 1 {
+			return false
+		}
+		harness, err = strconv.Atoi(fields[0])
+		return err == nil && harness > 0
+	})
+	t.Cleanup(func() {
+		if harness > 0 {
+			procgroup.Kill(harness)
+		}
+	})
+	// The failed spawn must not leave the stalled harness running in the
+	// workspace: the worker's own teardown ends its process group.
+	testwait.Until(t, "stalled harness to end with the failed spawn", func() bool {
+		proc, err := os.FindProcess(harness)
+		if err != nil {
+			return true
+		}
+		return proc.Signal(syscall.Signal(0)) != nil
+	})
+}
 
 func TestACPHubRestartReattachesOwner(t *testing.T) {
 	if testing.Short() {

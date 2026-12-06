@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"primeradiant.com/evener/agent"
@@ -648,7 +649,22 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	defer cancel()
 	entry, err = waitForRendezvousOrExit(waitCtx, runDir, cmd.Process.Pid, exited, WithStartedAfter(startedAt))
 	if err != nil {
-		_ = cmd.Process.Kill()
+		// Cancel the worker instead of killing it outright: its own teardown
+		// ends the harness process group and retires the vendor claim, which a
+		// forced kill skips — and an ACP worker still negotiating has not
+		// written that claim yet. A worker that does not answer cancellation
+		// gets the forced kill after the bounded grace.
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case exitErr := <-exited:
+			// The worker's own exit cause is the one account of how it answered
+			// the signal, so it joins the rendezvous failure the caller reads.
+			if exitErr != nil {
+				err = errors.Join(err, exitErr)
+			}
+		case <-time.After(spawnStopGrace):
+			_ = cmd.Process.Kill()
+		}
 		// Take the tail FIRST: it is the only account of this failure anyone
 		// gets. Then drop the file, because the session id that would have
 		// named it only ever arrives with the rendezvous entry this launch did
@@ -677,6 +693,12 @@ type waitConfig struct {
 // (10m), and bounds callers with no deadline of their own. A var so tests can
 // shrink it.
 var resumeRendezvousTimeout = 10 * time.Minute
+
+// spawnStopGrace bounds how long a worker that missed its rendezvous gets to
+// finish its own teardown after the hub cancels it: an ACP worker's teardown
+// ends the harness process group and retires its claim, and a worker that
+// answers cancellation needs well under its harness close limit to do so.
+const spawnStopGrace = 5 * time.Second
 
 // withRendezvousTimeout applies the production startup budget when it is
 // positive. A non-positive timeout leaves the caller's context as the only
