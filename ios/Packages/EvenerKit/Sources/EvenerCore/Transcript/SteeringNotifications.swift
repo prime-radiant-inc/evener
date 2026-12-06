@@ -683,7 +683,12 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
         if case .outputMatched(let job) = headline {
             notification.watchBody = .outputMatched(text: outputMatchText(attrs["trigger"] ?? ""), job: job)
         }
-        if prose.hasPrefix("Watch frame\n") {
+        let frameHeader = "Watch frame\n"
+        if prose.hasPrefix(frameHeader) {
+            let firstField = prose.dropFirst(frameHeader.count).prefix(while: { $0 != "\n" })
+            if notification.watchId == nil, firstField.hasPrefix("watch_id: ") {
+                notification.watchId = String(firstField.dropFirst("watch_id: ".count)).trimmed.nonEmpty
+            }
             notification.watchNote = watchFrameField(prose, prefix: "note: ", continuedWith: "  ")
             if let event = prose.range(of: "\nevent:\n") {
                 let details = String(prose[event.upperBound...])

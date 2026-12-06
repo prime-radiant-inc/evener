@@ -171,6 +171,7 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         let frame = notifications(parseSteeringNotifications("""
             <job-notification job_id="job_7" event="watch_send" trigger="output_match: PASS">
             Watch frame
+            watch_id: watch_parent_7
             trigger: output_match: PASS
             note: Check the deployment.
               Keep the logs.
@@ -184,6 +185,7 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
             </job-notification>
             """)).first
         #expect(frame?.watchBody == .outputMatched(text: "PASS", job: "job_7"))
+        #expect(frame?.watchId == "watch_parent_7")
         #expect(frame?.watchNote == "Check the deployment.\nKeep the logs.")
         #expect(frame?.message == "CI finished.\nAll checks passed.")
         #expect(frame?.excerpt == "test integration ... PASS")
