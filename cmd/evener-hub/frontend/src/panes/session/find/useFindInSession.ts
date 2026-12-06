@@ -795,7 +795,9 @@ export function useFindInSession({
         if (currentIndex < 0) {
           const newest = hits.at(-1);
           if (newest) {
-            unpinFindBody();
+            const body = swept.current.get(newest.itemId);
+            if (body !== undefined) pinFindBody(body);
+            else unpinFindBody();
             setState({ ...find, ...matchOf(newest), seek: null });
           }
           return;
