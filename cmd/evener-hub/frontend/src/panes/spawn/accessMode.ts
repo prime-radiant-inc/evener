@@ -84,3 +84,12 @@ export function mergeAccessModeSandbox(
   if (overrides.sandbox && overrides.sandbox.trim() !== "") return overrides;
   return { ...overrides, sandbox };
 }
+
+// A confinement a draft remembers that an installed (ACP) harness cannot
+// honor: a real sandbox choice, not the no-sandbox "off" and not a blank
+// value. The same rule the phone's heldConfinement applies.
+export function heldConfinement(sandbox: string | undefined): boolean {
+  if (typeof sandbox !== "string") return false;
+  const value = sandbox.trim().toLowerCase();
+  return value !== "" && value !== "off";
+}

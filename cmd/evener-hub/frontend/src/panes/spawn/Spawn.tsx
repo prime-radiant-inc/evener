@@ -110,6 +110,7 @@ import {
   accessModeDefaultLabel,
   accessModeDescription,
   accessModeForSandbox,
+  heldConfinement,
   mergeAccessModeSandbox,
 } from "./accessMode";
 import { MobileSettingRows } from "./MobileSettingRows";
@@ -2142,11 +2143,22 @@ function SpawnForm({
   // draft remembers from a native launch cannot be honored there. Dropping it
   // from the request would launch unrestricted without anyone choosing that,
   // so the choice stays visible and holds Start until the user clears it.
-  const acpConfinement = !nativeSettings && sandboxOverride !== undefined && sandboxOverride.toLowerCase() !== "off";
-
+  const acpConfinement = !nativeSettings && heldConfinement(sandboxOverride);
   // The row and the dialog name the same destination, and the access summary
   // and its note read the same resolution, so each is derived once.
   const cwdText = cwd === "" ? "Choose a folder" : cwd;
+  // The Access choice's default option releases a remembered confinement on
+  // an installed harness: the Advanced panel that owns the override is empty
+  // there, so this row is the only place the choice can be cleared, and it
+  // must clear both layers at once or the hold never releases.
+  function changeAccessMode(value: string): void {
+    setAccessMode(value);
+    if (!nativeSettings && value === "") {
+      const { sandbox: _advanced, ...rest } = advancedOverrides;
+      setAdvancedOverrides(rest);
+    }
+  }
+
   function changeWorkingDirectory(path: string): void {
     const outcome = carryPendingShare(draft, setCwd(path));
     if (outcome === "pending") {
@@ -2163,7 +2175,7 @@ function SpawnForm({
   // resolved effective access. Both stay derived once, read where the row and
   // the dialog agree.
   function accessRowValue(): string {
-    if (acpConfinement) return accessModeForSandbox(sandboxOverride ?? "")?.label ?? sandboxOverride;
+    if (acpConfinement) return accessModeForSandbox(sandboxOverride ?? "")?.label ?? sandboxOverride ?? "";
     if (resolveStatus === "ready") return effectiveAccess?.label ?? (effectiveSandbox || "inherited");
     if (resolveStatus === "error") return "Unresolved";
     return "Resolving…";
@@ -3209,7 +3221,7 @@ function SpawnForm({
             accessOptions={nativeSettings || acpConfinement ? accessOptions : []}
             effectiveAccessLabel={accessValue}
             advancedAccessOverride={advancedSandboxOverride}
-            onAccessChange={setAccessMode}
+            onAccessChange={changeAccessMode}
             pluginPreview={pluginPreview.state}
             pluginSelection={pluginSelection}
             pluginsSupported={pluginSelectionSupported}
@@ -3360,7 +3372,7 @@ function SpawnForm({
                 <Select
                   id="spawn-access"
                   value={accessMode}
-                  onChange={(e) => setAccessMode(e.target.value)}
+                  onChange={(e) => changeAccessMode(e.target.value)}
                   options={accessOptions}
                 />
               </FormRow>

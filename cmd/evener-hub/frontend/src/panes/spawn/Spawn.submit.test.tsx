@@ -152,6 +152,109 @@ test("a remembered access restriction holds Start on an ACP harness until cleare
   );
 });
 
+test("clearing the Access choice releases an Advanced-override confinement", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ advancedOverrides: { sandbox: "read-only" } });
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    // The host's schema must offer the sandbox field, or the native phase
+    // strips the remembered override before the harness ever switches.
+    f.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "sandbox",
+          wireField: "sandbox",
+          label: "Sandbox",
+          group: "sandbox",
+          kind: "select",
+          perLaunch: true,
+          choices: ["", "off", "read-only", "workspace-write", "restricted"].map((value) => ({
+            value,
+            label: value,
+          })),
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  expect(draft.fields.getState().harness).toBe(acp.id);
+  // The remembered Advanced choice stays visible and holds Start.
+  expect(screen.getByTestId("spawn-effective-access").getAttribute("hidden")).toBeNull();
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(toastKinds()).toContain("error"));
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  // The default option is the way out: it clears the Access choice and the
+  // Advanced override together, since the ACP panel cannot reach the latter.
+  await user.click(accessRowTrigger());
+  await user.selectOptions(screen.getByLabelText("Access mode"), "");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+  expect(draft.fields.getState().advancedOverrides.sandbox).toBeUndefined();
+});
+
+test("a whitespace-only sandbox override holds nothing on an ACP harness", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ advancedOverrides: { sandbox: "   " } });
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "sandbox",
+          wireField: "sandbox",
+          label: "Sandbox",
+          group: "sandbox",
+          kind: "select",
+          perLaunch: true,
+          choices: ["", "off", "read-only", "workspace-write", "restricted"].map((value) => ({
+            value,
+            label: value,
+          })),
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await fillPrompt(user, "review");
+  // A blank override is no confinement: nothing is held, nothing shows.
+  expect(screen.getByTestId("spawn-effective-access").getAttribute("hidden")).not.toBeNull();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
 test("a staged file starts on a target that accepts it and rides thread/start", async () => {
   const fake = readyClient();
   renderSpawn(fake);
