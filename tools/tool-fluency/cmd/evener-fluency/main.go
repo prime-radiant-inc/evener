@@ -194,6 +194,7 @@ func catalogTools(reg *registry.Registry, modelRef string) ([]catalogTool, error
 	sess, err := runnerNewSession(client, profile, execenv.NewLocalExecutionEnvironment(tmp), agent.SessionConfig{
 		StateDir:       filepath.Join(tmp, "state"),
 		NonInteractive: true,
+		DisableMemory:  true,
 	})
 	if err != nil {
 		return nil, err
@@ -356,7 +357,11 @@ type runConfig struct {
 	// than leaving the default in place, so a person-backed probe's own default
 	// (restricted) cannot override a deliberate choice.
 	sandboxExplicit    bool
-	inheritOperatorEnv bool // --inherit-operator-env: debugging escape hatch, restores the operator's real skills and plugins (#3227)
+	inheritOperatorEnv bool // --inherit-operator-env: debugging escape hatch, restores the operator's real skills, plugins, and memory (#3227, #8377)
+	// omitDisableMemory records that the resolved evener binary predates
+	// --disable-memory (and therefore predates native memory, #3730), so
+	// cliProbeArgs omits the flag instead of failing flag parsing.
+	omitDisableMemory bool
 }
 
 // holdsResults reports whether dir exists with anything in it. A run reuses
@@ -418,43 +423,58 @@ func defineRunFlags(fs *flag.FlagSet, cfg *runConfig, systemPromptAppend *cmduti
 	// the whole host.
 	fs.StringVar(&cfg.sandbox, "sandbox", defaultSandboxMode, "sandbox `mode`: workspace-write (default), off, read-only, or restricted; person-backed probes default to restricted because the task manifest carries the person's brief, so their reads stay inside the probe's work tree (a named mode wins; applies to both harnesses; off lets probes write anywhere the operator can)")
 	fs.StringVar(&cfg.sandboxNet, "sandbox-net", "on", "sandbox network egress `on|off` (default on; only applies with a non-off --sandbox mode)")
-	fs.BoolVar(&cfg.inheritOperatorEnv, "inherit-operator-env", false, "debugging only: restore the operator's real skills and plugins instead of running hermetic (#3227)")
+	fs.BoolVar(&cfg.inheritOperatorEnv, "inherit-operator-env", false, "debugging only: restore the operator's real skills, plugins, and memory instead of running hermetic (#3227, #8377)")
 }
 
-// enabledPluginsFlagLine matches the flag's own definition line in evener's
-// --help output, not a mention of it in another flag's description.
-var enabledPluginsFlagLine = regexp.MustCompile(`(?m)^\s+--enabled-plugins(\s|$)`)
+// enabledPluginsFlagLine and disableMemoryFlagLine match each flag's own
+// definition line in evener's --help output, not a mention in another flag's
+// description.
+var (
+	enabledPluginsFlagLine = regexp.MustCompile(`(?m)^\s+--enabled-plugins(\s|$)`)
+	disableMemoryFlagLine  = regexp.MustCompile(`(?m)^\s+--disable-memory(\s|$)`)
+)
 
-// evenerHelpListsEnabledPlugins reports whether the evener at bin accepts
-// --enabled-plugins, which a hermetic CLI run needs to hide the operator's
-// plugins (#3227). Evener gained the flag on 2026-08-25, so a matrix version
-// older than that lacks it. A --help that fails or times out proves nothing
-// either way, so it is an error.
-func evenerHelpListsEnabledPlugins(bin string) (bool, error) {
+type hermeticFlags struct {
+	enabledPlugins bool
+	disableMemory  bool
+}
+
+// evenerHelpFlags probes bin --help once for the flags a hermetic CLI run uses:
+//   - --enabled-plugins (added 2026-08-25, #3227): required to hide operator plugins.
+//   - --disable-memory (added 2026-10-04 alongside native memory, #3730): passed
+//     so probes neither inherit nor mutate the operator's personal memory wiki
+//     under XDG_STATE_HOME (#8377); a binary lacking it has no native memory.
+//
+// A --help that fails or times out proves nothing either way, so it is an error.
+func evenerHelpFlags(bin string) (hermeticFlags, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "--help").CombinedOutput()
 	if err != nil {
-		return false, fmt.Errorf("run %s --help: %w", bin, err)
+		return hermeticFlags{}, fmt.Errorf("run %s --help: %w", bin, err)
 	}
-	return enabledPluginsFlagLine.Match(out), nil
+	return hermeticFlags{
+		enabledPlugins: enabledPluginsFlagLine.Match(out),
+		disableMemory:  disableMemoryFlagLine.Match(out),
+	}, nil
 }
 
-// evenerSupportsEnabledPlugins is evenerHelpListsEnabledPlugins behind a seam:
-// the tests' fake evener scripts print one line for every invocation.
-var evenerSupportsEnabledPlugins = evenerHelpListsEnabledPlugins
+// evenerHermeticFlags is evenerHelpFlags behind a single seam: tests' fake
+// evener scripts print one line for every invocation.
+var evenerHermeticFlags = evenerHelpFlags
 
 // requireHermeticEvener refuses an evener that cannot run hermetic, and names
-// the way to run it anyway.
-func requireHermeticEvener(bin string) error {
-	ok, err := evenerSupportsEnabledPlugins(bin)
+// the way to run it anyway. It returns the binary's supported hermetic flags
+// from that single --help probe.
+func requireHermeticEvener(bin string) (hermeticFlags, error) {
+	flags, err := evenerHermeticFlags(bin)
 	if err != nil {
-		return err
+		return hermeticFlags{}, err
 	}
-	if !ok {
-		return fmt.Errorf("%s predates --enabled-plugins, so a hermetic run cannot hide the operator's plugins from it; pass --inherit-operator-env to run it with them", bin)
+	if !flags.enabledPlugins {
+		return hermeticFlags{}, fmt.Errorf("%s predates --enabled-plugins, so a hermetic run cannot hide the operator's plugins from it; pass --inherit-operator-env to run it with them", bin)
 	}
-	return nil
+	return flags, nil
 }
 
 func runSuiteWithConfig(cfg runConfig) error {
@@ -496,9 +516,11 @@ func runSuiteWithConfig(cfg runConfig) error {
 		cfg.evenerBin = bin
 	}
 	if cfg.harness == "cli" && !cfg.inheritOperatorEnv {
-		if err := requireHermeticEvener(cfg.evenerBin); err != nil {
+		flags, err := requireHermeticEvener(cfg.evenerBin)
+		if err != nil {
 			return err
 		}
+		cfg.omitDisableMemory = !flags.disableMemory
 	}
 	probes, err := loadProbes(cfg.probesDir, cfg.probeFilter)
 	if err != nil {
@@ -1137,6 +1159,9 @@ func cliProbeArgs(cfg runConfig, probe probeFile, res probeResult) ([]string, er
 	// behavior for debugging by omitting the flag entirely.
 	if !cfg.inheritOperatorEnv {
 		args = append(args, "--enabled-plugins", "")
+		if !cfg.omitDisableMemory {
+			args = append(args, "--disable-memory")
+		}
 	}
 	args = append(args,
 		"--dir", res.WorkDir,
@@ -1360,6 +1385,7 @@ func buildLiveSessionConfig(cfg runConfig, stateDir string) agent.SessionConfig 
 		SystemPromptAppend:    cfg.systemPromptAppend,
 		NonInteractive:        true,
 		ContextStrategy:       "compact",
+		DisableMemory:         !cfg.inheritOperatorEnv,
 	}
 }
 
