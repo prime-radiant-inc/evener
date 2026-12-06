@@ -444,6 +444,26 @@ test("submitting a committed pill sends the mention text and no file mention met
   expect(textItem?.mentions ?? []).toEqual([]);
 });
 
+test("a stored file mention draft restores as a pill after a remount", async () => {
+  const ref = "ref_file_pill_restore";
+  const text = "see @docs/a.md later";
+  writeComposerDraft(ref, {
+    text,
+    skillNames: [],
+    mentions: [{ kind: "file", name: "@docs/a.md", offset: 4 }],
+  });
+  installCanvasStubs();
+  await mountComposerWithHandle(ref, {});
+  const editor = textarea();
+  expect(within(editor).getAllByTestId("composer-file-chip")).toHaveLength(1);
+  expect(editor.textContent).toBe(text);
+  expect(readComposerDraft(ref)).toEqual({
+    text,
+    skillNames: [],
+    mentions: [{ kind: "file", name: "@docs/a.md", offset: 4 }],
+  });
+});
+
 test("accepting completion with caret inside @src/ma|in.go replaces the full reference cleanly", async () => {
   const user = userEvent.setup();
   const ref = "ref_file_mid_caret";
