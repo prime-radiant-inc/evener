@@ -15,6 +15,7 @@ public struct RecordedJob: Sendable {
     public let id: String
     public let title: String
     public let description: String?
+    public let assignment: String?
     public let type: String?
     public let state: JobOutcome?
     public let phase: String?
@@ -24,12 +25,18 @@ public struct RecordedJob: Sendable {
         guard let id = (row["id"] ?? row["job_id"])?.stringValue?.nonEmpty else { return nil }
         self.id = id
         type = row["type"]?.stringValue?.nonEmpty
-        let description = row["description"]?.stringValue?.nonEmpty ?? row["task"]?.stringValue?.nonEmpty
+        let details = row["description"]?.stringValue?.nonEmpty ?? row["task"]?.stringValue?.nonEmpty
+        assignment = type == "delegate" ? row["task"]?.stringValue?.nonEmpty ?? details : nil
+        let description = if type == "delegate", let details {
+            Self.delegateSummary(details)
+        } else { details }
         let title = row["name"]?.stringValue?.nonEmpty ?? description ?? id
         self.title = title
         self.description = description == title ? nil : description
-        state = row["status"]?.stringValue?.nonEmpty.map { JobOutcome(status: $0, reason: row["reason"]?.stringValue) }
-        phase = row["phase"]?.stringValue?.nonEmpty
+        let status = row["status"]?.stringValue?.trimmed.nonEmpty
+        state = status.map { JobOutcome(status: $0, reason: row["reason"]?.stringValue) }
+        let phase = row["phase"]?.stringValue?.trimmed.nonEmpty
+        self.phase = phase.flatMap { Self.normalizedState($0) == status.map(Self.normalizedState) ? nil : $0 }
         if let agent = resolver.jobAgent(row) {
             destination = .agent(agent)
         } else if type == "shell" {
@@ -37,6 +44,16 @@ public struct RecordedJob: Sendable {
         } else {
             destination = nil
         }
+    }
+
+    private static func delegateSummary(_ text: String) -> String? {
+        let summary = firstLine(text)
+        let preview = summary.prefix(180)
+        return (preview.endIndex == summary.endIndex ? summary : String(preview) + "…").nonEmpty
+    }
+
+    private static func normalizedState(_ text: String) -> String {
+        toolNameWords(text.lowercased()).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     private static func logDestination(id: String, row: JSONValue, ref: String) -> Destination? {

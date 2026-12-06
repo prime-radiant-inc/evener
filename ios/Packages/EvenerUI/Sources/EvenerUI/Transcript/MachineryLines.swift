@@ -87,7 +87,8 @@ struct StepLine: View, Equatable {
                     Button {
                         Task { await app.router.open(destination, from: scope) }
                     } label: {
-                        RecordedJobRow(job: job, showsChevron: true)
+                        RecordedJobRow(job: job, isAction: true)
+                            .textSelection(.disabled)
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint(Text("Opens the job log"))

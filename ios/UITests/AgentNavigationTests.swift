@@ -77,7 +77,8 @@ final class AgentNavigationTests: EvenerUITestCase {
             let rows = agents.allElementsBoundByIndex
             return rows[0].frame.minY < shell.frame.minY && shell.frame.minY < rows[1].frame.minY
         }
-        shell.tap()
+        // The whole row is an action, including the space beyond a short title.
+        shell.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertEqual(waitFor("jobLog.command").label, "go vet ./...")
         tap("BackButton")
         waitFor(shell)

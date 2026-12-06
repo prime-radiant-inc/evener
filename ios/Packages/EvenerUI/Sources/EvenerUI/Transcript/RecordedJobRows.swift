@@ -22,13 +22,24 @@ struct RecordedJobRows: View {
                     Button {
                         Task { await app.router.open(destination, from: scope) }
                     } label: {
-                        RecordedJobRow(job: job, showsChevron: true, showsIdentity: showsIdentity)
+                        RecordedJobRow(job: job, isAction: true, showsIdentity: showsIdentity)
+                            .textSelection(.disabled)
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint(hint(to: destination))
                     .accessibilityIdentifier(identifier(job, to: destination))
                 } else {
-                    RecordedJobRow(job: job, showsChevron: false, showsIdentity: showsIdentity)
+                    RecordedJobRow(job: job, isAction: false, showsIdentity: showsIdentity)
+                }
+                if showEvidence == nil, let assignment = job.assignment,
+                   assignment != job.description, assignment != job.title {
+                    DisclosureGroup("Recorded assignment") {
+                        Text(verbatim: assignment)
+                            .textStyle(.supporting)
+                            .textSelection(.enabled)
+                    }
+                    .textStyle(.caption)
+                    .accessibilityIdentifier("evidence.job.assignment.\(job.id)")
                 }
             }
             if visible.count < list.jobs.count {
@@ -76,7 +87,7 @@ struct RecordedJobRows: View {
 
 struct RecordedJobRow: View {
     let job: RecordedJob
-    let showsChevron: Bool
+    let isAction: Bool
     var showsIdentity = false
 
     var body: some View {
@@ -87,7 +98,8 @@ struct RecordedJobRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: job.title)
                     .textStyle(.rowTitle)
-                    .foregroundStyle(showsChevron ? Theme.accentInk : Theme.ink)
+                    .foregroundStyle(isAction ? Theme.accentInk : Theme.ink)
+                    .lineLimit(2)
                 if showsIdentity { Text(verbatim: job.id).textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
                 if let state = job.state {
                     status(state).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
@@ -96,17 +108,13 @@ struct RecordedJobRow: View {
                     Text(verbatim: toolNameWords(phase)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
                 }
                 if let description = job.description {
-                    Text(verbatim: description).textStyle(.supporting)
+                    Text(verbatim: description).textStyle(.supporting).lineLimit(2)
                 }
             }
             Spacer(minLength: 0)
-            if showsChevron {
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.inkTertiary)
-                    .accessibilityHidden(true)
-            }
         }
-        .frame(minHeight: Metrics.minimumTarget, alignment: .leading)
-        .contentShape(Rectangle())
+        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+        .contentShape(.interaction, Rectangle())
     }
 
     private func status(_ state: JobOutcome) -> Text {

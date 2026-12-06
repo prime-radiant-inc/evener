@@ -3,6 +3,27 @@ import AppWireTypes
 import Testing
 
 struct RecordedJobsTests {
+    @Test func aDelegateListSummarizesItsAssignmentWithoutChangingTheRecordedText() throws {
+        let resolver = InlineAgentResolver(ref: "lab:parent", model: nil)
+        let introduction = "Inspect the recorded recovery path."
+        let assignment = introduction + "\n\n" + String(repeating: "fixture ", count: 400)
+        var item = makeItem("list", "commandExecution") { $0.toolName = "job_list" }
+        item.raw = [
+            "items": [
+                ["id": "dlg_a", "type": "delegate", "name": "reviewer", "description": "", "task": .string(assignment),
+                 "status": "idle", "phase": " IDLE ", "transcript_ref": "local:a"],
+                ["id": "dlg_b", "type": "delegate", "name": "reviewer", "status": "running", "phase": "finalizing",
+                 "transcript_ref": "local:b"],
+            ],
+        ]
+        let jobs = try #require(resolver.recordedJobList(for: item)).jobs
+        #expect(jobs[0].description == introduction)
+        #expect(jobs[0].assignment == assignment)
+        #expect(jobs[0].phase == nil)
+        #expect(jobs[1].phase == "finalizing")
+        #expect(jobs[0].destination != jobs[1].destination)
+    }
+
     @Test func aMixedListPreservesSnapshotOrderAndOwnerQualifiedDestinations() throws {
         let resolver = InlineAgentResolver(ref: "lab:parent", model: nil)
         let rows: [JSONValue] = [
