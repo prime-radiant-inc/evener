@@ -469,7 +469,7 @@ public final class TranscriptPresentation {
         if thread.model?.capabilities.windowRead == true {
             let complete = next.tailTurnIsComplete
             let request = complete ? ThreadTurnWindow(since: next.tail.turnId, limit: 2) : ThreadTurnWindow(turn: next.tail.turnId)
-            if let page = try? await thread.indexedHistoryTurns(request), page.window != nil {
+            if let page = try? await thread.indexedHistoryTurns(request) {
                 // A turn-addressed read supplies real boundaries. Read back
                 // from those positions to prove the continuation has no gap.
                 let candidates = page.thread.turns.flatMap(\.items).compactMap(\.position)

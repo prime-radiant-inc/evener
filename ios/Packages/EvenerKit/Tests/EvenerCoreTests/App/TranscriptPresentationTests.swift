@@ -355,7 +355,37 @@ struct TranscriptPresentationTests {
         #expect(presentation.showingLocatedHistory)
     }
 
-    private func indexedSearchConversation(positioned: Bool = false) async throws -> (BoardHarness, HubScope, SessionScopeHandle) {
+    @Test func followingHistoryUsesTurnHintsOnlyToReadAnOverlappingItemPage() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation(positioned: true, turnWindows: true)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        let target = Kit.item("target", 2)
+        let next = Kit.item("following", 7)
+        let boundary = Kit.item("following", 10)
+        let position = try #require(target.position)
+        let pages = WireMethod.evenerThreadHistoryTurnsList.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: target.transcriptKey, position: position), query: "entry 2")
+        wire.reply(await wire.next(pages), Kit.page([Kit.turn("target", 3, [target])]))
+        try await settled("the historical reader is ready") { presentation.boardHitAnchor != nil }
+        presentation.pageLocatedHistory(earlier: false)
+        for _ in 0..<4 { wire.fail(await wire.next(pages)) }
+
+        let hints = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        #expect(try hints.params(as: ThreadReadParams.self).turnWindow?.since == target.turnId)
+        let response = Kit.read([Kit.turn("following", 11, [next, boundary])])
+        #expect(response.window == nil)
+        wire.reply(hints, response)
+
+        let following = try #require(await wire.next(pages))
+        #expect(try following.params(as: ThreadTurnsListParams.self).before == boundary.position)
+        #expect(!presentation.blocks.contains { $0.position == next.position })
+        wire.reply(following, Kit.page([Kit.turn("target", 3, [target]), Kit.turn("following", 11, [next])]))
+        try await settled("the overlapping page extends the reader") { presentation.blocks.contains { $0.position == next.position } }
+        #expect(!presentation.blocks.contains { $0.position == boundary.position })
+    }
+
+    private func indexedSearchConversation(positioned: Bool = false, turnWindows: Bool = false) async throws
+        -> (BoardHarness, HubScope, SessionScopeHandle) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
         let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
@@ -367,6 +397,7 @@ struct TranscriptPresentationTests {
         var read = Kit.read([Kit.turn("latest", 31, [Kit.item("latest", 30)])],
                             requestGeneration: params.requestGeneration, olderCursor: "page-0")
         read.thread.evener.capabilities.pageBefore = positioned
+        read.thread.evener.capabilities.windowRead = turnWindows
         wire.reply(frame, read)
         try await settled("the latest history is arranged") { handle.scope.presentation.isReady }
         return (wire, hub, handle)
