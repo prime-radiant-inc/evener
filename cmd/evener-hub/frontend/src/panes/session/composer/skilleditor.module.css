@@ -24,7 +24,12 @@
   pointer-events: none;
 }
 
-.skill {
+/* A composer chip: a skill/command/file atom (class from its node view) or an
+ * inline attachment marker ("[image 1]", "[file 2]" — attribute from the
+ * stagedAnchor/stagedImage mark) renders as one capsule token, so an upload
+ * reference reads as a reference instead of prose. */
+.skill,
+.editor [data-attachment-marker] {
   display: inline;
   padding: 0 var(--space-1);
   border: 1px solid var(--edge);

@@ -153,6 +153,11 @@ except where a line says so itself.
   composition, or an attachment-batch restore puts the mention back as
   ordinary text. Submitting sends the mention text with no file mention
   metadata.
+- Staged and adopted attachment markers ("[image 1]", "[file 2]") render as
+  the same chip capsule slash-command and @file atoms get. The mark, not the
+  spelling, decides: an identical typed literal beside a marked occurrence
+  stays prose, and the chip is presentation only — serialized text, wire input
+  and marker provenance are unchanged.
 - Backspace/Delete remove an atom in one step. Undo/redo restore its kind and
   canonical name. IME composition refuses completion without dismissing the menu.
 - Command atoms submit `{type: "command", name}` with empty arguments, while
