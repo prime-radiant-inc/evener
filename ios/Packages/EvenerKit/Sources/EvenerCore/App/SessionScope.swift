@@ -56,6 +56,9 @@ public final class SessionScope {
     public let questions: QuestionStore
     /// Allow and Deny for the session's pending approvals.
     public let approvals: ApprovalStore
+    /// The harness permission choices the session waits on, answered with
+    /// the options the harness offered.
+    public let acpPermissions: AcpPermissionStore
     /// The agent's plan. Nil until the thread has been read, and replaced
     /// when the session comes back under another thread. Call `start()` on
     /// it while the list is on screen.
@@ -95,6 +98,7 @@ public final class SessionScope {
         self.composer = composer
         questions = QuestionStore(source: thread) { [composer] text in try composer.sendText(text) }
         approvals = ApprovalStore(ref: ref, source: thread, transport: context.mutations.transport)
+        acpPermissions = AcpPermissionStore(ref: ref, source: thread, transport: context.mutations.transport)
         transcript = SessionTranscript(
             thread: thread, pendingInputs: { [composer] in composer.pendingInputs },
             persistence: context.persistence, readingKey: "reading.\(hubID).\(ref)")
@@ -111,6 +115,9 @@ public final class SessionScope {
     }
 
     public var queueReadIssue: SavedWorkReadIssue? { context.mutations.store.readIssue }
+
+    /// Whether the hub connection is ready now.
+    public var hubConnected: Bool { context.session.isConnectionReady }
 
     public func retrySavedWork() {
         composer.retryRead()
@@ -269,6 +276,8 @@ public final class SessionScope {
             _ = questions.batches
             _ = approvals.inFlight
             _ = approvals.refreshing
+            _ = acpPermissions.inFlight
+            _ = acpPermissions.refreshing
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, !self.closed else { return }
@@ -292,7 +301,8 @@ public final class SessionScope {
         }
         if madeNotes { notes.sync() }
         visit?.conversationLoaded(lastTurnEndedAt: model.lastTurnEndedAt)
-        let next = Self.attention(model, questions: questions, approvals: approvals)
+        let next = Self.attention(
+            model, questions: questions, approvals: approvals, acpPermissions: acpPermissions)
         if next != attention { attention = next }
     }
 
@@ -316,11 +326,11 @@ public final class SessionScope {
     }
 
     private static func attention(
-        _ model: ThreadModel, questions: QuestionStore, approvals: ApprovalStore
+        _ model: ThreadModel, questions: QuestionStore, approvals: ApprovalStore, acpPermissions: AcpPermissionStore
     ) -> SessionAttention {
         if model.runningTurnId == nil, model.turns.last?.error != nil { return .failed }
         if !questions.questions.isEmpty || !questions.missingBodies.isEmpty { return .question }
-        if !approvals.pending.isEmpty { return .approval }
+        if !approvals.pending.isEmpty || !acpPermissions.pending.isEmpty { return .approval }
         if model.waitingForReply { return .awaitingAnswer }
         return .nothing
     }
@@ -402,6 +412,7 @@ public final class SessionScope {
         leftFront()
         context.mutations.detach(ref)
         approvals.dispose()
+        acpPermissions.dispose()
         tasks?.dispose()
         for store in jobOutputs.values { store.close() }
         jobOutputs.removeAll()

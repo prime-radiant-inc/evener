@@ -217,6 +217,27 @@ struct MutationRuntimeTests {
         #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [record.clientMutationId])
     }
 
+    @Test func aWaitingMessageNeverResumesASavedForeignHarnessButStillResumesANativeSession() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts { historyRead(resumeRequired: true, harness: "codex") }
+        // A recovery send parked before the harness identity was known.
+        let record = try runtime.submit(
+            .resumeAndSend, to: testTarget, input: text("parked draft"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        await runtime.settle([testTarget.ref])
+        #expect(connection.calls(to: .threadResume).isEmpty)
+        #expect(connection.calls(to: .turnStart).isEmpty)
+        #expect(runtime.store.outbox(record.clientMutationId)?.state == .submitting)
+        #expect(!runtime.isOpen(testTarget.ref))
+
+        // The same waiting message resumes a native session on its own.
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(resumeRequired: true) }
+        connection.on(.threadResume) { _ in ThreadResumeResponse(thread: historyRead().thread) }
+        await runtime.settle([testTarget.ref])
+        #expect(try connection.params(of: .threadResume) == [ThreadResumeParams(ref: testTarget.ref)])
+        #expect(await settled { runtime.store.outbox(record.clientMutationId) == nil })
+        #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [record.clientMutationId])
+    }
+
     @Test func aReconnectClosesEveryTargetUntilItsNextRead() async throws {
         let runtime = try makeRuntime()
         answerReadsAndStarts()

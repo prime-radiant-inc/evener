@@ -328,7 +328,10 @@ public final class MutationRuntime {
             if resumeRequired {
                 let parentOwnsRecovery = !read.thread.evener.mutationStateAuthoritative && !notLoaded
                     && !read.thread.evener.parentRef.isEmpty
-                if !parentOwnsRecovery {
+                // A foreign harness is resumed only by the person's own
+                // Resume action; a waiting message never resumes it
+                // (nativeMutationRuntime's needsHarnessReconnect fence).
+                if !parentOwnsRecovery, !isForeignHarness(read.thread.evener.harness) {
                     await resume(recoverySend)
                 }
                 return

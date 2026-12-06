@@ -36,7 +36,10 @@ extension SessionScope {
     public func submitComposer() async throws -> SessionCommand? {
         let draft = composer.draft
         let words = draft.text.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard draft.selections.isEmpty, draft.attachments.isEmpty,
+        // A live foreign harness takes slash-prefixed text as its own prompt;
+        // Evener session commands belong to native sessions.
+        guard thread.model?.hasForeignHarness != true,
+              draft.selections.isEmpty, draft.attachments.isEmpty,
               draft.text.first == "/", let first = words.first,
               let action = first == "/effort" ? .effort : SessionCommand(rawValue: String(first.dropFirst())),
               words.count == 1 || [.model, .effort, .goal].contains(action) else {
@@ -141,6 +144,17 @@ extension SessionScope {
     public func compact() async throws {
         guard supports(.compact) else { throw ComposerSubmitError.unavailable }
         _ = try await context.session.call(.threadCompactStart, ThreadCompactStartParams(ref: ref))
+        thread.requestRead()
+    }
+
+    /// Resumes a saved foreign harness: the person's own explicit Resume,
+    /// never part of a send. The draft stays unsent; Send takes messages
+    /// again once the resumed read clears the reconnect fence.
+    public func resumeHarness() async throws {
+        guard context.session.isConnected, let model = thread.model, model.needsHarnessReconnect else {
+            throw ComposerSubmitError.unavailable
+        }
+        _ = try await context.session.call(.threadResume, ThreadResumeParams(ref: ref))
         thread.requestRead()
     }
 

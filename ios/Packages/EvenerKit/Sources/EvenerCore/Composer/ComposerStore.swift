@@ -353,6 +353,9 @@ public final class ComposerStore {
     public var pendingInputs: [PendingInput] { runtime.pendingInputs(for: ref) }
     private var recovery: SendQueueRecovery {
         guard let thread = source.thread, thread.resumeRequired else { return .none }
+        // A saved foreign harness waits for the person's own Resume; Send
+        // never resumes it (the phone's needsHarnessReconnect fence).
+        if thread.needsHarnessReconnect { return .blocked }
         return thread.retainedByParent ? .blocked : .sendResumes
     }
     /// Messages a Stop held before they left the phone.

@@ -262,6 +262,23 @@ struct ComposerStoreTests {
         #expect(connection.calls(to: .threadResume).count == 1)
     }
 
+    @Test func aSavedForeignHarnessBlocksSendWhileANativeSessionSendsAndResumes() throws {
+        source.thread = threadModel(status: ThreadStatusValue.idle, resumeRequired: true)
+        let (composer, _) = try makeComposer()
+        try composer.setText("parked draft")
+        // A saved foreign harness waits for the person's own Resume; Send
+        // never resumes it (the phone's needsHarnessReconnect fence).
+        source.thread?.harness = "codex"
+        #expect(composer.actions.sendDecision == SendQueueDecision(.none, .recoveryFenced))
+        #expect(!composer.actions.send.isAvailable)
+        #expect(throws: ComposerSubmitError.unavailable) { try composer.send() }
+        #expect(composer.draft.text == "parked draft")
+        // A native session keeps its send-and-resume.
+        source.thread?.harness = ""
+        #expect(composer.actions.sendDecision == SendQueueDecision(.send, .recoverySend))
+        #expect(composer.actions.send.isAvailable)
+    }
+
     @Test func aShutDownSessionsFirstMessageIsTheTurnStartThatResumesIt() throws {
         var closed = threadModel(status: ThreadStatusValue.closed)
         closed.capabilities.send = true

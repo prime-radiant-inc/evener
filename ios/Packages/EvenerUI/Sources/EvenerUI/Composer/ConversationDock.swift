@@ -31,8 +31,9 @@ struct ConversationDock: View {
 
     var body: some View {
         let hasApproval = !scope.approvals.pending.isEmpty
+        let hasAcpPermission = !scope.acpPermissions.pending.isEmpty
         let hasQuestion = !scope.questions.batches.isEmpty
-        let deciding = hasApproval || hasQuestion
+        let deciding = hasApproval || hasAcpPermission || hasQuestion
         GlassEffectContainer(spacing: Self.gap) {
             VStack(alignment: .leading, spacing: Self.gap) {
                 // Everything above the composer scrolls as one once it is
@@ -49,6 +50,7 @@ struct ConversationDock: View {
                         ChatFailureStatus(scope: scope)
                         WaitingMessages(scope: scope)
                         ApprovalDock(scope: scope)
+                        AcpPermissionDock(scope: scope)
                         QuestionDock(scope: scope)
                         if resolved > 0 {
                             NextSession(scope: scope)
@@ -69,6 +71,7 @@ struct ConversationDock: View {
                     if deciding {
                         VStack(alignment: .trailing, spacing: Self.gap) {
                             ApprovalDockActions(scope: scope, decided: { resolved += 1 })
+                            AcpPermissionDockActions(scope: scope, decided: { resolved += 1 })
                             QuestionDockActions(scope: scope, answered: { resolved += 1 })
                         }
                         .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
@@ -77,6 +80,7 @@ struct ConversationDock: View {
                     }
                     // The composer keeps its whole height whatever is above
                     // it.
+                    HarnessReconnectBar(scope: scope)
                     ComposerBar(scope: scope)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -120,7 +124,8 @@ struct ConversationDock: View {
     /// landscape, has no height for those lines: there the decisions sit
     /// beside the composer and the lines come back with the room.
     private var essentialHeight: CGFloat {
-        let deciding = !scope.approvals.pending.isEmpty || !scope.questions.batches.isEmpty
+        let deciding = !scope.approvals.pending.isEmpty || !scope.acpPermissions.pending.isEmpty
+            || !scope.questions.batches.isEmpty
         let lines = deciding && verticalSizeClass != .compact ? leastScrollHeight : 0
         return essentialsHeight + lines + Self.topInset + Self.bottomInset
     }

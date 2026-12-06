@@ -551,6 +551,10 @@ private struct ComposerNotice: View {
 
     private var kind: ComposerNoticeKind? {
         if let problem { return .problem(problem) }
+        // A saved foreign harness waits for the person's own Resume; the
+        // reconnect bar in the composer's place says so, and this line never
+        // calls the wait a recovery.
+        if scope.thread.model?.needsHarnessReconnect == true { return nil }
         let composer = scope.composer
         if let delivery = composer.earlierCopyDelivery { return .earlierCopy(delivery) }
         if scope.thread.model == nil {

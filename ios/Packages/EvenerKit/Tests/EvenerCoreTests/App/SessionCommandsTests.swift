@@ -68,6 +68,84 @@ struct SessionCommandsTests {
         await wire.close()
     }
 
+    @Test func slashPrefixedTextGoesToALiveForeignHarnessAsAPlainPrompt() async throws {
+        let ref = "builder:session"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.evener.harness = "codex"
+        history.thread.evener.pendingAcpPermissions = [
+            ACPPermission(requestId: "req-1", title: "Run the build?", options: [
+                ACPPermissionOption(optionId: "allow_once", name: "Allow once", kind: "allow_once"),
+            ])
+        ]
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self),
+        ])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        let scope = handle.scope
+        try await settled("the harness identity loads") { scope.thread.model?.hasForeignHarness == true }
+        // The harness's own permission choice is on offer beside the native
+        // approvals, and the session says it needs the person.
+        try await settled("the harness permission is on offer") {
+            scope.acpPermissions.pending.map(\.requestId) == ["req-1"]
+        }
+        #expect(scope.attention == .approval)
+
+        // A slash names one of the harness's own commands, never an Evener
+        // session command: the text goes out as the prompt it is.
+        try scope.composer.setText("/goal inspect the project")
+        #expect(try await scope.submitComposer() == nil)
+        try await settled("the prompt is on its way to the harness") {
+            scope.composer.pendingInputs.contains { $0.text == "/goal inspect the project" && $0.kind == .send }
+        }
+        #expect(scope.composer.draft.text.isEmpty)
+        await wire.close()
+    }
+
+    @Test func aSavedForeignHarnessResumesOnlyByItsOwnActionAndTheDraftWaits() async throws {
+        let ref = "builder:session"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.evener.harness = "codex"
+        history.thread.evener.resumeRequired = true
+        var resumed = history
+        resumed.thread.evener.resumeRequired = false
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self),
+            "thread/resume": String(decoding: try JSONEncoder().encode(ThreadResumeResponse(thread: resumed.thread)), as: UTF8.self),
+        ])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        let scope = handle.scope
+        try await settled("the harness waits for a reconnect") { scope.thread.model?.needsHarnessReconnect == true }
+
+        // Send never resumes the harness, and neither does a slash prompt.
+        try scope.composer.setText("/goal inspect the project")
+        #expect(scope.composer.actions.sendDecision == SendQueueDecision(.none, .recoveryFenced))
+        #expect(throws: ComposerSubmitError.unavailable) { try scope.composer.send() }
+        await #expect(throws: ComposerSubmitError.unavailable) { try await scope.submitComposer() }
+        #expect(scope.composer.draft.text == "/goal inspect the project")
+
+        // The person's own Resume is the one action that reconnects it, and
+        // it sends nothing: the draft waits.
+        try await scope.resumeHarness()
+        let frames = try #require(wire.socket).sentFrames.compactMap(SentFrame.init)
+        let resumes = try frames.filter { $0.method == "thread/resume" }.map { try $0.params(as: ThreadResumeParams.self) }
+        #expect(resumes == [ThreadResumeParams(ref: ref)])
+        #expect(scope.composer.draft.text == "/goal inspect the project")
+        #expect(scope.composer.pendingInputs.isEmpty)
+        await wire.close()
+    }
+
     @Test func submittingTypedControlsChangesTheSessionWithoutRecordingChatMessages() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))
