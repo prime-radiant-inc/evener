@@ -44,5 +44,12 @@ struct RecordedJobsTests {
             "id": .string(status.id), "type": "shell", "status": "running", "owner_session_id": "another:producer",
         ]
         #expect(resolver.recordedJobStatus(for: item)?.destination == nil)
+
+        let encodedOwner = "02wMz5TxvEMoJEDTDGOTil"
+        let encodedID = "job_\(encodedOwner)_000000000123"
+        item.raw = ["id": .string(encodedID), "type": "shell", "status": "running"]
+        #expect(resolver.recordedJobStatus(for: item)?.destination == .log(ownerRef: "lab:\(encodedOwner)", jobID: encodedID))
+        item.raw = ["id": .string(encodedID), "type": "shell", "status": "running", "owner_session_id": "mismatch"]
+        #expect(resolver.recordedJobStatus(for: item)?.destination == nil)
     }
 }

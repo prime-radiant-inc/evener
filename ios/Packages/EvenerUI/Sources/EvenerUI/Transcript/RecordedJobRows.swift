@@ -13,19 +13,22 @@ struct RecordedJobRows: View {
 
     var body: some View {
         let visible = list.jobs.prefix(showEvidence == nil ? evidenceLimit : 3)
+        let titles = Dictionary(grouping: list.jobs, by: \.title)
         VStack(alignment: .leading, spacing: 4) {
             ForEach(visible.indices, id: \.self) { index in
                 let job = visible[index]
+                let showsIdentity = (titles[job.title]?.count ?? 0) > 1 && job.title != job.id
                 if let destination = job.destination {
                     Button {
                         Task { await app.router.open(destination, from: scope) }
                     } label: {
-                        RecordedJobRow(job: job, showsChevron: true)
+                        RecordedJobRow(job: job, showsChevron: true, showsIdentity: showsIdentity)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityHint(hint(to: destination))
                     .accessibilityIdentifier(identifier(job, to: destination))
                 } else {
-                    RecordedJobRow(job: job, showsChevron: false)
+                    RecordedJobRow(job: job, showsChevron: false, showsIdentity: showsIdentity)
                 }
             }
             if visible.count < list.jobs.count {
@@ -54,6 +57,13 @@ struct RecordedJobRows: View {
         }
     }
 
+    private func hint(to destination: RecordedJob.Destination) -> Text {
+        switch destination {
+        case .agent: Text("Opens the agent’s conversation")
+        case .log: Text("Opens the job log")
+        }
+    }
+
     private func count(visible: Int) -> Text {
         if let total = list.total {
             if visible != list.jobs.count { return Text("\(visible) shown · \(list.jobs.count) of \(total) recorded") }
@@ -67,6 +77,7 @@ struct RecordedJobRows: View {
 struct RecordedJobRow: View {
     let job: RecordedJob
     let showsChevron: Bool
+    var showsIdentity = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -77,6 +88,7 @@ struct RecordedJobRow: View {
                 Text(verbatim: job.title)
                     .textStyle(.rowTitle)
                     .foregroundStyle(showsChevron ? Theme.accentInk : Theme.ink)
+                if showsIdentity { Text(verbatim: job.id).textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
                 if let state = job.state {
                     status(state).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
                 }

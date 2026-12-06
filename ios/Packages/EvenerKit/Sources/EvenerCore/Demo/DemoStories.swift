@@ -101,7 +101,7 @@ extension DemoWorld {
 
                       The [retry survey](session:\(survey.ref)) is ready. Next I'll add a `Budget` type keyed by endpoint
                       and [load test the budget](task:4) with a sliding ten-minute window.
-                      """, tools: [list,
+                      """, tools: (live ? [] : [list]) + [
                         DemoTool(name: "write_file", arguments: DemoToolArguments.writeFile("docs/retry-budget.md",
                             content: "# Retry budget\n\nDefault window: 10 minutes.\n"),
                             intent: "Record the retry window", output: "Wrote docs/retry-budget.md."),
