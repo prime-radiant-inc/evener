@@ -54,11 +54,16 @@ func (a *hubScheduleAdapter) Now() time.Time {
 }
 
 func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedule.Target, error) {
+	target, _, err := a.readTargetWithLiveness(ctx, ref)
+	return target, err
+}
+
+func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref string) (schedule.Target, bool, error) {
 	if a.operations == nil {
-		return schedule.Target{}, appwire.Unavailable("session operations unavailable")
+		return schedule.Target{}, false, appwire.Unavailable("session operations unavailable")
 	}
 	if strings.TrimSpace(ref) == "" {
-		return schedule.Target{Exists: false}, nil
+		return schedule.Target{Exists: false}, false, nil
 	}
 	resp, err := a.operations.readCore(ctx, appwire.ThreadReadParams{
 		Ref:          ref,
@@ -67,14 +72,17 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 	}, false, true)
 	if err != nil {
 		if isScheduleTargetMissingError(err) {
-			return schedule.Target{Exists: false}, nil
+			return schedule.Target{Exists: false}, false, nil
 		}
-		return schedule.Target{}, err
+		return schedule.Target{}, false, err
 	}
 	instanceID := strings.TrimSpace(resp.Thread.Evener.InstanceID)
 	if instanceID == "" {
 		instanceID = strings.TrimSpace(cmp.Or(resp.Thread.SessionID, resp.Thread.ID))
 	}
+	cold := resp.BootGeneration == appwire.DaemonlessBootGeneration ||
+		resp.Thread.Status.Type == appwire.ThreadStatusClosed ||
+		resp.Thread.Status.Type == appwire.ThreadStatusNotLoaded
 	return schedule.Target{
 		InstanceID:   instanceID,
 		Busy:         isScheduleThreadBusy(resp.Thread),
@@ -82,7 +90,7 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 		Cwd:          resp.Thread.CWD,
 		Model:        resp.Thread.ModelProvider,
 		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID),
-	}, nil
+	}, cold, nil
 }
 
 func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.LaunchInput) (schedule.LaunchResult, error) {
@@ -141,7 +149,45 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		Input:              []appwire.InputItem{{Type: "text", Text: in.Input}},
 		ManagerProof:       nil,
 	}
-	resp, err := a.operations.Start(ctx, params)
+
+	// Remote hubs auto-resume inside turn/start, so check remote cold targets
+	// before forwarding input and resume without input when cold.
+	if parsed, parseErr := appwire.ParseRef(in.Ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
+		target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref)
+		if readErr != nil {
+			return schedule.TurnResult{}, readErr
+		}
+		if !target.Exists {
+			return schedule.TurnResult{}, schedule.ErrTargetMissing
+		}
+		if target.Busy {
+			return schedule.TurnResult{}, schedule.ErrTargetBusy
+		}
+		if cold {
+			liveTarget, resumeErr := a.resumeWithoutInputAndCheckBusy(ctx, in.Ref, false, params)
+			if resumeErr != nil {
+				return schedule.TurnResult{}, resumeErr
+			}
+			if refreshed := strings.TrimSpace(liveTarget.InstanceID); refreshed != "" {
+				params.ExpectedInstanceID = refreshed
+			}
+		}
+	}
+
+	resp, resolved, err := a.startOnLiveDaemon(ctx, params)
+	if err != nil {
+		needResume, retiring := a.startNeedsColdResume(params, resolved, err)
+		if needResume {
+			liveTarget, resumeErr := a.resumeWithoutInputAndCheckBusy(ctx, in.Ref, retiring, params)
+			if resumeErr != nil {
+				return schedule.TurnResult{}, resumeErr
+			}
+			if refreshed := strings.TrimSpace(liveTarget.InstanceID); refreshed != "" {
+				params.ExpectedInstanceID = refreshed
+			}
+			resp, _, err = a.startOnLiveDaemon(ctx, params)
+		}
+	}
 	if err != nil && isStaleInstanceError(err) {
 		target, readErr := a.ReadTarget(ctx, in.Ref)
 		if readErr != nil {
@@ -154,11 +200,11 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 			return schedule.TurnResult{}, schedule.ErrTargetBusy
 		}
 		refreshed := strings.TrimSpace(target.InstanceID)
-		if refreshed == "" || refreshed == expectedInstanceID {
+		if refreshed == "" || refreshed == params.ExpectedInstanceID {
 			return schedule.TurnResult{}, fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
 		}
 		params.ExpectedInstanceID = refreshed
-		resp, err = a.operations.Start(ctx, params)
+		resp, _, err = a.startOnLiveDaemon(ctx, params)
 	}
 	if err != nil {
 		return schedule.TurnResult{}, classifyScheduleStartTurnError(err)
@@ -176,6 +222,76 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		InstanceID: instanceID,
 		TurnID:     strings.TrimSpace(resp.Turn.ID),
 	}, nil
+}
+
+func (a *hubScheduleAdapter) startOnLiveDaemon(ctx context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, bool, error) {
+	if err := appwire.ValidateAskFence(params.ExpectedAskRevision, params.ExpectedAskBootGeneration); err != nil {
+		return appwire.TurnStartResponse{}, false, err
+	}
+	if err := validateAppWireInputItems(params.Input); err != nil {
+		return appwire.TurnStartResponse{}, false, appwire.InvalidParams(err.Error())
+	}
+	if err := requireClientMutationID(params.ClientMutationID); err != nil {
+		return appwire.TurnStartResponse{}, false, err
+	}
+	source, err := withDeletionTargetOwnership(ctx, a.cfg, params.Ref, params.ThreadID, params.ClientMutationID, func() (appsource.Source, error) {
+		return resolveTurnStartSource(a.sources, params.Ref, params.ThreadID)
+	})
+	if err != nil {
+		return appwire.TurnStartResponse{}, false, err
+	}
+	resp, err := a.relays.startTurn(ctx, source, params)
+	err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
+	return resp, true, err
+}
+
+func (a *hubScheduleAdapter) startNeedsColdResume(params appwire.TurnStartParams, resolved bool, err error) (needResume, retiring bool) {
+	if !resolved {
+		if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeInvalidParams {
+			return false, false
+		}
+		if isTargetDeletedError(err) || isDaemonRestartRequiredError(err) || isSessionRecoveryAdmissionError(err) {
+			return false, false
+		}
+		return true, false
+	}
+	if isLifecycleRetiringError(err) {
+		return true, true
+	}
+	if params.Ref != "" && !hubKnowsRef(a.cfg, params.Ref) {
+		return false, false
+	}
+	return isSessionUnavailableError(err), false
+}
+
+// resumeWithoutInputAndCheckBusy restores a cold/archived/retiring target
+// without sending input, then re-reads the live restored state so a restored
+// pending ask_user question, awaiting answer, parked queue, or escalation
+// returns ErrTargetBusy instead of accepting the scheduled/repair prompt.
+func (a *hubScheduleAdapter) resumeWithoutInputAndCheckBusy(ctx context.Context, ref string, retiring bool, params appwire.TurnStartParams) (schedule.Target, error) {
+	var resumeErr error
+	if retiring {
+		resumeErr = resumeAfterConfirmedRetirement(ctx, a.cfg, a.sources, params)
+	} else {
+		_, resumeErr = resumeTurnStartThread(ctx, a.cfg, a.sources, appwire.ThreadResumeParams{Ref: ref})
+	}
+	if resumeErr != nil {
+		if isScheduleTargetMissingError(resumeErr) {
+			return schedule.Target{}, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, resumeErr)
+		}
+		return schedule.Target{}, classifyScheduleStartTurnError(resumeErr)
+	}
+	target, readErr := a.ReadTarget(ctx, ref)
+	if readErr != nil {
+		return schedule.Target{}, readErr
+	}
+	if !target.Exists {
+		return schedule.Target{}, schedule.ErrTargetMissing
+	}
+	if target.Busy {
+		return schedule.Target{}, schedule.ErrTargetBusy
+	}
+	return target, nil
 }
 
 func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnID string) (schedule.RunStatus, error) {
@@ -414,6 +530,9 @@ func isScheduleThreadBusy(thread appwire.Thread) bool {
 	if ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != "" {
 		return true
 	}
+	if ev.Queue.Depth > 0 {
+		return true
+	}
 	return len(ev.PendingEscalations) > 0
 }
 
@@ -476,6 +595,9 @@ func classifyScheduleStartTurnError(err error) error {
 		return err
 	}
 	if hasWire && wire.Code == appwire.CodeConflict {
+		// StartTurn sends unfenced starts (ExpectedAskRevision == nil), so the
+		// post-resume ReadTarget busy check is the authoritative ask gate; keep
+		// ErrorAskFenceMismatch mapped to ErrTargetBusy as defense in depth.
 		if (hasData && data.EvenerErrorInfo == appwire.ErrorAskFenceMismatch) ||
 			strings.Contains(wire.Message, "turn is already active") {
 			return fmt.Errorf("%w: %w", schedule.ErrTargetBusy, err)
