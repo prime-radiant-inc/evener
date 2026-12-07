@@ -437,8 +437,21 @@ func (l *Loop) launchManualCreate(ctx context.Context, job Definition, claimed R
 			return Run{}, err
 		}
 		if created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.ID, claimed)); lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
-			_, running, adoptErr := l.adoptCreatedAsRunning(job, claimed, created, now, recreated)
-			return running, adoptErr
+			if strings.TrimSpace(created.TurnID) != "" {
+				_, running, adoptErr := l.adoptCreatedAsRunning(job, claimed, created, now, recreated)
+				return running, adoptErr
+			}
+			if job.Session == SessionSticky {
+				adoptedRef := normalizeRef(created.Ref, created.SessionID)
+				_, _ = l.mutateJob(job.ID, job.KeepRuns, func(cur *JobState) bool {
+					cur.TargetSession = adoptedRef
+					if cur.ActiveRun != nil && cur.ActiveRun.RunID == claimed.RunID {
+						cur.ActiveRun = nil
+					}
+					return true
+				})
+				return Run{}, err
+			}
 		}
 		clearActive()
 		return Run{}, err
@@ -971,19 +984,28 @@ func (l *Loop) reconcileManualActiveRun(ctx context.Context, job loadedJob, js *
 	} else if ok {
 		return adopted, nil
 	}
+	var adoptedStickyRef string
 	if run.SessionID == "" {
 		created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.def.ID, run))
 		if lookupErr != nil && ctx.Err() != nil {
 			return js, ctx.Err()
 		}
 		if lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
-			updated, _, err := l.adoptCreatedAsRunning(job.def, run, created, now, run.TargetRecreated)
-			return updated, err
+			if strings.TrimSpace(created.TurnID) != "" {
+				updated, _, err := l.adoptCreatedAsRunning(job.def, run, created, now, run.TargetRecreated)
+				return updated, err
+			}
+			if job.def.Session == SessionSticky {
+				adoptedStickyRef = normalizeRef(created.Ref, created.SessionID)
+			}
 		}
 	}
 	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
 		if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
 			return false
+		}
+		if adoptedStickyRef != "" && job.def.Session == SessionSticky {
+			cur.TargetSession = adoptedStickyRef
 		}
 		cur.ActiveRun = nil
 		return true
@@ -1111,11 +1133,20 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 		if lookupErr != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		var adoptedRef string
 		if lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
-			updated, _, mErr := l.adoptCreatedAsRunning(job.def, run, created, now, recreated)
-			return updated, mErr
+			if strings.TrimSpace(created.TurnID) != "" {
+				updated, _, mErr := l.adoptCreatedAsRunning(job.def, run, created, now, recreated)
+				return updated, mErr
+			}
+			run.Ref = normalizeRef(created.Ref, created.SessionID)
+			run.SessionID = normalizeSessionID(created.SessionID, created.Ref)
+			run.InstanceID = created.InstanceID
+			if job.def.Session == SessionSticky {
+				adoptedRef = run.Ref
+			}
 		}
-		return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", err.Error(), now)
+		return l.recordTerminalRunWithAdopt(ctx, job, run, StatusInterrupted, "", err.Error(), now, adoptedRef)
 	}
 
 	if errors.Is(err, ErrMutationRejected) || errors.Is(err, ErrTargetBusy) {

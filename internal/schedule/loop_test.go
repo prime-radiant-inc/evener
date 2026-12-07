@@ -4622,3 +4622,159 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	}
 }
+
+func TestCreate_TurnlessLookupCreatedNeverAdoptsRunning(t *testing.T) {
+	t.Parallel()
+
+	t.Run("createAndStart_turnless_records_interrupted_and_adopts_sticky_target", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "tl-create", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot1.Add(time.Second))
+		fake.addTarget("local:sess-tl", "inst-tl", false)
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			fake.created[in.ClientMutationID] = Created{
+				Ref:        "local:sess-tl",
+				SessionID:  "sess-tl",
+				InstanceID: "inst-tl",
+				TurnID:     "", // CreationStateSpawned before Turn 1
+			}
+			return LaunchResult{}, fmt.Errorf("%w: spawn blocked", ErrMutationUnknown), true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+
+		js := loadJobState(t, store, "tl-create")
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun after turnless LookupCreated = %+v, want nil (never running with empty TurnID)", js.ActiveRun)
+		}
+		if js.TargetSession != "local:sess-tl" {
+			t.Fatalf("TargetSession = %q, want local:sess-tl preserved", js.TargetSession)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted || js.FailStreak != 1 {
+			t.Fatalf("Runs=%+v FailStreak=%d, want 1 interrupted / streak 1", js.Runs, js.FailStreak)
+		}
+
+		// Next tick does not poll with empty turn ID and reuses sticky target.
+		fake.onCreate = nil
+		fake.setNow(slot2.Add(time.Second))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		for _, pc := range fake.pollCalls {
+			if pc.turnID == "" {
+				t.Fatalf("unexpected PollTurn with empty turnID: %+v", pc)
+			}
+		}
+		if len(fake.startCalls) != 1 || fake.startCalls[0].Ref != "local:sess-tl" {
+			t.Fatalf("startCalls = %+v, want 1 StartTurn on preserved sticky target local:sess-tl", fake.startCalls)
+		}
+	})
+
+	t.Run("launchManualCreate_turnless_clears_active_and_adopts_sticky_target", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		path := writeJobFile(t, dir, "tl-manual", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		def, err := LoadDefinition(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake := newFakeAdapter(now)
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			fake.created[in.ClientMutationID] = Created{
+				Ref:        "local:sess-man-tl",
+				SessionID:  "sess-man-tl",
+				InstanceID: "inst-mtl",
+				TurnID:     "",
+			}
+			return LaunchResult{}, errors.New("lost turn 1 reply"), true
+		}
+		loop := NewLoop(dir, store, fake)
+		if _, err := loop.RunNow(context.Background(), def); err == nil {
+			t.Fatal("RunNow with turnless LookupCreated = nil, want error")
+		}
+		js := loadJobState(t, store, "tl-manual")
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun after turnless manual create = %+v, want nil", js.ActiveRun)
+		}
+		if js.TargetSession != "local:sess-man-tl" {
+			t.Fatalf("TargetSession = %q, want local:sess-man-tl preserved", js.TargetSession)
+		}
+	})
+
+	t.Run("reconcileManualActiveRun_turnless_clears_active_and_adopts_sticky_target", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		writeJobFile(t, dir, "tl-seed-man", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		seeded := Run{RunID: "run_tl_seed", Slot: now, Manual: true, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"tl-seed-man": {
+					LastSlot:  now.Add(-time.Hour),
+					PausedBy:  PausedByUser,
+					ActiveRun: &seeded,
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fake := newFakeAdapter(now.Add(time.Minute))
+		fake.created[dispatchMutationID("tl-seed-man", seeded)] = Created{
+			Ref:        "local:sess-seed-tl",
+			SessionID:  "sess-seed-tl",
+			InstanceID: "inst-stl",
+			TurnID:     "",
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "tl-seed-man")
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun after turnless reconcileManualActiveRun = %+v, want nil", js.ActiveRun)
+		}
+		if js.TargetSession != "local:sess-seed-tl" {
+			t.Fatalf("TargetSession = %q, want local:sess-seed-tl preserved", js.TargetSession)
+		}
+		if len(js.Runs) != 0 {
+			t.Fatalf("Runs = %+v, want 0 recorded runs for cleared manual run", js.Runs)
+		}
+	})
+}
