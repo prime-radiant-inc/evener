@@ -58,6 +58,8 @@ private struct ConversationTitle: ViewModifier {
                     .padding(.horizontal, Metrics.pageMargin)
                     .padding(.vertical, 6)
                     .background(Theme.paper)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("conversation.heading")
                 }
             }
             .sheet(isPresented: $showingIdentity) {

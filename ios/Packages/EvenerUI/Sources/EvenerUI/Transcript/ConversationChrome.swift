@@ -49,16 +49,14 @@ private struct ConversationChrome: ViewModifier {
             .sheet(isPresented: $managing) {
                 if let hub = app.hub { BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary)) }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if scope.presentation.find == nil, let hub = app.hub {
-                    let items = SessionMenuItems(hub: hub, scope: scope, selected: app.router.selectedSession)
-                    SessionNavigationBar(app: app, items: items)
-                }
-            }
             .modifier(TitleAndStateLine(scope: scope))
             .toolbar {
                 TranscriptToolbar(scope: scope)
                 if scope.presentation.find == nil, let hub = app.hub {
+                    ConversationNavigationToolbar(
+                        app: app,
+                        items: SessionMenuItems(hub: hub, scope: scope, selected: app.router.selectedSession)
+                    )
                     ToolbarItem(placement: .topBarTrailing) {
                         ConversationActions(app: app, hub: hub, scope: scope, managing: $managing)
                     }
@@ -99,66 +97,42 @@ private struct ConversationActions: View {
     }
 }
 
-/// Session switching stays visible when the Duo moves the system controls
-/// into its short vertical bar.
-private struct SessionNavigationBar: View {
+/// The native toolbar lays out these actions beside the transcript or above it.
+private struct ConversationNavigationToolbar: ToolbarContent {
     let app: AppModel
     let items: SessionMenuItems
 
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                sessionActions
-                Spacer(minLength: 4)
-                shortcuts
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                sessionActions
-                shortcuts
-            }
-        }
-        .font(.footnote.weight(.medium))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Metrics.pageMargin)
-        .background(Theme.paper)
-    }
-
-    private var sessionActions: some View {
-        HStack(spacing: 4) {
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .bottomBar) {
             SwitchSessionMenu(app: app, items: items)
                 .equatable()
-            Button { app.router.present(.newSession) } label: {
-                Label("New session", systemImage: "square.and.pencil")
-                    .labelStyle(.iconOnly)
-                    .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.accentInk)
-            .accessibilityIdentifier("conversation.newSession")
         }
-    }
-
-    private var shortcuts: some View {
-        HStack(spacing: 12) {
-            if let previous = items.previous {
-                shortcut("Previous worked", symbol: "chevron.backward", id: "previousWorked", to: previous)
+        .visibilityPriority(.high)
+        ToolbarItem(placement: .bottomBar) {
+            Button("New session", systemImage: "square.and.pencil") { app.router.present(.newSession) }
+                .accessibilityIdentifier("conversation.newSession")
+        }
+        .visibilityPriority(.high)
+        if items.previous != nil || items.unseen != nil {
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+        }
+        if let previous = items.previous {
+            ToolbarItem(placement: .bottomBar) {
+                shortcut("Previous worked", symbol: "arrow.uturn.backward", id: "previousWorked", to: previous)
             }
-            if let unseen = items.unseen {
-                shortcut("Next unseen", symbol: "chevron.forward", id: "nextUnseen", to: unseen)
+            .visibilityPriority(.high)
+        }
+        if let unseen = items.unseen {
+            ToolbarItem(placement: .bottomBar) {
+                shortcut("Next unseen", symbol: "arrow.right.to.line", id: "nextUnseen", to: unseen)
             }
+            .visibilityPriority(.high)
         }
     }
 
     private func shortcut(_ title: LocalizedStringKey, symbol: String, id: String, to ref: String) -> some View {
-        Button { app.router.open(ref) } label: {
-            Label(title, systemImage: symbol)
-                .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Theme.accentInk)
-        .accessibilityIdentifier("conversation.\(id)")
+        Button(title, systemImage: symbol) { app.router.open(ref) }
+            .accessibilityIdentifier("conversation.\(id)")
     }
 }
 
@@ -246,8 +220,6 @@ private struct SwitchSessionMenu: View, Equatable {
             destinations(items.waiting, group: "needsYou")
         } label: {
             Label("Sessions", systemImage: "arrow.left.arrow.right")
-                .frame(minHeight: Metrics.minimumTarget)
-                .contentShape(Rectangle())
         }
         .menuOrder(.fixed)
         .accessibilityIdentifier("conversation.switchSession")

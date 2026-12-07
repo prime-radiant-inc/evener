@@ -6,13 +6,17 @@ speaks AppWire to the hub directly. There is no web view.
 On the Board, tap a section count under the hub name to jump to its sessions.
 In a conversation, the title has room to wrap above the transcript. The header
 shows the project when known, or the parent conversation for a delegate.
-**Sessions** opens the Board or switches to recent and needs-you conversations.
-**Previous worked** and **Next unseen** open their destinations directly when
-available. **New session** opens the launcher. Find hides session navigation and
-secondary toolbar actions while you search. Switching
-keeps each session's draft and reading position. In a wide layout, opening a
-hub restores the most recently opened session when it is still available;
-otherwise the detail column asks you to choose from the Board. The Board stays
+In the native toolbar, **Sessions** opens the Board or switches to recent and
+needs-you conversations. **Previous worked** and **Next unseen** open their
+destinations directly when available. **New session** opens the launcher.
+These controls share the bottom toolbar on a phone with horizontal bars.
+When Duo uses its vertical rail, it combines them with the top toolbar.
+When the keyboard covers the bottom toolbar, swipe the transcript down to
+bring the controls back. Find hides session navigation and secondary toolbar
+actions while you search. Switching keeps each session's draft and reading
+position. In a wide layout, opening a hub restores the most recently opened
+session when it is still available. Otherwise the detail column asks you to
+choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
 A waiting question shows its formatted prompt, answer choices and any reason
@@ -417,7 +421,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.manage` | Conversation tools and session actions |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
 | `conversation.switchSession`, `conversation.newSession`, `conversation.previousWorked`, `conversation.nextUnseen` | Session switcher, launch entry, and direct shortcuts |
-| `conversation.title`, `conversation.project`, `conversation.parent` | Session title and project or parent in the transcript header |
+| `conversation.heading`, `conversation.title`, `conversation.project`, `conversation.parent` | Transcript header, session title, and project or parent |
 | `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
 | `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |

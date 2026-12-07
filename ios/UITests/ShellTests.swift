@@ -39,7 +39,10 @@ final class ShellTests: EvenerUITestCase {
         waitFor(first("conversation.needsYou.")).tap()
         waitFor("dock.field")
         XCTAssertNotEqual(element("dock.field").value as? String, draft)
-        waitFor("conversation.previousWorked")
+        for id in ["switchSession", "newSession", "previousWorked", "nextUnseen"] {
+            let action = waitFor("conversation.\(id)")
+            XCTAssertTrue(action.isHittable)
+        }
         shot("conversation-session-shortcuts", wholeScreen: true)
         tap("conversation.previousWorked")
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
@@ -82,9 +85,14 @@ final class ShellTests: EvenerUITestCase {
     private func enterDraft(_ draft: String) {
         let field = waitFor("dock.field")
         field.tap()
-        waitFor(app.keyboards.firstMatch)
+        let keyboard = waitFor(app.keyboards.firstMatch)
         field.typeText(draft)
         XCTAssertEqual(field.value as? String, draft)
+        // The native bottom toolbar can be covered by the keyboard.
+        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
+        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        waitUntilGone(keyboard)
     }
 
     func testOpeningASessionAndSendingALine() {
