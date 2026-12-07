@@ -179,9 +179,18 @@ func TestSavedACPHistoryIsReadOnly(t *testing.T) {
 	if len(list.Data) != 1 || len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) == 0 || read.Thread.Turns[0].Items[0].Text != "one observation" {
 		t.Fatalf("history turns=%+v list=%+v", read.Thread.Turns, list.Data)
 	}
-	for _, thread := range []appwire.Thread{read.Thread, list.Data[0]} {
-		if thread.Evener.Harness != "fixture" || thread.Evener.Profile != "" || thread.Evener.Capabilities != (appwire.ThreadCapabilities{PageBefore: true}) || !thread.Evener.ResumeRequired || thread.Evener.ResumeOnlyFoldable {
-			t.Errorf("saved owner=%+v", thread.Evener)
+	// The turns read is served from the hub's own saved index, so it carries
+	// WindowRead like any paged saved history; the list row is built without it.
+	for _, check := range []struct {
+		row    string
+		thread appwire.Thread
+		want   appwire.ThreadCapabilities
+	}{
+		{"read", read.Thread, appwire.ThreadCapabilities{PageBefore: true, WindowRead: true}},
+		{"list", list.Data[0], appwire.ThreadCapabilities{PageBefore: true}},
+	} {
+		if check.thread.Evener.Harness != "fixture" || check.thread.Evener.Profile != "" || check.thread.Evener.Capabilities != check.want || !check.thread.Evener.ResumeRequired || check.thread.Evener.ResumeOnlyFoldable {
+			t.Errorf("saved %s owner=%+v", check.row, check.thread.Evener)
 		}
 	}
 	if err := client.ThreadNameSet(t.Context(), appwire.ThreadNameSetParams{Ref: ref, Name: "rewrite"}); err == nil {
@@ -264,7 +273,9 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 			defer hub.Close()
 			client := dialHubRPCInitialized(t, hub)
 			read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
-			if err != nil || read.Thread.Evener.Harness != "fixture" || read.Thread.Evener.Capabilities != (appwire.ThreadCapabilities{PageBefore: true}) || len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) == 0 || read.Thread.Turns[0].Items[0].Text != "one observation" {
+			// The saved read pages through the hub's index, so it advertises
+			// WindowRead alongside PageBefore.
+			if err != nil || read.Thread.Evener.Harness != "fixture" || read.Thread.Evener.Capabilities != (appwire.ThreadCapabilities{PageBefore: true, WindowRead: true}) || len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) == 0 || read.Thread.Turns[0].Items[0].Text != "one observation" {
 				t.Errorf("cold history: turns=%d owner=%q send=%t err=%v", len(read.Thread.Turns), read.Thread.Evener.Harness, read.Thread.Evener.Capabilities.Send, err)
 			}
 			if mode == "missing" && client.ThreadNameSet(t.Context(), appwire.ThreadNameSetParams{Ref: ref, Name: "changed"}) == nil {
