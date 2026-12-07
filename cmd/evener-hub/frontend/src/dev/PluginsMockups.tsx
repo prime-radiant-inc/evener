@@ -24,6 +24,7 @@ import {
 } from "../panes/settings/sections/marketplacesPlugins/marketplaceEdit";
 import mpStyles from "../panes/settings/sections/marketplacesPlugins/marketplacesPlugins.module.css";
 import psStyles from "../panes/spawn/pluginSelection.module.css";
+import surfaceStyles from "../styles/surface.module.css";
 import {
   Badge,
   Button,
@@ -1061,6 +1062,32 @@ const SOSUMI_MARKETPLACE = {
 
 const SOSUMI_CATALOG: MockPlugin[] = [ATLASSIAN, { ...DOUBLE_SHOT_LATTE, installed: true }, EPISODIC_MEMORY];
 
+// The unified Plugins segment (Jesse 2026-12-07): one installed-attributed
+// row per marketplace group, then the uninstalled catalog folded behind one
+// row per marketplace. The sosumi fixture carries the real sosumi plugin's
+// description, so the group reads like the machine it came from.
+const SOSUMI_INSTALLED: MockPlugin = {
+  ...DOUBLE_SHOT_LATTE,
+  name: "sosumi",
+  version: "1.2.0",
+  description: "Search and read Apple Developer documentation, Human Interface Guidelines, WWDC transcripts.",
+  installed: true,
+  enabled: true,
+  source: "github: NSHipster/sosumi.ai",
+  contents: { skills: ["sosumi"], agents: [], commands: [], hooks: [], mcpServers: [] },
+};
+
+const SOSUMI_FOLDED_FIRST: MockPlugin = { ...ATLASSIAN, marketplace: "sosumi-ai" };
+
+const SOSUMI_FOLDED: MockPlugin[] = [SOSUMI_FOLDED_FIRST, { ...DOUBLE_SHOT_LATTE, marketplace: "sosumi-ai" }];
+
+const SUPERPOWERS_INSTALLED: MockPlugin[] = [
+  SUPERPOWERS_CHROME,
+  { ...EPISODIC_MEMORY, installed: true, version: "0.9.0" },
+];
+
+const SUPERPOWERS_FOLDED: MockPlugin[] = [{ ...DOUBLE_SHOT_LATTE }];
+
 function marketplaceMetaRows(): PropertyListRow[] {
   return [
     { label: "Install location", value: SOSUMI_MARKETPLACE.installLocation, mono: true },
@@ -1155,18 +1182,17 @@ function MarketplaceTodayList() {
   );
 }
 
-// The proposed sheet's body: the unified screen in the sheet container.
-// Catalog first (opening a marketplace is usually about its plugins), then
-// the prefilled editor - the sheet is the editor, so there is no Edit toggle,
-// and the git ref stays unexposed: Ref is a read-only meta row, and a source
-// change drops the pins exactly as today. Then the meta table, Refresh in the
-// actions row, and the quiet Remove under the divider behind its confirm
-// dialog.
+// The proposed sheet's body: the marketplace's editor only (Jesse
+// 2026-12-07: mixing the provider metadata with the catalog felt weird, so
+// the catalog leaves the sheet and lives in the Plugins segment's folds
+// below). The prefilled editor has no Edit toggle and the git ref stays
+// unexposed: Ref is a read-only meta row, and a source change drops the
+// pins exactly as today. The action rows are horizontal, so the buttons stay
+// compact - the full-width slabs in today's shape are the wart being fixed.
 function MarketplaceSheetBody() {
   const ids = useId();
   return (
     <>
-      <MarketplaceCatalogList />
       <div className={mpStyles.sheetForm}>
         <FormRow label="Name" htmlFor={`${ids}-name`}>
           <Input id={`${ids}-name`} value={SOSUMI_MARKETPLACE.name} onChange={() => {}} />
@@ -1184,13 +1210,13 @@ function MarketplaceSheetBody() {
       <div className={mpStyles.metaList}>
         <PropertyList rows={marketplaceMetaRows()} />
       </div>
-      <div className={mpStyles.sheetActions}>
+      <div className={mpStyles.rowActions}>
         <Button variant="quiet" onClick={() => {}}>
           Refresh
         </Button>
       </div>
       <hr className={mpStyles.sheetDivider} />
-      <div className={mpStyles.sheetActions}>
+      <div className={mpStyles.rowActions}>
         <Button variant="danger" onClick={() => {}}>
           Remove
         </Button>
@@ -1224,35 +1250,21 @@ function StaticMarketplaceSheet() {
 }
 
 // The live wide marketplace sheet, pinned open so the real Sheet widget can
-// be interacted with (scrim, slide-in, Escape). When stacked, the plugin
-// sheet opens over it in DOM order, the same OverlayPanel stacking the
-// credentials sheet already gives its confirm dialog: Escape unwinds one
-// level at a time and focus traps and restores down the stack.
-function LiveMarketplaceSheets({ stacked }: { stacked: boolean }) {
+// be interacted with (scrim, slide-in, Escape).
+function LiveMarketplaceSheet() {
   const [open, setOpen] = useState(true);
-  const [pluginOpen, setPluginOpen] = useState(stacked);
   return (
     <div className={styles.sheetFrameWide}>
-      {(!open || (stacked && !pluginOpen)) && (
+      {!open && (
         <div className={styles.reopen}>
-          <Button
-            variant="quiet"
-            size="sm"
-            onClick={() => {
-              setOpen(true);
-              setPluginOpen(stacked);
-            }}
-          >
-            Reopen sheet{stacked ? "s" : ""}
+          <Button variant="quiet" size="sm" onClick={() => setOpen(true)}>
+            Reopen sheet
           </Button>
         </div>
       )}
       <Sheet
         open={open}
-        onClose={() => {
-          setOpen(false);
-          setPluginOpen(false);
-        }}
+        onClose={() => setOpen(false)}
         title={SOSUMI_MARKETPLACE.name}
         side="right"
         size="wide"
@@ -1264,17 +1276,110 @@ function LiveMarketplaceSheets({ stacked }: { stacked: boolean }) {
       >
         <MarketplaceSheetBody />
       </Sheet>
-      {stacked && (
-        <Sheet
-          open={pluginOpen}
-          onClose={() => setPluginOpen(false)}
-          title={ATLASSIAN.name}
-          side="right"
-          footer={detailFooter(ATLASSIAN, "catalog")}
-        >
-          <DetailBody plugin={ATLASSIAN} mode="catalog" />
-        </Sheet>
-      )}
+    </div>
+  );
+}
+
+// One marketplace's group in the unified Plugins segment (Jesse 2026-12-07):
+// the marketplace row that opens the management sheet, the installed plugin
+// rows flat beneath it (no fold), and the uninstalled catalog behind one
+// fold row per marketplace. Search expands every fold.
+function MarketplaceGroup({
+  name,
+  sourceKind,
+  sourceLabel,
+  installed,
+  folded,
+  foldOpen,
+}: {
+  name: string;
+  sourceKind: string;
+  sourceLabel: string;
+  installed: MockPlugin[];
+  folded: MockPlugin[];
+  foldOpen: boolean;
+}) {
+  const [open, setOpen] = useState(foldOpen);
+  return (
+    <div className={surfaceStyles.grouped}>
+      <div className={surfaceStyles.groupedRows}>
+        <ListRow label={name} chips={<Chip>{sourceKind}</Chip>} meta={sourceLabel} onSelect={() => {}} />
+        {installed.map((plugin) => (
+          <InstalledPluginRow key={plugin.name} plugin={plugin} />
+        ))}
+        <Disclosure open={open} onOpenChange={setOpen} summary={`${folded.length} more from ${name}`}>
+          <ul aria-label={`${name} catalog`} className={mpStyles.treeChildren}>
+            {folded.map((plugin) => (
+              <li key={plugin.name}>
+                <CatalogPluginRow plugin={plugin} />
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
+      </div>
+    </div>
+  );
+}
+
+// The unified Plugins segment: "Installed" renamed to "Plugins" and
+// organized by marketplace (Jesse 2026-12-07). The marketplaces segment
+// dissolves: the group header row opens the management sheet, and Add
+// marketplace sits at the segment's bottom.
+function PluginsSegmentList() {
+  return (
+    <div className={mpStyles.page}>
+      <SegmentedControl
+        label="View"
+        value="plugins"
+        onChange={() => {}}
+        options={[
+          { value: "plugins", label: "Plugins (3)" },
+          { value: "directories", label: "Directories (2)" },
+        ]}
+        fullWidth
+      />
+      <p className={mpStyles.help}>
+        Installation makes a plugin available on this host. Enabled defaults apply to new sessions using the default
+        plugin selection; custom launches choose their own plugins. Existing sessions keep their selected plugins.
+      </p>
+      <div className={mpStyles.stack2}>
+        <MarketplaceGroup
+          name={SOSUMI_MARKETPLACE.name}
+          sourceKind="github"
+          sourceLabel={SOSUMI_MARKETPLACE.sourceLabel}
+          installed={[SOSUMI_INSTALLED]}
+          folded={SOSUMI_FOLDED}
+          foldOpen={false}
+        />
+        <MarketplaceGroup
+          name="superpowers-marketplace"
+          sourceKind="github"
+          sourceLabel="github: obra/superpowers-marketplace"
+          installed={SUPERPOWERS_INSTALLED}
+          folded={SUPERPOWERS_FOLDED}
+          foldOpen={false}
+        />
+      </div>
+      <Button variant="quiet" onClick={() => {}}>
+        + Add marketplace
+      </Button>
+    </div>
+  );
+}
+
+// The fold-open group for the stacked frame: the same group with its fold
+// open, so the frame can show what a catalog row's sheet opens over.
+function FoldOpenGroupList() {
+  return (
+    <div className={mpStyles.stack2}>
+      <MarketplaceGroup
+        name={SOSUMI_MARKETPLACE.name}
+        sourceKind="github"
+        sourceLabel={SOSUMI_MARKETPLACE.sourceLabel}
+        installed={[SOSUMI_INSTALLED]}
+        folded={SOSUMI_FOLDED}
+        foldOpen={true}
+      />
     </div>
   );
 }
@@ -1282,15 +1387,14 @@ function LiveMarketplaceSheets({ stacked }: { stacked: boolean }) {
 function MarketplaceSection({ live }: { live: boolean }) {
   return (
     <section id="marketplace" className={styles.section}>
-      <h2 className={styles.sectionTitle}>6 · The restored marketplace sheet</h2>
+      <h2 className={styles.sectionTitle}>6 · Plugins organized by marketplace</h2>
       <p className={styles.sectionNote}>
-        The container change picked on 2026-12-07 for the clunky desktop marketplaces screen: today&apos;s inline body
-        beside the proposed sheet, rendered from the real widgets and the real section styles. Everything the unified
-        screen carries today moves into the sheet: the catalog to install from, the prefilled editor (the sheet is the
-        editor - no Edit toggle, and the git ref stays unexposed: Ref is a read-only meta row), the meta table, Refresh,
-        and the quiet Remove behind its existing confirm dialog. Save is dirty-gated, so a clean sheet shows it
-        disabled. The list under the scrim stays put, and a catalog row opens the plugin sheet stacked over the
-        marketplace sheet.
+        The revised 2026-12-07 shape: the Installed segment becomes Plugins and organizes by marketplace - installed
+        plugins list flat under each marketplace, the uninstalled catalog folded behind one row per marketplace, and a
+        search expands every fold. The catalog leaves the marketplace sheet (mixing the provider metadata with the
+        catalog felt weird), so the sheet is the marketplace&apos;s editor only, with compact action rows - the
+        full-width slabs in today&apos;s shape are the wart being fixed. Rendered from the real widgets and the real
+        section styles.
       </p>
       <div className={styles.frameGrid}>
         <div className={styles.frameCell}>
@@ -1303,28 +1407,37 @@ function MarketplaceSection({ live }: { live: boolean }) {
           </p>
         </div>
         <div className={styles.frameCell}>
-          <p className={styles.frameLabel}>Proposed - the MarketplaceSheet (side=right, wide)</p>
-          {live ? <LiveMarketplaceSheets stacked={false} /> : <StaticMarketplaceSheet />}
+          <p className={styles.frameLabel}>Proposed - the Plugins segment, organized by marketplace</p>
+          <PluginsSegmentList />
           <p className={styles.frameNote}>
-            Rows are single tappable targets; the sheet carries the whole unified screen. Escape, the scrim, and Close
-            dismiss it and restore focus to the opener row, and switching settings segments closes it.
+            Installed rows sit flat under each marketplace group; each group&apos;s header row opens the
+            marketplace&apos;s management sheet (the next frame); the uninstalled catalog sits behind one fold per
+            marketplace; and a search expands every fold. The marketplaces segment dissolves: Add marketplace sits at
+            this segment&apos;s bottom.
           </p>
         </div>
         <div className={styles.frameCell}>
-          <p className={styles.frameLabel}>Proposed - a catalog row opens the plugin sheet, stacked</p>
+          <p className={styles.frameLabel}>Proposed - the marketplace sheet, management only</p>
+          {live ? <LiveMarketplaceSheet /> : <StaticMarketplaceSheet />}
+          <p className={styles.frameNote}>
+            The sheet is the marketplace&apos;s editor: prefilled name and source (no Edit toggle, and the git ref stays
+            unexposed: Ref is a read-only meta row), the meta table, compact Refresh, and the quiet Remove under the
+            divider behind its existing confirm dialog. Save is dirty-gated, so a clean sheet shows it disabled. Escape,
+            the scrim, and Close dismiss it and restore focus to the opener row.
+          </p>
+        </div>
+        <div className={styles.frameCell}>
+          <p className={styles.frameLabel}>Proposed - a folded catalog row opens the plugin sheet</p>
+          <FoldOpenGroupList />
           {live ? (
-            <LiveMarketplaceSheets stacked />
+            <LiveSheetFrame plugin={SOSUMI_FOLDED_FIRST} mode="catalog" />
           ) : (
-            <div className={styles.stackWrap}>
-              <StaticMarketplaceSheet />
-              <div className={styles.stackTop}>
-                <StaticSheet plugin={ATLASSIAN} mode="catalog" />
-              </div>
-            </div>
+            <StaticSheet plugin={SOSUMI_FOLDED_FIRST} mode="catalog" />
           )}
           <p className={styles.frameNote}>
-            OverlayPanel stacking: each sheet traps and restores focus down the stack, and Escape unwinds one level at a
-            time. The install confirm stays one flow shared by the row&apos;s Install and the sheet&apos;s Install.
+            With the catalog out of the marketplace sheet there is no stacking: a folded catalog row opens the plugin
+            sheet directly over the page. The install confirm stays one flow shared by the row&apos;s Install and the
+            sheet&apos;s Install.
           </p>
         </div>
       </div>
