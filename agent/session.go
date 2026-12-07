@@ -1629,10 +1629,16 @@ func (s *Session) appendOrFoldJobNotificationLocked(n jobNotification) {
 			}
 		}
 	}
-	// A long-running-jobs reminder is a snapshot of the jobs running when it was
-	// built, so a newer one replaces any still undelivered rather than queueing
-	// behind it listing jobs that may have finished.
+	// A long-running-jobs reminder is a snapshot of the due silent jobs when it
+	// was built, so a newer one replaces any still undelivered rather than
+	// queueing behind it, carrying forward any earlier-listed jobs that are
+	// still running in the same silent stretch (including their cap notice).
 	if n.isLongRunningJobsReminder() {
+		for _, existing := range s.pendingJobNotifs {
+			if existing.isLongRunningJobsReminder() {
+				n = mergeLongRunningJobsReminder(existing, n)
+			}
+		}
 		s.pendingJobNotifs = slices.DeleteFunc(s.pendingJobNotifs, jobNotification.isLongRunningJobsReminder)
 	}
 	s.pendingJobNotifs = append(s.pendingJobNotifs, n)

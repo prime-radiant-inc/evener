@@ -521,3 +521,122 @@ func TestFinalLongRunningReminderEmitsSystemNotificationForCappedJobsOnly(t *tes
 		t.Fatalf("live session with unregistered job_watch must name %s and omit job_watch, got:\n%s", jobA, liveTail)
 	}
 }
+
+func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves undelivered cap notice when another job ticks", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jobA := r.startShell(t)
+
+		// Model sees jobA's first reminder at T=55m.
+		r.advance(longRunningJobSilenceInterval)
+		<-r.woken
+		r.reminders()
+
+		// jobB starts at T=56m; the session is then parked with no queue drains.
+		r.advance(time.Minute)
+		jobB := r.startShell(t)
+
+		// At T=110m, jobA hits its second (final) reminder while parked.
+		r.advance(longRunningJobSilenceInterval - time.Minute)
+		// At T=111m, jobB hits its first reminder and replaces the queued snapshot.
+		r.advance(time.Minute)
+
+		reminders := r.reminders()
+		if len(reminders) != 1 {
+			t.Fatalf("queued reminders = %d, want 1", len(reminders))
+		}
+		if !listed(reminders[0], jobA) || !listed(reminders[0], jobB) {
+			t.Fatalf("surviving reminder must list both %s and %s, got:\n%s", jobA, jobB, reminders[0].Note)
+		}
+		if !slices.Equal(reminders[0].finalSilenceReminderJobs, []string{jobA}) {
+			t.Fatalf("finalSilenceReminderJobs = %v, want [%s]", reminders[0].finalSilenceReminderJobs, jobA)
+		}
+		rendered := formatJobNotificationBlockWithCaps(reminders[0], notificationExcerpt{}, false, true)
+		_, tail, found := strings.Cut(rendered, llm.SystemNotificationOpenTag)
+		if !found || !strings.Contains(tail, jobA) || strings.Contains(tail, jobB) {
+			t.Fatalf("rendered tail must carry final notice for %s only, got:\n%s", jobA, rendered)
+		}
+
+		// Once drained, advancing 55m brings jobB to its #2 (final) reminder and jobC
+		// to its #1; already-delivered capped jobA must not reappear in the listing
+		// or in finalSilenceReminderJobs.
+		jobC := r.startShell(t)
+		r.advance(longRunningJobSilenceInterval)
+		afterDrain := r.reminders()
+		if len(afterDrain) != 1 || !listed(afterDrain[0], jobB) || !listed(afterDrain[0], jobC) || listed(afterDrain[0], jobA) {
+			t.Fatalf("post-drain reminder must list %s and %s without already-delivered %s, got:\n%+v", jobB, jobC, jobA, afterDrain)
+		}
+		if !slices.Equal(afterDrain[0].finalSilenceReminderJobs, []string{jobB}) {
+			t.Fatalf("post-drain finalSilenceReminderJobs = %v, want [%s]", afterDrain[0].finalSilenceReminderJobs, jobB)
+		}
+	})
+
+	t.Run("drops carried job if it emits output before replacement", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jobA := r.startShell(t)
+
+		r.advance(longRunningJobSilenceInterval)
+		<-r.woken
+		r.reminders()
+
+		r.advance(time.Minute)
+		jobB := r.startShell(t)
+
+		// At T=110m, jobA hits cap while parked.
+		r.advance(longRunningJobSilenceInterval - time.Minute)
+		// Before jobB fires at T=111m, jobA emits output and leaves the silent stretch.
+		chunk := []byte("alive\n")
+		r.sess.jobManager.feedJobOutput(jobA, chunk, int64(len(chunk)))
+		r.advance(time.Minute)
+
+		reminders := r.reminders()
+		if len(reminders) != 1 {
+			t.Fatalf("queued reminders = %d, want 1", len(reminders))
+		}
+		if listed(reminders[0], jobA) || !listed(reminders[0], jobB) {
+			t.Fatalf("surviving reminder must list only %s after %s emitted output, got:\n%s", jobB, jobA, reminders[0].Note)
+		}
+		if len(reminders[0].finalSilenceReminderJobs) != 0 {
+			t.Fatalf("finalSilenceReminderJobs = %v, want empty", reminders[0].finalSilenceReminderJobs)
+		}
+	})
+
+	t.Run("requeue preserves undelivered cap notice across later tick", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jobA := r.startShell(t)
+
+		r.advance(longRunningJobSilenceInterval)
+		<-r.woken
+		r.reminders()
+
+		r.advance(time.Minute)
+		jobB := r.startShell(t)
+
+		// At T=110m, jobA's final reminder is drained for an in-flight turn that later requeues it.
+		r.advance(longRunningJobSilenceInterval - time.Minute)
+		inFlight := r.reminders()
+		if len(inFlight) != 1 || !slices.Equal(inFlight[0].finalSilenceReminderJobs, []string{jobA}) {
+			t.Fatalf("in-flight reminder = %+v, want final reminder for %s", inFlight, jobA)
+		}
+
+		// While in-flight, jobB ticks at T=111m, then the failed turn requeues inFlight.
+		r.advance(time.Minute)
+		r.sess.requeueJobNotifications(inFlight)
+
+		reminders := r.reminders()
+		if len(reminders) != 1 {
+			t.Fatalf("requeued reminders = %d, want 1", len(reminders))
+		}
+		if !listed(reminders[0], jobA) || !listed(reminders[0], jobB) {
+			t.Fatalf("requeued reminder must list both %s and %s, got:\n%s", jobA, jobB, reminders[0].Note)
+		}
+		if !slices.Equal(reminders[0].finalSilenceReminderJobs, []string{jobA}) {
+			t.Fatalf("requeued finalSilenceReminderJobs = %v, want [%s]", reminders[0].finalSilenceReminderJobs, jobA)
+		}
+	})
+}

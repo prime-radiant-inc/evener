@@ -25,6 +25,20 @@ const longRunningJobCommandMaxChars = 120
 // longRunningJobsReason tags the reminder notification.
 const longRunningJobsReason = "long_running_jobs"
 
+// silentReminderSnapshot holds one live shell job's cloned record and final-cap
+// state at a reminder tick so replacing an undelivered reminder in
+// pendingJobNotifs can preserve still-silent jobs without taking jm.mu.
+type silentReminderSnapshot struct {
+	rec   *jobstore.JobRecord
+	final bool
+}
+
+type longRunningReminderState struct {
+	at          time.Time
+	listed      map[string]silentReminderSnapshot
+	stillSilent map[string]silentReminderSnapshot
+}
+
 func longRunningJobLastOutput(rec *jobstore.JobRecord) time.Time {
 	if rec.LastActivity != nil {
 		return *rec.LastActivity
@@ -118,17 +132,29 @@ func (jm *jobManager) fireLongRunningReminder(gen uint64) {
 	now := jm.now()
 	var due []*jobstore.JobRecord
 	var finalJobIDs []string
+	var stillSilent map[string]silentReminderSnapshot
 	for _, run := range jm.running {
+		if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || run.terminal != nil {
+			continue
+		}
 		nextDue, ok := longRunningJobNextDue(run)
 		if !ok || now.Before(nextDue) {
+			if run.silentRemindersSent > 0 {
+				if stillSilent == nil {
+					stillSilent = make(map[string]silentReminderSnapshot)
+				}
+				stillSilent[run.rec.JobID] = silentReminderSnapshot{
+					rec:   run.rec.Clone(),
+					final: run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch,
+				}
+			}
 			continue
 		}
 		run.silentRemindersSent++
 		run.lastSilentReminderAt = now
-		rec := *run.rec
-		due = append(due, &rec)
+		due = append(due, run.rec.Clone())
 		if run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
-			finalJobIDs = append(finalJobIDs, rec.JobID)
+			finalJobIDs = append(finalJobIDs, run.rec.JobID)
 		}
 	}
 	jm.longRunningTimer = nil
@@ -140,7 +166,9 @@ func (jm *jobManager) fireLongRunningReminder(gen uint64) {
 		return
 	}
 	sort.Strings(finalJobIDs)
-	jm.enqueueNotifications([]jobNotification{longRunningJobsNotification(due, finalJobIDs, now, jobstore.NewWatchSendDeliveryID())})
+	n := longRunningJobsNotification(due, finalJobIDs, now, jobstore.NewWatchSendDeliveryID())
+	n.longRunningReminder.stillSilent = stillSilent
+	jm.enqueueNotifications([]jobNotification{n})
 }
 
 // longRunningJobsNotification builds the reminder for one silence-reminder
@@ -163,11 +191,64 @@ func longRunningJobsNotification(jobs []*jobstore.JobRecord, finalJobIDs []strin
 		command := limitWatchText(strings.Join(strings.Fields(rec.Command), " "), longRunningJobCommandMaxChars)
 		fmt.Fprintf(&b, "\n- %s: running %dm, last output %dm ago: %s", rec.JobID, int(now.Sub(rec.StartedAt).Minutes()), int(now.Sub(lastOutput).Minutes()), command)
 	}
+	finalSet := make(map[string]bool, len(finalJobIDs))
+	for _, id := range finalJobIDs {
+		finalSet[id] = true
+	}
+	listed := make(map[string]silentReminderSnapshot, len(jobs))
+	for _, rec := range jobs {
+		listed[rec.JobID] = silentReminderSnapshot{
+			rec:   rec,
+			final: finalSet[rec.JobID],
+		}
+	}
 	n := watchNotification("", longRunningJobsReason)
 	n.Note = b.String()
 	n.Provenance = provenance.WithMessage(n.Provenance, "", deliveryID)
 	n.finalSilenceReminderJobs = finalJobIDs
+	n.longRunningReminder = &longRunningReminderState{
+		at:     now,
+		listed: listed,
+	}
 	return n
+}
+
+// mergeLongRunningJobsReminder folds an undelivered reminder prev into a newer
+// reminder next, carrying forward any job from prev that is still running in
+// the same silent stretch (using next's live stillSilent snapshot) while
+// dropping jobs that finished or emitted output.
+func mergeLongRunningJobsReminder(prev, next jobNotification) jobNotification {
+	if prev.longRunningReminder == nil || next.longRunningReminder == nil {
+		return next
+	}
+	merged := make(map[string]silentReminderSnapshot, len(next.longRunningReminder.listed)+len(prev.longRunningReminder.listed))
+	for id, snap := range next.longRunningReminder.listed {
+		merged[id] = snap
+	}
+	for id := range prev.longRunningReminder.listed {
+		if _, already := merged[id]; already {
+			continue
+		}
+		if live, ok := next.longRunningReminder.stillSilent[id]; ok {
+			merged[id] = live
+		}
+	}
+	if len(merged) == len(next.longRunningReminder.listed) {
+		return next
+	}
+	jobs := make([]*jobstore.JobRecord, 0, len(merged))
+	var finalJobIDs []string
+	for _, snap := range merged {
+		jobs = append(jobs, snap.rec)
+		if snap.final {
+			finalJobIDs = append(finalJobIDs, snap.rec.JobID)
+		}
+	}
+	sort.Strings(finalJobIDs)
+	out := longRunningJobsNotification(jobs, finalJobIDs, next.longRunningReminder.at, "")
+	out.Provenance = next.Provenance
+	out.longRunningReminder.stillSilent = next.longRunningReminder.stillSilent
+	return out
 }
 
 // isLongRunningJobsReminder reports whether n is the reminder built by
@@ -182,7 +263,7 @@ func (n jobNotification) isLongRunningJobsReminder() bool {
 func longRunningJobsFinalNotice(jobIDs []string, canWatch bool) string {
 	suffix := "."
 	if canWatch {
-		suffix = "; set a watch or timer with job_watch if you want another check-in."
+		suffix = "; set a watch with job_watch if you want another check-in."
 	}
 	return systemNotificationf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically%s", strings.Join(jobIDs, ", "), suffix)
 }
