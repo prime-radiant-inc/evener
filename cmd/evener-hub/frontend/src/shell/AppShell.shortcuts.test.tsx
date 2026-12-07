@@ -110,7 +110,7 @@ test('clicking "New session" navigates to /new and opens the spawn pane', async 
   // Scope to the rail: Welcome also renders a "New session" button, and the
   // rail's floating action now carries the same accessible name ("New session")
   // instead of "+ New session".
-  const button = await rail().findByRole("button", { name: "New session" });
+  const button = await waitFor(() => rail().getByRole("button", { name: "New session" }));
 
   await user.click(button);
 
