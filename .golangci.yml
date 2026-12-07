@@ -30,6 +30,11 @@ linters:
     - durationcheck
     - errname
     - errorlint
+    # The sort package's typed helpers (sort.Strings/Ints/Float64s) are
+    # banned in favor of slices.Sort; modernize cannot flag them, so
+    # forbidigo holds the idiom. Not-yet-swept directories are excluded
+    # below until their sweep slices land.
+    - forbidigo
     - gocheckcompilerdirectives
     - gocritic
     - misspell
@@ -52,6 +57,10 @@ linters:
     - unconvert
     - usestdlibvars
   settings:
+    forbidigo:
+      forbid:
+        - pattern: ^sort\.(Strings|Ints|Float64s)$
+          msg: use slices.Sort
     nolintlint:
       require-explanation: true
       require-specific: true
@@ -167,6 +176,33 @@ linters:
       # on a cold cache, which takes the count to zero.
       - path: _test\.go
         text: SA5011
+
+      # forbidigo bans the sort package's typed helpers everywhere the
+      # sweep has reached. Each rule below covers a directory that still
+      # calls them and is deleted when that directory's sweep slice
+      # lands; the last covers root-level gate tests until a test-file
+      # sweep reaches them.
+      - path: ^agent/
+        linters:
+          - forbidigo
+      - path: ^cmd/
+        linters:
+          - forbidigo
+      - path: ^internal/
+        linters:
+          - forbidigo
+      - path: ^server/
+        linters:
+          - forbidigo
+      - path: ^fuzz/
+        linters:
+          - forbidigo
+      - path: ^tools/
+        linters:
+          - forbidigo
+      - path: ^[^/]+_test\.go$
+        linters:
+          - forbidigo
 
       # Explanations are required for every suppression except these four
       # linters, whose existing bare suppressions (defer Close, best-effort

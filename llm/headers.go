@@ -2,7 +2,7 @@ package llm
 
 import (
 	"net/http"
-	"sort"
+	"slices"
 )
 
 // sortedHeaderKeys returns m's keys sorted, so header resolution reports a
@@ -12,7 +12,7 @@ func sortedHeaderKeys(m map[string]string) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 
