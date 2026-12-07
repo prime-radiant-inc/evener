@@ -41,6 +41,7 @@ import {
   ShellCommandBlock,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
+import { formatShellCommand } from "../../../widgets/shellcommand/shellCommand";
 import {
   authoredIntentOf,
   compactJobHandle,
@@ -167,12 +168,22 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
   // Identity and state both read the one resolved projection: a tail read
   // that saw settlement must not leave the card stating the entity row's
   // older status over the same facts. A description that merely repeats the
-  // command is not authored intent — the first line names the work, and the
-  // command block owns the full text.
-  const detail = authoredIntentOf(meta) || meta.task || firstCommandLine(meta.command) || compactJobHandle(meta.jobId);
-  const command = job.command && job.command !== detail ? job.command : undefined;
+  // command is not authored intent — the first line names the work, and when
+  // the command itself supplies the identity, its formatted block owns the
+  // full text (a one-line chain the formatter splits into many lines renders
+  // bounded, never as one raw summary line).
+  const intent = authoredIntentOf(meta);
+  const detail = intent || meta.task || firstCommandLine(meta.command) || compactJobHandle(meta.jobId);
+  const identityFromCommand = intent === undefined && (meta.task?.trim() || undefined) === undefined;
+  const excerptSource =
+    job.command === undefined
+      ? undefined
+      : identityFromCommand && formatShellCommand(job.command).length <= 1
+        ? undefined
+        : job.command;
   // A raw string bounded to the excerpt, rejoining the kept lines exactly as
   // the formatter broke them so the block re-derives the same indents.
+  const command = excerptSource;
   const excerpt = command === undefined ? undefined : excerptShellCommand(command, COMMAND_EXCERPT_LINES);
   const tail = read?.tail.length ? read.tail : undefined;
   // One caption line of the card's small facts, where a stack of label rows

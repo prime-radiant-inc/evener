@@ -96,7 +96,10 @@ export function authoredIntentOf(
   if (job === null || job === undefined) return undefined;
   const intent = statedIntentOf(job);
   if (intent === undefined) return undefined;
-  return job.command !== undefined && intent === job.command ? undefined : intent;
+  // The daemon's synthesized copy trims the command, so the equality reads
+  // the trimmed command: a raw command with a trailing newline must read as
+  // repeated, not as an authored intent that happens to equal the script.
+  return job.command !== undefined && intent === job.command.trim() ? undefined : intent;
 }
 
 // The strip's own view of a job: the fields it reads, structural so both

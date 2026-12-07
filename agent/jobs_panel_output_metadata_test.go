@@ -20,9 +20,20 @@ import (
 // another job's launch).
 func TestJobOutputPageLiveCarriesJobMetadata(t *testing.T) {
 	t.Parallel()
-	jm, executor := newShellTestRig(t)
+	jm := newTestJM(t)
 	t.Cleanup(func() { _ = jm.close() })
-	result := runShell(context.Background(), jm, executor, shellArgs{Command: "printf hello; sleep 5", Background: true})
+	// The delayed executor writes its output and then blocks on an explicit
+	// release, so the running read lands deterministically — no race with a
+	// real process finishing first.
+	executor := newDelayedExitStreamingExecutor()
+	t.Cleanup(func() {
+		select {
+		case <-executor.release:
+		default:
+			close(executor.release)
+		}
+	})
+	result := runShell(context.Background(), jm, executor, shellArgs{Command: "printf running", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background start = %+v", result)
 	}
@@ -44,28 +55,11 @@ func TestJobOutputPageLiveCarriesJobMetadata(t *testing.T) {
 	// A running job's record carries no terminal count yet (the manager sets
 	// OutputBytes at settlement), but the page this rider rides just measured
 	// the live log: the projection states that count, not zero, so the card
-	// that shows "N bytes" beside an empty tail agrees with its own page. The
-	// held-open command keeps the job running while the read lands.
-	deadline := time.Now().Add(4 * time.Second)
-	var pageWithBytes JobOutputPage
-	for pageWithBytes.TotalBytes == 0 {
-		pageWithBytes, _, err = session.JobOutputPage(result.JobID, nil, 64)
-		if err != nil {
-			t.Fatalf("page read: %v", err)
-		}
-		if pageWithBytes.Job != nil && pageWithBytes.Job.Terminal {
-			t.Fatal("the held-open job settled before its output was read")
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the live job wrote no output before the deadline")
-		}
+	// that shows "N bytes" beside an empty tail agrees with its own page.
+	if page.Job.OutputBytes != page.TotalBytes {
+		t.Fatalf("page.Job.OutputBytes = %d, want %d: the live projection states the page's own byte count", page.Job.OutputBytes, page.TotalBytes)
 	}
-	if pageWithBytes.Job == nil {
-		t.Fatal("page.Job = nil on a page with bytes")
-	}
-	if pageWithBytes.Job.OutputBytes != pageWithBytes.TotalBytes {
-		t.Fatalf("page.Job.OutputBytes = %d, want %d: the live projection states the page's own byte count", pageWithBytes.Job.OutputBytes, pageWithBytes.TotalBytes)
-	}
+	close(executor.release)
 	waitForShellDone(t, jm, result.JobID)
 }
 

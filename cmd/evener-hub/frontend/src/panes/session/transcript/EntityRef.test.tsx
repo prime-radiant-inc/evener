@@ -637,6 +637,16 @@ test("the card states the tail read's settlement over the entity row's older sta
   expect(cardField(card, "meta")?.textContent).toContain("exit 1");
 });
 
+test("a one-line chain that formats wide renders through the bounded block", () => {
+  vi.useFakeTimers();
+  const chain = "step-a && step-b && step-c";
+  render(<EntityRef view={jobView("job_chain", chain, {}, { command: chain, description: chain })} id="job_chain" />);
+
+  // The formatter splits the chain across lines; the card never shows it as
+  // one raw unbounded summary line.
+  expect(cardField(focusCard(), "command")).not.toBeNull();
+});
+
 test("a description that merely repeats the command is not the card's intent", () => {
   vi.useFakeTimers();
   const command = "echo one && echo two\necho three";

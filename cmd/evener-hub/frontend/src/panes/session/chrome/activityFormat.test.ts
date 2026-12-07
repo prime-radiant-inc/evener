@@ -130,6 +130,12 @@ test("authoredIntentOf drops a description that merely repeats the command", () 
   // The daemon fills an absent description with the command at projection
   // time, so a repeated command is not intent the model stated.
   expect(authoredIntentOf({ description: "make lint", command: "make lint" })).toBeUndefined();
+  // The daemon trims the command when it synthesizes the description, so a raw
+  // command with a trailing newline repeats it just the same.
+  expect(authoredIntentOf({ description: "make lint", command: "make lint\n" })).toBeUndefined();
+  // The daemon trims the command when it synthesizes the description, so a raw
+  // command with a trailing newline repeats it just the same.
+  expect(authoredIntentOf({ description: "make lint", command: "make lint\n" })).toBeUndefined();
   expect(authoredIntentOf({ description: "release the lane", command: "make lint" })).toBe("release the lane");
   expect(authoredIntentOf({ description: "   ", command: "make lint" })).toBeUndefined();
   expect(authoredIntentOf({ command: "make lint" })).toBeUndefined();
