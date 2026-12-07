@@ -281,6 +281,11 @@ no router (reserved).
 | `evener/update/check` | hub | [UpdateCheckParams](#updatecheckparams) | [UpdateCheckResponse](#updatecheckresponse) | Compares the running hub build against a release channel's current commit and reports whether that channel's build can be installed. |
 | `evener/update/apply` | hub | [UpdateApplyParams](#updateapplyparams) | [UpdateApplyResponse](#updateapplyresponse) | Downloads and installs a channel's build, then execs it in place of the running hub. |
 | `evener/hub/restart` | hub | [HubRestartParams](#hubrestartparams) | [HubRestartResponse](#hubrestartresponse) | Execs the binary at the hub's recorded launch path in place, after verifying it is a working Evener binary; refused when the platform has no in-place exec or the launch path is unusable. |
+| `evener/hub/schedule/list` | hub | [EmptyParams](#emptyparams) | [ScheduleListResponse](#schedulelistresponse) | Lists scheduled jobs on this hub with definitions, derived next occurrences, runtime summaries, schedules directory, and load warnings. |
+| `evener/hub/schedule/runs` | hub | [ScheduleRunsParams](#schedulerunsparams) | [ScheduleRunsResponse](#schedulerunsresponse) | Pages one scheduled job's terminal run records, newest first. |
+| `evener/hub/schedule/set_enabled` | hub | [ScheduleSetEnabledParams](#schedulesetenabledparams) | [EmptyResponse](#emptyresponse) | Patches only the root enabled key in one scheduled job's TOML definition, clearing a streak pause when enabling and confirming Disable only once the job can no longer dispatch. |
+| `evener/hub/schedule/run_now` | hub | [ScheduleRunNowParams](#schedulerunnowparams) | [ScheduleRunNowResponse](#schedulerunnowresponse) | Starts one manual run for a scheduled job without modifying last_slot; refuses with target_busy while a run is live or the target is busy. |
+| `evener/hub/schedule/delete` | hub | [ScheduleDeleteParams](#scheduledeleteparams) | [EmptyResponse](#emptyresponse) | Removes a scheduled job's TOML definition file and cancels any live run. |
 | `evener/auth/status` | hub | [AuthStatusParams](#authstatusparams) | [AuthStatusResponse](#authstatusresponse) | Reports auth/credential status for a provider. |
 | `evener/auth/test` | hub | [AuthTestParams](#authtestparams) | [AuthTestResponse](#authtestresponse) | Tests the effective credentials for one configured provider instance without starting a session. |
 | `evener/auth/login/start` | hub | [AuthLoginStartParams](#authloginstartparams) | [AuthLoginStartResponse](#authloginstartresponse) | Begins an OAuth login flow; returns a flow ID and URL. |
@@ -4009,6 +4014,13 @@ Underlying Go kind: `string` (no struct fields).
 | `outcome` | string |  |  |
 
 
+### `ScheduleDeleteParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+
+
 ### `ScheduleJobInput`
 
 | Field | Go type | Omitempty | Embedded |
@@ -4115,11 +4127,42 @@ Underlying Go kind: `string` (no struct fields).
 | `error` | string | yes |  |
 
 
+### `ScheduleRunNowParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+
+
+### `ScheduleRunNowResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `run` | [appwire.ScheduleRun](#schedulerun) |  |  |
+
+
+### `ScheduleRunsParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `limit` | int | yes |  |
+| `offset` | int | yes |  |
+
+
 ### `ScheduleRunsResponse`
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `runs` | [][appwire.ScheduleRun](#schedulerun) |  |  |
+
+
+### `ScheduleSetEnabledParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `enabled` | bool |  |  |
 
 
 ### `SearchHit`

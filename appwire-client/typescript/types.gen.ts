@@ -4067,6 +4067,10 @@ export interface ScheduleCreateResult {
   outcome: string;
 }
 
+export interface ScheduleDeleteParams {
+  id: string;
+}
+
 export interface ScheduleJobInput {
   name?: string;
   declarationKey?: string;
@@ -4155,8 +4159,27 @@ export interface ScheduleRun {
   error?: string;
 }
 
+export interface ScheduleRunNowParams {
+  id: string;
+}
+
+export interface ScheduleRunNowResponse {
+  run: ScheduleRun;
+}
+
+export interface ScheduleRunsParams {
+  id: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface ScheduleRunsResponse {
   runs: ScheduleRun[];
+}
+
+export interface ScheduleSetEnabledParams {
+  id: string;
+  enabled: boolean;
 }
 
 export interface SearchHit {
@@ -6834,6 +6857,11 @@ export const METHOD_NAMES = [
   "evener/update/check",
   "evener/update/apply",
   "evener/hub/restart",
+  "evener/hub/schedule/list",
+  "evener/hub/schedule/runs",
+  "evener/hub/schedule/set_enabled",
+  "evener/hub/schedule/run_now",
+  "evener/hub/schedule/delete",
   "evener/auth/status",
   "evener/auth/test",
   "evener/auth/login/start",
@@ -7530,6 +7558,11 @@ export interface MethodTypes {
   "evener/update/check": { params: UpdateCheckParams; result: UpdateCheckResponse };
   "evener/update/apply": { params: UpdateApplyParams; result: UpdateApplyResponse };
   "evener/hub/restart": { params: HubRestartParams; result: HubRestartResponse };
+  "evener/hub/schedule/list": { params: EmptyParams; result: ScheduleListResponse };
+  "evener/hub/schedule/runs": { params: ScheduleRunsParams; result: ScheduleRunsResponse };
+  "evener/hub/schedule/set_enabled": { params: ScheduleSetEnabledParams; result: EmptyResponse };
+  "evener/hub/schedule/run_now": { params: ScheduleRunNowParams; result: ScheduleRunNowResponse };
+  "evener/hub/schedule/delete": { params: ScheduleDeleteParams; result: EmptyResponse };
   "evener/auth/status": { params: AuthStatusParams; result: AuthStatusResponse };
   "evener/auth/test": { params: AuthTestParams; result: AuthTestResponse };
   "evener/auth/login/start": { params: AuthLoginStartParams; result: AuthLoginStartResponse };

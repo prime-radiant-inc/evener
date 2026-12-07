@@ -29,6 +29,7 @@ type sessionOperations struct {
 	resolve    topLevelSessionResolver
 	relays     *hubRelay
 	server     *appserver.Server
+	schedules  *hubSchedules
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
@@ -663,6 +664,12 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 			stop.Interrupt.Receipt.Actor = response.Actor
 		}
 		response.Stop = &stop
+	} else if request.Schedule != nil {
+		sched, err := handleScheduleArm(ctx, o.schedules, caller, *request.Schedule)
+		if err != nil {
+			return response, err
+		}
+		response.Schedule = &sched
 	}
 	if request.Discover != nil || request.Read != nil || request.Turns != nil || request.Fetch != nil || request.Activity != nil || request.Tasks != nil || request.Job != nil || request.JobOutput != nil || request.Models != nil {
 		// A per-item stamp bound cannot enforce a per-response cap, and the

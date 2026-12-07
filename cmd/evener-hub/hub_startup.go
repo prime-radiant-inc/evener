@@ -1066,6 +1066,9 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// read path (remoteThreadFetch) reads remoteCache.Snapshot() instead whenever
 	// RemoteThreadCache is configured.
 	goBackground(func() { refreshHubRemoteThreads(ctx, r.remotePoke, web) })
+	// Scheduled-jobs loop: single goroutine started at boot (reconciles on its
+	// first pass) and stopped cleanly on shutdown via background.Wait().
+	startScheduleLoop(ctx, web, goBackground)
 	// Reconnect the hosts that were attached when this hub last stopped.
 	// web.hostManage loaded its records during buildWeb, so the remnant fence
 	// is bound before selection reads it.

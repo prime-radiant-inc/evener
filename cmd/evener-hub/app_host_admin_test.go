@@ -623,6 +623,13 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/update/apply":                     false,
 		"evener/update/check":                     false,
 		"evener/hub/restart":                      false,
+		// Hub-local scheduled jobs act on this hub's own schedules directory,
+		// state store, and dispatch loop; never forwarded through the admin proxy.
+		"evener/hub/schedule/list":        false,
+		"evener/hub/schedule/runs":        false,
+		"evener/hub/schedule/set_enabled": false,
+		"evener/hub/schedule/run_now":     false,
+		"evener/hub/schedule/delete":      false,
 		"evener/upgrade":                          false,
 		"goal/set":                                false,
 		"model/list":                              true, // discovery: the host's own model inventory (ScopeBoth)

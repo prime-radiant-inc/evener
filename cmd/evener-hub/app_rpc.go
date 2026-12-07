@@ -1169,6 +1169,11 @@ func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Reg
 // (most tests, and any embedder calling this constructor's exported
 // wrappers directly).
 func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings) {
+	server, hostAdmin, hostManage, notices, authController, pairings, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
+	return server, hostAdmin, hostManage, notices, authController, pairings
+}
+
+func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings, *hubSchedules) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1373,7 +1378,10 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
-	registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
+	operations := registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
+	schedules := newHubSchedules(cfg, sources, relay, operations)
+	operations.schedules = schedules
+	registerScheduleHandlers(server, schedules)
 	registerThreadNameSetHandler(server, cfg, sources, navigation)
 	registerAuthHandlers(server, authController)
 	// The instance CRUD/list surface belongs to the editable user layer, the
@@ -1500,7 +1508,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 		credsErr:   credsErr,
 		configRoot: hubLaunchConfigRoot(cfg),
 	})
-	return server, hostAdmin, hostManage, notices, authController, pairings
+	return server, hostAdmin, hostManage, notices, authController, pairings, schedules
 }
 
 func normalizedAdmissionRef(params appwire.ThreadReadParams) string {
@@ -1529,7 +1537,7 @@ func registerThreadHandlers(
 	relays *hubRelay,
 	log *slog.Logger,
 	owners ...sessionControlOwners,
-) {
+) *sessionOperations {
 	// evener/session/image is the AppWire counterpart of the local image routes:
 	// the controller's host-qualified image routes proxy through it to the hub
 	// that owns the session (multi-host component 05). It resolves only against
@@ -1895,6 +1903,7 @@ func registerThreadHandlers(
 		resp, err := removeURLWithResume(ctx, cfg, sources, params)
 		return resp, adoptFailureClientMutationID(err, params.ClientMutationID)
 	})
+	return operations
 }
 
 // registerAuthHandlers registers the evener/auth/* RPC handlers, routed to the
