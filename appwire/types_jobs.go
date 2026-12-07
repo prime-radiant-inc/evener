@@ -183,6 +183,10 @@ var AllJobActivityTypes = []any{
 
 // JobOutputPage describes exact lifetime bytes [OffsetBytes,
 // OffsetBytes+BytesReturned). Data is lossless utf8 or standard base64.
+// Job carries the owner-authoritative projection (the same shape
+// evener/jobs/get returns), so a reader of the tail also holds the
+// status/settlement facts in one call. Optional: older clients and page
+// readers ignore it.
 type JobOutputPage struct {
 	OffsetBytes        int64  `json:"offsetBytes"`
 	BytesReturned      int64  `json:"bytesReturned"`
@@ -190,6 +194,7 @@ type JobOutputPage struct {
 	RetainedStartBytes int64  `json:"retainedStartBytes"`
 	Encoding           string `json:"encoding"`
 	Data               string `json:"data"`
+	Job                *JobActivityJob `json:"job,omitempty"`
 }
 
 // JobsOutputParams reads up to MaxBytes ending at BeforeBytes, exclusively.

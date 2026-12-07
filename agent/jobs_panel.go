@@ -67,12 +67,26 @@ func clampJobPageBytes(maxBytes int64) int {
 
 // JobOutputPage reads lossless output from the live owner or its durable log.
 // found=false means the job does not exist; unreadable output is an error.
+// The response carries the job's owner-authoritative projection in Job, the
+// same shape evener/jobs/get returns, so a reader of the tail also holds
+// the status/settlement facts in one call. The record the page read already
+// resolved is the projection's source; a forwarded copy's launch facts
+// belong to another job's launch and never ride the projection.
 func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64) (JobOutputPage, bool, error) {
 	if s == nil || s.jobManager == nil {
 		return JobOutputPage{}, false, nil
 	}
+	_, rec, err := s.jobManager.recordForRead(jobID)
+	if err != nil {
+		return JobOutputPage{}, false, err
+	}
 	page, found, err := s.jobManager.readOutputPage(jobID, beforeBytes, clampJobPageBytes(maxBytes))
-	return jobOutputPageResult(page, found, err)
+	wirePage, found, err := jobOutputPageResult(page, found, err)
+	if err == nil && found {
+		job := projectActivityJob(rec, appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String())
+		wirePage.Job = &job
+	}
+	return wirePage, found, err
 }
 
 func jobOutputPageResult(page jobstore.OutputWindowSnapshot, found bool, err error) (JobOutputPage, bool, error) {
@@ -839,7 +853,12 @@ func LoadSessionJobOutputPage(stateDir, sessionID, jobID string, beforeBytes *in
 		recordForOutputCheck = nil
 	}
 	page, err := readJobOutputPageForRecord(outPath, recordForOutputCheck, beforeBytes, clampJobPageBytes(maxBytes))
-	return jobOutputPageResult(page, true, err)
+	wirePage, found, err := jobOutputPageResult(page, true, err)
+	if err == nil && found {
+		job := projectActivityJob(read.record, appwire.Ref{SourceID: "local", ThreadID: read.record.OwnerSessionID}.String())
+		wirePage.Job = &job
+	}
+	return wirePage, found, err
 }
 
 // JobGet resolves one job's record — the running record when the job is live,

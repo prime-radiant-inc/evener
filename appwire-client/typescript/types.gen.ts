@@ -2572,6 +2572,7 @@ export interface JobOutputPage {
   retainedStartBytes: number;
   encoding: string;
   data: string;
+  job?: JobActivityJob;
 }
 
 export interface JobsGetParams {
