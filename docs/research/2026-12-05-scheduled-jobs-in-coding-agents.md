@@ -1390,8 +1390,7 @@ Concrete rules:
 - 5-field POSIX cron, with `@daily`, `@hourly`, `@weekly`, `@monthly` descriptors.
 - Day-of-month and day-of-week follow Vixie OR semantics; document it in the tool description
   (`0 9 15 * 1` fires on the 15th *and* every Monday) and test it.
-- DST: a nonexistent local time fires at the first valid instant after it; a duplicated local time
-  fires once. Both are unit-tested against `America/New_York` and `Australia/Lord_Howe` (30-minute
+- DST: a nonexistent local time is skipped (crontab and `robfig/cron` behavior, so a job never shifts onto a real later slot); a duplicated local time fires once, on the earlier offset. Both are unit-tested against `America/New_York` and `Australia/Lord_Howe` (30-minute
   transition).
 - `every` is measured from completion, not from the previous start. OpenClaw's `pacing` measures
   from completion; a fixed-interval ticker measures from the previous start. Pick one and state it,
