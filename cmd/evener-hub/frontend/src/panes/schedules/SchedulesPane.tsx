@@ -149,12 +149,7 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
   const { state, refresh } = useSchedules();
   const [now, setNow] = useState(() => Date.now());
   const ownerDocument = usePaneDocument();
-  useVisibleInterval(
-    () => setNow(Date.now()),
-    NOW_TICK_MS,
-    state.status === "ready" && state.jobs.length > 0,
-    ownerDocument,
-  );
+  useVisibleInterval(() => setNow(Date.now()), NOW_TICK_MS, state.jobs.length > 0, ownerDocument);
 
   const warnings = keyedWarnings(state.warnings);
 
@@ -182,7 +177,7 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
           </InlineNotice>
         )}
 
-        {state.status === "loading" && (
+        {state.status === "loading" && state.jobs.length === 0 && (
           <div className={styles.loadingBox}>
             <Skeleton lines={3} />
           </div>
@@ -230,7 +225,7 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
           </div>
         )}
 
-        {state.status === "ready" && state.jobs.length > 0 && (
+        {state.jobs.length > 0 && (
           <ul className={styles.list} aria-label="Scheduled jobs">
             {state.jobs.map((job) => (
               <ScheduleJobListItem key={job.id} job={job} now={now} />

@@ -11,6 +11,7 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { openDocBeside } from "../panes/doc/openDoc";
+import { openSchedules } from "../panes/schedules/openSchedules";
 import { AgentMarkdown } from "../panes/session/transcript/messages/AgentMarkdown";
 import { enterAgentCascade, returnFromAgentCascade } from "../panes/zoom/actions";
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
@@ -78,6 +79,7 @@ beforeAll(async () => {
   await import("../panes/session/Session");
   await import("../panes/settings/Settings");
   await import("../panes/spawn/Spawn");
+  await import("../panes/schedules/SchedulesPane");
   // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
   // dockview is dead weight on the mobile path) - pre-warmed for the same
   // reason as the two panes above.
@@ -2842,3 +2844,73 @@ test("following a contextual top-level session link on mobile keeps the originat
     expect(focused?.params).toEqual({ ref: "local:origin" });
   });
 });
+
+test.each([
+  { route: "/", expectedMain: "welcome" },
+  { route: "/s/local%3Asched_owner", expectedMain: "session" },
+  { route: "/settings", expectedMain: "settings" },
+  { route: "/new", expectedMain: "spawn" },
+] as const)(
+  "openSchedules retains focus in the secondary slot on $route without displacing $expectedMain",
+  async ({ route, expectedMain }) => {
+    const client = navClient();
+    client.on("evener/hub/schedule/list", () => ({
+      jobs: [],
+      warnings: [],
+      schedulesDir: "/tmp/evener/schedules",
+    }));
+    if (expectedMain === "session") {
+      installLocation({
+        generation_id: "generation_test",
+        revision: 1,
+        ref: "local:sched_owner",
+        top_level_ref: "local:sched_owner",
+        top_level: true,
+        project_key: "proj",
+        tier: "live",
+        session: {
+          ref: "local:sched_owner",
+          host_id: "local",
+          session_id: "sched_owner",
+          title: "Owner",
+          project: "proj",
+          state: "idle",
+          kind: "root",
+          live: true,
+          children: [],
+        },
+      });
+    }
+    window.history.pushState({}, "", route);
+    render(<AppShell client={client} />);
+
+    await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe(expectedMain));
+
+    let schedulesId = "";
+    act(() => {
+      schedulesId = openSchedules();
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const workspace = workspaceStore.getState();
+    const schedulesPane = workspace.panes.find((pane) => pane.id === schedulesId);
+    expect(schedulesPane).toMatchObject({ type: "schedules", slot: "secondary" });
+    expect(workspace.mainPane()?.type).toBe(expectedMain);
+    expect(workspace.focusedPaneId).toBe(schedulesId);
+
+    // Navigating to a new route still focuses the new target route.
+    const nextRoute = expectedMain === "spawn" ? "/settings" : "/new";
+    const nextMain = expectedMain === "spawn" ? "settings" : "spawn";
+    act(() => {
+      navigate(nextRoute);
+    });
+    await waitFor(() => {
+      const next = workspaceStore.getState();
+      expect(next.mainPane()?.type).toBe(nextMain);
+      expect(next.focusedPaneId).toBe(next.mainPane()?.id);
+    });
+  },
+);

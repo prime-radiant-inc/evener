@@ -2,7 +2,7 @@ import type { ScheduleJobView, ScheduleListResponse } from "@evener/appwire-clie
 import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { paneFor } from "../../shell/paneRegistry";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
@@ -39,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   resetConnectionStoreForTests();
   resetWorkspaceStoreForTests();
 });
@@ -171,6 +172,8 @@ test("warns-and-keeps-row: surfaces server warning text while keeping cached job
 });
 
 test("jobs empty renders empty state exposing the fixture schedulesDir and copyable example TOML", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
   const schedulesDir = "/custom/state/root/schedules";
   client.on("evener/hub/schedule/list", () => ({
     jobs: [],
@@ -185,15 +188,28 @@ test("jobs empty renders empty state exposing the fixture schedulesDir and copya
   expect(emptyState.textContent).toContain(schedulesDir);
   expect(screen.queryAllByRole("listitem")).toHaveLength(0);
 
-  const code = document.querySelector("code");
-  expect(code).not.toBeNull();
-  expect(code?.textContent).toContain("cron");
-  expect(code?.textContent).toContain("timezone");
-  expect(code?.textContent).toContain("prompt");
-  expect(code?.textContent).toContain("session");
-  expect(code?.textContent).toContain("cwd");
-  expect(code?.textContent).toContain("model");
-  expect(code?.textContent).not.toMatch(/^\s*id\s*=/m);
+  const dirCopyButton = within(emptyState).getByRole("button");
+  await user.click(dirCopyButton);
+  expect(writeText).toHaveBeenNthCalledWith(1, schedulesDir);
+
+  const paneActions = screen.getByTestId("pane-actions");
+  const exampleCopyButtons = screen
+    .getAllByRole("button")
+    .filter((button) => !emptyState.contains(button) && !paneActions.contains(button));
+  expect(exampleCopyButtons).toHaveLength(1);
+  const exampleCopyButton = exampleCopyButtons[0];
+  if (!exampleCopyButton) throw new Error("expected example copy button");
+  await user.click(exampleCopyButton);
+
+  const copiedToml = writeText.mock.calls[1]?.[0] ?? "";
+  expect(copiedToml).toMatch(/^\s*name\s*=/m);
+  expect(copiedToml).toMatch(/^\s*cron\s*=/m);
+  expect(copiedToml).toMatch(/^\s*timezone\s*=/m);
+  expect(copiedToml).toMatch(/^\s*prompt\s*=/m);
+  expect(copiedToml).toMatch(/^\s*session\s*=/m);
+  expect(copiedToml).toMatch(/^\s*cwd\s*=/m);
+  expect(copiedToml).toMatch(/^\s*model\s*=/m);
+  expect(copiedToml).not.toMatch(/^\s*id\s*=/m);
 });
 
 test("error-retry: failed list shows retryable alert without empty state and retry re-issues list", async () => {
@@ -222,6 +238,36 @@ test("error-retry: failed list shows retryable alert without empty state and ret
   expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
 });
 
+test("transient refresh failure keeps already-loaded rows mounted alongside the retryable alert", async () => {
+  let attempt = 0;
+  client.on("evener/hub/schedule/list", () => {
+    attempt += 1;
+    if (attempt === 2) throw new Error("temporary disconnect");
+    return {
+      jobs: [makeJob({ id: "morning", name: "Morning PR review" })],
+      warnings: [],
+      schedulesDir: "/tmp/schedules",
+    };
+  });
+
+  renderPane();
+
+  const rowBefore = await screen.findByRole("listitem", { name: "Morning PR review" });
+
+  const user = userEvent.setup();
+  await user.click(within(screen.getByTestId("pane-actions")).getByRole("button"));
+
+  const alert = await screen.findByRole("alert");
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+  expect(screen.getByRole("listitem", { name: "Morning PR review" })).toBe(rowBefore);
+
+  await user.click(within(alert).getByRole("button"));
+
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(screen.getByRole("listitem", { name: "Morning PR review" })).toBe(rowBefore);
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(3);
+});
+
 test("importing openSchedules registers the schedules pane and opens it as a singleton", () => {
   expect(paneFor("schedules").id).toBe("schedules");
   expect(paneFor("schedules").singleton).toBe(true);
@@ -230,6 +276,8 @@ test("importing openSchedules registers the schedules pane and opens it as a sin
   const secondId = openSchedules();
 
   expect(secondId).toBe(firstId);
-  expect(workspaceStore.getState().panes.filter((pane) => pane.type === "schedules")).toHaveLength(1);
+  const opened = workspaceStore.getState().panes.filter((pane) => pane.type === "schedules");
+  expect(opened).toHaveLength(1);
+  expect(opened[0]?.slot).toBe("secondary");
   expect(workspaceStore.getState().focusedPaneId).toBe(firstId);
 });

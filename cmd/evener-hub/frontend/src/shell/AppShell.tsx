@@ -238,9 +238,11 @@ function routePlacementIsApplied(
   };
   const main = routeRole(mainRecord);
   const panes = presentedPanes(workspace.panes).map(routeRole);
+  const rawFocused = workspace.panes.find((pane) => pane.id === workspace.focusedPaneId);
+  const focusedSchedules = allowFocusedCompanion && rawFocused?.type === "schedules" && rawFocused.slot === "secondary";
 
   if (route.type === "settings" || route.type === "spawn") {
-    if (workspace.focusedPaneId !== main.id) return false;
+    if (workspace.focusedPaneId !== main.id && !focusedSchedules) return false;
     const matchingType = route.type;
     const matchingPanes = panes.filter((pane) => pane.type === matchingType);
     return main.type === matchingType && sameParams(main.params, route.params) && matchingPanes.length === 1;
@@ -285,7 +287,6 @@ function routePlacementIsApplied(
     const parentRef = conversationOpenParentRef(pane);
     return parentRef !== undefined && conversationContextIncludes(parentRef, ref);
   };
-  const rawFocused = workspace.panes.find((pane) => pane.id === workspace.focusedPaneId);
   const focusedIntent = rawFocused === undefined ? null : zoomIntentOf(rawFocused);
   const focusedSeparatedInspection =
     (allowFocusedCompanion || allowRestoredInspection) &&
@@ -344,7 +345,8 @@ function routePlacementIsApplied(
     transcriptMatchesRoute(focusedPane) ||
     conversationMatchesRoute(focusedPane) ||
     focusedCascadeConversation ||
-    isCascadeReturnedOrigin(rawFocused);
+    isCascadeReturnedOrigin(rawFocused) ||
+    focusedSchedules;
   const focusIsApplied = (paneId: string): boolean =>
     workspace.focusedPaneId === paneId || (allowFocusedCompanion && focusedCompanion) || focusedSeparatedInspection;
 
