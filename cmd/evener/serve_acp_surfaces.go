@@ -274,18 +274,21 @@ func (s *acpMCPService) answerSurfaceTool(w http.ResponseWriter, tool string, ar
 }
 
 // applyMeta runs mutate through the Store's atomic seam and reports whether
-// the session meta could be read. A store that has not opened yet cannot.
-func (s *acpMCPService) applyMeta(mutate func(*schema.SessionMeta)) bool {
+// the session meta could be read, plus the durable save failure when the
+// change could not be persisted. A store that has not opened yet, or a meta
+// that cannot be loaded, reports not applied. A mutate that legitimately
+// changes nothing performs no write and is not a failure.
+func (s *acpMCPService) applyMeta(mutate func(*schema.SessionMeta)) (bool, error) {
 	store := s.store.Load()
 	if store == nil {
-		return false
+		return false, nil
 	}
 	applied := false
-	store.UpdateMeta(func(meta *schema.SessionMeta) {
+	err := store.UpdateMeta(func(meta *schema.SessionMeta) {
 		mutate(meta)
 		applied = true
 	})
-	return applied
+	return applied, err
 }
 
 // metaUnavailable is the tool error a surface answers before the worker's
@@ -298,7 +301,7 @@ func metaUnavailable() reviewmcp.Answer {
 // seam. The identity mutation changes nothing, so no write is performed.
 func (s *acpMCPService) metaSnapshot() (schema.SessionMeta, bool) {
 	var snapshot schema.SessionMeta
-	if !s.applyMeta(func(meta *schema.SessionMeta) { snapshot = *meta }) {
+	if applied, _ := s.applyMeta(func(meta *schema.SessionMeta) { snapshot = *meta }); !applied {
 		return schema.SessionMeta{}, false
 	}
 	return snapshot, true
@@ -329,10 +332,14 @@ func (s *acpMCPService) notesAgentSet(raw json.RawMessage) reviewmcp.Answer {
 		return toolErrorAnswer(fmt.Errorf("notes_agent_set: decode arguments: %w", err))
 	}
 	var stored string
-	if !s.applyMeta(func(meta *schema.SessionMeta) {
+	applied, saveErr := s.applyMeta(func(meta *schema.SessionMeta) {
 		stored, _ = agent.ApplyAgentNote(&meta.AgentNote, args.Note)
-	}) {
+	})
+	if !applied {
 		return metaUnavailable()
+	}
+	if saveErr != nil {
+		return toolErrorAnswer(fmt.Errorf("notes_agent_set: save session meta: %w", saveErr))
 	}
 	return toolResultAnswer(acpMCPAgentNoteAnswer{AgentNote: stored})
 }
@@ -349,13 +356,17 @@ func (s *acpMCPService) urlsAdd(raw json.RawMessage) reviewmcp.Answer {
 	}
 	var entry schema.SessionURL
 	var addErr error
-	if !s.applyMeta(func(meta *schema.SessionMeta) {
+	applied, saveErr := s.applyMeta(func(meta *schema.SessionMeta) {
 		entry, addErr = agent.ApplySessionURLAdd(&meta.SessionURLs, args.URL, args.Label, s.cwd, time.Now().UTC().Unix())
-	}) {
+	})
+	if !applied {
 		return metaUnavailable()
 	}
 	if addErr != nil {
 		return toolErrorAnswer(addErr)
+	}
+	if saveErr != nil {
+		return toolErrorAnswer(fmt.Errorf("urls_add: save session meta: %w", saveErr))
 	}
 	return toolResultAnswer(entry)
 }
@@ -369,13 +380,17 @@ func (s *acpMCPService) urlsRemove(raw json.RawMessage) reviewmcp.Answer {
 		return toolErrorAnswer(fmt.Errorf("urls_remove: decode arguments: %w", err))
 	}
 	removed := false
-	if !s.applyMeta(func(meta *schema.SessionMeta) {
+	applied, saveErr := s.applyMeta(func(meta *schema.SessionMeta) {
 		removed = agent.ApplySessionURLRemove(&meta.SessionURLs, args.ID)
-	}) {
+	})
+	if !applied {
 		return metaUnavailable()
 	}
 	if !removed {
 		return toolErrorAnswer(fmt.Errorf("urls/remove: no URL entry with id %q", args.ID))
+	}
+	if saveErr != nil {
+		return toolErrorAnswer(fmt.Errorf("urls_remove: save session meta: %w", saveErr))
 	}
 	return toolResultAnswer(acpMCPURLRemoveAnswer{ID: args.ID})
 }

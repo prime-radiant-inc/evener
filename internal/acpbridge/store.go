@@ -431,23 +431,28 @@ func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
 // load-to-save and overwrite each other's fields with a stale copy.
 // SaveSessionMeta preserves ObservedBy and Revision itself; a caller that
 // leaves them untouched keeps their current values. A mutate that changes
-// nothing performs no write. mutate must not call back into the Store.
-func (s *Store) UpdateMeta(mutate func(*schema.SessionMeta)) {
+// nothing performs no write and is not a failure. mutate must not call back
+// into the Store.
+//
+// The returned error is the durable save failure, so a caller whose contract
+// depends on the write can answer an error instead of a success the session
+// meta does not hold. Callers with advisory semantics ignore it.
+func (s *Store) UpdateMeta(mutate func(*schema.SessionMeta)) error {
 	if s.stateDir == "" {
-		return
+		return nil
 	}
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
 	meta, err := schema.LoadSessionMeta(s.stateDir, s.disk.ThreadID)
 	if err != nil {
-		return
+		return nil
 	}
 	updated := meta
 	mutate(&updated)
 	if reflect.DeepEqual(meta, updated) {
-		return
+		return nil
 	}
-	_ = schema.SaveSessionMeta(s.stateDir, updated)
+	return schema.SaveSessionMeta(s.stateDir, updated)
 }
 
 // recordTitleFallback saves the first durably recorded prompt as the
@@ -461,7 +466,7 @@ func (s *Store) recordTitleFallback(text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	s.UpdateMeta(func(meta *schema.SessionMeta) {
+	_ = s.UpdateMeta(func(meta *schema.SessionMeta) {
 		if meta.OriginalPrompt == "" {
 			meta.OriginalPrompt = text
 		}
@@ -618,7 +623,7 @@ func (s *Store) settle(a *admission, terminal bool) error {
 // the same warn-only contract for non-mutation meta saves. A meta file that
 // is missing or unreadable stays as it is; open is what creates it.
 func (s *Store) settleMeta() {
-	s.UpdateMeta(func(meta *schema.SessionMeta) {
+	_ = s.UpdateMeta(func(meta *schema.SessionMeta) {
 		turns := 0
 		for _, a := range s.disk.Receipts {
 			if a.Method == appwire.MethodTurnStart {
