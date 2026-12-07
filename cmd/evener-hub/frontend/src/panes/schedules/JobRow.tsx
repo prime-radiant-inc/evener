@@ -67,10 +67,9 @@ export interface JobRowProps {
   onRunNow(id: string): Promise<ScheduleRun>;
   onSetEnabled(id: string, enabled: boolean): Promise<void>;
   onDelete(id: string): Promise<void>;
-  onRefresh(): void;
 }
 
-export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete, onRefresh }: JobRowProps) {
+export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete }: JobRowProps) {
   const toasts = useToasts();
   const [pendingAction, setPendingAction] = useState<PendingRowAction>(null);
   const [rowNotice, setRowNotice] = useState<RowNotice | null>(null);
@@ -87,7 +86,8 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
 
   const displayName = job.name || job.id;
   const target = targetModeFor(job.session);
-  const nextIso = job.enabled && !job.pausedBy ? job.nextOccurrences?.[0] : undefined;
+  const effectivelyEnabled = job.enabled && !job.pausedBy;
+  const nextIso = effectivelyEnabled ? job.nextOccurrences?.[0] : undefined;
   const nextMs = parseTimestampMs(nextIso);
   const lastRunEndedMs = parseTimestampMs(job.lastRun?.endedAt);
   const failStreak = job.failStreak ?? 0;
@@ -118,7 +118,6 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
     try {
       await onRunNow(job.id);
       toasts.push("success", `Started ${displayName}`, "schedule-run-started");
-      onRefresh();
     } catch (err: unknown) {
       const cause = runNowRefusalCause(err);
       if (mountedRef.current) {
@@ -219,7 +218,7 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
         }
         action={
           <Switch
-            checked={job.enabled}
+            checked={effectivelyEnabled}
             pending={pendingAction === "toggle"}
             disabled={pendingAction !== null && pendingAction !== "toggle"}
             onChange={(next) => void handleToggle(next)}

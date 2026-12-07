@@ -150,20 +150,39 @@ test("runs, runNow, setEnabled, and deleteJob issue exact RPC params and update 
     manual: true,
     status: "running",
   };
+  let hubJobs: ScheduleJobView[] = [
+    makeJob({ id: "morning", name: "Morning review", enabled: true }),
+    makeJob({ id: "nightly", name: "Nightly check", enabled: false }),
+  ];
   client.on("evener/hub/schedule/list", () => ({
-    jobs: [
-      makeJob({ id: "morning", name: "Morning review", enabled: true }),
-      makeJob({ id: "nightly", name: "Nightly check", enabled: false }),
-    ],
+    jobs: hubJobs,
     warnings: [],
     schedulesDir: "/tmp/schedules",
   }));
   client.on("evener/hub/schedule/runs", () => ({
     runs: [{ runId: "run_hist_1", slot: "2026-12-07T16:30:00Z", status: "succeeded" }],
   }));
-  client.on("evener/hub/schedule/run_now", () => ({ run: manualRun }));
-  client.on("evener/hub/schedule/set_enabled", () => ({}));
-  client.on("evener/hub/schedule/delete", () => ({}));
+  client.on("evener/hub/schedule/run_now", (params) => {
+    hubJobs = hubJobs.map((job) => (job.id === params.id ? { ...job, activeRun: manualRun } : job));
+    return { run: manualRun };
+  });
+  client.on("evener/hub/schedule/set_enabled", (params) => {
+    hubJobs = hubJobs.map((job) =>
+      job.id === params.id
+        ? {
+            ...job,
+            enabled: params.enabled,
+            pausedBy: params.enabled ? "" : "user",
+            failStreak: params.enabled ? 0 : job.failStreak,
+          }
+        : job,
+    );
+    return {};
+  });
+  client.on("evener/hub/schedule/delete", (params) => {
+    hubJobs = hubJobs.filter((job) => job.id !== params.id);
+    return {};
+  });
 
   const { result } = renderHook(() => useSchedules());
   await waitFor(() => expect(result.current.state.status).toBe("ready"));
@@ -301,20 +320,24 @@ test("client swap mid-mutation ignores late settlement from the old client and k
 });
 
 test("setEnabled sets pausedBy to user when disabling a fail-streak job and clears pause and repairError on enable", async () => {
+  let hubJob = makeJob({
+    id: "broken",
+    enabled: true,
+    pausedBy: "fail_streak",
+    failStreak: 5,
+    repairError: "creator session deleted",
+  });
   client.on("evener/hub/schedule/list", () => ({
-    jobs: [
-      makeJob({
-        id: "broken",
-        enabled: false,
-        pausedBy: "fail_streak",
-        failStreak: 5,
-        repairError: "creator session deleted",
-      }),
-    ],
+    jobs: [hubJob],
     warnings: [],
     schedulesDir: "/tmp/schedules",
   }));
-  client.on("evener/hub/schedule/set_enabled", () => ({}));
+  client.on("evener/hub/schedule/set_enabled", (params) => {
+    hubJob = params.enabled
+      ? { ...hubJob, enabled: true, pausedBy: "", failStreak: 0, repairError: "" }
+      : { ...hubJob, enabled: false, pausedBy: "user" };
+    return {};
+  });
 
   const { result } = renderHook(() => useSchedules());
   await waitFor(() => expect(result.current.state.status).toBe("ready"));
@@ -331,4 +354,27 @@ test("setEnabled sets pausedBy to user when disabling a fail-streak job and clea
   expect(result.current.state.jobs[0]?.pausedBy).toBe("");
   expect(result.current.state.jobs[0]?.failStreak).toBe(0);
   expect(result.current.state.jobs[0]?.repairError).toBe("");
+});
+
+test("swapping to a non-ready client immediately resets stale jobs and status to loading", async () => {
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [makeJob({ id: "old-job", name: "Old hub job" })],
+    warnings: ["old warning"],
+    schedulesDir: "/old/schedules",
+  }));
+
+  const { result } = renderHook(() => useSchedules());
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(result.current.state.jobs.map((job) => job.id)).toEqual(["old-job"]);
+
+  const connectingClient = new FakeClient("connecting");
+  act(() => {
+    connectionStore.getState().connect(connectingClient);
+  });
+
+  await waitFor(() => expect(result.current.state.status).toBe("loading"));
+  expect(result.current.state.jobs).toEqual([]);
+  expect(result.current.state.warnings).toEqual([]);
+  expect(result.current.state.schedulesDir).toBe("");
+  expect(callsTo(connectingClient, "evener/hub/schedule/list")).toBe(0);
 });

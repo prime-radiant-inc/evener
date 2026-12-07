@@ -61,8 +61,9 @@ function renderPaneWithToasts() {
 }
 
 test("switch issues set_enabled with next value and reflects it only after the scripted response", async () => {
+  let enabled = true;
   client.on("evener/hub/schedule/list", () => ({
-    jobs: [makeJob({ id: "morning", name: "Morning PR review", enabled: true })],
+    jobs: [makeJob({ id: "morning", name: "Morning PR review", enabled, pausedBy: enabled ? "" : "user" })],
     warnings: [],
     schedulesDir: "/tmp/schedules",
   }));
@@ -85,6 +86,7 @@ test("switch issues set_enabled with next value and reflects it only after the s
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(toggle.getAttribute("aria-disabled")).toBe("true");
 
+  enabled = false;
   act(() => {
     toggleSettlements[0]?.resolve({} satisfies EmptyResponse);
   });
@@ -190,12 +192,16 @@ test.each(["active_run", "target_busy"] as const)(
 );
 
 test("delete issues nothing until the confirm dialog is confirmed, then issues {id}, removes the row, and toasts", async () => {
+  let jobs = [makeJob({ id: "morning", name: "Morning PR review" }), makeJob({ id: "nightly", name: "Nightly audit" })];
   client.on("evener/hub/schedule/list", () => ({
-    jobs: [makeJob({ id: "morning", name: "Morning PR review" }), makeJob({ id: "nightly", name: "Nightly audit" })],
+    jobs,
     warnings: [],
     schedulesDir: "/tmp/schedules",
   }));
-  client.on("evener/hub/schedule/delete", () => ({}));
+  client.on("evener/hub/schedule/delete", (params) => {
+    jobs = jobs.filter((job) => job.id !== params.id);
+    return {};
+  });
 
   renderPaneWithToasts();
   const row = await screen.findByRole("listitem", { name: "Morning PR review" });
@@ -340,7 +346,7 @@ test("surfaces non-empty repairError on the row and renders no repair notice whe
       makeJob({
         id: "repair-failed",
         name: "Repair failed job",
-        enabled: false,
+        enabled: true,
         pausedBy: "fail_streak",
         failStreak: 5,
         repairError: repairMessage,
@@ -363,4 +369,80 @@ test("surfaces non-empty repairError on the row and renders no repair notice whe
   expect(repairAlert.getAttribute("data-kind")).toBe("repair-error");
   expect(repairAlert.textContent).toContain(repairMessage);
   expect(within(healthyRow).queryByRole("alert")).toBeNull();
+});
+
+test("streak-paused job renders switch unchecked and one click issues set_enabled(true) to resume and re-read rebased Next", async () => {
+  const staleNext = "2026-12-07T08:00:00Z";
+  const rebasedNext = "2026-12-08T08:30:00Z";
+  let resumed = false;
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [
+      makeJob({
+        id: "flaky",
+        name: "Flaky review",
+        enabled: true,
+        pausedBy: resumed ? "" : "fail_streak",
+        failStreak: resumed ? 0 : 5,
+        repairError: resumed ? "" : "creator session gone",
+        nextOccurrences: [resumed ? rebasedNext : staleNext],
+      }),
+    ],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+  client.on("evener/hub/schedule/set_enabled", (params) => {
+    if (params.enabled) resumed = true;
+    return {};
+  });
+
+  renderPaneWithToasts();
+  const row = await screen.findByRole("listitem", { name: "Flaky review" });
+  const toggle = within(row).getByRole("switch");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(row.querySelectorAll("time")).toHaveLength(0);
+
+  const user = userEvent.setup();
+  await user.click(toggle);
+
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  expect(client.calls.find((call) => call.method === "evener/hub/schedule/set_enabled")?.params).toEqual({
+    id: "flaky",
+    enabled: true,
+  });
+  await waitFor(() => expect(callsTo(client, "evener/hub/schedule/list")).toBe(2));
+  await waitFor(() =>
+    expect(Array.from(row.querySelectorAll("time")).map((el) => el.getAttribute("dateTime"))).toContain(
+      new Date(rebasedNext).toISOString(),
+    ),
+  );
+  expect(within(row).queryByRole("alert")).toBeNull();
+});
+
+test("delete re-reads list so warnings from the removed schedule file clear", async () => {
+  const staleWarning = "/tmp/schedules/broken.toml: invalid cron";
+  let deleted = false;
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: deleted
+      ? [makeJob({ id: "nightly", name: "Nightly audit" })]
+      : [makeJob({ id: "broken", name: "Broken job" }), makeJob({ id: "nightly", name: "Nightly audit" })],
+    warnings: deleted ? [] : [staleWarning],
+    schedulesDir: "/tmp/schedules",
+  }));
+  client.on("evener/hub/schedule/delete", () => {
+    deleted = true;
+    return {};
+  });
+
+  renderPaneWithToasts();
+  const row = await screen.findByRole("listitem", { name: "Broken job" });
+  expect(screen.getByText(staleWarning)).toBeTruthy();
+
+  const user = userEvent.setup();
+  await user.click(within(row).getByRole("button", { name: /delete/i }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+
+  await waitFor(() => expect(screen.queryByRole("listitem", { name: "Broken job" })).toBeNull());
+  await waitFor(() => expect(callsTo(client, "evener/hub/schedule/list")).toBe(2));
+  await waitFor(() => expect(screen.queryByText(staleWarning)).toBeNull());
 });

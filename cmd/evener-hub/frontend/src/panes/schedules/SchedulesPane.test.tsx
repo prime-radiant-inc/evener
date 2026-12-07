@@ -91,7 +91,7 @@ test("renders one accessible row per fixture job with schedule fields and enable
     makeJob({
       id: "nightly-audit",
       name: "Nightly audit",
-      enabled: false,
+      enabled: true,
       cron: "@daily",
       timezone: "UTC",
       session: "fresh",
@@ -388,6 +388,133 @@ test("polls list while an active run exists until it settles, and stops polling 
       await vi.advanceTimersByTimeAsync(20_000);
     });
     expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("polls list when an enabled idle job has a due next occurrence and stops once future", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.parse("2026-12-07T16:30:00Z"));
+  try {
+    let attempt = 0;
+    client.on("evener/hub/schedule/list", () => {
+      attempt += 1;
+      return {
+        jobs: [
+          makeJob({
+            id: "morning",
+            name: "Morning PR review",
+            enabled: true,
+            nextOccurrences: [attempt === 1 ? "2026-12-07T16:29:59Z" : "2026-12-08T16:30:00Z"],
+          }),
+        ],
+        warnings: [],
+        schedulesDir: "/tmp/schedules",
+      };
+    });
+
+    renderPane();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(callsTo(client, "evener/hub/schedule/list")).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+
+    // Next occurrence is now in the future -> no more polling while idle.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("does not overlap slow polls (>5s) and disables Refresh while a refresh is in flight", async () => {
+  vi.useFakeTimers();
+  try {
+    const listSettlements = gateSettlements(client, "evener/hub/schedule/list");
+    renderPane();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      listSettlements[0]?.resolve({
+        jobs: [
+          makeJob({
+            id: "morning",
+            name: "Morning PR review",
+            activeRun: { runId: "run_live_1", slot: "2026-12-07T16:30:00Z", status: "running" },
+          }),
+        ],
+        warnings: [],
+        schedulesDir: "/tmp/schedules",
+      } satisfies ScheduleListResponse);
+      await Promise.resolve();
+    });
+
+    const refreshBtn = within(screen.getByTestId("schedules-actions")).getByRole("button");
+    expect(refreshBtn.hasAttribute("disabled")).toBe(false);
+
+    // First poll fires at 5s and stays pending past 15s -> must NOT stack a 3rd request.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(listSettlements).toHaveLength(2);
+    expect(refreshBtn.hasAttribute("disabled")).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(listSettlements).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("pauses active-run polling on error so the error alert stays mounted without flapping", async () => {
+  vi.useFakeTimers();
+  try {
+    const listSettlements = gateSettlements(client, "evener/hub/schedule/list");
+    renderPane();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      listSettlements[0]?.resolve({
+        jobs: [
+          makeJob({
+            id: "morning",
+            name: "Morning PR review",
+            activeRun: { runId: "run_live_1", slot: "2026-12-07T16:30:00Z", status: "running" },
+          }),
+        ],
+        warnings: [],
+        schedulesDir: "/tmp/schedules",
+      } satisfies ScheduleListResponse);
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(listSettlements).toHaveLength(2);
+    await act(async () => {
+      listSettlements[1]?.reject(new Error("hub unreachable"));
+      await Promise.resolve();
+    });
+    const alertBefore = screen.getByRole("alert");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(listSettlements).toHaveLength(2);
+    expect(screen.getByRole("alert")).toBe(alertBefore);
   } finally {
     vi.useRealTimers();
   }

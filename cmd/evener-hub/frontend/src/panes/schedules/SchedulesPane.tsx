@@ -1,3 +1,4 @@
+import { parseTimestampMs } from "@evener/appwire-client";
 import { useState } from "react";
 import { usePaneDocument } from "../../shell/paneDocument";
 import type { PaneProps } from "../../shell/paneRegistry";
@@ -31,12 +32,18 @@ function keyedWarnings(warnings: readonly string[]): Array<{ key: string; text: 
 }
 
 export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPaneParams>) {
-  const { state, refresh, runs, runNow, setEnabled, deleteJob } = useSchedules();
+  const { state, refreshing, refresh, runs, runNow, setEnabled, deleteJob } = useSchedules();
   const [now, setNow] = useState(() => Date.now());
   const ownerDocument = usePaneDocument();
   useVisibleInterval(() => setNow(Date.now()), NOW_TICK_MS, state.jobs.length > 0, ownerDocument);
   const hasActiveRun = state.jobs.some((job) => job.activeRun !== undefined);
-  useVisibleInterval(refresh, ACTIVE_RUN_POLL_MS, hasActiveRun && state.status !== "loading", ownerDocument);
+  const hasDueOccurrence = state.jobs.some((job) => {
+    if (!job.enabled || job.pausedBy) return false;
+    const nextMs = parseTimestampMs(job.nextOccurrences?.[0]);
+    return nextMs !== undefined && nextMs <= now;
+  });
+  const shouldPoll = state.status === "ready" && !refreshing && (hasActiveRun || hasDueOccurrence);
+  useVisibleInterval(refresh, ACTIVE_RUN_POLL_MS, shouldPoll, ownerDocument);
 
   const warnings = keyedWarnings(state.warnings);
 
@@ -44,7 +51,7 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
     <PaneScaffold title="Schedules" paneId={paneId} focused={focused}>
       <div className={styles.content}>
         <div className={styles.paneActions} data-testid="schedules-actions">
-          <Button variant="quiet" size="sm" onClick={refresh} disabled={state.status === "loading"}>
+          <Button variant="quiet" size="sm" onClick={refresh} disabled={state.status === "loading" || refreshing}>
             Refresh
           </Button>
         </div>
@@ -120,7 +127,6 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
                 onRunNow={runNow}
                 onSetEnabled={setEnabled}
                 onDelete={deleteJob}
-                onRefresh={refresh}
               />
             ))}
           </ul>
