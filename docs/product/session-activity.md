@@ -43,7 +43,8 @@ lets the reader expand the original result after live state changes.
 Evidence for file changes shows the recorded tool receipt after the submitted
 source or diff.
 The primary navigation rail reduces each navigation summary to a
-one-line status and title; its title HoverCard exposes the summary's project,
+compact title row whose Live rows and flat-layout session rows always carry
+their status second line; its title HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
 and age context. A pending [ACP permission](acp-harnesses.md) puts the session

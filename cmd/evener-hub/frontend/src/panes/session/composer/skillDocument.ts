@@ -65,6 +65,17 @@ export interface SkillEditorValue {
   stagedImageRanges?: ImageMarkerRange[];
 }
 
+/** The DOM identity of an inline attachment-marker chip: which staged upload
+ * the occurrence names, and of which kind. The mark spans exactly one marker
+ * literal ("[image 1]", "[file 2]"), so the chip CSS in skilleditor.module.css
+ * turns this span into the same capsule a slash-command or @file atom gets. */
+function stagedMarkerDOMAttrs(mark: Mark): { "data-attachment-marker": string; "data-attachment-kind": string } {
+  return {
+    "data-attachment-marker": String(mark.attrs.marker),
+    "data-attachment-kind": mark.attrs.kind === "file" ? "file" : "image",
+  };
+}
+
 /** Flat inline content: newlines are text, and skills occupy one document position. */
 export const skillSchema = new Schema({
   nodes: {
@@ -113,15 +124,15 @@ export const skillSchema = new Schema({
   },
   marks: {
     // An occurrence of a staged image marker this composer cannot back with
-    // bytes. It is invisible (a bare span) and exists only so ProseMirror's
-    // history carries the fact with the text it belongs to: a deletion takes
-    // it away, an undo brings it back, and a retyped marker is a fresh,
-    // unmarked node that sends as the literal prose it is. inclusive: false so
-    // typing against the boundary never adopts the person's own keystrokes.
+    // bytes. It exists only so ProseMirror's history carries the fact with the
+    // text it belongs to: a deletion takes it away, an undo brings it back,
+    // and a retyped marker is a fresh, unmarked node that sends as the literal
+    // prose it is. inclusive: false so typing against the boundary never
+    // adopts the person's own keystrokes.
     stagedAnchor: {
       attrs: { marker: {}, kind: { default: "image" } },
       inclusive: false,
-      toDOM: () => ["span", 0],
+      toDOM: (mark) => ["span", stagedMarkerDOMAttrs(mark), 0],
     },
     // An occurrence of a staged image marker this composer holds bytes for.
     // Like stagedAnchor, it rides ProseMirror's history so deleting a staged
@@ -130,7 +141,7 @@ export const skillSchema = new Schema({
     stagedImage: {
       attrs: { marker: {}, kind: { default: "image" } },
       inclusive: false,
-      toDOM: () => ["span", 0],
+      toDOM: (mark) => ["span", stagedMarkerDOMAttrs(mark), 0],
     },
   },
 });

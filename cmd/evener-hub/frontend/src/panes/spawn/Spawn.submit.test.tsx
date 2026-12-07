@@ -430,6 +430,7 @@ test("failed creation retains images and advanced/plugin settings through remoun
   await fillPrompt(user, "retained-sentinel");
   act(() => pastePngInto(promptField(), "retained.png"));
   await screen.findByRole("button", { name: "View retained.png" });
+  expect(promptField().querySelector('[data-attachment-marker="1"]')?.textContent).toBe("[image 1]");
   await openDesktopPluginSelection(user);
   await user.click(screen.getByRole("switch", { name: "beta" }));
   await user.click(screen.getByText("Advanced"));
@@ -442,6 +443,7 @@ test("failed creation retains images and advanced/plugin settings through remoun
   mounted.unmount();
   renderSpawn(fake);
   expect(promptField().textContent).toBe("retained-sentinel[image 1]");
+  expect(promptField().querySelector('[data-attachment-marker="1"]')?.textContent).toBe("[image 1]");
   expect(screen.getByRole("button", { name: "View retained.png" })).toBeTruthy();
   await user.click(screen.getByText("Advanced"));
   expect((screen.getByLabelText("Max rounds") as HTMLInputElement).value).toBe("7");
@@ -461,6 +463,21 @@ test("failed creation retains images and advanced/plugin settings through remoun
   expect(submissions).toHaveLength(2);
   expect(submissions[1]?.params).toEqual(submissions[0]?.params);
   expect(submissions[1]?.params).toMatchObject({ launchOverrides: { maxRounds: 7, enabledPlugins: ["alpha"] } });
+});
+
+test("a pasted image's marker renders as a pill while a typed literal stays prose", async () => {
+  installCanvasStubs();
+  const user = setupUser();
+  const fake = readyClient();
+  renderSpawn(fake);
+  await fillPrompt(user, "typed [image 7]");
+  expect(promptField().querySelectorAll("[data-attachment-marker]")).toHaveLength(0);
+  act(() => pastePngInto(promptField(), "pasted.png"));
+  await screen.findByRole("button", { name: "View pasted.png" });
+  const pills = promptField().querySelectorAll("[data-attachment-marker]");
+  expect(pills).toHaveLength(1);
+  expect(pills[0]?.textContent).toBe("[image 1]");
+  expect(pills[0]?.getAttribute("data-attachment-kind")).toBe("image");
 });
 
 test("successful submitted snapshot clears only its images and preserves newer edits after remount", async () => {
