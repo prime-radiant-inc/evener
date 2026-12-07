@@ -1,7 +1,11 @@
 import { readdirSync, readFileSync } from "node:fs";
 import createDOMPurify from "dompurify";
-import { describe, expect, it } from "vitest";
-import { sanitizeMermaidSvg } from "./security";
+import { beforeAll, describe, expect, it } from "vitest";
+import { installJsdomSvgShims } from "./jsdomSvgShims";
+import { renderMermaidSvg, sanitizeMermaidSvg } from "./security";
+
+// A real mermaid render needs the SVG measurement APIs jsdom lacks.
+beforeAll(() => installJsdomSvgShims());
 
 // This suite runs under jsdom (DOMPurify needs a DOM), and jsdom's
 // import.meta.url is not a file: URL, so `new URL(..., import.meta.url)`
@@ -74,6 +78,14 @@ describe("sanitizeMermaidSvg against hostile markup", () => {
     const clean = sanitizeMermaidSvg(hostile);
     expect(clean).not.toContain("<image");
   });
+});
+
+describe("renderMermaidSvg render-failure containment", () => {
+  it("leaves no mermaid temp element in the document body when a render fails", async () => {
+    await expect(renderMermaidSvg("graph TD; A[unclosed", {})).rejects.toThrow();
+
+    expect(document.querySelectorAll('[id^="dmermaid-diagram-"]').length).toBe(0);
+  }, 20000);
 });
 
 describe("DOMPurify detached-subtree protection", () => {
