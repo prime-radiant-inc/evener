@@ -19,8 +19,20 @@ struct CompletionStrip: View {
 
     @State private var launchCatalog: [CatalogSelection] = []
     @State private var catalogFailed = false
-    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
+    @ScaledMetric(relativeTo: .subheadline) private var scaledRowHeight = Metrics.minimumTarget
+    @Environment(\.dockRoom) private var dockRoom
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var rowHeight: CGFloat { max(Metrics.minimumTarget, scaledRowHeight) }
+
+    private var visibleRows: Int {
+        // Leave room for the draft field and a line of the transcript
+        // when they share this height with completion.
+        if let dockRoom, dockRoom.sharedWithTranscript {
+            return min(5, max(2, Int(dockRoom.height / rowHeight) - 2))
+        }
+        return verticalSizeClass == .compact ? 2 : 5
+    }
 
     private var text: String {
         switch target {
@@ -152,7 +164,7 @@ struct CompletionStrip: View {
                     }
                 }
             }
-            .frame(height: min(CGFloat(rows) * rowHeight, verticalSizeClass == .compact ? 110 : 220))
+            .frame(height: CGFloat(min(rows, visibleRows)) * rowHeight)
             .font(.subheadline)
             .buttonStyle(.borderless)
             .accessibilityIdentifier("completion.results")
@@ -184,7 +196,8 @@ struct CompletionStrip: View {
     }
 
     private func row(_ content: some View) -> some View {
-        content.frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+        content.lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
             .contentShape(Rectangle())
     }
 
