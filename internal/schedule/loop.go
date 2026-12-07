@@ -56,6 +56,7 @@ type Loop struct {
 	jobs            map[string]loadedJob
 	jobGen          map[string]uint64
 	disabledAtHash  map[string]string
+	deleting        map[string]bool
 	dispatchingJob  string
 	dispatchingDone chan struct{}
 
@@ -76,6 +77,7 @@ func NewLoop(dir string, store *Store, adapter Adapter) *Loop {
 		jobs:           make(map[string]loadedJob),
 		jobGen:         make(map[string]uint64),
 		disabledAtHash: make(map[string]string),
+		deleting:       make(map[string]bool),
 	}
 }
 
@@ -565,6 +567,9 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 
 func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	now := l.adapter.Now().UTC()
+	if l.isDeleting(job.def.ID) {
+		return nil
+	}
 	if cached, ok := l.getJob(job.def.ID); ok {
 		job = cached
 	}
@@ -656,6 +661,9 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	// Free job: durably claim slot and advance last_slot before any Adapter call.
 	claimed := false
 	js, err = l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		if l.deleting[job.def.ID] {
+			return false
+		}
 		if _, disabled := l.disabledAtHash[job.def.ID]; disabled || cur.PausedBy != "" || cur.ActiveRun != nil {
 			return false
 		}
@@ -687,6 +695,9 @@ func (l *Loop) prepareJobState(job loadedJob, now time.Time) (*JobState, error) 
 		anchor = now
 	}
 	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(js *JobState) bool {
+		if l.deleting[job.def.ID] {
+			return false
+		}
 		effectiveEnabled := job.def.Enabled
 		effectiveHash := job.fileHash
 		if _, disabled := l.disabledAtHash[job.def.ID]; disabled {
@@ -791,6 +802,9 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 
 func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobState, now time.Time, isRetry bool) (*JobState, error) {
 	run := *js.ActiveRun
+	if l.isDeleting(job.def.ID) {
+		return js, nil
+	}
 	// On retry against an existing target, resolve an uncertain start via
 	// LookupTurn BEFORE grace and busy checks so a landed turn with a lost
 	// response transitions to running instead of expiring or resending.
@@ -1293,6 +1307,10 @@ func (l *Loop) applyDefinitions(genBefore map[string]uint64, loaded map[string]l
 		if curGen == genBefore[id] {
 			continue
 		}
+		if l.deleting[id] {
+			delete(merged, id)
+			continue
+		}
 		if prev, ok := l.jobs[id]; ok {
 			merged[id] = prev
 		} else if j, ok := merged[id]; ok {
@@ -1340,6 +1358,11 @@ func (l *Loop) applyDefinitions(genBefore map[string]uint64, loaded map[string]l
 			delete(l.disabledAtHash, id)
 		}
 	}
+	for id := range l.deleting {
+		if l.jobGen[id] == genBefore[id] {
+			delete(l.deleting, id)
+		}
+	}
 
 	l.jobs = merged
 	return maps.Clone(merged), removed
@@ -1356,6 +1379,9 @@ func (l *Loop) beginScheduledDispatch(jobID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if l.deleting[jobID] {
+		return false
+	}
 	if _, disabled := l.disabledAtHash[jobID]; disabled {
 		return false
 	}
@@ -1409,6 +1435,7 @@ func (l *Loop) confirmCreated(def Definition, fileHash string, fileMtime, now ti
 	defer l.mu.Unlock()
 
 	l.jobGen[def.ID]++
+	delete(l.deleting, def.ID)
 	l.jobs[def.ID] = loaded
 	if !def.Enabled {
 		l.disabledAtHash[def.ID] = fileHash
@@ -1604,6 +1631,54 @@ func (l *Loop) CachedDefinition(id string) (Definition, bool) {
 		j.def.Enabled = false
 	}
 	return j.def, true
+}
+
+func (l *Loop) isDeleting(jobID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.deleting[jobID]
+}
+
+// beginDelete marks jobID as deleting under l.mu and evicts it from l.jobs so
+// any in-flight tick stops before starting a new dispatch, returning any
+// previously cached job for rollback or Cancel fallback.
+func (l *Loop) beginDelete(jobID string) (loadedJob, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.jobGen[jobID]++
+	l.deleting[jobID] = true
+	prev, ok := l.jobs[jobID]
+	delete(l.jobs, jobID)
+	delete(l.disabledAtHash, jobID)
+	return prev, ok
+}
+
+func (l *Loop) rollbackDelete(jobID string, prev loadedJob, hadPrev bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.deleting, jobID)
+	if hadPrev {
+		l.jobs[jobID] = prev
+	}
+	l.jobGen[jobID]++
+}
+
+func (l *Loop) cancelDeleted(ctx context.Context, jobID string, prev loadedJob, hadPrev bool) error {
+	if err := l.acquirePass(ctx); err != nil {
+		return err
+	}
+	defer l.releasePass()
+
+	var fallback *Definition
+	if hadPrev {
+		d := prev.def
+		fallback = &d
+	}
+	err := l.cancelLockedPass(ctx, jobID, fallback)
+	l.mu.Lock()
+	delete(l.deleting, jobID)
+	l.mu.Unlock()
+	return err
 }
 
 func (l *Loop) loadJobState(jobID string) (*JobState, error) {

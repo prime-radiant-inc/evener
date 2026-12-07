@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1662,4 +1663,130 @@ func TestBrokenTOML_ServiceServesCachedDefinitionAndWrapsValidation(t *testing.T
 	if _, err := svc.RunNow(context.Background(), "never-cached"); !errors.Is(err, ErrValidation) {
 		t.Fatalf("RunNow(uncached broken) = %v, want ErrValidation", err)
 	}
+}
+
+func TestDelete_BarrierPreventsInFlightTickDispatch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("deleted_sibling_in_inflight_tick_never_dispatches", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+		fake.addTarget("local:sess-del", "inst-del", false)
+
+		writeJobFile(t, dir, "aaa-blocker", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "block"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		writeJobFile(t, dir, "zzz-deleted", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-del"
+prompt = "must-not-fire"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			if in.JobID == "aaa-blocker" {
+				close(entered)
+				<-release
+			}
+			return LaunchResult{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() { tickDone <- loop.Tick(context.Background()) }()
+		<-entered
+
+		delDone := make(chan error, 1)
+		go func() { delDone <- svc.Delete(context.Background(), "zzz-deleted") }()
+
+		testwait.Until(t, "zzz-deleted file removed by Delete", func() bool {
+			_, err := os.Stat(filepath.Join(dir, "zzz-deleted.toml"))
+			return errors.Is(err, os.ErrNotExist)
+		})
+		close(release)
+
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if err := <-delDone; err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+
+		fake.mu.Lock()
+		starts := len(fake.startCalls)
+		fake.mu.Unlock()
+		if starts != 0 {
+			t.Fatalf("StartTurn calls for deleted job = %d, want 0", starts)
+		}
+		st, _ := store.Load()
+		if js := st.Jobs["zzz-deleted"]; js != nil && (js.ActiveRun != nil || len(js.Runs) != 0) {
+			t.Fatalf("zzz-deleted state = %+v, want no run dispatched or recorded", js)
+		}
+	})
+
+	t.Run("same_job_deleted_during_ReadTarget_never_calls_StartTurn", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, _, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+		fake.addTarget("local:sess-same", "inst-same", false)
+
+		writeJobFile(t, dir, "target-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-same"
+prompt = "must-not-start"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		readEntered := make(chan struct{})
+		readRelease := make(chan struct{})
+		var once sync.Once
+		fake.onRead = func(ref string) (Target, error, bool) {
+			if ref == "local:sess-same" {
+				once.Do(func() {
+					close(readEntered)
+					<-readRelease
+				})
+			}
+			return Target{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() { tickDone <- loop.Tick(context.Background()) }()
+		<-readEntered
+
+		delDone := make(chan error, 1)
+		go func() { delDone <- svc.Delete(context.Background(), "target-job") }()
+
+		testwait.Until(t, "target-job file removed by Delete", func() bool {
+			_, err := os.Stat(filepath.Join(dir, "target-job.toml"))
+			return errors.Is(err, os.ErrNotExist)
+		})
+		close(readRelease)
+
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if err := <-delDone; err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+
+		fake.mu.Lock()
+		starts := len(fake.startCalls)
+		fake.mu.Unlock()
+		if starts != 0 {
+			t.Fatalf("StartTurn calls after Delete during ReadTarget = %d, want 0", starts)
+		}
+	})
 }
