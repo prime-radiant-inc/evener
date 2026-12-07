@@ -2637,3 +2637,100 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("after clear settle: active=%+v runs=%+v, want 1 succeeded", js.ActiveRun, js.Runs)
 	}
 }
+
+func TestTick_StickyToFreshEditResolvesFreshSession(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	stickyTOML := `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "run-work"
+created_at = "2026-12-07T07:00:00Z"
+`
+	writeJobFile(t, dir, "mode-switch", stickyTOML, anchor)
+
+	fake := newFakeAdapter(slot1.Add(time.Second))
+	loop := NewLoop(dir, store, fake)
+
+	// Fire 1 as sticky: creates target_session and completes.
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("sticky fire tick: %v", err)
+	}
+	js := loadJobState(t, store, "mode-switch")
+	staleStickyRef := js.TargetSession
+	if staleStickyRef == "" || js.ActiveRun == nil {
+		t.Fatalf("after sticky fire: target=%q active=%+v", staleStickyRef, js.ActiveRun)
+	}
+	fake.setTurn(staleStickyRef, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.setNow(slot1.Add(30 * time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("sticky settle tick: %v", err)
+	}
+
+	// Edit the job file from sticky to fresh; js.TargetSession retains the old sticky ref.
+	freshTOML := strings.Replace(stickyTOML, `session = "sticky"`, `session = "fresh"`, 1)
+	writeJobFile(t, dir, "mode-switch", freshTOML, anchor)
+
+	// Fire 2 as fresh: creates a brand new session distinct from staleStickyRef.
+	fake.setNow(slot2.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("fresh fire tick: %v", err)
+	}
+	js = loadJobState(t, store, "mode-switch")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("fresh active_run = %+v, want running", js.ActiveRun)
+	}
+	freshSessID := js.ActiveRun.SessionID
+	freshRef := "local:" + freshSessID
+	if freshRef == staleStickyRef {
+		t.Fatalf("fresh fire reused stale sticky ref %q", staleStickyRef)
+	}
+
+	// Subsequent Tick polls the fresh run's own session, never the stale sticky target.
+	pollsBefore := len(fake.pollCalls)
+	fake.advance(30 * time.Second)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("fresh poll tick: %v", err)
+	}
+	if len(fake.pollCalls) != pollsBefore+1 {
+		t.Fatalf("PollTurn count = %d, want %d", len(fake.pollCalls), pollsBefore+1)
+	}
+	lastPoll := fake.pollCalls[len(fake.pollCalls)-1]
+	if lastPoll.ref != freshRef || lastPoll.sessionID != freshSessID {
+		t.Fatalf("Tick PollTurn = %+v, want ref=%q sessionID=%q (not stale %q)", lastPoll, freshRef, freshSessID, staleStickyRef)
+	}
+
+	// Reconcile also polls the fresh run's own session, not staleStickyRef.
+	reconcileLoop := NewLoop(dir, NewStore(filepath.Join(dir, "state.json")), fake)
+	if err := reconcileLoop.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile fresh run: %v", err)
+	}
+	lastPoll = fake.pollCalls[len(fake.pollCalls)-1]
+	if lastPoll.ref != freshRef || lastPoll.sessionID != freshSessID {
+		t.Fatalf("Reconcile PollTurn = %+v, want ref=%q sessionID=%q (not stale %q)", lastPoll, freshRef, freshSessID, staleStickyRef)
+	}
+
+	// Cancel interrupts the fresh run's own session, not staleStickyRef.
+	if err := loop.Cancel(context.Background(), "mode-switch"); err != nil {
+		t.Fatalf("Cancel fresh run: %v", err)
+	}
+	if len(fake.interruptCalls) != 1 {
+		t.Fatalf("Interrupt calls = %d, want 1", len(fake.interruptCalls))
+	}
+	if fake.interruptCalls[0].ref != freshRef {
+		t.Fatalf("Cancel Interrupt ref = %q, want %q (not stale %q)", fake.interruptCalls[0].ref, freshRef, staleStickyRef)
+	}
+	js = loadJobState(t, store, "mode-switch")
+	if js.ActiveRun != nil || len(js.Runs) == 0 || js.Runs[0].Status != StatusCancelled {
+		t.Fatalf("after Cancel: active=%+v runs=%+v, want cancelled", js.ActiveRun, js.Runs)
+	}
+}
