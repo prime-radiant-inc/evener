@@ -874,6 +874,66 @@ test("a live row outside the entity map re-reads on the tick, and settlement fre
   }
 });
 
+test("a body opened after settlement still shows the final tail", async () => {
+  const peer = await connectedPeer();
+  const d = toolRendererFor("shell");
+  const Body = d.body;
+  if (Body === undefined) throw new Error("shell descriptor has no body");
+  const startedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+  const endedAt = new Date(Date.now() - 8 * 60_000).toISOString();
+  const entityJob = {
+    jobId: BG_JOB_ID,
+    ownerSessionId: "s",
+    ownerRef: "local:s",
+    type: "shell",
+    status: "command_exited_nonzero",
+    terminal: true,
+    background: true,
+    hasOutput: true,
+    description: "run the lane",
+    command: "while ! test -e done; do sleep 2; done",
+    startedAt,
+    endedAt,
+    exitCode: 1,
+    outputBytes: 190,
+  };
+  const tree: ActivityTree = {
+    revision: 1,
+    root: {
+      kind: "session",
+      sessionId: "s",
+      ref: "local:s",
+      label: "root",
+      aggregate: "failed",
+      counts: { active: 0, failed: 1, completed: 0, complete: true },
+      entries: [{ kind: "shell", job: entityJob }],
+      branch: {},
+    },
+  };
+  const entities = buildEntityView({ sessionRef: "local:s", tree, turns: [], stale: false, ended: false });
+  const view = render(
+    <EntityViewsProvider entities={entities} ownerRef="local:s">
+      <Body item={backgroundedItem()} live={false} sessionRef="local:s" />
+    </EntityViewsProvider>,
+  );
+
+  // The activity map already states settlement; the body still makes its
+  // one tail read rather than skipping it.
+  const output = await peer.request("evener/jobs/output");
+  peer.reply(output, {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_DATA,
+    job: entityJob,
+  });
+  await act(async () => {});
+  expect(view.container.textContent).toContain("[trial 3/5] arm=A task=git-bisect running…");
+  expect(screen.getByRole("button", { name: "Open job log" })).toBeTruthy();
+});
+
 test("a foreground row renders no standalone status line", () => {
   const d = toolRendererFor("shell");
   const StatusLine = d.statusLine;

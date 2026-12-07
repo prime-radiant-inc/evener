@@ -441,7 +441,15 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
               if (!item) return null;
               if (item.kind === "command")
                 return (
-                  <div className={CLASS.joblogCommand} data-testid="joblog-command">
+                  <div
+                    className={CLASS.joblogCommand}
+                    data-testid="joblog-command"
+                    // Carrying the row kind lets scroll restoration find and
+                    // settle on the preamble; without it, a command-only log
+                    // re-runs its pending placement on every scroll and yanks
+                    // the reader back to the virtual end.
+                    data-joblog-kind="command"
+                  >
                     <ShellCommandBlock command={item.command} />
                   </div>
                 );

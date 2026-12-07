@@ -22,7 +22,7 @@ func TestJobOutputPageLiveCarriesJobMetadata(t *testing.T) {
 	t.Parallel()
 	jm, executor := newShellTestRig(t)
 	t.Cleanup(func() { _ = jm.close() })
-	result := runShell(context.Background(), jm, executor, shellArgs{Command: "printf hello", Background: true})
+	result := runShell(context.Background(), jm, executor, shellArgs{Command: "printf hello; sleep 5", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background start = %+v", result)
 	}
@@ -44,13 +44,17 @@ func TestJobOutputPageLiveCarriesJobMetadata(t *testing.T) {
 	// A running job's record carries no terminal count yet (the manager sets
 	// OutputBytes at settlement), but the page this rider rides just measured
 	// the live log: the projection states that count, not zero, so the card
-	// that shows "N bytes" beside an empty tail agrees with its own page.
-	deadline := time.Now().Add(10 * time.Second)
+	// that shows "N bytes" beside an empty tail agrees with its own page. The
+	// held-open command keeps the job running while the read lands.
+	deadline := time.Now().Add(4 * time.Second)
 	var pageWithBytes JobOutputPage
 	for pageWithBytes.TotalBytes == 0 {
 		pageWithBytes, _, err = session.JobOutputPage(result.JobID, nil, 64)
 		if err != nil {
 			t.Fatalf("page read: %v", err)
+		}
+		if pageWithBytes.Job != nil && pageWithBytes.Job.Terminal {
+			t.Fatal("the held-open job settled before its output was read")
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the live job wrote no output before the deadline")

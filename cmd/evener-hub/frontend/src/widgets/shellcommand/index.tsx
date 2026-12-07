@@ -62,10 +62,10 @@ export function ShellCommandBlock({ command, copyText, chromeless }: ShellComman
     return (
       <CodeBlockPre>
         {lines.map((line, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: formatted command lines have no durable identity and stay in source order
           <Fragment key={index}>
             {index > 0 ? "\n" : null}
             <CommandLineSpan
-              // biome-ignore lint/suspicious/noArrayIndexKey: formatted command lines have no durable identity and stay in source order
               indent={line.indent}
               lineTokens={tokens[index] ?? [{ text: line.text, kind: "plain" }]}
               keyPrefix={`${index}`}

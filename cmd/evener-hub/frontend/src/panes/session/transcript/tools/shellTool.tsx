@@ -94,9 +94,14 @@ function useJobTailRead(
   // outside the paged activity map still updates). A settled row reads nothing
   // more.
   const tick = now;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the entity projection and the clock's tick are the live-only refetch triggers — a new projection while the job is live re-reads the tail, the tick keeps a row outside the paged activity map updating, and both drop to undefined at settlement so the reads freeze
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the entity projection and the clock's tick are the live-only refresh triggers; `read` is deliberately absent — the guard consults the latest result to decide whether another read is owed without retriggering itself on every fetch
   useEffect(() => {
-    if (jobId === undefined || resolvedOwner === undefined || !live) return;
+    if (jobId === undefined || resolvedOwner === undefined) return;
+    // The first read happens whatever the row already knows (a body opened
+    // after settlement still shows the final tail); refreshes run while live,
+    // plus one last read when activity reports settlement before the read
+    // itself did. A read that already states settlement reads nothing more.
+    if (read !== undefined && !live && readJob?.terminal === true) return;
     let cancelled = false;
     fetchLatestJobTail(jobId, resolvedOwner).then((result) => {
       // A failed read changes nothing the entity-view row was not already

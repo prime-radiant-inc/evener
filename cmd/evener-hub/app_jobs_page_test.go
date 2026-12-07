@@ -73,13 +73,28 @@ func TestJobsOutputPageLocalAndRemoteWire(t *testing.T) {
 			floor = 2
 		}
 		want := appwire.JobOutputPage{OffsetBytes: 3, BytesReturned: 3, TotalBytes: 6, RetainedStartBytes: floor, Encoding: "base64", Data: "qWNk"}
-		if err != nil || page.Data != want {
-			t.Fatalf("%s latest = %+v, %v, want %+v", owner, page, err, want)
+		// The local read now carries the job's projection (asserted below), so
+		// the byte-page comparison clears it first; the remote fixture keeps it
+		// omitted, covering the older-daemon compatibility shape.
+		got := page.Data
+		got.Job = nil
+		if err != nil || got != want {
+			t.Fatalf("%s latest = %+v, %v, want %+v", owner, got, err, want)
+		}
+		if owner == "local" {
+			if page.Data.Job == nil {
+				t.Fatal("local latest carried no job projection")
+			}
+			if page.Data.Job.OwnerSessionID != sessionID {
+				t.Fatalf("local projection owner = %q, want the owning session %q", page.Data.Job.OwnerSessionID, sessionID)
+			}
 		}
 		zero := int64(0)
 		page, err = client.JobOutput(ctx, appwire.JobsOutputParams{Ref: ref, JobID: "job_page", BeforeBytes: &zero, MaxBytes: 3})
-		if err != nil || page.Data != (appwire.JobOutputPage{TotalBytes: 6, Encoding: "utf8"}) {
-			t.Fatalf("%s explicit zero = %+v, %v", owner, page, err)
+		zeroPage := page.Data
+		zeroPage.Job = nil
+		if err != nil || zeroPage != (appwire.JobOutputPage{TotalBytes: 6, Encoding: "utf8"}) {
+			t.Fatalf("%s explicit zero = %+v, %v", owner, zeroPage, err)
 		}
 	}
 	before := int64(1)
@@ -162,8 +177,10 @@ func TestJobsOutputPageProtocolV6OwnerPreserved(t *testing.T) {
 		t.Fatalf("old owner is no longer running: %v", err)
 	}
 	page, err := client.JobOutput(t.Context(), appwire.JobsOutputParams{Ref: "local:" + healthyID, JobID: "job_page"})
-	if err != nil || page.Data != (appwire.JobOutputPage{BytesReturned: 7, TotalBytes: 7, Encoding: "utf8", Data: "healthy"}) {
-		t.Fatalf("independent live v7 owner = %+v, %v", page, err)
+	healthy := page.Data
+	healthy.Job = nil
+	if err != nil || healthy != (appwire.JobOutputPage{BytesReturned: 7, TotalBytes: 7, Encoding: "utf8", Data: "healthy"}) {
+		t.Fatalf("independent live v7 owner = %+v, %v", healthy, err)
 	}
 	if healthyReads.Load() != 1 {
 		t.Fatalf("compatible owner received %d output reads, want one live dispatch", healthyReads.Load())
