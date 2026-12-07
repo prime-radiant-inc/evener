@@ -719,8 +719,10 @@ test("a quiet_yield notice arriving after the Full baseline is active starts col
 const OWNER = "02wMz5TxvEMoJEDTDGOTil";
 const QUIET_JOB_A = `job_${OWNER}_000000000123`;
 const QUIET_JOB_B = `job_${OWNER}_000000000124`;
+const LABEL_A = "n=5 shootout";
+const LABEL_B = "n=5 TB 2.1";
 const quietThread = { ref: `local:${OWNER}`, cwd: "/workspace/project" } as ThreadModel;
-const QUIET_WAIT = `Waiting quietly for [n=5 shootout](${QUIET_JOB_A}) and [n=5 TB 2.1](${QUIET_JOB_B}) to finish.`;
+const QUIET_WAIT = `Waiting quietly for [${LABEL_A}](${QUIET_JOB_A}) and [${LABEL_B}](${QUIET_JOB_B}) to finish.`;
 
 function quietEntities(): ReadonlyMap<string, EntityView> {
   const job = (jobId: string, description: string): ActivityJob => ({
@@ -781,9 +783,10 @@ test("a standalone quiet_yield line renders its Markdown links and opens the job
   renderQuietYield(QUIET_WAIT);
   const line = screen.getByTestId("system-notice-line");
   expect(line.textContent).not.toContain("job_");
-  expect(screen.getByRole("link", { name: "n=5 shootout" }).getAttribute("href")).toBe(QUIET_JOB_A);
+  const link = screen.getByRole("link", { name: `${LABEL_A} job` });
+  expect(link.getAttribute("href")).toBe(QUIET_JOB_A);
 
-  fireEvent.click(screen.getByRole("link", { name: "n=5 shootout" }));
+  fireEvent.click(link);
   expect(quietTranscripts()).toMatchObject([{ params: { ref: `job:${QUIET_JOB_A}`, parentRef: quietThread.ref } }]);
 });
 
@@ -794,7 +797,7 @@ test("a quiet_yield summary link opens the job without toggling the disclosure",
   if (!summary) throw new Error("missing summary");
   expect(summary.textContent).not.toContain("job_");
 
-  fireEvent.click(screen.getByRole("link", { name: "n=5 TB 2.1" }));
+  fireEvent.click(screen.getByRole("link", { name: `${LABEL_B} job` }));
   expect(disclosure.open).toBe(false);
   expect(quietTranscripts()).toMatchObject([{ params: { ref: `job:${QUIET_JOB_B}`, parentRef: quietThread.ref } }]);
 });
