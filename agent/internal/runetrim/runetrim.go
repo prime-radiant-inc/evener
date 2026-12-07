@@ -59,14 +59,19 @@ func cutAtMost[S ~string | ~[]byte](s S, maxBytes int) S {
 	for at > 0 && !utf8.RuneStart(s[at]) {
 		at--
 	}
-	// The walk stops on an ASCII byte only when the budget edge landed in a
-	// stray continuation run (no lead byte precedes those bytes to stop it
-	// earlier). Keep that byte when it fits, so only bytes that cannot render
-	// whole go. Valid UTF-8 never reaches here: its walk stops on the
-	// straddling rune's lead byte, and an edge that lands on a rune start
-	// never moves.
-	if at < maxBytes && s[at] < utf8.RuneSelf {
-		at++
+	// The walk can stop on a rune that still fits: when the budget edge lands
+	// in a stray continuation run (no lead byte precedes those bytes to stop
+	// it earlier), the rune before the run is complete inside the budget and
+	// belongs in the output, ASCII or multi-byte alike. Keep it when it
+	// decodes whole. A straddling rune fails that decode inside the budget and
+	// is dropped as before.
+	if at < maxBytes {
+		// DecodeRuneInString takes a concrete type, and only the first UTFMax
+		// bytes of the candidate rune can be inside the budget anyway.
+		end := min(at+utf8.UTFMax, maxBytes)
+		if r, size := utf8.DecodeRuneInString(string(s[at:end])); r != utf8.RuneError || size > 1 {
+			at += size
+		}
 	}
 	return s[:at]
 }
