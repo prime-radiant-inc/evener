@@ -152,6 +152,7 @@ func (r *hubRelay) startAcknowledgedFanout(
 					// four single-answer stampers this replaces cost six to
 					// eight JSON passes each way.
 					answers := relayCapabilityAnswers{
+						foreignOwner: target.thread.Evener.Harness != "",
 						forkFromTurn: applyHubForkCapability(r.cfg, target.thread).Evener.Capabilities.ForkFromTurn,
 						pageBefore:   hubPagesBefore(r.cfg, target.thread.Evener.Ref),
 						voiceArm:     hubVoiceArm(r.cfg, target.thread),

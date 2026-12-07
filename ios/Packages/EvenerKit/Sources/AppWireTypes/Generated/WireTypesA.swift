@@ -2,6 +2,168 @@
 
 import Foundation
 
+public struct ACPPermission: Codable, Hashable, Sendable {
+    public var requestId: String
+    public var title: String
+    public var options: [ACPPermissionOption]
+
+    public init(
+        requestId: String = "",
+        title: String = "",
+        options: [ACPPermissionOption] = []
+    ) {
+        self.requestId = requestId
+        self.title = title
+        self.options = options
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId
+        case title
+        case options
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ACPPermission()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.requestId = try container.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+        self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.options = try container.decodeIfPresent([ACPPermissionOption].self, forKey: .options) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.requestId, forKey: .requestId)
+        try container.encode(self.title, forKey: .title)
+        try container.encode(self.options, forKey: .options)
+    }
+}
+
+public struct ACPPermissionOption: Codable, Hashable, Sendable {
+    public var optionId: String
+    public var name: String
+    public var kind: String
+
+    public init(
+        optionId: String = "",
+        name: String = "",
+        kind: String = ""
+    ) {
+        self.optionId = optionId
+        self.name = name
+        self.kind = kind
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case optionId
+        case name
+        case kind
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ACPPermissionOption()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.optionId = try container.decodeIfPresent(String.self, forKey: .optionId) ?? ""
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.optionId, forKey: .optionId)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.kind, forKey: .kind)
+    }
+}
+
+public struct ACPPermissionResolveParams: Codable, Hashable, Sendable {
+    public var ref: String
+    public var requestId: String
+    public var optionId: String
+
+    public init(
+        ref: String = "",
+        requestId: String = "",
+        optionId: String = ""
+    ) {
+        self.ref = ref
+        self.requestId = requestId
+        self.optionId = optionId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ref
+        case requestId
+        case optionId
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ACPPermissionResolveParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+        self.requestId = try container.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+        self.optionId = try container.decodeIfPresent(String.self, forKey: .optionId) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.ref, forKey: .ref)
+        try container.encode(self.requestId, forKey: .requestId)
+        try container.encode(self.optionId, forKey: .optionId)
+    }
+}
+
+public struct ACPPermissionsChangedParams: Codable, Hashable, Sendable {
+    public var ref: String
+    public var threadId: String
+    public var permissions: [ACPPermission]
+
+    public init(
+        ref: String = "",
+        threadId: String = "",
+        permissions: [ACPPermission] = []
+    ) {
+        self.ref = ref
+        self.threadId = threadId
+        self.permissions = permissions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ref
+        case threadId
+        case permissions
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ACPPermissionsChangedParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+        self.threadId = try container.decodeIfPresent(String.self, forKey: .threadId) ?? ""
+        self.permissions = try container.decodeIfPresent([ACPPermission].self, forKey: .permissions) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.ref, forKey: .ref)
+        try container.encode(self.threadId, forKey: .threadId)
+        if !self.permissions.isEmpty {
+            try container.encode(self.permissions, forKey: .permissions)
+        }
+    }
+}
+
 public struct ActivityReadParams: Codable, Hashable, Sendable {
     public var refs: [String]
 
@@ -689,10 +851,8 @@ public struct AttentionChanged: Codable, Hashable, Sendable {
     public var project: String
     public var level: String
     public var askPending: Bool
-    /// ApprovalPending is true while the session is blocked on a sandbox
-    /// escalation a human must allow or deny (M7). It is why an
-    /// escalation-promoted session's Level is needs_you; AskPending is the
-    /// question's equivalent.
+    /// ApprovalPending means a native sandbox escalation or an ACP permission
+    /// needs a decision. AskPending marks an unanswered question.
     public var approvalPending: Bool
     /// NeedsResponse is true while the session rests awaiting with no pending
     /// question: the shape an older daemon reported for a turn that ended

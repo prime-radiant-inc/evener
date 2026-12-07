@@ -197,7 +197,11 @@ func relayGaveUpCapabilities(cfg hubcore.WebConfig, relayKey string, thread appw
 	if !strings.HasPrefix(relayKey, "local:") {
 		return nil
 	}
-	set := pastThreadCapabilities()
+	foreignOwner := thread.Evener.Harness != ""
+	set := archivedCapabilities(foreignOwner)
+	if foreignOwner {
+		return &set
+	}
 	set.ForkFromTurn = applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn
 	set.VoiceArm = false
 	return &set
@@ -288,6 +292,7 @@ func patchVoiceArmCapability(capabilities map[string]json.RawMessage, voiceArm b
 // the thread that route names: forkFromTurn and voiceArm on the thread's
 // identity and fences, pageBefore on whether this hub pages the ref.
 type relayCapabilityAnswers struct {
+	foreignOwner bool
 	forkFromTurn bool
 	pageBefore   bool
 	voiceArm     bool
@@ -344,7 +349,8 @@ func stampStatusCapabilities(notification appwire.Notification, answers relayCap
 	if statusPresent && status.Type == appwire.ThreadStatusClosed {
 		// The one frame the daemon cannot describe: what a thread can still be
 		// asked to do once its daemon is gone is this hub's answer.
-		encoded, err := json.Marshal(pastThreadCapabilities())
+		set := archivedCapabilities(answers.foreignOwner)
+		encoded, err := json.Marshal(set)
 		if err != nil {
 			return notification
 		}

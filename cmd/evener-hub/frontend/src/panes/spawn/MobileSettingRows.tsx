@@ -284,13 +284,15 @@ export function MobileSettingRows({
           wrap
         />
         <MobileSettingRow label="Branch" value={branch === "" ? "No branch detected" : branch} />
-        <MobileSettingRow
-          label="Access mode"
-          value={accessLabel}
-          state={advancedAccessOverride ? "advanced" : undefined}
-          onClick={() => open("Access mode")}
-          expanded={openPicker === "Access mode"}
-        />
+        {accessOptions.length > 0 && (
+          <MobileSettingRow
+            label="Access mode"
+            value={accessLabel}
+            state={advancedAccessOverride ? "advanced" : undefined}
+            onClick={() => open("Access mode")}
+            expanded={openPicker === "Access mode"}
+          />
+        )}
         {pluginsSupported && (
           <MobileSettingRow
             label="Plugins"
@@ -352,7 +354,7 @@ export function MobileSettingRows({
         name="Access mode"
         value={accessMode}
         options={accessOptions}
-        open={openPicker === "Access mode"}
+        open={accessOptions.length > 0 && openPicker === "Access mode"}
         onClose={closePicker}
         onChange={onAccessChange}
       />

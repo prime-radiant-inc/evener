@@ -131,6 +131,7 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 		Path:          filepath.Base(workingDir),
 		Source:        sourceID,
 		Evener: appwire.EvenerThread{
+			Harness:                s.acpHarness,
 			LatestExecutionTurnID:  envelope.LatestExecutionTurnID,
 			ConversationProvenance: appwire.CloneConversationProvenance(envelope.ConversationProvenance),
 			PendingAsk:             projectPendingAsk(envelope.PendingAsk),
@@ -168,6 +169,7 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			PendingQuestion:        pendingQuestion,
 			Failure:                failure,
 			PendingEscalations:     pendingEscalations,
+			PendingACPPermissions:  s.acpPermissions,
 			ReasoningEffort:        reasoningEffort,
 			ReasoningEffortLevels:  reasoningEffortLevels,
 			SupportsReasoning:      supportsReasoning,
@@ -491,6 +493,15 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 	status := appStatus(state, processing)
 	active := status == appwire.ThreadStatusActive
 	closed := status == appwire.ThreadStatusClosed
+	if s.acpHarness != "" {
+		live := !closed && s.appEnvelope.Failure == nil
+		return appwire.ThreadCapabilities{
+			Send:       s.retrySafeTurns.Start != nil && !active && live,
+			Interrupt:  s.retrySafeTurns.Interrupt != nil && live,
+			Shutdown:   s.shutdownFunc != nil,
+			WindowRead: true,
+		}
+	}
 	// steerAvailable reads the retry-safe callback because that is the seam
 	// handleAppTurnSteer dispatches through.
 	steerAvailable := s.retrySafeTurns.Steer != nil

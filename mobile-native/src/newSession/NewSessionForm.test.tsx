@@ -1,4 +1,4 @@
-import type { InitializeResponse, LaunchOptionSchemaResponse, Source } from "@evener/appwire-client";
+import type { HarnessDescriptor, InitializeResponse, LaunchOptionSchemaResponse, Source } from "@evener/appwire-client";
 import { type HostRow, type ModelDescriptor, type PluginPreviewResponse, WireError } from "@evener/appwire-client";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { ReactElement } from "react";
@@ -26,6 +26,7 @@ import {
 import { LaunchMemory } from "./launchMemory";
 import { creationStore, forgetCreationForHub } from "./creations";
 import { formFront } from "./formFront";
+import { openForm } from "./openForm";
 import { NewSessionForm } from "./NewSessionForm";
 import type { NewSessionRoutes } from "./newSessionContext";
 import { launchSchemaOf, memoryStorage, sheetContext, TestSheet } from "./newSessionTestUtils";
@@ -75,6 +76,7 @@ const SCHEMA_WITH_MEMORY = launchSchemaOf(["contextStrategy", "memoryEnabled"]);
 const SCHEMA_WITHOUT_MEMORY = launchSchemaOf(["contextStrategy"]);
 
 interface Options {
+	harnesses?: Record<string, HarnessDescriptor[] | Error>;
 	hosts?: HostRow[];
 	draft?: Partial<CreationDraft>;
 	/** How thread/start answers: a refusal, or the thread it made. */
@@ -124,6 +126,11 @@ async function mount(options: Options = {}) {
 		request: async (method: string, params: unknown) => {
 			calls.push({ method, params });
 			const forwarded = method === "evener/host/request" ? (params as { method: string }).method : method;
+			if (forwarded === "evener/harnesses/list") {
+				const answer = options.harnesses?.[(params as { host?: string }).host ?? "local"];
+				if (answer instanceof Error) throw answer;
+				return { data: answer ?? [nativeHarness] };
+			}
 			if (forwarded === "evener/projects/recent") return { data: ["/home/jesse/git/evener"] };
 			if (forwarded === "model/list") {
 				if (options.refuseModels) throw new Error("models unavailable");
@@ -175,10 +182,12 @@ async function mount(options: Options = {}) {
 	store.getState().bind(createNewSessionService(client as never));
 	if (options.manifestSources !== undefined) store.getState().setSources(options.manifestSources);
 	void store.getState().loadMetadata();
+	void store.getState().loadHarnesses();
 	void store.getState().loadModels(true);
 	const hosts = new HostsController(client as never, undefined, options.hostPollMs);
 	const live = new LiveSessionsReader(client as never);
-	const memory = new LaunchMemory(memoryStorage(), "hub-1");
+	const remembered = memoryStorage();
+	const memory = new LaunchMemory(remembered, "hub-1");
 	let context = sheetContext(store, {
 		client: client as never,
 		hosts,
@@ -290,6 +299,7 @@ async function mount(options: Options = {}) {
 		memory,
 		parent,
 		navigation,
+		remembered,
 		headerOptions: first.headerOptions,
 		header,
 		reopen,
@@ -1254,5 +1264,193 @@ it("opens Start again, the draft intact, after a hub switch cut off a start the 
 	});
 	expect(form.drafts.get("hub-1")).toMatchObject({ prompt: "go", unconfirmed: false });
 	expect(form.alerts.getSnapshot().banner).toBeNull();
+	form.dispose();
+});
+
+const nativeHarness = { id: "evener", label: "Evener", kind: "evener" };
+const otherHarness = { id: "custom-agent", label: "Lab assistant", kind: "external" };
+
+it.each([
+	["evener", false, "header", "refused", true],
+	["evener", false, "store", "refused", true],
+	["", false, "header", "refused", true],
+	["opencode", false, "header", "refused", false],
+	["opencode", false, "header", "native-only", false],
+	["evener", false, "header", "foreign-only", false],
+	["evener", true, "header", "refused", false],
+] as const)(
+	"starting a saved %j draft (photo: %s) from the %s with a %s catalog",
+	async (harness, photo, via, catalog, starts) => {
+		const source = "rack";
+		const cwd = "/repo";
+		const prompt = photo ? "saved task [image 1]" : "saved task";
+		const images = photo ? [{ id: "saved", marker: 1, mediaType: "image/png", data: "AQID" }] : [];
+		const draft = { source, cwd, prompt, harness, images };
+		const answer =
+			catalog === "refused" ? new Error("unavailable") : [catalog === "native-only" ? nativeHarness : otherHarness];
+		const form = await mount({ hosts: [hostRow(source, { attached: true })], harnesses: { [source]: answer }, draft });
+		expect(form.store.getState()).toMatchObject({ harnessError: catalog === "refused", ...draft });
+		const start = form.header("headerRight");
+		expect.soft(start.props.disabled).toBe(!starts);
+		if (via === "header") await act(async () => start.props.onPress());
+		if (via === "store" || !starts) {
+			await act(async () =>
+				expect.soft((await form.store.getState().submit()).status).toBe(starts ? "created" : "blocked"),
+			);
+		}
+		const params = { source, cwd, ...(harness && { harness }), input: [{ type: "text", text: prompt }] };
+		expect(form.calls.filter((c) => c.method === "thread/start").map((c) => c.params)).toEqual(starts ? [params] : []);
+		if (!starts) expect(form.drafts.get("hub-1")).toMatchObject(draft);
+		form.dispose();
+	},
+);
+
+it.each([false, true])(
+	"explicitly switches a saved ACP draft to Evener when discovery fails (photo: %s)",
+	async (photo) => {
+		const image = { id: "saved", marker: 1, mediaType: "image/png", data: "AQID" };
+		const draft = {
+			source: "rack",
+			cwd: "/repo",
+			prompt: photo ? "go[image 1]" : "go",
+			harness: "pi",
+			images: photo ? [image] : [],
+		};
+		const form = await mount({
+			hosts: [hostRow("rack", { attached: true })],
+			harnesses: { rack: new Error("offline") },
+			draft,
+		});
+		expect(form.drafts.get("hub-1")).toMatchObject(draft);
+		expect(form.header("headerRight").props.disabled).toBe(true);
+		expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+		const fallback = withTestID(form.tree, "harness:evener")[0];
+		expect(fallback).toBeDefined();
+		await act(async () => fallback.props.onPress());
+		expect(form.drafts.get("hub-1")).toMatchObject({ ...draft, harness: "evener" });
+		if (photo) {
+			expect(form.header("headerRight").props.disabled).toBe(true);
+			expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+			await act(async () => form.store.getState().removeImage(image.id));
+		}
+		expect(form.header("headerRight").props.disabled).toBe(false);
+		await act(async () => form.header("headerRight").props.onPress());
+		expect(form.calls.filter((c) => c.method === "thread/start").map((c) => c.params)).toEqual([
+			{ source: draft.source, cwd: draft.cwd, harness: "evener", input: [{ type: "text", text: "go" }] },
+		]);
+		form.dispose();
+	},
+);
+
+it("starts the advertised harness on its owner without sending hidden native settings", async () => {
+	const form = await mount({
+		hosts: [hostRow("rack", { attached: true })],
+		harnesses: { rack: [nativeHarness, otherHarness] },
+		draft: { source: "rack", cwd: "/repo", prompt: "work", model: glm, launchOverrides: { enabledPlugins: [] } },
+	});
+	expect(markers(form.tree, "harness")).toEqual([nativeHarness.id, otherHarness.id]);
+	await act(async () => withTestID(form.tree, `harness:${otherHarness.id}`)[0].props.onPress());
+	expect(form.drafts.get("hub-1")?.harness).toBe(otherHarness.id);
+	expect(markers(form.tree, "launch-option")).toEqual([]);
+	await act(async () => form.header("headerRight").props.onPress());
+	expect(form.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+		source: "rack",
+		harness: otherHarness.id,
+		cwd: "/repo",
+		input: [{ type: "text", text: "work" }],
+	});
+	const reopened = createNewSessionStore("hub-1");
+	openForm(reopened, new LaunchMemory(form.remembered, "hub-1").lastSetup());
+	expect(reopened.getState()).toMatchObject({
+		source: "rack",
+		harness: otherHarness.id,
+		model: null,
+		launchOverrides: {},
+	});
+	form.dispose();
+});
+
+it("holds the restored draft until the user replaces a harness missing on the new host", async () => {
+	const form = await mount({
+		hosts: [hostRow("rack", { attached: true })],
+		harnesses: { local: [nativeHarness, otherHarness], rack: [nativeHarness] },
+		draft: { cwd: "/repo", prompt: "keep me", harness: otherHarness.id },
+	});
+	expect(form.header("headerRight").props.disabled).toBe(false);
+	await act(async () => form.store.getState().changeHost("rack", "Rack"));
+	expect(form.header("headerRight").props.disabled).toBe(true);
+	expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+	expect(form.prompt().props.value).toBe("keep me");
+	await act(async () => withTestID(form.tree, `harness:${nativeHarness.id}`)[0].props.onPress());
+	expect(form.header("headerRight").props.disabled).toBe(false);
+	expect(markers(form.tree, "launch-option")).toEqual(["photos", "model", "plugins"]);
+	form.dispose();
+});
+
+it("retries the missing ACP profile on its host without replacing the draft", async () => {
+	const harnesses = { rack: [nativeHarness] };
+	const draft = { source: "rack", cwd: "/repo", prompt: "saved task", harness: otherHarness.id };
+	const form = await mount({ hosts: [hostRow("rack", { attached: true })], harnesses, draft });
+	expect(startBlocks(form.tree)).toEqual(["harness"]);
+	await act(async () => form.header("headerRight").props.onPress());
+	expect(form.calls.some((c) => c.method === "thread/start")).toBe(false);
+	expect(form.drafts.get("hub-1")).toMatchObject(draft);
+	expect(markers(form.tree, "harness")).toEqual([nativeHarness.id]);
+	harnesses.rack = [nativeHarness, { ...otherHarness, kind: "acp" }];
+	const retry = withTestID(form.tree, "retry-harnesses")[0];
+	expect(retry).toBeDefined();
+	await act(async () => retry.props.onPress());
+	expect(startBlocks(form.tree)).toEqual([]);
+	expect(form.drafts.get("hub-1")).toMatchObject(draft);
+	await act(async () => form.header("headerRight").props.onPress());
+	expect(form.calls.find((c) => c.method === "thread/start")?.params).toEqual({
+		source: draft.source,
+		harness: draft.harness,
+		cwd: draft.cwd,
+		input: [{ type: "text", text: draft.prompt }],
+	});
+	form.dispose();
+});
+
+it("holds a remembered access restriction on an ACP harness until cleared", async () => {
+	const form = await mount({
+		harnesses: { local: [nativeHarness, { ...otherHarness, kind: "acp" }] },
+		draft: {
+			cwd: "/repo",
+			prompt: "review",
+			harness: otherHarness.id,
+			launchOverrides: { sandbox: "restricted" },
+		},
+	});
+	await settle();
+	// The remembered choice stays visible and named instead of being dropped.
+	expect(form.row("Access")?.props.accessibilityLabel).toBe("Access, Reads and writes only in the project, Restricted");
+	expect(startBlocks(form.tree)).toEqual(["access"]);
+	expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+	expect(form.calls.some((c) => c.method === "thread/start")).toBe(false);
+	// Clearing the remembered choice releases the start.
+	await act(async () => form.store.getState().setLaunchOverrides({}));
+	expect(startBlocks(form.tree)).toEqual([]);
+	await act(async () => form.header("headerRight").props.onPress());
+	expect(form.calls.find((c) => c.method === "thread/start")?.params).toEqual({
+		cwd: "/repo",
+		harness: otherHarness.id,
+		input: [{ type: "text", text: "review" }],
+	});
+	form.dispose();
+});
+
+it("keeps staged photos removable without treating the file capability as photo support", async () => {
+	const photo = { id: "saved", marker: 1, mediaType: "image/png", data: "AQID" };
+	const form = await mount({
+		harnesses: { local: [nativeHarness, { ...otherHarness, fileInput: true }] },
+		draft: { cwd: "/repo", prompt: "hi[image 1]", images: [photo] },
+	});
+	await act(async () => withTestID(form.tree, `harness:${otherHarness.id}`)[0].props.onPress());
+	expect(form.header("headerRight").props.disabled).toBe(true);
+	expect(form.store.getState().images).toEqual([photo]);
+	expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+	await act(async () => form.store.getState().removeImage(photo.id));
+	expect(form.header("headerRight").props.disabled).toBe(false);
 	form.dispose();
 });

@@ -14,6 +14,7 @@ const ready: StartInput = {
 	unconfirmedModel: null,
 	startMayRepeat: false,
 	memoryOff: false,
+	acpConfinement: null,
 	hostOffersMemory: null,
 };
 const row = (over: Partial<HostRow>): HostRow => hostRow("paradise-park", over);
@@ -88,6 +89,19 @@ describe("a chosen model the host couldn't list", () => {
 			field: "project",
 			message: null,
 		});
+	});
+});
+
+describe("a confinement an installed harness can't honor", () => {
+	it("holds Start over a remembered Access choice, saying where to clear it", () => {
+		expect(startBlock({ ...ready, acpConfinement: "Restricted" })).toEqual({
+			field: "access",
+			message: expect.any(String),
+		});
+	});
+
+	it("lets an installed harness start once no confinement is remembered", () => {
+		expect(startBlock({ ...ready, acpConfinement: null })).toBeNull();
 	});
 });
 

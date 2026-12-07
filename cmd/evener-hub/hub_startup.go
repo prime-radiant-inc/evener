@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -763,7 +762,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		NoUserLayer:               r.noUserLayer,
 		PokeAttention:             r.pokeAttention,
 		ScratchReconcile:          r.scratchReconcile.Kick,
-		ReapSessionJobs:           agent.ReapSessionBackgroundJobs,
+		ReapSessionJobs:           reapSessionJobs,
 		Inputs:                    r.inputs,
 		RemoteThreadCache:         r.remoteCache,
 		RemoteHosts:               r.hostEntries,

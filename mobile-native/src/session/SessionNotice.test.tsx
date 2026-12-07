@@ -46,4 +46,17 @@ describe("the notice in the composer's place (ruling 20)", () => {
 		expect(line.props.style).toMatchObject({ color: palette.dangerInk });
 		expect(pressable(tree, "Restart session")?.props.disabled).toBe(false);
 	});
+
+	// A harness generation that failed has no in-place recovery: the wire's
+	// sanitized failure title is the whole explanation and names the way out
+	// ("start a new thread"), so the notice renders it verbatim and offers no
+	// button that could pretend otherwise.
+	it("explains a failed harness generation in the wire's own words, with no action", () => {
+		const title = "Saved conversation. This harness could not restore its session.";
+		const tree = render(<SessionNotice kind="harnessFailed" busy={false} text={title} />);
+		expect(markers(tree, "session-notice")).toEqual(["harnessFailed"]);
+		const texts = tree.root.findAll((node) => String(node.type) === "Text").map((node) => node.props.children);
+		expect(texts).toContain(title);
+		expect(tree.root.findAll((node) => String(node.type) === "Pressable")).toEqual([]);
+	});
 });

@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
@@ -113,6 +118,176 @@ func TestRunResumeOfDelegateIsRefused(t *testing.T) {
 	})
 	if !errors.Is(err, errBareDelegateResume) {
 		t.Fatalf("run --resume of a delegate = %v, want errBareDelegateResume", err)
+	}
+}
+
+func checkSavedSessionCLI(t *testing.T, dir, id, flag string, wantExit int) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	adapter := &scriptedProvider{name: "openai"}
+	installRunScriptedProvider(t, adapter)
+	deps := defaultMainDeps()
+	deps.args = []string{"--dir", dir, "--state-dir", dir, "--no-default-marketplaces", "--model", "openai/gpt-test", flag}
+	if flag != "--resume-last" {
+		deps.args = append(deps.args, id)
+	}
+	deps.args = append(deps.args, "input")
+	var stderr bytes.Buffer
+	var exit int
+	deps.stdout, deps.stderr, deps.run = io.Discard, &stderr, run
+	deps.exit = func(code int) { exit = code }
+	mainWithDeps(deps)
+	if calls := len(adapter.Requests()); exit != wantExit || (calls > 0) != (wantExit == 0) {
+		t.Errorf("%s: exit=%d (want %d), native requests=%d; stderr: %s", flag, exit, wantExit, calls, &stderr)
+	}
+}
+
+func TestRunRefusesACPSavedSession(t *testing.T) {
+	const profile, vendorID = "pi", "vendor-session"
+	for _, tc := range []struct{ flag, damage string }{
+		{"--resume", "intact"}, {"--resume-with", "intact"}, {"--resume-last", "intact"},
+		{"--resume-with", "missing-marker"}, {"--resume", "missing-journal"},
+	} {
+		t.Run(tc.flag+"/"+tc.damage, func(t *testing.T) {
+			dir, id := testfs.CanonicalTempDir(t), identifier.MustNewSessionID()
+			store, err := acpbridge.Open(dir, id, profile, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(store.SetVendorID(vendorID), store.Close()); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(schema.SessionWorkDir(dir, id), "acp.json")
+			journal, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta, err := schema.LoadSessionMeta(dir, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.damage {
+			case "missing-marker":
+				meta.ACPHarness = ""
+				saveMeta(t, dir, meta)
+			case "missing-journal":
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := schema.ListSessionMetas(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSavedSessionCLI(t, dir, id, tc.flag, 1)
+			after, err := schema.ListSessionMetas(dir)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				source, loadErr := schema.LoadSessionMeta(dir, id)
+				t.Errorf("saved sessions changed: rows %d -> %d; source ACPHarness %q -> %q; %v", len(before), len(after), meta.ACPHarness, source.ACPHarness, errors.Join(err, loadErr))
+			}
+			got, err := os.ReadFile(path)
+			if tc.damage == "missing-journal" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("missing journal was replaced: %v", err)
+				}
+			} else if err != nil || !bytes.Equal(got, journal) {
+				t.Errorf("owner journal changed: %v", err)
+			}
+			if tc.damage == "intact" {
+				reopened, err := acpbridge.Open(dir, id, profile, dir)
+				if err != nil {
+					t.Fatalf("reopen ACP owner: %v", err)
+				}
+				if got := reopened.VendorID(); got != vendorID {
+					t.Errorf("vendor session = %q, want %q", got, vendorID)
+				}
+				if err := reopened.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// TestRunResumeLastResolvesPastForeignHarness pins the native command's
+// implicit --resume-last against records this process cannot own: whether the
+// newest record belongs to a foreign harness directly or is a delegate whose
+// fallback would otherwise land on one, the answer is the newest root a
+// native resume can own — never a refusal while a resumable native session
+// exists (roborev).
+func TestRunResumeLastResolvesPastForeignHarness(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		delegate bool
+	}{
+		{"newest foreign harness", false},
+		{"delegate over foreign harness", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", testfs.CanonicalTempDir(t))
+			installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+			oldEnsure, oldRestore := runEnsureUserConfigDirs, runRestoreSession
+			t.Cleanup(func() { runEnsureUserConfigDirs, runRestoreSession = oldEnsure, oldRestore })
+			runEnsureUserConfigDirs = func() error { return nil }
+			var gotID string
+			runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, meta schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
+				gotID = meta.ID
+				return nil, errRestoreReached
+			}
+
+			stateDir := testfs.CanonicalTempDir(t)
+			root := identifier.MustNewSessionID()
+			saveMeta(t, stateDir, schema.SessionMeta{ID: root, ProfileID: "openai", Model: "gpt-test", UpdatedAt: time.Unix(100, 0).UTC()})
+			foreign := identifier.MustNewSessionID()
+			store, err := acpbridge.Open(stateDir, foreign, "pi", stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			foreignMeta, err := schema.LoadSessionMeta(stateDir, foreign)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foreignMeta.UpdatedAt = time.Unix(200, 0).UTC()
+			saveMeta(t, stateDir, foreignMeta)
+			if tc.delegate {
+				saveMeta(t, stateDir, schema.SessionMeta{ID: identifier.MustNewSessionID(), ProfileID: "openai", Model: "gpt-test", IsSubagent: true, ParentSessionID: root, UpdatedAt: time.Unix(300, 0).UTC()})
+			}
+
+			err = run(context.Background(), runConfig{
+				workDir: stateDir, stateDir: stateDir, noDefaultMarketplaces: true, resumeLast: true,
+				stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+			})
+			if err == nil || !errors.Is(err, errRestoreReached) {
+				t.Fatalf("run --resume-last = %v, want the native root resumed", err)
+			}
+			if gotID != root {
+				t.Fatalf("run --resume-last resumed %q, want the newest native root %q", gotID, root)
+			}
+		})
+	}
+}
+
+func TestRunUsesNativeSavedSession(t *testing.T) {
+	for _, flag := range []string{"--resume", "--resume-with", "--resume-last"} {
+		t.Run(flag, func(t *testing.T) {
+			dir, id := testfs.CanonicalTempDir(t), identifier.MustNewSessionID()
+			seedResumableSession(t, dir, id, id)
+			checkSavedSessionCLI(t, dir, id, flag, 0)
+			rows, err := schema.ListSessionMetas(dir)
+			if err != nil || len(rows) == 0 {
+				t.Fatalf("read saved sessions: rows=%d err=%v", len(rows), err)
+			}
+			if flag == "--resume-with" {
+				if len(rows) != 2 || rows[0].ID == id || rows[0].ParentSessionID != id {
+					t.Errorf("fork: rows=%d latest=%s parent=%s, source=%s", len(rows), rows[0].ID, rows[0].ParentSessionID, id)
+				}
+			} else if len(rows) != 1 || rows[0].ID != id {
+				t.Errorf("resume: rows=%d latest=%s, source=%s", len(rows), rows[0].ID, id)
+			}
+		})
 	}
 }
 

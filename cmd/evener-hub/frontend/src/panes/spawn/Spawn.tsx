@@ -111,6 +111,7 @@ import {
   accessModeDefaultLabel,
   accessModeDescription,
   accessModeForSandbox,
+  heldConfinement,
   mergeAccessModeSandbox,
 } from "./accessMode";
 import { MobileSettingRows } from "./MobileSettingRows";
@@ -425,7 +426,17 @@ function SpawnForm({
   // ThreadStartParams.Source, so discovery describes the machine the launch
   // will use - including while the manifest is still settling, when the
   // draft already names the host.
-  const providerSetup = useProviderSetup(submittedSource);
+  const [harness, setHarness] = useDraftField(draft, "harness");
+  const [harnesses, setHarnesses] = useState<HarnessDescriptor[]>([]);
+  const [harnessesHostSettled, setHarnessesHostSettled] = useState<string | null>(null);
+  const selectedHarness =
+    harnessesHostSettled === submittedSource
+      ? harnesses.find((candidate) => candidate.id === (harness || "evener"))
+      : undefined;
+  // A custom ID is opaque until this host describes it. Only legacy and
+  // native runtimes take Evener launch settings; ACP takes plain text.
+  const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harnessUsesEvenerModels(harness, []);
+  const providerSetup = useProviderSetup(submittedSource, nativeSettings);
   // The generation of the attempt whose dialog is mounted, or null. It is the
   // attempt's generation rather than a bare flag so a revocation can close
   // exactly the dialog it retired: a cleanup that runs after a replacement
@@ -496,7 +507,6 @@ function SpawnForm({
   useLayoutEffect(() => {
     setRestoreEpoch((epoch) => epoch + 1);
   }, [draft.fields, prefillRevision]);
-  const [harness, setHarness] = useDraftField(draft, "harness");
   const [model, setModel] = useDraftField(draft, "model"); // qualified "provider/model", or "" for the harness default
   const [reasoningEffort, setReasoningEffort] = useDraftField(draft, "reasoningEffort");
   // The display-only view of the same manifest, used by the picker alone:
@@ -587,7 +597,6 @@ function SpawnForm({
   const branch =
     branchHead !== null && branchHead.host === submittedSource && branchHead.cwd === cwd ? branchHead.head : ""; // display-only (floor §1.7)
   const [accessMode, setAccessMode] = useDraftField(draft, "accessMode");
-  const [harnesses, setHarnesses] = useState<HarnessDescriptor[]>([]);
   const [schemaOptions, setSchemaOptions] = useState<LaunchOption[]>([]);
   const [advancedOverrides, setAdvancedOverrides] = useDraftField(draft, "advancedOverrides");
   // The model that will actually launch: an Advanced-options override first,
@@ -856,7 +865,7 @@ function SpawnForm({
   // one): what the Effort ladder keys off while Model reads "(default)".
   const resolvedDefaultModel = (resolvedDefaults?.model ?? "").trim();
   const pluginRevision = useExtensionsStore((state) => state.pluginRevision);
-  const pluginSelectionSupported = harnessSupportsPluginSelection(harness, harnesses);
+  const pluginSelectionSupported = nativeSettings && harnessSupportsPluginSelection(harness, harnesses);
   const combinedOverrides = pluginSelectionSupported
     ? withPluginSelection(advancedOverrides, pluginSelection)
     : withPluginSelection(advancedOverrides, { mode: "default" });
@@ -1068,7 +1077,7 @@ function SpawnForm({
   });
   const fileCompletionHostReady =
     isLocalHost(submittedSource) || Boolean(sources.find((candidate) => candidate.id === submittedSource)?.online);
-  const fileCompletionEnabled = client !== null && cwd.trim() !== "" && fileCompletionHostReady;
+  const fileCompletionEnabled = nativeSettings && client !== null && cwd.trim() !== "" && fileCompletionHostReady;
   const fileTarget = useMemo(
     () => (cwd.trim() !== "" ? ({ kind: "cwd", host: submittedSource, cwd } as const) : null),
     [submittedSource, cwd],
@@ -1147,7 +1156,7 @@ function SpawnForm({
   // settled list is empty).
   const remoteSourceLabel =
     displaySources.find((candidate) => candidate.id === submittedSource)?.label ?? submittedSource;
-  const usesEvenerModels = harnessUsesEvenerModels(harness, harnesses);
+  const usesEvenerModels = nativeSettings && harnessUsesEvenerModels(harness, harnesses);
   // The provider verdict is host-scoped (component 07b): providerSetup reads the
   // selected host's own partition, so a remote target with no configured
   // provider on THAT host blocks Start the way a local one does, and the banner
@@ -1196,7 +1205,7 @@ function SpawnForm({
   // non-empty model belongs to the host whose catalog offered it, so it cannot
   // be submitted until the SELECTED host's model list has settled - see
   // modelHostSettled above for why settlement (not success) is the bar.
-  const modelHostPending = model !== "" && modelHostSettled !== submittedSource;
+  const modelHostPending = nativeSettings && model !== "" && modelHostSettled !== submittedSource;
 
   // A credential change can make models discoverable (a stored Vertex
   // credential JSON enables the publisher-model listing) or take them away,
@@ -1620,7 +1629,6 @@ function SpawnForm({
   // two loads answer and fail independently: a host that answers one and
   // refuses the other still owns the half it answered, and only that half may
   // be reconciled against it.
-  const [harnessesHostSettled, setHarnessesHostSettled] = useState<string | null>(null);
   const [schemaHostSettled, setSchemaHostSettled] = useState<string | null>(null);
   // True while the CURRENT host's answers are outstanding. A switch is pending
   // because the catalogs have just been cleared and the draft's host-derived
@@ -1632,16 +1640,36 @@ function SpawnForm({
   // heard an answer from it. A LOCAL mount is deliberately still not pending:
   // nothing about it is host-derived, so the form stays startable exactly as it
   // was before host routing existed.
-  const [hostCatalogPending, setHostCatalogPending] = useState(() => !isLocalHost(submittedSource));
+  const [harnessReadPending, setHarnessReadPending] = useState(() => !isLocalHost(submittedSource));
+  const [schemaReadPending, setSchemaReadPending] = useState(() => !isLocalHost(submittedSource) || !nativeSettings);
+  const hostCatalogPending = harnessReadPending || (nativeSettings && schemaReadPending);
   // A failed catalog read (a full forwarded-read pool, a host briefly
   // unreachable) is said, with a Retry: nothing else re-reads the catalogs
   // until the host changes. Retry bumps catalogRetryRevision, which re-runs the
   // load below without the host-change reset, so the draft keeps what it has.
   // Each catalog's failure is kept on its own, so a host refusing both says both.
-  const [hostCatalogErrors, setHostCatalogErrors] = useState<{ harnesses?: string; schema?: string }>({});
+  const [hostCatalogErrors, setHostCatalogErrors] = useState<{
+    harnesses?: { host: string; message: string };
+    schema?: string;
+  }>({});
+  const harnessError = hostCatalogErrors.harnesses;
+  // Native text needs no discovered profile. A saved attachment still needs this host's answer.
+  const nativeTextWithoutCatalog =
+    harness === "evener" &&
+    harnessError?.host === submittedSource &&
+    harnessesHostSettled !== submittedSource &&
+    attachments.items.length === 0;
+  const harnessUnavailable = harness !== "" && !selectedHarness && !nativeTextWithoutCatalog;
   const hostCatalogErrorText = [
-    hostCatalogErrors.harnesses !== undefined && `Couldn't load this host's harnesses: ${hostCatalogErrors.harnesses}.`,
-    hostCatalogErrors.schema !== undefined && `Couldn't load this host's launch options: ${hostCatalogErrors.schema}.`,
+    harnessError?.host === submittedSource
+      ? `Couldn't load this host's harnesses: ${harnessError.message}.`
+      : harnessUnavailable &&
+        harness !== "evener" &&
+        harnessesHostSettled === submittedSource &&
+        `This host didn't offer ${harness}. Check its installation and acp-harnesses.toml, then retry, or choose another harness.`,
+    nativeSettings &&
+      hostCatalogErrors.schema !== undefined &&
+      `Couldn't load this host's launch options: ${hostCatalogErrors.schema}.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -1657,12 +1685,8 @@ function SpawnForm({
       catalogHostRef.current = submittedSource;
       setHarnesses([]);
       setSchemaOptions([]);
-      setHostCatalogPending(true);
-      // The cleared catalogs make the "settled" stamps a lie: without this, a
-      // rapid A→B→A switch keeps reading settled === A while harnesses/
-      // schemaOptions hold the just-cleared EMPTY arrays, and the reconciliation
-      // below wipes the draft's harness and every Advanced-options value against
-      // them. Only answers that land for the CURRENT host re-stamp them.
+      setHarnessReadPending(true);
+      setSchemaReadPending(true);
       setHarnessesHostSettled(null);
       setSchemaHostSettled(null);
       // A plugin selection is a list of names resolved against the SELECTED
@@ -1681,72 +1705,55 @@ function SpawnForm({
       setKnownSelectionIssues([]);
     }
     setHostCatalogErrors({});
-    const catalogLoadFailed = (catalog: keyof typeof hostCatalogErrors) => (err: unknown) => {
-      if (active) setHostCatalogErrors((errors) => ({ ...errors, [catalog]: errorText(err) }));
-    };
-    // An answer stamps its OWN catalog as settled for this host, and is the
-    // only thing that may reconcile that half of the draft: an empty list read
-    // as "this host offers nothing" wiped the draft's harness and every
-    // Advanced-options override on one transient hub error, with nothing left
-    // for a later successful load to restore (the rejection handlers
-    // deliberately leave the catalogs as they were). A rejection is a settlement but not an
-    // answer: it must release Start (a host that refuses a catalog can never
-    // hold the submit hostage) and must NOT be reconciled against. The stamps
-    // are per catalog so one host's refusal does not suppress reconciliation of
-    // the catalog it DID answer. `active` is false once this host is
-    // superseded, so a previous host's late answer never certifies the current
-    // one.
-    const harnessesLoad = hostRequest(client, submittedSource, "evener/harnesses/list", {}).then((r) => {
-      if (!active) return;
-      setHarnesses(r.data);
-      setHarnessesHostSettled(submittedSource);
-    }, catalogLoadFailed("harnesses"));
-    const schemaLoad = hostRequest(client, submittedSource, "evener/launch/schema", {}).then((r) => {
-      if (!active) return;
-      setSchemaOptions(perLaunchEvenerOptions(r));
-      setSchemaHostSettled(submittedSource);
-    }, catalogLoadFailed("schema"));
-    void Promise.all([harnessesLoad, schemaLoad]).then(() => {
-      // Settlement alone releases Start, even when one or both loads never
-      // answered: the host refuses what it cannot serve at launch rather than
-      // leaving the submit disabled forever. What the user can submit has been
-      // reconciled against every answer that did land.
-      if (!active) return;
-      setHostCatalogPending(false);
-    });
+    void hostRequest(client, submittedSource, "evener/harnesses/list", {}).then(
+      (r) => {
+        if (!active) return;
+        setHarnesses(r.data);
+        setHarnessesHostSettled(submittedSource);
+        setHarnessReadPending(false);
+      },
+      (err: unknown) => {
+        if (!active) return;
+        setHostCatalogErrors((errors) => ({
+          ...errors,
+          harnesses: { host: submittedSource, message: errorText(err) },
+        }));
+        setHarnessReadPending(false);
+      },
+    );
     return () => {
       active = false;
     };
   }, [client, submittedSource, setPluginSelection, setKnownSelectionIssues, catalogRetryRevision]);
 
-  // The draft's launch config is chosen from the SELECTED host's catalogs, and
-  // the draft store carries it across a host switch. Left alone, a harness or Advanced-options override that exists only
-  // on the host that produced it still rides thread/start - and the mismatch is
-  // invisible in the form, because an empty harness catalog falls back to the
-  // "evener" label and an empty schema renders no Advanced fields at all. So
-  // reconcile each half against the answers that just landed for the CURRENT
-  // host: anything that host does not offer drops back to the host's own
-  // default. Each half is gated by its OWN answer stamp, so a host that
-  // answered one catalog and refused the other reconciles the half it answered
-  // - and only that half, because the refusal remains no evidence about the
-  // other catalog. The values are
-  // read from the store rather than from the rendered state so this effect does
-  // not re-run on its own writes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: entering a draft or retrying refreshes its native schema along with the harness catalog
   useEffect(() => {
-    if (harnessesHostSettled === submittedSource) {
-      const currentHarness = draft.fields.getState().harness;
-      if (currentHarness !== "" && !harnesses.some((candidate) => candidate.id === currentHarness)) {
-        // The cleared id is the host's own default ("" reads as evener), which
-        // supports plugin selection, so this is not a harness transition
-        // handleHarnessChange's plugin-selection reset would fire on - and the
-        // model is revalidated against the host's own catalog separately.
-        setHarness("");
-      }
-    }
+    if (!nativeSettings) return;
+    let active = true;
+    void hostRequest(client, submittedSource, "evener/launch/schema", {}).then(
+      (r) => {
+        if (!active) return;
+        setSchemaOptions(perLaunchEvenerOptions(r));
+        setSchemaHostSettled(submittedSource);
+        setHostCatalogErrors((errors) => ({ ...errors, schema: undefined }));
+        setSchemaReadPending(false);
+      },
+      (err: unknown) => {
+        if (!active) return;
+        setHostCatalogErrors((errors) => ({ ...errors, schema: errorText(err) }));
+        setSchemaReadPending(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, draft, submittedSource, catalogRetryRevision, nativeSettings]);
+
+  useEffect(() => {
     // The Advanced-options maps are chosen from the launch schema alone, so
     // without a schema answer for this host there is no authority to filter
     // them.
-    if (schemaHostSettled !== submittedSource) return;
+    if (!nativeSettings || schemaHostSettled !== submittedSource) return;
     const offered = new Set(schemaOptions.map((option) => option.wireField));
     // An explicit Memory choice is consent, not preference: silently dropping
     // it on a host that never heard of the field would re-enable what the
@@ -1785,13 +1792,11 @@ function SpawnForm({
       setAdvancedErrors(keptErrors);
     }
   }, [
-    harnessesHostSettled,
+    nativeSettings,
     schemaHostSettled,
     submittedSource,
-    harnesses,
     schemaOptions,
     draft,
-    setHarness,
     setAdvancedOverrides,
     setAdvancedValues,
     setAdvancedErrors,
@@ -1801,6 +1806,7 @@ function SpawnForm({
   // harness or directory. Refresh/unmount retires the request for all consumers.
   // biome-ignore lint/correctness/useExhaustiveDependencies: auth generation and provider instances trigger a fresh global catalog
   useEffect(() => {
+    if (!nativeSettings) return;
     // A host change owes a fresh answer: the previous host's list says nothing
     // about the one selected now, so the gate reopens until this host's lands.
     if (modelHostRef.current !== submittedSource) {
@@ -1867,7 +1873,7 @@ function SpawnForm({
       request.active = false;
       settleOwned();
     };
-  }, [client, submittedSource, providerSetup.instances, credentialsGeneration]);
+  }, [client, submittedSource, providerSetup.instances, credentialsGeneration, nativeSettings]);
 
   // Validate each entered draft independently of storage: an earlier sweep may
   // already have deleted its saved model while the live draft still retains it.
@@ -1909,6 +1915,7 @@ function SpawnForm({
   // demand.
   // biome-ignore lint/correctness/useExhaustiveDependencies: harness/cwd are trigger-only deps - the effect body only snapshots them into requestScope, but must re-run (and re-stamp) whenever the scope they define changes, same idiom as the cursor-restore layout effect in the composer
   useEffect(() => {
+    if (!nativeSettings) return;
     let active = true;
     // The scope this request fetches for, stamped on commit below. A scope
     // change re-runs the effect and retires the previous run via active, so
@@ -1938,7 +1945,7 @@ function SpawnForm({
       active = false;
       clearTimeout(settle);
     };
-  }, [loadCatalog]);
+  }, [loadCatalog, nativeSettings]);
   // The catalog pre-start /model validation may read: the pane catalog only
   // when its stamp matches the current scope AND the current loader, null
   // otherwise. Display surfaces (pickers, effort ladder) keep the merged
@@ -2007,7 +2014,7 @@ function SpawnForm({
   // fallback only fires when Model is still untouched, read from modelRef so
   // this effect doesn't itself re-run on every model change.
   useEffect(() => {
-    if (cwd.trim() === "") {
+    if (!nativeSettings || cwd.trim() === "") {
       setDefaultPreview(null);
       setResolveStatus("pending");
       return undefined;
@@ -2081,6 +2088,7 @@ function SpawnForm({
     advancedModel,
     resolveConfig,
     loadModels,
+    nativeSettings,
     remoteLaunch,
     setModel,
     setDefaultModelFallback,
@@ -2133,10 +2141,26 @@ function SpawnForm({
   const effectiveAccessDescription = accessModeDescription(effectiveSandbox);
   const advancedSandboxOverride =
     typeof advancedOverrides.sandbox === "string" && advancedOverrides.sandbox.trim() !== "";
-
+  // An installed harness runs outside Evener's sandbox, so a confinement the
+  // draft remembers from a native launch cannot be honored there. Dropping it
+  // from the request would launch unrestricted without anyone choosing that,
+  // so the choice stays visible and holds Start until the user clears it.
+  const acpConfinement = !nativeSettings && heldConfinement(sandboxOverride);
   // The row and the dialog name the same destination, and the access summary
   // and its note read the same resolution, so each is derived once.
   const cwdText = cwd === "" ? "Choose a folder" : cwd;
+  // The Access choice's default option releases a remembered confinement on
+  // an installed harness: the Advanced panel that owns the override is empty
+  // there, so this row is the only place the choice can be cleared, and it
+  // must clear both layers at once or the hold never releases.
+  function changeAccessMode(value: string): void {
+    setAccessMode(value);
+    if (!nativeSettings && value === "") {
+      const { sandbox: _advanced, ...rest } = advancedOverrides;
+      setAdvancedOverrides(rest);
+    }
+  }
+
   function changeWorkingDirectory(path: string): void {
     const outcome = carryPendingShare(draft, setCwd(path));
     if (outcome === "pending") {
@@ -2149,20 +2173,30 @@ function SpawnForm({
       );
     }
   }
-  const accessValue =
-    resolveStatus === "ready"
-      ? (effectiveAccess?.label ?? (effectiveSandbox || "inherited"))
-      : resolveStatus === "error"
-        ? "Unresolved"
-        : "Resolving…";
-  const accessNote =
-    resolveStatus === "ready"
-      ? `${advancedSandboxOverride ? "Set by the Advanced sandbox override." : "Set by Access mode."}${
-          effectiveAccessDescription ? ` ${effectiveAccessDescription}` : ""
-        }`
-      : resolveStatus === "error"
-        ? "Effective access is unresolved because launch settings could not be resolved."
-        : "Effective access is being resolved.";
+  // The ACP-held row shows the retained mode; the native row shows the
+  // resolved effective access. Both stay derived once, read where the row and
+  // the dialog agree.
+  function accessRowValue(): string {
+    if (acpConfinement) return accessModeForSandbox(sandboxOverride ?? "")?.label ?? sandboxOverride ?? "";
+    if (resolveStatus === "ready") return effectiveAccess?.label ?? (effectiveSandbox || "inherited");
+    if (resolveStatus === "error") return "Unresolved";
+    return "Resolving…";
+  }
+  function accessRowNote(): string {
+    if (acpConfinement) {
+      return "An installed harness runs outside Evener's sandbox, so this choice cannot be applied to it. Clear it to start.";
+    }
+    if (resolveStatus === "ready") {
+      return `${advancedSandboxOverride ? "Set by the Advanced sandbox override." : "Set by Access mode."}${
+        effectiveAccessDescription ? ` ${effectiveAccessDescription}` : ""
+      }`;
+    }
+    if (resolveStatus === "error")
+      return "Effective access is unresolved because launch settings could not be resolved.";
+    return "Effective access is being resolved.";
+  }
+  const accessValue = accessRowValue();
+  const accessNote = accessRowNote();
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [cwdPickerOpen, setCwdPickerOpen] = useState(false);
@@ -2408,6 +2442,18 @@ function SpawnForm({
       finishBusy();
       return;
     }
+    // A remembered confinement cannot ride an installed-harness launch (it
+    // would be dropped), and it must not be silently bypassed either: hold
+    // every start until the Access choice is cleared.
+    if (acpConfinement) {
+      toasts.push(
+        "error",
+        "The remembered access restriction cannot be applied to an installed harness. Clear the Access choice to start.",
+        "spawn-acp-confinement",
+      );
+      finishBusy();
+      return;
+    }
     // Submit interception for the pre-session builtins (spawnSlashMenu's
     // allowlist: goal, model, reasoning-effort). Composer's own guard, ported:
     // a prompt carrying attachments is never read as a command, and on a
@@ -2480,27 +2526,25 @@ function SpawnForm({
     };
     const spawnReq: SpawnRequest = {
       cwd,
+      harness: harness || undefined,
+      source: submittedSource,
       // A matched builtin is consumed: its invocation text is stripped so the
       // session starts dormant/configured rather than with a literal slash
       // line as its first turn. Anything else spawns verbatim.
       prompt: builtinMatch ? "" : prompt,
-      attachments: submission.attachments,
-      skillNames,
-      commandNames,
-      mentions,
-      harness: harness || undefined,
-      modelProvider: scalars.modelProvider,
-      model: scalars.model,
-      reasoningEffort: scalars.reasoningEffort,
-      accessMode,
-      launchOverrides: Object.keys(overrides).length > 0 ? overrides : undefined,
-      // The draft's own host until a settled manifest can confirm a fallback,
-      // then the resolved choice. Omitted for local (startThread drops "local"
-      // from the wire), so the single-host request stays identical to before
-      // the host picker existed.
-      source: submittedSource,
-      // Start-time role: an ordinary launch omits it entirely.
-      manager,
+      ...(nativeSettings && {
+        attachments: submission.attachments,
+        skillNames,
+        commandNames,
+        mentions,
+        modelProvider: scalars.modelProvider,
+        model: scalars.model,
+        reasoningEffort: scalars.reasoningEffort,
+        accessMode,
+        launchOverrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+        // Start-time role: an ordinary launch omits it entirely.
+        manager,
+      }),
     };
     const supportsStartIdempotency =
       client.initializeResult?.features?.threadStartIdempotency === true &&
@@ -2622,7 +2666,7 @@ function SpawnForm({
     // disabled Start button; this catches the ⌘/Ctrl+Enter chord.
     // The model list is the same question asked of the same host, and it is the
     // field the harness/schema answer cannot vouch for, so it gates here too.
-    if (hostCatalogPending || modelHostPending) return;
+    if (hostCatalogPending || modelHostPending || harnessUnavailable) return;
     // A Memory Off the chosen host hasn't confirmed it can honor must never
     // ride a submission - the older host would silently drop the field and
     // start the session with memory on. Same reasoning as the disabled Start
@@ -2701,7 +2745,7 @@ function SpawnForm({
     // held briefly, never dead-ended, and the same reasoning as handleSpawn's
     // applies (the state is already explained, and a repeating chord must not
     // stack toasts).
-    if (hostCatalogPending || modelHostPending) return;
+    if (hostCatalogPending || modelHostPending || harnessUnavailable || fileStartBlocked) return;
     startBusy();
     const submission = captureLaunchPrompt();
     const ownsLaunchView = captureLaunchView();
@@ -2731,6 +2775,9 @@ function SpawnForm({
     harnesses.length > 0
       ? harnesses.map((h) => ({ value: h.id, label: h.label }))
       : [{ value: "evener", label: "evener" }];
+  if (harnessUnavailable && !harnessOptions.some((option) => option.value === harness)) {
+    harnessOptions.push({ value: harness, label: harness });
+  }
   const hasSession = useHasSessionPane();
   const memoryChoiceOff = advancedOverrides.memoryEnabled === false || advancedValues.memoryEnabled?.value === "false";
   const memoryOfferConfirmed =
@@ -2742,55 +2789,59 @@ function SpawnForm({
   // does not name the field holds until the choice is cleared. The values half
   // keeps the choice live after a later edit re-collects overrides against the
   // unoffering host's schema.
-  const memoryOffHeld = memoryChoiceOff && !memoryOfferConfirmed;
+  const memoryOffHeld = nativeSettings && memoryChoiceOff && !memoryOfferConfirmed;
   const memoryOffUnoffered = memoryOffHeld && schemaHostSettled === submittedSource;
   // Files are opt-in end to end: this controller's handshake, the selected
   // host's own catalog answer, and the selected harness must all say the start
   // path takes {type:"file"} items. Anything less holds Start - for a local and
   // a remote launch alike - and the staged files stay in the draft.
-  const selectedHarness = harnesses.find((candidate) => candidate.id === (harness || "evener"));
   const carriesFiles = attachments.items.some((item) => (item.kind ?? "image") === "file");
   const controllerFileInput =
     ((connectionClient === client ? connectionFileInput : undefined) ??
       client?.initializeResult?.features?.fileInput) === true;
   const canStartWithFiles =
     controllerFileInput && harnessesHostSettled === submittedSource && selectedHarness?.fileInput === true;
-  const fileStartBlocked = carriesFiles && !canStartWithFiles;
+  const fileStartBlocked = nativeSettings ? carriesFiles && !canStartWithFiles : attachments.items.length > 0;
   const startBlocked =
     busy ||
     (modelRequired && slashModelBootstrap === null) ||
     providerRequired ||
     pluginSelectionBlocked ||
     fileStartBlocked ||
+    harnessUnavailable ||
     hostCatalogPending ||
     modelHostPending ||
     memoryOffHeld;
   const startBlockedReason =
     !startBlocked || busy
       ? undefined
-      : providerRequired
-        ? "Connect a provider to start."
-        : modelRequired && slashModelBootstrap === null
-          ? "Choose a model to start."
-          : explicitSelectionLoading
-            ? "Waiting for the host to answer; Start is available when it does."
-            : pluginSelectionBlocked
-              ? "Resolve the plugin selection to start."
-              : fileStartBlocked
-                ? "This session can't take file attachments. Remove them to start."
-                : memoryOffHeld
-                  ? memoryOffUnoffered
-                    ? "The chosen host can't turn memory off for this session. Clear the Memory choice to start."
-                    : "Waiting for the host to answer; Start is available when it does."
-                  : hostCatalogPending || modelHostPending
-                    ? "Waiting for the host to answer; Start is available when it does."
-                    : undefined;
+      : harnessUnavailable
+        ? `This host hasn't offered ${harness}. Choose an available harness to start.`
+        : providerRequired
+          ? "Connect a provider to start."
+          : modelRequired && slashModelBootstrap === null
+            ? "Choose a model to start."
+            : explicitSelectionLoading
+              ? "Waiting for the host to answer; Start is available when it does."
+              : pluginSelectionBlocked
+                ? "Resolve the plugin selection to start."
+                : fileStartBlocked
+                  ? "This session can't take file attachments. Remove them to start."
+                  : memoryOffHeld
+                    ? memoryOffUnoffered
+                      ? "The chosen host can't turn memory off for this session. Clear the Memory choice to start."
+                      : "Waiting for the host to answer; Start is available when it does."
+                    : hostCatalogPending || modelHostPending
+                      ? "Waiting for the host to answer; Start is available when it does."
+                      : undefined;
   const cwdSplit = cwd ? splitDirectoryPath(cwd) : null;
   const customHarnessLabel =
     harness !== "" && harness !== "evener"
       ? (harnessOptions.find((option) => option.value === harness)?.label ?? harness)
       : null;
-  const advancedSummary = advancedSummaryLabel(Object.keys(advancedOverrides).length, manager, customHarnessLabel);
+  const advancedSummary = nativeSettings
+    ? advancedSummaryLabel(Object.keys(advancedOverrides).length, manager, customHarnessLabel)
+    : customHarnessLabel;
   const startTooltip =
     startBlockedReason ??
     `${prompt.trim() === "" && attachments.items.length === 0 ? "Start an empty session" : "Start session"} · ${chordLabel(["Mod", "Enter"])}`;
@@ -2922,7 +2973,11 @@ function SpawnForm({
               field={
                 <SkillEditor
                   ref={textareaRef}
-                  value={{ text: prompt, skillNames, commandNames, mentions, stagedImageRanges }}
+                  value={
+                    nativeSettings
+                      ? { text: prompt, skillNames, commandNames, mentions, stagedImageRanges }
+                      : { text: prompt, skillNames: [], stagedImageRanges }
+                  }
                   restoreEpoch={restoreEpoch + selectionRestoreRevision}
                   aria-controls={slashActiveId ? slashListboxId : fileOpen ? fileListboxId : undefined}
                   aria-activedescendant={slashActiveId ?? fileActiveId ?? undefined}
@@ -2992,49 +3047,51 @@ function SpawnForm({
                    wherever it happens, so it is the same component
                    (ModelSwitchTrigger) and the same StatusRow quiet-effort
                    recipe rather than a bespoke boxed variant below the card. */
-                <div className={CLASS.leading}>
-                  <AttachControl inputRef={fileInputRef} testId="spawn-attach" />
-                  {/* The label follows the same rules the old desktop field's
+                nativeSettings && (
+                  <div className={CLASS.leading}>
+                    <AttachControl inputRef={fileInputRef} testId="spawn-attach" />
+                    {/* The label follows the same rules the old desktop field's
                       did - the required-choice word when the hub has confirmed
                       no default (kata xgk8), otherwise the chosen model, the
                       resolved default model's own "<model> (default)", or
                       plain "(default)" until the resolve lands. */}
-                  <span className={CLASS.modelTrigger} data-testid="spawn-model-slot" data-state={modelTriggerState}>
-                    <ModelSwitchTrigger
-                      fill
-                      shrink
-                      label={
-                        modelRequired
-                          ? MODEL_CHOOSE_LABEL
-                          : model || (resolvedDefaultModel !== "" ? `${resolvedDefaultModel} (default)` : "(default)")
-                      }
-                      value={model}
-                      loadCatalog={loadCatalog}
-                      refreshKey={modelListRevision}
-                      onPick={handleModelPickEntry}
-                      onOpenConnection={providerSetupIsLocal ? openProviderSetup : undefined}
-                      data-testid="spawn-model-trigger"
-                      valueTestId="spawn-model-value"
-                    />
-                  </span>
-                  {/* The selected model's ladder, the fallback when the catalog
+                    <span className={CLASS.modelTrigger} data-testid="spawn-model-slot" data-state={modelTriggerState}>
+                      <ModelSwitchTrigger
+                        fill
+                        shrink
+                        label={
+                          modelRequired
+                            ? MODEL_CHOOSE_LABEL
+                            : model || (resolvedDefaultModel !== "" ? `${resolvedDefaultModel} (default)` : "(default)")
+                        }
+                        value={model}
+                        loadCatalog={loadCatalog}
+                        refreshKey={modelListRevision}
+                        onPick={handleModelPickEntry}
+                        onOpenConnection={providerSetupIsLocal ? openProviderSetup : undefined}
+                        data-testid="spawn-model-trigger"
+                        valueTestId="spawn-model-value"
+                      />
+                    </span>
+                    {/* The selected model's ladder, the fallback when the catalog
                       can't say, and a disabled control when the model cannot
                       reason at all (effortDisabled) rather than no control -
                       pre-launch the setting is still discoverable beside the
                       model it belongs to. The card always offers an explicit
                       off, even when the ladder does not name "none". */}
-                  <ReasoningEffortControl
-                    levels={effortLevels}
-                    current={reasoningEffort}
-                    defaultLevel={resolvedEffortDefault}
-                    onChange={handleEffortChange}
-                    testId="spawn-effort"
-                    id="spawn-reasoning-effort"
-                    ariaLabel="Prompt reasoning effort"
-                    disabled={effortDisabled}
-                    offerNone
-                  />
-                </div>
+                    <ReasoningEffortControl
+                      levels={effortLevels}
+                      current={reasoningEffort}
+                      defaultLevel={resolvedEffortDefault}
+                      onChange={handleEffortChange}
+                      testId="spawn-effort"
+                      id="spawn-reasoning-effort"
+                      ariaLabel="Prompt reasoning effort"
+                      disabled={effortDisabled}
+                      offerNone
+                    />
+                  </div>
+                )
               }
               actions={
                 <Tooltip label={startTooltip}>
@@ -3066,8 +3123,7 @@ function SpawnForm({
         )}
         {fileStartBlocked && (
           <InlineNotice tone="danger" live="off" data-testid="spawn-file-unsupported">
-            Files can't be attached to a session on this target. Remove them to start, or choose a host and harness that
-            accept files.
+            This harness can't take the staged attachments. Remove them to start, or choose a harness that accepts them.
           </InlineNotice>
         )}
 
@@ -3164,10 +3220,10 @@ function SpawnForm({
             onHostConnect={connectHost}
             onConnectHost={openHostsSettings}
             accessMode={accessMode}
-            accessOptions={accessOptions}
+            accessOptions={nativeSettings || acpConfinement ? accessOptions : []}
             effectiveAccessLabel={accessValue}
             advancedAccessOverride={advancedSandboxOverride}
-            onAccessChange={setAccessMode}
+            onAccessChange={changeAccessMode}
             pluginPreview={pluginPreview.state}
             pluginSelection={pluginSelection}
             pluginsSupported={pluginSelectionSupported}
@@ -3294,6 +3350,7 @@ function SpawnForm({
           <div
             className={`${CLASS.desktopOnly} ${CLASS.quietRow}`}
             data-testid="spawn-effective-access"
+            hidden={!(nativeSettings || acpConfinement)}
             data-state={resolveStatus}
             data-sandbox={resolveStatus === "ready" ? effectiveSandbox : undefined}
             data-access={resolveStatus === "ready" ? (effectiveAccess?.value ?? effectiveSandbox) : undefined}
@@ -3317,17 +3374,29 @@ function SpawnForm({
                 <Select
                   id="spawn-access"
                   value={accessMode}
-                  onChange={(e) => setAccessMode(e.target.value)}
+                  onChange={(e) => changeAccessMode(e.target.value)}
                   options={accessOptions}
                 />
               </FormRow>
               <p className={CLASS.accessNote} data-testid="spawn-access-note">
                 {accessNote}
               </p>
-              {advancedSandboxOverride && (
-                <Button variant="quiet" size="xs" type="button" onClick={focusAccessOwner}>
-                  Change in Advanced
+              {acpConfinement ? (
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  type="button"
+                  data-testid="spawn-access-clear"
+                  onClick={() => changeAccessMode("")}
+                >
+                  Clear the restriction
                 </Button>
+              ) : (
+                advancedSandboxOverride && (
+                  <Button variant="quiet" size="xs" type="button" onClick={focusAccessOwner}>
+                    Change in Advanced
+                  </Button>
+                )
               )}
             </Disclosure>
           </div>
@@ -3393,7 +3462,7 @@ function SpawnForm({
           <div ref={advancedOwnerRef} className={CLASS.quietRow}>
             <AdvancedOptions
               createDirectory={createDirectory}
-              options={schemaOptions}
+              options={nativeSettings ? schemaOptions : []}
               onOverridesChange={setAdvancedOverrides}
               values={advancedValues}
               onValuesChange={handleAdvancedValuesChange}
@@ -3404,7 +3473,7 @@ function SpawnForm({
               open={advancedOpen}
               onOpenChange={setAdvancedOpen}
               validatePath={validatePath}
-              resolveConfig={resolveConfig}
+              resolveConfig={nativeSettings ? resolveConfig : undefined}
               loadCatalog={loadCatalog}
               complete={complete}
               summary={
@@ -3427,12 +3496,14 @@ function SpawnForm({
                   options={harnessOptions}
                 />
               </FormRow>
-              <Switch
-                label="Start as Manager"
-                description="The session can manage any session its hub can reach. This is a start-time property: it lasts until the session ends."
-                checked={manager}
-                onChange={setManager}
-              />
+              {nativeSettings && (
+                <Switch
+                  label="Start as Manager"
+                  description="The session can manage any session its hub can reach. This is a start-time property: it lasts until the session ends."
+                  checked={manager}
+                  onChange={setManager}
+                />
+              )}
             </AdvancedOptions>
           </div>
         </div>

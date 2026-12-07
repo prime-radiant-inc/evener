@@ -33,6 +33,7 @@ public enum StartField: Hashable, Sendable {
     case project
     case prompt
     case model
+    case access
 }
 
 /// Why Start is held. Only what the app itself checked blames a row; a hub
@@ -51,6 +52,10 @@ public enum StartBlock: Hashable, Sendable {
     /// The host's model list failed to load, so this chosen model cannot be
     /// confirmed; the hub's default still starts.
     case modelUnconfirmed(ModelDescriptor)
+    /// A confinement the draft remembers from a native launch that the
+    /// chosen installed harness cannot honor; clearing the Access choice
+    /// releases the hold.
+    case harnessConfinement(AccessMode)
 
     /// The row the reason belongs to, or nil when no row is to blame.
     public var field: StartField? {
@@ -60,6 +65,7 @@ public enum StartBlock: Hashable, Sendable {
         case .needsProject: .project
         case .needsPrompt: .prompt
         case .modelUnconfirmed: .model
+        case .harnessConfinement: .access
         }
     }
 }
@@ -75,6 +81,9 @@ public struct StartGateInput: Hashable, Sendable {
     /// A chosen model whose host's model list failed to load.
     public var unconfirmedModel: ModelDescriptor?
     public var startMayRepeat: Bool
+    /// A confinement the chosen installed harness cannot honor; the store
+    /// clears "off" before it gets here, so any value holds Start.
+    public var acpConfinement: AccessMode?
 
     public init(
         ready: Bool,
@@ -83,7 +92,8 @@ public struct StartGateInput: Hashable, Sendable {
         hasFirstMessage: Bool,
         reach: HostReach,
         unconfirmedModel: ModelDescriptor?,
-        startMayRepeat: Bool
+        startMayRepeat: Bool,
+        acpConfinement: AccessMode? = nil
     ) {
         self.ready = ready
         self.busy = busy
@@ -92,6 +102,7 @@ public struct StartGateInput: Hashable, Sendable {
         self.reach = reach
         self.unconfirmedModel = unconfirmedModel
         self.startMayRepeat = startMayRepeat
+        self.acpConfinement = acpConfinement
     }
 }
 
@@ -104,5 +115,6 @@ public func startBlock(_ input: StartGateInput) -> StartBlock? {
     if input.cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .needsProject }
     if !input.hasFirstMessage { return .needsPrompt }
     if let model = input.unconfirmedModel { return .modelUnconfirmed(model) }
+    if let confinement = input.acpConfinement { return .harnessConfinement(confinement) }
     return nil
 }

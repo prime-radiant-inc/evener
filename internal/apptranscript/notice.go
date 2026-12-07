@@ -181,6 +181,22 @@ func NoticeItem(turnID string, entryIndex int, entry schema.Turn) (appwire.Threa
 	return item, true
 }
 
+// CompletionItem projects the explanation a completion record carries for
+// an unconfirmed outcome: the harness stopped before its reply, so the row
+// is the one account of the settle anyone can read after a reload. A
+// status-only completion (the native shape, and any confirmed outcome)
+// projects nothing.
+func CompletionItem(turnID string, entryIndex int, entry schema.Turn) (appwire.ThreadItem, bool) {
+	if entry.Kind != schema.TurnCompletion {
+		return appwire.ThreadItem{}, false
+	}
+	announcement := NoticeAnnouncement{
+		EventKind: appwire.ThreadItemEventKindTurnUncertain,
+		Text:      entry.Message.Text(),
+	}
+	return SystemMessage(announcement, fmt.Sprintf("item_turn_uncertain_%d", entryIndex), turnID)
+}
+
 func projectedActor(actor schema.SessionActor) *appwire.SessionActor {
 	if actor.Kind == "" {
 		return nil

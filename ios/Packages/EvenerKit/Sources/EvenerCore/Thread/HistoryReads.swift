@@ -15,6 +15,8 @@ extension ThreadModel {
         servingFacts = HistoryServingFacts(response)
         parentRef = evener.parentRef.nonEmpty
         kind = evener.kind.nonEmpty
+        harness = evener.harness
+        failureTitle = evener.failure?.title ?? ""
         imageSessionId = EvenerCore.imageSessionId(of: thread)
         instanceId = evener.instanceId.nonEmpty
         name = thread.name
@@ -37,6 +39,7 @@ extension ThreadModel {
         askPending = evener.askPending
         awaitingAnswer = evener.awaitingAnswer
         pendingEscalations = evener.pendingEscalations
+        pendingAcpPermissions = evener.pendingAcpPermissions
         // evener.activeTurnId first; a snapshot turn still in progress is the
         // fallback for sources that do not fill it.
         activeTurnId = evener.activeTurnId.nonEmpty

@@ -168,9 +168,21 @@ func ownershipEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string)
 // ownershipEntryIn is ownershipEntry with its roster question answered from the
 // caller's publication, so a walk does not consult a newer one here either.
 func ownershipEntryIn(ctx context.Context, cfg hubcore.WebConfig, view rosterView, threadID string) (hubcore.PastEntry, bool, error) {
+	entry, ok, err := persistedEntry(ctx, cfg, threadID)
+	if err == nil && !ok && cfg.StateDir != "" && !view.absence() {
+		return hubcore.PastEntry{}, false, fmt.Errorf("cannot locate ownership metadata for session %s", threadID)
+	}
+	return entry, ok, err
+}
+
+func persistedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string) (hubcore.PastEntry, bool, error) {
 	if entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{ThreadID: threadID}); ok {
 		return entry, true, nil
 	}
+	return unindexedEntry(ctx, cfg, threadID)
+}
+
+func unindexedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string) (hubcore.PastEntry, bool, error) {
 	if cfg.StateDir == "" {
 		return hubcore.PastEntry{}, false, nil
 	}
@@ -203,9 +215,6 @@ func ownershipEntryIn(ctx context.Context, cfg hubcore.WebConfig, view rosterVie
 			return hubcore.PastEntry{}, false, fmt.Errorf("session %s has ambiguous project ownership", threadID)
 		}
 		found = hubcore.PastEntry{ID: threadID, Meta: meta, StateDir: dir}
-	}
-	if found.ID == "" && !view.absence() {
-		return hubcore.PastEntry{}, false, fmt.Errorf("cannot locate ownership metadata for session %s", threadID)
 	}
 	return found, found.ID != "", nil
 }

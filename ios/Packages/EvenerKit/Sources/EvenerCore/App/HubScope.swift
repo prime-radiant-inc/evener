@@ -161,12 +161,12 @@ public final class HubScope {
     }
 
     public func shutdown(_ ref: String) async throws {
-        try mutations.store.holdInputsBeforeShutdown(ref)
+        try mutations.store.cancelUnattempted(ref)
         _ = try await session.call(.threadShutdown, ThreadShutdownParams(ref: ref))
     }
 
     public func forceShutdown(_ ref: String, expectedDaemon: DaemonIdentity? = nil) async throws {
-        try mutations.store.holdInputsBeforeShutdown(ref)
+        try mutations.store.cancelUnattempted(ref)
         try await session.forceShutdown(ref, expectedDaemon: expectedDaemon)
     }
 

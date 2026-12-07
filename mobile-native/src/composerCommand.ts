@@ -3,6 +3,7 @@ import {
 	effortLabel,
 	effortOptionLevels,
 	findBuiltinArgument,
+	hasForeignHarness,
 	matchBuiltinInvocation,
 	mergeSlashCommands,
 } from "@evener/appwire-client";
@@ -56,7 +57,7 @@ const commands = [
 ] as const;
 
 /** What the completion registry and submission both read off the session. */
-export type ComposerCommandSession = ControlsSource;
+export type ComposerCommandSession = ControlsSource & Pick<MobileConversation, "harness">;
 
 export type ComposerCommandSpec = (typeof commands)[number];
 
@@ -68,6 +69,7 @@ export function composerCommandAvailable(command: ComposerCommandSpec, session: 
 
 /** Completion and submission share one supported-command registry. */
 export function builtinComposerItems(session: ComposerCommandSession) {
+	if (hasForeignHarness(session)) return [];
 	return mergeSlashCommands(
 		commands
 			.filter((command) => composerCommandAvailable(command, session))

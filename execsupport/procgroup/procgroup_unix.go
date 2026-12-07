@@ -33,6 +33,16 @@ func Kill(pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
+// GroupProbe reports whether a process group the caller may signal still has
+// members: nil means yes; ESRCH means the group is gone; EPERM means a group
+// exists that the caller may not touch, so it is not the caller's to end.
+func GroupProbe(pgid int) error {
+	if pgid <= 0 {
+		return syscall.EINVAL
+	}
+	return syscall.Kill(-pgid, 0)
+}
+
 // KillGroupAfterReap cleans up the process group after the direct child
 // was reaped: the pid names no process the caller owns, but the group
 // may still hold descendants holding captured pipes. On this platform

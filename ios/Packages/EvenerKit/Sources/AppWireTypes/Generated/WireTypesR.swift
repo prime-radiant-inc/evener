@@ -286,10 +286,8 @@ public struct RosterEvent: Codable, Hashable, Sendable {
     public var project: String
     public var level: String
     public var askPending: Bool
-    /// ApprovalPending is true while the session is blocked on a sandbox
-    /// escalation a human must allow or deny (M7). It is why an
-    /// escalation-promoted session's Level is needs_you; AskPending is the
-    /// question's equivalent.
+    /// ApprovalPending means a native sandbox escalation or an ACP permission
+    /// needs a decision. AskPending marks an unanswered question.
     public var approvalPending: Bool
     /// NeedsResponse is true while the session rests awaiting with no pending
     /// question: the shape an older daemon reported for a turn that ended

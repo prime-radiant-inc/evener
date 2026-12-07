@@ -22,8 +22,10 @@ import { createTestComposerSource } from "../testing/composerSource";
 import { editorCursor, insertEditorTextAt, pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import * as ImageEncoding from "./attachments/encodeImage";
+import { createAttachmentOperations } from "./attachments/useAttachments";
 import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
+  acpThread,
   Composer,
   currentWorkEvener,
   installCanvasStubs,
@@ -96,6 +98,51 @@ test("mixed image and text paste preserves both the marker and caption", async (
   await waitFor(() => expect(editor.textContent).toBe("[image 1]caption"));
   expect(readComposerDraft("ref_a")).toEqual({ text: "[image 1]caption", skillNames: [] });
   expect(screen.getByRole("button", { name: /remove/i })).toBeTruthy();
+});
+
+test("an ACP composer accepts pasted text without staging pasted photos or dropped files", async () => {
+  installCanvasStubs();
+  const ref = "acp-paste";
+  const source = createTestComposerSource(ref);
+  await mountComposerWithHandle(ref, acpThread(ref), { source });
+  const editor = textarea();
+  pastePngInto(editor, "shot.png", "caption");
+  fireEvent.drop(editor, { dataTransfer: { files: [new File(["bytes"], "note.txt", { type: "text/plain" })] } });
+  await waitFor(() => expect(source.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+  expect(source.attachments.getState().items.map((item) => item.name)).toEqual([]);
+  expect(readComposerDraft(ref).text).toBe("caption");
+  expect(screen.queryByTestId("composer-attach")).toBeNull();
+  expect(screen.getByTestId("composer-form").querySelector('input[type="file"]')).toBeNull();
+});
+
+test("an ACP composer keeps a staged image and refuses keyboard submission until removal", async () => {
+  const ref = "acp-retained";
+  const caption = "keep this text";
+  writeComposerDraft(ref, { text: `[image 1]${caption}`, skillNames: [] });
+  const source = createTestComposerSource(ref);
+  const image = { marker: 1, name: "kept.png", mediaType: "image/png", data: "AQID", pending: false };
+  createAttachmentOperations(source.editor, source.attachments).replaceWithSettled([image]);
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const { fake } = await mountComposerWithHandle(ref, acpThread(ref), { source });
+  fake.on("turn/start", (params) => ({
+    receipt: appliedReceipt(params.clientMutationId, `thr_${ref}`),
+    turn: { id: "turn_one", status: "inProgress", itemsView: "" },
+  }));
+  const submit = () => fireEvent.keyDown(textarea(), { key: "Enter", ctrlKey: true });
+  const turns = () => fake.calls.filter((call) => call.method === "turn/start" || call.method === "turn/queue");
+  const remove = screen.getByRole("button", { name: `Remove ${image.name}` });
+  submit();
+  await flushPendingTurnsProjectionForTests();
+  expect(turns()).toEqual([]);
+  expect(await storage.listOutbox(ref)).toEqual([]);
+  expect(source.attachments.getState().items).toMatchObject([image]);
+  expect(submitButton().disabled).toBe(true);
+  fireEvent.click(remove);
+  expect(submitButton().disabled).toBe(false);
+  submit();
+  await flushPendingTurnsProjectionForTests();
+  expect(turns()).toMatchObject([{ method: "turn/start", params: { input: [{ type: "text", text: caption }] } }]);
 });
 
 test.each([

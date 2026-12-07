@@ -225,7 +225,12 @@ public final class MutationOutboxStore {
         }
     }
 
-    func holdInputsBeforeShutdown(_ ref: String) throws {
+    /// Holds `ref`'s rows that never left the phone, as a Stop's own write
+    /// does in its one atomic step: a shutdown or the person's own harness
+    /// Resume writes this, and only the person's explicit "Send now"
+    /// releases what it held. A row that went out keeps its receipts: the
+    /// hold never touches an attempted row.
+    public func cancelUnattempted(_ ref: String) throws {
         try commit { Self.holdUnsentInputs(ref, in: &$0) }
     }
 

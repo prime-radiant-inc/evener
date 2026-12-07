@@ -468,15 +468,20 @@ public final class ComposerStore {
             actions.send = .unavailable(.gate(reason))
             return actions
         }
-        if let unsupported = unsupportedInput(for: thread.capabilities) {
+        if let unsupported = unsupportedInput(for: thread) {
             actions.send = .unavailable(.unsupported(unsupported))
             actions.steer = .unavailable(.unsupported(unsupported))
         }
         return actions
     }
 
-    private func unsupportedInput(for capabilities: ThreadCapabilities) -> ComposerActions.UnsupportedInput? {
-        if !capabilities.fileInput && draft.attachments.contains(where: { $0.kind == .file }) { return .file }
+    private func unsupportedInput(for thread: ThreadModel) -> ComposerActions.UnsupportedInput? {
+        // An installed harness takes text only, whatever its descriptor
+        // offers: the rule keys on the harness identity (the phone's
+        // acceptsAttachments), never a capability flag.
+        if thread.hasForeignHarness, !draft.attachments.isEmpty { return .attachments }
+        if !thread.capabilities.fileInput && draft.attachments.contains(where: { $0.kind == .file }) { return .file }
+        let capabilities = thread.capabilities
         guard let selection = draft.selections.first(where: { !$0.supported(by: capabilities) }) else { return nil }
         switch selection {
         case .skill: return .skill
@@ -488,6 +493,9 @@ public final class ComposerStore {
     public var pendingInputs: [PendingInput] { runtime.pendingInputs(for: ref) }
     private var recovery: SendQueueRecovery {
         guard let thread = source.thread, thread.resumeRequired else { return .none }
+        // A saved foreign harness waits for the person's own Resume; Send
+        // never resumes it (the phone's needsHarnessReconnect fence).
+        if thread.needsHarnessReconnect { return .blocked }
         return thread.retainedByParent ? .blocked : .sendResumes
     }
     /// Messages a Stop held before they left the phone.

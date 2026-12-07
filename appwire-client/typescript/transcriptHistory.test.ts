@@ -2445,6 +2445,15 @@ test("reload merges a tool RESULT's raw state into the CALL item (hydration pres
   expect(items[0]?.raw).toEqual(delegateRaw); // raw from the RESULT survives the merge
 });
 
+test("each authoritative read replaces the saved harness identity", () => {
+  const saved = testThread({ evener: { harness: "pi" } });
+  const model = hydrateThread({ thread: saved }, saved.evener.ref, 1000);
+  expect(model.harness).toBe("pi");
+  const native = { thread: testThread({}) };
+  expect(applyReadResponse(model, native, 2000)).not.toHaveProperty("harness");
+  expect(applyReadModel(model, hydrateThread(native, saved.evener.ref, 2000))).not.toHaveProperty("harness");
+});
+
 test("hydrateThread carries visionModel and defaults an absent wire value", () => {
   expect(testHydrate().visionModel).toBe("");
   expect(
