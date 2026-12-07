@@ -17,13 +17,14 @@ import SwiftUI
 /// geometry.
 struct TranscriptView: View {
     let scope: SessionScope
+    var approvalDecided: (() -> Void)? = nil
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let presentation = scope.presentation
         ZStack {
             if presentation.isReady {
-                TranscriptPage(scope: scope, presentation: presentation)
+                TranscriptPage(scope: scope, presentation: presentation, approvalDecided: approvalDecided)
             } else {
                 TranscriptWaiting(scope: scope)
             }
@@ -105,6 +106,9 @@ private struct TranscriptWaiting: View {
 private struct TranscriptPage: View {
     let scope: SessionScope
     let presentation: TranscriptPresentation
+    let approvalDecided: (() -> Void)?
+
+    private var hasApproval: Bool { approvalDecided != nil && !scope.approvals.pending.isEmpty }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
@@ -134,9 +138,10 @@ private struct TranscriptPage: View {
     /// The last of the content is in sight.
     @State private var isAtEnd = false
 
-    init(scope: SessionScope, presentation: TranscriptPresentation) {
+    init(scope: SessionScope, presentation: TranscriptPresentation, approvalDecided: (() -> Void)?) {
         self.scope = scope
         self.presentation = presentation
+        self.approvalDecided = approvalDecided
         // The scroll view's first layout is already at the place it opens
         // at, so it never passes the live end on the way and takes the
         // person for someone reading there.
@@ -159,8 +164,14 @@ private struct TranscriptPage: View {
                 // Away from the end is the transcript's own word for it, and
                 // only while the end is out of sight: a place held near the
                 // end, with the end on screen, is at the end to the eye.
-                if !presentation.showingLocatedHistory {
-                    JumpToLatest(presentation: presentation, endInSight: isAtEnd) { goToEnd(animated: true) }
+                if !presentation.showingLocatedHistory || hasApproval {
+                    JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval) {
+                        if hasApproval {
+                            showApproval()
+                        } else {
+                            goToEnd(animated: true)
+                        }
+                    }
                 }
             }
             .safeAreaBar(edge: .top, spacing: 0) {
@@ -232,7 +243,8 @@ private struct TranscriptPage: View {
     private var list: some View {
         let demand = presentation.visibleDemand(for: visibleBlocks)
         return ScrollView {
-            TranscriptList(scope: scope, presentation: presentation, shelf: shelf, openImage: { viewing = $0 })
+            TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
+                           approvalDecided: approvalDecided, openImage: { viewing = $0 })
                 .frame(maxWidth: measure, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Metrics.pageMargin)
@@ -458,6 +470,17 @@ private struct TranscriptPage: View {
         withAnimation(animated && !reduceMotion ? .default : nil) { pinToEnd() }
     }
 
+    private func showApproval() {
+        presentation.cancelBoardHit()
+        if presentation.find != nil { presentation.endFind() }
+        presentation.leaveLocatedHistory()
+        opening = nil
+        presentation.reachedEnd()
+        withAnimation(reduceMotion ? nil : .default) {
+            position.scrollTo(id: TranscriptList.approvalID, anchor: .bottom)
+        }
+    }
+
     /// Brings the block Find is on to the middle of the screen.
     private func show(_ blockID: String) {
         // The person asked to go there, so the end no longer holds them,
@@ -487,11 +510,13 @@ private struct TranscriptList: View {
     let scope: SessionScope
     let presentation: TranscriptPresentation
     let shelf: TranscriptImageShelf
+    let approvalDecided: (() -> Void)?
     let openImage: (AttachmentImage) -> Void
 
     /// The identity of the row the list ends in: the margin under the last
     /// block.
     static let endID = "transcript.end"
+    static let approvalID = "transcript.activeApproval"
 
     var body: some View {
         let find = presentation.find
@@ -505,6 +530,10 @@ private struct TranscriptList: View {
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
                 ForEach(blocks) { block in row(block, words: words) }
+            }
+            if let approvalDecided, !presentation.showingLocatedHistory, !scope.approvals.pending.isEmpty {
+                TranscriptApproval(approvals: scope.approvals, decided: approvalDecided)
+                    .id(Self.approvalID)
             }
             Color.clear
                 .frame(height: 16)
@@ -570,15 +599,16 @@ private struct JumpToLatest: View {
     let presentation: TranscriptPresentation
     /// The last of the transcript is on screen.
     let endInSight: Bool
+    let hasApproval: Bool
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shown = !presentation.isFollowing && !endInSight
+        let shown = (hasApproval && presentation.showingLocatedHistory) || (!presentation.isFollowing && !endInSight)
         ZStack {
             if shown {
-                control(hasNew: presentation.hasNewBelow)
+                control
                     .transition(.opacity)
             }
         }
@@ -588,11 +618,15 @@ private struct JumpToLatest: View {
     }
 
     @ViewBuilder
-    private func control(hasNew: Bool) -> some View {
-        if hasNew {
+    private var control: some View {
+        if hasApproval || presentation.hasNewBelow {
             Button(action: action) {
                 Label {
-                    Text("New below", comment: "Button over a transcript scrolled away from its end: something new arrived there. Tapping scrolls to it.")
+                    if hasApproval {
+                        Text("Review approval", comment: "Button that jumps from history to the pending approval in the live transcript.")
+                    } else {
+                        Text("New below", comment: "Button over a transcript scrolled away from its end: something new arrived there. Tapping scrolls to it.")
+                    }
                 } icon: {
                     Image(systemName: "arrow.down")
                 }
@@ -604,7 +638,7 @@ private struct JumpToLatest: View {
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: Capsule())
-            .accessibilityIdentifier("transcript.newBelow")
+            .accessibilityIdentifier(hasApproval ? "transcript.jumpToApproval" : "transcript.newBelow")
         } else {
             GlassIconButton("Jump to latest", systemImage: "arrow.down", action: action)
                 .accessibilityIdentifier("transcript.jumpToLatest")

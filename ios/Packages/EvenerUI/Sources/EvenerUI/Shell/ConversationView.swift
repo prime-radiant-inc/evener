@@ -6,16 +6,29 @@ import SwiftUI
 /// the title, state line and toolbar the transcript's own directory supplies.
 struct ConversationView: View {
     let scope: SessionScope
+    @Environment(AppModel.self) private var app
+    @State private var resolved = 0
     @State private var selecting: MessageSelection?
     @State private var quoteFocus: UUID?
     @State private var focusAfterSelection = false
     @State private var quoteFailed = false
 
     var body: some View {
-        ConversationFrame {
-            TranscriptView(scope: scope)
+        let approvals = scope.approvals
+        ConversationFrame(showsDock: approvals.pending.isEmpty) {
+            TranscriptView(scope: scope, approvalDecided: { resolved += 1 })
         } dock: {
-            ConversationDock(scope: scope)
+            ConversationDock(scope: scope, resolved: $resolved)
+        }
+        .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
+        .task(id: approvals.unconfirmed) {
+            var failures = 0
+            while approvals.unconfirmed, !Task.isCancelled {
+                await approvals.refresh()
+                guard approvals.unconfirmed else { return }
+                failures += 1
+                try? await Task.sleep(for: RetryBackoff.delay(afterFailures: failures))
+            }
         }
         .sessionMarkdownLinks(scope: scope)
         .environment(\.messageQuotes, MessageQuoteActions(quote: { text in
@@ -56,10 +69,12 @@ extension EnvironmentValues {
 /// the same bar in both arrangements, so folding moves it without ending an
 /// edit in progress, and the screens inside never think about the fold.
 struct ConversationFrame<Transcript: View, Dock: View>: View {
+    private let showsDock: Bool
     private let transcript: Transcript
     private let dock: Dock
 
-    init(@ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock) {
+    init(showsDock: Bool, @ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock) {
+        self.showsDock = showsDock
         self.transcript = transcript()
         self.dock = dock()
     }
@@ -78,7 +93,9 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                 // Dragging the transcript down takes the keyboard with it.
                 .scrollDismissesKeyboard(.interactively)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
-                    DockRegion(arrangement: arrangement, height: proxy.size.height) { dock }
+                    if showsDock {
+                        DockRegion(arrangement: arrangement, height: proxy.size.height) { dock }
+                    }
                 }
         }
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
