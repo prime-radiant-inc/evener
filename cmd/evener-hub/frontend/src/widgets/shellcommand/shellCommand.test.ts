@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { ShellCommandBlock } from "./index";
-import { formatShellCommand, type ShellCommandLine, tokenizeShellCommand } from "./shellCommand";
+import { excerptShellCommand, formatShellCommand, type ShellCommandLine, tokenizeShellCommand } from "./shellCommand";
 
 afterEach(() => {
   cleanup();
@@ -298,6 +298,44 @@ test("renders formatted shell lines, token kinds, and copies the raw command", a
 
   await user.click(screen.getByRole("button", { name: "Copy command" }));
   expect(writeText).toHaveBeenCalledExactlyOnceWith(command);
+});
+
+describe("excerptShellCommand", () => {
+  test("passes a command inside the bound through unchanged", () => {
+    const raw = "step-a && step-b\nstep-c";
+    expect(excerptShellCommand(raw, 8)).toBe(raw);
+  });
+
+  test("slices past the bound and states the omitted line count", () => {
+    const raw = ["step-a", "step-b", "step-c", "step-d"].join("\n");
+    const lines = formatShellCommand(excerptShellCommand(raw, 2));
+    expect(lines.slice(0, 2)).toEqual(formatShellCommand(raw).slice(0, 2));
+    expect(lines[2]?.text).toBe("⋯ 2 more lines");
+  });
+
+  test("reformats to the kept lines, preserving continuation indents", () => {
+    for (const raw of [
+      'run "multi\nline" && go build ./... | tee out\n# plan\nlast',
+      "a && b\nc || d\ne",
+      "one\ntwo\nthree\nfour",
+    ]) {
+      const full = formatShellCommand(raw);
+      const lines = formatShellCommand(excerptShellCommand(raw, 3));
+      expect(lines.slice(0, 3)).toEqual(full.slice(0, 3));
+      expect(lines[3]?.text).toBe(`⋯ ${full.length - 3} more lines`);
+    }
+  });
+});
+
+test("chromeless renders the formatted lines without the copy control", () => {
+  const { container } = render(
+    createElement(ShellCommandBlock, { command: 'printf "two  spaces" \\ path && echo done', chromeless: true }),
+  );
+
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(container.querySelector("code")?.textContent).toContain("printf");
+  expect(container.querySelector('[data-shell-token-kind="command"]')).toBeTruthy();
+  expect(container.querySelector('[data-shell-token-kind="operator"]')).toBeTruthy();
 });
 
 test("an unclosed braced variable consumes the rest of a double-quoted word", () => {

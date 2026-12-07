@@ -20,6 +20,7 @@ import {
   watchTriggerPhrases,
 } from "@evener/appwire-client";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import { publishFocusedPaneURL } from "../../../shell/attentionHistory";
 import { paneToURL } from "../../../shell/routing";
@@ -30,10 +31,20 @@ import {
   useEntityRoutingRef,
   useEntityViews,
 } from "../../../transcriptDisplay/entityViews";
-import { Eyebrow, HoverCard, OpenButton, PropertyList, type PropertyListRow } from "../../../widgets";
+import {
+  AnsiLineContent,
+  Eyebrow,
+  excerptShellCommand,
+  HoverCard,
+  OpenButton,
+  PropertyList,
+  type PropertyListRow,
+  ShellCommandBlock,
+} from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
+import { compactJobHandle, formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
 import styles from "./entityref.module.css";
+import { fetchLatestJobTail, type LatestJobTail } from "./jobTail";
 import { openTranscript } from "./openTranscript";
 import { classifyJobStatus } from "./tools/subagentModuleStore";
 
@@ -55,6 +66,8 @@ const CLASS = {
   status: requireClass(styles.status, "entityref.module.css", "status"),
   caption: requireClass(styles.caption, "entityref.module.css", "caption"),
   summary: requireClass(styles.summary, "entityref.module.css", "summary"),
+  tailLine: requireClass(styles.tailLine, "entityref.module.css", "tailLine"),
+  meta: requireClass(styles.meta, "entityref.module.css", "meta"),
 };
 
 // CardRows lists a card's facts, dropping each one the entity does not
@@ -87,6 +100,7 @@ function EntityCardShell({
   status,
   captions,
   summary,
+  meta,
   rows,
 }: {
   kind: "job" | "delegate" | "watch";
@@ -94,6 +108,9 @@ function EntityCardShell({
   status?: { text: ReactNode; state?: string };
   captions?: ReactNode;
   summary?: ReactNode;
+  /** One caption-size line of the entity's small facts, under the summary —
+   * the compact read where a stack of label rows would crowd a small card. */
+  meta?: ReactNode;
   rows: { field: string; label: string; value: ReactNode; mono?: boolean }[];
 }) {
   return (
@@ -108,29 +125,58 @@ function EntityCardShell({
         {captions}
       </div>
       {summary ? <div className={CLASS.summary}>{summary}</div> : null}
+      {meta ? (
+        <div className={CLASS.meta} data-field="meta">
+          {meta}
+        </div>
+      ) : null}
       <CardRows rows={rows} />
     </div>
   );
-}
-
-function elapsedBetween(startedAt: string | undefined, endedAt: string | undefined): string | undefined {
-  if (!startedAt || !endedAt) return undefined;
-  const start = Date.parse(startedAt);
-  const end = Date.parse(endedAt);
-  if (Number.isNaN(start) || Number.isNaN(end)) return undefined;
-  return formatElapsed(end - start);
 }
 
 function usageText(usage: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number } | undefined) {
   return formatUsagePair(usage);
 }
 
+const COMMAND_EXCERPT_LINES = 8;
+
 function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; live: boolean }) {
   const { job } = view.row;
-  const duration = elapsedBetween(job.startedAt, job.endedAt);
-  const started = duration === undefined ? formatClockTime(job.startedAt) : undefined;
-  const detail = statedIntentOf(job) || job.task || job.command;
+  // The tail read answers "what is it doing now?" in one bounded call and
+  // carries the freshest owner-authoritative projection; the entity-view
+  // row stands in until it lands and when it fails.
+  const [read, setRead] = useState<LatestJobTail | undefined>(undefined);
+  useEffect(() => {
+    let cancelled = false;
+    fetchLatestJobTail(job.jobId, job.ownerRef).then((result) => {
+      // A failed read changes nothing the entity-view row was not already
+      // showing, so it never re-renders the card.
+      if (!cancelled && result !== null) setRead(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [job.jobId, job.ownerRef]);
+  const meta = read?.job ?? job;
+  const detail = statedIntentOf(meta) || meta.task || meta.command || compactJobHandle(meta.jobId);
   const command = job.command && job.command !== detail ? job.command : undefined;
+  // A raw string bounded to the excerpt, rejoining the kept lines exactly as
+  // the formatter broke them so the block re-derives the same indents.
+  const excerpt = command === undefined ? undefined : excerptShellCommand(command, COMMAND_EXCERPT_LINES);
+  const tail = read?.tail.length ? read.tail : undefined;
+  // One caption line of the card's small facts, where a stack of label rows
+  // would crowd a small card. Exit codes stay on the line only when they
+  // name a failure — "exit 0" is the success the head's status word already
+  // states.
+  const facts = [
+    meta.type,
+    formatClockTime(meta.startedAt),
+    formatByteCount(meta.outputBytes),
+    meta.exitCode !== undefined && meta.exitCode !== 0 ? `exit ${meta.exitCode}` : undefined,
+  ]
+    .filter((fact): fact is string => fact !== undefined && fact !== "")
+    .join(" · ");
   const statusKind = classifyJobStatus(job.status);
   const failed = isActivityFailure(job.outcome, job.status);
   // The card states the same display word every other surface uses, so a
@@ -148,16 +194,30 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
       status={status ? { text: status, state: failed ? "failed" : statusKind } : undefined}
       captions={<ViewCaptions view={view} />}
       summary={detail}
+      meta={facts}
       rows={[
-        { field: "type", label: "Type", value: job.type },
-        { field: "command", label: "Command", value: command, mono: true },
-        {
-          field: duration ? "duration" : "started",
-          label: duration ? "Duration" : "Started",
-          value: duration ?? started,
-        },
-        { field: "exit", label: "Exit", value: job.exitCode === undefined ? undefined : `exit ${job.exitCode}` },
-        { field: "output", label: "Output", value: formatByteCount(job.outputBytes) },
+        ...(excerpt !== undefined
+          ? [{ field: "command", label: "Command", value: <ShellCommandBlock command={excerpt} chromeless /> }]
+          : []),
+        ...(tail
+          ? [
+              {
+                field: "tail",
+                label: "Output tail",
+                value: (
+                  <span>
+                    {tail.map((line, index) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: parsed tail lines have no durable identity
+                      <span key={index} className={CLASS.tailLine}>
+                        <AnsiLineContent line={line} />
+                      </span>
+                    ))}
+                  </span>
+                ),
+                mono: true,
+              },
+            ]
+          : []),
       ]}
     />
   );

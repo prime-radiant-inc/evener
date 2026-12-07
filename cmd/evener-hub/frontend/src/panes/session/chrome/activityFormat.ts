@@ -64,3 +64,10 @@ export function jobStatusDotState(
 // The shared package owns the job-status display words; re-export keeps the
 // web importers (entity refs, job tools) on their existing path.
 export { jobStatusDisplay } from "@evener/appwire-client";
+
+// The compact typed handle keeps a job's identity readable when neither
+// intent nor command names the work: the id's final underscore segment,
+// per the entity link label convention (a job id is job_<owner>_<suffix>).
+export function compactJobHandle(jobId: string): string {
+  return `job ${(jobId.split("_").pop() ?? jobId).slice(0, 16)}`;
+}

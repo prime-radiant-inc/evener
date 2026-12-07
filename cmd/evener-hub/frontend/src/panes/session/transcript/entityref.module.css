@@ -69,3 +69,18 @@
   color: var(--ink-hi);
   overflow-wrap: anywhere;
 }
+
+/* One line of the job card's output tail: a preview line keeps its own line
+ * break and wraps rather than scrolling or clipping mid-glyph. */
+.tailLine {
+  display: block;
+  white-space: pre-wrap;
+}
+
+/* The card's one line of small facts: caption size in the low ink, so it
+ * reads as context beside the summary, not a fact row. */
+.meta {
+  color: var(--ink-low);
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+}

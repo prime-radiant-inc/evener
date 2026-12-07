@@ -20,7 +20,7 @@ import {
 } from "@evener/appwire-client";
 import type { ReactNode } from "react";
 import { ActivityWatchDetail, type ViewingSession } from "../../panes/session/chrome/ActivityWatchDetail";
-import { jobStatusDotState } from "../../panes/session/chrome/activityFormat";
+import { compactJobHandle, jobStatusDotState } from "../../panes/session/chrome/activityFormat";
 import { ActivityTime, quietFor } from "../../panes/session/chrome/activityTime";
 import { Disclosure, ListRow, SubagentDot, ToolIcon, type ToolIconTone } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
@@ -124,13 +124,6 @@ export function AgentRow({
   ) : (
     <ListRow {...commonProps} />
   );
-}
-
-// The compact typed handle keeps identity readable when neither intent nor
-// command names the work: the id's final underscore segment, per the entity
-// link label convention (a job id is job_<owner>_<suffix>).
-function compactJobHandle(jobId: string): string {
-  return `job ${(jobId.split("_").pop() ?? jobId).slice(0, 16)}`;
 }
 
 function firstCommandLine(command: string | undefined): string | undefined {
