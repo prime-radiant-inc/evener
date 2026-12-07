@@ -25,6 +25,7 @@ const (
 // Structured reasons recorded on skipped, missed, failed, and interrupted runs.
 const (
 	ReasonOverlapSkip   = "overlap_skip"
+	ReasonActiveRun     = "active_run"
 	ReasonTargetBusy    = "target_busy"
 	ReasonTargetMissing = "target_missing"
 	ReasonGraceExpired  = "grace_expired"

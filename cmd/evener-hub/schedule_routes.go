@@ -207,7 +207,7 @@ func scheduleWireError(err error) error {
 			Message: err.Error(),
 			Data: appwire.ErrorData{
 				EvenerErrorInfo: appwire.ErrorConflict,
-				Cause:           "active_run",
+				Cause:           schedule.ReasonActiveRun,
 			},
 		}
 	case errors.Is(err, schedule.ErrTargetBusy):
