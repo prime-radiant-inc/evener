@@ -452,22 +452,6 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 	runner.Run(sctx)
 }
 
-func intFromAny(v any) int {
-	switch x := v.(type) {
-	case int:
-		return x
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case json.Number:
-		i, _ := x.Int64()
-		return int(i)
-	default:
-		return 0
-	}
-}
-
 // captureAnthropicPartialJSONRaw decodes an SSE event's raw data with a
 // focused struct that captures the "partial_json" field as json.RawMessage
 // (the string token) rather than string, preserving bytes that

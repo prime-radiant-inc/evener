@@ -121,7 +121,7 @@ func (p *Protocol) CountTokens(ctx context.Context, req llm.Request, res registr
 	call.EndpointFamily = "anthropic_count_tokens"
 	var count int
 	err = protocolhttp.Do(ctx, call, func(r *protocolhttp.Result) (*llm.Response, error) {
-		n := intFromAny(r.Raw["input_tokens"])
+		n := llm.IntFromAny(r.Raw["input_tokens"])
 		if n <= 0 && r.Raw["input_tokens"] == nil {
 			return nil, fmt.Errorf("messages.count_tokens: missing input_tokens in %q", r.Body)
 		}
