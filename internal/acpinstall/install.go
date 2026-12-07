@@ -191,9 +191,10 @@ func LaunchBlocked(stateDir, id string) bool {
 	// A first launch can arrive before Settings has ever inspected the
 	// installation, and intact executable names do not make it launchable:
 	// a receipt-recorded file the vendor needs at startup — the Pi adapter's
-	// entrypoint — must still be present, or the start dies mid-launch and
-	// the keyed draft stays blocked after the file is restored. The check
-	// is the same stat-only recorded shape the ambient scan compares.
+	// entrypoint — must still be present and readable by this account, or
+	// the start dies mid-launch and the keyed draft stays blocked after the
+	// file is restored. The check is the same readable recorded shape the
+	// ambient scan compares.
 	if RecordedFilesFingerprint(stateDir, id) == "" {
 		return true
 	}
@@ -383,12 +384,15 @@ func readReceipt(dst string) (map[string]string, error) {
 
 // RecordedFilesFingerprint summarizes an installation's recorded shape
 // without hashing file contents or walking unrecorded directories: every
-// receipt name with its size and change time, concatenated in name order.
-// Only Inspect establishes byte integrity; a changed fingerprint is the
-// ambient hint that the bytes deserve another full verification, so an
-// in-place edit of a recorded file is noticed without a byte walk on every
-// poll. An empty fingerprint means the shape cannot be read, which never
-// equals a readable one.
+// receipt name with its size, change time and permission identity,
+// concatenated in name order. Only Inspect establishes byte integrity; a
+// changed fingerprint is the ambient hint that the bytes deserve another
+// full verification, so an in-place edit or a permissions change on a
+// recorded file is noticed without a byte walk on every poll. A recorded
+// file this account cannot read is an unreadable shape: the vendor reads
+// these files as the same account, so a launch that would die mid-start is
+// refused at admission instead. An empty fingerprint never equals a
+// readable one.
 func RecordedFilesFingerprint(stateDir, id string) string {
 	dst, err := location(stateDir, id)
 	if err != nil {
@@ -417,7 +421,12 @@ func RecordedFilesFingerprint(stateDir, id string) string {
 		if err != nil || !st.Mode().IsRegular() {
 			return ""
 		}
-		_, _ = fmt.Fprintf(&shape, "%s|%d|%d\n", name, st.Size(), st.ModTime().UnixNano())
+		f, err := bin.Open(name)
+		if err != nil {
+			return ""
+		}
+		_ = f.Close()
+		_, _ = fmt.Fprintf(&shape, "%s|%d|%d|%#o\n", name, st.Size(), st.ModTime().UnixNano(), st.Mode().Perm())
 	}
 	return shape.String()
 }

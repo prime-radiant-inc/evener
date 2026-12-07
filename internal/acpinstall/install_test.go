@@ -117,10 +117,14 @@ func TestKnownNestedDamageStaysCheapWhileBytesHold(t *testing.T) {
 
 const piEntryPoint = "node_modules/pi-acp/dist/index.js"
 
-func TestLaunchBlockedRequiresRecordedFilesBeforeFirstScan(t *testing.T) {
-	root := t.TempDir()
+// seedManagedPi writes the managed-Pi shape the launch-admission tests use:
+// the three recipe executables and a receipt covering them plus the recorded
+// entrypoint the vendor reads at startup.
+func seedManagedPi(t *testing.T) (root, entry string) {
+	t.Helper()
+	root = t.TempDir()
 	bin := filepath.Join(root, "harnesses", "pi", "bin")
-	entry := filepath.Join(bin, piEntryPoint)
+	entry = filepath.Join(bin, piEntryPoint)
 	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +143,11 @@ func TestLaunchBlockedRequiresRecordedFilesBeforeFirstScan(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "receipt.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	return root, entry
+}
+
+func TestLaunchBlockedRequiresRecordedFilesBeforeFirstScan(t *testing.T) {
+	root, entry := seedManagedPi(t)
 	if LaunchBlocked(root, "pi") {
 		t.Fatal("healthy managed Pi blocked before any scan")
 	}
@@ -157,6 +166,66 @@ func TestLaunchBlockedRequiresRecordedFilesBeforeFirstScan(t *testing.T) {
 	}
 	if LaunchBlocked(root, "pi") {
 		t.Fatal("blocked after repair")
+	}
+}
+
+// TestLaunchBlockedRefusesUnreadableRecordedFile pins the other half of the
+// admission contract: a permissions change that leaves size and mtime intact
+// must still refuse a first launch before the process starts — the vendor
+// reads the entrypoint as the same account and dies mid-start otherwise, and
+// the keyed draft stays blocked until the permissions are restored.
+func TestLaunchBlockedRefusesUnreadableRecordedFile(t *testing.T) {
+	root, entry := seedManagedPi(t)
+	// POSIX read enforcement probe, the testperm convention: root and
+	// CAP_DAC_OVERRIDE holders read through mode 000, so the admission gate
+	// is only asserted where the read is actually refused.
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(probe, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(probe, 0000); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(probe)
+	if err == nil {
+		_ = f.Close()
+		t.Skip("POSIX read enforcement unavailable (root or CAP_DAC_OVERRIDE)")
+	}
+	if err := os.Chmod(entry, 0000); err != nil {
+		t.Fatal(err)
+	}
+	if !LaunchBlocked(root, "pi") {
+		t.Fatal("first launch admitted with an unreadable recorded entrypoint")
+	}
+	if err := os.Chmod(entry, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if LaunchBlocked(root, "pi") {
+		t.Fatal("blocked after the entrypoint became readable again")
+	}
+}
+
+// TestRecordedFilesFingerprintCarriesPermissionIdentity pins the reinspection
+// trigger the ambient Settings scan relies on: a permission change on a
+// recorded file must alter the signal even though size and mtime are
+// unchanged, so the scan re-runs the full inspection instead of skipping it.
+func TestRecordedFilesFingerprintCarriesPermissionIdentity(t *testing.T) {
+	root, entry := seedManagedPi(t)
+	before := RecordedFilesFingerprint(root, "pi")
+	if before == "" {
+		t.Fatal("healthy installation has no readable recorded shape")
+	}
+	if err := os.Chmod(entry, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if got := RecordedFilesFingerprint(root, "pi"); got == before {
+		t.Fatal("permission change left the inspection signal unchanged")
+	}
+	if err := os.Chmod(entry, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := RecordedFilesFingerprint(root, "pi"); got != before {
+		t.Fatal("restored permissions changed the signal")
 	}
 }
 
