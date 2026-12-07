@@ -2,7 +2,6 @@ package llm
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -47,7 +46,10 @@ func validateUntrustedJSONSchemaBounds(raw []byte) error {
 	if len(raw) > MaxUntrustedSchemaBytes {
 		return fmt.Errorf("%w: %d bytes exceeds %d", ErrSchemaTooLarge, len(raw), MaxUntrustedSchemaBytes)
 	}
-	return checkJSONNestingDepth(raw, MaxUntrustedSchemaDepth)
+	if !WithinJSONDepth(raw, MaxUntrustedSchemaDepth) {
+		return fmt.Errorf("%w: depth exceeds %d", ErrSchemaTooDeep, MaxUntrustedSchemaDepth)
+	}
+	return nil
 }
 
 func validateRegistryJSONSchemaBounds(raw []byte) error {
@@ -90,29 +92,42 @@ func compileClosedJSONSchema(uri string, raw []byte) (schema *jsonschema.Schema,
 	return c.Compile(uri)
 }
 
-func checkJSONNestingDepth(raw []byte, maxDepth int) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
+// WithinJSONDepth reports whether raw's JSON object and array nesting stays
+// within maxDepth without decoding values. Callers still rely on a JSON
+// decoder or schema compiler for full syntax validation; this pass only
+// rejects an otherwise bounded input that exceeds the structural depth cap.
+func WithinJSONDepth(raw []byte, maxDepth int) bool {
 	depth := 0
-	for {
-		tok, err := dec.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
+	inString := false
+	escaped := false
+	for _, b := range raw {
+		switch b {
+		case '\\':
+			if inString {
+				escaped = !escaped
+			}
+			continue
+		case '"':
+			if !escaped {
+				inString = !inString
+			}
+			escaped = false
+			continue
+		default:
+			escaped = false
 		}
-		if err != nil {
-			return err
-		}
-		d, ok := tok.(json.Delim)
-		if !ok {
+		if inString {
 			continue
 		}
-		switch d {
+		switch b {
 		case '{', '[':
 			depth++
 			if depth > maxDepth {
-				return fmt.Errorf("%w: depth exceeds %d", ErrSchemaTooDeep, maxDepth)
+				return false
 			}
 		case '}', ']':
 			depth--
 		}
 	}
+	return true
 }

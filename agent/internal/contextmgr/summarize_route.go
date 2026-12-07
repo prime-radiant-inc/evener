@@ -53,6 +53,9 @@ func shouldFallbackSummarizationModel(ctx context.Context, err error) bool {
 	if llm.Classify(err) != llm.ErrorClassPermanent {
 		return false
 	}
+	if errors.Is(err, llm.ErrToolsForbidden) {
+		return true
+	}
 	switch llm.Kind(err) {
 	case llm.KindInvalidRequest, llm.KindNotFound, llm.KindAccessDenied:
 		return true

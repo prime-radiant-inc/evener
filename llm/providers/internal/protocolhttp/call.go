@@ -177,6 +177,7 @@ func forbidToolsError(instance, field string) error {
 	return &llm.ConfigurationError{
 		ProviderInstance: instance,
 		Message:          fmt.Sprintf("request forbids tools, but wire body carries %q", field),
+		Cause:            llm.ErrToolsForbidden,
 	}
 }
 

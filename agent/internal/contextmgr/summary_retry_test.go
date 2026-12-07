@@ -463,3 +463,34 @@ func TestSummarizationSessionFallbackEnforcesRequireNoTools(t *testing.T) {
 		}
 	}
 }
+
+// When a configured cheap route fails the zero-tool wire guard (for example,
+// because its provider body pins generation_config.tool_choice), compaction
+// must fall back to the healthy session model while keeping RequireNoTools on
+// the fallback request.
+func TestSummarizationFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	client, calls := summarizerScript(func(_ int, req llm.Request) (llm.Response, error) {
+		seen = append(seen, req)
+		if req.Model == "cheap-fixture" {
+			return llm.Response{}, &llm.ConfigurationError{
+				ProviderInstance: "google-cheap",
+				Message:          `request forbids tools, but wire body carries "generation_config.tool_choice"`,
+				Cause:            llm.ErrToolsForbidden,
+			}
+		}
+		return acceptedSummaryReply, nil
+	})
+	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
+	cm := retryTestManager(client, profile)
+	if _, err := cm.completeSummarization(context.Background(), profile, "prompt", summaryAccept("")); err != nil {
+		t.Fatalf("completeSummarization: %v", err)
+	}
+	assertCallSequence(t, calls(), "cheap-fixture", "active-fixture")
+	for i, req := range seen {
+		if !req.RequireNoTools {
+			t.Fatalf("attempt %d (%s) RequireNoTools = false, want true", i, req.Model)
+		}
+	}
+}

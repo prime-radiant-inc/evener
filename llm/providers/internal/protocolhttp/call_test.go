@@ -144,6 +144,9 @@ func TestPrepare_ForbidTools(t *testing.T) {
 				if cfgErr.Provider() != "inst-strict" {
 					t.Fatalf("Provider() = %q, want inst-strict", cfgErr.Provider())
 				}
+				if !errors.Is(err, llm.ErrToolsForbidden) {
+					t.Fatalf("Prepare err = %v, want errors.Is(_, llm.ErrToolsForbidden)", err)
+				}
 			})
 		}
 	})
