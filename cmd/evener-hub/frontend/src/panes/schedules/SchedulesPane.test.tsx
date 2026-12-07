@@ -188,10 +188,10 @@ test("jobs empty renders empty state exposing the fixture schedulesDir and copya
   await user.click(dirCopyButton);
   expect(writeText).toHaveBeenNthCalledWith(1, schedulesDir);
 
-  const paneActions = screen.getByTestId("pane-actions");
+  const schedulesActions = screen.getByTestId("schedules-actions");
   const exampleCopyButtons = screen
     .getAllByRole("button")
-    .filter((button) => !emptyState.contains(button) && !paneActions.contains(button));
+    .filter((button) => !emptyState.contains(button) && !schedulesActions.contains(button));
   expect(exampleCopyButtons).toHaveLength(1);
   const exampleCopyButton = exampleCopyButtons[0];
   if (!exampleCopyButton) throw new Error("expected example copy button");
@@ -251,7 +251,7 @@ test("transient refresh failure keeps already-loaded rows mounted alongside the 
   const rowBefore = await screen.findByRole("listitem", { name: "Morning PR review" });
 
   const user = userEvent.setup();
-  await user.click(within(screen.getByTestId("pane-actions")).getByRole("button"));
+  await user.click(within(screen.getByTestId("schedules-actions")).getByRole("button"));
 
   const alert = await screen.findByRole("alert");
   expect(screen.queryByTestId("empty-state")).toBeNull();
@@ -276,4 +276,138 @@ test("importing openSchedules registers the schedules pane and opens it as a sin
   expect(opened).toHaveLength(1);
   expect(opened[0]?.slot).toBe("secondary");
   expect(workspaceStore.getState().focusedPaneId).toBe(firstId);
+});
+
+test("renders an in-body refresh control outside PaneScaffold header actions", async () => {
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [makeJob({ id: "morning", name: "Morning PR review" })],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+
+  renderPane();
+  await screen.findByRole("listitem", { name: "Morning PR review" });
+
+  expect(screen.queryByTestId("pane-actions")).toBeNull();
+  const refreshButton = within(screen.getByTestId("schedules-actions")).getByRole("button");
+  const user = userEvent.setup();
+  await user.click(refreshButton);
+  await waitFor(() => expect(callsTo(client, "evener/hub/schedule/list")).toBe(2));
+});
+
+test("polls list while an active run exists until it settles, and stops polling with no active run", async () => {
+  vi.useFakeTimers();
+  try {
+    let attempt = 0;
+    client.on("evener/hub/schedule/list", () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return {
+          jobs: [
+            makeJob({
+              id: "morning",
+              name: "Morning PR review",
+              activeRun: { runId: "run_live_1", slot: "2026-12-07T16:30:00Z", status: "running" },
+            }),
+          ],
+          warnings: [],
+          schedulesDir: "/tmp/schedules",
+        };
+      }
+      return {
+        jobs: [
+          makeJob({
+            id: "morning",
+            name: "Morning PR review",
+            activeRun: undefined,
+            lastRun: {
+              runId: "run_live_1",
+              slot: "2026-12-07T16:30:00Z",
+              status: "succeeded",
+              endedAt: "2026-12-07T16:31:00Z",
+            },
+          }),
+        ],
+        warnings: [],
+        schedulesDir: "/tmp/schedules",
+      };
+    });
+
+    renderPane();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const row = screen.getByRole("listitem", { name: "Morning PR review" });
+    expect(within(row).getByText("running")).toBeTruthy();
+    expect(callsTo(client, "evener/hub/schedule/list")).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+    expect(within(row).queryByText("running")).toBeNull();
+    expect(within(row).getByText("succeeded")).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("does not poll list while status is loading on initial load or active-run retry", async () => {
+  vi.useFakeTimers();
+  try {
+    const listSettlements = gateSettlements(client, "evener/hub/schedule/list");
+    renderPane();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listSettlements).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(listSettlements).toHaveLength(1);
+
+    // Load a job with an active run, fail a refresh, then enter loading via Retry.
+    await act(async () => {
+      listSettlements[0]?.resolve({
+        jobs: [
+          makeJob({
+            id: "morning",
+            name: "Morning PR review",
+            activeRun: { runId: "run_live_1", slot: "2026-12-07T16:30:00Z", status: "running" },
+          }),
+        ],
+        warnings: [],
+        schedulesDir: "/tmp/schedules",
+      } satisfies ScheduleListResponse);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(listSettlements).toHaveLength(2);
+    await act(async () => {
+      listSettlements[1]?.reject(new Error("transient outage"));
+      await Promise.resolve();
+    });
+
+    const retryButton = within(screen.getByRole("alert")).getByRole("button");
+    await act(async () => {
+      retryButton.click();
+      await Promise.resolve();
+    });
+    expect(listSettlements).toHaveLength(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(listSettlements).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -58,6 +58,8 @@ export function useSchedules(): UseSchedulesResult {
   const [state, setState] = useState<SchedulesState>(INITIAL_STATE);
   const [requestSeq, setRequestSeq] = useState(0);
   const generationRef = useRef(0);
+  const listInFlightRef = useRef(false);
+  const lastClientRef = useRef(client);
 
   const refresh = useCallback(() => {
     setRequestSeq((seq) => seq + 1);
@@ -69,17 +71,26 @@ export function useSchedules(): UseSchedulesResult {
   }, []);
 
   const runNow = useCallback(async (id: string): Promise<ScheduleRun> => {
-    const response = await requireClient().request("evener/hub/schedule/run_now", { id });
+    const reqClient = requireClient();
+    const response = await reqClient.request("evener/hub/schedule/run_now", { id });
+    if (connectionStore.getState().client !== reqClient) return response.run;
+    const invalidatedList = listInFlightRef.current;
+    listInFlightRef.current = false;
     generationRef.current += 1;
     setState((prev) => ({
       ...prev,
       jobs: prev.jobs.map((job) => (job.id === id ? { ...job, activeRun: response.run } : job)),
     }));
+    if (invalidatedList) setRequestSeq((seq) => seq + 1);
     return response.run;
   }, []);
 
   const setEnabled = useCallback(async (id: string, enabled: boolean): Promise<void> => {
-    await requireClient().request("evener/hub/schedule/set_enabled", { id, enabled });
+    const reqClient = requireClient();
+    await reqClient.request("evener/hub/schedule/set_enabled", { id, enabled });
+    if (connectionStore.getState().client !== reqClient) return;
+    const invalidatedList = listInFlightRef.current;
+    listInFlightRef.current = false;
     generationRef.current += 1;
     setState((prev) => ({
       ...prev,
@@ -88,37 +99,52 @@ export function useSchedules(): UseSchedulesResult {
           ? {
               ...job,
               enabled,
-              pausedBy: enabled ? "" : job.pausedBy || "user",
+              pausedBy: enabled ? "" : "user",
               failStreak: enabled ? 0 : job.failStreak,
+              repairError: enabled ? "" : job.repairError,
             }
           : job,
       ),
     }));
+    if (invalidatedList) setRequestSeq((seq) => seq + 1);
   }, []);
 
   const deleteJob = useCallback(async (id: string): Promise<void> => {
-    await requireClient().request("evener/hub/schedule/delete", { id });
+    const reqClient = requireClient();
+    await reqClient.request("evener/hub/schedule/delete", { id });
+    if (connectionStore.getState().client !== reqClient) return;
+    const invalidatedList = listInFlightRef.current;
+    listInFlightRef.current = false;
     generationRef.current += 1;
     setState((prev) => ({
       ...prev,
       jobs: prev.jobs.filter((job) => job.id !== id),
     }));
+    if (invalidatedList) setRequestSeq((seq) => seq + 1);
   }, []);
 
   // requestSeq is the explicit refresh trigger; its value is not read inside.
   // biome-ignore lint/correctness/useExhaustiveDependencies: requestSeq forces a fresh list RPC when refresh() is called
   useEffect(() => {
     if (!client || !isReady) return;
+    const clientChanged = lastClientRef.current !== null && lastClientRef.current !== client;
+    lastClientRef.current = client;
     const generation = generationRef.current + 1;
     generationRef.current = generation;
+    listInFlightRef.current = true;
 
     setState((prev) =>
-      prev.status === "ready" ? { ...prev, error: null } : { ...prev, status: "loading", error: null },
+      clientChanged
+        ? INITIAL_STATE
+        : prev.status === "ready"
+          ? { ...prev, error: null }
+          : { ...prev, status: "loading", error: null },
     );
 
     void client.request("evener/hub/schedule/list", {}).then(
       (response) => {
         if (generationRef.current !== generation) return;
+        listInFlightRef.current = false;
         setState({
           jobs: response.jobs ?? [],
           warnings: response.warnings ?? [],
@@ -129,6 +155,7 @@ export function useSchedules(): UseSchedulesResult {
       },
       (err: unknown) => {
         if (generationRef.current !== generation) return;
+        listInFlightRef.current = false;
         setState((prev) => ({
           ...prev,
           status: "error",
@@ -139,6 +166,7 @@ export function useSchedules(): UseSchedulesResult {
 
     return () => {
       generationRef.current += 1;
+      listInFlightRef.current = false;
     };
   }, [client, isReady, requestSeq]);
 

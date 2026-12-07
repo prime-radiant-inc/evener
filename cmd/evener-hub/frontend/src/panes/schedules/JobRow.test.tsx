@@ -288,9 +288,47 @@ test("expanded RunsDisclosure state survives a transient refresh failure", async
   await user.click(within(row).getByLabelText("Run history for Morning PR review"));
   await within(row).findByRole("listitem", { name: "run_kept_1" });
 
-  await user.click(within(screen.getByTestId("pane-actions")).getByRole("button"));
+  await user.click(within(screen.getByTestId("schedules-actions")).getByRole("button"));
   await screen.findByRole("alert");
 
   expect(within(row).getByRole("listitem", { name: "run_kept_1" })).toBeTruthy();
   expect(callsTo(client, "evener/hub/schedule/runs")).toBe(1);
+});
+
+test("expanded RunsDisclosure reloads when a refresh advances job.lastRun.runId", async () => {
+  let listAttempt = 0;
+  client.on("evener/hub/schedule/list", () => {
+    listAttempt += 1;
+    return {
+      jobs: [
+        makeJob({
+          id: "morning",
+          name: "Morning PR review",
+          lastRun:
+            listAttempt >= 2
+              ? {
+                  runId: "run_settled_9",
+                  slot: "2026-12-07T16:30:00Z",
+                  status: "succeeded",
+                  endedAt: "2026-12-07T16:31:00Z",
+                }
+              : undefined,
+        }),
+      ],
+      warnings: [],
+      schedulesDir: "/tmp/schedules",
+    };
+  });
+  client.on("evener/hub/schedule/runs", () => ({
+    runs: listAttempt >= 2 ? [{ runId: "run_settled_9", slot: "2026-12-07T16:30:00Z", status: "succeeded" }] : [],
+  }));
+
+  renderPaneWithToasts();
+  const row = await screen.findByRole("listitem", { name: "Morning PR review" });
+  const user = userEvent.setup();
+  await user.click(within(row).getByLabelText("Run history for Morning PR review"));
+  await within(row).findByTestId("empty-state");
+
+  await user.click(within(screen.getByTestId("schedules-actions")).getByRole("button"));
+  await within(row).findByRole("listitem", { name: "run_settled_9" });
 });

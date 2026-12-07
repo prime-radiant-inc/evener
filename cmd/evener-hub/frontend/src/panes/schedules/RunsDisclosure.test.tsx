@@ -30,9 +30,25 @@ function makeRun(overrides: Partial<ScheduleRun> = {}): ScheduleRun {
   };
 }
 
-function Harness({ jobId = "morning", jobName = "Morning PR review" }: { jobId?: string; jobName?: string }) {
+function Harness({
+  jobId = "morning",
+  jobName = "Morning PR review",
+  latestRunId,
+}: {
+  jobId?: string;
+  jobName?: string;
+  latestRunId?: string;
+}) {
   const { runs } = useSchedules();
-  return <RunsDisclosure jobId={jobId} jobName={jobName} now={Date.parse("2026-12-07T17:00:00Z")} onLoadRuns={runs} />;
+  return (
+    <RunsDisclosure
+      jobId={jobId}
+      jobName={jobName}
+      latestRunId={latestRunId}
+      now={Date.parse("2026-12-07T17:00:00Z")}
+      onLoadRuns={runs}
+    />
+  );
 }
 
 let client: FakeClient;
@@ -227,4 +243,36 @@ test("failed runs load surfaces a retryable alert that re-issues offset 0", asyn
 
   await screen.findByRole("listitem", { name: "run_recovered" });
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("reloads page 0 when latestRunId advances while expanded, and on next expand when collapsed", async () => {
+  let runsFixture: ScheduleRun[] = [];
+  client.on("evener/hub/schedule/runs", () => ({ runs: runsFixture }));
+
+  const { rerender } = render(<Harness latestRunId={undefined} />);
+  const user = userEvent.setup();
+  const trigger = screen.getByLabelText("Run history for Morning PR review");
+  await user.click(trigger);
+
+  await screen.findByTestId("empty-state");
+  expect(callsTo(client, "evener/hub/schedule/runs")).toBe(1);
+
+  // While expanded, a newly settled run advances latestRunId -> immediate reload.
+  runsFixture = [makeRun({ runId: "run_fresh_1" })];
+  rerender(<Harness latestRunId="run_fresh_1" />);
+
+  await screen.findByRole("listitem", { name: "run_fresh_1" });
+  expect(callsTo(client, "evener/hub/schedule/runs")).toBe(2);
+
+  // While collapsed, another settled run invalidates the cache without eager fetch.
+  await user.click(trigger);
+  runsFixture = [makeRun({ runId: "run_fresh_2" }), makeRun({ runId: "run_fresh_1" })];
+  rerender(<Harness latestRunId="run_fresh_2" />);
+  await Promise.resolve();
+  expect(callsTo(client, "evener/hub/schedule/runs")).toBe(2);
+
+  // Re-expanding fetches page 0 with the newer run.
+  await user.click(trigger);
+  await screen.findByRole("listitem", { name: "run_fresh_2" });
+  expect(callsTo(client, "evener/hub/schedule/runs")).toBe(3);
 });

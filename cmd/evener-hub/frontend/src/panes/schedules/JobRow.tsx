@@ -261,7 +261,13 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
       )}
 
       <div className={styles.runsSection}>
-        <RunsDisclosure jobId={job.id} jobName={displayName} now={now} onLoadRuns={onLoadRuns} />
+        <RunsDisclosure
+          jobId={job.id}
+          jobName={displayName}
+          latestRunId={job.lastRun?.runId}
+          now={now}
+          onLoadRuns={onLoadRuns}
+        />
       </div>
 
       <ConfirmDialog

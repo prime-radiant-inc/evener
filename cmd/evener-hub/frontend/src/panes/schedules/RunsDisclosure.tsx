@@ -43,13 +43,14 @@ function formatRunDuration(startedAt: string | undefined, endedAt: string | unde
 export interface RunsDisclosureProps {
   jobId: string;
   jobName: string;
+  latestRunId?: string;
   now: number;
   onLoadRuns(id: string, limit: number, offset: number): Promise<ScheduleRun[]>;
 }
 
 type RunsLoadStatus = "idle" | "loading" | "ready" | "error";
 
-export function RunsDisclosure({ jobId, jobName, now, onLoadRuns }: RunsDisclosureProps) {
+export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }: RunsDisclosureProps) {
   const [open, setOpen] = useState(false);
   const [runs, setRuns] = useState<ScheduleRun[]>([]);
   const [status, setStatus] = useState<RunsLoadStatus>("idle");
@@ -61,6 +62,9 @@ export function RunsDisclosure({ jobId, jobName, now, onLoadRuns }: RunsDisclosu
   const loadedRef = useRef(false);
   const inFlightRef = useRef(false);
   const generationRef = useRef(0);
+  const lastSeenRunIdRef = useRef(latestRunId);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   useEffect(() => {
     return () => {
@@ -107,6 +111,21 @@ export function RunsDisclosure({ jobId, jobName, now, onLoadRuns }: RunsDisclosu
     },
     [jobId, onLoadRuns],
   );
+
+  useEffect(() => {
+    if (lastSeenRunIdRef.current === latestRunId) return;
+    lastSeenRunIdRef.current = latestRunId;
+    if (!loadedRef.current && !inFlightRef.current) return;
+    loadedRef.current = false;
+    setHasMore(false);
+    setNextOffset(0);
+    setLoadingMore(false);
+    if (openRef.current) {
+      generationRef.current += 1;
+      inFlightRef.current = false;
+      void loadPage(0, false);
+    }
+  }, [latestRunId, loadPage]);
 
   function handleOpenChange(nextOpen: boolean) {
     setOpen(nextOpen);

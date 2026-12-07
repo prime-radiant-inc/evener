@@ -204,3 +204,131 @@ test("runs, runNow, setEnabled, and deleteJob issue exact RPC params and update 
   expect(client.calls.find((call) => call.method === "evener/hub/schedule/delete")?.params).toEqual({ id: "morning" });
   expect(result.current.state.jobs.map((job) => job.id)).toEqual(["nightly"]);
 });
+
+test("mutation settling during a post-error list retry re-fetches and lands in ready instead of stranding in loading", async () => {
+  const listSettlements = gateSettlements(client, "evener/hub/schedule/list");
+  client.on("evener/hub/schedule/set_enabled", () => ({}));
+
+  const { result } = renderHook(() => useSchedules());
+  await waitFor(() => expect(listSettlements).toHaveLength(1));
+  act(() => {
+    listSettlements[0]?.resolve({
+      jobs: [makeJob({ id: "morning", enabled: true })],
+      warnings: [],
+      schedulesDir: "/tmp/schedules",
+    } satisfies ScheduleListResponse);
+  });
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+
+  // Trigger a transient refresh failure so rows stay mounted under status "error".
+  act(() => {
+    result.current.refresh();
+  });
+  await waitFor(() => expect(listSettlements).toHaveLength(2));
+  act(() => {
+    listSettlements[1]?.reject(new Error("transient outage"));
+  });
+  await waitFor(() => expect(result.current.state.status).toBe("error"));
+
+  // Start a retry (transitions status back to "loading") and settle a mutation mid-flight.
+  act(() => {
+    result.current.refresh();
+  });
+  await waitFor(() => expect(listSettlements).toHaveLength(3));
+  expect(result.current.state.status).toBe("loading");
+
+  await act(async () => {
+    await result.current.setEnabled("morning", false);
+  });
+
+  // The superseded retry list resolves late; the re-triggered list settles cleanly to ready.
+  await waitFor(() => expect(listSettlements).toHaveLength(4));
+  act(() => {
+    listSettlements[2]?.resolve({
+      jobs: [makeJob({ id: "morning", enabled: true })],
+      warnings: [],
+      schedulesDir: "/tmp/schedules",
+    } satisfies ScheduleListResponse);
+  });
+  act(() => {
+    listSettlements[3]?.resolve({
+      jobs: [makeJob({ id: "morning", enabled: false, pausedBy: "user" })],
+      warnings: [],
+      schedulesDir: "/tmp/schedules",
+    } satisfies ScheduleListResponse);
+  });
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(result.current.state.jobs[0]?.enabled).toBe(false);
+});
+
+test("client swap mid-mutation ignores late settlement from the old client and keeps the new client list intact", async () => {
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [makeJob({ id: "old-job", name: "Old hub job" })],
+    warnings: [],
+    schedulesDir: "/old/schedules",
+  }));
+  const oldDelete = gateSettlements(client, "evener/hub/schedule/delete");
+
+  const { result } = renderHook(() => useSchedules());
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+
+  const pendingDelete = result.current.deleteJob("old-job");
+  await waitFor(() => expect(oldDelete).toHaveLength(1));
+
+  const nextClient = new FakeClient("ready");
+  const nextLists = gateSettlements(nextClient, "evener/hub/schedule/list");
+  act(() => {
+    connectionStore.getState().connect(nextClient);
+  });
+  await waitFor(() => expect(nextLists).toHaveLength(1));
+  expect(result.current.state.status).toBe("loading");
+
+  // Old client's delete resolves while the new client's initial list is still in flight.
+  await act(async () => {
+    oldDelete[0]?.resolve({});
+    await pendingDelete;
+  });
+
+  act(() => {
+    nextLists[0]?.resolve({
+      jobs: [makeJob({ id: "new-job", name: "New hub job" })],
+      warnings: [],
+      schedulesDir: "/new/schedules",
+    } satisfies ScheduleListResponse);
+  });
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(result.current.state.jobs.map((job) => job.id)).toEqual(["new-job"]);
+});
+
+test("setEnabled sets pausedBy to user when disabling a fail-streak job and clears pause and repairError on enable", async () => {
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [
+      makeJob({
+        id: "broken",
+        enabled: false,
+        pausedBy: "fail_streak",
+        failStreak: 5,
+        repairError: "creator session deleted",
+      }),
+    ],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+  client.on("evener/hub/schedule/set_enabled", () => ({}));
+
+  const { result } = renderHook(() => useSchedules());
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+
+  await act(async () => {
+    await result.current.setEnabled("broken", false);
+  });
+  expect(result.current.state.jobs[0]?.pausedBy).toBe("user");
+
+  await act(async () => {
+    await result.current.setEnabled("broken", true);
+  });
+  expect(result.current.state.jobs[0]?.enabled).toBe(true);
+  expect(result.current.state.jobs[0]?.pausedBy).toBe("");
+  expect(result.current.state.jobs[0]?.failStreak).toBe(0);
+  expect(result.current.state.jobs[0]?.repairError).toBe("");
+});

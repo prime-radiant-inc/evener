@@ -9,6 +9,7 @@ import styles from "./schedulesPane.module.css";
 import { useSchedules } from "./useSchedules";
 
 const NOW_TICK_MS = 30_000;
+const ACTIVE_RUN_POLL_MS = 5_000;
 
 const EXAMPLE_SCHEDULE_TOML = [
   'name = "Morning review"',
@@ -34,21 +35,20 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
   const [now, setNow] = useState(() => Date.now());
   const ownerDocument = usePaneDocument();
   useVisibleInterval(() => setNow(Date.now()), NOW_TICK_MS, state.jobs.length > 0, ownerDocument);
+  const hasActiveRun = state.jobs.some((job) => job.activeRun !== undefined);
+  useVisibleInterval(refresh, ACTIVE_RUN_POLL_MS, hasActiveRun && state.status !== "loading", ownerDocument);
 
   const warnings = keyedWarnings(state.warnings);
 
   return (
-    <PaneScaffold
-      title="Schedules"
-      paneId={paneId}
-      focused={focused}
-      actions={
-        <Button variant="quiet" size="sm" onClick={refresh} disabled={state.status === "loading"}>
-          Refresh
-        </Button>
-      }
-    >
+    <PaneScaffold title="Schedules" paneId={paneId} focused={focused}>
       <div className={styles.content}>
+        <div className={styles.paneActions} data-testid="schedules-actions">
+          <Button variant="quiet" size="sm" onClick={refresh} disabled={state.status === "loading"}>
+            Refresh
+          </Button>
+        </div>
+
         {state.status === "ready" && warnings.length > 0 && (
           <InlineNotice tone="danger" title="Schedule warnings">
             <div className={styles.warningList}>
