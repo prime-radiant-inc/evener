@@ -11,6 +11,7 @@ import {
   formatClockTime,
   formatElapsed,
   isActivityFailure,
+  isValidActivityTimestamp,
   jobOwnerSessionId,
   parseConditionText,
   plainQuoteLine,
@@ -173,14 +174,19 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
   // full text (a one-line chain the formatter splits into many lines renders
   // bounded, never as one raw summary line).
   const intent = authoredIntentOf(meta);
-  const detail = intent || meta.task || firstCommandLine(meta.command) || compactJobHandle(meta.jobId);
+  const formatted = job.command === undefined ? undefined : formatShellCommand(job.command);
   const identityFromCommand = intent === undefined && (meta.task?.trim() || undefined) === undefined;
+  // When the command supplies the identity, its first FORMATTED line names the
+  // work: a long one-line chain never reappears whole as the summary above
+  // its own bounded excerpt.
+  const detail =
+    intent ||
+    meta.task ||
+    (identityFromCommand ? (formatted?.[0]?.text ?? firstCommandLine(meta.command)) : undefined) ||
+    firstCommandLine(meta.command) ||
+    compactJobHandle(meta.jobId);
   const excerptSource =
-    job.command === undefined
-      ? undefined
-      : identityFromCommand && formatShellCommand(job.command).length <= 1
-        ? undefined
-        : job.command;
+    formatted === undefined ? undefined : identityFromCommand && formatted.length <= 1 ? undefined : job.command;
   // A raw string bounded to the excerpt, rejoining the kept lines exactly as
   // the formatter broke them so the block re-derives the same indents.
   const command = excerptSource;
@@ -190,9 +196,16 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
   // would crowd a small card. Exit codes stay on the line only when they
   // name a failure — "exit 0" is the success the head's status word already
   // states.
+  const ended = Date.parse(meta.endedAt ?? "");
+  const started = Date.parse(meta.startedAt);
   const facts = [
     meta.type,
     formatClockTime(meta.startedAt),
+    // A settled run states how long it took; an unknown or zero-sentinel
+    // timestamp states no duration at all.
+    meta.terminal && isValidActivityTimestamp(meta.startedAt) && isValidActivityTimestamp(meta.endedAt ?? "")
+      ? formatElapsed(ended - started)
+      : undefined,
     formatByteCount(meta.outputBytes),
     meta.exitCode !== undefined && meta.exitCode !== 0 ? `exit ${meta.exitCode}` : undefined,
   ]

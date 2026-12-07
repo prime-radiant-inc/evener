@@ -136,8 +136,12 @@ function BackgroundedShellBody({
 }) {
   const jobId = backgroundJobIdOf(item);
   const read = useJobTailRead(jobId, sessionRef);
+  const now = useNowTick(30_000);
   if (jobId === undefined) return null;
   const tail = read?.tail.length ? read.tail : undefined;
+  // The body owns the strip while expanded: one read states both the tail
+  // and the outcome, so they never disagree across a settlement.
+  const strip = read?.job ? jobStatusStrip(read.job, now) : undefined;
   return (
     <>
       {command !== "" && <ShellCommandBlock command={command} copyText={rawCommand} />}
@@ -151,6 +155,11 @@ function BackgroundedShellBody({
           ))}
         </div>
       )}
+      {strip !== undefined && (
+        <span className={CLASS.statusLine} data-shell-status>
+          {strip}
+        </span>
+      )}
       <OpenButton label="Open job log" onClick={() => openTranscript(`job:${jobId}`, sessionRef)} />
     </>
   );
@@ -162,9 +171,11 @@ function BackgroundedShellBody({
 // The dispatcher holds no hooks of its own: a foreground row mounts no reader
 // and no clock at all, and a backgrounded row's strip and refresh share one
 // 30s tick.
-function ShellStatusLine({ item, sessionRef }: ToolStatusLineProps) {
+function ShellStatusLine({ item, sessionRef, expanded }: ToolStatusLineProps) {
   const jobId = backgroundJobIdOf(item);
-  if (jobId === undefined) return null;
+  // An expanded row states its strip from the body's own read, so one reader
+  // owns both surfaces and no second poll can straddle settlement.
+  if (jobId === undefined || expanded) return null;
   return <BackgroundStatusLine jobId={jobId} sessionRef={sessionRef} />;
 }
 

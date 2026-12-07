@@ -659,9 +659,10 @@ test("a description that merely repeats the command is not the card's intent", (
 
   const card = focusCard();
   const summary = card.querySelector('[data-entity-kind="job"] > [class*="summary"]');
-  // The first line names the work; the summary never restates the whole raw
-  // command, and the command block owns the full text.
-  expect(summary?.textContent).toBe("echo one && echo two");
+  // The command's first FORMATTED line names the work: the summary never
+  // restates the whole raw command, and the bounded block owns the full text.
+  expect(summary?.textContent).toContain("echo one");
+  expect(summary?.textContent).not.toContain("echo three");
   expect(cardField(card, "command")?.textContent).toContain("echo three");
 });
 
