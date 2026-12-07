@@ -199,6 +199,13 @@ export function createEditorialClient(): EditorialClient {
       terminal: row.terminal ?? false,
       resumable: row.resumable ?? false,
     }));
+  // The rail's working rows ask for the hub-wide pulse (RailWhyLine): a
+  // fixture hub answers it like every other method the mounted panes
+  // request. The parent is the fixture's one working session and states no
+  // intent, so its row keeps the state word.
+  client.on("evener/activity/read", ({ refs }) => ({
+    sessions: (refs ?? []).filter((ref) => ref === PARENT).map((ref) => ({ ref, minutes: [0], runningSubagents: 0 })),
+  }));
   client.on("evener/thread/activity/read", ({ ref, scope }) => {
     const rows = activityDelegates(ref);
     return {
