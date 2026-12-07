@@ -1140,6 +1140,15 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 
 	switch run.Status {
 	case StatusClaimed:
+		js := &JobState{
+			TargetSession: targetSession,
+			ActiveRun:     &run,
+		}
+		if _, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
+			return err
+		} else if ok {
+			return nil
+		}
 		var adoptedRef string
 		if run.SessionID == "" {
 			mutID := dispatchMutationID(job.def.ID, run)
@@ -1147,11 +1156,14 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 			if err != nil {
 				return err
 			}
-			if found {
+			if found && (created.Ref != "" || created.SessionID != "") {
+				if strings.TrimSpace(created.TurnID) != "" {
+					_, _, err := l.adoptCreatedAsRunning(job.def, run, created, now, run.TargetRecreated)
+					return err
+				}
 				run.Ref = normalizeRef(created.Ref, created.SessionID)
 				run.SessionID = normalizeSessionID(created.SessionID, created.Ref)
 				run.InstanceID = created.InstanceID
-				run.TurnID = created.TurnID
 				if job.def.Session == SessionSticky {
 					adoptedRef = run.Ref
 				}

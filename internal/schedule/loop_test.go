@@ -1405,22 +1405,21 @@ created_at = "2026-12-07T07:00:00Z"
 		TurnID:     "turn-adopted",
 	}
 	fake.addTarget("local:sess-adopted", "inst-adopted", false)
+	fake.setTurn("local:sess-adopted", "turn-adopted", RunStatus{Status: appwire.TurnStatusCompleted})
 
 	loop := NewLoop(dir, store, fake)
 	if err := loop.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
 
-	// Adopted job: target_session set, run marked interrupted + 1 streak, no retry.
+	// Adopted job: target_session set, run adopted as running so settleRunning
+	// polls its real outcome instead of falsely interrupting a live turn.
 	adopted := loadJobState(t, store, "adopt-job")
 	if adopted.TargetSession != "local:sess-adopted" {
 		t.Fatalf("adopt-job target_session = %q, want local:sess-adopted", adopted.TargetSession)
 	}
-	if adopted.ActiveRun != nil || adopted.FailStreak != 1 {
-		t.Fatalf("adopt-job active=%+v streak=%d, want nil / 1", adopted.ActiveRun, adopted.FailStreak)
-	}
-	if len(adopted.Runs) != 1 || adopted.Runs[0].Status != StatusInterrupted {
-		t.Fatalf("adopt-job runs = %+v, want 1 interrupted", adopted.Runs)
+	if adopted.ActiveRun == nil || adopted.ActiveRun.Status != StatusRunning || adopted.ActiveRun.TurnID != "turn-adopted" || adopted.FailStreak != 0 {
+		t.Fatalf("adopt-job active=%+v streak=%d, want running turn-adopted / 0", adopted.ActiveRun, adopted.FailStreak)
 	}
 
 	// Not-found job: target_session stays empty, run marked interrupted + 1 streak.
@@ -4387,4 +4386,107 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatalf("Runs = %+v, want 1 succeeded (preserved terminal outcome)", js.Runs)
 		}
 	})
+}
+
+func TestReconcile_ClaimedAdoptsLandedTurnOrCreatedAsRunning(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "claimed-start", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-cs"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+	writeJobFile(t, dir, "claimed-create", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+	writeJobFile(t, dir, "claimed-start-notfound", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-nf"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+
+	startRun := Run{RunID: "run_cs_1", Slot: slot, Status: StatusClaimed, Attempt: 1}
+	createRun := Run{RunID: "run_cc_1", Slot: slot, Status: StatusClaimed, Attempt: 1}
+	nfRun := Run{RunID: "run_nf_1", Slot: slot, Status: StatusClaimed, Attempt: 1}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"claimed-start":          {LastSlot: slot, ActiveRun: &startRun},
+			"claimed-create":         {LastSlot: slot, ActiveRun: &createRun},
+			"claimed-start-notfound": {LastSlot: slot, ActiveRun: &nfRun},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(30 * time.Second))
+	fake.addTarget("local:sess-cs", "inst-cs", true)
+	fake.addTarget("local:sess-nf", "inst-nf", false)
+	fake.setTurnReceipt("local:sess-cs", dispatchMutationID("claimed-start", startRun), TurnResult{
+		SessionID:  "sess-cs",
+		InstanceID: "inst-cs",
+		TurnID:     "turn-cs-landed",
+	})
+	fake.setTurn("local:sess-cs", "turn-cs-landed", RunStatus{Status: appwire.TurnStatusCompleted})
+
+	fake.created[dispatchMutationID("claimed-create", createRun)] = Created{
+		Ref:        "local:sess-cc",
+		SessionID:  "sess-cc",
+		InstanceID: "inst-cc",
+		TurnID:     "turn-cc-landed",
+	}
+	fake.addTarget("local:sess-cc", "inst-cc", true)
+	fake.setTurn("local:sess-cc", "turn-cc-landed", RunStatus{Status: appwire.TurnStatusCompleted})
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	// Start path with landed turn: adopted as running, not interrupted.
+	cs := loadJobState(t, store, "claimed-start")
+	if cs.ActiveRun == nil || cs.ActiveRun.Status != StatusRunning || cs.ActiveRun.TurnID != "turn-cs-landed" || cs.FailStreak != 0 {
+		t.Fatalf("claimed-start after Reconcile = %+v (active=%+v), want running turn-cs-landed streak=0", cs, cs.ActiveRun)
+	}
+
+	// Create path with LookupCreated hit: adopted as running + sticky TargetSession set.
+	cc := loadJobState(t, store, "claimed-create")
+	if cc.ActiveRun == nil || cc.ActiveRun.Status != StatusRunning || cc.ActiveRun.TurnID != "turn-cc-landed" || cc.TargetSession != "local:sess-cc" || cc.FailStreak != 0 {
+		t.Fatalf("claimed-create after Reconcile = %+v (active=%+v), want running turn-cc-landed target=local:sess-cc streak=0", cc, cc.ActiveRun)
+	}
+
+	// Start path with no receipt: interrupted + streak=1, no retry.
+	nf := loadJobState(t, store, "claimed-start-notfound")
+	if nf.ActiveRun != nil || nf.FailStreak != 1 || len(nf.Runs) != 1 || nf.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("claimed-start-notfound after Reconcile = %+v, want interrupted streak=1", nf)
+	}
+	if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+		t.Fatalf("Reconcile dispatched start=%d create=%d, want 0/0", len(fake.startCalls), len(fake.createCalls))
+	}
+
+	// Next Tick settles both adopted running turns cleanly via PollTurn.
+	fake.advance(5 * time.Second)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick after Reconcile: %v", err)
+	}
+	if cs = loadJobState(t, store, "claimed-start"); cs.ActiveRun != nil || len(cs.Runs) != 1 || cs.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("claimed-start after Tick = %+v, want succeeded", cs)
+	}
+	if cc = loadJobState(t, store, "claimed-create"); cc.ActiveRun != nil || len(cc.Runs) != 1 || cc.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("claimed-create after Tick = %+v, want succeeded", cc)
+	}
 }
