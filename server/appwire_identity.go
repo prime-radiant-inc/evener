@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent"
@@ -213,7 +213,7 @@ func (s *Server) ReplaceAppIdentity(prepared PreparedAppIdentity, activate func(
 				Reason:   "replaced",
 			})}
 		}
-		sort.Strings(oldDescendantIDs)
+		slices.Sort(oldDescendantIDs)
 		for _, threadID := range oldDescendantIDs {
 			notifications = append(notifications, s.appNotifier.Record(threadID, appwire.NotifyThreadClosed, appwire.ThreadClosedParams{
 				ThreadID: threadID,

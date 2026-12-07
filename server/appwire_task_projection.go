@@ -1,7 +1,7 @@
 package server
 
 import (
-	"sort"
+	"slices"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
@@ -78,7 +78,7 @@ func (s *Server) taskAggregateForOwnerLocked(ownerSessionID string) *appwire.Tas
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		if tasks := s.appDescendants[id].thread.Evener.Tasks; tasks != nil {
 			return appwire.CloneTaskAggregate(tasks)
@@ -104,7 +104,7 @@ func (s *Server) taskCarrierTargetsLocked(sourceThreadID, ownerSessionID string)
 			descendantIDs = append(descendantIDs, id)
 		}
 	}
-	sort.Strings(descendantIDs)
+	slices.Sort(descendantIDs)
 	for _, id := range descendantIDs {
 		targets = append(targets, taskCarrierTarget{threadID: id, ref: appwire.Ref{SourceID: sourceID, ThreadID: id}.String()})
 	}

@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -32,7 +32,7 @@ func testFiles(model *catalogModel) map[string]string {
 	for t := range handwrittenTypes {
 		names = append(names, model.reg.byType[t])
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		fmt.Fprintf(&b, "    case %s:\n        return try reencode(%s.self, from: json)\n", swiftStringLiteral(name), name)
 	}

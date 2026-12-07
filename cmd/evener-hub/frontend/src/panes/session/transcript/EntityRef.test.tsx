@@ -281,6 +281,10 @@ test("watch card renders a trigger and its note separately", () => {
   const note = cardField(card, "note");
   expect(note?.closest("dd")?.parentElement?.querySelector("dt")).not.toBeNull();
   expect(note?.textContent).toBe("Preserve the release context");
+  // A watch's note is user-authored free text of unbounded length, and the
+  // card is its read surface: the fact value wraps in full rather than
+  // truncating to one line.
+  expect(note?.closest("dd")?.className).toContain("wrap");
 });
 
 test("note-only watch card renders note content without raw condition grammar", () => {
@@ -477,6 +481,17 @@ test("job card pretty-prints a bounded command excerpt with an omission line", (
   // the bubble stays non-interactive.
   expect(card.querySelector("button")).toBeNull();
   expect(card.querySelector('[data-shell-token-kind="command"]')).not.toBeNull();
+});
+
+test("a job card's fact labels read stacked over their values", () => {
+  vi.useFakeTimers();
+  render(<EntityRef view={jobView("job_stacked", "Long build")} id="job_stacked" />);
+
+  const card = focusCard();
+  // A job's facts are wide multi-line reads (a pretty-printed command, a live
+  // tail): a left label column spends the card's width on the label instead of
+  // the fact, so the fact list stacks each label over its value.
+  expect(card.querySelector("dl")?.className).toContain("stackedList");
 });
 
 async function tailCardView(
@@ -743,13 +758,17 @@ test("delegate card carries status, mandate, agent/model, duration, and usage", 
   vi.useFakeTimers();
   render(<EntityRef view={delegateView()} id="dlg_x" />);
 
-  const text = focusCard().textContent;
+  const card = focusCard();
+  const text = card.textContent;
   expect(text).toContain("running");
   expect(text).toContain("Review the first line");
   expect(text).toContain("reviewer");
   expect(text).toContain("gpt-test");
   expect(text).toContain("2s");
   expect(text).toContain("↑1.2K ↓300");
+  // Stacking is the job card's read: a delegate's facts are short one-liners,
+  // so its fact list keeps the compact side-by-side layout.
+  expect(card.querySelector("dl")?.className).not.toContain("stackedList");
 });
 
 // A blank resolvedModel is absence, not a model name: the card falls through

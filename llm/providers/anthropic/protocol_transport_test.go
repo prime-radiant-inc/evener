@@ -231,10 +231,10 @@ func TestProtocolCompletionClampsEffortBudgetUnderTransportMaxTokensConstant(t *
 				t.Fatal(err)
 			}
 			thinking, _ := got.body["thinking"].(map[string]any)
-			if budget := intFromAny(thinking["budget_tokens"]); budget != 8191 {
+			if budget := llm.IntFromAny(thinking["budget_tokens"]); budget != 8191 {
 				t.Fatalf("wire budget_tokens = %d, want 8191 under the transport's 8192 constant: %v", budget, got.body)
 			}
-			if mt := intFromAny(got.body["max_tokens"]); mt != 8192 {
+			if mt := llm.IntFromAny(got.body["max_tokens"]); mt != 8192 {
 				t.Fatalf("wire max_tokens = %d, want the 8192 transport constant: %v", mt, got.body)
 			}
 		})
@@ -324,7 +324,7 @@ func TestProtocolCountTokensKeepsEffortBudgetUnclamped(t *testing.T) {
 		t.Fatalf("CountTokens = %d, %v; want 21, nil", n, err)
 	}
 	thinking, _ := got.body["thinking"].(map[string]any)
-	if budget := intFromAny(thinking["budget_tokens"]); budget != llm.ReasoningBudget("high") {
+	if budget := llm.IntFromAny(thinking["budget_tokens"]); budget != llm.ReasoningBudget("high") {
 		t.Fatalf("count body budget_tokens = %d, want the unclamped effort budget %d", budget, llm.ReasoningBudget("high"))
 	}
 }

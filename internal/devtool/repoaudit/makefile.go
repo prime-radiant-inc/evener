@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -25,7 +25,7 @@ func MakefileSources() ([]string, error) {
 	if len(family) == 0 {
 		return nil, errors.New("make/*.mk matched no files; every Makefile audit would pass vacuously against the rule-free root Makefile. Did make/ move?")
 	}
-	sort.Strings(family)
+	slices.Sort(family)
 	return append([]string{"Makefile"}, family...), nil
 }
 
@@ -147,7 +147,7 @@ func noMakefileRecipeFeedsVariableToRecursiveDelete(a *audit) {
 		}
 	}
 
-	sort.Strings(unswept)
+	slices.Sort(unswept)
 	for _, o := range unswept {
 		a.Errorf("this recipe hands a variable to a recursive delete, so an empty or "+
 			"unexpected expansion deletes whatever the expansion names (kata 5hs2 lost a "+
@@ -157,7 +157,7 @@ func noMakefileRecipeFeedsVariableToRecursiveDelete(a *audit) {
 			"whole line so that the delete gets re-read:\n  %s", o)
 	}
 
-	sort.Strings(unreadable)
+	slices.Sort(unreadable)
 	for _, o := range unreadable {
 		a.Errorf(recursiveDeleteUnreadableReason, o)
 	}
@@ -166,7 +166,7 @@ func noMakefileRecipeFeedsVariableToRecursiveDelete(a *audit) {
 	for line := range makefileVariableFedDeletes {
 		stale = append(stale, line)
 	}
-	sort.Strings(stale)
+	slices.Sort(stale)
 	for _, line := range stale {
 		switch matched[line] {
 		case 1:
@@ -204,7 +204,7 @@ func noMakefileRecipeCreatesScratchOutsideTMPDIR(a *audit) {
 			offenders = append(offenders, fmt.Sprintf("%s:%d: %s", path, i+1, trimmed))
 		}
 	}
-	sort.Strings(offenders)
+	slices.Sort(offenders)
 	for _, o := range offenders {
 		a.Errorf("this recipe's mktemp ignores TMPDIR on macOS; give it an explicit "+
 			"template like mktemp \"$${TMPDIR:-/tmp}/name.XXXXXX\":\n  %s", o)

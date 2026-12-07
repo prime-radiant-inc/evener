@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -209,7 +209,7 @@ func FromModelsDev(data []byte) ([]Provider, error) {
 	for id := range raw {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	out := make([]Provider, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, convertProvider(id, raw[id]))

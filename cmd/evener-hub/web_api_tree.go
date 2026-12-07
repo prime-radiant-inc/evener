@@ -32,7 +32,7 @@ func projectKeyForStateDir(stateDir string) string {
 
 var (
 	hubBuildNavigationTree       = hubcore.BuildTree
-	hubDeriveNavigationAttention = hubcore.DeriveAttention
+	hubDeriveNavigationAttention = hubcore.DeriveAttentionFromRoots
 	hubNavigationInputs          = (*WebServer).navigationSnapshotInputs
 )
 
