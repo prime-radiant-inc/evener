@@ -88,7 +88,7 @@ private struct OverviewPage: View {
     var taskID: Int? = nil
     @Environment(AppModel.self) private var app
     @State private var searchText = ""
-    @State private var finishedScan: SessionActivityContext?
+    @State private var finishedScan: SessionActivityStore.SearchScanID?
 
     private var query: SessionObjectQuery { SessionObjectQuery(searchText) }
 
@@ -192,18 +192,18 @@ private struct OverviewPage: View {
     @ViewBuilder private func category(_ section: OverviewSection) -> some View {
         switch section {
         case .agents:
-            let context = scanContext(scope.delegates.delegates)
+            let scan = scope.delegates.searchScanID(for: scope.delegates.delegates, matching: query)
             categoryList(section)
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search agents")
-                .task(id: context) {
-                    await searchPages(scope.delegates, kind: .delegates, context: context)
+                .task(id: scan) {
+                    await searchPages(scope.delegates, kind: .delegates, scan: scan)
                 }
         case .jobs:
-            let context = scanContext(scope.activity.jobs)
+            let scan = scope.activity.searchScanID(for: scope.activity.jobs, matching: query)
             categoryList(section)
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search jobs")
-                .task(id: context) {
-                    await searchPages(scope.activity, kind: .jobs, context: context)
+                .task(id: scan) {
+                    await searchPages(scope.activity, kind: .jobs, scan: scan)
                 }
         case .links:
             categoryList(section)
@@ -278,14 +278,14 @@ private struct OverviewPage: View {
             OverviewAgents(store: scope.delegates, query: query, canStop: scope.thread.model?.capabilities.stopSubagent == true) { ref in
                 app.router.push(.delegate(ref: ref))
             } searchStatus: { hasMatches in
-                searchStatus(scope.delegates.delegates, hasMatches: hasMatches)
+                searchStatus(scope.delegates.delegates, in: scope.delegates, hasMatches: hasMatches)
             }
             if !query.isActive { collectionStatus(scope.delegates.delegates, empty: "No agents") }
         case .jobs:
             OverviewJobs(store: scope.activity, query: query) { row in
                 app.router.push(.jobLog(ownerRef: row.ownerRef, jobId: row.job.jobId))
             } searchStatus: { hasMatches in
-                searchStatus(scope.activity.jobs, hasMatches: hasMatches)
+                searchStatus(scope.activity.jobs, in: scope.activity, hasMatches: hasMatches)
             }
             if !query.isActive { collectionStatus(scope.activity.jobs, empty: "No jobs") }
         case .watches:
@@ -325,29 +325,26 @@ private struct OverviewPage: View {
         }
     }
 
-    private func scanContext<Row>(_ collection: ActivityCollection<Row>) -> SessionActivityContext? {
-        guard query.isActive, collection.hasMore, !collection.read.unavailable, collection.read.failure == nil else { return nil }
-        return collection.context
-    }
-
     private func searchPages(
-        _ store: SessionActivityStore, kind: ActivityCollectionKind, context: SessionActivityContext?
+        _ store: SessionActivityStore, kind: ActivityCollectionKind, scan: SessionActivityStore.SearchScanID?
     ) async {
         guard !Task.isCancelled else { return }
         finishedScan = nil
-        guard let context else { return }
+        guard let scan else { return }
         await store.loadRemaining(kind)
-        if !Task.isCancelled { finishedScan = context }
+        if !Task.isCancelled { finishedScan = scan }
     }
 
-    @ViewBuilder private func searchStatus<Row>(_ collection: ActivityCollection<Row>, hasMatches: Bool) -> some View {
+    @ViewBuilder private func searchStatus<Row>(
+        _ collection: ActivityCollection<Row>, in store: SessionActivityStore, hasMatches: Bool
+    ) -> some View {
         let incomplete = collection.read.failure != nil || collection.read.unavailable || !collection.issues.isEmpty
         if !incomplete && collection.complete && !collection.read.pending {
             if !hasMatches {
                 message("No matches").accessibilityIdentifier("overview.search.empty")
             }
         } else if !incomplete && (collection.read.loading || collection.context == nil
-                    || (collection.hasMore && finishedScan != collection.context)) {
+                    || (collection.hasMore && finishedScan != store.searchScanID(for: collection, matching: query))) {
             ProgressView("Searching…")
                 .frame(maxWidth: .infinity)
                 .listRowSeparator(.hidden)

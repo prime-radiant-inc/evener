@@ -1,3 +1,4 @@
+import AppWire
 import AppWireTypes
 import Testing
 @testable import EvenerCore
@@ -90,6 +91,44 @@ struct SessionObjectSearchTests {
         await search.value
         #expect(hub.sent(.evenerThreadJobsList).map(\.cursor) == ["", "page-2"])
         #expect(!store.jobs.complete)
+    }
+
+    @Test func anActiveSearchResumesAfterReconnectingToTheSameCollection() async throws {
+        var losesConnection = true
+        hub.on(.evenerThreadJobsList) { [hub] params in
+            if params.cursor.isEmpty { return jobsPage([activityJob("release-1")], next: "page-2") }
+            if losesConnection {
+                hub.isConnected = false
+                throw HubConnectionError.connectionLost
+            }
+            return jobsPage([activityJob("release-2")])
+        }
+        let store = store(.session)
+        let observation = store.observe(.jobs)
+        defer { observation.release() }
+        hub.emit(.connected(generation: 1))
+        await eventually { store.jobs.hasMore && !store.jobs.read.loading }
+        let query = SessionObjectQuery("release")
+        let originalContext = try #require(store.jobs.context)
+        let originalScan = try #require(store.searchScanID(for: store.jobs, matching: query))
+
+        await store.loadRemaining(.jobs)
+        #expect(store.jobs.rows.map(\.jobId) == ["release-1"])
+        #expect(!store.jobs.complete)
+
+        losesConnection = false
+        hub.generation = 2
+        hub.isConnected = true
+        hub.emit(.connected(generation: 2))
+        await eventually { hub.count(.evenerThreadJobsList) == 3 && !store.jobs.read.loading }
+        #expect(store.jobs.context == originalContext)
+        #expect(store.jobs.rows.map(\.jobId) == ["release-1"])
+        if store.searchScanID(for: store.jobs, matching: query) != originalScan {
+            await store.loadRemaining(.jobs)
+        }
+        #expect(store.jobs.complete)
+        #expect(store.jobs.rows.map(\.jobId) == ["release-1", "release-2"])
+        #expect(hub.sent(.evenerThreadJobsList).map(\.cursor) == ["", "page-2", "", "page-2"])
     }
 
     @Test func aFailedPageRetainsMatchesAndCompletenessRecoversOnRetry() async {
