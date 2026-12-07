@@ -3,9 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appserver"
@@ -266,7 +264,7 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 	def := view.Definition
 	next := make([]string, 0, len(view.NextOccurrences))
 	for _, ts := range view.NextOccurrences {
-		next = append(next, formatScheduleTime(ts))
+		next = append(next, schedule.FormatUTCTime(ts))
 	}
 	out := appwire.ScheduleJobView{
 		ID:              def.ID,
@@ -280,12 +278,12 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 		CWD:             def.CWD,
 		Prompt:          def.Prompt,
 		Sandbox:         def.Sandbox,
-		Grace:           formatScheduleDuration(def.Grace),
-		MaxRun:          formatScheduleDuration(def.MaxRun),
+		Grace:           schedule.FormatDuration(def.Grace),
+		MaxRun:          schedule.FormatDuration(def.MaxRun),
 		KeepRuns:        def.KeepRuns,
 		DeclarationKey:  def.DeclarationKey,
 		CreatedBy:       def.CreatedBy,
-		CreatedAt:       formatScheduleTime(def.CreatedAt),
+		CreatedAt:       schedule.FormatUTCTime(def.CreatedAt),
 		ContentHash:     view.ContentHash,
 		NextOccurrences: next,
 		TargetSession:   view.TargetSession,
@@ -307,7 +305,7 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 func wireScheduleRun(run schedule.Run) appwire.ScheduleRun {
 	return appwire.ScheduleRun{
 		RunID:           run.RunID,
-		Slot:            formatScheduleTime(run.Slot),
+		Slot:            schedule.FormatUTCTime(run.Slot),
 		Manual:          run.Manual,
 		CollapsedCount:  run.CollapsedCount,
 		Status:          run.Status,
@@ -318,25 +316,8 @@ func wireScheduleRun(run schedule.Run) appwire.ScheduleRun {
 		TurnID:          run.TurnID,
 		Attempt:         run.Attempt,
 		TargetRecreated: run.TargetRecreated,
-		StartedAt:       formatScheduleTime(run.StartedAt),
-		EndedAt:         formatScheduleTime(run.EndedAt),
+		StartedAt:       schedule.FormatUTCTime(run.StartedAt),
+		EndedAt:         schedule.FormatUTCTime(run.EndedAt),
 		Error:           run.Error,
 	}
-}
-
-func formatScheduleTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
-}
-
-func formatScheduleDuration(d time.Duration) string {
-	if d > 0 && d%time.Hour == 0 {
-		return fmt.Sprintf("%dh", d/time.Hour)
-	}
-	if d > 0 && d%time.Minute == 0 {
-		return fmt.Sprintf("%dm", d/time.Minute)
-	}
-	return d.String()
 }

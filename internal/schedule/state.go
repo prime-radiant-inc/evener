@@ -21,9 +21,8 @@ const (
 	// this binary.
 	StateVersion = 1
 
-	stateFileMode        = 0o600
-	stateDirMode         = 0o700
-	defaultStateKeepRuns = 20
+	stateFileMode = 0o600
+	stateDirMode  = 0o700
 
 	// Lowercase Crockford base32 alphabet: unambiguous (omits i, l, o, u) and
 	// valid inside the schedule job-id grammar.
@@ -128,11 +127,11 @@ func (j JobState) MarshalJSON() ([]byte, error) {
 		runs = []Run{}
 	}
 	return json.Marshal(jobStateJSON{
-		LastSlot:       formatUTCTime(j.LastSlot),
+		LastSlot:       FormatUTCTime(j.LastSlot),
 		FailStreak:     j.FailStreak,
 		PausedBy:       j.PausedBy,
 		PausedFileHash: j.PausedFileHash,
-		RepairSentAt:   formatUTCTime(j.RepairSentAt),
+		RepairSentAt:   FormatUTCTime(j.RepairSentAt),
 		RepairsTotal:   j.RepairsTotal,
 		RepairError:    j.RepairError,
 		TargetSession:  j.TargetSession,
@@ -184,7 +183,7 @@ func (j *JobState) UnmarshalJSON(data []byte) error {
 func (r Run) MarshalJSON() ([]byte, error) {
 	return json.Marshal(runJSON{
 		RunID:           r.RunID,
-		Slot:            formatUTCTime(r.Slot),
+		Slot:            FormatUTCTime(r.Slot),
 		Manual:          r.Manual,
 		CollapsedCount:  r.CollapsedCount,
 		Status:          r.Status,
@@ -195,8 +194,8 @@ func (r Run) MarshalJSON() ([]byte, error) {
 		TurnID:          r.TurnID,
 		Attempt:         r.Attempt,
 		TargetRecreated: r.TargetRecreated,
-		StartedAt:       formatUTCTime(r.StartedAt),
-		EndedAt:         formatUTCTime(r.EndedAt),
+		StartedAt:       FormatUTCTime(r.StartedAt),
+		EndedAt:         FormatUTCTime(r.EndedAt),
 		Error:           r.Error,
 	})
 }
@@ -456,7 +455,7 @@ func (s *Store) keepRunsForLocked(jobID string) int {
 	if keep, ok := s.keepRuns[jobID]; ok && keep >= 1 {
 		return keep
 	}
-	return defaultStateKeepRuns
+	return DefaultKeepRuns
 }
 
 func trimRuns(runs []Run, keep int) []Run {
@@ -473,7 +472,7 @@ func trimRuns(runs []Run, keep int) []Run {
 	return out
 }
 
-func formatUTCTime(t time.Time) string {
+func FormatUTCTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}

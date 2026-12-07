@@ -255,7 +255,7 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 		summaryDetail["target_session"] = targetSession
 	}
 	if !nextFire.IsZero() {
-		summaryDetail["next_fire"] = formatUTCTime(nextFire)
+		summaryDetail["next_fire"] = FormatUTCTime(nextFire)
 	}
 	if js != nil && js.PausedBy != "" {
 		summaryDetail["paused_by"] = js.PausedBy
@@ -272,10 +272,10 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 			summaryDetail["last_run_reason"] = last.Reason
 		}
 		if !last.Slot.IsZero() {
-			summaryDetail["last_run_slot"] = formatUTCTime(last.Slot)
+			summaryDetail["last_run_slot"] = FormatUTCTime(last.Slot)
 		}
 		if !last.EndedAt.IsZero() {
-			summaryDetail["last_run_ended_at"] = formatUTCTime(last.EndedAt)
+			summaryDetail["last_run_ended_at"] = FormatUTCTime(last.EndedAt)
 		}
 	}
 	findings = append(findings, Finding{
@@ -295,8 +295,8 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 			Condition: ConditionNextFirePastGrace,
 			Severity:  SeverityWarn,
 			Detail: map[string]string{
-				"next_fire":  formatUTCTime(nextFire),
-				"grace":      formatDuration(def.Grace),
+				"next_fire":  FormatUTCTime(nextFire),
+				"grace":      FormatDuration(def.Grace),
 				"overdue_by": now.Sub(nextFire).Truncate(time.Second).String(),
 			},
 		})
@@ -312,8 +312,8 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 				Detail: map[string]string{
 					"run_id":     ar.RunID,
 					"status":     ar.Status,
-					"started_at": formatUTCTime(ar.StartedAt),
-					"max_run":    formatDuration(def.MaxRun),
+					"started_at": FormatUTCTime(ar.StartedAt),
+					"max_run":    FormatDuration(def.MaxRun),
 					"elapsed":    now.Sub(ar.StartedAt).Truncate(time.Second).String(),
 				},
 			})
@@ -326,8 +326,8 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 				Detail: map[string]string{
 					"run_id":     ar.RunID,
 					"status":     ar.Status,
-					"slot":       formatUTCTime(ar.Slot),
-					"grace":      formatDuration(def.Grace),
+					"slot":       FormatUTCTime(ar.Slot),
+					"grace":      FormatDuration(def.Grace),
 					"overdue_by": now.Sub(ar.Slot).Truncate(time.Second).String(),
 				},
 			})
@@ -346,7 +346,7 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 			detail["repairs_total"] = strconv.Itoa(js.RepairsTotal)
 		}
 		if !js.RepairSentAt.IsZero() {
-			detail["repair_sent_at"] = formatUTCTime(js.RepairSentAt)
+			detail["repair_sent_at"] = FormatUTCTime(js.RepairSentAt)
 		}
 		findings = append(findings, Finding{
 			JobID:     def.ID,
