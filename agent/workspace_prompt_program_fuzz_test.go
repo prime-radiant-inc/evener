@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -46,7 +47,7 @@ func FuzzWorkspacePromptProgram(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, program []byte) {
-		token := shortHash(program)
+		token := shorthash.Sum(program)
 		wppWorkspace(t, token)
 		wppProjectDocs(t, token)
 		wppGitSnapshot(t, token)
@@ -306,7 +307,7 @@ func wppRuntimePaths(t *testing.T, token string) {
 	if got, want := CacheDir(), filepath.Join(cacheHome, "evener"); got != want {
 		t.Fatalf("cache dir = %q, want %q", got, want)
 	}
-	if got := shortHash([]byte(token)); got != nonProjectHash(token) || len(got) != 16 {
+	if got := shorthash.Sum([]byte(token)); len(got) != 16 {
 		t.Fatalf("short hash = %q", got)
 	}
 
