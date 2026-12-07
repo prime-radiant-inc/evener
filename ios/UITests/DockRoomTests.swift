@@ -169,13 +169,30 @@ final class DockRoomTests: EvenerUITestCase {
         let review = waitFor("transcript.jumpToApproval")
         shot("room-largest-approval")
         review.tap()
+        let operation = element("transcript.approval.operation")
+        let target = element("transcript.approval.target")
+        waitUntil("the operation and start of the wrapping target are in view on arrival") {
+            operation.isHittable && self.inSight(operation) && target.isHittable
+        }
+        shot("room-largest-approval-target")
         let allow = element("transcript.approval.allow")
-        waitUntil("the request's Allow button is reachable after jumping") { allow.isHittable }
+        scrollToApprovalControl(target, in: transcript)
+        scrollToApprovalControl(allow, in: transcript)
         shot("room-largest-approval-actions")
         allow.tap()
         waitUntilGone(element("transcript.approval"))
         waitFor("dock.field")
         shot("room-largest-approval-allowed")
+    }
+
+    private func scrollToApprovalControl(_ control: XCUIElement, in transcript: XCUIElement) {
+        for _ in 0..<8 {
+            if control.isHittable && inSight(control) { break }
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.66))
+            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.44))
+            lower.press(forDuration: 0.04, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        waitUntil("the approval control is reachable by scrolling") { control.isHittable && self.inSight(control) }
     }
 
     func testAQuestionIsAnsweredAtTheLargestTextSize() {

@@ -90,6 +90,7 @@ private struct ApprovalDetail: View {
             words.wants
                 .textStyle(.rowTitle)
                 .foregroundStyle(Theme.ink)
+                .accessibilityIdentifier("transcript.approval.operation")
             VStack(alignment: .leading, spacing: 2) {
                 if let tool = words.tool {
                     Text(verbatim: tool)
@@ -100,6 +101,7 @@ private struct ApprovalDetail: View {
                     Text(verbatim: target)
                         .textStyle(.code)
                         .foregroundStyle(Theme.ink)
+                        .accessibilityIdentifier("transcript.approval.target")
                 }
                 if let requestedAs = words.requestedAs {
                     Text(
