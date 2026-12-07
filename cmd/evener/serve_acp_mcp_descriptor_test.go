@@ -38,6 +38,7 @@ type acpMCPFixture struct {
 	run    string
 	ctx    context.Context
 	cancel context.CancelFunc
+	diag   *bytes.Buffer
 }
 
 func newACPMCPFixture(t *testing.T) *acpMCPFixture {
@@ -103,21 +104,29 @@ func (f *acpMCPFixture) installPiAdapter(mode string) {
 	}
 }
 
-// boot starts the real serve process over the real wire and returns the
-// registered entry plus a once-only owner close.
-func (f *acpMCPFixture) boot(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
-	t := f.t
-	t.Helper()
-	life, stop := context.WithCancel(t.Context())
+// serveDepsFor builds the serve deps every fixture boot shares and captures
+// the worker's diagnostic lines on the fixture, so a test can scan them for a
+// value that must never be logged.
+func (f *acpMCPFixture) serveDepsFor(life context.Context, stop context.CancelFunc) serveDeps {
 	deps := defaultServeDeps()
-	var diagnostic bytes.Buffer
-	deps.serveLogOut = &diagnostic
+	f.diag = &bytes.Buffer{}
+	deps.serveLogOut = f.diag
 	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return life, stop }
 	deps.newFlagSet = func(name string, _ flag.ErrorHandling) *flag.FlagSet {
 		fs := flag.NewFlagSet(name, flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		return fs
 	}
+	return deps
+}
+
+// boot starts the real serve process over the real wire and returns the
+// registered entry plus a once-only owner close.
+func (f *acpMCPFixture) boot(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
+	t := f.t
+	t.Helper()
+	life, stop := context.WithCancel(t.Context())
+	deps := f.serveDepsFor(life, stop)
 	published := make(chan rendezvous.Entry, 1)
 	register := deps.register
 	deps.register = func(r *rvreg.Registration, dir string, entry rendezvous.Entry) error {
