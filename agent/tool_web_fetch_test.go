@@ -668,6 +668,56 @@ func TestWebFetch_RawFallbackWhenBothModelsRefuse(t *testing.T) {
 	}
 }
 
+func TestWebFetch_ToolsForbiddenReturnsBoundedRawFallback(t *testing.T) {
+	const (
+		sourceSentinel   = "WFTOOLSFORBIDDEN3A91C2"
+		questionSentinel = "WFTOOLSFORBIDDENQ7B2E1"
+	)
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = fmt.Fprint(w, sourceSentinel)
+	}))
+	t.Cleanup(page.Close)
+
+	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai"}
+	adapter.Respond = func(req llm.Request) (llm.Response, error) {
+		return llm.Response{}, &llm.ConfigurationError{
+			ProviderInstance: "google-cheap",
+			Message:          `request forbids tools, but wire body carries "google_search"`,
+			Cause:            llm.ErrToolsForbidden,
+		}
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(client, NewOpenAIProfile("test-model"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+
+	got, err := sess.webFetch(context.Background(), page.URL, questionSentinel)
+	if err != nil {
+		t.Fatalf("webFetch: %v", err)
+	}
+	result, ok := got.(map[string]any)
+	if !ok {
+		t.Fatalf("webFetch result = %T, want map[string]any", got)
+	}
+	if result["fallback"] != "raw" {
+		t.Fatalf("fallback = %#v, want raw", result["fallback"])
+	}
+	if result["fallback_reason"] != "tools_forbidden" {
+		t.Fatalf("fallback_reason = %#v, want tools_forbidden", result["fallback_reason"])
+	}
+	if result["content_untrusted"] != true {
+		t.Fatalf("content_untrusted = %#v, want true", result["content_untrusted"])
+	}
+	if result["content"] != sourceSentinel {
+		t.Fatalf("content = %#v, want %q", result["content"], sourceSentinel)
+	}
+}
+
 func TestWebFetch_NonRefusalModelErrorRemainsError(t *testing.T) {
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
