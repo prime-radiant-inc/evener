@@ -58,7 +58,8 @@ export type PropertyListProps =
   | {
       /** Label over value, each value wrapping on a line of its own, with
        * optional help under it: for a narrow sheet or a settings page whose
-       * values are long and need explaining. */
+       * values are long and need explaining, or a hover card whose wide
+       * multi-line facts read better with the full card width. */
       layout: "stacked";
       rows: StackedPropertyListRow[];
     }

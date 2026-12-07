@@ -101,6 +101,10 @@ function CardRows({
     .map(({ field, label, value, mono }) => ({
       label,
       mono,
+      // The inline read wraps every value in full; the stacked read ignores
+      // the flag (its rows wrap by their own CSS) but keeps one row shape for
+      // both layouts.
+      wrap: true,
       value: <span data-field={field}>{value}</span>,
     }));
   if (stacked) return <PropertyList layout="stacked" rows={present satisfies StackedPropertyListRow[]} />;
