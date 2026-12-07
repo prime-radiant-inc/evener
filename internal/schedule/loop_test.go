@@ -4553,3 +4553,72 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("deleted-hist runs after sibling Save = %d, want 30", got)
 	}
 }
+
+func TestFailStreak_UserDisabledJobNeverOverwritesPauseOrSendsRepair(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "user-paused", `
+enabled = false
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-work"
+prompt = "run"
+created_by = "model:local:sess-creator"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"user-paused": {
+				LastSlot:   slot,
+				FailStreak: 4,
+				PausedBy:   PausedByUser,
+				ActiveRun: &Run{
+					RunID:      "run_up_5",
+					Slot:       slot,
+					Status:     StatusRunning,
+					Ref:        "local:sess-work",
+					SessionID:  "sess-work",
+					InstanceID: "inst-work",
+					TurnID:     "turn-up-5",
+					Attempt:    1,
+					StartedAt:  slot,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(10 * time.Second))
+	fake.addTarget("local:sess-work", "inst-work", false)
+	fake.addTarget("local:sess-creator", "inst-creator", false)
+	fake.setTurn("local:sess-work", "turn-up-5", RunStatus{Status: appwire.TurnStatusFailed, Error: "boom"})
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+
+	js := loadJobState(t, store, "user-paused")
+	if js.FailStreak != 5 {
+		t.Fatalf("FailStreak = %d, want 5", js.FailStreak)
+	}
+	if js.PausedBy != PausedByUser {
+		t.Fatalf("PausedBy = %q, want %q (must not overwrite user pause with fail_streak)", js.PausedBy, PausedByUser)
+	}
+	if !js.RepairSentAt.IsZero() || js.RepairsTotal != 0 {
+		t.Fatalf("repair metadata = (sent=%v, total=%d), want none", js.RepairSentAt, js.RepairsTotal)
+	}
+	for _, sc := range fake.startCalls {
+		if sc.Ref == "local:sess-creator" || sc.Repair {
+			t.Fatalf("unexpected repair StartTurn sent to creator on user-disabled job: %+v", sc)
+		}
+	}
+}

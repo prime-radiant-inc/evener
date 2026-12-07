@@ -1266,7 +1266,8 @@ func (l *Loop) recordTerminalRunWithAdopt(ctx context.Context, job loadedJob, ru
 			cur.RepairError = ""
 		case StatusFailed, StatusInterrupted:
 			cur.FailStreak++
-			if cur.FailStreak >= failStreakLimit && cur.PausedBy != PausedByFailStreak {
+			_, disabledOverride := l.disabledAtHash[job.def.ID]
+			if cur.FailStreak >= failStreakLimit && cur.PausedBy == "" && job.def.Enabled && !disabledOverride {
 				cur.PausedBy = PausedByFailStreak
 				cur.PausedFileHash = job.fileHash
 				if ref, ok := creatorSessionRef(job.def.CreatedBy); ok && cur.RepairSentAt.IsZero() && cur.RepairsTotal < repairsTotalCap {
