@@ -312,9 +312,7 @@ extension DemoWorld {
         emitTurn(session, items: recordEntry(session, [decision], prefix: "item_approval_decision", at: nowMs))
         emit(.evenerSandboxEscalationResolved, SandboxEscalationResolved(
             threadId: session.id, ref: session.ref, escalationId: params.escalationId), toSubscribersOf: session.id)
-        if session.escalations.isEmpty {
-            resumeAfterEscalation(session, approved: params.approve)
-        }
+        settlePlaybackApproval(session, escalationID: request.escalationId, approved: params.approve)
         return EmptyResponse()
     }
 

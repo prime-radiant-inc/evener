@@ -109,8 +109,9 @@ struct DemoPlayback {
     var beats: [(delay: Duration, beat: DemoBeat)]
     var index = 0
     var nextDue: Duration
-    /// Waiting on the person to resolve an escalation.
-    var blocked = false
+    /// The approval raised by the playing tool, distinct from other pending requests.
+    var blockingApproval: (id: String, toolIndex: Int, denied: Bool)?
+    var blocked: Bool { blockingApproval != nil }
     var round: DemoLiveRound?
 
     init(_ script: DemoTurnScript, clientMutationId: String = "", startingAt start: Duration) {
@@ -183,5 +184,4 @@ struct DemoLiveRound {
     var proseKey: String?
     var toolKeys: [String] = []
     var toolOutput: [String] = []
-    var denied: Set<Int> = []
 }
