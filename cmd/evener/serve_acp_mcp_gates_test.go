@@ -14,19 +14,20 @@ import (
 )
 
 // The typed refusals a bound MCP surface answers with. They are spelled as
-// data here so each red observes them on the wire instead of importing the
-// production constants it is testing.
+// data here so the tests observe them on the wire instead of importing the
+// production constants under test.
 const (
 	// wantLivePromptRefusalCode refuses a mutating tool call that has no live
 	// prompt to belong to, distinct from both other surface refusals.
 	wantLivePromptRefusalCode = -32012
 	// wantNotImplementedRefusalCode is the not-implemented refusal a bound
-	// surface answers with today, distinct from the other two.
+	// surface answers for a tool it does not implement, distinct from the
+	// other two.
 	wantNotImplementedRefusalCode = -32011
 )
 
 // callMCPTool relays one named tool call through a launched helper and returns
-// the reply class and JSON-RPC code. The arguments are empty: this cycle pins
+// the reply class and JSON-RPC code. The arguments are empty: these tests pin
 // the admission gate, not any tool's argument schema.
 func callMCPTool(session *mcpSession, id int, tool string) (mcpReplyClass, int) {
 	_, class, code := session.call(id, "tools/call", map[string]any{
@@ -106,13 +107,15 @@ func (f *acpMCPFixture) cancelHeldTurn(client *appwire.Client, entry rendezvous.
 	})
 }
 
-// TestServeACPMCPLivePromptRefusedOnIdleParent is a TRUE RED: with a committed
-// binding and no prompt in flight, a mutating tool call is refused as having
-// no live prompt (-32012), distinct from the not-implemented refusal (-32011).
+// TestServeACPMCPLivePromptRefusedOnIdleParent pins that with a committed
+// binding and no prompt in flight, every mutating tool call is refused as
+// having no live prompt (-32012), distinct from the not-implemented refusal
+// (-32011).
 //
-// The red assertions record with t.Errorf so the embedded controls still run:
-// (a) a read while idle is not the live-prompt refusal, and (b) the same
-// mutating tool while a prompt is live is not the live-prompt refusal.
+// The mutator assertions record with t.Errorf so every mutator's result and
+// the embedded controls still run: (a) a read while idle is not the
+// live-prompt refusal, and (b) a mutator while a prompt is live is not the
+// live-prompt refusal.
 func TestServeACPMCPLivePromptRefusedOnIdleParent(t *testing.T) {
 	f := newACPMCPFixture(t)
 	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
@@ -128,10 +131,10 @@ func TestServeACPMCPLivePromptRefusedOnIdleParent(t *testing.T) {
 	defer session.close()
 	initializeMCPHelper(t, session)
 
-	// RED: each unambiguous mutator answers the live-prompt refusal while the
-	// parent is idle. Today both answer the not-implemented refusal.
-	codes := make([]int, 0, 2)
-	for i, tool := range []string{"notes_agent_set", "memory_write"} {
+	// Every mutating tool answers the live-prompt refusal while the parent is
+	// idle.
+	codes := make([]int, 0, len(mcpMutatingToolNames))
+	for i, tool := range mcpMutatingToolNames {
 		class, code := callMCPTool(session, 20+i, tool)
 		codes = append(codes, code)
 		if class != mcpReplyError {
@@ -142,11 +145,11 @@ func TestServeACPMCPLivePromptRefusedOnIdleParent(t *testing.T) {
 			t.Errorf("idle tools/call %s code = %d, want the live-prompt refusal %d", tool, code, wantLivePromptRefusalCode)
 		}
 	}
-	t.Logf("idle mutator codes (notes_agent_set, memory_write) = %v", codes)
+	t.Logf("idle mutator codes %v = %v", mcpMutatingToolNames, codes)
 
 	// CONTROL (a): reads carry no live-prompt gate. While idle, notes_read is
 	// still the not-implemented refusal, never the live-prompt refusal.
-	class, code := callMCPTool(session, 22, "notes_read")
+	class, code := callMCPTool(session, 30, "notes_read")
 	if class != mcpReplyError || code == wantLivePromptRefusalCode || code == 0 {
 		t.Fatalf("idle read tools/call outcome = %q with code %d, want a nonzero JSON-RPC error other than the live-prompt refusal %d",
 			class, code, wantLivePromptRefusalCode)
@@ -155,12 +158,10 @@ func TestServeACPMCPLivePromptRefusedOnIdleParent(t *testing.T) {
 		t.Fatalf("idle read tools/call code = %d, want the not-implemented refusal %d", code, wantNotImplementedRefusalCode)
 	}
 
-	// CONTROL (b): while a prompt is live, the same mutator is not refused for
-	// want of a live prompt. Today it answers the not-implemented refusal; the
-	// real success lands with Task 3, so only the live-prompt refusal is
-	// forbidden here.
+	// CONTROL (b): while a prompt is live, a mutator is not refused for want of
+	// a live prompt; only the live-prompt refusal is forbidden here.
 	hold := f.startHeldTurn(client, entry)
-	class, code = callMCPTool(session, 23, "notes_agent_set")
+	class, code = callMCPTool(session, 31, "notes_agent_set")
 	if class == mcpReplyError && code == wantLivePromptRefusalCode {
 		t.Fatalf("live tools/call notes_agent_set code = %d, want anything but the live-prompt refusal %d while a prompt is live",
 			code, wantLivePromptRefusalCode)
@@ -208,8 +209,7 @@ func assertRevokedPolicyRefusesEveryTool(t *testing.T, resumedOverlay string) {
 			len(listed), listed, mcpHelperToolNames)
 	}
 
-	// (c) RED: every tool, read and mutator alike, answers the binding
-	// refusal. Today every call answers the not-implemented refusal.
+	// (c) Every tool, read and mutator alike, answers the binding refusal.
 	codes := make([]int, 0, len(mcpHelperToolNames))
 	for i, tool := range mcpHelperToolNames {
 		class, code := callMCPTool(session, 10+i, tool)
@@ -259,9 +259,9 @@ func assertOptedInPolicyKeepsNormalSurface(t *testing.T) {
 	}
 }
 
-// TestServeACPMCPRevokedPolicyRefusesEverySurfaceTool is a TRUE RED: a root
-// started while opted in keeps its recorded binding across a resume, but if
-// its overlay no longer opts in, every surface call is refused as no admitted
+// TestServeACPMCPRevokedPolicyRefusesEverySurfaceTool pins that a root started
+// while opted in keeps its recorded binding across a resume, but if its
+// overlay no longer opts in, every surface call is refused as no admitted
 // binding (-32010) even though the descriptor is supplied.
 func TestServeACPMCPRevokedPolicyRefusesEverySurfaceTool(t *testing.T) {
 	t.Run("overlay removed", func(t *testing.T) {

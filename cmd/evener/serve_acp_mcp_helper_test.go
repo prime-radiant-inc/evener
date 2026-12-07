@@ -37,6 +37,17 @@ var mcpHelperToolNames = []string{
 	"memory_delete",
 }
 
+// mcpMutatingToolNames names the surface tools whose calls change durable
+// state, so a call with no live prompt to belong to is refused.
+var mcpMutatingToolNames = []string{
+	"notes_agent_set",
+	"urls_add",
+	"urls_remove",
+	"memory_write",
+	"memory_edit",
+	"memory_delete",
+}
+
 const (
 	mcpHelperInFifo   = "helper-in.fifo"
 	mcpHelperOutFifo  = "helper-out.fifo"
@@ -407,9 +418,9 @@ func launchMCPHelperAfterBinding(t *testing.T, stdio *acp.McpServerStdio) *mcpSe
 	return newMCPSession(cmd, stdin, stdout, []io.Closer{stdin, stdout})
 }
 
-// TestServeACPMCPHelperAnswersBeforeBindingCommit is a TRUE RED: the helper an
-// opted-in descriptor names must answer initialize and list exactly the ten
-// tool names while session/new is still unanswered, i.e. before the binding
+// TestServeACPMCPHelperAnswersBeforeBindingCommit pins that the helper an
+// opted-in descriptor names answers initialize and lists exactly the ten tool
+// names while session/new is still unanswered, i.e. before the binding
 // commits.
 func TestServeACPMCPHelperAnswersBeforeBindingCommit(t *testing.T) {
 	f := newACPMCPFixture(t)
@@ -431,7 +442,7 @@ func TestServeACPMCPHelperAnswersBeforeBindingCommit(t *testing.T) {
 	}
 }
 
-// TestServeACPMCPToolsCallRefusedBeforeBinding is a TRUE RED: a tools/call
+// TestServeACPMCPToolsCallRefusedBeforeBinding pins that a tools/call
 // before session/new commits is refused with a JSON-RPC error object carrying
 // a stable code, not a tool result.
 func TestServeACPMCPToolsCallRefusedBeforeBinding(t *testing.T) {
@@ -476,9 +487,8 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 	if err := session.notify("notifications/initialized"); err != nil {
 		t.Fatalf("helper initialize notification: %v", err)
 	}
-	// The completed turn leaves the parent idle, so the two unambiguous
-	// mutators have no live prompt to belong to.
-	mutating := map[string]bool{"notes_agent_set": true, "memory_write": true}
+	// A completed turn leaves the parent idle, so mutating tools have no live
+	// prompt to belong to.
 	codes := make(map[string]int, len(mcpHelperToolNames))
 	for i, tool := range mcpHelperToolNames {
 		_, class, code := session.call(10+i, "tools/call", map[string]any{
@@ -486,29 +496,35 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 			"arguments": map[string]any{},
 		}, mcpHelperCallWait)
 		if class != mcpReplyError {
-			t.Fatalf("tools/call %s outcome = %q, want a JSON-RPC error", tool, class)
+			t.Errorf("tools/call %s outcome = %q, want a JSON-RPC error", tool, class)
+			continue
 		}
 		if code == 0 {
-			t.Fatalf("tools/call %s returned an error without a code", tool)
+			t.Errorf("tools/call %s returned an error without a code", tool)
+			continue
 		}
 		codes[tool] = code
 	}
 	for _, tool := range mcpHelperToolNames {
+		code, answered := codes[tool]
+		if !answered {
+			continue
+		}
 		want := wantNotImplementedRefusalCode
-		if mutating[tool] {
+		if slices.Contains(mcpMutatingToolNames, tool) {
 			want = wantLivePromptRefusalCode
 		}
-		if got := codes[tool]; got != want {
-			t.Fatalf("tools/call %s code = %d, want %d", tool, got, want)
+		if code != want {
+			t.Errorf("tools/call %s code = %d, want %d", tool, code, want)
 		}
-		if got := codes[tool]; got == pre.PreCommitErrorCode {
-			t.Fatalf("tools/call %s code %d equals the pre-commit binding refusal code; want distinct codes", tool, got)
+		if code == pre.PreCommitErrorCode {
+			t.Errorf("tools/call %s code %d equals the pre-commit binding refusal code; want distinct codes", tool, code)
 		}
 	}
 	t.Logf("post-binding codes = %v, pre-commit binding refusal code = %d", codes, pre.PreCommitErrorCode)
 }
 
-// TestServeACPMCPDescriptorEnvPinsNamedPair is a TRUE RED: an opted-in
+// TestServeACPMCPDescriptorEnvPinsNamedPair pins that an opted-in
 // session/new descriptor carries the helper subcommand and exactly two env
 // entries, the private Unix socket address and the per-binding grant.
 func TestServeACPMCPDescriptorEnvPinsNamedPair(t *testing.T) {
