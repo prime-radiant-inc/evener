@@ -17,6 +17,7 @@ import {
   plainQuoteLine,
   sourceLabel,
   stableDelegateDisplayStatus,
+  statedIntentOf,
   watchTriggerPhrases,
 } from "@evener/appwire-client";
 import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useId, useState } from "react";
