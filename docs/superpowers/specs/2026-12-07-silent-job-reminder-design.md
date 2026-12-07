@@ -9,8 +9,8 @@ We want sessions waiting on healthy, active background jobs to stay asleep until
 ## Goals, non-goals, and anti-goals
 
 - **Goals:**
-  - Wake an idle session for a long-running shell job only when that job has produced zero output for at least 30 minutes.
-  - Bound repeated wakes during a single silent stretch with backoff and a cap, and reset the cadence if new output arrives.
+  - Wake an idle session for a long-running shell job only when that job has produced zero output for at least 55 minutes (5 minutes inside a 1-hour KV cache window).
+  - Bound repeated wakes during a single silent stretch to two reminders (`55m`, then `+55m`, then stop), notify the model via `<system-notification>` on the second wake that no further automatic silence reminders will fire for those job(s) unless new output arrives or it sets a watch/timer, and reset the cadence if new output arrives.
   - Keep existing daemon retirement protection (`len(jm.running) != 0` blocks idle retirement in `agent/session_retirement_evidence.go`).
   - Keep the wire frame (`event="watch"`, `reason="long_running_jobs"`, per-fire delivery ID) and client parsing (`appwire-client/typescript/steeringNotifications.ts`) unchanged.
 - **Non-goals:**
@@ -32,7 +32,7 @@ We want sessions waiting on healthy, active background jobs to stay asleep until
 
 ## Approaches considered
 
-1. **Silence-gated reminder with backoff and cap (picked):** Keep `agent/job_long_running_reminder.go`, gate eligibility on output silence (`now - lastOutput >= 30m`) using the `LastActivity` timestamp already stamped by `stampLastActivityLocked`, back off on a sustained silent stretch (`30m`, then `+2h`, cap of `2`), and reset on new output. Smallest diff (~60 prod LOC), zero tool-schema or prompt churn, zero wakes on active multi-hour jobs, and protects standalone sessions without a Manager. Trade-off: a wedged process that prints periodic heartbeat noise stays outside the silence check.
+1. **Silence-gated reminder with 1h-cache-aligned cadence and cap (picked):** Keep `agent/job_long_running_reminder.go`, gate eligibility on output silence (`now - lastOutput >= 55m`) using the `LastActivity` timestamp already stamped by `stampLastActivityLocked`, fire a second check `+55m` later (both inside a 1-hour KV cache window), emit a trailing `<system-notification>` on the second wake stating no further automatic silence reminders will fire unless new output arrives or the agent sets a watch/timer, then stop for that silent stretch (resetting on new output). Smallest diff (~60 prod LOC), zero tool-schema or prompt churn, zero wakes on active multi-hour jobs, and protects standalone sessions without a Manager. Trade-off: a wedged process that prints periodic heartbeat noise stays outside the silence check.
 2. **Delete the built-in reminder and add job-scoped `job_watch(source="job_...", after_seconds=...)`:** Purely event-driven with opt-in one-shot check-ins that auto-clear on job exit. Trade-off: standalone sessions have no fallback when a job silently hangs and the model omitted a check-in watch.
 3. **Silence-gated backed-off fallback plus job-scoped `after_seconds` override:** Approach 1 plus opt-in job-scoped `after_seconds` that suppresses the silence fallback for that job. Trade-off: adds timer interaction rules and schema changes (~140 prod LOC) before we have evidence that Approach 1 alone leaves a gap.
 
@@ -45,11 +45,11 @@ Jesse picked **Approach 1** for now as the smallest change that eliminates waste
 For each live shell job (`run.rec.Type == jobstore.JobShell && run.terminal == nil`):
 
 - **Last output time:** `run.rec.LastActivity` if non-nil, else `run.rec.StartedAt`. Every non-empty output chunk already calls `stampLastActivityLocked` in `agent/watch_fire.go` (`feedJobOutputWithProvenance`).
-- **Reminder schedule per continuous silent stretch:**
-  - Reminder 1 fires when `now >= lastOutput + 30m` (`longRunningJobSilenceThreshold = 30 * time.Minute`).
-  - Reminder 2 fires when `now >= lastSilentReminderAt + 2h` (`longRunningJobReminderBackoff = 2 * time.Hour`) with no intervening output.
-  - Cap: `2` reminders per silent stretch (`longRunningJobMaxRemindersPerStretch = 2`). Once a job hits the cap, it produces no further reminders during that stretch; its eventual exit still delivers the normal terminal completion notification.
-- **Reset on new output:** When `stampLastActivityLocked` updates `LastActivity` on a job whose `silentRemindersSent > 0`, it resets `silentRemindersSent = 0` and `lastSilentReminderAt = time.Time{}` and reconciles the manager's timer so a later silent stretch starts fresh at 30 minutes. While `silentRemindersSent == 0`, `stampLastActivityLocked` does no timer work at all (zero timer churn on chatty jobs).
+- **Reminder schedule per continuous silent stretch (KV-cache aligned to 1h):**
+  - Reminder 1 fires when `now >= lastOutput + 55m` (`longRunningJobSilenceInterval = 55 * time.Minute`).
+  - Reminder 2 fires when `now >= lastSilentReminderAt + 55m` (`longRunningJobSilenceInterval`, 1h50m total silence) with no intervening output, landing inside the 1-hour KV cache refreshed by Reminder 1.
+  - Cap: `2` reminders per silent stretch (`longRunningJobMaxRemindersPerStretch = 2`). On the wake where a job hits the cap, the rendered notification appends a `<system-notification>` (matching `formatJobNotificationBlock`'s `ownMessageNotice` / `watchBackstopNotice` idiom) telling the model that no further automatic silence reminders will fire for the capped job(s) unless new output arrives or the agent sets a watch/timer with `job_watch`, while exit still wakes automatically.
+- **Reset on new output:** When `stampLastActivityLocked` updates `LastActivity` on a job whose `silentRemindersSent > 0`, it resets `silentRemindersSent = 0` and `lastSilentReminderAt = time.Time{}` and reconciles the manager's timer so a later silent stretch starts fresh at 55 minutes. While `silentRemindersSent == 0`, `stampLastActivityLocked` does no timer work at all (zero timer churn on chatty jobs).
 
 ### Lazy-deadline timer scheduling (one timer per `jobManager`)
 
@@ -57,16 +57,17 @@ For each live shell job (`run.rec.Type == jobstore.JobShell && run.terminal == n
 - `nextDue(run)` returns the next reminder instant for a live shell job, or `(zero, false)` once capped.
 - On `armLongRunningReminder()` (when a shell starts in background or promotes from foreground) and on silence-reset in `stampLastActivityLocked`, `reconcileLongRunningTimerLocked(now)` computes the earliest `nextDue` across live shell jobs and arms (or pulls forward) `longRunningTimer` only when no timer is armed or the new deadline is earlier than `longRunningTimerAt`.
 - When `fireLongRunningReminder()` runs at `now`:
-  - Every live shell job whose `nextDue <= now` is added to `due`, increments `silentRemindersSent`, and records `lastSilentReminderAt = now`.
-  - It recomputes the earliest remaining `nextDue` across all live shell jobs: if one exists, it re-arms `longRunningTimer` for `earliest.Sub(now)` (so a job whose `LastActivity` moved forward sleeps directly to `lastOutput + 30m` with no polling and no phase skew); if none exists (no running shells, or all remaining shells reached the cap), `longRunningTimer` becomes `nil`.
-  - If `len(due) > 0`, it emits one `long_running_jobs` notification with a fresh per-fire delivery ID (`jobstore.NewWatchSendDeliveryID()`).
+  - Every live shell job whose `nextDue <= now` is added to `due`, increments `silentRemindersSent`, and records `lastSilentReminderAt = now`. Any job whose `silentRemindersSent` reaches `longRunningJobMaxRemindersPerStretch` is also recorded in `finalJobIDs`.
+  - It recomputes the earliest remaining `nextDue` across all live shell jobs: if one exists, it re-arms `longRunningTimer` for `earliest.Sub(now)` (so a job whose `LastActivity` moved forward sleeps directly to `lastOutput + 55m` with no polling and no phase skew); if none exists (no running shells, or all remaining shells reached the cap), `longRunningTimer` becomes `nil`.
+  - If `len(due) > 0`, it emits one `long_running_jobs` notification with a fresh per-fire delivery ID (`jobstore.NewWatchSendDeliveryID()`) and `finalSilenceReminderJobs: finalJobIDs`.
 
 ### Notification text and docs
 
 - Reminder header reflects silence honestly: `"%d shell job(s) have had no output for over %d minutes and are still running. If one is stuck or unexpected, stop it with job_stop."` Each job line keeps `running Xm, last output Ym ago: <command>`.
-- Update `docs/job-control.md` and the S12 row in `docs/product/subsystems.md` to match the silence-gated, backed-off, capped behavior.
+- When `len(n.finalSilenceReminderJobs) > 0`, `formatJobNotificationBlock` appends a `<system-notification>` via `systemNotificationf` naming the capped job ID(s), stating that no further automatic silence reminders will fire unless new output arrives, that exit still wakes automatically, and (when `job_watch` is available) that the agent can register a `job_watch` if it wants another check-in.
+- Update `docs/job-control.md` and the S12 row in `docs/product/subsystems.md` to match the silence-gated `55m -> +55m -> stop` behavior and final-wake notice.
 
 ### What is left to the builder
 
-- Exact field and helper naming in `agent/jobs.go` and `agent/job_long_running_reminder.go`.
-- Updating existing tests in `agent/job_long_running_reminder_test.go` and `agent/delegate_resource_supervision_test.go` plus adding focused TDD cases for: active output suppressing reminders, silence triggering at 30m, backoff at +2h, cap after 2 reminders, reset after new output arrives, and a second job pulling a `+2h` timer forward to its own `30m` deadline.
+- Exact field and helper naming in `agent/jobs.go`, `agent/job_notify.go`, and `agent/job_long_running_reminder.go`.
+- Updating existing tests in `agent/job_long_running_reminder_test.go` and `agent/delegate_resource_supervision_test.go` plus adding focused TDD cases (asserting structure and behavior, never human-readable copy) for: active output suppressing reminders, silence triggering at 55m, second reminder at +55m carrying the final-wake `<system-notification>` naming the capped job, zero reminders after the cap, reset after new output arrives, and a newer job pulling a later timer forward to its own 55m deadline.
