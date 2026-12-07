@@ -112,14 +112,16 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		w.turnObservation = profile.TurnObservation(root)
 		var servers []acp.McpServer
 		if resume != "" {
-			// A restored root keeps exactly the surfaces it started with; the
-			// current overlay never grants tools to a previously started thread.
+			// A restored root keeps the surface binding it was started with;
+			// the current overlay never grants tools to a previously started
+			// thread. When the overlay has since revoked its opt-in, the
+			// binding still stands but refuses every surface tool.
 			meta, err := schema.LoadSessionMeta(stateDir, id)
 			if err != nil {
 				return nil, err
 			}
 			if profileID != "pi" && meta.MCPToolsEnabled {
-				surfaces, err = startACPMCPService(ctx, deps.listen)
+				surfaces, err = startACPMCPService(ctx, deps.listen, !profile.MCPToolsEnabled(), w.promptLive)
 				if err != nil {
 					return nil, err
 				}
@@ -131,7 +133,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		} else if profile.MCPToolsEnabled() && profileID != "pi" {
 			// Pi stores the opt-in but does not forward session servers on this pin.
 			optedIn = true
-			surfaces, err = startACPMCPService(ctx, deps.listen)
+			surfaces, err = startACPMCPService(ctx, deps.listen, false, w.promptLive)
 			if err != nil {
 				return nil, err
 			}

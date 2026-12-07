@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -18,12 +19,15 @@ import (
 	"primeradiant.com/evener/internal/reviewmcp"
 )
 
-// The two refusals a bound MCP surface can answer with. They are distinct so a
-// harness can tell "no binding has committed yet" from "this surface is not
-// implemented yet"; neither is a tool error result, both are JSON-RPC errors.
+// The typed refusals a bound MCP surface can answer with. They are distinct
+// so a harness can tell "no binding has committed yet" or "this tool is not
+// admitted on this binding" from "this surface is not implemented yet" and
+// "this mutating call has no live prompt to belong to"; none is a tool error
+// result, all are JSON-RPC errors.
 const (
 	acpMCPBindingRefusalCode        int64 = -32010
 	acpMCPNotImplementedRefusalCode int64 = -32011
+	acpMCPLivePromptRefusalCode     int64 = -32012
 )
 
 // acpMCPToolNames is the native tool surface an opted-in ACP session exposes.
@@ -38,6 +42,29 @@ var acpMCPToolNames = []string{
 	"memory_edit",
 	"memory_search",
 	"memory_delete",
+}
+
+// acpMCPMutatingTools names the surface tools whose calls change durable
+// state and which therefore need a live prompt to belong to. The set grows as
+// each implementing task pins its own tool; a tool whose mutation depends on
+// its arguments is gated by its implementing task.
+var acpMCPMutatingTools = map[string]struct{}{
+	"notes_agent_set": {},
+	"memory_write":    {},
+}
+
+// acpMCPSurfaceTool reports whether name is one of the tools this surface
+// advertises. A revoked surface policy says no to these tools specifically,
+// not to the binding they arrived on.
+func acpMCPSurfaceTool(name string) bool {
+	return slices.Contains(acpMCPToolNames, name)
+}
+
+// acpMCPMutatingTool reports whether a surface tool needs a live prompt to
+// belong to before it may change durable state.
+func acpMCPMutatingTool(name string) bool {
+	_, mutating := acpMCPMutatingTools[name]
+	return mutating
 }
 
 // acpMCPTools is the surface's schema table. The shapes are intentionally
@@ -86,12 +113,20 @@ type acpMCPService struct {
 	server    *http.Server
 	finished  chan struct{}
 	committed atomic.Bool
+	// surfaceRevoked reports that this root was started opted in but its
+	// current harness policy no longer opts in. Every surface tool is then
+	// refused as no admitted binding, while the binding itself stays open for
+	// seams that are not part of this surface.
+	surfaceRevoked bool
+	// promptLive reports whether the issuing worker currently has a prompt in
+	// flight. It is read per call, never captured at session start.
+	promptLive func() bool
 }
 
 // startACPMCPService opens the private listener through the serve deps' own
 // seam, so the service shares the worker's lifecycle. A failed setup admits
 // nothing.
-func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error)) (*acpMCPService, error) {
+func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), surfaceRevoked bool, promptLive func() bool) (*acpMCPService, error) {
 	// A Unix socket address is length-bounded, so the service's directory must
 	// be short: the ambient temp dir can be far longer than the limit.
 	dir, err := os.MkdirTemp("/tmp", "evr-")
@@ -103,7 +138,7 @@ func startACPMCPService(ctx context.Context, listen func(context.Context, string
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{})}
+	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), surfaceRevoked: surfaceRevoked, promptLive: promptLive}
 	s.server = &http.Server{Handler: http.HandlerFunc(s.answer)}
 	go func() {
 		defer close(s.finished)
@@ -113,8 +148,8 @@ func startACPMCPService(ctx context.Context, listen func(context.Context, string
 }
 
 // markCommitted records that the session binding this service belongs to has
-// committed: from then on tool calls reach the not-implemented refusal instead
-// of the binding refusal.
+// committed: from then on a tool call is no longer refused for want of a
+// binding.
 func (s *acpMCPService) markCommitted() {
 	if s != nil {
 		s.committed.Store(true)
@@ -143,11 +178,20 @@ func (s *acpMCPService) answer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "refused", http.StatusBadRequest)
 		return
 	}
-	code := acpMCPNotImplementedRefusalCode
-	if !s.committed.Load() {
-		code = acpMCPBindingRefusalCode
+	// A revoked surface policy refuses the surface tools specifically; the
+	// binding stays open for seams that are not part of this surface.
+	// Otherwise a mutating surface tool needs a live prompt to belong to, and
+	// everything left is not implemented in this cycle.
+	switch {
+	case s.surfaceRevoked && acpMCPSurfaceTool(call.Tool):
+		writeMCPRefusal(w, acpMCPBindingRefusalCode)
+	case !s.committed.Load():
+		writeMCPRefusal(w, acpMCPBindingRefusalCode)
+	case s.promptLive != nil && acpMCPMutatingTool(call.Tool) && !s.promptLive():
+		writeMCPRefusal(w, acpMCPLivePromptRefusalCode)
+	default:
+		writeMCPRefusal(w, acpMCPNotImplementedRefusalCode)
 	}
-	writeMCPRefusal(w, code)
 }
 
 func writeMCPRefusal(w http.ResponseWriter, code int64) {

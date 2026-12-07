@@ -136,6 +136,15 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 
 func (w *acpWorker) unavailableLocked() bool { return w.dead || w.child == nil || w.ctx.Err() != nil }
 
+// promptLive reports whether a prompt is in flight, so the MCP surface can
+// refuse a mutating call that has no live prompt to belong to. The service
+// reads it per call; it is never captured at session start.
+func (w *acpWorker) promptLive() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.active != nil
+}
+
 func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	status, reason := acpbridge.StatusCompleted, string(result.Reason)
 	loginRequired := errors.Is(result.Err, acpclient.ErrAuthenticationRequired)
