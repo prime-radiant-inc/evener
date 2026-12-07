@@ -71,7 +71,7 @@ func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref str
 		Subscribe:    false,
 	}, false, true)
 	if err != nil {
-		if isScheduleTargetMissingError(err) {
+		if isScheduleTargetMissingError(a.cfg, ref, err) {
 			return schedule.Target{Exists: false}, false, nil
 		}
 		return schedule.Target{}, false, err
@@ -207,7 +207,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		resp, _, err = a.startOnLiveDaemon(ctx, params)
 	}
 	if err != nil {
-		return schedule.TurnResult{}, classifyScheduleStartTurnError(err)
+		return schedule.TurnResult{}, classifyScheduleStartTurnError(a.cfg, in.Ref, err)
 	}
 
 	sessionID := strings.TrimSpace(resp.Receipt.ThreadID)
@@ -276,10 +276,10 @@ func (a *hubScheduleAdapter) resumeWithoutInputAndCheckBusy(ctx context.Context,
 		_, resumeErr = resumeTurnStartThread(ctx, a.cfg, a.sources, appwire.ThreadResumeParams{Ref: ref})
 	}
 	if resumeErr != nil {
-		if isScheduleTargetMissingError(resumeErr) {
+		if isScheduleTargetMissingError(a.cfg, ref, resumeErr) {
 			return schedule.Target{}, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, resumeErr)
 		}
-		return schedule.Target{}, classifyScheduleStartTurnError(resumeErr)
+		return schedule.Target{}, classifyScheduleStartTurnError(a.cfg, ref, resumeErr)
 	}
 	target, readErr := a.ReadTarget(ctx, ref)
 	if readErr != nil {
@@ -406,7 +406,7 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		return schedule.RunStatus{}, liveErr
 	}
 
-	if isScheduleTargetMissingError(liveErr) {
+	if isScheduleTargetMissingError(a.cfg, ref, liveErr) {
 		return schedule.RunStatus{}, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, liveErr)
 	}
 	return schedule.RunStatus{}, liveErr
@@ -432,7 +432,7 @@ func (a *hubScheduleAdapter) Interrupt(ctx context.Context, ref, instanceID, mut
 	// A stale-instance refusal proves the pinned instance was replaced (such as
 	// by thread/clear): do not re-read or interrupt the replacement session's
 	// unrelated turn.
-	if isStaleInstanceError(err) || isScheduleTargetMissingError(err) {
+	if isStaleInstanceError(err) || isScheduleTargetMissingError(a.cfg, ref, err) {
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
 	}
 	return err
@@ -490,7 +490,7 @@ func (a *hubScheduleAdapter) LookupTurn(ctx context.Context, ref, mutationID str
 		ClientMutationIDs: []string{mutationID},
 	})
 	if err != nil {
-		if isScheduleTargetMissingError(err) {
+		if isScheduleTargetMissingError(a.cfg, ref, err) {
 			return schedule.TurnResult{}, false, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
 		}
 		return schedule.TurnResult{}, false, err
@@ -544,15 +544,37 @@ func isScheduleThreadBusy(thread appwire.Thread) bool {
 	return len(ev.PendingEscalations) > 0
 }
 
-func isScheduleTargetMissingError(err error) bool {
+func isScheduleTargetMissingError(cfg hubcore.WebConfig, ref string, err error) bool {
 	if err == nil {
 		return false
 	}
-	if isTargetDeletedError(err) || isDeadSessionError(err) || errors.Is(err, appsource.ErrSourceNotFound) {
+	if isTargetDeletedError(err) || isDeadSessionError(err) {
+		return true
+	}
+	if errors.Is(err, appsource.ErrSourceNotFound) {
+		if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && isConfiguredRemoteHost(cfg, parsed.SourceID) {
+			return false
+		}
 		return true
 	}
 	if data, ok := typedWireErrorData(err); ok && data.EvenerErrorInfo == appwire.ErrorResourceNotFound {
 		return true
+	}
+	return false
+}
+
+func isConfiguredRemoteHost(cfg hubcore.WebConfig, sourceID string) bool {
+	if sourceID == "" || sourceID == appwire.LocalSourceID {
+		return false
+	}
+	if cfg.RemoteHostRegistry != nil {
+		_, ok := cfg.RemoteHostRegistry.Get(sourceID)
+		return ok
+	}
+	for _, host := range cfg.RemoteHosts {
+		if host.Name == sourceID {
+			return true
+		}
 	}
 	return false
 }
@@ -591,11 +613,11 @@ func classifyScheduleCreateError(err error) error {
 	return err
 }
 
-func classifyScheduleStartTurnError(err error) error {
+func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if isScheduleTargetMissingError(err) {
+	if isScheduleTargetMissingError(cfg, ref, err) {
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
 	}
 	wire, hasWire := wireErrorFromError(err)
