@@ -150,6 +150,10 @@ export function paneToURL(type: PaneTypeId, params: unknown): string | null {
       // Session panel panes are contextual surfaces opened beside a session;
       // they intentionally have no standalone URL.
       return null;
+    case "schedules":
+      // Schedules opens on demand through the command palette with no
+      // standalone URL route in phase 1b.
+      return null;
     default:
       return assertNever(type);
   }

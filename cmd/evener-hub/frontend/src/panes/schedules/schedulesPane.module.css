@@ -1,0 +1,80 @@
+.content {
+  composes: stack4 from "../../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
+  composes: measureColumn from "../../styles/surface.module.css";
+}
+
+.list {
+  composes: listReset from "../../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
+  composes: grouped from "../../styles/surface.module.css";
+  composes: groupedRows from "../../styles/surface.module.css";
+}
+
+.rowItem {
+  padding: var(--space-2);
+}
+
+.jobName {
+  font-weight: var(--font-weight-medium);
+}
+
+.metaLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding-top: var(--space-1);
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.metaItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+}
+
+.streak {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.streakLabel {
+  color: var(--ink-mid);
+  font-size: var(--font-size-caption);
+}
+
+.loadingBox {
+  composes: grouped from "../../styles/surface.module.css";
+  padding: var(--space-4);
+}
+
+.blankState {
+  composes: stack4 from "../../styles/surface.module.css";
+}
+
+.exampleBlock {
+  text-align: start;
+}
+
+.warningList {
+  composes: stack1 from "../../styles/surface.module.css";
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}
+
+.warningItem {
+  margin: 0;
+}

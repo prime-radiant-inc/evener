@@ -1,0 +1,144 @@
+import type { ScheduleJobView, ScheduleListResponse } from "@evener/appwire-client";
+import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { useSchedules } from "./useSchedules";
+
+function makeJob(overrides: Partial<ScheduleJobView> = {}): ScheduleJobView {
+  return {
+    id: "morning",
+    name: "Morning PR review",
+    enabled: true,
+    cron: "30 8 * * MON-FRI",
+    timezone: "America/Los_Angeles",
+    session: "sticky",
+    model: "anthropic/claude-sonnet-4-5",
+    cwd: "/home/jesse/git/repo",
+    prompt: "Review pull requests opened since the last run.",
+    grace: "6h",
+    maxRun: "45m",
+    keepRuns: 20,
+    createdBy: "file",
+    ...overrides,
+  };
+}
+
+let client: FakeClient;
+
+beforeEach(() => {
+  resetConnectionStoreForTests();
+  client = new FakeClient("ready");
+  connectionStore.getState().connect(client);
+});
+
+afterEach(() => {
+  cleanup();
+  resetConnectionStoreForTests();
+});
+
+test("issues evener/hub/schedule/list once on mount and exposes jobs, warnings, and schedulesDir", async () => {
+  const response: ScheduleListResponse = {
+    jobs: [makeJob({ id: "morning", name: "Morning review" })],
+    warnings: ["/var/lib/evener/schedules/broken.toml: invalid cron"],
+    schedulesDir: "/var/lib/evener/schedules",
+  };
+  client.on("evener/hub/schedule/list", () => response);
+
+  const { result } = renderHook(() => useSchedules());
+
+  expect(result.current.state.status).toBe("loading");
+
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(1);
+  expect(client.calls[0]?.params).toEqual({});
+  expect(result.current.state.jobs).toEqual(response.jobs);
+  expect(result.current.state.warnings).toEqual(response.warnings);
+  expect(result.current.state.schedulesDir).toBe(response.schedulesDir);
+});
+
+test("yields status error on failure and re-issues list when refresh() is called", async () => {
+  let attempt = 0;
+  const recovered: ScheduleListResponse = {
+    jobs: [makeJob({ id: "nightly", name: "Nightly check" })],
+    warnings: [],
+    schedulesDir: "/srv/evener/schedules",
+  };
+  client.on("evener/hub/schedule/list", () => {
+    attempt += 1;
+    if (attempt === 1) throw new Error("hub unavailable");
+    return recovered;
+  });
+
+  const { result } = renderHook(() => useSchedules());
+
+  await waitFor(() => expect(result.current.state.status).toBe("error"));
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(1);
+
+  act(() => {
+    result.current.refresh();
+  });
+
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+  expect(result.current.state.jobs).toEqual(recovered.jobs);
+  expect(result.current.state.schedulesDir).toBe("/srv/evener/schedules");
+});
+
+test("ignores superseded responses when refresh() settles out of order", async () => {
+  const settlements = gateSettlements(client, "evener/hub/schedule/list");
+
+  const { result } = renderHook(() => useSchedules());
+  await waitFor(() => expect(settlements).toHaveLength(1));
+
+  act(() => {
+    result.current.refresh();
+  });
+  await waitFor(() => expect(settlements).toHaveLength(2));
+
+  act(() => {
+    settlements[1]?.resolve({
+      jobs: [makeJob({ id: "newer", name: "Newer job" })],
+      warnings: [],
+      schedulesDir: "/schedules/new",
+    } satisfies ScheduleListResponse);
+  });
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+
+  act(() => {
+    settlements[0]?.resolve({
+      jobs: [makeJob({ id: "stale", name: "Stale job" })],
+      warnings: ["stale warning"],
+      schedulesDir: "/schedules/stale",
+    } satisfies ScheduleListResponse);
+  });
+  await Promise.resolve();
+
+  expect(result.current.state.jobs.map((job) => job.id)).toEqual(["newer"]);
+  expect(result.current.state.warnings).toEqual([]);
+  expect(result.current.state.schedulesDir).toBe("/schedules/new");
+});
+
+test("waits for a connecting client to become ready before issuing the initial list request", async () => {
+  const connecting = new FakeClient("connecting");
+  connecting.on("evener/hub/schedule/list", () => ({
+    jobs: [makeJob({ id: "after-ready", name: "After ready" })],
+    warnings: [],
+    schedulesDir: "/ready/schedules",
+  }));
+  connectionStore.getState().connect(connecting);
+
+  const { result } = renderHook(() => useSchedules());
+  await Promise.resolve();
+
+  expect(callsTo(connecting, "evener/hub/schedule/list")).toBe(0);
+  expect(result.current.state.status).toBe("loading");
+
+  act(() => {
+    connecting.emitReady();
+  });
+
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(callsTo(connecting, "evener/hub/schedule/list")).toBe(1);
+  expect(result.current.state.jobs.map((job) => job.id)).toEqual(["after-ready"]);
+});

@@ -1,0 +1,235 @@
+import type { ScheduleJobView, ScheduleListResponse } from "@evener/appwire-client";
+import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { paneFor } from "../../shell/paneRegistry";
+import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
+import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { openSchedules } from "./openSchedules";
+import SchedulesPane from "./SchedulesPane";
+
+function makeJob(overrides: Partial<ScheduleJobView> = {}): ScheduleJobView {
+  return {
+    id: "morning",
+    name: "Morning PR review",
+    enabled: true,
+    cron: "30 8 * * MON-FRI",
+    timezone: "America/Los_Angeles",
+    session: "sticky",
+    model: "anthropic/claude-sonnet-4-5",
+    cwd: "/home/jesse/git/repo",
+    prompt: "Review pull requests opened since the last run.",
+    grace: "6h",
+    maxRun: "45m",
+    keepRuns: 20,
+    createdBy: "file",
+    ...overrides,
+  };
+}
+
+let client: FakeClient;
+
+beforeEach(() => {
+  resetConnectionStoreForTests();
+  resetWorkspaceStoreForTests();
+  client = new FakeClient("ready");
+  connectionStore.getState().connect(client);
+});
+
+afterEach(() => {
+  cleanup();
+  resetConnectionStoreForTests();
+  resetWorkspaceStoreForTests();
+});
+
+function renderPane() {
+  return render(<SchedulesPane params={{}} paneId="pane_schedules_1" focused={true} />);
+}
+
+test("while loading, renders no job rows and no empty state", async () => {
+  const settlements = gateSettlements(client, "evener/hub/schedule/list");
+
+  renderPane();
+  await waitFor(() => expect(settlements).toHaveLength(1));
+
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+
+  act(() => {
+    settlements[0]?.resolve({ jobs: [], warnings: [], schedulesDir: "/tmp/schedules" } satisfies ScheduleListResponse);
+  });
+  await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
+});
+
+test("renders one accessible row per fixture job with schedule fields and non-mutating switches", async () => {
+  const nextIso = "2026-12-08T16:30:00Z";
+  const endedIso = "2026-12-07T16:31:12Z";
+  const jobs: ScheduleJobView[] = [
+    makeJob({
+      id: "morning-pr",
+      name: "Morning PR review",
+      enabled: true,
+      cron: "30 8 * * MON-FRI",
+      timezone: "America/Los_Angeles",
+      session: "",
+      nextOccurrences: [nextIso, "2026-12-09T16:30:00Z"],
+      activeRun: {
+        runId: "run_live_1",
+        slot: "2026-12-07T16:30:00Z",
+        status: "running",
+      },
+      lastRun: {
+        runId: "run_prev_1",
+        slot: "2026-12-06T16:30:00Z",
+        status: "succeeded",
+        endedAt: endedIso,
+      },
+    }),
+    makeJob({
+      id: "nightly-audit",
+      name: "Nightly audit",
+      enabled: false,
+      cron: "@daily",
+      timezone: "UTC",
+      session: "fresh",
+      failStreak: 5,
+      pausedBy: "fail_streak",
+      lastRun: {
+        runId: "run_prev_2",
+        slot: "2026-12-06T00:00:00Z",
+        status: "failed",
+        endedAt: endedIso,
+      },
+    }),
+    makeJob({
+      id: "pinned-check",
+      name: "Pinned session check",
+      enabled: true,
+      cron: "0 * * * *",
+      timezone: "Europe/London",
+      session: "local:01J8Z4K7Q2",
+    }),
+  ];
+  client.on("evener/hub/schedule/list", () => ({
+    jobs,
+    warnings: [],
+    schedulesDir: "/home/jesse/.local/state/evener/schedules",
+  }));
+
+  renderPane();
+
+  const morningRow = await screen.findByRole("listitem", { name: "Morning PR review" });
+  const nightlyRow = screen.getByRole("listitem", { name: "Nightly audit" });
+  const pinnedRow = screen.getByRole("listitem", { name: "Pinned session check" });
+
+  expect(within(morningRow).getByText("morning-pr")).toBeTruthy();
+  expect(within(morningRow).getByText("30 8 * * MON-FRI")).toBeTruthy();
+  expect(within(morningRow).getByText("America/Los_Angeles")).toBeTruthy();
+  expect(within(morningRow).getByText("sticky")).toBeTruthy();
+  expect(within(morningRow).getByText("running")).toBeTruthy();
+  expect(within(morningRow).getByText("succeeded")).toBeTruthy();
+  const morningTimes = Array.from(morningRow.querySelectorAll("time")).map((el) => el.getAttribute("dateTime"));
+  expect(morningTimes).toContain(new Date(nextIso).toISOString());
+  expect(morningTimes).toContain(new Date(endedIso).toISOString());
+
+  const morningSwitch = within(morningRow).getByRole("switch");
+  expect(morningSwitch.getAttribute("aria-checked")).toBe("true");
+
+  expect(within(nightlyRow).getByText("nightly-audit")).toBeTruthy();
+  expect(within(nightlyRow).getByText("@daily")).toBeTruthy();
+  expect(within(nightlyRow).getByText("UTC")).toBeTruthy();
+  expect(within(nightlyRow).getByText("fresh")).toBeTruthy();
+  expect(within(nightlyRow).getByText("failed")).toBeTruthy();
+  expect(within(nightlyRow).getByText("5")).toBeTruthy();
+  expect(within(nightlyRow).getByText(/fail_streak/)).toBeTruthy();
+  const nightlySwitch = within(nightlyRow).getByRole("switch");
+  expect(nightlySwitch.getAttribute("aria-checked")).toBe("false");
+
+  expect(within(pinnedRow).getByText("pinned-check")).toBeTruthy();
+  expect(within(pinnedRow).getByText("local:01J8Z4K7Q2")).toBeTruthy();
+
+  const user = userEvent.setup();
+  await user.click(morningSwitch);
+  expect(callsTo(client, "evener/hub/schedule/set_enabled")).toBe(0);
+});
+
+test("warns-and-keeps-row: surfaces server warning text while keeping cached job rows visible", async () => {
+  const warningText = "/home/jesse/.local/state/evener/schedules/morning.toml: cron: invalid field count";
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [makeJob({ id: "morning", name: "Morning PR review" })],
+    warnings: [warningText],
+    schedulesDir: "/home/jesse/.local/state/evener/schedules",
+  }));
+
+  renderPane();
+
+  const row = await screen.findByRole("listitem", { name: "Morning PR review" });
+  expect(row).toBeTruthy();
+  expect(screen.getByText(warningText)).toBeTruthy();
+});
+
+test("jobs empty renders empty state exposing the fixture schedulesDir and copyable example TOML", async () => {
+  const schedulesDir = "/custom/state/root/schedules";
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [],
+    warnings: [],
+    schedulesDir,
+  }));
+
+  renderPane();
+
+  const emptyState = await screen.findByTestId("empty-state");
+  expect(emptyState.getAttribute("data-reason")).toBe("empty");
+  expect(emptyState.textContent).toContain(schedulesDir);
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+
+  const code = document.querySelector("code");
+  expect(code).not.toBeNull();
+  expect(code?.textContent).toContain("cron");
+  expect(code?.textContent).toContain("timezone");
+  expect(code?.textContent).toContain("prompt");
+  expect(code?.textContent).toContain("session");
+  expect(code?.textContent).toContain("cwd");
+  expect(code?.textContent).toContain("model");
+  expect(code?.textContent).not.toMatch(/^\s*id\s*=/m);
+});
+
+test("error-retry: failed list shows retryable alert without empty state and retry re-issues list", async () => {
+  let attempt = 0;
+  client.on("evener/hub/schedule/list", () => {
+    attempt += 1;
+    if (attempt === 1) throw new Error("schedule store offline");
+    return {
+      jobs: [makeJob({ id: "recovered", name: "Recovered job" })],
+      warnings: [],
+      schedulesDir: "/tmp/schedules",
+    };
+  });
+
+  renderPane();
+
+  const alert = await screen.findByRole("alert");
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+
+  const user = userEvent.setup();
+  await user.click(within(alert).getByRole("button"));
+
+  const row = await screen.findByRole("listitem", { name: "Recovered job" });
+  expect(row).toBeTruthy();
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+});
+
+test("importing openSchedules registers the schedules pane and opens it as a singleton", () => {
+  expect(paneFor("schedules").id).toBe("schedules");
+  expect(paneFor("schedules").singleton).toBe(true);
+
+  const firstId = openSchedules();
+  const secondId = openSchedules();
+
+  expect(secondId).toBe(firstId);
+  expect(workspaceStore.getState().panes.filter((pane) => pane.type === "schedules")).toHaveLength(1);
+  expect(workspaceStore.getState().focusedPaneId).toBe(firstId);
+});

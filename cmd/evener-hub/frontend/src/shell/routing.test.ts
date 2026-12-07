@@ -142,6 +142,10 @@ test("paneToURL returns null for a doc pane (no deep link defined yet)", () => {
   expect(paneToURL("doc", { ref: "ref_abc123", path: "README.md" })).toBeNull();
 });
 
+test("paneToURL returns null for the schedules pane (opened on demand via palette)", () => {
+  expect(paneToURL("schedules", {})).toBeNull();
+});
+
 test("paneToURL encodes a ref that needs it", () => {
   expect(paneToURL("session", { ref: "local:ref with space" })).toBe("/s/local%3Aref%20with%20space");
 });
