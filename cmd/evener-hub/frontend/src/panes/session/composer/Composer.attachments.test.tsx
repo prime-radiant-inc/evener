@@ -1454,7 +1454,7 @@ test("attaching immediately before a missing reference keeps that reference adop
 // with the second reference - and persist that deletion. Only intact marked
 // occurrences are anchors; the fragment and the chip between the two
 // references are text the person must keep.
-test("removing a missing reference preserves an edited fragment and the chip after it, in one undo", async () => {
+test("removing a missing reference whole and repairing the rest, in one undo", async () => {
   const user = userEvent.setup();
   const ref = "ref_unbacked_edited_fragment";
   const text = "[image 1] /inspect [image 2]";
@@ -1476,27 +1476,26 @@ test("removing a missing reference preserves an edited fragment and the chip aft
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
   await waitFor(() => expect(submitButton().disabled).toBe(true));
 
-  // Delete just the closing bracket of the first reference.
-  const editorText = textarea().textContent ?? "";
-  const closingBracket = editorText.indexOf("]");
-  selectEditorText(textarea(), closingBracket, closingBracket + 1);
+  // The reference is an indivisible chip: selecting it and pressing Backspace
+  // removes the whole occurrence, brackets and all.
+  selectEditorText(textarea(), 0, "[image 1]".length);
   await user.keyboard("{Backspace}");
-  await waitFor(() => expect(textarea().textContent).toBe("[image 1 /inspect [image 2]"));
-  // Still refusing: the SECOND reference is intact and unbacked.
+  await waitFor(() => expect(textarea().textContent).toBe(" /inspect [image 2]"));
+  // Still refusing: the SECOND reference is unbacked.
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
 
   await user.click(screen.getByRole("button", { name: "Remove the reference" }));
 
-  // Only the intact occurrence is gone. The edited fragment and the command
-  // chip between the two references survive, and the chip is still an atom.
-  await waitFor(() => expect(textarea().textContent).toBe("[image 1 /inspect "));
+  // Only the remaining occurrence is gone. The command chip between the two
+  // references survives, and the chip is still an atom.
+  await waitFor(() => expect(textarea().textContent).toBe(" /inspect "));
   expect(within(textarea()).getAllByTestId("composer-command-chip")).toHaveLength(1);
   expect(screen.queryByTestId("composer-unbacked-image")).toBeNull();
   await waitFor(() => expect(submitButton().disabled).toBe(false));
 
   // ONE undo restores the whole repair, not each deletion separately.
   await user.keyboard("{Control>}z{/Control}");
-  await waitFor(() => expect(textarea().textContent).toBe("[image 1 /inspect [image 2]"));
+  await waitFor(() => expect(textarea().textContent).toBe(" /inspect [image 2]"));
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
 });
 
@@ -1770,7 +1769,7 @@ test("attaching a replacement over a selected missing reference preserves undo f
   expect(screen.getByRole("button", { name: "Remove replacement.png" })).toBeTruthy();
 });
 
-test("deleting and retyping the closing bracket of a missing reference restores the refusal", async () => {
+test("deleting a missing reference clears the refusal and undo restores it", async () => {
   const user = userEvent.setup();
   writeComposerDraft("ref_a", {
     text: "[image 1]",
@@ -1782,20 +1781,22 @@ test("deleting and retyping the closing bracket of a missing reference restores 
   await user.click(textarea());
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
 
-  // Delete only the closing bracket: incomplete fragment is sendable.
-  insertEditorTextAt(textarea(), 8, "", 9);
-  expect(textarea().textContent).toBe("[image 1");
+  // The reference is one indivisible chip: deleting it removes the whole
+  // occurrence, and with it the refusal.
+  selectEditorText(textarea(), 0, "[image 1]".length);
+  await user.keyboard("{Backspace}");
+  await waitFor(() => expect(textarea().textContent).toBe(""));
   expect(screen.queryByTestId("composer-unbacked-image")).toBeNull();
 
-  // Type the closing bracket back: the original missing reference is refused again.
-  selectEditorText(textarea(), 8);
-  await user.paste("]");
-  expect(textarea().textContent).toBe("[image 1]");
+  // One undo restores the reference itself - provenance and all - and with it
+  // the refusal.
+  await user.keyboard("{Control>}z{/Control}");
+  await waitFor(() => expect(textarea().textContent).toBe("[image 1]"));
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
   expect(submitButton().disabled).toBe(true);
 });
 
-test("pasting over the opening bracket of a missing reference keeps it refused and repair preserves the pasted prefix", async () => {
+test("pasting prose over a missing reference removes the refusal and keeps the prose", async () => {
   const user = userEvent.setup();
   writeComposerDraft("ref_a", {
     text: "[image 1]",
@@ -1807,15 +1808,11 @@ test("pasting over the opening bracket of a missing reference keeps it refused a
   await user.click(textarea());
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
 
-  selectEditorText(textarea(), 0, 1);
-  await user.paste("See [");
-  expect(textarea().textContent).toBe("See [image 1]");
-  expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
-  expect(submitButton().disabled).toBe(true);
-
-  fireEvent.click(within(screen.getByTestId("composer-unbacked-image")).getByRole("button"));
-  expect(textarea().textContent).toBe("See ");
+  selectEditorText(textarea(), 0, "[image 1]".length);
+  await user.paste("See ");
+  await waitFor(() => expect(textarea().textContent).toBe("See "));
   expect(screen.queryByTestId("composer-unbacked-image")).toBeNull();
+  await waitFor(() => expect(submitButton().disabled).toBe(false));
 });
 
 // The other order: the person deletes the staged ANCHOR and leaves the tile

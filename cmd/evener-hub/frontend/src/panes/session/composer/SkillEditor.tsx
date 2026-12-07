@@ -4,6 +4,7 @@ import {
   fileMentionExtendsAt,
   isFileMentionSuffixBoundary,
   isValidFileMentionBoundary,
+  markerText,
   validMarkerRanges,
 } from "@evener/appwire-client";
 import { baseKeymap, deleteSelection } from "prosemirror-commands";
@@ -21,18 +22,20 @@ import {
   atomKind,
   atomLabel,
   atomLabelLength,
+  attachmentAtomSpans,
+  attachmentKindOf,
+  attachmentNode,
+  attachmentSnapshot,
   completeSkillReferenceAt,
   documentPositionToTextOffset,
   sharedPrefixLength as documentSharedPrefixLength,
   sharedSuffixLength as documentSharedSuffixLength,
   isSkillTokenCharacter,
   parseSkillDocument,
+  recordedAttachmentSpans,
   type SkillEditorValue,
   serializeSkillDocument,
   skillSchema,
-  stagedAnchorMark,
-  stagedAnchorSpans,
-  stagedImageMark,
   textOffsetToDocumentPosition,
 } from "./skillDocument";
 import styles from "./skilleditor.module.css";
@@ -55,10 +58,10 @@ export interface SkillEditorHandle {
   insertFile(start: number, end: number, name: string): boolean;
   /** Replaces UTF-16 range [start, end) with plain text in one undoable step. */
   replaceTextRange(start: number, end: number, text: string, caretOffset?: number): boolean;
-  /** Deletes every occurrence the document marks as an adopted anchor - or
+  /** Deletes every attachment atom the document holds without bytes for - or
    * only those naming `markers` - in ONE transaction, and reports how many
-   * occurrences it removed. The marks are the exact occurrences, so an
-   * identical literal beside one of them is untouched. */
+   * occurrences it removed. A typed literal beside one is a plain text node
+   * and is never touched. */
   removeStagedAnchors(markers?: readonly number[]): number;
 }
 
@@ -106,13 +109,26 @@ function deleteAtom(direction: -1 | 1): Command {
 /** Each atom's UTF-16 offset in the serialized text, with its doc position. */
 function skillAtomOffsets(
   doc: ProseMirrorNode,
-): { offset: number; pos: number; name: string; kind: "skill" | "command" | "file"; length: number }[] {
-  const atoms: { offset: number; pos: number; name: string; kind: "skill" | "command" | "file"; length: number }[] = [];
+): { offset: number; pos: number; name: string; kind: "skill" | "command" | "file" | "attachment"; length: number }[] {
+  const atoms: {
+    offset: number;
+    pos: number;
+    name: string;
+    kind: "skill" | "command" | "file" | "attachment";
+    length: number;
+  }[] = [];
   let offset = 0;
   doc.forEach((node, pos) => {
     if (node.isText) offset += node.nodeSize;
     else {
-      atoms.push({ offset, pos, name: node.attrs.name, kind: atomKind(node), length: atomLabelLength(node) });
+      const kind = node.type.name === "attachment" ? "attachment" : atomKind(node);
+      atoms.push({
+        offset,
+        pos,
+        name: kind === "attachment" ? String(node.attrs.marker) : node.attrs.name,
+        kind,
+        length: atomLabelLength(node),
+      });
       offset += atomLabelLength(node);
     }
   });
@@ -150,8 +166,16 @@ const skillIntegrity = new Plugin({
       if (old.kind === "file") survivors.set(survivorMapping.map(old.pos, 1), { offset: old.offset, name: old.name });
     }
     const suffixBlockedFiles = new Set<number>();
-    const broken: Array<{ pos: number; offset: number; kind: "skill" | "command" | "file"; name: string }> = [];
+    const broken: Array<{
+      pos: number;
+      offset: number;
+      kind: "skill" | "command" | "file" | "attachment";
+      name: string;
+    }> = [];
     for (const atom of skillAtomOffsets(newState.doc)) {
+      // An attachment atom is indivisible and never a mention: text typed
+      // against it lands beside it, so nothing can join its label.
+      if (atom.kind === "attachment") continue;
       if (atom.kind !== "file") {
         if (completeSkillReferenceAt(text, atom.offset, [atom.name]) !== atom.name) broken.push(atom);
         continue;
@@ -225,9 +249,12 @@ const skillIntegrity = new Plugin({
   },
 });
 
-/** Whether a serialized offset falls strictly inside an atom's own label. */
-function atomInteriorAt(doc: ProseMirrorNode, offset: number): boolean {
-  return skillAtomOffsets(doc).some((atom) => offset > atom.offset && offset < atom.offset + atom.length);
+/** The kind of the atom whose label interior contains `offset`, if any. */
+function interiorAtomKindAt(
+  atoms: ReturnType<typeof skillAtomOffsets>,
+  offset: number,
+): "skill" | "command" | "file" | "attachment" | undefined {
+  return atoms.find((atom) => offset > atom.offset && offset < atom.offset + atom.length)?.kind;
 }
 
 /** Marks a transaction that applies the controlled value rather than an edit. */
@@ -268,6 +295,13 @@ function createState(value: SkillEditorValue): EditorState {
 }
 
 function updateDetails(dom: HTMLElement, name: string, props: SkillEditorProps) {
+  // An attachment chip's readable label is its display name ("Image 1"),
+  // which the caller supplies; its DOM text stays the wire literal.
+  if (dom.dataset.attachmentMarker !== undefined) {
+    dom.title = name;
+    dom.setAttribute("aria-label", name);
+    return;
+  }
   // A file chip's label is its own human-readable mention text, so the label
   // doubles as its description; skills and commands append their details.
   if (dom.dataset.fileName !== undefined) {
@@ -290,17 +324,54 @@ function uriListText(uriList: string): string {
     .join(" ");
 }
 
-function createAtomView(node: ProseMirrorNode, kind: "skill" | "command" | "file", props: SkillEditorProps) {
+/** The chip's readable label: "Image 1", "File 2". */
+function attachmentDisplayLabel(node: ProseMirrorNode): string {
+  return `${attachmentKindOf(node) === "file" ? "File" : "Image"} ${Number(node.attrs.marker)}`;
+}
+
+function attachmentPunctSpan(character: string): HTMLElement {
+  const span = document.createElement("span");
+  span.dataset.attachmentPunct = "";
+  if (styles.attachmentPunct) span.className = styles.attachmentPunct;
+  span.textContent = character;
+  return span;
+}
+
+/** The chip's visible text: the literal's brackets are hidden and the rest
+ * capitalizes, so the chip reads "Image 1" while its DOM text stays the wire
+ * literal that copy and serialization report. */
+function appendAttachmentChipLabel(dom: HTMLElement, node: ProseMirrorNode): void {
+  const literal = atomLabel(node);
+  dom.appendChild(attachmentPunctSpan(literal.slice(0, 1)));
+  const label = document.createElement("span");
+  label.dataset.attachmentLabel = "";
+  if (styles.attachmentLabel) label.className = styles.attachmentLabel;
+  label.textContent = literal.slice(1, -1);
+  dom.appendChild(label);
+  dom.appendChild(attachmentPunctSpan(literal.slice(-1)));
+}
+
+function createAtomView(
+  node: ProseMirrorNode,
+  kind: "skill" | "command" | "file" | "attachment",
+  props: SkillEditorProps,
+) {
   const dom = document.createElement("span");
   const chipClass = styles.skill ?? "";
   dom.className = kind === "file" && styles.file ? `${chipClass} ${styles.file}` : chipClass;
-  if (kind === "file") dom.dataset.fileName = node.attrs.name;
-  else dom.dataset[kind === "skill" ? "skillName" : "commandName"] = node.attrs.name;
+  if (kind === "attachment") {
+    dom.dataset.attachmentMarker = String(node.attrs.marker);
+    dom.dataset.attachmentKind = attachmentKindOf(node);
+    appendAttachmentChipLabel(dom, node);
+  } else {
+    if (kind === "file") dom.dataset.fileName = node.attrs.name;
+    else dom.dataset[kind === "skill" ? "skillName" : "commandName"] = node.attrs.name;
+    dom.textContent = atomLabel(node);
+  }
   dom.dataset.testid = `composer-${kind}-chip`;
   dom.setAttribute("contenteditable", "false");
   dom.setAttribute("role", "note");
-  dom.textContent = atomLabel(node);
-  updateDetails(dom, node.attrs.name, props);
+  updateDetails(dom, kind === "attachment" ? attachmentDisplayLabel(node) : node.attrs.name, props);
   return { dom };
 }
 
@@ -318,27 +389,56 @@ function sameAdoption(
   );
 }
 
-/** Applies both `stagedAnchor` and `stagedImage` marks in place on `tr` without
- * rebuilding the document, so earlier prose edits stay in ProseMirror's undo
- * history when an attachment replaces a selected missing reference. */
-function syncImageMarks(tr: EditorState["tr"], value: SkillEditorValue): void {
-  const text = serializeSkillDocument(tr.doc).text;
-  if (tr.doc.rangeHasMark(0, tr.doc.content.size, skillSchema.marks.stagedAnchor)) {
-    tr.removeMark(0, tr.doc.content.size, skillSchema.marks.stagedAnchor);
+/** Reconciles the document's attachment atoms with the records the value
+ * carries, in place, without rebuilding unrelated prose, so external writes
+ * (an attachment staging, a strip, a recovery patch) keep ProseMirror's undo
+ * history and the person's caret. */
+function syncAttachmentAtoms(tr: EditorState["tr"], value: SkillEditorValue): void {
+  const { text, spans } = attachmentSnapshot(tr.doc);
+  // The records the value claims, keyed by span; a span both records name
+  // belongs to the one that backs it, so the staged claim wins.
+  const wanted = new Map(
+    recordedAttachmentSpans(
+      adoptedMarkerRanges(text, value.adoptedImageMarkers, value.adoptedImageRanges),
+      validMarkerRanges(text, value.stagedImageRanges),
+    ).map((range) => [`${range.start}:${range.end}`, range] as const),
+  );
+  const existing = new Map(spans.map((span) => [`${span.start}:${span.end}`, span] as const));
+  // One operation per span, all computed against the doc as it stands now:
+  // the spans are disjoint and the operations run back to front, so a later
+  // one never moves a position an earlier one still uses.
+  const operations: { end: number; apply: () => void }[] = [];
+  for (const [key, range] of wanted) {
+    const span = existing.get(key);
+    if (span === undefined) {
+      const from = textOffsetToDocumentPosition(tr.doc, range.start, 1);
+      const to = textOffsetToDocumentPosition(tr.doc, range.end, -1);
+      operations.push({ end: range.end, apply: () => tr.replaceWith(from, to, attachmentNode(range, range.staged)) });
+    } else if (
+      span.marker !== range.marker ||
+      (span.kind === "file") !== (range.kind === "file") ||
+      span.staged !== range.staged
+    ) {
+      operations.push({
+        end: span.end,
+        apply: () => tr.replaceWith(span.pos, span.pos + 1, attachmentNode(range, range.staged)),
+      });
+    }
   }
-  if (tr.doc.rangeHasMark(0, tr.doc.content.size, skillSchema.marks.stagedImage)) {
-    tr.removeMark(0, tr.doc.content.size, skillSchema.marks.stagedImage);
+  for (const [key, span] of existing) {
+    if (wanted.has(key)) continue;
+    // A record the value retired leaves its occurrence as prose: provenance
+    // leaves, the words stay. An occurrence whose text is gone never reaches
+    // this loop - every call site builds its transaction so the document's
+    // serialized text equals the value's, and the patch that made them equal
+    // is what deleted the atom - so retiring always keeps the literal.
+    const literal = markerText(span.marker, span.kind === "file" ? "file" : "image");
+    operations.push({
+      end: span.end,
+      apply: () => tr.replaceWith(span.pos, span.pos + 1, skillSchema.text(literal)),
+    });
   }
-  for (const range of adoptedMarkerRanges(text, value.adoptedImageMarkers, value.adoptedImageRanges)) {
-    const from = textOffsetToDocumentPosition(tr.doc, range.start, 1);
-    const to = textOffsetToDocumentPosition(tr.doc, range.end, -1);
-    if (from < to) tr.addMark(from, to, stagedAnchorMark(range.marker, range.kind));
-  }
-  for (const range of validMarkerRanges(text, value.stagedImageRanges)) {
-    const from = textOffsetToDocumentPosition(tr.doc, range.start, 1);
-    const to = textOffsetToDocumentPosition(tr.doc, range.end, -1);
-    if (from < to) tr.addMark(from, to, stagedImageMark(range.marker, range.kind));
-  }
+  for (const operation of operations.sort((left, right) => right.end - left.end)) operation.apply();
 }
 
 function sameEditorValue(a: SkillEditorValue, b: SkillEditorValue): boolean {
@@ -394,18 +494,14 @@ function insertAtom(
   return true;
 }
 
-/** Every document range covered by a marked run that still spells one whole
- * marker literal, narrowed to the numbers `markers` names (all of them when
- * the list is absent). The exact-literal test is stagedAnchorSpans', the same
- * one serialization applies - a marked fragment the person edited ("[image 1"
- * after deleting one bracket) is not an anchor there, so it is not one here
- * either, and the repair leaves it and everything between it and the next
- * anchor exactly where they are. */
-function stagedAnchorDocRanges(doc: ProseMirrorNode, markers?: readonly number[]): { from: number; to: number }[] {
+/** The document positions of adopted attachment atoms - the occurrences
+ * whose bytes this composer does not hold - narrowed to the numbers `markers`
+ * names (all of them when the list is absent). */
+function adoptedAttachmentPositions(doc: ProseMirrorNode, markers?: readonly number[]): { from: number; to: number }[] {
   const wanted = markers === undefined ? undefined : new Set(markers);
-  return stagedAnchorSpans(doc)
-    .filter((span) => wanted === undefined || wanted.has(span.marker))
-    .map((span) => ({ from: span.from, to: span.to }));
+  return attachmentAtomSpans(doc)
+    .filter((span) => !span.staged && (wanted === undefined || wanted.has(span.marker)))
+    .map((span) => ({ from: span.pos, to: span.pos + 1 }));
 }
 
 /** A controlled value boundary around a persistent real ProseMirror editor. */
@@ -466,14 +562,11 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       removeStagedAnchors: (markers) => {
         const view = viewRef.current;
         if (!view || view.composing) return 0;
-        const ranges = stagedAnchorDocRanges(view.state.doc, markers);
+        const ranges = adoptedAttachmentPositions(view.state.doc, markers);
         if (ranges.length === 0) return 0;
-        // ONE transaction. Every range is a marked literal, and an unmarked
-        // node is never touched - so a literal "[image 1]" beside an adopted
-        // "[image 1]" survives a repair that removes the adopted one. Back to
-        // front, so an earlier deletion never moves a later position; the
-        // atoms BETWEEN the ranges are outside every replaced span and keep
-        // their identity, which is what a text-splice repair could not do.
+        // ONE transaction. Every position is an adopted atom, and a typed
+        // literal beside one is never touched. Back to front, so an earlier
+        // deletion never moves a later position.
         const tr = closeHistory(view.state.tr);
         for (const range of ranges.reverse()) tr.delete(range.from, range.to);
         view.dispatch(tr);
@@ -519,6 +612,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
           skill: (node) => createAtomView(node, "skill", latest.current),
           command: (node) => createAtomView(node, "command", latest.current),
           file: (node) => createAtomView(node, "file", latest.current),
+          attachment: (node) => createAtomView(node, "attachment", latest.current),
         },
         // Never parse clipboard HTML, even if it contains our data attributes.
         // iOS "Copy Link" clipboards carry an empty text/plain with the URL in
@@ -572,24 +666,53 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
     if (!echo) {
       const prefix = sharedPrefixLength(current.text, props.value.text);
       const end = current.text.length - sharedSuffixLength(current.text, props.value.text, prefix);
-      // A boundary strictly inside an atom cannot be mapped to a position that
-      // replaces that atom, and the value as a whole is authoritative whenever
-      // the caller marked it a restore or it replaces everything - a goal
-      // command, a cleared submission. Both cases rebuild from the value; only
-      // a partial, unmarked change is a patch, and what it inserts is plain
-      // text: a spliced command or quote that happens to spell a selected name
-      // must not become an activation the user never chose.
-      const splitsAtom = atomInteriorAt(view.state.doc, prefix) || atomInteriorAt(view.state.doc, end);
-      if (authoritative || splitsAtom || (prefix === 0 && end === current.text.length)) {
+      // One offsets walk serves both boundary probes below.
+      const atoms = skillAtomOffsets(view.state.doc);
+      const prefixAtom = interiorAtomKindAt(atoms, prefix);
+      const endAtom = interiorAtomKindAt(atoms, end);
+      // A boundary strictly inside an atom cannot be mapped to a surgical
+      // position. A skill, command, or file atom needs the authoritative
+      // rebuild its mention identity comes from - so does a restore or a
+      // whole-document change - and what a plain patch inserts is text, so a
+      // spliced command that happens to spell a selected name must not become
+      // an activation the user never chose. An attachment atom instead has
+      // its patch extend to the atom's whole span: the attachment sync
+      // re-derives the atom from the value's records, and keeping the edit
+      // surgical preserves undo history, because a whole-document replace
+      // maps interior positions to collapsed ones and every earlier undo
+      // event would invert to a no-op through it.
+      const splitsIdentityAtom =
+        (prefixAtom !== undefined && prefixAtom !== "attachment") ||
+        (endAtom !== undefined && endAtom !== "attachment");
+      if (authoritative || splitsIdentityAtom || (prefix === 0 && end === current.text.length)) {
         const replacement = parseSkillDocument(props.value);
         if (!replacement.eq(view.state.doc))
           apply(view.state.tr.replaceWith(0, view.state.doc.content.size, replacement.content));
       } else {
-        const from = textOffsetToDocumentPosition(view.state.doc, prefix, 1);
-        const to = textOffsetToDocumentPosition(view.state.doc, end, -1);
-        const inserted = props.value.text.slice(prefix, props.value.text.length - (current.text.length - end));
-        const tr = view.state.tr.replaceWith(from, to, inserted ? skillSchema.text(inserted) : Fragment.empty);
-        syncImageMarks(tr, props.value);
+        // A boundary strictly inside an attachment atom widens the patch to
+        // that atom's whole span, union the changed region: the value must
+        // apply whole - or the settled echo would silently revert the part
+        // outside the chip - and the attachment sync below re-derives every
+        // atom the widening displaces. The widened positions still map
+        // surgically, never through a whole-document rebuild that would
+        // collapse interior positions and erase undo history.
+        let from = prefix;
+        let to = end;
+        if (prefixAtom === "attachment" || endAtom === "attachment") {
+          const split = atoms.filter(
+            (atom) =>
+              atom.kind === "attachment" &&
+              ((prefixAtom === "attachment" && prefix > atom.offset && prefix < atom.offset + atom.length) ||
+                (endAtom === "attachment" && end > atom.offset && end < atom.offset + atom.length)),
+          );
+          from = Math.min(prefix, ...split.map((atom) => atom.offset));
+          to = Math.max(end, ...split.map((atom) => atom.offset + atom.length));
+        }
+        const fromPos = textOffsetToDocumentPosition(view.state.doc, from, 1);
+        const toPos = textOffsetToDocumentPosition(view.state.doc, to, -1);
+        const inserted = props.value.text.slice(from, props.value.text.length - (current.text.length - to));
+        const tr = view.state.tr.replaceWith(fromPos, toPos, inserted ? skillSchema.text(inserted) : Fragment.empty);
+        syncAttachmentAtoms(tr, props.value);
         apply(tr);
       }
       // The applied value is not the last word: the integrity plugin separates
@@ -603,7 +726,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       }
     } else if (!sameImageRanges(current.stagedImageRanges ?? [], props.value.stagedImageRanges ?? [])) {
       const tr = view.state.tr;
-      syncImageMarks(tr, props.value);
+      syncAttachmentAtoms(tr, props.value);
       if (tr.docChanged) apply(tr);
     }
     view.setProps({
