@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -10,91 +11,177 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 )
 
-// longRunningJobReminderInterval is both the age at which a shell job counts as
-// long-running and the cadence at which its owner is reminded about it. Shell
-// jobs have no default deadline, so this reminder is what keeps a forgotten job
-// from running unnoticed.
-const longRunningJobReminderInterval = 30 * time.Minute
+// longRunningJobSilenceInterval is the output-silence window that triggers a
+// reminder for a background shell job, aligned 5 minutes inside a 1-hour KV
+// cache window so both wakes in a silent stretch hit a warm 1-hour cache.
+const longRunningJobSilenceInterval = 55 * time.Minute
+
+// longRunningJobMaxRemindersPerStretch bounds how many automatic silence
+// reminders fire for a single job during one continuous silent stretch
+// (55m, then +55m, then stop until new output arrives or the job exits).
+const longRunningJobMaxRemindersPerStretch = 2
 
 const longRunningJobCommandMaxChars = 120
 
 // longRunningJobsReason tags the reminder notification.
 const longRunningJobsReason = "long_running_jobs"
 
-// armLongRunningReminder starts the owner's reminder cadence if it is not
-// already running. Callers arm it when a shell job becomes a background job
-// (an explicit background start or a promotion), so a job still inside its
-// foreground window, which cannot be long-running, holds no timer. The cadence
-// ends itself when no shell job remains running, so a session without shell
-// jobs holds no timer.
+// silentReminderSnapshot holds one live shell job's cloned record and final-cap
+// state at a reminder tick so replacing an undelivered reminder in
+// pendingJobNotifs can preserve still-silent jobs without taking jm.mu.
+type silentReminderSnapshot struct {
+	rec   *jobstore.JobRecord
+	final bool
+}
+
+type longRunningReminderState struct {
+	at          time.Time
+	listed      map[string]silentReminderSnapshot
+	stillSilent map[string]silentReminderSnapshot
+}
+
+func longRunningJobLastOutput(rec *jobstore.JobRecord) time.Time {
+	if rec.LastActivity != nil {
+		return *rec.LastActivity
+	}
+	return rec.StartedAt
+}
+
+// longRunningJobNextDue returns the instant run next earns a silence reminder,
+// or false when run is not an eligible live shell job or has already hit
+// longRunningJobMaxRemindersPerStretch for its current silent stretch.
+// Callers must hold jm.mu.
+func longRunningJobNextDue(run *runningJob) (time.Time, bool) {
+	if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || run.terminal != nil {
+		return time.Time{}, false
+	}
+	if run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
+		return time.Time{}, false
+	}
+	if run.silentRemindersSent == 0 {
+		return longRunningJobLastOutput(run.rec).Add(longRunningJobSilenceInterval), true
+	}
+	return run.lastSilentReminderAt.Add(longRunningJobSilenceInterval), true
+}
+
+// armLongRunningReminder reconciles the owner's silence-reminder timer when a
+// shell job becomes a background job (explicit background start or promotion),
+// so a job still inside its foreground window holds no timer.
 func (jm *jobManager) armLongRunningReminder() {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	if jm.longRunningTimer != nil || jm.closing {
-		return
-	}
-	jm.longRunningTimer = jm.reminderClock.AfterFunc(longRunningJobReminderInterval, jm.fireLongRunningReminder)
+	jm.reconcileLongRunningTimerLocked(jm.now())
 }
 
-// stopLongRunningReminderLocked ends the cadence. The caller holds jm.mu.
+// reconcileLongRunningTimerLocked schedules jm.longRunningTimer for the
+// earliest upcoming silence deadline across live shell jobs, pulling an
+// existing timer forward if needed and clearing it once no job remains
+// eligible. Callers must hold jm.mu.
+func (jm *jobManager) reconcileLongRunningTimerLocked(now time.Time) {
+	if jm.closing {
+		jm.stopLongRunningReminderLocked()
+		return
+	}
+	var earliest time.Time
+	for _, run := range jm.running {
+		due, ok := longRunningJobNextDue(run)
+		if !ok {
+			continue
+		}
+		if earliest.IsZero() || due.Before(earliest) {
+			earliest = due
+		}
+	}
+	if earliest.IsZero() {
+		jm.stopLongRunningReminderLocked()
+		return
+	}
+	if jm.longRunningTimer != nil && !earliest.Before(jm.longRunningTimerAt) {
+		return
+	}
+	if jm.longRunningTimer != nil {
+		if !jm.longRunningTimer.Stop() {
+			// The current timer's callback has already started and is waiting
+			// on jm.mu; let it acquire the lock and reconcile from live state.
+			return
+		}
+		jm.longRunningTimer = nil
+		jm.longRunningTimerAt = time.Time{}
+	}
+	delay := max(earliest.Sub(now), 0)
+	jm.longRunningTimerAt = earliest
+	jm.longRunningTimer = jm.reminderClock.AfterFunc(delay, jm.fireLongRunningReminder)
+}
+
+// stopLongRunningReminderLocked ends the silence-reminder timer. The caller
+// holds jm.mu.
 func (jm *jobManager) stopLongRunningReminderLocked() {
 	if jm.longRunningTimer != nil {
 		jm.longRunningTimer.Stop()
 		jm.longRunningTimer = nil
 	}
+	jm.longRunningTimerAt = time.Time{}
 }
 
 // fireLongRunningReminder sends the owner ONE notification listing every shell
-// job that has run for at least the reminder interval, on the same rail a job
-// completion uses, so an idle session is woken and an active turn receives it
-// with its next model request. The cadence is fixed: no backoff, no cap.
+// job whose silence deadline has arrived, on the same rail a job completion
+// uses, so an idle session is woken and an active turn receives it with its
+// next model request. Active jobs that keep producing output are skipped and
+// push the timer forward lazily with zero wake-ups.
 func (jm *jobManager) fireLongRunningReminder() {
 	jm.mu.Lock()
-	if jm.closing || jm.longRunningTimer == nil {
+	if jm.closing {
 		jm.mu.Unlock()
 		return
 	}
 	now := jm.now()
 	var due []*jobstore.JobRecord
-	shells := 0
+	var finalJobIDs []string
+	var stillSilent map[string]silentReminderSnapshot
 	for _, run := range jm.running {
 		if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || run.terminal != nil {
 			continue
 		}
-		shells++
-		if now.Sub(run.rec.StartedAt) >= longRunningJobReminderInterval {
-			rec := *run.rec
-			due = append(due, &rec)
+		nextDue, ok := longRunningJobNextDue(run)
+		if !ok || now.Before(nextDue) {
+			if run.silentRemindersSent > 0 {
+				if stillSilent == nil {
+					stillSilent = make(map[string]silentReminderSnapshot)
+				}
+				stillSilent[run.rec.JobID] = silentReminderSnapshot{
+					rec:   run.rec.Clone(),
+					final: run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch,
+				}
+			}
+			continue
+		}
+		run.silentRemindersSent++
+		run.lastSilentReminderAt = now
+		due = append(due, run.rec.Clone())
+		if run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
+			finalJobIDs = append(finalJobIDs, run.rec.JobID)
 		}
 	}
-	if shells == 0 {
-		jm.longRunningTimer = nil
-	} else {
-		jm.longRunningTimer = jm.reminderClock.AfterFunc(longRunningJobReminderInterval, jm.fireLongRunningReminder)
-	}
+	jm.stopLongRunningReminderLocked()
+	jm.reconcileLongRunningTimerLocked(now)
 	jm.mu.Unlock()
 
 	if len(due) == 0 {
 		return
 	}
-	jm.enqueueNotifications([]jobNotification{longRunningJobsNotification(due, now, jobstore.NewWatchSendDeliveryID())})
+	sort.Strings(finalJobIDs)
+	n := longRunningJobsNotification(due, finalJobIDs, now, jobstore.NewWatchSendDeliveryID())
+	n.longRunningReminder.stillSilent = stillSilent
+	jm.enqueueNotifications([]jobNotification{n})
 }
 
-// longRunningJobsNotification builds the reminder for one cadence fire.
-// deliveryID is that fire's own identity and rides the notice's lineage, so
-// deferredWatchAttentionID derives this fire's durable attention identity from
-// it: every fire says the same thing about the same jobs, so without a
-// per-fire identity two fires would derive one durable attention identity and
-// the second would be dropped as a replay of the first.
-//
-// It must be a per-fire value, not a position in a cadence this manager
-// counted: a restored manager starts counting again, and the pre-restore
-// reminder's durable row still names the old position, so a restarted count
-// would reuse that identity for different content and the append would refuse
-// it as conflicting. A delivery ID minted per fire is unique across restarts,
-// and a retry of the SAME notice keeps the ID it was built with, so the retry
-// still deduplicates against its own row.
-func longRunningJobsNotification(jobs []*jobstore.JobRecord, now time.Time, deliveryID string) jobNotification {
+// longRunningJobsNotification builds the reminder for one silence-reminder
+// fire. deliveryID is that fire's own identity and rides the notice's lineage,
+// so deferredWatchAttentionID derives this fire's durable attention identity
+// from it: two fires for the same job derive distinct durable attention
+// identities, while a retry of the SAME notice keeps the ID it was built with
+// and deduplicates against its own row.
+func longRunningJobsNotification(jobs []*jobstore.JobRecord, finalJobIDs []string, now time.Time, deliveryID string) jobNotification {
 	sort.Slice(jobs, func(i, j int) bool {
 		if !jobs[i].StartedAt.Equal(jobs[j].StartedAt) {
 			return jobs[i].StartedAt.Before(jobs[j].StartedAt)
@@ -102,23 +189,121 @@ func longRunningJobsNotification(jobs []*jobstore.JobRecord, now time.Time, deli
 		return jobs[i].JobID < jobs[j].JobID
 	})
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d shell job(s) have been running for over %d minutes and are still running. If one is unexpected, stop it with job_stop.", len(jobs), int(longRunningJobReminderInterval.Minutes()))
+	fmt.Fprintf(&b, "%d shell job(s) have had no output for over %d minutes and are still running. If one is stuck or unexpected, stop it with job_stop.", len(jobs), int(longRunningJobSilenceInterval.Minutes()))
 	for _, rec := range jobs {
-		lastOutput := rec.StartedAt
-		if rec.LastActivity != nil {
-			lastOutput = *rec.LastActivity
-		}
+		lastOutput := longRunningJobLastOutput(rec)
 		command := limitWatchText(strings.Join(strings.Fields(rec.Command), " "), longRunningJobCommandMaxChars)
 		fmt.Fprintf(&b, "\n- %s: running %dm, last output %dm ago: %s", rec.JobID, int(now.Sub(rec.StartedAt).Minutes()), int(now.Sub(lastOutput).Minutes()), command)
+	}
+	finalSet := make(map[string]bool, len(finalJobIDs))
+	for _, id := range finalJobIDs {
+		finalSet[id] = true
+	}
+	listed := make(map[string]silentReminderSnapshot, len(jobs))
+	for _, rec := range jobs {
+		listed[rec.JobID] = silentReminderSnapshot{
+			rec:   rec,
+			final: finalSet[rec.JobID],
+		}
 	}
 	n := watchNotification("", longRunningJobsReason)
 	n.Note = b.String()
 	n.Provenance = provenance.WithMessage(n.Provenance, "", deliveryID)
+	n.finalSilenceReminderJobs = finalJobIDs
+	n.longRunningReminder = &longRunningReminderState{
+		at:     now,
+		listed: listed,
+	}
 	return n
+}
+
+// mergeLongRunningJobsReminder folds an undelivered reminder prev into a newer
+// reminder next, carrying forward any job from prev that is still running in
+// the same silent stretch (using next's live stillSilent snapshot) while
+// dropping jobs that finished or emitted output.
+func mergeLongRunningJobsReminder(prev, next jobNotification) jobNotification {
+	if prev.longRunningReminder == nil || next.longRunningReminder == nil {
+		return next
+	}
+	merged := make(map[string]silentReminderSnapshot, len(next.longRunningReminder.listed)+len(prev.longRunningReminder.listed))
+	maps.Copy(merged, next.longRunningReminder.listed)
+	for id := range prev.longRunningReminder.listed {
+		if _, already := merged[id]; already {
+			continue
+		}
+		if live, ok := next.longRunningReminder.stillSilent[id]; ok {
+			merged[id] = live
+		}
+	}
+	if len(merged) == len(next.longRunningReminder.listed) {
+		return next
+	}
+	jobs := make([]*jobstore.JobRecord, 0, len(merged))
+	var finalJobIDs []string
+	for _, snap := range merged {
+		jobs = append(jobs, snap.rec)
+		if snap.final {
+			finalJobIDs = append(finalJobIDs, snap.rec.JobID)
+		}
+	}
+	sort.Strings(finalJobIDs)
+	out := longRunningJobsNotification(jobs, finalJobIDs, next.longRunningReminder.at, "")
+	out.Provenance = next.Provenance
+	out.longRunningReminder.stillSilent = next.longRunningReminder.stillSilent
+	return out
+}
+
+// refreshLongRunningReminder re-validates a queued long_running_jobs reminder
+// against live shell state at delivery time (with pendingJobNotifsMu released),
+// dropping jobs that exited or emitted new output since the reminder fired.
+func (s *Session) refreshLongRunningReminder(n jobNotification) (jobNotification, bool) {
+	jm := s.jobManager
+	if jm == nil || n.longRunningReminder == nil {
+		return n, true
+	}
+	jm.mu.Lock()
+	now := jm.now()
+	var jobs []*jobstore.JobRecord
+	var finalJobIDs []string
+	for id, snap := range n.longRunningReminder.listed {
+		run := jm.running[id]
+		if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || run.terminal != nil || run.silentRemindersSent == 0 {
+			continue
+		}
+		if !longRunningJobLastOutput(run.rec).Equal(longRunningJobLastOutput(snap.rec)) {
+			continue
+		}
+		jobs = append(jobs, run.rec.Clone())
+		if run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
+			finalJobIDs = append(finalJobIDs, id)
+		}
+	}
+	jm.mu.Unlock()
+	if len(jobs) == 0 {
+		return jobNotification{}, false
+	}
+	if len(jobs) == len(n.longRunningReminder.listed) && len(finalJobIDs) == len(n.finalSilenceReminderJobs) {
+		return n, true
+	}
+	sort.Strings(finalJobIDs)
+	out := longRunningJobsNotification(jobs, finalJobIDs, now, "")
+	out.Provenance = n.Provenance
+	return out, true
 }
 
 // isLongRunningJobsReminder reports whether n is the reminder built by
 // longRunningJobsNotification. Its identity on the wire is the reason attr.
 func (n jobNotification) isLongRunningJobsReminder() bool {
 	return n.isWatch() && n.JobID == "" && n.WatchID == "" && n.Reason == longRunningJobsReason
+}
+
+// longRunningJobsFinalNotice renders the trailing system notification appended
+// when one or more listed jobs just reached longRunningJobMaxRemindersPerStretch
+// for their current silent stretch.
+func longRunningJobsFinalNotice(jobIDs []string, canWatch bool) string {
+	suffix := "."
+	if canWatch {
+		suffix = "; set a watch with job_watch if you want another check-in."
+	}
+	return systemNotificationf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically%s", strings.Join(jobIDs, ", "), suffix)
 }
