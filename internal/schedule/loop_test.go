@@ -1780,44 +1780,8 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatalf("RunNow err = %v, want transportErr", err)
 		}
 		mJS := loadJobState(t, mStore, "manual-retry")
-		if mJS.ActiveRun == nil || !mJS.ActiveRun.Manual || mJS.ActiveRun.Status != StatusClaimed {
-			t.Fatalf("after uncertain RunNow error: active_run = %+v, want manual claimed", mJS.ActiveRun)
-		}
-
-		// Target busy during next tick: manual run must stay claimed, never pending.
-		mFake.setBusy("local:target-m", true)
-		mFake.advance(time.Minute)
-		if err := mLoop.Tick(context.Background()); err != nil {
-			t.Fatalf("tick while busy: %v", err)
-		}
-		mJS = loadJobState(t, mStore, "manual-retry")
-		if mJS.ActiveRun == nil || mJS.ActiveRun.Status != StatusClaimed {
-			t.Fatalf("manual run became %+v when target busy, want claimed (never pending)", mJS.ActiveRun)
-		}
-
-		// Target reports free on read, then StartTurn returns ErrTargetBusy: still claimed with attempt=2.
-		mFake.setBusy("local:target-m", false)
-		mFake.onStart = func(in TurnInput) (TurnResult, error, bool) {
-			return TurnResult{}, ErrTargetBusy, true
-		}
-		mFake.advance(time.Minute)
-		if err := mLoop.Tick(context.Background()); err != nil {
-			t.Fatalf("tick on ErrTargetBusy: %v", err)
-		}
-		mJS = loadJobState(t, mStore, "manual-retry")
-		if mJS.ActiveRun == nil || mJS.ActiveRun.Status != StatusClaimed || mJS.ActiveRun.Attempt != 2 {
-			t.Fatalf("manual run after ErrTargetBusy = %+v, want claimed attempt=2", mJS.ActiveRun)
-		}
-
-		// Next tick succeeds -> running.
-		mFake.onStart = nil
-		mFake.advance(time.Minute)
-		if err := mLoop.Tick(context.Background()); err != nil {
-			t.Fatalf("tick recovery: %v", err)
-		}
-		mJS = loadJobState(t, mStore, "manual-retry")
-		if mJS.ActiveRun == nil || mJS.ActiveRun.Status != StatusRunning || !mJS.ActiveRun.Manual {
-			t.Fatalf("manual run after recovery = %+v, want manual running", mJS.ActiveRun)
+		if mJS != nil && mJS.ActiveRun != nil {
+			t.Fatalf("after uncertain RunNow error (not landed): active_run = %+v, want nil (manual runs never queue or re-dispatch)", mJS.ActiveRun)
 		}
 	})
 }
@@ -3890,4 +3854,221 @@ created_at = "2026-12-07T07:00:00Z"
 	if m2.TurnID == m1.TurnID {
 		t.Fatalf("second manual run reused turn %q", m1.TurnID)
 	}
+}
+
+func TestRunNow_ManualClaimedNeverRedispatches(t *testing.T) {
+	t.Parallel()
+
+	t.Run("start_uncertain_not_found_clears_active_and_tick_never_fires", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		path := writeJobFile(t, dir, "man-err", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "local:sess-man"
+prompt = "manual-only"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		def, err := LoadDefinition(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake := newFakeAdapter(now)
+		fake.addTarget("local:sess-man", "inst-1", false)
+		transportErr := errors.New("connection reset")
+		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
+			return TurnResult{}, transportErr, true
+		}
+		loop := NewLoop(dir, store, fake)
+
+		if _, err := loop.RunNow(context.Background(), def); !errors.Is(err, transportErr) {
+			t.Fatalf("RunNow = %v, want transportErr", err)
+		}
+		js := loadJobState(t, store, "man-err")
+		if js != nil && js.ActiveRun != nil {
+			t.Fatalf("ActiveRun after failed RunNow = %+v, want nil", js.ActiveRun)
+		}
+		fake.onStart = nil
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if len(fake.startCalls) != 1 {
+			t.Fatalf("StartTurn calls = %d, want 1 (tick must never re-dispatch failed manual run)", len(fake.startCalls))
+		}
+	})
+
+	t.Run("start_uncertain_landed_adopts_as_running", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		path := writeJobFile(t, dir, "man-landed", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "local:sess-man2"
+prompt = "manual-landed"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		def, err := LoadDefinition(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake := newFakeAdapter(now)
+		fake.addTarget("local:sess-man2", "inst-2", false)
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			fake.setTurnReceipt("local:sess-man2", in.ClientMutationID, TurnResult{
+				SessionID:  "sess-man2",
+				InstanceID: "inst-2",
+				TurnID:     "turn-landed-manual",
+			})
+			return TurnResult{}, errors.New("lost reply"), true
+		}
+		loop := NewLoop(dir, store, fake)
+
+		run, err := loop.RunNow(context.Background(), def)
+		if err != nil {
+			t.Fatalf("RunNow(landed) err = %v, want adopted running", err)
+		}
+		if run.Status != StatusRunning || run.TurnID != "turn-landed-manual" {
+			t.Fatalf("adopted manual run = %+v, want running turn-landed-manual", run)
+		}
+	})
+
+	t.Run("create_uncertain_clears_or_adopts_via_LookupCreated", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		path := writeJobFile(t, dir, "man-create", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "manual-create"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		def, err := LoadDefinition(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake := newFakeAdapter(now)
+		fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+			return LaunchResult{}, errors.New("spawn transport drop"), true
+		}
+		loop := NewLoop(dir, store, fake)
+
+		if _, err := loop.RunNow(context.Background(), def); err == nil {
+			t.Fatal("RunNow(create not found) = nil, want error")
+		}
+		if js := loadJobState(t, store, "man-create"); js != nil && js.ActiveRun != nil {
+			t.Fatalf("ActiveRun after failed manual create = %+v, want nil", js.ActiveRun)
+		}
+
+		// Now simulate LookupCreated finding the spawned session after lost reply.
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			fake.created[in.ClientMutationID] = Created{
+				Ref:        "local:sess-created-man",
+				SessionID:  "sess-created-man",
+				InstanceID: "inst-cm",
+				TurnID:     "turn-cm",
+			}
+			return LaunchResult{}, errors.New("lost create reply"), true
+		}
+		run, err := loop.RunNow(context.Background(), def)
+		if err != nil {
+			t.Fatalf("RunNow(create landed) err = %v, want adopted", err)
+		}
+		if run.Status != StatusRunning || run.SessionID != "sess-created-man" || run.TurnID != "turn-cm" {
+			t.Fatalf("adopted create run = %+v", run)
+		}
+		if js := loadJobState(t, store, "man-create"); js.TargetSession != "local:sess-created-man" {
+			t.Fatalf("TargetSession = %q, want local:sess-created-man", js.TargetSession)
+		}
+	})
+
+	t.Run("tick_reconciles_seeded_manual_claimed_by_adoption_only", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		writeJobFile(t, dir, "man-seed-clear", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "local:sess-seed1"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		writeJobFile(t, dir, "man-seed-adopt", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "local:sess-seed2"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		writeJobFile(t, dir, "man-seed-create", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+
+		runAdopt := Run{RunID: "run_man_adopt", Slot: now, Manual: true, Status: StatusClaimed, Attempt: 1}
+		runCreate := Run{RunID: "run_man_create", Slot: now, Manual: true, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"man-seed-clear":  {LastSlot: now.Add(-time.Hour), PausedBy: PausedByUser, ActiveRun: &Run{RunID: "run_man_clear", Slot: now, Manual: true, Status: StatusClaimed, Attempt: 1}},
+				"man-seed-adopt":  {LastSlot: now.Add(-time.Hour), PausedBy: PausedByUser, ActiveRun: &runAdopt},
+				"man-seed-create": {LastSlot: now.Add(-time.Hour), PausedBy: PausedByUser, ActiveRun: &runCreate},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(now.Add(time.Minute))
+		fake.addTarget("local:sess-seed1", "inst-1", false)
+		fake.addTarget("local:sess-seed2", "inst-2", false)
+		fake.setTurnReceipt("local:sess-seed2", dispatchMutationID("man-seed-adopt", runAdopt), TurnResult{
+			SessionID:  "sess-seed2",
+			InstanceID: "inst-2",
+			TurnID:     "turn-seed-adopted",
+		})
+		fake.created[dispatchMutationID("man-seed-create", runCreate)] = Created{
+			Ref:        "local:sess-fresh-adopted",
+			SessionID:  "sess-fresh-adopted",
+			InstanceID: "inst-fa",
+			TurnID:     "turn-fa",
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+			t.Fatalf("Tick dispatched manual claimed runs: start=%d create=%d, want 0/0", len(fake.startCalls), len(fake.createCalls))
+		}
+		cleared := loadJobState(t, store, "man-seed-clear")
+		if cleared.ActiveRun != nil || len(cleared.Runs) != 0 {
+			t.Fatalf("man-seed-clear = %+v, want ActiveRun=nil and 0 recorded runs", cleared)
+		}
+		adopted := loadJobState(t, store, "man-seed-adopt")
+		if adopted.ActiveRun == nil || adopted.ActiveRun.Status != StatusRunning || adopted.ActiveRun.TurnID != "turn-seed-adopted" {
+			t.Fatalf("man-seed-adopt = %+v, want running turn-seed-adopted", adopted.ActiveRun)
+		}
+		adoptedCreate := loadJobState(t, store, "man-seed-create")
+		if adoptedCreate.ActiveRun == nil || adoptedCreate.ActiveRun.Status != StatusRunning || adoptedCreate.ActiveRun.TurnID != "turn-fa" {
+			t.Fatalf("man-seed-create = %+v, want running turn-fa", adoptedCreate.ActiveRun)
+		}
+	})
 }
