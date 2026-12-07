@@ -207,7 +207,9 @@ or give the speech provider manager tools.
 The Swift iPhone client owns the S03 workspace. Its Board, conversation,
 workspace file browser and host settings use the paired hub's AppWire and file
 APIs. A Board question keeps its attention signal and opens the conversation
-to read and answer it. Project launch sets the working directory and the
+to read and answer it. A Board approval summary opens the pending decision in
+the live transcript. Stop stays available during the approval when the turn can
+be interrupted. Project launch sets the working directory and the
 project's owning host together. Archived sessions unfold within the project by
 local calendar recency and older months. They use bounded cursor pages and
 restart on a changed list revision. Tapping a session opens its transcript.

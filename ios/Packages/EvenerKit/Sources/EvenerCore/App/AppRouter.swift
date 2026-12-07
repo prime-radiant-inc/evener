@@ -88,6 +88,8 @@ public enum InspectorPage: Hashable, Sendable {
 @Observable
 public final class AppRouter {
     private var selection: String?
+    /// A Board approval summary asks the selected transcript to reveal its live request.
+    public private(set) var pendingApprovalReveal: String?
     public var inspectorPath: [InspectorPage] = [] {
         didSet { if inspectorPath != oldValue { unresolvedAgentID = nil } }
     }
@@ -143,6 +145,7 @@ public final class AppRouter {
         set {
             guard newValue != selection else { return }
             selection = newValue
+            pendingApprovalReveal = nil
             path = []
             if case .overview = sheet { sheet = nil }
             selectionChanged?(newValue)
@@ -151,11 +154,24 @@ public final class AppRouter {
 
     /// Opens a session's conversation.
     public func open(_ ref: String) {
+        pendingApprovalReveal = nil
         if ref == selection, case .overview = sheet {
             dismissSheet()
             path = []
         }
         selectedSession = ref
+    }
+
+    /// Opens the owning conversation at a pending approval, once its thread is read.
+    public func openApproval(_ ref: String) {
+        open(ref)
+        path = []
+        pendingApprovalReveal = ref
+    }
+
+    /// Consumes the Board's request when the selected transcript can handle it.
+    public func consumeApprovalReveal(for ref: String) {
+        if pendingApprovalReveal == ref { pendingApprovalReveal = nil }
     }
 
     func followResume(from source: String, to destination: String) {

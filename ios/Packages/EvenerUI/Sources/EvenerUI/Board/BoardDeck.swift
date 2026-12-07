@@ -26,7 +26,10 @@ struct BoardDeck: View {
                 ForEach(cards) { card in
                     BoardDeckCard(
                         card: card,
-                        open: { app.router.open(card.ref) },
+                        open: {
+                            if card.row.state == .approval { app.router.openApproval(card.ref) }
+                            else { app.router.open(card.ref) }
+                        },
                         resolved: { resolvedHere += 1 }
                     )
                     .padding(.horizontal, Metrics.pageMargin)

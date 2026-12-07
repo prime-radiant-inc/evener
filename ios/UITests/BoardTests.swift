@@ -82,8 +82,22 @@ final class BoardTests: EvenerUITestCase {
         XCTAssertFalse(element("board.card.deny").exists)
         shot("board-approval")
         summary.tap()
-        XCTAssertTrue(waitFor("transcript.approval.allow").isHittable)
+        waitUntil("the approval decision is in view") { self.element("transcript.approval.allow").isHittable }
         shot("board-approval-opened")
+        let transcript = waitFor("transcript")
+        transcript.swipeDown()
+        waitFor("transcript.jumpToApproval")
+
+        app.typeKey("k", modifierFlags: .command)
+        waitFor("palette.query").typeText("board")
+        tap("palette.board")
+        waitFor("board.title")
+        waitFor(summary).scrollIntoView(in: app)
+        summary.tap()
+        waitUntil("the pending decision is immediately reachable") {
+            self.element("transcript.approval.allow").isHittable
+                && !self.element("transcript.jumpToApproval").exists
+        }
         tap("conversation.overview")
         tap("overview.directory.about")
         let session = element("overview.about.sessionID", holding: sessionID)

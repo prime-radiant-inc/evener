@@ -1142,6 +1142,24 @@ private final class Announced {
         router.open("local:b")
         #expect(router.path.count == 1)
         #expect(announced.selections == ["local:a", "local:b"])
+
+        router.openApproval("local:b")
+        #expect(router.path.isEmpty)
+        #expect(router.pendingApprovalReveal == "local:b")
+        router.consumeApprovalReveal(for: "local:a")
+        #expect(router.pendingApprovalReveal == "local:b")
+        router.consumeApprovalReveal(for: "local:b")
+        #expect(router.pendingApprovalReveal == nil)
+
+        router.openApproval("local:a")
+        #expect(router.selectedSession == "local:a")
+        #expect(router.pendingApprovalReveal == "local:a")
+        router.open("local:a")
+        #expect(router.pendingApprovalReveal == nil)
+
+        router.openApproval("local:b")
+        router.closeConversation()
+        #expect(router.pendingApprovalReveal == nil)
     }
 
     @Test func aSheetIsPresentedOneAtATimeAndResetClearsEverything() {
