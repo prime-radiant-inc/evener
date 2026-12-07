@@ -196,6 +196,7 @@ type scheduleTestDaemon struct {
 	startAsUsed atomic.Int32
 	interrupts  atomic.Int32
 
+	closeOnce  sync.Once
 	mu         sync.Mutex
 	sess       *agent.Session
 	cancelTurn context.CancelFunc
@@ -211,6 +212,11 @@ func newScheduleTestDaemon(t *testing.T, stateDir, workDir string, nonInteractiv
 		prov = &scheduleScriptedProvider{}
 	}
 	sess := newScheduleTestSession(t, stateDir, workDir, nonInteractive, prov)
+	return wrapScheduleTestDaemon(t, stateDir, workDir, prov, sess)
+}
+
+func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *scheduleScriptedProvider, sess *agent.Session) *scheduleTestDaemon {
+	t.Helper()
 	ref := appwire.LocalRef(sess.ID()).String()
 	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "schedule-test-token"})
 	identity, err := daemonserver.PrepareAppIdentityForRef("local", sess.ID(), ref, sess.TranscriptPath())
@@ -219,7 +225,11 @@ func newScheduleTestDaemon(t *testing.T, stateDir, workDir string, nonInteractiv
 	}
 	daemon.ReplaceAppIdentity(identity, nil)
 	daemon.UpdateSessionInfo(sess.ID(), "openai/gpt-5.2", "openai")
-	daemon.SetState("idle")
+	if sess.HasPendingAsk() {
+		daemon.SetState("awaiting")
+	} else {
+		daemon.SetState("idle")
+	}
 	daemon.SetWorkingDir(workDir)
 
 	env := &scheduleDaemonEnvelopeSource{sess: sess}
@@ -415,13 +425,15 @@ func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 }
 
 func (d *scheduleTestDaemon) close() {
-	d.stopLoop()
-	d.cancelAndWaitRunner()
-	<-d.loopDone
-	d.daemon.Close()
-	d.httpSrv.CloseClientConnections()
-	d.httpSrv.Close()
-	d.currentSession().Close()
+	d.closeOnce.Do(func() {
+		d.stopLoop()
+		d.cancelAndWaitRunner()
+		<-d.loopDone
+		d.daemon.Close()
+		d.httpSrv.CloseClientConnections()
+		d.httpSrv.Close()
+		d.currentSession().Close()
+	})
 }
 
 // scheduleTestSpawner implements hubcore.Spawner in-process: each Spawn creates
@@ -457,8 +469,70 @@ func (s *scheduleTestSpawner) Spawn(ctx context.Context, req hubcore.SpawnReques
 	return td.entry, nil
 }
 
-func (s *scheduleTestSpawner) Resume(_ context.Context, _ hubcore.ResumeRequest) (rendezvous.Entry, error) {
-	return rendezvous.Entry{}, errors.New("resume not implemented in test spawner")
+func (s *scheduleTestSpawner) Resume(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
+	stateDir := req.StateDir
+	if stateDir == "" {
+		stateDir = s.stateDir
+	}
+	meta, err := schema.LoadSessionMeta(stateDir, req.SessionID)
+	if err != nil {
+		return rendezvous.Entry{}, err
+	}
+	workDir := req.WorkingDir
+	if workDir == "" {
+		workDir = meta.EnvInfo.WorkingDir
+	}
+	client := llm.NewClient()
+	client.Register(s.provider)
+	restored, err := agent.RestoreSessionFromMetaWithConfig(
+		client,
+		provider.NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(workDir),
+		meta,
+		agent.RestoreSessionConfig{
+			StateDir: stateDir,
+			ResolveProfile: func(ref string) (*provider.Profile, error) {
+				return provider.Resolve(provider.EmbeddedRegistry(), ref)
+			},
+		},
+	)
+	if err != nil {
+		return rendezvous.Entry{}, err
+	}
+	td := wrapScheduleTestDaemon(s.t, stateDir, workDir, s.provider, restored)
+	s.mu.Lock()
+	s.daemons = append(s.daemons, td)
+	s.mu.Unlock()
+	return td.entry, nil
+}
+
+func (s *scheduleTestSpawner) stopDaemon(sessionID string) {
+	s.mu.Lock()
+	var target *scheduleTestDaemon
+	kept := s.daemons[:0]
+	for _, d := range s.daemons {
+		if d.entry.SessionID == sessionID || d.entry.ThreadID == sessionID {
+			target = d
+			continue
+		}
+		kept = append(kept, d)
+	}
+	s.daemons = kept
+	s.mu.Unlock()
+	if target != nil {
+		target.close()
+	}
+}
+
+func (s *scheduleTestSpawner) findDaemon(sessionID string) *scheduleTestDaemon {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.daemons {
+		if d.entry.SessionID == sessionID || d.entry.ThreadID == sessionID {
+			return d
+		}
+	}
+	return nil
 }
 
 func (s *scheduleTestSpawner) localEntries() []appsource.LocalDaemonEntry {
@@ -536,12 +610,15 @@ func newScheduleAdapterFixture(t *testing.T, prov *scheduleScriptedProvider) *sc
 	if err != nil {
 		t.Fatalf("NewCreationStore: %v", err)
 	}
+	archiveStore := hubcore.NewArchiveStore(filepath.Join(hubStateRoot, "archive.db"))
+	t.Cleanup(func() { _ = archiveStore.Close() })
 	past := hubcore.NewPastIndex(filepath.Join(root, "projects", "*"))
 	cfg := hubcore.WebConfig{
 		HubStateRoot:     hubStateRoot,
 		LaunchConfigRoot: launchRoot,
 		StateDir:         filepath.Join(root, "projects"),
 		Past:             past,
+		Archive:          archiveStore,
 		Spawner:          spawner,
 		CreationStore:    creationStore,
 	}
@@ -1408,14 +1485,16 @@ func TestScheduleAdapter_ReadTargetActiveTurnIDAndLookupTurn(t *testing.T) {
 		return pollErr == nil && rs.Status == schedule.StatusSucceeded
 	})
 
-	// Idle session reports empty ActiveTurnID.
-	idleTarget, err := f.adapter.ReadTarget(ctx, created.Ref)
-	if err != nil || !idleTarget.Exists {
-		t.Fatalf("ReadTarget(idle) = (%+v, %v), want existing", idleTarget, err)
-	}
-	if idleTarget.ActiveTurnID != "" {
-		t.Fatalf("idle Target.ActiveTurnID = %q, want empty", idleTarget.ActiveTurnID)
-	}
+	// Idle session reports empty ActiveTurnID (wait for RefreshThreadEnvelope's cache clear).
+	var idleTarget schedule.Target
+	testwait.Until(t, "ReadTarget reports empty ActiveTurnID after turn 1 completes", func() bool {
+		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
+		if readErr != nil || !tgt.Exists || tgt.ActiveTurnID != "" {
+			return false
+		}
+		idleTarget = tgt
+		return true
+	})
 
 	// Unknown mutation id resolves not-found via LookupTurn.
 	unknownMutID := schedule.ClientMutationID("job-lookup", time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC), 1)
@@ -1454,5 +1533,418 @@ func TestScheduleAdapter_ReadTargetActiveTurnIDAndLookupTurn(t *testing.T) {
 	}
 	if lookedUp.TurnID != started.TurnID || lookedUp.SessionID != started.SessionID {
 		t.Fatalf("LookupTurn(mut2) = %+v, want TurnID=%q SessionID=%q", lookedUp, started.TurnID, started.SessionID)
+	}
+}
+
+func TestScheduleAdapter_ColdTargetRestoringAskStaysPending(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	prov := &scheduleScriptedProvider{
+		handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 0 {
+				args, _ := json.Marshal(map[string]any{
+					"questions": []any{
+						map[string]any{
+							"question": "Approve release?",
+							"options": []any{
+								map[string]any{"label": "Yes", "description": "Ship"},
+								map[string]any{"label": "No", "description": "Hold"},
+							},
+						},
+					},
+				})
+				return llm.Response{
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "call_cold_ask_1",
+								Name:      "ask_user",
+								Arguments: args,
+							},
+						}},
+					},
+				}, nil
+			}
+			return activityRelayTool("communicate", map[string]any{"message": "should-never-run", "next": "send_and_end_turn"}), nil
+		},
+	}
+
+	f := newScheduleAdapterFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
+	f.spawner.addExistingDaemon(daemon)
+	targetRef := daemon.ref
+	sessionID := daemon.entry.SessionID
+
+	// Trigger turn 1 so the session rests on ask_user, then stop its daemon so it is cold.
+	t0, err := f.adapter.ReadTarget(ctx, targetRef)
+	if err != nil || !t0.Exists || t0.Busy {
+		t.Fatalf("initial ReadTarget = (%+v, %v), want idle existing", t0, err)
+	}
+	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                targetRef,
+		ExpectedInstanceID: t0.InstanceID,
+		ClientMutationID:   "mut-cold-ask-setup",
+		Input:              "ask user a question",
+	}); err != nil {
+		t.Fatalf("setup StartTurn: %v", err)
+	}
+	testwait.Until(t, "session rests on ask_user", func() bool {
+		return daemon.currentSession().HasPendingAsk()
+	})
+	f.spawner.stopDaemon(sessionID)
+	f.cfg.Past.RefreshOne(sessionID)
+
+	// Saved read on a cold session reports Exists=true and Busy=false (AskPending
+	// is only rebuilt when the session restores).
+	coldTarget, err := f.adapter.ReadTarget(ctx, targetRef)
+	if err != nil || !coldTarget.Exists {
+		t.Fatalf("cold ReadTarget = (%+v, %v), want existing", coldTarget, err)
+	}
+
+	// Drive a scheduled fire via Loop.Tick: StartTurn must resume without input,
+	// re-check ReadTarget on the restored daemon, see Busy=true, and keep the run
+	// pending without answering the user's question.
+	schedDir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
+	f.adapter.now = func() time.Time { return now }
+	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+	loop := schedule.NewLoop(schedDir, store, f.adapter)
+
+	jobPath := filepath.Join(schedDir, "cold-ask.toml")
+	jobTOML := fmt.Sprintf(`
+name = "Cold Ask Guard"
+cron = "* * * * *"
+timezone = "UTC"
+session = %q
+prompt = "SCHEDULED-PROMPT-MUST-NOT-ANSWER-ASK"
+created_at = "2026-12-07T08:58:00Z"
+`, targetRef)
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("loop.Tick: %v", err)
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	js := st.Jobs["cold-ask"]
+	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
+		t.Fatalf("job state after tick on cold ask = %+v, want active_run status=pending", js)
+	}
+	if got := prov.callCount(); got != 1 {
+		t.Fatalf("provider calls = %d, want 1 (scheduled prompt must not answer restored ask_user)", got)
+	}
+	resumedDaemon := f.spawner.findDaemon(sessionID)
+	if resumedDaemon == nil || !resumedDaemon.currentSession().HasPendingAsk() {
+		t.Fatalf("restored session lost pending ask_user state")
+	}
+
+	// Re-stop the daemon so it is cold again, and verify RunNow gets ErrTargetBusy
+	// without answering the question.
+	f.spawner.stopDaemon(sessionID)
+	f.cfg.Past.RefreshOne(sessionID)
+	def, err := schedule.LoadDefinition(jobPath)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+	// Clear active_run to test RunNow's direct StartTurn busy refusal on a cold ask target.
+	js.ActiveRun = nil
+	if err := store.Save(st); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+	if _, err := loop.RunNow(ctx, def); !errors.Is(err, schedule.ErrTargetBusy) {
+		t.Fatalf("RunNow on cold ask target = %v, want ErrTargetBusy", err)
+	}
+	if got := prov.callCount(); got != 1 {
+		t.Fatalf("provider calls after RunNow = %d, want 1", got)
+	}
+}
+
+func TestScheduleAdapter_ArchivedStickyTargetDeliversWithoutUnarchiving(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	prov := &scheduleScriptedProvider{}
+	f := newScheduleAdapterFixture(t, prov)
+
+	schedDir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	now := slot1.Add(time.Second)
+	f.adapter.now = func() time.Time { return now }
+
+	jobPath := filepath.Join(schedDir, "archived-sticky.toml")
+	jobTOML := fmt.Sprintf(`
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "openai/gpt-5.2"
+cwd = %q
+prompt = "ARCHIVED-STICKY-TURN-TOKEN"
+created_at = "2026-12-07T07:00:00Z"
+`, f.workDir)
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+		t.Fatal(err)
+	}
+
+	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+	loop := schedule.NewLoop(schedDir, store, f.adapter)
+
+	// Fire 1 creates sticky session and completes.
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("fire 1 tick: %v", err)
+	}
+	st, _ := store.Load()
+	js := st.Jobs["archived-sticky"]
+	if js == nil || js.ActiveRun == nil || js.TargetSession == "" {
+		t.Fatalf("after fire 1: js = %+v", js)
+	}
+	sessID := js.ActiveRun.SessionID
+	testwait.Until(t, "fire 1 completes", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, js.TargetSession, sessID, js.ActiveRun.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+	now = slot1.Add(30 * time.Second)
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("settle 1 tick: %v", err)
+	}
+
+	// Archive the sticky session and stop its daemon so it is cold + archived.
+	if err := f.cfg.Archive.Set("", string(appwire.ArchiveTargetSession), sessID, true, now); err != nil {
+		t.Fatalf("Archive.Set: %v", err)
+	}
+	f.spawner.stopDaemon(sessID)
+	f.cfg.Past.RefreshOne(sessID)
+
+	// Fire 2 cold-resumes the archived sticky session, delivers turn 2, and leaves it archived.
+	now = slot2.Add(time.Second)
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("fire 2 tick on archived sticky: %v", err)
+	}
+	st, _ = store.Load()
+	js = st.Jobs["archived-sticky"]
+	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusRunning {
+		t.Fatalf("after fire 2: js = %+v, want running", js)
+	}
+	testwait.Until(t, "fire 2 completes on archived sticky session", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, js.TargetSession, sessID, js.ActiveRun.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+	assertSessionArchived(t, f.cfg.Archive, sessID, true)
+}
+
+func TestScheduleAdapter_ArchivedCreatorRepairDeliveredWithoutUnarchiving(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	prov := &scheduleScriptedProvider{}
+	f := newScheduleAdapterFixture(t, prov)
+
+	// Create creator session, complete one turn, archive it, and stop its daemon.
+	creator, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
+		JobID:            "creator-setup",
+		Model:            "openai/gpt-5.2",
+		CWD:              f.workDir,
+		Input:            "creator-init",
+		NonInteractive:   true,
+		ClientMutationID: "mut-creator-init",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(creator): %v", err)
+	}
+	testwait.Until(t, "creator init turn completes", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, creator.Ref, creator.SessionID, creator.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+	if err := f.cfg.Archive.Set("", string(appwire.ArchiveTargetSession), creator.SessionID, true, time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("Archive.Set(creator): %v", err)
+	}
+	f.spawner.stopDaemon(creator.SessionID)
+	f.cfg.Past.RefreshOne(creator.SessionID)
+
+	schedDir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	now := slot.Add(time.Second)
+	f.adapter.now = func() time.Time { return now }
+
+	// Explicit missing target fails synchronously on each fire; start at fail_streak=4
+	// so one fire hits streak=5 and triggers repair to the cold/archived creator.
+	jobPath := filepath.Join(schedDir, "repair-archived.toml")
+	jobTOML := fmt.Sprintf(`
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:missing-target-sess"
+prompt = "fail-to-repair"
+created_by = "model:%s"
+created_at = "2026-12-07T07:00:00Z"
+`, creator.Ref)
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+		t.Fatal(err)
+	}
+
+	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+	if err := store.Save(schedule.State{
+		Version: schedule.StateVersion,
+		Jobs: map[string]*schedule.JobState{
+			"repair-archived": {
+				LastSlot:   anchor,
+				FailStreak: 4,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	loop := schedule.NewLoop(schedDir, store, f.adapter)
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick triggering repair: %v", err)
+	}
+
+	st, _ := store.Load()
+	js := st.Jobs["repair-archived"]
+	if js == nil || js.PausedBy != schedule.PausedByFailStreak || js.RepairSentAt.IsZero() || js.RepairError != "" || js.RepairsTotal != 1 {
+		t.Fatalf("repair state = %+v, want paused_by=fail_streak, repair sent, empty error, repairs_total=1", js)
+	}
+	testwait.Until(t, "repair turn reaches scripted provider", func() bool {
+		return prov.callCount() >= 2
+	})
+	assertSessionArchived(t, f.cfg.Archive, creator.SessionID, true)
+}
+
+func TestScheduleAdapter_ParkedQueueIsBusy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	turnEntered := make(chan struct{})
+	turnRelease := make(chan struct{})
+	var once sync.Once
+	prov := &scheduleScriptedProvider{
+		handler: func(ctx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 0 {
+				once.Do(func() { close(turnEntered) })
+				select {
+				case <-turnRelease:
+				case <-ctx.Done():
+					return llm.Response{}, ctx.Err()
+				}
+			}
+			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+		},
+	}
+	f := newScheduleAdapterFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
+	f.spawner.addExistingDaemon(daemon)
+	defer close(turnRelease)
+
+	// Start turn 1, queue a user follow-up while it runs, then Stop (interrupt)
+	// so the session rests with a parked queue (status=idle, Queue.Depth=1).
+	t0, err := f.adapter.ReadTarget(ctx, daemon.ref)
+	if err != nil {
+		t.Fatalf("initial ReadTarget: %v", err)
+	}
+	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: t0.InstanceID,
+		ClientMutationID:   "mut-park-turn1",
+		Input:              "long turn",
+	}); err != nil {
+		t.Fatalf("StartTurn(1): %v", err)
+	}
+	<-turnEntered
+
+	if _, err := daemon.currentSession().AcceptClientMutationQueue(appwire.TurnQueueParams{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: t0.InstanceID,
+		ClientMutationID:   "mut-parked-user-followup",
+		Input:              []appwire.InputItem{{Type: "text", Text: "PARKED-USER-FOLLOWUP"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	if err := f.adapter.Interrupt(ctx, daemon.ref, t0.InstanceID, "mut-stop-park"); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	testwait.Until(t, "session rests idle with parked queue", func() bool {
+		q, _ := daemon.currentSession().ClientMutationProjection()
+		daemon.daemon.RefreshThreadEnvelope()
+		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
+		return readErr == nil && q.Depth == 1 && tgt.ActiveTurnID == ""
+	})
+
+	// ReadTarget must treat a resting parked queue (Queue.Depth > 0) as Busy.
+	parkedTarget, err := f.adapter.ReadTarget(ctx, daemon.ref)
+	if err != nil {
+		t.Fatalf("ReadTarget(parked queue): %v", err)
+	}
+	if !parkedTarget.Exists || !parkedTarget.Busy {
+		t.Fatalf("ReadTarget(parked queue) = %+v, want Exists=true Busy=true", parkedTarget)
+	}
+
+	// Loop.Tick targeting this session must keep the run pending without calling StartTurn.
+	schedDir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
+	f.adapter.now = func() time.Time { return now }
+	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+	loop := schedule.NewLoop(schedDir, store, f.adapter)
+
+	jobPath := filepath.Join(schedDir, "parked-queue.toml")
+	jobTOML := fmt.Sprintf(`
+cron = "* * * * *"
+timezone = "UTC"
+session = %q
+prompt = "MUST-NOT-RELEASE-PARKED-QUEUE"
+created_at = "2026-12-07T08:58:00Z"
+`, daemon.ref)
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+		t.Fatal(err)
+	}
+
+	callsBefore := daemon.startCalls.Load()
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("loop.Tick: %v", err)
+	}
+	if got := daemon.startCalls.Load(); got != callsBefore {
+		t.Fatalf("StartTurn called on parked queue: calls %d -> %d", callsBefore, got)
+	}
+	st, _ := store.Load()
+	js := st.Jobs["parked-queue"]
+	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
+		t.Fatalf("job state on parked queue = %+v, want active_run status=pending", js)
+	}
+	q, _ := daemon.currentSession().ClientMutationProjection()
+	if q.Depth != 1 {
+		t.Fatalf("parked queue depth = %d, want 1 (must remain parked)", q.Depth)
 	}
 }
