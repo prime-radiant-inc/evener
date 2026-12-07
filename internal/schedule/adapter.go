@@ -61,6 +61,10 @@ var (
 	// replaying the same request and must be reconciled via LookupCreated.
 	ErrMutationUnknown = errors.New("schedule mutation outcome unknown")
 
+	// ErrInterruptConflict reports that an interrupt was refused because an
+	// interrupt is already pending or the session is no longer processing.
+	ErrInterruptConflict = errors.New("schedule interrupt conflict")
+
 	// ErrActiveRun reports that a manual run was refused because the job already
 	// has a live active_run.
 	ErrActiveRun = errors.New("schedule job already has an active run")

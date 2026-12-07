@@ -435,6 +435,9 @@ func (a *hubScheduleAdapter) Interrupt(ctx context.Context, ref, instanceID, mut
 	if isStaleInstanceError(err) || isScheduleTargetMissingError(a.cfg, ref, err) {
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
 	}
+	if isInterruptPendingOrQuiescedError(err) {
+		return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
+	}
 	return err
 }
 
@@ -597,6 +600,15 @@ func isStaleInstanceError(err error) bool {
 		return false
 	}
 	return strings.Contains(wire.Message, "thread instance is stale")
+}
+
+func isInterruptPendingOrQuiescedError(err error) bool {
+	wire, ok := wireErrorFromError(err)
+	if !ok || wire.Code != appwire.CodeConflict {
+		return false
+	}
+	return strings.Contains(wire.Message, "turn interrupt is already pending") ||
+		strings.Contains(wire.Message, "session is not processing")
 }
 
 func classifyScheduleCreateError(err error) error {

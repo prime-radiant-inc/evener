@@ -532,8 +532,26 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 			if readErr == nil && target.Exists {
 				if sameActiveTurn(run, target) {
 					instanceID := cmp.Or(run.InstanceID, target.InstanceID)
-					if err := l.adapter.Interrupt(ctx, targetRef, instanceID, interruptMutationID(jobID, run.RunID, "cancel")); err != nil && !errors.Is(err, ErrTargetMissing) {
-						return err
+					intErr := l.adapter.Interrupt(ctx, targetRef, instanceID, interruptMutationID(jobID, run.RunID, "cancel"))
+					if errors.Is(intErr, ErrInterruptConflict) {
+						// Interrupt is already pending or the session quiesced: poll
+						// the turn and either record its terminal outcome now or leave
+						// it for the next tick's deleted-job cleanup so Delete succeeds.
+						rs, pollErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
+						if pollErr != nil && !errors.Is(pollErr, ErrTargetMissing) {
+							return nil //nolint:nilerr // leave running turn for next tick's cleanup
+						}
+						if pollErr == nil {
+							if terminal, ok := mapTurnStatus(rs.Status); ok {
+								return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, terminal, rs.Error)
+							}
+							if rs.DaemonDead {
+								return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, StatusInterrupted, rs.Error)
+							}
+							return nil
+						}
+					} else if intErr != nil && !errors.Is(intErr, ErrTargetMissing) {
+						return intErr
 					}
 				} else {
 					// TurnInterruptParams is session-scoped: when this run's turn is
@@ -554,34 +572,26 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 							finalErr = rs.Error
 						}
 					}
-					now := l.adapter.Now().UTC()
-					_, err := l.mutateJob(jobID, def.KeepRuns, func(cur *JobState) bool {
-						if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
-							return false
-						}
-						done := *cur.ActiveRun
-						done.Status = finalStatus
-						done.Error = finalErr
-						done.EndedAt = now
-						cur.Runs = append([]Run{done}, cur.Runs...)
-						cur.ActiveRun = nil
-						return true
-					})
-					return err
+					return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, finalStatus, finalErr)
 				}
 			}
 		}
 	}
 
+	return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, StatusCancelled, "")
+}
+
+func (l *Loop) recordCancelledOutcome(jobID string, keepRuns int, runID, finalStatus, finalErr string) error {
 	now := l.adapter.Now().UTC()
-	_, err := l.mutateJob(jobID, def.KeepRuns, func(cur *JobState) bool {
-		if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
+	_, err := l.mutateJob(jobID, keepRuns, func(cur *JobState) bool {
+		if cur.ActiveRun == nil || cur.ActiveRun.RunID != runID {
 			return false
 		}
-		cancelled := *cur.ActiveRun
-		cancelled.Status = StatusCancelled
-		cancelled.EndedAt = now
-		cur.Runs = append([]Run{cancelled}, cur.Runs...)
+		done := *cur.ActiveRun
+		done.Status = finalStatus
+		done.Error = finalErr
+		done.EndedAt = now
+		cur.Runs = append([]Run{done}, cur.Runs...)
 		cur.ActiveRun = nil
 		return true
 	})

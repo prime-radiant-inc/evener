@@ -2357,3 +2357,22 @@ func TestScheduleAdapter_ClassifyStartTurnLaunchRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduleAdapter_InterruptConflictMapsToErrInterruptConflict(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	f := newScheduleAdapterFixture(t, nil)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, nil)
+	f.spawner.addExistingDaemon(daemon)
+
+	// Interrupting an idle (quiesced) daemon journals Conflict("session is not
+	// processing"); adapter.Interrupt must map it to schedule.ErrInterruptConflict
+	// both on first call and on journaled replay.
+	if err := f.adapter.Interrupt(ctx, daemon.ref, daemon.entry.InstanceID, "mut-idle-cancel"); !errors.Is(err, schedule.ErrInterruptConflict) {
+		t.Fatalf("Interrupt(idle first call) = %v, want ErrInterruptConflict", err)
+	}
+	if err := f.adapter.Interrupt(ctx, daemon.ref, daemon.entry.InstanceID, "mut-idle-cancel"); !errors.Is(err, schedule.ErrInterruptConflict) {
+		t.Fatalf("Interrupt(idle journaled replay) = %v, want ErrInterruptConflict", err)
+	}
+}

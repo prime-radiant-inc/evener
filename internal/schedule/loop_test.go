@@ -4248,3 +4248,143 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("ActiveRun after RunNow ErrLaunchRejected = %+v, want nil", js.ActiveRun)
 	}
 }
+
+func TestDelete_InterruptConflictFallsBackToPollAndCleanup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("interrupt_conflict_while_running_delete_succeeds_then_tick_settles", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget("local:sess-intc", "inst-intc", true)
+		fake.setActiveTurn("local:sess-intc", "turn-intc-1")
+		fake.setTurn("local:sess-intc", "turn-intc-1", RunStatus{Status: appwire.TurnStatusInProgress})
+		fake.onInterrupt = func(ref, instanceID, mutationID string) (error, bool) {
+			return fmt.Errorf("%w: turn interrupt is already pending", ErrInterruptConflict), true
+		}
+
+		writeJobFile(t, dir, "del-conflict", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-intc"
+prompt = "run"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"del-conflict": {
+					LastSlot: slot,
+					ActiveRun: &Run{
+						RunID:      "run_intc_1",
+						Slot:       slot,
+						Status:     StatusRunning,
+						Ref:        "local:sess-intc",
+						SessionID:  "sess-intc",
+						InstanceID: "inst-intc",
+						TurnID:     "turn-intc-1",
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		loop := NewLoop(dir, store, fake)
+		svc := NewService(dir, store, loop)
+		if err := svc.Delete(context.Background(), "del-conflict"); err != nil {
+			t.Fatalf("Delete on InterruptConflict = %v, want nil", err)
+		}
+		// Still running: left for next tick's cleanup.
+		js := loadJobState(t, store, "del-conflict")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+			t.Fatalf("after Delete while still unwinding: ActiveRun = %+v, want running", js.ActiveRun)
+		}
+
+		// Tick while still running: succeeds without error and keeps fixed cancel mutation ID.
+		fake.advance(10 * time.Second)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick while still running: %v", err)
+		}
+		if len(fake.interruptCalls) != 2 || fake.interruptCalls[0].mutationID != fake.interruptCalls[1].mutationID {
+			t.Fatalf("interruptCalls = %+v, want fixed mutation ID across retries", fake.interruptCalls)
+		}
+
+		// Turn finishes interrupted: next Tick cleanup settles the deleted job's run.
+		fake.setActiveTurn("local:sess-intc", "")
+		fake.setTurn("local:sess-intc", "turn-intc-1", RunStatus{Status: appwire.TurnStatusInterrupted})
+		fake.advance(10 * time.Second)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick after turn ended: %v", err)
+		}
+		js = loadJobState(t, store, "del-conflict")
+		if js.ActiveRun != nil {
+			t.Fatalf("after cleanup Tick: ActiveRun = %+v, want nil", js.ActiveRun)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("Runs after cleanup = %+v, want 1 interrupted", js.Runs)
+		}
+	})
+
+	t.Run("interrupt_conflict_when_turn_already_terminal_records_outcome", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget("local:sess-quiesced", "inst-q", true)
+		fake.setActiveTurn("local:sess-quiesced", "turn-q-1")
+		fake.setTurn("local:sess-quiesced", "turn-q-1", RunStatus{Status: appwire.TurnStatusCompleted})
+		fake.onInterrupt = func(ref, instanceID, mutationID string) (error, bool) {
+			return fmt.Errorf("%w: session is not processing", ErrInterruptConflict), true
+		}
+
+		writeJobFile(t, dir, "del-quiesced", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-quiesced"
+prompt = "run"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"del-quiesced": {
+					LastSlot: slot,
+					ActiveRun: &Run{
+						RunID:      "run_q_1",
+						Slot:       slot,
+						Status:     StatusRunning,
+						Ref:        "local:sess-quiesced",
+						SessionID:  "sess-quiesced",
+						InstanceID: "inst-q",
+						TurnID:     "turn-q-1",
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		loop := NewLoop(dir, store, fake)
+		svc := NewService(dir, store, loop)
+		if err := svc.Delete(context.Background(), "del-quiesced"); err != nil {
+			t.Fatalf("Delete on quiesced conflict = %v, want nil", err)
+		}
+		js := loadJobState(t, store, "del-quiesced")
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun = %+v, want nil", js.ActiveRun)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("Runs = %+v, want 1 succeeded (preserved terminal outcome)", js.Runs)
+		}
+	})
+}
