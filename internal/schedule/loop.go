@@ -1161,7 +1161,9 @@ func refForRun(def Definition, js *JobState, run *Run) string {
 		return def.Session
 	}
 	if js != nil && js.TargetSession != "" {
-		return js.TargetSession
+		if def.Session != SessionFresh || run == nil || run.SessionID == "" || sessionIDFromRef(js.TargetSession) == run.SessionID {
+			return js.TargetSession
+		}
 	}
 	if run != nil && run.SessionID != "" {
 		return normalizeRef("", run.SessionID)
