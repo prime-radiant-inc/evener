@@ -770,7 +770,9 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   const openedForPathnameRef = useRef<string | null>(null);
   const routePlacementInProgressRef = useRef(false);
   const routePlacementPathnameRef = useRef<string | null>(null);
+  const routePlacementHubPathRef = useRef<string | null>(null);
   const placedPathnameRef = useRef<string | null>(null);
+  const placedHubPathRef = useRef<string | null>(null);
   const restoredAttentionTokenRef = useRef<string | null>(null);
   const [, publishRoutePlacement] = useReducer((revision: number) => revision + 1, 0);
   const deferredDocumentRef = useRef<OpenPaneRecord | null>(null);
@@ -852,11 +854,13 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       restoredAttentionTokenRef.current = null;
       pendingSessionRef.current = null;
       placedPathnameRef.current = null;
+      placedHubPathRef.current = null;
       return;
     }
     if (attentionToken !== null && restoredAttentionTokenRef.current === attentionToken) {
       pendingSessionRef.current = null;
       placedPathnameRef.current = pathname;
+      placedHubPathRef.current = hubPath;
       return;
     }
     if (
@@ -867,15 +871,19 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       restoredAttentionTokenRef.current = attentionToken;
       pendingSessionRef.current = null;
       placedPathnameRef.current = pathname;
+      placedHubPathRef.current = hubPath;
       return;
     }
     if (route?.type === "settings" || route?.type === "spawn" || route?.type === "session") {
       if (routePlacementInProgressRef.current) {
         const armedPathname = routePlacementPathnameRef.current;
+        const armedHubPath = routePlacementHubPathRef.current;
         routePlacementInProgressRef.current = false;
         routePlacementPathnameRef.current = null;
-        if (armedPathname === pathname) {
+        routePlacementHubPathRef.current = null;
+        if (armedPathname === pathname && armedHubPath === hubPath) {
           placedPathnameRef.current = pathname;
+          placedHubPathRef.current = hubPath;
           settlePlacementFocus();
           return;
         }
@@ -883,6 +891,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       const allowFocusedCompanion =
         pendingSessionRef.current === null &&
         placedPathnameRef.current === pathname &&
+        placedHubPathRef.current === hubPath &&
         !routePlacementInProgressRef.current;
       const workspace = workspaceStore.getState();
       const focusedPane = workspace.panes.find((pane) => pane.id === workspace.focusedPaneId);
@@ -921,6 +930,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       ) {
         pendingSessionRef.current = null;
         placedPathnameRef.current = pathname;
+        placedHubPathRef.current = hubPath;
         settlePlacementFocus();
         return;
       }
@@ -928,12 +938,14 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       const expectWorkspaceTransition = route.type !== "session" || location !== null || locationGone;
       routePlacementInProgressRef.current = expectWorkspaceTransition;
       routePlacementPathnameRef.current = expectWorkspaceTransition ? pathname : null;
+      routePlacementHubPathRef.current = expectWorkspaceTransition ? hubPath : null;
       try {
         openRouteAsPane(pathname, location, locationTerminal, locationGone, pendingSessionRef);
       } finally {
         if (!expectWorkspaceTransition) {
           routePlacementInProgressRef.current = false;
           routePlacementPathnameRef.current = null;
+          routePlacementHubPathRef.current = null;
         }
       }
       settlePlacementFocus();
@@ -941,11 +953,22 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     }
     if (route?.type === "welcome") reconcileWelcomeRouteWithLocation(location);
     settlePlacementFocus();
+    placedPathnameRef.current = pathname;
+    placedHubPathRef.current = hubPath;
     if (openedForPathnameRef.current === pathname && pendingSessionRef.current === null) return; // already opened above, this render
     openedForPathnameRef.current = pathname;
     openRouteAsPane(pathname, location, locationTerminal, locationGone, pendingSessionRef);
     settlePlacementFocus();
-  }, [pathname, historyRevision, route?.type, location, locationTerminal, locationGone, workspacePanesVersion]);
+  }, [
+    pathname,
+    hubPath,
+    historyRevision,
+    route?.type,
+    location,
+    locationTerminal,
+    locationGone,
+    workspacePanesVersion,
+  ]);
 
   // Placement can settle on the already focused reader without changing the
   // workspace. Publish a changed deferral even when no pane rerenders the shell.

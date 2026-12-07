@@ -2353,6 +2353,110 @@ test.each(["missing origin", "replaced origin", "session mismatch", "path mismat
   },
 );
 
+test.each([
+  { route: "/settings", expectedMain: "settings" },
+  { route: "/new", expectedMain: "spawn" },
+  { route: "/s/local%3Asched_roundtrip", expectedMain: "session" },
+] as const)(
+  "navigating from / back to $route while Schedules is focused hands focus back to $expectedMain",
+  async ({ route, expectedMain }) => {
+    const client = navClient();
+    client.on("evener/hub/schedule/list", () => ({
+      jobs: [],
+      warnings: [],
+      schedulesDir: "/tmp/evener/schedules",
+    }));
+    if (expectedMain === "session") {
+      installLocation({
+        generation_id: "generation_test",
+        revision: 1,
+        ref: "local:sched_roundtrip",
+        top_level_ref: "local:sched_roundtrip",
+        top_level: true,
+        project_key: "proj",
+        tier: "live",
+        session: {
+          ref: "local:sched_roundtrip",
+          host_id: "local",
+          session_id: "sched_roundtrip",
+          title: "Roundtrip",
+          project: "proj",
+          state: "idle",
+          kind: "root",
+          live: true,
+          children: [],
+        },
+      });
+    }
+    window.history.pushState({}, "", route);
+    render(<AppShell client={client} />);
+
+    await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe(expectedMain));
+
+    act(() => {
+      navigate("/");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    let schedulesId = "";
+    act(() => {
+      schedulesId = openSchedules();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(workspaceStore.getState().focusedPaneId).toBe(schedulesId);
+
+    act(() => {
+      navigate(route);
+    });
+    await waitFor(() => {
+      const workspace = workspaceStore.getState();
+      expect(workspace.mainPane()?.type).toBe(expectedMain);
+      expect(workspace.focusedPaneId).toBe(workspace.mainPane()?.id);
+    });
+  },
+);
+
+test.each([
+  { initialRoute: "/new", nextRoute: "/new?dir=%2Fhome%2Fother", expectedMain: "spawn" },
+  { initialRoute: "/settings", nextRoute: "/settings?host=remote", expectedMain: "settings" },
+] as const)(
+  "query-string navigation from $initialRoute to $nextRoute while Schedules is focused hands focus back to $expectedMain",
+  async ({ initialRoute, nextRoute, expectedMain }) => {
+    const client = navClient();
+    client.on("evener/hub/schedule/list", () => ({
+      jobs: [],
+      warnings: [],
+      schedulesDir: "/tmp/evener/schedules",
+    }));
+    window.history.pushState({}, "", initialRoute);
+    render(<AppShell client={client} />);
+
+    await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe(expectedMain));
+
+    let schedulesId = "";
+    act(() => {
+      schedulesId = openSchedules();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(workspaceStore.getState().focusedPaneId).toBe(schedulesId);
+
+    act(() => {
+      navigate(nextRoute);
+    });
+    await waitFor(() => {
+      const workspace = workspaceStore.getState();
+      expect(workspace.mainPane()?.type).toBe(expectedMain);
+      expect(workspace.focusedPaneId).toBe(workspace.mainPane()?.id);
+    });
+  },
+);
+
 test.each(["/thread/local:child", "/s/local:next", "/settings/hub"])(
   "explicit popstate navigation to %s overrides filename source promotion",
   async (pathname) => {
