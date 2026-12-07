@@ -215,15 +215,20 @@ func (s *Service) createNewLocked(in JobInput, now time.Time) (CreateResult, err
 	}
 	_ = os.Chtimes(path, now, now)
 
-	hash, _, _ := fileHashAndMtime(path)
-	js, err := s.mutateJob(id, def.KeepRuns, func(cur *JobState) bool {
-		cur.LastSlot = now
-		if !def.Enabled {
-			cur.PausedBy = PausedByUser
-			cur.PausedFileHash = hash
-		}
-		return true
-	})
+	hash, mtime, _ := fileHashAndMtime(path)
+	var js *JobState
+	if s.loop != nil {
+		js, err = s.loop.confirmCreated(def, hash, mtime, now)
+	} else {
+		js, err = s.mutateJob(id, def.KeepRuns, func(cur *JobState) bool {
+			cur.LastSlot = now
+			if !def.Enabled {
+				cur.PausedBy = PausedByUser
+				cur.PausedFileHash = hash
+			}
+			return true
+		})
+	}
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -249,22 +254,8 @@ func (s *Service) upsertLocked(ctx context.Context, existing *Definition, in Job
 	}
 
 	path := s.jobPath(def.ID)
-	if err := writeDefinitionFile(path, def); err != nil {
-		return CreateResult{}, err
-	}
-	hash, _, _ := fileHashAndMtime(path)
-
-	if s.loop != nil && in.Enabled != nil {
-		var err error
-		if *in.Enabled {
-			err = s.loop.confirmEnabled(def.ID, hash, def.KeepRuns, !existing.Enabled, now)
-		} else {
-			err = s.loop.confirmDisabled(ctx, def.ID, hash, def.KeepRuns)
-		}
-		if err != nil {
-			return CreateResult{}, err
-		}
-		js, err := s.loop.loadJobState(def.ID)
+	if s.loop != nil {
+		js, err := s.loop.confirmUpdated(ctx, def, path, in.Enabled, !existing.Enabled, now)
 		if err != nil {
 			return CreateResult{}, err
 		}
@@ -273,6 +264,11 @@ func (s *Service) upsertLocked(ctx context.Context, existing *Definition, in Job
 			Outcome: CreateOutcomeUpdated,
 		}, nil
 	}
+
+	if err := writeDefinitionFile(path, def); err != nil {
+		return CreateResult{}, err
+	}
+	hash, _, _ := fileHashAndMtime(path)
 
 	js, err := s.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
 		switch {
@@ -362,17 +358,16 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 		return err
 	}
 
+	if s.loop != nil {
+		enabledFlag := def.Enabled
+		_, err := s.loop.confirmUpdated(ctx, def, path, &enabledFlag, wasDisabled, now)
+		return err
+	}
+
 	if err := writeDefinitionFile(path, def); err != nil {
 		return err
 	}
 	hash, _, _ := fileHashAndMtime(path)
-
-	if s.loop != nil {
-		if def.Enabled {
-			return s.loop.confirmEnabled(id, hash, def.KeepRuns, wasDisabled, now)
-		}
-		return s.loop.confirmDisabled(ctx, id, hash, def.KeepRuns)
-	}
 
 	_, err = s.mutateJob(id, def.KeepRuns, func(cur *JobState) bool {
 		if def.Enabled {
@@ -471,19 +466,26 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 	if err := SetEnabledFile(path, enabled); err != nil {
 		return err
 	}
-	hash, _, _ := fileHashAndMtime(path)
+	hash, mtime, _ := fileHashAndMtime(path)
 	now := s.now().Truncate(time.Second)
 
 	keepRuns := prevDef.KeepRuns
+	var updatedJob *loadedJob
 	if loadErr != nil {
 		keepRuns = 0
+	} else {
+		patchedDef := prevDef
+		patchedDef.Enabled = enabled
+		if loaded, err := buildLoadedJob(patchedDef, hash, mtime); err == nil {
+			updatedJob = &loaded
+		}
 	}
 
 	if s.loop != nil {
 		if enabled {
-			return s.loop.confirmEnabled(id, hash, keepRuns, !prevDef.Enabled, now)
+			return s.loop.confirmEnabled(id, hash, keepRuns, !prevDef.Enabled, now, updatedJob)
 		}
-		return s.loop.confirmDisabled(ctx, id, hash, keepRuns)
+		return s.loop.confirmDisabled(ctx, id, hash, keepRuns, updatedJob)
 	}
 
 	_, err := s.mutateJob(id, keepRuns, func(cur *JobState) bool {

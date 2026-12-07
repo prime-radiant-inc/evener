@@ -1127,6 +1127,213 @@ created_at = "2026-12-07T07:00:00Z"
 	})
 }
 
+func TestUpdate_SyncsLoopCacheAcrossConcurrentRefreshAndSiblingSpawns(t *testing.T) {
+	t.Parallel()
+
+	t.Run("update_replaces_cached_definition_against_stale_refresh", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		dir, _, fake, loop, svc := newTestService(t, anchor.Add(time.Minute))
+
+		v1TOML := `
+enabled = true
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "prompt-v1"
+created_at = "2026-12-07T07:00:00Z"
+`
+		path := writeJobFile(t, dir, "upd-job", v1TOML, anchor)
+		origHash := fileSHA256(t, path)
+		origDef, err := LoadDefinition(path)
+		if err != nil {
+			t.Fatalf("LoadDefinition: %v", err)
+		}
+		origCron, err := ParseCron(origDef.Cron)
+		if err != nil {
+			t.Fatalf("ParseCron: %v", err)
+		}
+
+		// Seed loop.jobs with v1.
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("initial tick: %v", err)
+		}
+
+		// Simulate refreshDefinitions reading v1 before Service.Update commits v2.
+		genBefore := loop.snapshotJobGenerations()
+		staleLoaded := map[string]loadedJob{
+			"upd-job": {
+				def:       origDef,
+				cron:      origCron,
+				loc:       time.UTC,
+				fileHash:  origHash,
+				fileMtime: anchor,
+			},
+		}
+
+		if err := svc.Update(context.Background(), "upd-job", JobInput{
+			Cron:     "*/15 * * * *",
+			Timezone: "UTC",
+			Session:  SessionSticky,
+			Model:    "anthropic/claude-sonnet-4.5",
+			CWD:      "/srv/repo",
+			Prompt:   "prompt-v2",
+			Enabled:  new(true),
+		}); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+
+		// Stale refresh merges after Update bumped jobGen: must keep v2, not v1.
+		merged, _ := loop.applyDefinitions(genBefore, staleLoaded, nil)
+		if merged["upd-job"].def.Prompt != "prompt-v2" || merged["upd-job"].def.Cron != "*/15 * * * *" {
+			t.Fatalf("stale refresh restored old definition: %+v", merged["upd-job"].def)
+		}
+
+		// Tick at 07:15:01 (matches v2's */15, not v1's 0 * * * *) fires prompt-v2.
+		fake.setNow(time.Date(2026, 12, 7, 7, 15, 1, 0, time.UTC))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("tick after update: %v", err)
+		}
+		if len(fake.createCalls) != 1 || fake.createCalls[0].Input != "prompt-v2" {
+			t.Fatalf("createCalls = %+v, want 1 call with prompt-v2", fake.createCalls)
+		}
+	})
+
+	t.Run("enable_during_sibling_spawn_not_overwritten_by_stale_snapshot", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+
+		writeJobFile(t, dir, "00-slow-a", `
+enabled = true
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "slow-a"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		writeJobFile(t, dir, "01-target-b", `
+enabled = false
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "target-b"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		enteredA := make(chan struct{})
+		releaseA := make(chan struct{})
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			if in.JobID == "00-slow-a" {
+				close(enteredA)
+				<-releaseA
+			}
+			return LaunchResult{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() {
+			tickDone <- loop.Tick(context.Background())
+		}()
+		<-enteredA
+
+		// Re-enable 01-target-b while 00-slow-a is blocked in CreateSession.
+		if err := svc.SetEnabled(context.Background(), "01-target-b", true); err != nil {
+			close(releaseA)
+			t.Fatalf("SetEnabled(true) during sibling spawn: %v", err)
+		}
+
+		close(releaseA)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+
+		jsB := loadJobState(t, store, "01-target-b")
+		if jsB.PausedBy != "" {
+			t.Fatalf("01-target-b PausedBy = %q after concurrent SetEnabled(true), want empty (stale snapshot overwrote pause)", jsB.PausedBy)
+		}
+	})
+
+	t.Run("upsert_preserving_pause_updates_loop_cache_and_hash_atomically", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		_, store, fake, loop, svc := newTestService(t, anchor)
+
+		created, err := svc.Create(context.Background(), JobInput{
+			DeclarationKey: "atomic-pause-key",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Session:        SessionSticky,
+			Model:          "anthropic/claude-sonnet-4.5",
+			CWD:            "/srv/repo",
+			Prompt:         "v1",
+			CreatedBy:      "user",
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		id := created.Job.Definition.ID
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("initial tick: %v", err)
+		}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				id: {
+					LastSlot:       anchor,
+					FailStreak:     5,
+					PausedBy:       PausedByFailStreak,
+					PausedFileHash: created.Job.ContentHash,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed paused state: %v", err)
+		}
+
+		genBefore := loop.snapshotJobGenerations()
+		staleJob, _ := loop.getJob(id)
+
+		// Upsert with Enabled=nil preserves pause and updates cached definition + hash atomically.
+		updated, err := svc.Create(context.Background(), JobInput{
+			DeclarationKey: "atomic-pause-key",
+			Cron:           "*/10 * * * *",
+			Timezone:       "UTC",
+			Session:        SessionSticky,
+			Model:          "anthropic/claude-sonnet-4.5",
+			CWD:            "/srv/repo",
+			Prompt:         "v2",
+			CreatedBy:      "user",
+		})
+		if err != nil {
+			t.Fatalf("upsert Create: %v", err)
+		}
+
+		// Even if a stale refresh races, Loop.jobs holds v2 and its new hash.
+		merged, _ := loop.applyDefinitions(genBefore, map[string]loadedJob{id: staleJob}, nil)
+		if merged[id].def.Prompt != "v2" || merged[id].fileHash != updated.Job.ContentHash {
+			t.Fatalf("loop cache after upsert = (prompt=%q hash=%q), want (v2, %q)", merged[id].def.Prompt, merged[id].fileHash, updated.Job.ContentHash)
+		}
+		fake.setNow(anchor.Add(time.Hour + time.Second))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("tick after upsert: %v", err)
+		}
+		js := loadJobState(t, store, id)
+		if js.PausedBy != PausedByFailStreak || js.FailStreak != 5 || len(fake.createCalls) != 0 {
+			t.Fatalf("upsert resumed paused job: js=%+v createCalls=%d", js, len(fake.createCalls))
+		}
+	})
+}
+
 func TestList_IncludesNextThreeOccurrences(t *testing.T) {
 	t.Parallel()
 

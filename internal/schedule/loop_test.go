@@ -3110,7 +3110,7 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("SetEnabledFile(false): %v", err)
 	}
 	disabledHash := fileSHA256(t, path)
-	if err := loop.confirmDisabled(context.Background(), "race-prepare", disabledHash, def.KeepRuns); err != nil {
+	if err := loop.confirmDisabled(context.Background(), "race-prepare", disabledHash, def.KeepRuns, nil); err != nil {
 		t.Fatalf("confirmDisabled: %v", err)
 	}
 
@@ -3189,7 +3189,7 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("SetEnabledFile(false): %v", err)
 	}
 	disabledHash := fileSHA256(t, path)
-	if err := loop.confirmDisabled(context.Background(), "race-refresh", disabledHash, def.KeepRuns); err != nil {
+	if err := loop.confirmDisabled(context.Background(), "race-refresh", disabledHash, def.KeepRuns, nil); err != nil {
 		t.Fatalf("confirmDisabled: %v", err)
 	}
 

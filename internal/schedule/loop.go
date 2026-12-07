@@ -565,6 +565,9 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 
 func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	now := l.adapter.Now().UTC()
+	if cached, ok := l.getJob(job.def.ID); ok {
+		job = cached
+	}
 	if l.isDisabledOverride(job.def.ID) {
 		job.def.Enabled = false
 	}
@@ -685,10 +688,14 @@ func (l *Loop) prepareJobState(job loadedJob, now time.Time) (*JobState, error) 
 	}
 	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(js *JobState) bool {
 		effectiveEnabled := job.def.Enabled
+		effectiveHash := job.fileHash
 		if _, disabled := l.disabledAtHash[job.def.ID]; disabled {
 			effectiveEnabled = false
-		} else if cached, ok := l.jobs[job.def.ID]; ok && !cached.def.Enabled {
-			effectiveEnabled = false
+		} else if cached, ok := l.jobs[job.def.ID]; ok {
+			effectiveEnabled = cached.def.Enabled
+			if cached.fileHash != "" {
+				effectiveHash = cached.fileHash
+			}
 		}
 		changed := false
 		if js.LastSlot.IsZero() {
@@ -699,7 +706,7 @@ func (l *Loop) prepareJobState(job loadedJob, now time.Time) (*JobState, error) 
 		if effectiveEnabled {
 			switch js.PausedBy {
 			case PausedByFailStreak:
-				if job.fileHash != "" && job.fileHash != js.PausedFileHash {
+				if effectiveHash != "" && effectiveHash != js.PausedFileHash {
 					clearPauseAndRebase(js, now)
 					changed = true
 				}
@@ -709,7 +716,7 @@ func (l *Loop) prepareJobState(job loadedJob, now time.Time) (*JobState, error) 
 			}
 		} else if js.PausedBy != PausedByUser {
 			js.PausedBy = PausedByUser
-			js.PausedFileHash = job.fileHash
+			js.PausedFileHash = effectiveHash
 			changed = true
 		}
 		return changed
@@ -1355,15 +1362,141 @@ func (l *Loop) endScheduledDispatch(jobID string) {
 	l.mu.Unlock()
 }
 
+func buildLoadedJob(def Definition, fileHash string, fileMtime time.Time) (loadedJob, error) {
+	cron, err := ParseCron(def.Cron)
+	if err != nil {
+		return loadedJob{}, err
+	}
+	loc, err := time.LoadLocation(def.Timezone)
+	if err != nil {
+		return loadedJob{}, err
+	}
+	return loadedJob{
+		def:       def,
+		cron:      cron,
+		loc:       loc,
+		fileHash:  fileHash,
+		fileMtime: fileMtime,
+	}, nil
+}
+
+// confirmCreated registers a newly created job definition in the loop's cache
+// and initializes its runtime state under l.mu.
+func (l *Loop) confirmCreated(def Definition, fileHash string, fileMtime, now time.Time) (*JobState, error) {
+	loaded, err := buildLoadedJob(def, fileHash, fileMtime)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.jobGen[def.ID]++
+	l.jobs[def.ID] = loaded
+	if !def.Enabled {
+		l.disabledAtHash[def.ID] = fileHash
+	} else {
+		delete(l.disabledAtHash, def.ID)
+	}
+	return l.mutateJobLocked(def.ID, def.KeepRuns, func(cur *JobState) bool {
+		cur.LastSlot = now
+		if !def.Enabled {
+			cur.PausedBy = PausedByUser
+			cur.PausedFileHash = fileHash
+		}
+		return true
+	})
+}
+
+// confirmUpdated atomically writes path, replaces l.jobs[def.ID] with the full
+// parsed loadedJob, advances jobGen, and updates state.json under l.mu (never
+// across an Adapter RPC). When disabling, it waits only if def.ID itself has
+// an in-flight scheduled dispatch RPC.
+func (l *Loop) confirmUpdated(ctx context.Context, def Definition, path string, inEnabled *bool, wasDisabled bool, now time.Time) (*JobState, error) {
+	loaded, err := buildLoadedJob(def, "", time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	disabling := inEnabled != nil && !*inEnabled
+	for {
+		l.mu.Lock()
+		if disabling && l.dispatchingJob == def.ID && l.dispatchingDone != nil {
+			l.jobGen[def.ID]++
+			l.disabledAtHash[def.ID] = ""
+			if prev, ok := l.jobs[def.ID]; ok {
+				prev.def.Enabled = false
+				l.jobs[def.ID] = prev
+			}
+			waitCh := l.dispatchingDone
+			l.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		if err := writeDefinitionFile(path, def); err != nil {
+			l.mu.Unlock()
+			return nil, err
+		}
+		hash, mtime, _ := fileHashAndMtime(path)
+		loaded.fileHash = hash
+		loaded.fileMtime = mtime
+
+		l.jobGen[def.ID]++
+		l.jobs[def.ID] = loaded
+		switch {
+		case inEnabled != nil && !*inEnabled:
+			l.disabledAtHash[def.ID] = hash
+		case inEnabled != nil && *inEnabled:
+			delete(l.disabledAtHash, def.ID)
+		}
+
+		js, mErr := l.mutateJobLocked(def.ID, def.KeepRuns, func(cur *JobState) bool {
+			switch {
+			case inEnabled == nil:
+				if cur.PausedBy != "" {
+					cur.PausedFileHash = hash
+					return true
+				}
+				return false
+			case *inEnabled:
+				if cur.PausedBy != "" || wasDisabled {
+					clearPauseAndRebase(cur, now)
+					return true
+				}
+				return false
+			default:
+				cur.PausedBy = PausedByUser
+				cur.PausedFileHash = hash
+				return true
+			}
+		})
+		l.mu.Unlock()
+		return js, mErr
+	}
+}
+
 // confirmDisabled marks jobID disabled in the loop's cached definition and
 // waits only if jobID itself has an in-flight scheduled dispatch RPC before
 // persisting PausedByUser. Unrelated jobs' slow spawns never block Disable.
-func (l *Loop) confirmDisabled(ctx context.Context, jobID, fileHash string, keepRuns int) error {
+func (l *Loop) confirmDisabled(ctx context.Context, jobID, fileHash string, keepRuns int, updated *loadedJob) error {
 	for {
 		l.mu.Lock()
 		l.jobGen[jobID]++
 		l.disabledAtHash[jobID] = fileHash
-		if j, ok := l.jobs[jobID]; ok {
+		if updated != nil {
+			u := *updated
+			u.def.Enabled = false
+			if fileHash != "" {
+				u.fileHash = fileHash
+			}
+			if keepRuns < 1 {
+				keepRuns = u.def.KeepRuns
+			}
+			l.jobs[jobID] = u
+		} else if j, ok := l.jobs[jobID]; ok {
 			j.def.Enabled = false
 			if fileHash != "" {
 				j.fileHash = fileHash
@@ -1397,13 +1530,20 @@ func (l *Loop) confirmDisabled(ctx context.Context, jobID, fileHash string, keep
 
 // confirmEnabled clears any disable override for jobID and updates cached
 // enable state + pause metadata under l.mu.
-func (l *Loop) confirmEnabled(jobID, fileHash string, keepRuns int, wasDisabled bool, now time.Time) error {
+func (l *Loop) confirmEnabled(jobID, fileHash string, keepRuns int, wasDisabled bool, now time.Time, updated *loadedJob) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	l.jobGen[jobID]++
 	delete(l.disabledAtHash, jobID)
-	if j, ok := l.jobs[jobID]; ok {
+	if updated != nil {
+		u := *updated
+		u.def.Enabled = true
+		if fileHash != "" {
+			u.fileHash = fileHash
+		}
+		l.jobs[jobID] = u
+	} else if j, ok := l.jobs[jobID]; ok {
 		j.def.Enabled = true
 		if fileHash != "" {
 			j.fileHash = fileHash
