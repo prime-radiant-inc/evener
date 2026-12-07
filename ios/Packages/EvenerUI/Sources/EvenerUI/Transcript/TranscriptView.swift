@@ -338,7 +338,7 @@ private struct TranscriptPage: View {
                 // Keep the live end in sight or hold the requested passage
                 // as content grows and the list measures its rows.
                 if let opening {
-                    position.scrollTo(id: opening, anchor: presentation.find == nil ? .top : .center)
+                    position.scrollTo(id: opening, anchor: openingAlignment(for: opening))
                 } else if presentation.isFollowing, phase == .idle {
                     // A finger on the list is the person's: an older page
                     // landing while they drag never pulls them to the end.
@@ -434,7 +434,15 @@ private struct TranscriptPage: View {
     private func showBoardHit() {
         guard let anchor = presentation.boardHitScrollID else { return }
         opening = anchor
-        position.scrollTo(id: anchor, anchor: .top)
+        position.scrollTo(id: anchor, anchor: openingAlignment(for: anchor))
+    }
+
+    private func openingAlignment(for anchor: String) -> UnitPoint {
+        if presentation.find?.selected?.anchor == anchor
+            || (presentation.boardHitAnchor != nil && presentation.readingPassage?.anchor == anchor) {
+            return .center
+        }
+        return .top
     }
 
     /// A new line measure moves content above the reader. Hold the settled
@@ -442,7 +450,7 @@ private struct TranscriptPage: View {
     private func restoreReadingPlace() {
         if let block = opening ?? (presentation.isFollowing ? nil : presentation.startBlockID) {
             opening = block
-            position.scrollTo(id: block, anchor: .top)
+            position.scrollTo(id: block, anchor: openingAlignment(for: block))
         } else if presentation.isFollowing {
             pinToEnd()
         }
