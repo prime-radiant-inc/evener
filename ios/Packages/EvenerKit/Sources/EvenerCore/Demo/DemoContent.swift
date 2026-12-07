@@ -52,6 +52,18 @@ extension DemoScenario {
                 threadId: session.id, ref: session.ref, escalationId: "esc_demo_tax_schema",
                 mode: "workspace-write", tool: "edit_file", kind: "file_tool",
                 deniedPath: path, requestedPath: path, command: ""), at: 0)
+        case .queuedApproval:
+            DemoScenario.approvalTesting.build(in: world)
+            let approval = DemoSessionAlias.approval.identity
+            guard let session = world.sessions[DemoWorld.sessionID(title: approval.title, in: approval.project)] else {
+                return
+            }
+            let text = "Update the billing client changelog."
+            session.queue.append(DemoQueueEntry(
+                id: "queue_\(session.nextQueueNumber)", clientMutationId: "demo-billing-changelog",
+                text: text, input: [InputItem(type: "text", text: text)]))
+            session.nextQueueNumber += 1
+            session.queueRevision += 1
         }
     }
 }

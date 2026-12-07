@@ -9,6 +9,11 @@ import SwiftUI
 struct WaitingMessages: View {
     let scope: SessionScope
 
+    static func hasEntries(in scope: SessionScope) -> Bool {
+        scope.transcript.pending.shown.contains { $0.state != .sending }
+            || !scope.composer.heldByStop.isEmpty || !scope.composer.refused.isEmpty
+    }
+
     /// The row an action is running for. One action runs at a time, so a
     /// second press cannot act on a queue the first is still changing.
     @State private var busy: String?

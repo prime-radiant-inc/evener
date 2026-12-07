@@ -481,8 +481,6 @@ struct ApprovalStop: View {
             StopButton { ComposerSubmission(problem: $problem).run { try scope.composer.stop() } }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
         .fixedSize(horizontal: false, vertical: true)
     }
 }

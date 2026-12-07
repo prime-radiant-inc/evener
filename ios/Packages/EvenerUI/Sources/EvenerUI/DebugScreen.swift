@@ -151,6 +151,7 @@ struct DebugLaunch {
         case "idle": .idle
         case "empty": .empty
         case "approval-testing": .approvalTesting
+        case "queued-approval": .queuedApproval
         default: nil
         }
     }

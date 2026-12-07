@@ -20,7 +20,8 @@ On iPhone, the Board's pending sandbox approval summary opens the owning
 conversation at its live approval. The live transcript groups the operation,
 its target and scope, and both decision buttons together. The composer yields
 while any request is pending and restores its draft once the session has no
-pending requests. Stop remains available when the turn can be interrupted.
+pending requests. Queued-message controls stay available while the editor is
+hidden. Stop remains available when the turn can be interrupted.
 
 Native Board and command-palette search combine session names with the hub's
 indexed transcript hits. Search starts with top-level sessions and includes

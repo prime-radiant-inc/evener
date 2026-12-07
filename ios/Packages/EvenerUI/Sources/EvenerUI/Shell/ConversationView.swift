@@ -18,16 +18,13 @@ struct ConversationView: View {
         let presentation = scope.presentation
         let isReading = presentation.find != nil || presentation.showingLocatedHistory
         let hasApproval = !approvals.pending.isEmpty
-        let showsApprovalStop = hasApproval && scope.composer.actions.stop.isAvailable
-        let showsComposer = !hasApproval && (!isReading || !scope.questions.batches.isEmpty)
-        ConversationFrame(showsDock: showsComposer || showsApprovalStop) {
+        let showsDock = hasApproval
+            ? scope.composer.actions.stop.isAvailable || WaitingMessages.hasEntries(in: scope)
+            : !isReading || !scope.questions.batches.isEmpty
+        ConversationFrame(showsDock: showsDock) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 })
         } dock: {
-            if showsApprovalStop {
-                ApprovalStop(scope: scope)
-            } else {
-                ConversationDock(scope: scope, resolved: $resolved)
-            }
+            ConversationDock(scope: scope, approvalPending: hasApproval, resolved: $resolved)
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
         .task(id: approvals.unconfirmed) {

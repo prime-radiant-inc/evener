@@ -389,11 +389,17 @@ final class DockTests: EvenerUITestCase {
     }
 
     func testComposerReturnsAfterTheFinalPendingApproval() {
-        launch("-demo", "approval-testing", "-session", "approval")
+        launch("-demo", "queued-approval", "-session", "approval")
         let first = element("transcript.approval.details", holding: "tax.proto")
         let second = element("transcript.approval.details", holding: "invoice.proto")
         waitFor(first)
         XCTAssertFalse(element("dock.field").exists)
+        let followUp = "Update the billing client changelog."
+        let queued = waitFor(element("dock.waiting.row", holding: followUp))
+        tap("dock.waiting.more")
+        tap("dock.waiting.remove")
+        waitUntilGone(queued)
+        XCTAssertTrue(first.exists)
         shot("transcript-approval-first-of-two")
         tap("transcript.approval.deny")
         waitUntilGone(first)
@@ -404,6 +410,7 @@ final class DockTests: EvenerUITestCase {
         tap("transcript.approval.allow")
         waitUntilGone(second)
         waitFor("dock.field")
+        XCTAssertEqual(count(of: "transcript.row.user", holding: followUp), 0)
     }
 
     // MARK: Attachments

@@ -248,4 +248,6 @@ public enum DemoScenario: Sendable, CaseIterable {
     case idle
     /// Holds a working turn and has a conversation with simultaneous approvals.
     case approvalTesting
+    /// A pending approval with a follow-up waiting behind the current turn.
+    case queuedApproval
 }
