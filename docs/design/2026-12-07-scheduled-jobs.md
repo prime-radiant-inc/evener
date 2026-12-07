@@ -265,7 +265,9 @@ flowchart TD
   E -- max_run --> I[Interrupt, record interrupted]
   E -- no --> O
   S1 -- no --> S2{active_run claimed or pending?}
-  S2 -- yes --> GC{Slot past grace?}
+  S2 -- yes --> PA{Job paused or disabled?}
+  PA -- yes --> WD[Paused: expires to missed at grace; no dispatch]
+  PA -- no --> GC{Slot past grace?}
   GC -- yes --> MX[Record missed: grace_expired]
   GC -- no --> B{Target free?}
   B -- yes --> ST[Create or start turn, record running]
@@ -276,6 +278,7 @@ flowchart TD
   ST --> O
   P --> O
   MX --> O
+  WD --> O
   Q --> O
   O -- no --> T
   O -- yes --> G{Within grace?}
@@ -374,6 +377,13 @@ unobservable.
 increments `attempt`, because the daemon replays a settled rejection for a repeated id. A retry after
 an uncertain outcome reuses the same id, so acceptance replays instead of starting a second turn.
 
+An uncertain start (a lost response) resolves before the retry's grace or busy check: the loop asks
+`evener/mutation/status` (`appwire/types_turn.go:1204-1217`) for the original mutation id. A receipt
+with a turn id makes the run `running` with it; no receipt means the start never landed, and the
+retry proceeds to the grace and busy checks and resends with the original id. This is
+`LookupCreated`'s counterpart on the Start path: a lost start response no longer sits `pending`
+until `missed` while its turn runs untracked.
+
 The start returns when the turn is accepted, not when it ends. Each tick polls the live run's
 `turn_id` and writes `succeeded`, `failed`, or `interrupted` when it ends. A user pressing Stop ends
 the turn as `TurnStatusInterrupted` (`appwire/types_protocol.go:406-409`), which is the run's
@@ -432,8 +442,12 @@ so fail-five → repair → resume cannot loop.
   delete waits for that settle before it reports, because `thread/start` detaches from caller
   cancellation once admitted (`cmd/evener-hub/app_threadlifecycle.go:173-183`) and a create that
   already returned would otherwise start turn one after delete claims success. A `running` run is
-  interrupted (`TurnInterruptParams` with `ExpectedInstanceID`); `claimed` and `pending` cancel
-  without an interrupt, because there is no turn to stop. A sticky run's session is the user's own,
+  interrupted (`TurnInterruptParams` with `ExpectedInstanceID`) only when the recorded turn is still
+  the target's active turn: the interrupt is session-scoped, not turn-scoped. It cancels whatever
+  turn the session is running, and only the receipt names which one
+  (`appwire/types_turn.go:1144-1152`), so a run whose turn already ended records its outcome and
+  never stops a later turn a user may have started. `claimed` and `pending` cancel without an
+  interrupt, because there is no turn to stop. A sticky run's session is the user's own,
   so delete interrupts the user's turn when they are talking to it, and the page says so first.
 - The store mutex is not held across a spawn or a turn RPC. `SpawnTimeout` is 30 seconds
   (`cmd/evener-hub/config.go:214-216`), so holding it across a create would stall `list` and
@@ -554,7 +568,9 @@ read-only, wired into `cmd/evener-doctor` and backed by `internal/schedule.Docto
 - enabled jobs whose next fire is older than `grace`;
 - live runs past `max_run`, and pending runs whose slot has left `grace`;
 - sticky jobs whose stored session is gone, and explicit-ref jobs whose session is missing;
-- a job whose file `cwd`, `model`, or `sandbox` differs from its target session's;
+- a job whose file `cwd`, `model`, or `sandbox` differs from its target session's. Both checks read
+  the target session, so they run only for targets that resolve in local state
+  (`agent/doctor/selector.go:18-55`); a target on another host reports as not checkable offline;
 - jobs paused by the failure streak, with `repair_error` when delivery failed;
 - state or definitions in read-only mode after a version mismatch;
 - TOML parse errors, and duplicate `declaration_key`s;
