@@ -1989,6 +1989,19 @@ func TestScheduleAdapter_ClassifyCreateErrors(t *testing.T) {
 		t.Errorf("classifyScheduleCreateError(MutationUnknown) = %v, want ErrMutationUnknown", got)
 	}
 
+	// Spawned-state partial error (MutationOutcomeUnknown WITHOUT
+	// RetryDispositionBlocked, as produced by keyedThreadStartPartialError) must
+	// stay unclassified so the loop replays the same ClientMutationID to finish Turn 1.
+	spawnedPartialErr := keyedThreadStartPartialError(
+		appwire.MutationUnknown("mut-spawned", "turn 1 reply lost"),
+		"mut-spawned",
+		"local:sess-spawned",
+		"inst-spawned",
+	)
+	if got := classifyScheduleCreateError(spawnedPartialErr); errors.Is(got, schedule.ErrMutationUnknown) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
+		t.Errorf("classifyScheduleCreateError(spawned partial unknown without blocked) = %v, want unwrapped replayable error", got)
+	}
+
 	// Plain transport error stays unwrapped (replay same mutation id).
 	plainErr := errors.New("eof")
 	if got := classifyScheduleCreateError(plainErr); errors.Is(got, schedule.ErrMutationUnknown) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {

@@ -618,7 +618,13 @@ func classifyScheduleCreateError(err error) error {
 	wire, hasWire := wireErrorFromError(err)
 	data, hasData := typedWireErrorData(err)
 	if hasData && data.MutationOutcome == appwire.MutationOutcomeUnknown {
-		return fmt.Errorf("%w: %w", schedule.ErrMutationUnknown, err)
+		// Only blocked-disposition unknowns (such as CreationStore uncertain
+		// pre-spawn failures) map to ErrMutationUnknown; spawned-state partial
+		// errors clear RetryDispositionBlocked so same-ID replay finishes Turn 1.
+		if data.RetryDisposition == appwire.RetryDispositionBlocked {
+			return fmt.Errorf("%w: %w", schedule.ErrMutationUnknown, err)
+		}
+		return err
 	}
 	// Conflict (such as a payload-hash collision on a reused ClientMutationID)
 	// stays retryable with a new attempt id; all other definitive launch or
