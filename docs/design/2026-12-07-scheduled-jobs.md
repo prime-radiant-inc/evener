@@ -416,8 +416,8 @@ model:
 - Scheduled runs set `sandbox_net = false` unless the job asks for network. `<HubStateRoot>` holds
   `auth-token` and `hub-endpoint.json`, and the sandbox masks `~/.config/evener` but not
   `~/.local/state/evener` (`agent/sandbox/policy.go:169-179`), so a read-only session that can reach
-  the token can call the hub as the user. The design also masks `<HubStateRoot>` in the sandbox
-  denylist.
+  the token can call the hub as the user. The state root stays unmasked by decision: the hub is
+  single-user and local, and hiding it would change every session, not just scheduled ones.
 - A run that wants a decision ends its turn with a question in its final message. It produces no
   `needs_you` attention state, because attention is driven by `ask_user` and escalation, both removed
   by `NonInteractive`; the Schedules page and the session link are where the user sees it.
@@ -468,9 +468,9 @@ three, so fail-five → repair → resume → fail-five terminates even when the
 - The `schedule` tool is offered to Manager sessions only, gated the way `session_control` is in
   `agent/session_tools_hub.go`. This is containment, not a security boundary: with `sandbox = "off"`
   a session can write `schedules/` directly, and a hand-written file is loaded as `created_by =
-  "file"` by design. Even a read-only session could act as the user until `<HubStateRoot>` is masked,
-  because the bearer token lives there (§7.4). The gate stops a worker or a prompt-injected turn from casually scheduling its
-  own re-entry; it does not stop a determined one. Saying so is cheaper than a claim that fails on
+  "file"` by design. A read-only session can act as the user too, because the bearer token lives in
+  the unmasked state root (§7.4). The gate stops a worker or a prompt-injected turn from casually
+  scheduling its own re-entry; it does not stop a determined one. Saying so is cheaper than a claim that fails on
   first inspection.
 - The user creates and edits through the UI, the CLI, or the file, and always wins: the file is the
   source of truth, and a hand edit changes the revision.
@@ -660,7 +660,7 @@ window the research report left at two minutes.
 | Corrupt state | Truncated or unknown-version `state.json` | Read-only: definitions load, nothing dispatches or overwrites, doctor reports |
 | Corrupt definition | Hand edit with a syntax error | Previous good parse stays in force; doctor reports |
 | Unsandboxed shell | Tool-created `target = "shell"` | `allow_shell = false` by default; runs as the hub user |
-| Injected schedule | Agent schedules from untrusted content | Manager-only tool, masked state root, `created_by` badge, revision check |
+| Injected schedule | Agent schedules from untrusted content | Manager-only tool, `sandbox_net` off, `created_by` badge, revision check |
 | Silent delivery loss | Run completes, nobody sees it | Unread count on the Schedules page; run row links the session |
 | Busy session | Two runs target one session | Per-target serialization plus pending-ask check, `wait_for_idle`, then `target_busy` |
 | Repair loop | Repair resumes without fixing | One repair per pause; only explicit `resume` clears the streak |
@@ -710,7 +710,7 @@ the scripted provider at the LLM boundary.
 | Shell job: exit 0, nonzero, `max_run` timeout | Status, exit file, capped output |
 | `every` job after a missed slot, a skip, and a pause | The next interval fires; no permanent wedge |
 | Session run ends | `running` → `succeeded`/`failed` from turn status; a run past `max_run` is interrupted live |
-| Read-only session reads `<HubStateRoot>/auth-token` | Masked; `sandbox_net = false` refuses the dial |
+| Read-only session reads `<HubStateRoot>/auth-token` | Unmasked by decision; `sandbox_net = false` refuses the dial |
 | Restart with a `Spawned` creation record | Same key resumes the initial turn; the prompt is sent |
 | Restart with a `running` shell run | `interrupted`, never executed twice |
 | Job id outside `[a-z0-9][a-z0-9._-]{0,63}` | Rejected at validation |
