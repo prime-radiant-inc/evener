@@ -1034,12 +1034,22 @@ func TestAdapter_InterruptRequiresInstanceID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	turnEntered := make(chan struct{}, 1)
+	turnEntered := make(chan struct{}, 4)
+	holdReplacement := make(chan struct{})
+	var releaseReplacement atomic.Bool
 	prov := &scheduleScriptedProvider{
 		handler: func(callCtx context.Context, _ int, _ llm.Request) (llm.Response, error) {
 			select {
 			case turnEntered <- struct{}{}:
 			default:
+			}
+			if releaseReplacement.Load() {
+				select {
+				case <-holdReplacement:
+					return activityRelayTool("communicate", map[string]any{"message": "replacement survived", "next": "send_and_end_turn"}), nil
+				case <-callCtx.Done():
+					return llm.Response{}, callCtx.Err()
+				}
 			}
 			<-callCtx.Done()
 			return llm.Response{}, callCtx.Err()
@@ -1048,6 +1058,10 @@ func TestAdapter_InterruptRequiresInstanceID(t *testing.T) {
 	f := newScheduleAdapterFixture(t, prov)
 	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
 	f.spawner.addExistingDaemon(daemon)
+	countingSrc := &countingReadSource{LocalDaemonSource: f.source}
+	f.sources.Add(countingSrc)
+	f.operations.sources = f.sources
+	f.adapter.sources = f.sources
 
 	res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref:                daemon.ref,
@@ -1064,6 +1078,21 @@ func TestAdapter_InterruptRequiresInstanceID(t *testing.T) {
 		t.Fatal("turn did not reach scripted provider")
 	}
 
+	// Empty/whitespace instanceID must be rejected before any ReadThread or InterruptTurn RPC.
+	readsBeforeBlank := countingSrc.reads.Load()
+	for _, blank := range []string{"", "   "} {
+		if err := f.adapter.Interrupt(ctx, daemon.ref, blank, "mut-interrupt-blank-"+strconv.Itoa(len(blank))); !errors.Is(err, schedule.ErrMutationRejected) {
+			t.Fatalf("Interrupt(instanceID=%q) err = %v, want ErrMutationRejected", blank, err)
+		}
+	}
+	if got := countingSrc.reads.Load() - readsBeforeBlank; got != 0 {
+		t.Fatalf("Interrupt(blank) issued %d ReadThread calls, want 0", got)
+	}
+	if got := daemon.interrupts.Load(); got != 0 {
+		t.Fatalf("Interrupt(blank) issued %d InterruptTurn calls, want 0", got)
+	}
+
+	// Matching pinned instanceID interrupts the running turn cleanly.
 	if err := f.adapter.Interrupt(ctx, daemon.ref, res.InstanceID, "mut-interrupt-1"); err != nil {
 		t.Fatalf("Interrupt: %v", err)
 	}
@@ -1075,7 +1104,257 @@ func TestAdapter_InterruptRequiresInstanceID(t *testing.T) {
 		return pollErr == nil && rs.Status == schedule.StatusInterrupted
 	})
 
+	// Stale instanceID after thread/clear must return ErrTargetMissing without
+	// re-reading or interrupting the replacement session's unrelated turn.
+	staleInstanceID := res.InstanceID
+	releaseReplacement.Store(true)
+	replacement := daemon.replaceInstance(t)
+	replRes, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: replacement.ID(),
+		ClientMutationID:   "mut-replacement-turn",
+		Input:              "USER-TURN-ON-REPLACEMENT",
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(replacement): %v", err)
+	}
+	select {
+	case <-turnEntered:
+	case <-ctx.Done():
+		t.Fatal("replacement turn did not reach scripted provider")
+	}
+
+	readsBeforeStale := countingSrc.reads.Load()
+	interruptsBeforeStale := daemon.interrupts.Load()
+	if err := f.adapter.Interrupt(ctx, daemon.ref, staleInstanceID, "mut-interrupt-stale"); !errors.Is(err, schedule.ErrTargetMissing) {
+		t.Fatalf("Interrupt(stale instance) err = %v, want ErrTargetMissing", err)
+	}
+	if got := countingSrc.reads.Load() - readsBeforeStale; got != 0 {
+		t.Fatalf("Interrupt(stale instance) issued %d ReadThread calls, want 0", got)
+	}
+	if got := daemon.interrupts.Load() - interruptsBeforeStale; got != 0 {
+		t.Fatalf("Interrupt(stale instance) reached daemon handler %d times, want 0 (must reject at instance fence)", got)
+	}
+
+	// Replacement session's unrelated turn must still be alive and complete cleanly.
+	close(holdReplacement)
+	testwait.Until(t, "replacement turn completes unharmed", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, replacement.ID(), replRes.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+
 	if err := f.adapter.Interrupt(ctx, "local:missing-session", "inst-missing", "mut-interrupt-missing"); !errors.Is(err, schedule.ErrTargetMissing) {
 		t.Fatalf("Interrupt(missing) err = %v, want ErrTargetMissing", err)
+	}
+}
+
+func TestAdapter_ClassifyStartTurnUnknownConflictStaysUncertain(t *testing.T) {
+	unknownConflict := appwire.WireError{
+		Code:    appwire.CodeConflict,
+		Message: "turn outcome unknown",
+		Data: appwire.ErrorData{
+			EvenerErrorInfo: appwire.ErrorConflict,
+			MutationOutcome: appwire.MutationOutcomeUnknown,
+		},
+	}
+	got := classifyScheduleStartTurnError(unknownConflict)
+	if errors.Is(got, schedule.ErrMutationRejected) || errors.Is(got, schedule.ErrTargetBusy) || errors.Is(got, schedule.ErrTargetMissing) {
+		t.Fatalf("classifyScheduleStartTurnError(CodeConflict + MutationOutcomeUnknown) = %v, want unwrapped uncertain error", got)
+	}
+}
+
+type pagedLiveTurnsSource struct {
+	appsource.Source
+	id         string
+	readResp   appwire.ThreadReadResponse
+	turnPages  map[string]appwire.ThreadTurnsListResponse
+	listCalled atomic.Int32
+}
+
+func (s *pagedLiveTurnsSource) ID() string { return s.id }
+
+func (s *pagedLiveTurnsSource) ReadThread(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	return s.readResp, nil
+}
+
+func (s *pagedLiveTurnsSource) ListTurns(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+	s.listCalled.Add(1)
+	if page, ok := s.turnPages[params.Cursor]; ok {
+		return page, nil
+	}
+	return appwire.ThreadTurnsListResponse{}, nil
+}
+
+func TestAdapter_PollTurnUnknownTurnOnAliveDaemonDoesNotWedge(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	t.Run("idle_daemon_unknown_turn_settles_interrupted", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, f.provider)
+		f.spawner.addExistingDaemon(daemon)
+
+		rs, err := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, "turn-never-journaled")
+		if err != nil {
+			t.Fatalf("PollTurn(unknown turn on idle daemon): %v", err)
+		}
+		if rs.Status != schedule.StatusInterrupted || rs.DaemonDead {
+			t.Fatalf("PollTurn = %+v, want Status=%q DaemonDead=false", rs, schedule.StatusInterrupted)
+		}
+
+		// Confirm Loop.Tick immediately settles the orphaned active_run without waiting for max_run.
+		schedDir := filepath.Join(f.root, "schedules-wedge")
+		if err := os.MkdirAll(schedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+		f.adapter.now = func() time.Time { return now }
+		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+		jobTOML := fmt.Sprintf(`
+name = "Wedge Guard"
+cron = "0 11 * * *"
+timezone = "UTC"
+session = %q
+prompt = "test"
+max_run = "45m"
+created_at = "2026-12-07T09:00:00Z"
+`, daemon.ref)
+		if err := os.WriteFile(filepath.Join(schedDir, "wedge.toml"), []byte(jobTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Save(schedule.State{
+			Version: schedule.StateVersion,
+			Jobs: map[string]*schedule.JobState{
+				"wedge": {
+					LastSlot: now,
+					ActiveRun: &schedule.Run{
+						RunID:      "run_orphan",
+						Slot:       now,
+						Status:     schedule.StatusRunning,
+						Ref:        daemon.ref,
+						SessionID:  daemon.entry.SessionID,
+						InstanceID: daemon.entry.InstanceID,
+						TurnID:     "turn-never-journaled",
+						StartedAt:  now,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		loop := schedule.NewLoop(schedDir, store, f.adapter)
+		if err := loop.Tick(ctx); err != nil {
+			t.Fatalf("loop.Tick: %v", err)
+		}
+		st, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		js := st.Jobs["wedge"]
+		if js == nil || js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusInterrupted {
+			t.Fatalf("job state after tick = %+v, want ActiveRun=nil and interrupted terminal run", js)
+		}
+	})
+
+	t.Run("active_daemon_running_different_turn_settles_interrupted", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		other := &pagedLiveTurnsSource{
+			id: appwire.LocalSourceID,
+			readResp: appwire.ThreadReadResponse{
+				Thread: appwire.Thread{
+					ID:        "sess-active",
+					SessionID: "sess-active",
+					Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+					Evener:    appwire.EvenerThread{Ref: "local:sess-active", InstanceID: "sess-active", ActiveTurnID: "turn-other"},
+					Turns:     []appwire.Turn{{ID: "turn-other", Status: appwire.TurnStatusInProgress}},
+				},
+			},
+		}
+		f.sources.Add(other)
+		rs, err := f.adapter.PollTurn(ctx, "local:sess-active", "sess-active", "turn-gone")
+		if err != nil {
+			t.Fatalf("PollTurn(different active turn): %v", err)
+		}
+		if rs.Status != schedule.StatusInterrupted || rs.DaemonDead {
+			t.Fatalf("PollTurn(different active turn) = %+v, want Status=%q DaemonDead=false", rs, schedule.StatusInterrupted)
+		}
+	})
+
+	t.Run("paged_live_thread_pages_backward_before_concluding", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		paged := &pagedLiveTurnsSource{
+			id: appwire.LocalSourceID,
+			readResp: appwire.ThreadReadResponse{
+				Thread: appwire.Thread{
+					ID:        "sess-paged",
+					SessionID: "sess-paged",
+					Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+					Evener:    appwire.EvenerThread{Ref: "local:sess-paged", InstanceID: "sess-paged"},
+					Turns:     []appwire.Turn{{ID: "turn-newest", Status: appwire.TurnStatusCompleted}},
+				},
+				OlderCursor: "cur-1",
+			},
+			turnPages: map[string]appwire.ThreadTurnsListResponse{
+				"cur-1": {
+					Data:       []appwire.Turn{{ID: "turn-older", Status: appwire.TurnStatusCompleted}},
+					NextCursor: "",
+				},
+			},
+		}
+		f.sources.Add(paged)
+
+		rs, err := f.adapter.PollTurn(ctx, "local:sess-paged", "sess-paged", "turn-older")
+		if err != nil {
+			t.Fatalf("PollTurn(older turn on paged live thread): %v", err)
+		}
+		if rs.Status != schedule.StatusSucceeded || rs.DaemonDead {
+			t.Fatalf("PollTurn(older turn) = %+v, want Status=%q DaemonDead=false", rs, schedule.StatusSucceeded)
+		}
+		if paged.listCalled.Load() != 1 {
+			t.Fatalf("ListTurns calls = %d, want 1", paged.listCalled.Load())
+		}
+
+		// When backward paging exhausts NextCursor=="" without finding the turn, settle interrupted.
+		rsMissing, err := f.adapter.PollTurn(ctx, "local:sess-paged", "sess-paged", "turn-absent")
+		if err != nil {
+			t.Fatalf("PollTurn(absent turn on paged live thread): %v", err)
+		}
+		if rsMissing.Status != schedule.StatusInterrupted || rsMissing.DaemonDead {
+			t.Fatalf("PollTurn(absent turn) = %+v, want Status=%q DaemonDead=false", rsMissing, schedule.StatusInterrupted)
+		}
+	})
+}
+
+func TestAdapter_LookupCreatedReadsRecordDirectly(t *testing.T) {
+	f := newScheduleAdapterFixture(t, nil)
+	hash, err := hubcore.CreationPayloadHash(appwire.ThreadStartParams{CWD: f.workDir, Model: "openai/gpt-5.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acq, err := f.cfg.CreationStore.Acquire(t.Context(), "mut-direct", hash, true, "turn-init")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cfg.CreationStore.CommitSpawned("mut-direct", "local:sess-direct", "sess-direct", "inst-direct"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.cfg.CreationStore.CommitCompleted("mut-direct", appwire.ThreadStartResponse{
+		Thread: appwire.Thread{
+			ID:        "sess-direct",
+			SessionID: "sess-direct",
+			Evener:    appwire.EvenerThread{Ref: "local:sess-direct", InstanceID: "inst-direct"},
+		},
+		Turn: appwire.Turn{ID: "turn-direct", Status: appwire.TurnStatusInProgress},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.CreationStore.ReleaseOwner(acq.Owner, appwire.ThreadStartResponse{}, nil)
+
+	got, found, err := f.adapter.LookupCreated(t.Context(), "mut-direct")
+	if err != nil || !found {
+		t.Fatalf("LookupCreated = (%+v, %v, %v), want found", got, found, err)
+	}
+	if got.Ref != "local:sess-direct" || got.SessionID != "sess-direct" || got.InstanceID != "inst-direct" || got.TurnID != "turn-direct" {
+		t.Fatalf("LookupCreated = %+v, want exact snapshot fields", got)
 	}
 }
