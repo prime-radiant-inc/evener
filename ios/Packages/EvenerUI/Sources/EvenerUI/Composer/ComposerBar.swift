@@ -194,8 +194,9 @@ struct AddMenu: View {
         let room = AttachmentLimits.maxAttachments - count - preparing
         Menu {
             if let insert {
-                Button { insert("/") } label: { Label("Commands and skills", systemImage: "command") }
-                Button { insert("@") } label: { Label("Mention a project file", systemImage: "at") }
+                Button { insert("/") } label: { Label("Slash commands", systemImage: "command") }
+                    .accessibilityHint("Browse commands and skills")
+                Button { insert("@") } label: { Label("Mention file", systemImage: "at") }
                 Divider()
             }
             // A full draft says why its attachment items are dimmed.
@@ -298,7 +299,7 @@ struct AddMenu: View {
 private struct AddLabel: View {
     var body: some View {
         Label {
-            Text("Add", comment: "The composer's add button: attach a photo or a file, or paste.")
+            Text("Add to message", comment: "The composer's add button for attachments, commands, file mentions and paste.")
         } icon: {
             Image(systemName: "plus")
         }
@@ -381,10 +382,12 @@ private struct DraftField: View {
         }
         .shortcutCommands([.composer: { focused.wrappedValue = true }])
         .focusedValue(\.evenerDraftHasText, !composer.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .onChange(of: quoteFocus) {
+        .onChange(of: quoteFocus.wrappedValue, initial: true) {
+            guard quoteFocus.wrappedValue else { return }
             selection = TextSelection(insertionPoint: composer.draft.text.endIndex)
             focused.wrappedValue = true
             problem = nil
+            quoteFocus.wrappedValue = false
         }
         .accessibilityLabel(ComposerWords.placeholder(decision))
     }

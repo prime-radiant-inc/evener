@@ -9,13 +9,15 @@ struct ConversationView: View {
     @Environment(AppModel.self) private var app
     @State private var resolved = 0
     @State private var selecting: MessageSelection?
-    @State private var quoteFocus: UUID?
+    @State private var quoteFocus = false
     @State private var focusAfterSelection = false
     @State private var quoteFailed = false
 
     var body: some View {
         let approvals = scope.approvals
-        ConversationFrame(showsDock: approvals.pending.isEmpty) {
+        let presentation = scope.presentation
+        let isReading = presentation.find != nil || presentation.showingLocatedHistory
+        ConversationFrame(showsDock: approvals.pending.isEmpty && (!isReading || !scope.questions.batches.isEmpty)) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 })
         } dock: {
             ConversationDock(scope: scope, resolved: $resolved)
@@ -34,15 +36,15 @@ struct ConversationView: View {
         .environment(\.messageQuotes, MessageQuoteActions(quote: { text in
             do {
                 try scope.composer.appendQuote(text)
-                quoteFocus = UUID()
+                revealQuotedDraft()
             } catch { quoteFailed = true }
         }, select: { selecting = MessageSelection(source: $0, scope: scope) }))
-        .environment(\.quoteFocus, quoteFocus)
+        .environment(\.quoteFocus, $quoteFocus)
         .conversationChrome(scope: scope)
         .sheet(item: $selecting, onDismiss: {
             if focusAfterSelection {
                 focusAfterSelection = false
-                quoteFocus = UUID()
+                revealQuotedDraft()
             }
         }) { message in
             QuoteSelectionSheet(source: message.source) { text in
@@ -52,12 +54,18 @@ struct ConversationView: View {
         }
         .alert("Couldn’t save the quote to your draft", isPresented: $quoteFailed) { Button("OK") {} }
     }
+
+    private func revealQuotedDraft() {
+        if scope.presentation.find != nil { scope.presentation.endFind() }
+        scope.presentation.leaveLocatedHistory()
+        quoteFocus = true
+    }
 }
 
 extension EnvironmentValues {
     /// A read-only transcript has no composer to receive a quote.
     @Entry var messageQuotes: MessageQuoteActions?
-    @Entry var quoteFocus: UUID?
+    @Entry var quoteFocus: Binding<Bool> = .constant(false)
 }
 
 /// The conversation's frame: the transcript fills the space, and the dock

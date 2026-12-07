@@ -735,8 +735,14 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testFindStepsThroughTheMatches() {
         openLongConversation()
+        let draft = "Keep this draft"
+        type(draft, into: "dock.field")
         tap("conversation.find")
         type("budget", into: "find.field")
+        XCTAssertFalse(element("dock.field").exists)
+        XCTAssertFalse(element("transcript.jumpToLatest").exists)
+        let focusedMatch = waitFor("find.passage")
+        waitUntil("the highlighted result is visible") { focusedMatch.isHittable }
         let count = waitFor("find.count")
         let first = count.label
         shot("transcript-find")
@@ -744,10 +750,17 @@ final class TranscriptTests: EvenerUITestCase {
         tap("find.next")
         let moved = NSPredicate(format: "label != %@", first)
         wait(for: [expectation(for: moved, evaluatedWith: count)], timeout: Self.patience)
+        let passage = waitFor("find.passage")
+        let matchedProse = (passage.elementType == .staticText ? passage : waitFor(passage.staticTexts.firstMatch)).label
         shot("transcript-find-next")
 
         tap("find.done")
         waitUntilGone(element("find.field"))
+        XCTAssertEqual(waitFor("dock.field").value as? String, draft)
+        let restoredProse = element("transcript").staticTexts.matching(
+            NSPredicate(format: "label == %@", matchedProse)).firstMatch
+        waitUntil("the passage stays in the viewport after closing Find") { restoredProse.isHittable }
+        shot("transcript-find-closed")
     }
 
     // MARK: A failed turn

@@ -276,18 +276,14 @@ public final class TranscriptPresentation {
             $0.rowKey == hit.transcriptKey || (source?.position != nil && $0.position == source?.position)
         }
         let match = terms.lazy.filter { !$0.isEmpty }.compactMap { term in
-            candidates.first { $0.searchText.localizedCaseInsensitiveContains(term) }.map { ($0, term) }
+            candidates.lazy.compactMap { TranscriptMatch.occurrences(of: term, in: $0).first }.first
         }.first
-        if let block = match?.0 ?? candidates.first {
+        if let blockID = match?.id.block ?? candidates.first?.id {
             cancelBoardHit()
             leftEnd()
-            settled(on: block.id)
-            boardHitAnchor = block.id
-            if let (_, term) = match, block.searchText.count > 480 {
-                boardHitPassage = TranscriptMatch.occurrences(of: term, in: block).first
-            } else {
-                boardHitPassage = nil
-            }
+            settled(on: blockID)
+            boardHitAnchor = blockID
+            boardHitPassage = match
             boardHitReveals += 1
             return
         }
@@ -565,6 +561,12 @@ public final class TranscriptPresentation {
     /// the person is reading, else the last one before it.
     public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
+        let selected = find?.selected
+        let near = if let blockID, let selected, blockID == selected.anchor || blockID == selected.anchor + "-after" {
+            selected.id.block
+        } else {
+            blockID
+        }
         boardHitUnavailable = false
         stopSearchingEarlier()
         searchFailed = false
@@ -575,7 +577,7 @@ public final class TranscriptPresentation {
         var current: Int?
         if selectsMatch, !matches.isEmpty {
             current = matches.count - 1
-            if let blockID, let from = blocks.firstIndex(where: { $0.id == blockID }) {
+            if let near, let from = blocks.firstIndex(where: { $0.id == near }) {
                 let later = Set(blocks[from...].map(\.id))
                 current = matches.firstIndex(where: { later.contains($0.id.block) }) ?? current
             }

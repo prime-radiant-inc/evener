@@ -236,7 +236,8 @@ struct TranscriptPresentationTests {
         let canonicalAnchor = scope.transcript.readingAnchor
         let body = Kit.item("target", 2)
         let hit = SearchHit(transcriptKey: body.transcriptKey, position: try #require(body.position))
-        presentation.revealBoardHit(hit, query: "entry 2")
+        let query = "entry 2"
+        presentation.revealBoardHit(hit, query: query)
         let method = WireMethod.evenerThreadHistoryTurnsList.name
         let positioned = try #require(await wire.next(method))
         let request = try positioned.params(as: ThreadTurnsListParams.self)
@@ -246,6 +247,9 @@ struct TranscriptPresentationTests {
         wire.reply(positioned, Kit.page([Kit.turn("preceding", 2, [preceding])], nextCursor: "window-older"))
         try await answerIndexedItem(body, on: wire)
         try await settled("the exact positioned result is displayed") { presentation.boardHitAnchor != nil }
+        let passage = try #require(presentation.boardHitPassage)
+        #expect(passage.matched == query)
+        #expect(presentation.boardHitScrollID == passage.anchor)
         #expect(presentation.showingLocatedHistory)
         #expect(presentation.blocks.contains { $0.position == hit.position })
         #expect(presentation.blocks.contains { $0.position == preceding.position })

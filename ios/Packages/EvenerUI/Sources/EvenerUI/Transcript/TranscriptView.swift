@@ -164,7 +164,7 @@ private struct TranscriptPage: View {
                 // Away from the end is the transcript's own word for it, and
                 // only while the end is out of sight: a place held near the
                 // end, with the end on screen, is at the end to the eye.
-                if !presentation.showingLocatedHistory || hasApproval {
+                if hasApproval || (presentation.find == nil && !presentation.showingLocatedHistory) {
                     JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval) {
                         if hasApproval {
                             showApproval()
@@ -233,6 +233,9 @@ private struct TranscriptPage: View {
                     .accessibilityIdentifier("transcript.locatedHistory.latest")
             }
             .frame(minHeight: Metrics.minimumTarget)
+            Text("Reading history")
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityIdentifier("transcript.locatedHistory.label")
             if presentation.locatedHistoryFailed { Text("Couldn't load adjacent messages.").foregroundStyle(Theme.inkSecondary) }
         }
         .textStyle(.caption)
@@ -280,6 +283,10 @@ private struct TranscriptPage: View {
                 readingWindow.top = new.readableTop
                 readingWindow.height = new.viewportHeight
                 isAtEnd = new.atEnd
+                if presentation.find != nil {
+                    if phase == .interacting || phase == .decelerating { presentation.leftEnd() }
+                    return
+                }
                 if opening != nil {
                     // The place the transcript opened at is held while the
                     // list measures around it, and the end may pass through
@@ -361,6 +368,12 @@ private struct TranscriptPage: View {
             }
             .onChange(of: presentation.find?.selected) { _, found in
                 if let found { show(found.anchor) }
+            }
+            .onChange(of: presentation.find != nil) { _, searching in
+                if !searching {
+                    opening = nil
+                    restoreReadingPlace()
+                }
             }
             .onChange(of: presentation.resultReveals) {
                 if let found = presentation.find?.selected { show(found.anchor) }
@@ -551,7 +564,15 @@ private struct TranscriptList: View {
     }
 
     @ViewBuilder private func matchedRow(_ block: TranscriptBlock, match: TranscriptMatch, words: String) -> some View {
-        if case .prose(let reply) = block.content, let parts = match.surroundingText(in: block.searchText) {
+        if block.searchText.count <= 480, Self.canMarkWords(in: block) {
+            // Keep the paragraph's links and Markdown when the whole row
+            // can be shown as a passage.
+            TranscriptBlockView(block: block, isFound: true, findWords: match.matched, scope: scope, shelf: shelf, openImage: openImage)
+                .equatable()
+                .id(match.anchor)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("find.passage")
+        } else if case .prose(let reply) = block.content, let parts = match.surroundingText(in: block.searchText) {
             let code = if case .codeBlock? = reply.row?.content { true } else { false }
             if !parts.before.isEmpty {
                 fragment(parts.before, code: code).id(block.id)
@@ -569,6 +590,19 @@ private struct TranscriptList: View {
                 .padding(.vertical, 8)
                 .id(match.anchor)
                 .accessibilityIdentifier("find.passage")
+        }
+    }
+
+    private static func canMarkWords(in block: TranscriptBlock) -> Bool {
+        switch block.content {
+        case .prose(let reply):
+            switch reply.row?.content {
+            case .paragraph, .heading, .listItem, .blockQuote: true
+            default: false
+            }
+        case .row(let row, _):
+            if case .user = row.content { true } else { false }
+        default: false
         }
     }
 
@@ -605,7 +639,8 @@ private struct JumpToLatest: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shown = (hasApproval && presentation.showingLocatedHistory) || (!presentation.isFollowing && !endInSight)
+        let findingOrReadingHistory = presentation.find != nil || presentation.showingLocatedHistory
+        let shown = (hasApproval && findingOrReadingHistory) || (!presentation.isFollowing && !endInSight)
         ZStack {
             if shown {
                 control

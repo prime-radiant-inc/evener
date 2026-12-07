@@ -94,7 +94,7 @@ struct FindBar: View {
                 .searchable(text: Binding(
                     get: { presentation.find?.query ?? "" },
                     set: { if $0 != presentation.find?.query { presentation.setFindQuery($0, near: near()) } }
-                ), prompt: "Find in conversation")
+                ), placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in conversation")
                 .task(id: presentation.canSearchEarlier ? presentation.find?.query : nil) {
                     guard presentation.canSearchEarlier else { return }
                     // The sheet searches the entire session. Let the reader

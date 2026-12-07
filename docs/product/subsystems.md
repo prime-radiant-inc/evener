@@ -228,7 +228,11 @@ omitted items by position and version. A conversation manifest preserves item
 order and reuses unchanged body files. Clearing downloaded history removes the
 phone’s transcript copies across hubs and preserves drafts, queued input and
 the open conversation. Find can continue through every page of
-the conversation and navigate between occurrences in one tool result.
+the conversation and navigate between occurrences in one tool result. Find
+and historical search open more room for the transcript by hiding the idle
+composer. Closing Find restores the draft and keeps the reading place.
+Board search marks the match in its surrounding passage. A historical
+window shows its reading mode and a Live action to return to the conversation.
 Swift renders tool evidence from the recorded input, result and structured
 state. It lays out code, diffs, messages and fields at reading width. Agent
 reports preview the opening Markdown blocks. Shell commands show in full with
