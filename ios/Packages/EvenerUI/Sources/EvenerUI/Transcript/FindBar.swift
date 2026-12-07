@@ -2,13 +2,13 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The toolbar button that opens Find, and closes it again.
+/// The toolbar button that opens Find.
 struct FindButton: View {
     let presentation: TranscriptPresentation
 
     var body: some View {
         Button {
-            if presentation.find == nil { presentation.beginFind() } else { presentation.endFind() }
+            presentation.beginFind()
         } label: {
             Label {
                 Text("Find", comment: "Toolbar button that opens Find in a conversation's transcript.")

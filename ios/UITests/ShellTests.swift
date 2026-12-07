@@ -60,6 +60,25 @@ final class ShellTests: EvenerUITestCase {
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
     }
 
+    func testFindKeepsTheSessionIdentityAndSuspendsSessionNavigation() {
+        launch("-demo", "-session", "long")
+        waitFor("conversation.nextUnseen")
+        tap("conversation.find")
+        waitFor("find.field")
+        waitUntilGone(element("conversation.switchSession"))
+        XCTAssertFalse(element("conversation.nextUnseen").isHittable)
+        XCTAssertFalse(element("conversation.overview").isHittable)
+        XCTAssertFalse(element("conversation.actions").isHittable)
+        waitFor("conversation.title")
+        waitFor("conversation.project")
+        shot("conversation-focused-find", wholeScreen: true)
+
+        tap("find.done")
+        waitFor("conversation.nextUnseen")
+        tap("conversation.overview")
+        waitFor("sheet.overview")
+    }
+
     private func enterDraft(_ draft: String) {
         let field = waitFor("dock.field")
         field.tap()

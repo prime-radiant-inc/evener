@@ -4,8 +4,12 @@ The native iOS client for an Evener hub, written in Swift and SwiftUI. It
 speaks AppWire to the hub directly. There is no web view.
 
 On the Board, tap a section count under the hub name to jump to its sessions.
-In a conversation, the actions menu opens another waiting decision, returns
-to a recently opened session on this hub, or starts a new session. Switching
+In a conversation, the title has room to wrap above the transcript. The header
+shows the project when known, or the parent conversation for a delegate.
+**Sessions** opens the Board or switches to recent and needs-you conversations.
+**Previous worked** and **Next unseen** open their destinations directly when
+available. **New session** opens the launcher. Find hides session navigation and
+secondary toolbar actions while you search. Switching
 keeps each session's draft and reading position. In a wide layout, opening a
 hub restores the most recently opened session when it is still available;
 otherwise the detail column asks you to choose from the Board. The Board stays
@@ -29,10 +33,8 @@ change how much room reading and browsing use. These appearance choices stay
 on the phone across launches and hub changes. **Settings → Transcript
 verbosity** changes this iPhone’s override immediately and edits the hub's
 mobile and desktop defaults, including custom reasoning, tool and diagnostic
-visibility. **New session** opens the launcher directly. **Sessions** opens
-the Board or switches to recent and needs-you conversations. The nearby arrows return to the previous worked
-session or continue to the next unseen session when available. Settings and
-Session details use Close to dismiss the sheet. Chat keeps user and assistant messages and authored
+visibility. Settings and Session details use Close to dismiss the sheet.
+Chat keeps user and assistant messages and authored
 steering visible. Chat hides timing, token count and cost rows while keeping
 those preferences for other presets. In Chat, the conversation dock shows the
 latest turn's failure details and offers Retry when eligible. Pending approvals
@@ -201,6 +203,10 @@ Three or more consecutive tool calls in a settled run share a summary.
 Show and Hide expand the summary in place. Tool titles, targets and previews
 start at the conversation margin. Failed calls stay visible when the run is
 collapsed. Full verbosity opens the run and shows short previews inline.
+
+Routine updates and successful reports show the agent and one line of its finding.
+Tap that row to open the child transcript. The document button expands the full
+report in place. Warnings, failures and reports with concerns retain their detail.
 
 A recorded job list preserves the order and status returned by the tool.
 Tap a shell job to read its log or an agent to read its transcript. Watch
@@ -411,6 +417,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.manage` | Conversation tools and session actions |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
 | `conversation.switchSession`, `conversation.newSession`, `conversation.previousWorked`, `conversation.nextUnseen` | Session switcher, launch entry, and direct shortcuts |
+| `conversation.title`, `conversation.project`, `conversation.parent` | Session title and project or parent in the transcript header |
 | `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
 | `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |

@@ -17,20 +17,22 @@ struct TranscriptToolbar: ToolbarContent {
     @Environment(AppModel.self) private var app
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                app.router.present(.overview(ref: scope.ref))
-            } label: {
-                Label {
-                    Text("Session details", comment: "Toolbar button that opens the session inspector.")
-                } icon: {
-                    Image(systemName: "info.circle")
+        if scope.presentation.find == nil {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    app.router.present(.overview(ref: scope.ref))
+                } label: {
+                    Label {
+                        Text("Session details", comment: "Toolbar button that opens the session inspector.")
+                    } icon: {
+                        Image(systemName: "info.circle")
+                    }
                 }
+                .accessibilityIdentifier("conversation.overview")
             }
-            .accessibilityIdentifier("conversation.overview")
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            FindButton(presentation: scope.presentation)
+            ToolbarItem(placement: .topBarTrailing) {
+                FindButton(presentation: scope.presentation)
+            }
         }
     }
 }
@@ -44,19 +46,19 @@ private struct ConversationChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbarTitleDisplayMode(.inline)
-            .modifier(TitleAndStateLine(scope: scope))
             .sheet(isPresented: $managing) {
                 if let hub = app.hub { BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary)) }
             }
-            .safeAreaBar(edge: .top, spacing: 0) {
-                if let hub = app.hub {
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if scope.presentation.find == nil, let hub = app.hub {
                     let items = SessionMenuItems(hub: hub, scope: scope, selected: app.router.selectedSession)
                     SessionNavigationBar(app: app, items: items)
                 }
             }
+            .modifier(TitleAndStateLine(scope: scope))
             .toolbar {
                 TranscriptToolbar(scope: scope)
-                if let hub = app.hub {
+                if scope.presentation.find == nil, let hub = app.hub {
                     ToolbarItem(placement: .topBarTrailing) {
                         ConversationActions(app: app, hub: hub, scope: scope, managing: $managing)
                     }
@@ -104,6 +106,24 @@ private struct SessionNavigationBar: View {
     let items: SessionMenuItems
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                sessionActions
+                Spacer(minLength: 4)
+                shortcuts
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                sessionActions
+                shortcuts
+            }
+        }
+        .font(.footnote.weight(.medium))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Metrics.pageMargin)
+        .background(Theme.paper)
+    }
+
+    private var sessionActions: some View {
         HStack(spacing: 4) {
             SwitchSessionMenu(app: app, items: items)
                 .equatable()
@@ -114,29 +134,30 @@ private struct SessionNavigationBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(Theme.accentInk)
             .accessibilityIdentifier("conversation.newSession")
-            Spacer(minLength: 0)
+        }
+    }
+
+    private var shortcuts: some View {
+        HStack(spacing: 12) {
             if let previous = items.previous {
-                shortcut("Previous worked session", symbol: "chevron.backward", id: "previousWorked", to: previous)
+                shortcut("Previous worked", symbol: "chevron.backward", id: "previousWorked", to: previous)
             }
             if let unseen = items.unseen {
-                shortcut("Next unseen session", symbol: "chevron.forward", id: "nextUnseen", to: unseen)
+                shortcut("Next unseen", symbol: "chevron.forward", id: "nextUnseen", to: unseen)
             }
         }
-        .font(.subheadline.weight(.medium))
-        .padding(.horizontal, Metrics.pageMargin)
     }
 
     private func shortcut(_ title: LocalizedStringKey, symbol: String, id: String, to ref: String) -> some View {
         Button { app.router.open(ref) } label: {
             Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)
                 .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Theme.accent)
+        .foregroundStyle(Theme.accentInk)
         .accessibilityIdentifier("conversation.\(id)")
     }
 }

@@ -266,6 +266,7 @@ final class EvidenceTests: EvenerUITestCase {
 
     func testCopyOffersEachPartOfTheEvidence() {
         openEvidence("shell")
+        XCTAssertTrue(waitFor("evidence.share").isHittable)
         tap("evidence.copy")
         waitFor("evidence.copyItem")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)
@@ -273,6 +274,8 @@ final class EvidenceTests: EvenerUITestCase {
         // Copying closes the menu.
         element("evidence.copyItem").tap()
         waitUntilGone(element("evidence.copyItem"))
+        tap("BackButton")
+        waitFor("conversation.find")
     }
 
     func testEvidenceTurnsWithTheDevice() {

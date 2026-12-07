@@ -284,10 +284,14 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(first("transcript.opened", in: thought))
     }
 
-    func testAMessageOffersCopyAndShare() {
+    func testAMessageOffersCopyAndShare() throws {
         openLongConversation()
-        // The agent's reply, held.
-        scrollBack(to: "transcript.row.assistant").press(forDuration: 1.2)
+        // Use the reply after the person's message. The earlier code block has
+        // its own Copy control and contributes elements to the assistant row query.
+        let message = scrollBack(to: "transcript.row.user")
+        let assistantRows = onScreen(NSPredicate(format: "identifier == %@", "transcript.row.assistant"))
+        let reply = try XCTUnwrap(assistantRows.first { $0.elementType == .staticText && $0.frame.minY >= message.frame.maxY })
+        reply.press(forDuration: 1.2)
         waitFor("transcript.menu.copy")
         waitFor("transcript.menu.share")
         shot("transcript-reply-menu")
@@ -295,7 +299,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(element("transcript.menu.copy"))
 
         // The person's own message, held.
-        scrollBack(to: "transcript.row.user").press(forDuration: 1.2)
+        message.press(forDuration: 1.2)
         waitFor("transcript.menu.copy")
         shot("transcript-message-menu")
         tap("transcript.menu.copy")

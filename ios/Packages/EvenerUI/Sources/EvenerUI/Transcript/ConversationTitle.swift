@@ -17,36 +17,47 @@ private struct ConversationTitle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationTitle(Text(verbatim: scope.title))
-            .navigationSubtitle(Text(verbatim: stateLine))
-            .toolbar {
-                if let identity = scope.delegateIdentity {
-                    ToolbarItem(placement: .principal) {
-                        Button {
-                            showingIdentity = true
-                        } label: {
-                            VStack(spacing: 0) {
-                                Label {
-                                    Text(verbatim: identity.alias ?? scope.title)
-                                } icon: {
+            .toolbar(removing: .title)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                let identity = scope.delegateIdentity
+                let name = identity?.alias ?? scope.title
+                if !name.isEmpty || scope.boardRow != nil || scope.thread.model != nil {
+                    let heading = name.isEmpty
+                        ? scope.boardRow?.titleText ?? Text("Untitled session")
+                        : Text(verbatim: name)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let identity {
+                            Button {
+                                showingIdentity = true
+                            } label: {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    title(heading)
                                     Image(systemName: "chevron.down")
                                         .font(.caption2)
+                                        .accessibilityHidden(true)
                                 }
-                                .font(.headline)
-                                if !stateLine.isEmpty {
-                                    Text(verbatim: stateLine)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                                .frame(minHeight: Metrics.minimumTarget)
+                                .contentShape(Rectangle())
                             }
-                            .lineLimit(1)
-                            .frame(minHeight: 44)
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Shows the conversation name and parent")
+                            .accessibilityIdentifier("conversation.agentIdentity")
+
+                            Text("Parent: \(identity.parentName ?? identity.parentRef)")
+                                .textStyle(.caption)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .lineLimit(1)
+                                .accessibilityIdentifier("conversation.parent")
+                        } else {
+                            title(heading)
+                                .accessibilityIdentifier("conversation.title")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: identity.alias ?? scope.title))
-                        .accessibilityValue(Text(verbatim: stateLine))
-                        .accessibilityHint("Shows the conversation name and parent")
-                        .accessibilityIdentifier("conversation.agentIdentity")
+                        metadata(project: identity == nil ? project : nil)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Metrics.pageMargin)
+                    .padding(.vertical, 6)
+                    .background(Theme.paper)
                 }
             }
             .sheet(isPresented: $showingIdentity) {
@@ -74,5 +85,46 @@ private struct ConversationTitle: ViewModifier {
                 }
                 .presentationDetents([.medium, .large])
             }
+    }
+
+    private var project: String? {
+        if let name = scope.boardRow?.project, !name.isEmpty { return name }
+        if let path = scope.thread.model?.projectPath, !path.isEmpty { return FolderPaths.projectName(path) }
+        return nil
+    }
+
+    @ViewBuilder private func metadata(project: String?) -> some View {
+        let projectLabel = project.map { name in
+            Text(verbatim: name)
+                .accessibilityLabel(Text("Project: \(name)"))
+                .accessibilityIdentifier("conversation.project")
+        }
+        let stateLabel = stateLine.isEmpty ? nil : Text(verbatim: stateLine)
+        if projectLabel != nil || stateLabel != nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    projectLabel
+                    if projectLabel != nil, stateLabel != nil {
+                        Text(verbatim: "·").accessibilityHidden(true)
+                    }
+                    stateLabel
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    projectLabel
+                    stateLabel
+                }
+            }
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkSecondary)
+            .lineLimit(1)
+        }
+    }
+
+    private func title(_ name: Text) -> some View {
+        name
+            .textStyle(.heading1)
+            .foregroundStyle(Theme.ink)
+            .lineLimit(2)
+            .accessibilityAddTraits(.isHeader)
     }
 }

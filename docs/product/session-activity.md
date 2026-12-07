@@ -1,9 +1,11 @@
 # Session activity
 
 The Swift iPhone client's Overview opens a child conversation by its own
-qualified reference. The child's thread provides its draft and input
-capabilities. An activity context for a different session identity keeps the
-dock hidden while the transcript resynchronizes. The session's watch details
+qualified reference. The child transcript header shows its parent identity
+when the current thread and activity read can resolve it. The child's thread
+provides its draft and input capabilities. An activity context for a different
+session identity keeps the dock hidden while the transcript resynchronizes.
+The session's watch details
 use the daemon's cadence and delivery timestamps, and task details retain the
 agent's dependency order, prompt and progress notes.
 Watch tool rows show the recorded conditions and state. Transcript notices
