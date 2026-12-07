@@ -76,7 +76,7 @@ Compensating controls, all owned by this design:
 
 No live accounts are charged for qualification beyond the existing scripted and loopback routes; any live route needs its own opt-in.
 
-## Complexity and budget against the 2,600-line ceiling
+## Complexity and budget against the 2,850-line ceiling
 
 Gross added production Go lines against `main` at bdb27f3667, counting the reused R2 spine (353 gross, measured: 118 relay/stdio helper lines, 147 integration lines of which ~56 reviewer-only lines are replaced, and the 88-line worker-side Unix service generalized here):
 
