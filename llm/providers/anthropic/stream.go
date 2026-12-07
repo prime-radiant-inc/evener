@@ -8,11 +8,32 @@ import (
 	"net/http"
 	"strings"
 
-	"primeradiant.com/evener/invariant"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/internal/protocolhttp"
 	"primeradiant.com/evener/llm/providers/internal/transport"
 )
+
+// messageStopToolCallPart assembles the final conversation part for one
+// completed tool_use block, normalizing the accumulated arguments. Empty
+// arguments substitute "{}" so an assembled call always carries non-empty
+// arguments. The arguments are read from the buffer without copying;
+// NormalizeToolArguments returns detached bytes, so the returned Arguments
+// never alias the buffer even if it keeps accumulating after the part is
+// built.
+func messageStopToolCallPart(toolID, toolName string, toolArgs *bytes.Buffer) llm.ContentPart {
+	args := toolArgs.Bytes()
+	if len(args) == 0 {
+		args = []byte("{}")
+	}
+	argsRaw, spelling := llm.NormalizeToolArguments(args)
+	return llm.ContentPart{
+		Kind: llm.ContentToolCall,
+		ToolCall: &llm.ToolCallData{
+			ID: toolID, Name: toolName, Arguments: argsRaw, Type: "function",
+			ArgumentsSpelling: spelling,
+		},
+	}
+}
 
 // decodeMessagesStream consumes the messages SSE stream in its own
 // goroutine: it translates each event into llm stream events and emits the
@@ -319,21 +340,7 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 						}
 					case "tool_use":
 						if strings.TrimSpace(st.toolID) != "" {
-							args := st.toolArgs.String()
-							if args == "" {
-								args = "{}"
-							}
-							// Empty tool arguments are normalized to "{}" just above, so an
-							// assembled tool call always carries a non-empty arguments string.
-							invariant.Hold(args != "", "anthropic assembled tool call %q has empty arguments", st.toolID)
-							argsRaw, spelling := llm.NormalizeToolArguments([]byte(args))
-							parts = append(parts, llm.ContentPart{
-								Kind: llm.ContentToolCall,
-								ToolCall: &llm.ToolCallData{
-									ID: st.toolID, Name: st.toolName, Arguments: argsRaw, Type: "function",
-									ArgumentsSpelling: spelling,
-								},
-							})
+							parts = append(parts, messageStopToolCallPart(st.toolID, st.toolName, &st.toolArgs))
 						}
 					case "thinking":
 						if st.thinking.Len() > 0 {
