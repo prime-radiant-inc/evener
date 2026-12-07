@@ -100,4 +100,5 @@ public enum AgentToolName {
     /// questions from "ask_user" results — so the result tool must not take it
     /// even where no question tool is registered (registerCommunicateTool).
     public static let askUser: String = "ask_user"
+    public static let schedule: String = "schedule"
 }
