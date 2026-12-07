@@ -693,8 +693,6 @@ func resolveScheduleDoctorPaths(hubConfigFlag, schedulesDirFlag, stateDirFlag st
 		stateRoot = stateDirFlag
 	case stateRootFromGlob(cfg.StateGlob) != "":
 		stateRoot = stateRootFromGlob(cfg.StateGlob)
-	case strings.TrimSpace(cfg.HubStateRoot) != "":
-		stateRoot = hubStateRoot
 	default:
 		stateRoot, err = doctor.ResolveStateBase("")
 		if err != nil {
