@@ -131,6 +131,7 @@ return {
 		if len(calls) != 0 {
 			t.Fatalf("expected zero host RPCs, got %d", len(calls))
 		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
 		var out struct {
 			WSKeys   []string `json:"wsKeys"`
 			LLMKeys  []string `json:"llmKeys"`
@@ -340,6 +341,7 @@ return { order, chained, collected, singleStage, missingStageErr };
 		if len(calls) != 0 {
 			t.Fatalf("expected zero host RPCs, got %d", len(calls))
 		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
 		var out struct {
 			Order           []string `json:"order"`
 			Chained         []string `json:"chained"`
@@ -414,6 +416,7 @@ return { ran2, hasBefore, hasZero, hasMissing, hasAfterClear, a, z, f, n, e, aft
 		if !done2.OK {
 			t.Fatalf("checkpoint cell 2 failed: %+v", done2)
 		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
 		var out struct {
 			Ran2             int      `json:"ran2"`
 			HasBefore        bool     `json:"hasBefore"`
@@ -555,6 +558,7 @@ return { cycleRan, cycleErr, missingErr, events, out, ranDownstream, collected }
 		if len(calls) != 0 {
 			t.Fatalf("expected 0 host RPCs, got %d", len(calls))
 		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
 		var res struct {
 			CycleRan int `json:"cycleRan"`
 			CycleErr struct {
@@ -645,6 +649,7 @@ return {
 		if !done.OK {
 			t.Fatalf("pass-through / store merge cell failed: %+v", done)
 		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
 		var out struct {
 			PtLim       bool           `json:"ptLim"`
 			PtTool      bool           `json:"ptTool"`
@@ -775,6 +780,7 @@ return {
 		if !done.OK {
 			t.Fatalf("getters cell failed: %+v", done)
 		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
 		var out struct {
 			ShSame        bool   `json:"shSame"`
 			ShHasEnumText bool   `json:"shHasEnumText"`

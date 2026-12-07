@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -132,12 +133,7 @@ func schemaTypeAllowsObject(raw any) bool {
 	case string:
 		return t == "object"
 	case []string:
-		for _, s := range t {
-			if s == "object" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(t, "object")
 	case []any:
 		for _, item := range t {
 			if s, ok := item.(string); ok && s == "object" {

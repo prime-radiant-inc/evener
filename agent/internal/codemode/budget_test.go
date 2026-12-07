@@ -188,7 +188,7 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 			CacheWrite1hTokens: &cacheWrite1h,
 			TotalTokens:        1_999_378,
 		})
-		// 276025 + 63869 + 1000 + 500 + ceil(1657984/10) = 507193
+		// Expected weighted total is 276025 + 63869 + 1000 + 500 + ceil(1657984/10) = 507193.
 		if want := int64(507_193); got != want {
 			t.Fatalf("UsageBudgetTokens = %d, want %d", got, want)
 		}

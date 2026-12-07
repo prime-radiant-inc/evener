@@ -94,43 +94,47 @@ func (c *PromptCache) Do(ctx context.Context, key string, fn func(context.Contex
 		c.entries[key] = entry
 		c.mu.Unlock()
 
-		settled := false
-		defer func() {
-			if settled {
-				return
-			}
-			entry.res = BridgeLLMResult{Err: errors.New("codemode: prompt cache leader panicked")}
-			c.mu.Lock()
-			if c.entries[key] == entry {
-				delete(c.entries, key)
-			}
-			close(entry.done)
-			c.mu.Unlock()
-		}()
+		return c.executeLeader(ctx, key, entry, fn), false
+	}
+}
 
-		res := fn(ctx)
-		entry.res = res
-
-		c.mu.Lock()
-		if res.Err != nil {
-			if c.entries[key] == entry {
-				delete(c.entries, key)
-			}
-		} else {
-			c.order = append(c.order, key)
-			c.evictLocked()
+func (c *PromptCache) executeLeader(ctx context.Context, key string, entry *promptCacheEntry, fn func(context.Context) BridgeLLMResult) BridgeLLMResult {
+	settled := false
+	defer func() {
+		if settled {
+			return
 		}
-		settled = true
+		entry.res = BridgeLLMResult{Err: errors.New("codemode: prompt cache leader panicked")}
+		c.mu.Lock()
+		if c.entries[key] == entry {
+			delete(c.entries, key)
+		}
 		close(entry.done)
 		c.mu.Unlock()
+	}()
 
-		if res.Err != nil {
-			return res, false
+	res := fn(ctx)
+	entry.res = res
+
+	c.mu.Lock()
+	if res.Err != nil {
+		if c.entries[key] == entry {
+			delete(c.entries, key)
 		}
-		out := res
-		out.Data = cloneJSONValue(res.Data)
-		return out, false
+	} else {
+		c.order = append(c.order, key)
+		c.evictLocked()
 	}
+	settled = true
+	close(entry.done)
+	c.mu.Unlock()
+
+	if res.Err != nil {
+		return res
+	}
+	out := res
+	out.Data = cloneJSONValue(res.Data)
+	return out
 }
 
 func (c *PromptCache) evictLocked() {

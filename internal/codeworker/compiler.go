@@ -862,8 +862,7 @@ func (p *cellParser) parseVarDecl() error {
 	for {
 		patStr, simpleIdent, err := p.parseBindingPattern()
 		if err != nil {
-			var resErr reservedGlobalBindingError
-			if errors.As(err, &resErr) {
+			if _, ok := errors.AsType[reservedGlobalBindingError](err); ok {
 				return err
 			}
 			// Fall back to verbatim slice so QuickJS surfaces the exact SyntaxError.
