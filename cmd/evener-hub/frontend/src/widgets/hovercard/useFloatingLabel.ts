@@ -70,7 +70,7 @@ export function useFloatingLabel({
   observeAnchor,
 }: UseFloatingLabelArgs): UseFloatingLabelResult {
   const [visible, setVisible] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"hover" | { focused: Element; rect: DOMRect }>();
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const activeRef = useRef({ hovered: false, wrapperFocused: false, externalFocused: false });
@@ -138,14 +138,23 @@ export function useFloatingLabel({
   // Re-triggering brings it straight back.
   useEffect(() => {
     if (!visible && !pending) return;
-    function dismiss() {
+    function dismiss(event: Event) {
+      // Tab can scroll the trigger into view before focus. Its scroller may
+      // still settle afterward without moving the focused link on screen.
+      if (!visible && event.type === "scroll" && pending && pending !== "hover") {
+        const scroller = event.target as Node | null;
+        if (scroller?.contains?.(pending.focused)) {
+          const { top, left } = pending.focused.getBoundingClientRect();
+          if (top === pending.rect.top && left === pending.rect.left) return;
+        }
+      }
       // Cancels the pending show too, not just the visible element: a trigger
       // that takes focus after a click can already have re-armed the delay, and
       // that timer would otherwise pop the element back 300ms after the scroll
       // that dismissed it.
       clearTimeout(timerRef.current);
       timerRef.current = undefined;
-      setPending(false);
+      setPending(undefined);
       setVisible(false);
     }
     // The wrapper's own window: a Dockview popout scrolls and resizes its own
@@ -153,12 +162,12 @@ export function useFloatingLabel({
     return watchViewport(ownerDocument, dismiss);
   }, [ownerDocument, pending, visible]);
 
-  const show = useCallback(() => {
+  const show = useCallback((focused?: Element) => {
     clearTimeout(timerRef.current);
-    setPending(true);
+    setPending(focused ? { focused, rect: focused.getBoundingClientRect() } : "hover");
     timerRef.current = setTimeout(() => {
       timerRef.current = undefined;
-      setPending(false);
+      setPending(undefined);
       setVisible(true);
     }, SHOW_DELAY_MS);
   }, []);
@@ -166,14 +175,14 @@ export function useFloatingLabel({
   const showImmediately = useCallback(() => {
     clearTimeout(timerRef.current);
     timerRef.current = undefined;
-    setPending(false);
+    setPending(undefined);
     setVisible(true);
   }, []);
 
   const hide = useCallback(() => {
     clearTimeout(timerRef.current);
     timerRef.current = undefined;
-    setPending(false);
+    setPending(undefined);
     setVisible(false);
   }, []);
 
@@ -242,7 +251,7 @@ export function useFloatingLabel({
         if (pointerTookFocus()) return;
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         activeRef.current.wrapperFocused = true;
-        show();
+        show(event.target);
       },
       onBlur: (event) => {
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
