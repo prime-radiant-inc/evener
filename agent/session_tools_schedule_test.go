@@ -570,23 +570,23 @@ func TestScheduleTool_HandlerReachesArm(t *testing.T) {
 				wantCause: "target_busy",
 			},
 			{
-				name: "active_run_from_hub_wire_error",
+				name: "target_busy_ignores_message_wording",
 				wireErr: appwire.WireError{
 					Code:    appwire.CodeConflict,
-					Message: "schedule job already has an active run: schedule target is busy",
+					Message: "target busy during another active run",
 					Data: appwire.ErrorData{
 						EvenerErrorInfo: appwire.ErrorConflict,
 						Cause:           "target_busy",
 					},
 				},
-				wantError: "active_run",
+				wantError: "target_busy",
 				wantCause: "target_busy",
 			},
 			{
-				name: "active_run_explicit_cause",
+				name: "active_run",
 				wireErr: appwire.WireError{
 					Code:    appwire.CodeConflict,
-					Message: "job already running",
+					Message: "schedule job already has an active run",
 					Data: appwire.ErrorData{
 						EvenerErrorInfo: appwire.ErrorConflict,
 						Cause:           "active_run",

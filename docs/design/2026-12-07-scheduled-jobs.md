@@ -508,7 +508,7 @@ Five AppWire methods serve it, beside the other hub endpoints:
 | `evener/hub/schedule/list` | Jobs with definition, derived next fire, last run, and doctor warnings |
 | `evener/hub/schedule/runs` | One job's run records, paged |
 | `evener/hub/schedule/set_enabled` | Writes `enabled` in the TOML, clears a streak pause when enabling, and confirms Disable only once the job can no longer dispatch |
-| `evener/hub/schedule/run_now` | Starts a manual run; refuses while `active_run` is set, and returns `target_busy` when the target is mid-turn |
+| `evener/hub/schedule/run_now` | Starts a manual run; refuses with `active_run` while a live run is active, and returns `target_busy` when the target is mid-turn |
 | `evener/hub/schedule/delete` | Removes the file and cancels a live run |
 
 `set_enabled` is the page's only definition write, and it rewrites one key, so it cannot clobber a
@@ -695,7 +695,7 @@ the scripted provider at the LLM boundary.
 | State file with an unknown version | Read-only; no dispatch; no overwrite |
 | Delete with a run live | File removed, `running` interrupted, `pending` cancelled, records kept |
 | `run_now` while a scheduled slot is due | Manual record only; `last_slot` unchanged |
-| `run_now` while `active_run` is set | Refused with `target_busy`; no second live run |
+| `run_now` while `active_run` is set | Refused with `active_run`; no second live run |
 | Failure streak reaches 5 | Paused, one repair turn, `paused_file_hash` recorded |
 | Hand edit after an auto-pause | `paused_by` and `fail_streak` cleared, `last_slot` rebased |
 | Repair turn to a cold or archived creator | Delivered; the session is not unarchived |

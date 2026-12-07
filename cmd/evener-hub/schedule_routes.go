@@ -201,7 +201,16 @@ func scheduleWireError(err error) error {
 		return err
 	}
 	switch {
-	case errors.Is(err, schedule.ErrActiveRun), errors.Is(err, schedule.ErrTargetBusy):
+	case errors.Is(err, schedule.ErrActiveRun):
+		return appwire.WireError{
+			Code:    appwire.CodeConflict,
+			Message: err.Error(),
+			Data: appwire.ErrorData{
+				EvenerErrorInfo: appwire.ErrorConflict,
+				Cause:           "active_run",
+			},
+		}
+	case errors.Is(err, schedule.ErrTargetBusy):
 		return appwire.WireError{
 			Code:    appwire.CodeConflict,
 			Message: err.Error(),
