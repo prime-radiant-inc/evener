@@ -49,11 +49,15 @@ type Loop struct {
 	// across Adapter RPCs.
 	passSem chan struct{}
 
-	// mu protects jobs and short read-modify-write transitions on store. mu is
-	// never held across any Adapter call.
-	mu             sync.Mutex
-	jobs           map[string]loadedJob
-	disabledAtHash map[string]string
+	// mu protects jobs, jobGen, disabledAtHash, per-job dispatch barrier state,
+	// and short read-modify-write transitions on store. mu is never held across
+	// any Adapter call.
+	mu              sync.Mutex
+	jobs            map[string]loadedJob
+	jobGen          map[string]uint64
+	disabledAtHash  map[string]string
+	dispatchingJob  string
+	dispatchingDone chan struct{}
 
 	runMu   sync.Mutex
 	started bool
@@ -70,6 +74,7 @@ func NewLoop(dir string, store *Store, adapter Adapter) *Loop {
 		adapter:        adapter,
 		passSem:        make(chan struct{}, 1),
 		jobs:           make(map[string]loadedJob),
+		jobGen:         make(map[string]uint64),
 		disabledAtHash: make(map[string]string),
 	}
 }
@@ -634,13 +639,19 @@ func (l *Loop) prepareJobState(job loadedJob, now time.Time) (*JobState, error) 
 		anchor = now
 	}
 	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(js *JobState) bool {
+		effectiveEnabled := job.def.Enabled
+		if _, disabled := l.disabledAtHash[job.def.ID]; disabled {
+			effectiveEnabled = false
+		} else if cached, ok := l.jobs[job.def.ID]; ok && !cached.def.Enabled {
+			effectiveEnabled = false
+		}
 		changed := false
 		if js.LastSlot.IsZero() {
 			js.LastSlot = anchor
 			changed = true
 		}
 
-		if job.def.Enabled {
+		if effectiveEnabled {
 			switch js.PausedBy {
 			case PausedByFailStreak:
 				if job.fileHash != "" && job.fileHash != js.PausedFileHash {
@@ -759,8 +770,20 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 		})
 	}
 
-	if !run.Manual && l.isDisabledOverride(job.def.ID) {
-		return js, nil
+	updated, recreateSticky, err := l.dispatchStartTurn(ctx, job, js, run, targetRef, target, now, isSticky)
+	if err != nil || !recreateSticky {
+		return updated, err
+	}
+	run.Attempt++
+	return l.createAndStart(ctx, job, run, now, true)
+}
+
+func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobState, run Run, targetRef string, target Target, now time.Time, isSticky bool) (*JobState, bool, error) {
+	if !run.Manual {
+		if !l.beginScheduledDispatch(job.def.ID) {
+			return js, false, nil
+		}
+		defer l.endScheduledDispatch(job.def.ID)
 	}
 
 	res, startErr := l.adapter.StartTurn(ctx, TurnInput{
@@ -770,7 +793,7 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 		Input:              job.def.Prompt,
 	})
 	if startErr == nil {
-		return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		updated, err := l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
 			if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
 				return false
 			}
@@ -782,14 +805,16 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 			cur.ActiveRun.StartedAt = now
 			return true
 		})
+		return updated, false, err
 	}
 
 	switch {
 	case errors.Is(startErr, ErrTargetBusy):
 		if now.Sub(run.Slot) > job.def.Grace {
-			return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
+			updated, err := l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
+			return updated, false, err
 		}
-		return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		updated, err := l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
 			if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
 				return false
 			}
@@ -799,11 +824,13 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 			cur.ActiveRun.Attempt++
 			return true
 		})
+		return updated, false, err
 	case errors.Is(startErr, ErrMutationRejected):
 		if now.Sub(run.Slot) > job.def.Grace {
-			return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
+			updated, err := l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
+			return updated, false, err
 		}
-		return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		updated, err := l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
 			if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
 				return false
 			}
@@ -812,35 +839,38 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 			cur.ActiveRun.Attempt++
 			return true
 		})
+		return updated, false, err
 	case errors.Is(startErr, ErrTargetMissing):
 		if run.Status == StatusPending {
-			return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonTargetMissing, "", now)
+			updated, err := l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonTargetMissing, "", now)
+			return updated, false, err
 		}
 		if isSticky {
-			run.Attempt++
+			nextAttempt := run.Attempt + 1
 			updated, err := l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
 				if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
 					return false
 				}
-				cur.ActiveRun.Attempt = run.Attempt
+				cur.ActiveRun.Attempt = nextAttempt
 				return true
 			})
-			if err != nil {
-				return updated, err
-			}
-			return l.createAndStart(ctx, job, run, now, true)
+			return updated, err == nil, err
 		}
-		return l.recordTerminalRun(ctx, job, run, StatusFailed, ReasonTargetMissing, "", now)
+		updated, err := l.recordTerminalRun(ctx, job, run, StatusFailed, ReasonTargetMissing, "", now)
+		return updated, false, err
 	default:
 		// Uncertain transport error: keep attempt and status unchanged so the next
 		// tick replays the exact same ClientMutationID.
-		return js, nil
+		return js, false, nil
 	}
 }
 
 func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now time.Time, recreated bool) (*JobState, error) {
-	if !run.Manual && l.isDisabledOverride(job.def.ID) {
-		return l.loadJobState(job.def.ID)
+	if !run.Manual {
+		if !l.beginScheduledDispatch(job.def.ID) {
+			return l.loadJobState(job.def.ID)
+		}
+		defer l.endScheduledDispatch(job.def.ID)
 	}
 	res, err := l.adapter.CreateSession(ctx, LaunchInput{
 		JobID:            job.def.ID,
@@ -1063,7 +1093,14 @@ func (l *Loop) recordRepairError(job loadedJob, msg string) (*JobState, error) {
 	})
 }
 
+func (l *Loop) snapshotJobGenerations() map[string]uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return maps.Clone(l.jobGen)
+}
+
 func (l *Loop) refreshDefinitions() (map[string]loadedJob, map[string]loadedJob) {
+	genBefore := l.snapshotJobGenerations()
 	defs, fileErrs := LoadDir(l.dir)
 
 	disabledByErr := make(map[string]bool)
@@ -1099,8 +1136,36 @@ func (l *Loop) refreshDefinitions() (map[string]loadedJob, map[string]loadedJob)
 		l.store.SetKeepRuns(def.ID, def.KeepRuns)
 	}
 
+	return l.applyDefinitions(genBefore, loaded, disabledByErr)
+}
+
+func (l *Loop) applyDefinitions(genBefore map[string]uint64, loaded map[string]loadedJob, disabledByErr map[string]bool) (map[string]loadedJob, map[string]loadedJob) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	merged := maps.Clone(loaded)
+	if merged == nil {
+		merged = make(map[string]loadedJob)
+	}
+
+	// Discard any LoadDir snapshot for a job whose enable/disable generation
+	// advanced while LoadDir ran outside l.mu.
+	for id, curGen := range l.jobGen {
+		if curGen == genBefore[id] {
+			continue
+		}
+		if prev, ok := l.jobs[id]; ok {
+			merged[id] = prev
+		} else if j, ok := merged[id]; ok {
+			if disabledHash, disabled := l.disabledAtHash[id]; disabled {
+				j.def.Enabled = false
+				if disabledHash != "" {
+					j.fileHash = disabledHash
+				}
+				merged[id] = j
+			}
+		}
+	}
 
 	// Preserve the last good definition when a file still exists on disk but
 	// failed to parse or validate; record evicted definitions so callers can
@@ -1109,7 +1174,7 @@ func (l *Loop) refreshDefinitions() (map[string]loadedJob, map[string]loadedJob)
 	// cached definition while keeping the other fields intact.
 	removed := make(map[string]loadedJob)
 	for id, prev := range l.jobs {
-		if _, ok := loaded[id]; ok {
+		if _, ok := merged[id]; ok {
 			continue
 		}
 		path := filepath.Join(l.dir, id+".toml")
@@ -1120,29 +1185,25 @@ func (l *Loop) refreshDefinitions() (map[string]loadedJob, map[string]loadedJob)
 					prev.fileHash = hash
 				}
 			}
-			loaded[id] = prev
+			merged[id] = prev
 		} else {
 			removed[id] = prev
 		}
 	}
 
 	for id, disabledHash := range l.disabledAtHash {
-		j, ok := loaded[id]
-		if !ok {
-			delete(l.disabledAtHash, id)
+		// Never clear an override using a refresh that predated the disable.
+		if l.jobGen[id] != genBefore[id] {
 			continue
 		}
-		if !j.def.Enabled {
-			delete(l.disabledAtHash, id)
-			continue
-		}
-		if j.fileHash != disabledHash {
+		j, ok := merged[id]
+		if !ok || !j.def.Enabled || j.fileHash != disabledHash {
 			delete(l.disabledAtHash, id)
 		}
 	}
 
-	l.jobs = loaded
-	return maps.Clone(loaded), removed
+	l.jobs = merged
+	return maps.Clone(merged), removed
 }
 
 func (l *Loop) isDisabledOverride(jobID string) bool {
@@ -1152,31 +1213,72 @@ func (l *Loop) isDisabledOverride(jobID string) bool {
 	return ok
 }
 
-// confirmDisabled marks jobID disabled in the loop's cached definition and
-// persists PausedByUser under l.mu without waiting on an in-flight pass's
-// Adapter RPCs, ensuring no subsequent retry or slot claim can dispatch jobID.
-func (l *Loop) confirmDisabled(jobID, fileHash string, keepRuns int) error {
+func (l *Loop) beginScheduledDispatch(jobID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if j, ok := l.jobs[jobID]; ok {
-		j.def.Enabled = false
-		if fileHash != "" {
-			j.fileHash = fileHash
-		}
-		if keepRuns < 1 {
-			keepRuns = j.def.KeepRuns
-		}
-		l.jobs[jobID] = j
+	if _, disabled := l.disabledAtHash[jobID]; disabled {
+		return false
 	}
-	l.disabledAtHash[jobID] = fileHash
+	if j, ok := l.jobs[jobID]; ok && !j.def.Enabled {
+		return false
+	}
+	l.dispatchingJob = jobID
+	l.dispatchingDone = make(chan struct{})
+	return true
+}
 
-	_, err := l.mutateJobLocked(jobID, keepRuns, func(cur *JobState) bool {
-		cur.PausedBy = PausedByUser
-		cur.PausedFileHash = fileHash
-		return true
-	})
-	return err
+func (l *Loop) endScheduledDispatch(jobID string) {
+	l.mu.Lock()
+	if l.dispatchingJob == jobID {
+		ch := l.dispatchingDone
+		l.dispatchingJob = ""
+		l.dispatchingDone = nil
+		if ch != nil {
+			close(ch)
+		}
+	}
+	l.mu.Unlock()
+}
+
+// confirmDisabled marks jobID disabled in the loop's cached definition and
+// waits only if jobID itself has an in-flight scheduled dispatch RPC before
+// persisting PausedByUser. Unrelated jobs' slow spawns never block Disable.
+func (l *Loop) confirmDisabled(ctx context.Context, jobID, fileHash string, keepRuns int) error {
+	for {
+		l.mu.Lock()
+		l.jobGen[jobID]++
+		l.disabledAtHash[jobID] = fileHash
+		if j, ok := l.jobs[jobID]; ok {
+			j.def.Enabled = false
+			if fileHash != "" {
+				j.fileHash = fileHash
+			}
+			if keepRuns < 1 {
+				keepRuns = j.def.KeepRuns
+			}
+			l.jobs[jobID] = j
+		}
+
+		if l.dispatchingJob == jobID && l.dispatchingDone != nil {
+			waitCh := l.dispatchingDone
+			l.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+
+		_, err := l.mutateJobLocked(jobID, keepRuns, func(cur *JobState) bool {
+			cur.PausedBy = PausedByUser
+			cur.PausedFileHash = fileHash
+			return true
+		})
+		l.mu.Unlock()
+		return err
+	}
 }
 
 // confirmEnabled clears any disable override for jobID and updates cached
@@ -1185,6 +1287,7 @@ func (l *Loop) confirmEnabled(jobID, fileHash string, keepRuns int, wasDisabled 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	l.jobGen[jobID]++
 	delete(l.disabledAtHash, jobID)
 	if j, ok := l.jobs[jobID]; ok {
 		j.def.Enabled = true

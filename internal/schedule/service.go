@@ -167,7 +167,7 @@ func (s *Service) Create(ctx context.Context, in JobInput) (CreateResult, error)
 	}
 
 	if existing != nil {
-		return s.upsertLocked(existing, in, now)
+		return s.upsertLocked(ctx, existing, in, now)
 	}
 	return s.createNewLocked(in, now)
 }
@@ -219,7 +219,7 @@ func (s *Service) createNewLocked(in JobInput, now time.Time) (CreateResult, err
 	}, nil
 }
 
-func (s *Service) upsertLocked(existing *Definition, in JobInput, now time.Time) (CreateResult, error) {
+func (s *Service) upsertLocked(ctx context.Context, existing *Definition, in JobInput, now time.Time) (CreateResult, error) {
 	enabled := existing.Enabled
 	if in.Enabled != nil {
 		enabled = *in.Enabled
@@ -244,7 +244,7 @@ func (s *Service) upsertLocked(existing *Definition, in JobInput, now time.Time)
 		if *in.Enabled {
 			err = s.loop.confirmEnabled(def.ID, hash, def.KeepRuns, !existing.Enabled, now)
 		} else {
-			err = s.loop.confirmDisabled(def.ID, hash, def.KeepRuns)
+			err = s.loop.confirmDisabled(ctx, def.ID, hash, def.KeepRuns)
 		}
 		if err != nil {
 			return CreateResult{}, err
@@ -356,7 +356,7 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 		if def.Enabled {
 			return s.loop.confirmEnabled(id, hash, def.KeepRuns, wasDisabled, now)
 		}
-		return s.loop.confirmDisabled(id, hash, def.KeepRuns)
+		return s.loop.confirmDisabled(ctx, id, hash, def.KeepRuns)
 	}
 
 	_, err = s.mutateJob(id, def.KeepRuns, func(cur *JobState) bool {
@@ -468,7 +468,7 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 		if enabled {
 			return s.loop.confirmEnabled(id, hash, keepRuns, !prevDef.Enabled, now)
 		}
-		return s.loop.confirmDisabled(id, hash, keepRuns)
+		return s.loop.confirmDisabled(ctx, id, hash, keepRuns)
 	}
 
 	_, err := s.mutateJob(id, keepRuns, func(cur *JobState) bool {

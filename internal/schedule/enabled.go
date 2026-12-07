@@ -10,6 +10,8 @@ import (
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
+var errUnterminatedMultiline = errors.New("unterminated multiline string")
+
 // SetEnabledFile patches only the root-level `enabled` value in the TOML file
 // at path, preserving all other bytes (comments, whitespace, layout). When a
 // file omits the root `enabled` key and enabled is false, it inserts a root
@@ -108,6 +110,13 @@ func findRootEnabled(src []byte, tolerant bool) (rootEnabledMatch, error) {
 		valEnd, err := scanTOMLValue(src, valStart)
 		if err != nil {
 			if tolerant {
+				if errors.Is(err, errUnterminatedMultiline) {
+					// An unterminated multiline string consumes the rest of the
+					// file; stop scanning so body lines cannot look like root
+					// keys, and place any Disable insertion before this line.
+					firstTableOffset = lineStart
+					break
+				}
 				i = skipNewline(src, skipToEOL(src, lineStart))
 				continue
 			}
@@ -334,7 +343,7 @@ func scanMultilineBasicString(src []byte, start int) (int, error) {
 		}
 		i++
 	}
-	return 0, errors.New("unterminated multiline basic string")
+	return 0, fmt.Errorf("%w: basic", errUnterminatedMultiline)
 }
 
 func scanMultilineLiteralString(src []byte, start int) (int, error) {
@@ -349,7 +358,7 @@ func scanMultilineLiteralString(src []byte, start int) (int, error) {
 		}
 		i++
 	}
-	return 0, errors.New("unterminated multiline literal string")
+	return 0, fmt.Errorf("%w: literal", errUnterminatedMultiline)
 }
 
 func scanBracketed(src []byte, start int, openCh, closeCh byte) (int, error) {

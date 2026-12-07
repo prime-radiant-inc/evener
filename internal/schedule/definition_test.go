@@ -593,13 +593,15 @@ enabled = false
 [extra]
 enabled = false
 `)
+	unterminatedBasic := writeTOML(t, dir, "05-unterminated-basic.toml", "cron = \"0 8 * * *\"\nprompt = \"\"\"\nenabled = false\n")
+	unterminatedLiteral := writeTOML(t, dir, "06-unterminated-literal.toml", "cron = \"0 8 * * *\"\nprompt = '''\nenabled = false\n")
 
 	defs, errs := LoadDir(dir)
 	if len(defs) != 0 {
 		t.Fatalf("defs = %+v, want 0 valid defs", defs)
 	}
-	if len(errs) != 4 {
-		t.Fatalf("len(errs) = %d (%+v), want 4", len(errs), errs)
+	if len(errs) != 6 {
+		t.Fatalf("len(errs) = %d (%+v), want 6", len(errs), errs)
 	}
 
 	byPath := make(map[string]FileError, len(errs))
@@ -621,5 +623,11 @@ enabled = false
 	}
 	if fe := byPath[badOmittedWithDecoys]; fe.RootEnabled != nil {
 		t.Errorf("badOmittedWithDecoys RootEnabled = %v, want nil", *fe.RootEnabled)
+	}
+	if fe := byPath[unterminatedBasic]; fe.RootEnabled != nil {
+		t.Errorf("unterminatedBasic RootEnabled = %v, want nil (must not read string body as root key)", *fe.RootEnabled)
+	}
+	if fe := byPath[unterminatedLiteral]; fe.RootEnabled != nil {
+		t.Errorf("unterminatedLiteral RootEnabled = %v, want nil (must not read string body as root key)", *fe.RootEnabled)
 	}
 }
