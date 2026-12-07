@@ -101,6 +101,13 @@ func TestPrepare_ForbidTools(t *testing.T) {
 				},
 			},
 			{
+				name: "body carries json.RawMessage input with non-empty codex lite additional_tools",
+				body: map[string]any{
+					"model": "m",
+					"input": json.RawMessage(`[{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"f"}]}]`),
+				},
+			},
+			{
 				name: "body carries non-empty raw json tools",
 				body: map[string]any{
 					"model": "m",
@@ -194,6 +201,15 @@ func TestPrepare_ForbidTools(t *testing.T) {
 							"tools": []any{},
 						},
 					},
+				},
+				constants: map[string]any{"parallel_tool_calls": false},
+			},
+			{
+				name:        "codex lite json.RawMessage empty additional_tools item",
+				forbidTools: true,
+				body: map[string]any{
+					"model": "m",
+					"input": json.RawMessage(`[{"type":"additional_tools","role":"developer","tools":[]}]`),
 				},
 				constants: map[string]any{"parallel_tool_calls": false},
 			},

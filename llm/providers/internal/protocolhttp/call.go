@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -108,16 +107,16 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 			return nil, err
 		}
 	}
-	if c.Req.RequireNoTools && c.Body != nil {
-		if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
-			return nil, err
-		}
-	}
 	p := &Prepared{Request: httpReq, PrunedFields: pruned}
 	if c.Body != nil {
 		b, err := MarshalBody(c.Body)
 		if err != nil {
 			return nil, err
+		}
+		if c.Req.RequireNoTools {
+			if err := checkNoToolsInWireJSON(b, c.Res.Instance); err != nil {
+				return nil, err
+			}
 		}
 		p.Body = b
 		httpReq.Body = io.NopCloser(bytes.NewReader(b))
@@ -133,6 +132,14 @@ var (
 	forbiddenSearchKeys     = []string{"web_search_options", "google_search"}
 	forbiddenGenCfgToolKeys = []string{"tools", "tool_choice", "tool_config", "toolConfig"}
 )
+
+func checkNoToolsInWireJSON(raw []byte, instance string) error {
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return err
+	}
+	return checkNoToolsInBody(body, instance)
+}
 
 func checkNoToolsInBody(body map[string]any, instance string) error {
 	for _, k := range forbiddenToolKeys {
@@ -155,17 +162,10 @@ func checkNoToolsInBody(body map[string]any, instance string) error {
 			return forbidToolsError(instance, "generation_config.google_search")
 		}
 	}
-	switch inputItems := body["input"].(type) {
-	case []any:
+	if inputItems, ok := body["input"].([]any); ok {
 		for _, item := range inputItems {
 			m, ok := item.(map[string]any)
 			if ok && m["type"] == "additional_tools" && isActiveWireField(m["tools"], false) {
-				return forbidToolsError(instance, "input.additional_tools.tools")
-			}
-		}
-	case []map[string]any:
-		for _, m := range inputItems {
-			if m["type"] == "additional_tools" && isActiveWireField(m["tools"], false) {
 				return forbidToolsError(instance, "input.additional_tools.tools")
 			}
 		}
@@ -181,43 +181,22 @@ func forbidToolsError(instance, field string) error {
 	}
 }
 
-// isActiveWireField reports whether v carries an active tool or search field.
-// When emptyObjectActive is true (native search keys like web_search_options
-// and google_search), an empty object ({}) counts as active because both APIs
-// enable default search for {}.
+// isActiveWireField reports whether a JSON-decoded value carries an active
+// tool or search field. When emptyObjectActive is true (native search keys
+// like web_search_options and google_search), an empty object ({}) counts as
+// active because both APIs enable default search for {}.
 func isActiveWireField(v any, emptyObjectActive bool) bool {
-	if v == nil {
-		return false
-	}
 	switch x := v.(type) {
+	case nil:
+		return false
 	case string:
 		return strings.TrimSpace(x) != ""
 	case bool:
 		return x
-	case json.RawMessage:
-		trimmed := bytes.TrimSpace(x)
-		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("false")) || bytes.Equal(trimmed, []byte(`""`)) {
-			return false
-		}
-		if !emptyObjectActive && (bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}"))) {
-			return false
-		}
-		return true
-	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Pointer:
-		if rv.IsNil() {
-			return false
-		}
-		return isActiveWireField(rv.Elem().Interface(), emptyObjectActive)
-	case reflect.Map:
-		if rv.IsNil() {
-			return false
-		}
-		return emptyObjectActive || rv.Len() > 0
-	case reflect.Slice, reflect.Array:
-		return rv.Len() > 0
+	case map[string]any:
+		return emptyObjectActive || len(x) > 0
+	case []any:
+		return len(x) > 0
 	default:
 		return true
 	}

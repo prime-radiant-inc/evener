@@ -174,7 +174,10 @@ func (c *Caller) complete(ctx context.Context, profile *provider.Profile, cheap 
 			resp, err = c.client.Complete(ctx, req)
 		}
 	}
-	if err == nil || cheap == active || !refusesModel(err) {
+	refused := err != nil && refusesModel(err)
+	images, docs := requestMediaKinds(req)
+	toolsForbiddenFallback := err != nil && errors.Is(err, llm.ErrToolsForbidden) && !images && len(docs) == 0
+	if err == nil || cheap == active || (!refused && !toolsForbiddenFallback) {
 		if err != nil {
 			err = &ResolutionError{
 				Terminal: AttemptFailure{Provider: cheap.provider, Model: cheap.model, Err: err},
@@ -192,14 +195,16 @@ func (c *Caller) complete(ctx context.Context, profile *provider.Profile, cheap 
 		// report the request as one the session model cannot take. Text-only
 		// aux callers never carry media, so the gate is inert for naming,
 		// summarization and web fetch.
-		c.finishProbe(cheap, refusedProbe, true)
+		if refused {
+			c.finishProbe(cheap, refusedProbe, true)
+		}
 		return llm.Response{}, false, nil, errors.Join(ErrSessionModelCannotTakeMedia, err)
 	}
 	cheapFailure := AttemptFailure{Provider: cheap.provider, Model: cheap.model, Err: err}
 	req.Provider, req.Model = active.provider, active.model
 	fallbackResp, fallbackErr := c.client.Complete(ctx, req)
 	if fallbackErr != nil {
-		allModelsRefused := refusesModel(fallbackErr)
+		allModelsRefused := refused && refusesModel(fallbackErr)
 		// Both failures matter to whoever reads this, so join them. The join
 		// order does not settle classification: llm.Kind resolves a joined
 		// error by a fixed precedence over the whole chain, under which the
@@ -213,14 +218,18 @@ func (c *Caller) complete(ctx context.Context, profile *provider.Profile, cheap 
 		if allModelsRefused {
 			joinedErr = errors.Join(ErrAllModelsRefused, joinedErr)
 		}
-		c.finishProbe(cheap, refusedProbe, false)
+		if refused {
+			c.finishProbe(cheap, refusedProbe, false)
+		}
 		return llm.Response{}, true, nil, &ResolutionError{
 			Terminal: AttemptFailure{Provider: active.provider, Model: active.model, Err: fallbackErr},
 			Previous: []AttemptFailure{cheapFailure},
 			cause:    joinedErr,
 		}
 	}
-	c.finishProbe(cheap, refusedProbe, true)
+	if refused {
+		c.finishProbe(cheap, refusedProbe, true)
+	}
 	return fallbackResp, true, []AttemptFailure{cheapFailure}, nil
 }
 

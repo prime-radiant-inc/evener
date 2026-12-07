@@ -494,3 +494,36 @@ func TestSummarizationFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T
 		}
 	}
 }
+
+// When forkSummarize's cheap route triggers the zero-tool wire guard, cheapmodel
+// falls back to the session model with RequireNoTools preserved so session-log
+// summaries keep recording.
+func TestForkSummarizeFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	client, calls := summarizerScript(func(_ int, req llm.Request) (llm.Response, error) {
+		seen = append(seen, req)
+		if req.Model == "cheap-fixture" {
+			return llm.Response{}, &llm.ConfigurationError{
+				ProviderInstance: "google-cheap",
+				Message:          `request forbids tools, but wire body carries "google_search"`,
+				Cause:            llm.ErrToolsForbidden,
+			}
+		}
+		return llm.Response{Message: llm.Assistant(`{"action":"shell","summary":"ran","outcome":"success"}`)}, nil
+	})
+	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
+	entry, err := forkSummarize(context.Background(), cheapmodel.New(client), profile, canaryHistory(), 7)
+	if err != nil {
+		t.Fatalf("forkSummarize: %v", err)
+	}
+	if entry.Action != "shell" || entry.Turn != 7 {
+		t.Fatalf("entry = %+v, want fallback parsed entry", entry)
+	}
+	assertCallSequence(t, calls(), "cheap-fixture", "active-fixture")
+	for i, req := range seen {
+		if !req.RequireNoTools {
+			t.Fatalf("attempt %d (%s) RequireNoTools = false, want true", i, req.Model)
+		}
+	}
+}

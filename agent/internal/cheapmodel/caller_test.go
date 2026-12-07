@@ -1033,3 +1033,46 @@ func TestCallerEnforcesRequireNoToolsOnPrimaryAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestCallerFallsBackToSessionOnToolsForbiddenWithoutCachingRefusal(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	var mu sync.Mutex
+	adapter := &contextTrackingAdapter{Provider: "openai"}
+	adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
+		mu.Lock()
+		seen = append(seen, req)
+		mu.Unlock()
+		if req.Model == "gpt-4.1-nano" {
+			return llm.Response{}, &llm.ConfigurationError{
+				ProviderInstance: "google-cheap",
+				Message:          `request forbids tools, but wire body carries "google_search"`,
+				Cause:            llm.ErrToolsForbidden,
+			}
+		}
+		return llm.Response{Message: llm.Assistant("session-answered")}, nil
+	}
+	caller := cheapmodel.New(clientWith(adapter))
+	profile := provider.NewOpenAIProfile("main")
+
+	for attempt := range 2 {
+		resp, err := caller.Complete(context.Background(), profile, llm.Request{
+			Messages: []llm.Message{llm.User("summarize")},
+		})
+		if err != nil {
+			t.Fatalf("attempt %d Complete: %v", attempt, err)
+		}
+		if resp.Text() != "session-answered" {
+			t.Fatalf("attempt %d text = %q, want session-answered", attempt, resp.Text())
+		}
+	}
+	// ErrToolsForbidden must fall back to session without latching the route as a provider refusal.
+	if got, want := adapter.Models(), []string{"gpt-4.1-nano", "main", "gpt-4.1-nano", "main"}; !slices.Equal(got, want) {
+		t.Fatalf("models = %v, want %v", got, want)
+	}
+	for i, req := range seen {
+		if !req.RequireNoTools {
+			t.Fatalf("request %d (%s) RequireNoTools = false, want true", i, req.Model)
+		}
+	}
+}
