@@ -32,8 +32,7 @@ linters:
     - errorlint
     # The sort package's typed helpers (sort.Strings/Ints/Float64s) are
     # banned in favor of slices.Sort; modernize cannot flag them, so
-    # forbidigo holds the idiom. Not-yet-swept directories are excluded
-    # below until their sweep slices land.
+    # forbidigo holds the idiom.
     - forbidigo
     - gocheckcompilerdirectives
     - gocritic
@@ -176,14 +175,6 @@ linters:
       # on a cold cache, which takes the count to zero.
       - path: _test\.go
         text: SA5011
-
-      # forbidigo bans the sort package's typed helpers everywhere the
-      # sweep has reached. Each rule below covers a directory that still
-      # calls them and is deleted when that directory's sweep slice
-      # lands.
-      - path: ^agent/
-        linters:
-          - forbidigo
 
       # Explanations are required for every suppression except these four
       # linters, whose existing bare suppressions (defer Close, best-effort

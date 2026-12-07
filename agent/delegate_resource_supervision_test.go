@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -4308,7 +4307,7 @@ func stableSupervisionDirectRowLocked(c *delegateTreeController, root *Session, 
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, row := range c.captureDelegateSnapshotsLocked(ids) {
 		if delegateRowVisibleTo(root, row.parentID, row.descriptor.OwnerSessionID, row.descriptor.VisibleSessionID) {
 			return row, true

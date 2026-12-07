@@ -803,7 +803,7 @@ func (r *Registry) Names() []string {
 	for name := range r.tools {
 		out = append(out, name)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

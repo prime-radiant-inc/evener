@@ -148,7 +148,7 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	events := make([]delegatestore.Event, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]
@@ -186,7 +186,7 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 			}
 			added = append(added, attentionID)
 		}
-		sort.Strings(added)
+		slices.Sort(added)
 		for _, attentionID := range added {
 			events = append(events, attentionQueuedEvent(id, attentionID, true))
 		}
@@ -468,7 +468,7 @@ func (c *delegateTreeController) appendAttentionResolvedLocked(delegateID string
 		}
 		ordered = append(ordered, attentionID)
 	}
-	sort.Strings(ordered)
+	slices.Sort(ordered)
 	for _, attentionID := range ordered {
 		events = append(events, attentionResolvedEvent(delegateID, attentionID))
 	}
@@ -588,7 +588,7 @@ func (c *delegateTreeController) escalationPlanLocked(delegateID string, aggrega
 	for attentionID := range ids {
 		attentionIDs = append(attentionIDs, attentionID)
 	}
-	sort.Strings(attentionIDs)
+	slices.Sort(attentionIDs)
 	var runtime *Session
 	if live := c.live[delegateID]; live != nil {
 		runtime = live.runtime
@@ -642,7 +642,7 @@ func (c *delegateTreeController) unheldDelegateAttentionIDs(delegateID string) [
 	for id := range ids {
 		out = append(out, id)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -1060,7 +1060,7 @@ func (c *delegateTreeController) nextIdleDelegateAttentionLocked() (string, stri
 			attentionIDs = append(attentionIDs, row.AttentionID)
 		}
 	}
-	sort.Strings(attentionIDs)
+	slices.Sort(attentionIDs)
 	return delegateID, attentionIDs[0], true
 }
 

@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -232,7 +232,7 @@ func (jm *jobManager) notifyRestartCancelledCallbackWatches() error {
 	for receiver := range receivers {
 		ids = append(ids, receiver)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	// One receiver's route being unavailable must not stop the rest from being
 	// told: collect every failure and keep notifying the remaining receivers,
 	// so a single unroutable session can never suppress a legitimate notice to
@@ -291,7 +291,7 @@ func restartCancelledCallbackWatchAttentionID(receiverSessionID string, cancelle
 		}
 		origins = append(origins, watch.WatchID+"@"+watch.Generation)
 	}
-	sort.Strings(origins)
+	slices.Sort(origins)
 	sum := sha256.Sum256([]byte(strings.Join(origins, "\n")))
 	return watchSendAttentionPrefix + "restart_cancelled_callback_watches:" + receiverSessionID + ":" + hex.EncodeToString(sum[:8])
 }

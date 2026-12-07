@@ -545,7 +545,7 @@ func delegateControllerOmittedProductionFiles(production, loaded []string) []str
 			omitted = append(omitted, filename)
 		}
 	}
-	sort.Strings(omitted)
+	slices.Sort(omitted)
 	return omitted
 }
 
@@ -604,7 +604,7 @@ func delegateControllerProductionFiles(directory string) ([]string, error) {
 		}
 		production = append(production, name)
 	}
-	sort.Strings(production)
+	slices.Sort(production)
 	return production, nil
 }
 

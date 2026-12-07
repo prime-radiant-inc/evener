@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"time"
 
@@ -246,7 +247,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	for name := range s.pluginCommands {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		cmd := s.pluginCommands[name]
 		ds.Commands = append(ds.Commands, appwire.CommandDescriptor{
@@ -362,7 +363,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	for name := range s.pluginAgents {
 		ds.Agents = append(ds.Agents, name)
 	}
-	sort.Strings(ds.Agents)
+	slices.Sort(ds.Agents)
 
 	ds.TurnSlots = turnSlotOccupancyOf(s)
 
@@ -463,7 +464,7 @@ func SessionOwnedDelegateIDs(ctx context.Context, stateDir, sessionID string) ([
 		}
 		out = append(out, id)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out, nil
 }
 
@@ -486,7 +487,7 @@ func LoadSessionDelegateStatus(ctx context.Context, stateDir, sessionID string) 
 	for id := range rows {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	out := make([]DelegateStatusInfo, 0, len(ids))
 	now := time.Now().UTC()
 	for _, id := range ids {

@@ -2372,7 +2372,7 @@ func unknownToolSummary(m map[string]any) string {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	var parts []string
 	for _, k := range keys {

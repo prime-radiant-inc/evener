@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -233,7 +232,7 @@ func boundedModelIDs(ctx context.Context, provider string, models []string) ([]s
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids, limited, nil
 }
 
@@ -266,7 +265,7 @@ func boundedProviders(providers []string, requiredProvider string) ([]string, bo
 	}
 	if requiredPresent && !slices.Contains(bounded, requiredProvider) {
 		bounded[len(bounded)-1] = requiredProvider
-		sort.Strings(bounded)
+		slices.Sort(bounded)
 	}
 	return bounded, limited
 }
