@@ -4001,6 +4001,127 @@ Underlying Go kind: `string` (no struct fields).
 | `escalationId` | string |  |  |
 
 
+### `ScheduleCreateResult`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `job` | [appwire.ScheduleJobView](#schedulejobview) |  |  |
+| `outcome` | string |  |  |
+
+
+### `ScheduleJobInput`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string | yes |  |
+| `declarationKey` | string | yes |  |
+| `cron` | string | yes |  |
+| `timezone` | string | yes |  |
+| `session` | string | yes |  |
+| `model` | string | yes |  |
+| `effort` | string | yes |  |
+| `cwd` | string | yes |  |
+| `prompt` | string | yes |  |
+| `sandbox` | string | yes |  |
+| `grace` | string | yes |  |
+| `maxRun` | string | yes |  |
+| `keepRuns` | \*int | yes |  |
+| `enabled` | \*bool | yes |  |
+
+
+### `ScheduleJobView`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `name` | string |  |  |
+| `enabled` | bool |  |  |
+| `cron` | string |  |  |
+| `timezone` | string |  |  |
+| `session` | string |  |  |
+| `model` | string | yes |  |
+| `effort` | string | yes |  |
+| `cwd` | string | yes |  |
+| `prompt` | string |  |  |
+| `sandbox` | string | yes |  |
+| `grace` | string |  |  |
+| `maxRun` | string |  |  |
+| `keepRuns` | int |  |  |
+| `declarationKey` | string | yes |  |
+| `createdBy` | string |  |  |
+| `createdAt` | string | yes |  |
+| `contentHash` | string | yes |  |
+| `nextOccurrences` | []string | yes |  |
+| `targetSession` | string | yes |  |
+| `failStreak` | int | yes |  |
+| `pausedBy` | string | yes |  |
+| `repairError` | string | yes |  |
+| `activeRun` | \*[appwire.ScheduleRun](#schedulerun) | yes |  |
+| `lastRun` | \*[appwire.ScheduleRun](#schedulerun) | yes |  |
+
+
+### `ScheduleListResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `jobs` | [][appwire.ScheduleJobView](#schedulejobview) |  |  |
+| `warnings` | []string | yes |  |
+| `schedulesDir` | string | yes |  |
+
+
+### `ScheduleRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `action` | string |  |  |
+| `id` | string | yes |  |
+| `job` | \*[appwire.ScheduleJobInput](#schedulejobinput) | yes |  |
+| `limit` | int | yes |  |
+| `offset` | int | yes |  |
+
+
+### `ScheduleResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `action` | string |  |  |
+| `list` | \*[appwire.ScheduleListResponse](#schedulelistresponse) | yes |  |
+| `job` | \*[appwire.ScheduleJobView](#schedulejobview) | yes |  |
+| `created` | \*[appwire.ScheduleCreateResult](#schedulecreateresult) | yes |  |
+| `run` | \*[appwire.ScheduleRun](#schedulerun) | yes |  |
+| `runs` | \*[appwire.ScheduleRunsResponse](#schedulerunsresponse) | yes |  |
+| `updated` | bool | yes |  |
+| `deleted` | bool | yes |  |
+
+
+### `ScheduleRun`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `runId` | string |  |  |
+| `slot` | string |  |  |
+| `manual` | bool | yes |  |
+| `collapsedCount` | int | yes |  |
+| `status` | string |  |  |
+| `reason` | string | yes |  |
+| `sessionId` | string | yes |  |
+| `instanceId` | string | yes |  |
+| `ref` | string | yes |  |
+| `turnId` | string | yes |  |
+| `attempt` | int | yes |  |
+| `targetRecreated` | bool | yes |  |
+| `startedAt` | string | yes |  |
+| `endedAt` | string | yes |  |
+| `error` | string | yes |  |
+
+
+### `ScheduleRunsResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `runs` | [][appwire.ScheduleRun](#schedulerun) |  |  |
+
+
 ### `SearchHit`
 
 | Field | Go type | Omitempty | Embedded |
@@ -4521,6 +4642,7 @@ Underlying Go kind: `string` (no struct fields).
 | `steer` | \*[appwire.TurnSteerParams](#turnsteerparams) | yes |  |
 | `control` | \*[appwire.SessionControlRequest](#sessioncontrolrequest) | yes |  |
 | `stop` | \*[appwire.SessionStopRequest](#sessionstoprequest) | yes |  |
+| `schedule` | \*[appwire.ScheduleRequest](#schedulerequest) | yes |  |
 
 
 ### `SessionOperationResponse`
@@ -4543,6 +4665,7 @@ Underlying Go kind: `string` (no struct fields).
 | `steer` | \*[appwire.TurnSteerResponse](#turnsteerresponse) | yes |  |
 | `control` | \*[appwire.SessionControlResponse](#sessioncontrolresponse) | yes |  |
 | `stop` | \*[appwire.SessionStopResponse](#sessionstopresponse) | yes |  |
+| `schedule` | \*[appwire.ScheduleResponse](#scheduleresponse) | yes |  |
 | `followUps` | [][appwire.SessionStatusFollowUp](#sessionstatusfollowup) | yes |  |
 
 
