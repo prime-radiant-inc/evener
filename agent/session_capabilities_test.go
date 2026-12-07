@@ -376,9 +376,7 @@ func TestProbeCapabilitiesGitTimeoutIsIndependent(t *testing.T) {
 	}
 }
 
-// TestCapabilityPreambleRendersInEnvironmentSection: the preamble lines reach
-// the rendered prompt's <environment> block, each on its own line.
-func TestCapabilityPreambleRendersInEnvironmentSection(t *testing.T) {
+func TestCapabilityPreambleRendersInWorkspaceSection(t *testing.T) {
 	data := promptData{
 		WorkingDir:   "/w",
 		Sandbox:      "restricted (network off) — fixed for this session",
@@ -388,16 +386,17 @@ func TestCapabilityPreambleRendersInEnvironmentSection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render error: %v", err)
 	}
-	for _, want := range []string{
-		data.Sandbox,
-		"\nPATH: inherited process environment\n",
-		"\n" + scratchLineForTest(t, "/scratch/s1") + "\n",
-		"\nGo cache: GOCACHE=/scratch/s1/gocache GOMODCACHE=/scratch/s1/gomodcache\n",
-		"\ngit config read: `git config --list` exit 0\n",
-		"\nOn PATH: go=yes node=yes rg=no\n",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("rendered environment section missing %q", want)
+	_, rest, found := strings.Cut(out, "<workspace>\n")
+	workspace, _, closed := strings.Cut(rest, "</workspace>")
+	if !found || !closed {
+		t.Fatal("missing workspace block")
+	}
+	if !strings.Contains(workspace, data.Sandbox) {
+		t.Errorf("workspace missing sandbox disclosure %q", data.Sandbox)
+	}
+	for _, line := range data.Capabilities {
+		if !strings.Contains(workspace, "\n"+line+"\n") {
+			t.Errorf("workspace missing capability line %q", line)
 		}
 	}
 }

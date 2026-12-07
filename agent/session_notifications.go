@@ -378,6 +378,13 @@ func (s *Session) filterDeliverableJobNotifications(raw []jobNotification) ([]de
 			if n.WatchID != "" && !n.Terminal && !s.timerWatchIsLive(n.WatchID) {
 				continue // the timer was cleared after this tick was built
 			}
+			if n.isLongRunningJobsReminder() {
+				var keep bool
+				n, keep = s.refreshLongRunningReminder(n)
+				if !keep {
+					continue
+				}
+			}
 			survivors = append(survivors, deliverableJobNotification{notification: n})
 			continue
 		}
@@ -566,7 +573,11 @@ func jobNotifications(notifs []deliverableJobNotification) []jobNotification {
 func (s *Session) formatJobNotificationReminder(jobNotifs []deliverableJobNotification) string {
 	blocks := make([]string, 0, len(jobNotifs))
 	for _, n := range jobNotifs {
-		blocks = append(blocks, formatJobNotificationBlock(n.notification, s.terminalNotificationExcerpt(n.notification), s.canInstructTool("read_transcript")))
+		block := formatJobNotificationBlock(n.notification, s.terminalNotificationExcerpt(n.notification), s.canInstructTool("read_transcript"))
+		if len(n.notification.finalSilenceReminderJobs) > 0 {
+			block += "\n" + longRunningJobsFinalNotice(n.notification.finalSilenceReminderJobs, s.canInstructTool("job_watch"))
+		}
+		blocks = append(blocks, block)
 	}
 	return strings.Join(blocks, "\n")
 }

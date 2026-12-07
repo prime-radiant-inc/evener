@@ -878,9 +878,10 @@ describe("compact session status", () => {
 
   // A tap opens the session. Holding the second line opens the same context
   // card as holding the name, and lifting the hold does not open the session.
-  test("a hoverless tap opens the session and only a long press opens the context panel", () => {
+  test.each(["(hover: none)", "(hover: hover)"])("a tap opens the session; a hold inspects it on %s", (hover) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const restoreViewport = installMobileViewport([MOBILE_QUERY, "(hover: none)"]);
+    const restoreViewport = installMobileViewport([MOBILE_QUERY, hover]);
+    const touch = { button: 0, pointerId: 1, pointerType: "touch", clientX: 5, clientY: 5 };
     const rowInfo = info();
     try {
       render(
@@ -897,25 +898,29 @@ describe("compact session status", () => {
 
       // Real touch order: the pointer lifts, then the compatibility mousedown
       // focuses the row. That focus must not open the card on its own.
-      fireEvent.pointerDown(title, { button: 0 });
-      fireEvent.pointerUp(title, { button: 0 });
+      fireEvent.pointerDown(title, touch);
+      fireEvent.pointerUp(title, touch);
+      fireEvent.mouseOver(title);
       fireEvent.mouseDown(title, { button: 0 });
       expect(screen.queryByRole("tooltip")).toBeNull();
 
       fireEvent.click(title);
       expect(rowInfo.activate).toHaveBeenCalledOnce();
+      act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
       expect(screen.queryByRole("tooltip")).toBeNull();
 
-      fireEvent.pointerDown(reason, { button: 0, clientX: 5, clientY: 5 });
+      fireEvent.pointerDown(reason, touch);
       act(() => {
         vi.advanceTimersByTime(LONG_PRESS_MS);
       });
       expect(screen.getByRole("tooltip")).toBeTruthy();
 
-      fireEvent.pointerUp(reason, { clientX: 5, clientY: 5 });
+      fireEvent.pointerUp(reason, touch);
       fireEvent.click(reason);
       expect(rowInfo.activate).toHaveBeenCalledOnce();
       expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.pointerDown(document.body, touch);
+      expect(screen.queryByRole("tooltip")).toBeNull();
     } finally {
       restoreViewport();
     }

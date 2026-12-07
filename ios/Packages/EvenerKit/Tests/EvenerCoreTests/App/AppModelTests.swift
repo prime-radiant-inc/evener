@@ -522,74 +522,41 @@ struct AppModelTests {
 
     // MARK: The Needs-you deck
 
-    @Test func answeringACardClearsItAndAdvancesTheDeck() async throws {
-        let (_, hub) = try await AppHarness.exploring()
-        let before = hub.deck.cards.map(\.ref)
-        let card = try #require(hub.deck.cards.first { $0.row.state == .question })
-        // The card shows the question from the Board's row at once.
-        #expect(card.row.question?.options.isEmpty == false)
-        let following = try #require(before.drop { $0 != card.ref }.dropFirst().first)
-
-        try await settled("the card becomes answerable") { card.isAnswerable }
-        let question = try #require(card.question)
-        #expect(question.options.map(\.label) == card.row.question?.options)
-        // Choosing only chooses; Send sends.
-        card.choose(question.options[0])
-        #expect(card.answer?.resolution == .option(labels: [question.options[0].label]))
-        #expect(card.scope?.questions.questions.isEmpty == false)
-        #expect(card.sendAnswers() == .sent)
-
-        try await settled("the card leaves the deck") { !hub.deck.cards.contains { $0.ref == card.ref } }
-        // It left on the person's answer, before the Board heard of it.
-        #expect(hub.board.bands.needsYou.contains { $0.ref == card.ref })
-        #expect(hub.deck.cards.map(\.ref) == before.filter { $0 != card.ref })
-        #expect(hub.deck.next(after: card.ref)?.ref == before.first { $0 != card.ref })
-        #expect(hub.deck.cards.contains { $0.ref == following })
-        // The answer went through the session's own scope, to the hub.
-        let scope = hub.open(card.ref).scope
-        try await settled("the hub has the answer") { scope.thread.model?.askPending == false }
-        try await settled("the Board row leaves Needs you") {
-            !hub.board.bands.needsYou.contains { $0.ref == card.ref }
-        }
-    }
-
-    // A session that asked two questions shows them on its card one after
-    // another: choosing an answer to the first moves on to the second, whose
-    // options combine, and Send sends both.
-    @Test func aCardAnswersSeveralQuestionsOneAfterAnother() async throws {
-        let (_, hub) = try await AppHarness.exploring(.busy)
+    @Test func questionCardsOnlyLoadTheirQuestionsWhenOpened() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.busy)
         let card = try #require(hub.deck.cards.first { ($0.row.question?.count ?? 0) > 1 })
+        #expect(card.scope == nil)
         hub.deck.prepare(card.ref)
-        try await settled("the card becomes answerable") { card.isAnswerable }
+        #expect(card.scope == nil)
 
-        let first = try #require(card.question)
-        #expect(!first.multiSelect)
-        // The second question has not been on show, so Send cannot answer it.
-        #expect(card.sendAnswers() == .notReady)
-        card.choose(first.options[0])
-        let second = try #require(card.question)
-        #expect(second.key != first.key)
-        #expect(second.multiSelect)
-        card.choose(second.options[0])
-        card.choose(second.options[1])
-        #expect(card.answer?.resolution == .option(labels: [second.options[0].label, second.options[1].label]))
-        #expect(card.sendAnswers() == .sent)
-
-        try await settled("the card leaves the deck") { !hub.deck.cards.contains { $0.ref == card.ref } }
+        harness.app.router.open(card.ref)
+        let scope = try #require(hub.conversation)
+        try await settled("questions loaded in the conversation") { scope.questions.questions.count > 1 }
+        let batch = try #require(scope.questions.batches.first)
+        for question in batch.questions {
+            let option = try #require(question.options.first)
+            scope.questions.setResolution(.option(labels: [option.label]), for: question.key)
+        }
+        #expect(scope.questions.send(batch.id) == .sent)
+        try await settled("the Board row leaves Needs you") { !hub.deck.cards.contains { $0.ref == card.ref } }
     }
 
-    @Test func resolvingAnApprovalFromItsCardClearsIt() async throws {
-        let (_, hub) = try await AppHarness.exploring()
+    @Test func approvalCardsLoadTheRequestWhenOpenedAndClearAfterADecision() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
         let card = try #require(hub.deck.cards.first { $0.row.state == .approval })
         #expect(card.row.approval != nil)
+        #expect(card.scope == nil)
+        hub.deck.prepare(card.ref)
+        #expect(card.scope == nil)
 
-        try await settled("the card becomes answerable") { card.isAnswerable }
-        let approval = try #require(card.approval)
+        harness.app.router.open(card.ref)
+        let scope = try #require(hub.conversation)
+        try await settled("the approval loads in the conversation") { !scope.approvals.pending.isEmpty }
+        let approval = try #require(scope.approvals.pending.first)
         #expect(approval.tool == card.row.approval?.tool)
-        await card.resolve(approval, approve: true)
+        await scope.approvals.resolve(approval, approve: true)
 
         try await settled("the card leaves the deck") { !hub.deck.cards.contains { $0.ref == card.ref } }
-        let scope = hub.open(card.ref).scope
         try await settled("the hub has the decision") { scope.thread.model?.pendingEscalations.isEmpty == true }
         try await settled("the Board row leaves Needs you") {
             !hub.board.bands.needsYou.contains { $0.ref == card.ref }
@@ -597,26 +564,20 @@ struct AppModelTests {
     }
 
     @Test(arguments: [false, true])
-    func aBoardDecisionCannotActOnTheApprovalThatReplacedItsDisplayedRequest(_ approve: Bool) async throws {
+    func aConversationDecisionCannotActOnTheApprovalThatReplacedItsDisplayedRequest(_ approve: Bool) async throws {
         let first = SandboxEscalationRequested(threadId: Kit.threadId, ref: Kit.ref, escalationId: "first",
                                                tool: "read_file", deniedPath: "/outside/instructions.md")
         let second = SandboxEscalationRequested(threadId: Kit.threadId, ref: Kit.ref, escalationId: "second",
                                                 tool: "write_file", deniedPath: "/outside/settings.json")
-        let summary = NavFixture.session(Kit.ref, state: "approval") {
-            $0.approvalTool = first.tool
-            $0.approvalTarget = first.deniedPath
-        }
-        let card = NeedsYouCard(row: BoardRow(summary: summary, state: .approval, unseen: false, reason: nil, pulse: nil))
-        #expect(card.approval == nil)
-        #expect(!card.isAnswerable)
         let method = WireMethod.evenerSandboxEscalationResolve.name
         let wire = try BoardHarness(results: [method: "{}"])
         let storage = InMemoryPersistence()
         let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
                            settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
         try await wire.connect()
-        card.prepare { hub.open($0) }
-        defer { card.release(); hub.shutDown() }
+        let handle = hub.open(Kit.ref)
+        let approvals = handle.scope.approvals
+        defer { handle.release(); hub.shutDown() }
         func answerRead(pending: [SandboxEscalationRequested]) async throws {
             let read = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
             let params = try read.params(as: ThreadReadParams.self)
@@ -625,43 +586,44 @@ struct AppModelTests {
             wire.reply(read, history)
         }
         try await answerRead(pending: [first])
-        try await settled("the card displays the first live request") { card.approval == first && card.isAnswerable }
-        let displayed = try #require(card.approval)
+        try await settled("the conversation displays the first live request") { approvals.pending == [first] }
+        let displayed = try #require(approvals.pending.first)
         wire.notify(.evenerSandboxEscalationRequested, second)
         wire.notify(.evenerSandboxEscalationResolved, SandboxEscalationResolved(threadId: Kit.threadId, ref: Kit.ref,
                                                                                  escalationId: displayed.escalationId))
-        try await settled("the live target changes before navigation refreshes") { card.approval == second }
-        #expect(card.row.approval?.target == displayed.deniedPath)
+        try await settled("the live request changes") { approvals.pending == [second] }
 
         func decisions() throws -> [SandboxEscalationResolveParams] {
             try (wire.socket?.sentFrames ?? []).compactMap(SentFrame.init).filter { $0.method == method }
                 .map { try $0.params(as: SandboxEscalationResolveParams.self) }
         }
-        var staleResult: Bool?
-        Task { staleResult = await card.resolve(displayed, approve: approve) }
-        try await settled("the stale tap is handled") { staleResult != nil || (try? decisions().isEmpty) == false }
+        var staleFinished = false
+        Task {
+            await approvals.resolve(displayed, approve: approve)
+            staleFinished = true
+        }
+        try await settled("the stale tap is handled") { staleFinished || (try? decisions().isEmpty) == false }
         try #require(try decisions().isEmpty)
-        #expect(staleResult == false)
-        let replacement = try #require(card.approval)
-        #expect(replacement.tool == second.tool && replacement.deniedPath == second.deniedPath)
-        let fresh = Task { await card.resolve(replacement, approve: approve) }
+        let replacement = try #require(approvals.pending.first)
+        let fresh = Task { await approvals.resolve(replacement, approve: approve) }
         _ = try #require(await wire.next(method))
         wire.notify(.evenerSandboxEscalationResolved, SandboxEscalationResolved(threadId: Kit.threadId, ref: Kit.ref,
                                                                                  escalationId: second.escalationId))
         try await answerRead(pending: [])
-        #expect(await fresh.value)
+        await fresh.value
+        #expect(approvals.pending.isEmpty)
         #expect(try decisions() == [SandboxEscalationResolveParams(ref: Kit.ref, escalationId: second.escalationId, approve: approve)])
     }
 
     @Test func aCardAndAConversationShareOneScope() async throws {
         let (harness, hub) = try await AppHarness.exploring()
-        let card = try #require(hub.deck.cards.first { $0.row.state == .question })
+        let card = try #require(hub.deck.cards.first { $0.row.state == .failed })
         try await settled("the card becomes answerable") { card.isAnswerable }
 
         harness.app.router.open(card.ref)
 
         let scope = try #require(hub.conversation)
-        #expect(scope.questions.questions.map(\.key) == card.question.map { [$0.key] })
+        #expect(scope === card.scope)
         #expect(scope.thread === hub.threads.store(for: card.ref))
     }
 
@@ -720,9 +682,11 @@ struct AppModelTests {
             return
         case .resolved:
             #expect(harness.app.alert == nil && harness.app.alertsRaised == 0)
-            let approval = try #require(hub.deck.cards.first { $0.ref == ref })
-            try await settled("approval is actionable") { approval.isAnswerable }
-            await approval.resolve(try #require(approval.approval), approve: true)
+            let handle = hub.open(ref)
+            defer { handle.release() }
+            let approvals = handle.scope.approvals
+            try await settled("approval is actionable") { !approvals.pending.isEmpty }
+            await approvals.resolve(try #require(approvals.pending.first), approve: true)
             try await settled("the Board has withdrawn the answered approval") {
                 !hub.board.bands.needsYou.contains { $0.ref == ref && $0.state == .approval }
             }
@@ -1178,6 +1142,24 @@ private final class Announced {
         router.open("local:b")
         #expect(router.path.count == 1)
         #expect(announced.selections == ["local:a", "local:b"])
+
+        router.openApproval("local:b")
+        #expect(router.path.isEmpty)
+        #expect(router.pendingApprovalReveal == "local:b")
+        router.consumeApprovalReveal(for: "local:a")
+        #expect(router.pendingApprovalReveal == "local:b")
+        router.consumeApprovalReveal(for: "local:b")
+        #expect(router.pendingApprovalReveal == nil)
+
+        router.openApproval("local:a")
+        #expect(router.selectedSession == "local:a")
+        #expect(router.pendingApprovalReveal == "local:a")
+        router.open("local:a")
+        #expect(router.pendingApprovalReveal == nil)
+
+        router.openApproval("local:b")
+        router.closeConversation()
+        #expect(router.pendingApprovalReveal == nil)
     }
 
     @Test func aSheetIsPresentedOneAtATimeAndResetClearsEverything() {

@@ -1311,10 +1311,11 @@ func (b *treeBuilder) buildProject(acc *projectAccum, workingRoots map[string]bo
 // Archived sessions are filtered out after the sort, below.
 //
 // Only top-level sessions get their own row. A subagent has none. A
-// fork-superseded parent (nested under its active continuation, per
-// nestedSessionIDs) nests under the continuation's row when that is live,
-// and keeps its own row otherwise, the way the project accumulator keeps a
-// fork-superseded parent top-level when no active branch references it.
+// fork original that carries a ForkLabel (nested under its active
+// continuation, per nestedSessionIDs) nests under the continuation's row
+// when that is live, and keeps its own row otherwise. An unlabeled fork
+// is two independent sessions: the original always keeps its own row,
+// even while the continuation runs.
 // This is the same membership rule the NeedsYou tier (tierEligible) and the
 // project accumulator (topLevel) apply; all three read the one
 // nestedSessionIDs/forkChildren result, so they can never disagree about
@@ -1326,8 +1327,12 @@ func (b *treeBuilder) liveTier() []TreeNode {
 			continue
 		}
 		metaValue, hasMeta := b.lv.metaMap[le.SessionID]
-		if continuation, ok := b.roots.forkChildren[le.SessionID]; hasMeta && ok {
-			if _, continuationLive := b.lv.liveMap[continuation]; continuationLive {
+		// nested's fork branch marks exactly the labeled originals and
+		// requires their forkChildren entry, so an unlabeled fork original
+		// keeps its own row here; only a labeled one can yield to a live
+		// continuation.
+		if b.roots.IsNested(le.SessionID) {
+			if _, continuationLive := b.lv.liveMap[b.roots.forkChildren[le.SessionID]]; continuationLive {
 				continue
 			}
 		}

@@ -16,6 +16,37 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     public let agentReceiptField: String?
     private let passageStart: Int
     public var anchor: String { "find:\(id.block):\(id.occurrence)" }
+    public var afterAnchor: String { anchor + "-after" }
+
+    func containsAnchor(_ anchor: String) -> Bool {
+        anchor == self.anchor || anchor == afterAnchor
+    }
+
+    /// The exact visible occurrence, using Markdown source positions when rendering removes syntax.
+    public func inlineRange(in text: AttributedString, markdownSource: String? = nil) -> Range<AttributedString.Index>? {
+        let rendered = String(text.characters)
+        let source = markdownSource ?? rendered
+        let start = passageStart + before.utf16.count
+        let end = start + matched.utf16.count
+        guard end <= source.utf16.count else { return nil }
+        let lower = String.Index(utf16Offset: start, in: source)
+        let upper = String.Index(utf16Offset: end, in: source)
+        guard source[lower..<upper] == matched else { return nil }
+        if source != rendered {
+            for (position, run) in text.runs[\.markdownSourcePosition] {
+                guard let position, let span = Range<String.Index>(position, in: source),
+                      span.lowerBound <= lower, upper <= span.upperBound,
+                      text[run].characters.elementsEqual(source[span]) else { continue }
+                let first = text.characters.index(run.lowerBound, offsetBy: source[span.lowerBound..<lower].count)
+                let last = text.characters.index(first, offsetBy: matched.count)
+                return first..<last
+            }
+            return nil
+        }
+        guard let first = AttributedString.Index(lower, within: text),
+              let last = AttributedString.Index(upper, within: text) else { return nil }
+        return first..<last
+    }
 
     /// The surrounding source for a tall Markdown block. The active passage
     /// gets its own scroll target, even in a single paragraph with no newline.

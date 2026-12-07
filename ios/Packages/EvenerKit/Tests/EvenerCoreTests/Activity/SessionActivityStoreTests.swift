@@ -280,6 +280,25 @@ struct SessionActivityStoreTests {
         #expect(hub.count(.evenerThreadDelegatesList) == 0)
     }
 
+    @Test func aWatchLinkLoadsUntilItsReceiverHasTheMatchingWatch() async {
+        let watch = EvenerWatchInfo(id: "watch_same_id")
+        hub.on(.evenerThreadWatchesList) { params in
+            if params.cursor == "page-2" {
+                return watchesPage([SessionWatch(receiverRef: activityRef, watch: watch)])
+            }
+            return SessionWatchesResponse(
+                context: activityContext(), scope: .session,
+                page: SessionActivityPage(nextCursor: "page-2"),
+                watches: [SessionWatch(receiverRef: "other:receiver", watch: watch)]
+            )
+        }
+        let store = store()
+        store.start()
+        await store.revealWatch(watch.id, receiverRef: activityRef)
+        #expect(hub.sent(.evenerThreadWatchesList).map(\.cursor) == ["", "page-2"])
+        #expect(store.watches.rows.contains { $0.receiverRef == activityRef && $0.watch.id == watch.id })
+    }
+
     @Test func pagesMergeByIdentityWhileCountsStayIndependent() async {
         hub.on(.evenerThreadJobsList) { params in
             params.cursor.isEmpty

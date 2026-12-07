@@ -31,6 +31,7 @@ public enum ThreadNotification: Hashable, Sendable {
     case nameChanged(ThreadNameChangedParams)
     case escalationRequested(SandboxEscalationRequested)
     case escalationResolved(SandboxEscalationResolved)
+    case acpPermissionsChanged(ACPPermissionsChangedParams)
     case jobStarted(EvenerJobParams)
     case jobFinished(EvenerJobParams)
     case delegateUpdated(EvenerDelegateParams)
@@ -80,6 +81,8 @@ public enum ThreadNotification: Hashable, Sendable {
                 decode(.evenerSandboxEscalationRequested, Self.escalationRequested)
             case WireNotification.evenerSandboxEscalationResolved.name:
                 decode(.evenerSandboxEscalationResolved, Self.escalationResolved)
+            case WireNotification.evenerAcpPermissionsChanged.name:
+                decode(.evenerAcpPermissionsChanged, Self.acpPermissionsChanged)
             case WireNotification.evenerJobStarted.name: decode(.evenerJobStarted, Self.jobStarted)
             case WireNotification.evenerJobFinished.name: decode(.evenerJobFinished, Self.jobFinished)
             case WireNotification.evenerDelegateUpdated.name: decode(.evenerDelegateUpdated, Self.delegateUpdated)
@@ -123,6 +126,7 @@ public enum ThreadNotification: Hashable, Sendable {
         case .nameChanged(let p): (p.ref, p.threadId)
         case .escalationRequested(let p): (p.ref, p.threadId)
         case .escalationResolved(let p): (p.ref, p.threadId)
+        case .acpPermissionsChanged(let p): (p.ref, p.threadId)
         case .jobStarted(let p): (p.ref, p.threadId)
         case .jobFinished(let p): (p.ref, p.threadId)
         case .delegateUpdated(let p): (p.ref, p.threadId)
@@ -150,7 +154,7 @@ public enum ThreadNotification: Hashable, Sendable {
         case .queueChanged, .provenanceChanged, .statusChanged, .modelChanged, .reasoningEffortChanged,
             .goalUpdated, .notesUpdated, .urlsUpdated, .visionModelChanged, .taskUpdated, .nameChanged,
             .escalationRequested, .escalationResolved, .jobStarted, .jobFinished, .delegateUpdated,
-            .jobsTreeUpdated, .modelRetry:
+            .acpPermissionsChanged, .jobsTreeUpdated, .modelRetry:
             false
         case .historyUpdated, .resync, .overlayUpserted, .overlayDelta, .overlayReset, .overlayEnd, .warning:
             true
@@ -175,6 +179,7 @@ public enum ThreadNotification: Hashable, Sendable {
         WireNotification.evenerThreadNameChanged.name,
         WireNotification.evenerSandboxEscalationRequested.name,
         WireNotification.evenerSandboxEscalationResolved.name,
+        WireNotification.evenerAcpPermissionsChanged.name,
         WireNotification.evenerJobStarted.name,
         WireNotification.evenerJobFinished.name,
         WireNotification.evenerDelegateUpdated.name,

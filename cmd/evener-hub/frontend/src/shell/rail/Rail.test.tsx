@@ -19,6 +19,7 @@ import {
   normalizedGraphFromSnapshot,
   type ResourceKey,
   type ResourceState,
+  stateWord,
 } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
@@ -5120,6 +5121,11 @@ describe("archived rows come from evener/archived/list", () => {
         // Match by dormant status text.
         fireEvent.change(filter, { target: { value: "not started" } });
         expect(document.querySelector('[data-session-ref="local:p1"]')).not.toBeNull();
+        expect(document.querySelector('[data-session-ref="local:q1"]')).toBeNull();
+
+        // The status word a row displays on its second line is searchable.
+        fireEvent.change(filter, { target: { value: stateWord("idle") } });
+        expect(document.querySelector('[data-session-ref="local:pin1"]')).not.toBeNull();
         expect(document.querySelector('[data-session-ref="local:q1"]')).toBeNull();
 
         // Match by project name auto-expands collapsed project and collapsed Archived sessions.

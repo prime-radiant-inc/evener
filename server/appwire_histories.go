@@ -64,6 +64,12 @@ func (s *Server) WireTranscriptHistory(sess *agent.Session) {
 	})
 }
 
+// TranscriptHistoryHooks publishes a single owner's durable transcript to live readers.
+func (s *Server) TranscriptHistoryHooks(threadID string) agent.TranscriptPublicationHooks {
+	hooks, _ := s.transcriptPublicationHooks(threadID)
+	return hooks
+}
+
 func (s *Server) transcriptPublicationHooks(threadID string) (agent.TranscriptPublicationHooks, *historyPublication) {
 	publication := s.appHistories.publicationForProducer(threadID)
 	return agent.TranscriptPublicationHooks{Recorded: func(rec transcript.Record) {

@@ -12,6 +12,8 @@ struct MarkdownTableView: View {
     @ScaledMetric(relativeTo: .subheadline) private var widestCell: CGFloat = 220
     @ScaledMetric(relativeTo: .subheadline) private var columnGap: CGFloat = 22
     @ScaledMetric(relativeTo: .subheadline) private var rowPadding: CGFloat = 9
+    @Environment(\.readingTextScale) private var textScale
+    @Environment(\.readingCodeScale) private var codeScale
     @Environment(\.readingCodeDynamicType) private var codeSize
     @Environment(\.markdownInk) private var ink
     @Environment(\.markdownLinks) private var links
@@ -76,7 +78,7 @@ struct MarkdownTableView: View {
                         if table.header.indices.contains(column) {
                             Text(table.header[column]).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
                         }
-                        Text(InlineStyling.styled(links(table.rows[row][column]), in: .tableCell, codeSize: codeSize))
+                        Text(InlineStyling.styled(links(table.rows[row][column]), in: .tableCell, codeSize: codeSize, textScale: textScale, codeScale: codeScale))
                             .textStyle(.tableCell)
                             .foregroundStyle(ink)
                             .fixedSize(horizontal: false, vertical: true)
@@ -95,7 +97,7 @@ struct MarkdownTableView: View {
         let isLast = column == table.alignments.count - 1
         // A plain text, not the selectable one prose uses: a table has many
         // cells, and it is copied whole from its menu.
-        return Text(InlineStyling.styled(links(text), in: style, codeSize: codeSize))
+        return Text(InlineStyling.styled(links(text), in: style, codeSize: codeSize, textScale: textScale, codeScale: codeScale))
             .textStyle(style)
             .foregroundStyle(ink)
             .tint(Theme.accentInk)

@@ -5,6 +5,7 @@
 // Cancel discards the draft, and it asks first when there is something to lose
 // (ruling 18).
 import { StackActions, useFocusEffect } from "@react-navigation/native";
+import { harnessSupportsPluginSelection, harnessUsesEvenerModels } from "@evener/appwire-client";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { SymbolView } from "expo-symbols";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
@@ -18,13 +19,20 @@ import { useOptionalSnapshot } from "../hosts/useHubFleet";
 import { ImageAttachments } from "../ImageAttachments";
 import { ImageSelection } from "../imageSelection";
 import { nativeImagePicker } from "../nativeImagePicker";
-import { creationModel, startedSetup } from "../newSession";
+import { creationHarnessChoices, creationHarnessUnavailable, creationModel, startedSetup } from "../newSession";
 import { Group, GroupedPage, GroupFooter, Row, RowValue, Segmented } from "../sheet/Grouped";
 import { HeaderButton } from "../sheet/HeaderButton";
 import { SheetStatus } from "../sheet/SheetStatus";
 import { allowFontScaling, useColors, useTextScale } from "../ui";
 import type { NewSessionService } from "../conversation/services/newSession";
-import { effortLabel, knownAccess, memoryRowShows, projectName, schemaOffersMemory } from "./launchSetup";
+import {
+	effortLabel,
+	heldConfinement,
+	knownAccess,
+	memoryRowShows,
+	projectName,
+	schemaOffersMemory,
+} from "./launchSetup";
 import { formFront, showForm } from "./formFront";
 import { type NewSessionRoutes, useNewSession } from "./newSessionContext";
 import { pluginChoice } from "./sheetPlugins";
@@ -47,6 +55,26 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 	const { palette } = useColors();
 	const scale = useTextScale();
 	const form = useStore(store);
+	const { harness, harnesses, loadHarnesses, source } = form;
+	const harnessChoices = creationHarnessChoices(form);
+	const native = harnessUsesEvenerModels(harness, harnesses);
+	const showPlugins = harnessSupportsPluginSelection(harness, harnesses);
+	const missingHarness = creationHarnessUnavailable(form);
+	const missingProfile = missingHarness && harness !== "evener" && harnesses.length > 0;
+	let harnessBlock = null;
+	if (missingProfile) {
+		harnessBlock = {
+			field: "harness",
+			message: `${hostLabel(source)} didn't offer ${harness}. Check its installation and acp-harnesses.toml, then retry, or choose another harness.`,
+		};
+	} else if (missingHarness) {
+		harnessBlock = {
+			field: "harness",
+			message: `Choose an available harness on ${hostLabel(source)} to start this draft.`,
+		};
+	} else if (!native && form.images.length > 0) {
+		harnessBlock = { field: "photos", message: "Remove the photos or choose a harness that accepts them." };
+	}
 	const imageDocument = useMemo(() => creationImageDraft(store), [store]);
 	const imageSelection = useMemo(() => new ImageSelection(imageDocument, nativeImagePicker), [imageDocument]);
 	const imageState = useSyncExternalStore(imageSelection.subscribe, imageSelection.getSnapshot);
@@ -72,26 +100,36 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 				? { sub: "Couldn't list this host's plugins", subTone: "danger" }
 				: { value: "…" };
 	const access = knownAccess(form.launchOverrides.sandbox, launchDefaults);
+	// An installed harness cannot honor a remembered confinement: the Access
+	// row stays so the choice is visible and Start holds until it is cleared.
+	const heldConfinementForAcp =
+		!native && heldConfinement(form.launchOverrides.sandbox)
+			? (access?.label ?? form.launchOverrides.sandbox ?? "")
+			: null;
 	const offersMemory = schemaOffersMemory(launchSchema);
 	const moreOptionsSub = memoryRowShows(offersMemory, form.launchOverrides.memoryEnabled)
 		? "Context strategy, subagent depth, turn limit, memory"
 		: "Context strategy, subagent depth, turn limit";
 	const startMayRepeat = form.startMayRepeat();
-	const block = startBlock({
-		ready,
-		busy: !form.storageLoaded || form.submitting || form.loadingModels || form.movingHost || imageState.busy,
-		cwd: form.cwd,
-		host: form.source,
-		hostLabel: hostLabel(form.source),
-		reach,
-		pluginIssues: pluginsChosen.issues,
-		// submit starts on a chosen model only once the host's list has it.
-		unconfirmedModel: model && form.modelError ? model.displayName || model.model : null,
-		startMayRepeat,
-		memoryOff: form.launchOverrides.memoryEnabled === false,
-		// A schema still on its way never holds Start: the hub checks the host.
-		hostOffersMemory: launchSchema === null ? null : offersMemory,
-	});
+	const block =
+		harnessBlock ??
+		startBlock({
+			ready,
+			busy:
+				!form.storageLoaded || form.submitting || (native && form.loadingModels) || form.movingHost || imageState.busy,
+			cwd: form.cwd,
+			host: form.source,
+			hostLabel: hostLabel(form.source),
+			reach,
+			pluginIssues: showPlugins ? pluginsChosen.issues : [],
+			// submit starts on a chosen model only once the host's list has it.
+			unconfirmedModel: native && model && form.modelError ? model.displayName || model.model : null,
+			startMayRepeat,
+			memoryOff: native && form.launchOverrides.memoryEnabled === false,
+			acpConfinement: heldConfinementForAcp,
+			// A schema still on its way never holds Start: the hub checks the host.
+			hostOffersMemory: launchSchema === null ? null : offersMemory,
+		});
 	const offerAlert = useOfferAlert();
 	const startFailureSeen = useStartFailureSeen(hubId);
 	const latest = useRef({ ready, client, blocked: block !== null });
@@ -206,27 +244,30 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 						}}
 					/>
 					<ImageAttachments document={imageDocument} selection={imageSelection} disabled={!editable} />
-					<Pressable
-						accessibilityRole="button"
-						accessibilityLabel="Attach images"
-						accessibilityState={{ disabled: !editable || imageState.busy }}
-						disabled={!editable || imageState.busy}
-						onPress={() => void imageSelection.choose()}
-						style={{
-							minWidth: 44,
-							minHeight: 44,
-							alignSelf: "flex-start",
-							alignItems: "center",
-							justifyContent: "center",
-							opacity: !editable || imageState.busy ? 0.4 : 1,
-						}}
-					>
-						<SymbolView
-							name={{ ios: "paperclip", android: "attach_file", web: "attach_file" }}
-							size={20 * scale}
-							tintColor={palette.accentInk}
-						/>
-					</Pressable>
+					{native && (
+						<Pressable
+							testID="launch-option:photos"
+							accessibilityRole="button"
+							accessibilityLabel="Attach images"
+							accessibilityState={{ disabled: !editable || imageState.busy }}
+							disabled={!editable || imageState.busy}
+							onPress={() => void imageSelection.choose()}
+							style={{
+								minWidth: 44,
+								minHeight: 44,
+								alignSelf: "flex-start",
+								alignItems: "center",
+								justifyContent: "center",
+								opacity: !editable || imageState.busy ? 0.4 : 1,
+							}}
+						>
+							<SymbolView
+								name={{ ios: "paperclip", android: "attach_file", web: "attach_file" }}
+								size={20 * scale}
+								tintColor={palette.accentInk}
+							/>
+						</Pressable>
+					)}
 				</View>
 			</Group>
 			{imageState.error ? <GroupFooter tone="danger">{imageState.error}</GroupFooter> : null}
@@ -277,16 +318,39 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 			</Group>
 			{form.hostNote ? <GroupFooter>{form.hostNote}</GroupFooter> : null}
 			<Group label="Agent" section="agent">
-				<Row
-					icon="cpu"
-					label="Model"
-					tone={block?.field === "model" ? "danger" : "normal"}
-					sub={model ? `via ${model.provider}` : undefined}
-					value={model ? model.displayName || model.model : "Hub default"}
-					chevron
-					onPress={() => navigation.navigate("Model")}
-				/>
-				{levels.length > 0 ? (
+				{harnessChoices.length > 1 || harness || harnessChoices.some((h) => h.id !== "evener")
+					? harnessChoices.map((candidate) => (
+							<Row
+								key={candidate.id}
+								testID={`harness:${candidate.id}`}
+								label={candidate.label}
+								checked={(harness || "evener") === candidate.id}
+								disabled={!editable}
+								onPress={() => form.selectHarness(candidate.id)}
+							/>
+						))
+					: null}
+				{(form.harnessError || missingProfile) && (
+					<Row
+						testID="retry-harnesses"
+						label={missingProfile ? "Retry harness discovery" : "Couldn't list harnesses. Retry"}
+						disabled={!ready}
+						onPress={() => void loadHarnesses()}
+					/>
+				)}
+				{native && (
+					<Row
+						testID="launch-option:model"
+						icon="cpu"
+						label="Model"
+						tone={block?.field === "model" ? "danger" : "normal"}
+						sub={model ? `via ${model.provider}` : undefined}
+						value={model ? model.displayName || model.model : "Hub default"}
+						chevron
+						onPress={() => navigation.navigate("Model")}
+					/>
+				)}
+				{native && levels.length > 0 ? (
 					<View key="effort" testID="effort" style={{ paddingBottom: 12 }}>
 						<Row label="Effort" sub="How long it thinks before acting" />
 						<Segmented
@@ -298,40 +362,49 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 						/>
 					</View>
 				) : null}
-				<Row
-					icon="puzzlepiece.extension"
-					label="Plugins"
-					tone={block?.field === "plugins" ? "danger" : "normal"}
-					{...pluginsLine}
-					chevron
-					onPress={() => navigation.navigate("Plugins")}
-				/>
-				<Row
-					icon="lock.shield"
-					label="Access"
-					sub={access?.detail || undefined}
-					value={access?.label}
-					chevron
-					onPress={() => navigation.navigate("Access")}
-				/>
-				<Row
-					label="More options"
-					sub={moreOptionsSub}
-					tone={block?.field === "moreOptions" ? "danger" : "normal"}
-					value={
-						form.manager
-							? "Manager"
-							: MORE_OPTIONS.some((field) => form.launchOverrides[field] !== undefined)
-								? "Custom"
-								: undefined
-					}
-					chevron
-					onPress={() => navigation.navigate("MoreOptions")}
-				/>
+				{showPlugins && (
+					<Row
+						testID="launch-option:plugins"
+						icon="puzzlepiece.extension"
+						label="Plugins"
+						tone={block?.field === "plugins" ? "danger" : "normal"}
+						{...pluginsLine}
+						chevron
+						onPress={() => navigation.navigate("Plugins")}
+					/>
+				)}
+				{(native || heldConfinementForAcp !== null) && (
+					<Row
+						icon="lock.shield"
+						label="Access"
+						sub={access?.detail || undefined}
+						value={access?.label}
+						chevron
+						onPress={() => navigation.navigate("Access")}
+					/>
+				)}
+				{native && (
+					<Row
+						label="More options"
+						sub={moreOptionsSub}
+						tone={block?.field === "moreOptions" ? "danger" : "normal"}
+						value={
+							form.manager
+								? "Manager"
+								: MORE_OPTIONS.some((field) => form.launchOverrides[field] !== undefined)
+									? "Custom"
+									: undefined
+						}
+						chevron
+						onPress={() => navigation.navigate("MoreOptions")}
+					/>
+				)}
 			</Group>
-			<GroupFooter>
-				Host, plugins and access are fixed once the session starts. Model and effort can change later.
-			</GroupFooter>
+			{native && (
+				<GroupFooter>
+					Host, plugins and access are fixed once the session starts. Model and effort can change later.
+				</GroupFooter>
+			)}
 		</GroupedPage>
 	);
 }

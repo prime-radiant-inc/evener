@@ -130,7 +130,7 @@ func FuzzLaunchModelsPluginsBoundaries(f *testing.F) {
 
 		_ = sanitizeModelDescriptors([]appwire.ModelDescriptor{{Provider: " ", Model: "x"}, {Provider: "p", Model: " "}, {Provider: " p ", Model: " m "}})
 		_ = sanitizeModelDiagnostics([]appwire.ModelListDiagnostic{{Message: " "}, {Provider: " p ", Source: " s ", Title: " t ", Message: " m ", Hint: " h "}})
-		_ = launchHarnessDescriptors()
+		_, _ = launchHarnessDescriptors()
 		_, _ = sourceForModelHarness(appsource.NewRegistry(), "missing")
 		errorSources := appsource.NewRegistry()
 		errorSources.Add(&scriptedAppSource{id: "remote"})

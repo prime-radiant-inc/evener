@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"primeradiant.com/evener/agent"
@@ -24,6 +25,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -54,6 +56,25 @@ func wrapPreExecSpawnError(err error) error {
 		return err
 	}
 	return preExecSpawnError{err: err}
+}
+
+func spawnRefusedBeforeCreation(err error, acpHarness string) bool {
+	if _, pre := errors.AsType[preExecSpawnError](err); pre {
+		return true
+	}
+	if acpHarness == "" || !errors.Is(err, errExitedBeforeRendezvous) {
+		return false
+	}
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && acpStartRefusalExitCode(exit.ExitCode())
+}
+
+// The worker reserves these exit codes for starts the harness provably never
+// reached session/new with: its fresh binding was refused, or its process
+// never started at all. Either way the launch is refused rather than uncertain,
+// so the person's draft stays retryable after repair.
+func acpStartRefusalExitCode(code int) bool {
+	return code == cmdutil.ExitACPStartAuthRequired || code == cmdutil.ExitACPStartFailed
 }
 
 var (
@@ -255,6 +276,16 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			return rendezvous.Entry{}, err
 		}
 	}
+	if req.ACPHarness != "" {
+		profile, err := lookupACPProfile(req.ACPHarness)
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
+		req.RunDir = h.RunDir
+		req.Env = h.acpOwnerEnvironment(profile, req.StateDir)
+		preExec = false
+		return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
+	}
 	resolved, cleanup, err := prepareResolvedForSpawn(req.StateDir, req.Resolved)
 	if err != nil {
 		return rendezvous.Entry{}, err
@@ -311,10 +342,28 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, childConfig)
 }
 
+// Only the AppWire owner receives the hub token. The vendor process receives
+// the profile's filtered environment from that owner.
+func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, stateDir string) []string {
+	return launchconfig.ToEnv(launchconfig.EnvInputs{
+		ParentEnv: profile.Environment(os.Environ()),
+		RunDir:    h.RunDir, StateDir: stateDir, HubToken: h.HubToken,
+	})
+}
+
 func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 	// The rendezvous wait must cover the daemon's whole state restore, not
 	// just process startup; resumeRendezvousTimeout carries the rationale.
 	timeout := resumeRendezvousTimeout
+	if req.ACPHarness != "" {
+		profile, err := lookupACPProfile(req.ACPHarness)
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
+		req.RunDir = h.RunDir
+		req.Env = h.acpOwnerEnvironment(profile, req.StateDir)
+		return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
+	}
 	if req.StateDir == "" {
 		var err error
 		if req.Project.ID != "" {
@@ -480,6 +529,9 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 	if req.RunDir != "" {
 		args = append(args, "--run-dir", req.RunDir)
 	}
+	if req.ACPHarness != "" {
+		return append(args, "--acp-harness", req.ACPHarness)
+	}
 	if req.PluginRoot != "" {
 		args = append(args, "--plugin-root", req.PluginRoot)
 	}
@@ -503,6 +555,9 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 	}
 	if req.RunDir != "" {
 		args = append(args, "--run-dir", req.RunDir)
+	}
+	if req.ACPHarness != "" {
+		return append(args, "--acp-harness", req.ACPHarness)
 	}
 	if req.AgentsDocPath != "" {
 		args = append(args, "--agents-doc", req.AgentsDocPath)
@@ -602,7 +657,31 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	defer cancel()
 	entry, err = waitForRendezvousOrExit(waitCtx, runDir, cmd.Process.Pid, exited, WithStartedAfter(startedAt))
 	if err != nil {
-		_ = cmd.Process.Kill()
+		if errors.Is(err, errExitedBeforeRendezvous) {
+			// The worker already exited and the wait goroutine reaped it: there
+			// is nothing to signal and nothing left to grant grace to, so the
+			// failure must not sit through the teardown wait.
+			tail := dlog.tail(daemonLaunchOutputLimit)
+			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
+			dlog.removeIfPending()
+			return rendezvous.Entry{}, failure
+		}
+		// Cancel the worker instead of killing it outright: its own teardown
+		// ends the harness process group and retires the vendor claim, which a
+		// forced kill skips — and an ACP worker still negotiating has not
+		// written that claim yet. A worker that does not answer cancellation
+		// gets the forced kill after the bounded grace.
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case exitErr := <-exited:
+			// The worker's own exit cause is the one account of how it answered
+			// the signal, so it joins the rendezvous failure the caller reads.
+			if exitErr != nil {
+				err = errors.Join(err, exitErr)
+			}
+		case <-time.After(spawnStopGrace):
+			_ = cmd.Process.Kill()
+		}
 		// Take the tail FIRST: it is the only account of this failure anyone
 		// gets. Then drop the file, because the session id that would have
 		// named it only ever arrives with the rendezvous entry this launch did
@@ -631,6 +710,12 @@ type waitConfig struct {
 // (10m), and bounds callers with no deadline of their own. A var so tests can
 // shrink it.
 var resumeRendezvousTimeout = 10 * time.Minute
+
+// spawnStopGrace bounds how long a worker that missed its rendezvous gets to
+// finish its own teardown after the hub cancels it: an ACP worker's teardown
+// ends the harness process group and retires its claim, and a worker that
+// answers cancellation needs well under its harness close limit to do so.
+const spawnStopGrace = 5 * time.Second
 
 // withRendezvousTimeout applies the production startup budget when it is
 // positive. A non-positive timeout leaves the caller's context as the only

@@ -7,9 +7,14 @@ final class EvidenceTests: EvenerUITestCase {
     func testBrowseWorkspaceFindFileAndReturnToDraft() {
         launch("-demo", "idle", "-session", "working")
         let draft = "Compare the current retry budget."
-        type(draft, into: "dock.field")
-        tap("conversation.actions")
-        tap("conversation.files")
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor(app.keyboards.firstMatch)
+        field.typeText(draft)
+        XCTAssertEqual(field.value as? String, draft)
+        tap("conversation.overview")
+        waitFor("sheet.overview.done")
+        tap("overview.directory.files")
         tap("files.folder.docs")
         let entry = waitFor("files.file.retry-budget.md")
         shot("workspace-docs")
@@ -26,22 +31,24 @@ final class EvidenceTests: EvenerUITestCase {
         waitFor("file.contents")
         if element("file.closeBeside").exists { tap("file.closeBeside") } else { tap("BackButton") }
         waitFor("files.result.docs/retry-budget.md")
-        if !element("BackButton").exists {
-            // Compact search replaces its navigation bar with the search
-            // field and a single close button. Clear lives inside the field.
-            let searchBar = app.navigationBars.containing(.searchField, identifier: nil)
-            let close = searchBar.children(matching: .button)
-            XCTAssertEqual(close.count, 1, app.debugDescription)
-            close.element.tap()
-        }
+        // Cancel search before leaving Files. On Duo the system Back button
+        // remains visible in the vertical bar while the search bar is active.
+        let searchBar = app.navigationBars.containing(.searchField, identifier: nil)
+        let cancelSearch = searchBar.children(matching: .button)
+            .matching(NSPredicate(format: "identifier != %@", "BackButton"))
+        if cancelSearch.count == 1 { cancelSearch.element.tap() }
+        waitFor("files.folder.docs")
         tap("BackButton")
+        waitFor("overview.directory.files")
+        shot("workspace-return-to-information", wholeScreen: true)
+        tap("sheet.overview.done")
         XCTAssertEqual(waitFor("dock.field").value as? String, draft)
     }
 
     /// Opens the long session's first call of `kind` and waits for its page.
     private func openEvidence(_ kind: String, in session: String = "long") {
         launch("-demo", "-session", session, "-push", "evidence:\(kind)")
-        waitFor("evidence.kind")
+        waitFor("evidence")
     }
 
     func testAnEditShowsItsDiff() {
@@ -49,6 +56,7 @@ final class EvidenceTests: EvenerUITestCase {
         waitFor("evidence.subject")
         waitFor("evidence.diff")
         shot("evidence-edit")
+        expectRecordedReceipt(containing: "internal/deadletter/replay.go")
     }
 
     func testARecordedEditOpensTheCurrentWorkingFile() {
@@ -118,6 +126,17 @@ final class EvidenceTests: EvenerUITestCase {
         waitFor("evidence.diff.file.0")
         waitFor("evidence.diff.file.1")
         shot("evidence-patch")
+        expectRecordedReceipt(containing: "internal/deadletter/replay_signature_test.go")
+    }
+
+    private func expectRecordedReceipt(containing path: String, file: StaticString = #filePath, line: UInt = #line) {
+        let receipt = element("evidence.fileReceipt")
+        let evidence = element("evidence")
+        for _ in 0..<5 where !receipt.isHittable { evidence.swipeUp() }
+        let shown = waitFor(receipt, file: file, line: line)
+        XCTAssertTrue(shown.label.contains(path) ||
+                      shown.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", path)).firstMatch.exists,
+                      file: file, line: line)
     }
 
     func testFileMenuScrollsToTheSelectedDiff() {
@@ -185,12 +204,13 @@ final class EvidenceTests: EvenerUITestCase {
         shot("native-note-table")
     }
 
-    func testAFailedCommandSaysSoAboveEverythingElse() {
+    func testAFailedCommandShowsItsStatusBetweenCommandAndOutput() {
         openEvidence("failed")
+        let command = waitFor("evidence.subject")
         let state = waitFor("evidence.state")
-        let heading = waitFor("evidence.kind")
-        XCTAssertLessThan(state.frame.minY, heading.frame.minY)
-        waitFor("evidence.output")
+        let output = waitFor("evidence.output")
+        XCTAssertLessThan(command.frame.minY, state.frame.minY)
+        XCTAssertLessThan(state.frame.minY, output.frame.minY)
         shot("evidence-command-failed")
     }
 
@@ -231,11 +251,13 @@ final class EvidenceTests: EvenerUITestCase {
 
     func testARecordedToolShowsItsRequestAndReturnedFields() {
         openEvidence("delegate", in: "working")
-        let input = waitFor("evidence.arguments")
-        waitFor(input.descendants(matching: .any)["tool.field.prompt"].firstMatch)
+        let input = waitFor("evidence.assignment")
+        let child = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.agent.")).firstMatch
+        waitFor(child)
         let result = waitFor("evidence.output")
         waitFor(result.descendants(matching: .any)["tool.field.status"].firstMatch)
-        XCTAssertLessThan(result.frame.minY, input.frame.minY)
+        XCTAssertLessThan(input.frame.minY, child.frame.minY)
+        XCTAssertLessThan(child.frame.minY, result.frame.minY)
         XCTAssertEqual(result.scrollViews.count, 0)
         shot("evidence-recorded-fields")
         tap("evidence.copy")
@@ -244,6 +266,7 @@ final class EvidenceTests: EvenerUITestCase {
 
     func testCopyOffersEachPartOfTheEvidence() {
         openEvidence("shell")
+        XCTAssertTrue(waitFor("evidence.share").isHittable)
         tap("evidence.copy")
         waitFor("evidence.copyItem")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)
@@ -251,6 +274,8 @@ final class EvidenceTests: EvenerUITestCase {
         // Copying closes the menu.
         element("evidence.copyItem").tap()
         waitUntilGone(element("evidence.copyItem"))
+        tap("BackButton")
+        waitFor("conversation.find")
     }
 
     func testEvidenceTurnsWithTheDevice() {

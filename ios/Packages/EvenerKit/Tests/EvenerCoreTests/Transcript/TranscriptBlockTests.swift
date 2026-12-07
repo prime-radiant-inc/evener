@@ -157,6 +157,36 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         }
     }
 
+    @Test func repeatedFindWordsSelectTheirOwnAttributedText() async throws {
+        let source = "👩🏽‍💻 **café** and [CAFÉ](https://example.com)"
+        let blocks = await arrange([makeTurn([reply("result", source)])])
+        let block = try #require(blocks.first { $0.searchText.contains("café") })
+        guard case .prose(let prose) = block.content, case .paragraph(let text)? = prose.row?.content else {
+            Issue.record("Expected a paragraph for the Markdown reply")
+            return
+        }
+        let matches = TranscriptMatch.occurrences(of: "cafe", in: block.searchText, block: block.id)
+        try #require(matches.count == 2)
+        let first = try #require(matches[0].inlineRange(in: text))
+        let second = try #require(matches[1].inlineRange(in: text))
+        #expect(first.upperBound < second.lowerBound)
+        #expect(text[first].runs.first?.link == nil)
+        #expect(text[second].runs.first?.link?.host == "example.com")
+    }
+
+    @Test func sentMarkdownMatchesKeepTheirVisibleOccurrences() throws {
+        let source = "👩🏽‍💻 [Ledger](https://example.com/ledger) then ledger.\n\nRead the continuation."
+        let text = MarkdownLinks.inline(source, tracksSource: true)
+        let matches = TranscriptMatch.occurrences(of: "ledger", in: source, block: "message")
+        try #require(matches.count == 3)
+        let link = try #require(matches[0].inlineRange(in: text, markdownSource: source))
+        #expect(text[link].runs.first?.link?.host == "example.com")
+        #expect(matches[1].inlineRange(in: text, markdownSource: source) == nil)
+        let plain = try #require(matches[2].inlineRange(in: text, markdownSource: source))
+        #expect(link.upperBound < plain.lowerBound)
+        #expect(text[plain].runs.first?.link == nil)
+    }
+
     @Test func aFoldedNoticesCommentaryAndCanonicalToolChangesKeepTheirOwnSearchTargets() async throws {
         let notice = makeItem("quiet", "systemMessage", text: "Yield") {
             $0.eventKind = .quietYield
@@ -204,11 +234,11 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     }
 
     @Test func aShortRunShowsEveryCall() async {
-        let blocks = await arrange([makeTurn([user("u"), tool("a"), tool("b"), tool("c")])])
+        let blocks = await arrange([makeTurn([user("u"), tool("a"), tool("b")])])
 
-        #expect(shape(blocks) == ["user", "step:a", "step:b", "step:c"])
+        #expect(shape(blocks) == ["user", "step:a", "step:b"])
         // Machinery keeps close to the machinery above it.
-        #expect(blocks.map(\.lead) == [.first, .follows, .continues, .continues])
+        #expect(blocks.map(\.lead) == [.first, .follows, .continues])
     }
 
     @Test func whatComesUnderMachinerySaysSo() async {
@@ -227,7 +257,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     }
 
     @Test func aLongSettledRunFoldsAndNeverHidesAFailedCall() async {
-        let steps = [tool("a"), tool("b"), tool("c", failed: true), tool("d"), tool("e"), tool("f")]
+        let steps = [tool("a"), tool("b"), tool("c", failed: true)]
         let blocks = await arrange([makeTurn([user("u")] + steps)])
 
         #expect(shape(blocks) == ["user", "fold", "step:c"])
@@ -235,8 +265,11 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             Issue.record("the run did not fold")
             return
         }
-        #expect(fold.summary.steps == 6)
+        #expect(fold.summary.steps == 3)
         #expect(fold.summary.failed == 1)
+        let failures = ["a", "b", "c"].map { tool($0, failed: true) }
+        let allFailed = await arrange([makeTurn(failures)])
+        #expect(shape(allFailed) == ["step:a", "step:b", "step:c"])
     }
 
     @Test func anOpenedFoldShowsEveryCallInPlace() async {
@@ -299,6 +332,18 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let blocks = await arrange(turns, warnings: [placed, unplaced])
 
         #expect(shape(blocks) == ["user", "warning", "prose0", "prose1", "warning"])
+    }
+
+    @Test func shellSearchMatchesAcrossTerminalColorChanges() async {
+        let phrase = "failure in phase two"
+        var command = tool("colored", "shell")
+        command.output = "failure\u{1b}[31m in phase\u{1b}[0m two"
+        var file = tool("source", "read_file")
+        file.output = command.output
+        let rows = await arrange([makeTurn([command, file])])
+        let matches = rows.flatMap { TranscriptMatch.occurrences(of: phrase, in: $0.searchText, block: $0.id) }
+        #expect(matches.count == 1)
+        #expect(rows.first { $0.id == matches.first?.id.block }?.searchText.contains(phrase) == true)
     }
 
     @Test func aBlocksSearchTextIsWhatItShows() async {

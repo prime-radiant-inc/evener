@@ -69,6 +69,9 @@ extension DemoWorld {
         let review = params.launchOverrides?.enabledPlugins?.contains("review") ?? true
         return SpawnSlashCatalogResponse(
             commands: review ? [CommandDescriptor(name: "changes", pluginName: "review", source: "plugin")] : [],
-            skills: [EvenerSkillInfo(name: "test-plan", description: "Plan a focused test run.", userInvocable: true, available: true)])
+            skills: [
+                EvenerSkillInfo(name: "test-plan", description: "Plan a focused test run.", userInvocable: true, available: true),
+                EvenerSkillInfo(name: "review-plan", description: "Plan a focused code review.", userInvocable: true, available: true),
+            ])
     }
 }

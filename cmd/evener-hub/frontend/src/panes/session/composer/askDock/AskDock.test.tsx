@@ -764,7 +764,7 @@ test("a job id in the question prose resolves from the transcript's entity map",
     </TranscriptRenderProvider>,
   );
 
-  expect(screen.getByTestId("entity-trigger").textContent).toBe(ASK_JOB);
+  expect(screen.getByRole("link").getAttribute("href")).toBe(`job:${ASK_JOB}`);
 });
 
 test("Mod+Enter advances rather than sends when another question is still unanswered", async () => {

@@ -267,18 +267,28 @@ extension DemoWorld {
             mode: "workspace-write", tool: tool.name, kind: escalation.kind, deniedPath: escalation.deniedPath,
             requestedPath: escalation.deniedPath, command: escalation.command)
         session.escalations.append(request)
-        session.playback?.blocked = true
+        session.playback?.blockingApproval = (request.escalationId, index, false)
         emit(.evenerSandboxEscalationRequested, request, toSubscribersOf: session.id)
     }
 
-    /// Continues a turn the person's decision unblocked.
-    func resumeAfterEscalation(_ session: DemoSession, approved: Bool) {
-        guard var playback = session.playback, playback.blocked else { return }
-        if !approved, let round = playback.round,
-           let index = round.round.tools.firstIndex(where: { $0.escalation != nil }) {
-            playback.round?.denied.insert(index)
+    /// Once the requests clear, only the blocked tool's decision controls playback.
+    func settlePlaybackApproval(_ session: DemoSession, escalationID: String, approved: Bool) {
+        guard var playback = session.playback, var blocked = playback.blockingApproval else { return }
+        if blocked.id == escalationID { blocked.denied = !approved }
+        if !session.escalations.isEmpty {
+            playback.blockingApproval = blocked
+            session.playback = playback
+            return
         }
-        playback.blocked = false
+        if blocked.denied {
+            // The remaining script assumes this action succeeded.
+            recordResults(session, at: nowMs, deniedToolIndex: blocked.toolIndex)
+            endRound(session)
+            session.playback = nil
+            endTurn(session, ending: .completed, at: nowMs)
+            return
+        }
+        playback.blockingApproval = nil
         if !playback.isFinished { playback.nextDue = now + playback.beats[playback.index].delay }
         session.playback = playback
     }
@@ -286,38 +296,40 @@ extension DemoWorld {
     private func endTool(_ index: Int, in session: DemoSession, at ms: Int) {
         guard let round = session.playback?.round, let key = toolOverlayKey(index, in: session) else { return }
         let tool = round.round.tools[index]
-        let failed = tool.error != nil || round.denied.contains(index)
-        let error = round.denied.contains(index) ? tool.deniedError : tool.error ?? ""
+        let failed = tool.error != nil
         upsertOverlay(OverlayItem(
             key: key, kind: .tool, turnId: session.activeTurnID ?? "", roundId: round.roundID,
             callId: callID(round, index), historyKey: round.toolKeys[index],
             item: ThreadItem(type: DemoValue.commandExecution, id: key, turnId: session.activeTurnID ?? "",
                              toolName: tool.name, callId: callID(round, index), argumentsJson: tool.arguments,
-                             description: tool.intent, output: failed ? "" : round.toolOutput[index], error: error,
+                             description: tool.intent, output: failed ? "" : round.toolOutput[index], error: tool.error ?? "",
                              status: failed ? DemoValue.failed : DemoValue.completed, exitCode: tool.exitCode,
                              roundId: round.roundID)), in: session)
         if !failed, let job = tool.job { startJob(job, in: session, at: ms) }
     }
 
-    private func recordResults(_ session: DemoSession, at ms: Int) {
+    private func recordResults(_ session: DemoSession, at ms: Int, deniedToolIndex: Int? = nil) {
         guard let round = session.playback?.round, !round.toolKeys.isEmpty else { return }
         let entry = takeEntry(session, at: ms)
         var updated: [ThreadItem] = []
         for (index, key) in round.toolKeys.enumerated() {
             let tool = round.round.tools[index]
-            let failed = tool.error != nil || round.denied.contains(index)
+            let denied = index == deniedToolIndex
+            let skipped = deniedToolIndex.map { index > $0 } ?? false
+            let failed = tool.error != nil || denied
+            let succeeded = !failed && !skipped
             updated += updateItem(key, in: session) { item in
-                item.status = failed ? DemoValue.failed : DemoValue.completed
-                item.output = failed ? "" : tool.output
-                item.raw = failed ? .null : tool.raw
-                item.error = round.denied.contains(index) ? tool.deniedError : tool.error ?? ""
-                item.exitCode = tool.exitCode
+                item.status = skipped ? DemoValue.interrupted : failed ? DemoValue.failed : DemoValue.completed
+                item.output = succeeded ? tool.output : ""
+                item.raw = succeeded ? tool.raw : .null
+                item.error = skipped ? "" : denied ? tool.deniedError : tool.error ?? ""
+                item.exitCode = denied || skipped ? nil : tool.exitCode
                 item.completedAt = ms
                 item.durationMs = ms - (item.startedAt ?? ms)
                 item.completedAtEntry = entry
                 item.version = entry
             }
-            if let question = tool.question, !failed {
+            if let question = tool.question, succeeded {
                 session.pendingAskCalls.append(PendingAskCall(turnId: session.activeTurnID ?? "",
                                                               callId: callID(round, index)))
                 session.postedQuestions.append(question)

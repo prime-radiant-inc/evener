@@ -56,6 +56,21 @@ struct ToolPayloadTests {
         #expect(ToolPayload(read).result == [.literal(try #require(read.output))])
     }
 
+    @Test func successfulWritesAndEditsReturnReceiptsAndPatchesKeepTheirFileListLiteral() throws {
+        let wire = try ToolWire.load()
+        for id in ["call_write_file", "call_edit_file"] {
+            let item = try wire.step(id)
+            let recorded = try #require(item.output)
+            #expect(ToolPayload(item).result == [.completionReceipt(recorded)])
+
+            var failed = item
+            failed.status = "failed"
+            #expect(ToolPayload(failed).result == [.literal(recorded)])
+        }
+        let patch = try wire.step("call_apply_patch")
+        #expect(ToolPayload(patch).result == [.literal(try #require(patch.output))])
+    }
+
     @Test func transcriptReadsPrioritizeTheRequestedRepresentationAndMovePagingFactsIntoMetadata() throws {
         let source = #"{"role":"user","content":"literal log"}"#
         for name in ["read_transcript", "read_session_transcript"] {

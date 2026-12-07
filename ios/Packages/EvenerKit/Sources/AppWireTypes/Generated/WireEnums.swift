@@ -1505,6 +1505,11 @@ public struct ThreadItemEventKind: RawRepresentable, Codable, Hashable, Sendable
     /// transcript renders for a turn that failed terminally. It lets clients
     /// find the failure by type rather than by reading the item's prose.
     public static let error: ThreadItemEventKind = ThreadItemEventKind(rawValue: "error")
+    /// ThreadItemEventKindTurnUncertain marks the systemMessage item that
+    /// carries the explanation a settled turn recorded for an unconfirmed
+    /// outcome: the harness stopped before its reply, so the row is the one
+    /// account of why the work may or may not have happened.
+    public static let turnUncertain: ThreadItemEventKind = ThreadItemEventKind(rawValue: "turn_uncertain")
     /// ThreadItemEventKindEnvironment marks the systemMessage item a reloaded
     /// transcript renders for a schema.TurnEnvironment turn: the harness's
     /// diff-rendered cwd/git-branch/pressure block, not a settings-governed
@@ -1560,6 +1565,7 @@ public struct ThreadItemEventKind: RawRepresentable, Codable, Hashable, Sendable
         .toolRepair,
         .modelSwitch,
         .error,
+        .turnUncertain,
         .environment,
         .notesContext,
         .warning,

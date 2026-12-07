@@ -2,8 +2,8 @@ import Foundation
 import Observation
 
 public enum AppAppearance: String, CaseIterable, Sendable { case system, light, dark }
-public enum AppTextSize: String, CaseIterable, Sendable { case smaller, system, larger, extraLarge }
-public enum AppCodeSize: String, CaseIterable, Sendable { case smaller, followText, larger, extraLarge }
+public enum AppTextSize: String, CaseIterable, Sendable { case smallest, verySmall, smaller, system, larger, extraLarge }
+public enum AppCodeSize: String, CaseIterable, Sendable { case smallest, verySmall, smaller, followText, larger, extraLarge }
 public enum AppSpacing: String, CaseIterable, Sendable { case compact, comfortable }
 
 /// The app's settings, kept between launches. They belong to the phone,

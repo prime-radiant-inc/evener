@@ -141,6 +141,33 @@ class EvenerUITestCase: XCTestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
     }
 
+    /// The transcript extends beneath the header and composer. XCTest can report
+    /// a prepared row as hittable while a bar still receives the tap.
+    func visibleTranscriptAction(_ identifier: String, searchEarlier: Bool = false,
+                                 file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let transcript = waitFor("transcript", file: file, line: line)
+        let target = element(identifier)
+        for _ in 0..<22 {
+            let frame = transcript.frame
+            let header = element("conversation.heading")
+            let dock = element("dock.field")
+            let top = max(frame.minY, header.exists ? header.frame.maxY : frame.minY) + 12
+            let bottom = min(frame.maxY, dock.exists ? dock.frame.minY - 50 : frame.maxY) - 12
+            let center = target.exists ? target.frame.midY : nil
+            if let center, center >= top && center <= bottom && target.isHittable { return target }
+            let earlier = center.map { $0 < top } ?? searchEarlier
+            let distance = min(140, (bottom - top) * 0.5)
+            let midpoint = (top + bottom) / 2
+            let origin = transcript.coordinate(withNormalizedOffset: .zero)
+            let upper = origin.withOffset(CGVector(dx: frame.width * 0.4, dy: midpoint - distance / 2 - frame.minY))
+            let lower = upper.withOffset(CGVector(dx: 0, dy: distance))
+            (earlier ? upper : lower).press(forDuration: 0.04, thenDragTo: earlier ? lower : upper,
+                                            withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        XCTFail("Transcript action never entered the reading area: \(identifier)", file: file, line: line)
+        return target
+    }
+
     /// Scroll a lazy settings form until the destination can receive a tap.
     @discardableResult
     func scrolledTo(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {

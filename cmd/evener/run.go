@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/syncio"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/commitprovenance"
 	"primeradiant.com/evener/internal/plugins"
@@ -270,11 +271,12 @@ func run(ctx context.Context, cfg runConfig) error {
 		}
 	}
 	reclaimScratch(cfg.workDir)
-	// An implicit --resume-last that lands on a delegate resolves to the newest
-	// resumable root, so a recently-touched delegate does not make it useless; an
-	// explicit id is still refused below.
-	if meta != nil && meta.IsSubagent && cfg.resume == "" && cfg.resumeWith == "" && cfg.resumeLast {
-		if root, ok := latestResumableRootMeta(stateDir); ok {
+	// An implicit --resume-last that lands on a record this process cannot
+	// own — a delegate, or a foreign harness's thread — resolves to the newest
+	// root a native resume can own, so a recently-touched delegate or ACP
+	// thread does not make it useless; an explicit id is still refused below.
+	if meta != nil && cfg.resume == "" && cfg.resumeWith == "" && cfg.resumeLast {
+		if root, ok := latestNativeResumableRootMeta(stateDir); ok {
 			meta = &root
 		}
 	}
@@ -285,6 +287,15 @@ func run(ctx context.Context, cfg runConfig) error {
 	if meta != nil && cfg.resumeWith == "" {
 		if err := refuseBareDelegateResume(*meta, stateDir); err != nil {
 			return err
+		}
+	}
+	if meta != nil {
+		profile, err := acpbridge.ProfileForSession(stateDir, *meta)
+		if err != nil {
+			return fmt.Errorf("check owner of session %s: %w", meta.ID, err)
+		}
+		if profile != "" {
+			return fmt.Errorf("session %s belongs to ACP harness %q; use Resume harness in the hub to continue it", meta.ID, profile)
 		}
 	}
 

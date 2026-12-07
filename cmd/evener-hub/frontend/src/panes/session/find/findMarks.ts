@@ -74,13 +74,13 @@ function highlightRegistry(view: HighlightView | null): HighlightRegistry | null
 }
 
 // An entry's text as Find matches it - lowercased, whitespace collapsed, what
-// is hidden from readers left out - with, for each code unit, the text node
+// is hidden from readers left out - with, for each code unit, the DOM node
 // and offset it came from. Lowercasing can change length ("İ" becomes two
 // units) and a phrase can span elements (a colour run, a code block's line),
 // so only this mapping says where a match sits on screen.
 interface ReadText {
   text: string;
-  nodes: Text[];
+  nodes: Node[];
   nodeOf: number[];
   offsetOf: number[];
   endOffsetOf: number[];
@@ -111,22 +111,33 @@ function readText(element: HTMLElement): ReadText {
   const known = new Map<Element, boolean>();
   // Set on entering a block or passing a line break since the last text.
   let broken = false;
+  let mappedLabel: Element | null = null;
   const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode: (node) =>
-      node.nodeType === Node.ELEMENT_NODE && (node as Element).getAttribute("aria-hidden") === "true"
+      node.parentNode === mappedLabel ||
+      (node.nodeType === Node.ELEMENT_NODE && (node as Element).getAttribute("aria-hidden") === "true")
         ? NodeFilter.FILTER_REJECT
         : NodeFilter.FILTER_ACCEPT,
   });
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    let value = node.nodeValue ?? "";
     // By node type, not class: another window's elements are another realm's.
     if (node.nodeType === Node.ELEMENT_NODE) {
       const inner = node as Element;
       if (inner.tagName === "BR" || !runsOn(inner, known)) broken = true;
-      continue;
+      const host = inner.getAttribute("data-entity-host");
+      if (host === null) continue;
+      // Named bare IDs and generated Markdown labels stand in for their source.
+      const source = host || inner.getAttribute("data-find-source");
+      if (source === null) continue;
+      value = source;
+      const words = inner.textContent;
+      if (!words || words === value) continue;
+      mappedLabel = inner;
+      if (!value) continue;
     }
-    const value = node.nodeValue ?? "";
     const previous = read.nodes.at(-1);
-    const index = read.nodes.push(node as Text) - 1;
+    const index = read.nodes.push(node) - 1;
     // Leaving a block separates words too: the blocks the previous text sat
     // in that this text does not.
     for (
@@ -141,6 +152,8 @@ function readText(element: HTMLElement): ReadText {
       original += " ";
     }
     broken = false;
+    // Every character of the original ID points to the whole displayed label.
+    const labelEnd = node === mappedLabel ? node.childNodes.length : 0;
     let offset = 0;
     for (const char of value) {
       if (/\s/.test(char)) {
@@ -152,7 +165,7 @@ function readText(element: HTMLElement): ReadText {
         original += char;
         const lowered = char.toLowerCase();
         for (let unit = 0; unit < lowered.length; unit += 1) {
-          put(lowered.charAt(unit), index, offset, char.length);
+          put(lowered.charAt(unit), index, labelEnd ? 0 : offset, labelEnd || char.length);
         }
       }
       offset += char.length;
@@ -173,12 +186,14 @@ function rangesIn(element: HTMLElement, needle: string, budget: number): Range[]
     at = read.text.indexOf(needle, at + needle.length)
   ) {
     const last = at + needle.length - 1;
-    const startNode = read.nodes[read.nodeOf[at] ?? -1];
-    const endNode = read.nodes[read.nodeOf[last] ?? -1];
-    if (startNode === undefined || endNode === undefined) continue;
+    const start = read.nodes[read.nodeOf[at] ?? -1];
+    const end = read.nodes[read.nodeOf[last] ?? -1];
+    if (start === undefined || end === undefined) continue;
+    // Repeated fragments of one ID can point to the same visible label.
+    if (start === end && start.nodeType === Node.ELEMENT_NODE && ranges.at(-1)?.startContainer === start) continue;
     const range = element.ownerDocument.createRange();
-    range.setStart(startNode, read.offsetOf[at] ?? 0);
-    range.setEnd(endNode, read.endOffsetOf[last] ?? 0);
+    range.setStart(start, read.offsetOf[at] ?? 0);
+    range.setEnd(end, read.endOffsetOf[last] ?? 0);
     ranges.push(range);
   }
   return ranges;

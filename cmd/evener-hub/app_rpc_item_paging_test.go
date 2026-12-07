@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -912,6 +913,79 @@ func TestHubRPCItemTurnsListCursorlessBeforeFallsBackToTheSavedTranscript(t *tes
 	}
 }
 
+func TestHubRPCStoppedHistoryPagesLaterThroughSavedIndex(t *testing.T) {
+	cfg, params := seedBoundedPastThread(t)
+	server := newHubAppServer(cfg, appsource.NewRegistry())
+	router := server.Router()
+	readValue, err := router.Dispatch(t.Context(), appwire.Request{
+		ID: appwire.NewIntID(1), Method: appwire.MethodThreadHistoryRead, Params: mustPagingJSON(t, params),
+	})
+	if err != nil {
+		t.Fatalf("stopped session read: %v", err)
+	}
+	read := readValue.(appwire.ThreadHistoryReadResponse)
+	if read.ServedFrom != "saved-index" || read.Snapshot == nil {
+		t.Fatal("expected a known saved index with no daemon")
+	}
+	if !read.Thread.Evener.Capabilities.WindowRead {
+		t.Fatal("saved history did not advertise the turn-window reads needed to page forward")
+	}
+
+	latest := flattenTestItems(read.Thread.Turns)
+	if len(latest) == 0 || latest[0].Position == nil {
+		t.Fatal("stopped session has no positioned latest history")
+	}
+	pageValue, err := router.Dispatch(t.Context(), appwire.Request{
+		ID: appwire.NewIntID(2), Method: appwire.MethodThreadHistoryTurnsList,
+		Params: mustPagingJSON(t, appwire.ThreadTurnsListParams{Ref: params.Ref, ItemLimit: 5, Before: latest[0].Position}),
+	})
+	if err != nil {
+		t.Fatalf("historical page in the stopped session: %v", err)
+	}
+	page := pageValue.(appwire.ThreadHistoryTurnsListResponse)
+	older := flattenTestItems(page.Data)
+	if len(older) == 0 || page.Snapshot == nil {
+		t.Fatal("stopped session has no positioned older history")
+	}
+	tail := older[len(older)-1]
+	if tail.Position == nil {
+		t.Fatal("historical window tail has no position")
+	}
+	forward := params
+	forward.TurnWindow = &appwire.ThreadTurnWindow{Since: tail.TurnID, Limit: 2}
+	forwardValue, err := router.Dispatch(t.Context(), appwire.Request{
+		ID: appwire.NewIntID(3), Method: appwire.MethodThreadHistoryRead, Params: mustPagingJSON(t, forward),
+	})
+	if err != nil {
+		t.Fatalf("forward turn read from the saved history: %v", err)
+	}
+	hints := forwardValue.(appwire.ThreadHistoryReadResponse)
+	newer := flattenTestItems(hints.Thread.Turns)
+	if len(newer) == 0 || newer[0].Position == nil || newer[0].Position.Entry <= tail.Position.Entry || hints.Snapshot == nil {
+		t.Fatal("forward turn read did not return a genuine later boundary")
+	}
+	source := hints.Snapshot.Incarnation
+	if decoded, ok := appwire.ThreadWindowSourceIncarnation(source); ok {
+		source = decoded
+	}
+	if source != page.Snapshot.Incarnation || hints.Snapshot.Length != page.Snapshot.Length {
+		t.Fatal("forward turn read did not describe the same saved history")
+	}
+	laterValue, err := router.Dispatch(t.Context(), appwire.Request{
+		ID: appwire.NewIntID(4), Method: appwire.MethodThreadHistoryTurnsList,
+		Params: mustPagingJSON(t, appwire.ThreadTurnsListParams{Ref: params.Ref, ItemLimit: 5, Before: newer[0].Position}),
+	})
+	if err != nil {
+		t.Fatalf("page ending at the later saved boundary: %v", err)
+	}
+	later := laterValue.(appwire.ThreadHistoryTurnsListResponse)
+	if !slices.ContainsFunc(flattenTestItems(later.Data), func(item appwire.ThreadItem) bool {
+		return item.TranscriptKey == tail.TranscriptKey && item.Position != nil && *item.Position == *tail.Position
+	}) {
+		t.Fatal("page at the later boundary did not overlap the historical window")
+	}
+}
+
 func TestHubRPCItemTurnsListLiveEmptyWithoutSavedReturnsLivePage(t *testing.T) {
 	live := &localEmptyItemRPCSource{threadID: "no-saved-item-page"}
 	sources := appsource.NewRegistry()
@@ -1377,6 +1451,47 @@ func TestHubRPCRealLocalReadCarriesTheDaemonHistoryIdentity(t *testing.T) {
 		t.Fatalf("backfill page identity = boot %q epoch %d snapshot %+v, want the daemon's %q %d %+v",
 			page.BootGeneration, page.Epoch, page.Snapshot, initial.BootGeneration, initial.Epoch, *initial.Snapshot)
 	}
+	older := flattenTestItems(page.Data)
+	if len(older) == 0 || older[0].Position == nil {
+		t.Fatal("backfill page has no positioned items")
+	}
+	tail := older[0]
+	params := appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: "full", ItemLimit: 40,
+		TurnWindow: &appwire.ThreadTurnWindow{Since: tail.TurnID, Limit: 2}}
+	hints, err := client.ThreadHistoryRead(t.Context(), params)
+	if err != nil {
+		t.Fatalf("forward turn hints: %v", err)
+	}
+	if hints.Snapshot == nil || hints.BootGeneration != page.BootGeneration || hints.Epoch != page.Epoch {
+		t.Fatal("forward hints do not describe the same live daemon generation")
+	}
+	source := hints.Snapshot.Incarnation
+	for strings.HasPrefix(source, "window1.") {
+		unwrapped, ok := appwire.ThreadWindowSourceIncarnation(source)
+		if !ok {
+			t.Fatal("forward snapshot has a malformed view incarnation")
+		}
+		source = unwrapped
+	}
+	if source != page.Snapshot.Incarnation || hints.Snapshot.Length != page.Snapshot.Length {
+		t.Fatalf("forward snapshot source = %q, want item-page incarnation %q", source, page.Snapshot.Incarnation)
+	}
+	newer := flattenTestItems(hints.Thread.Turns)
+	if len(newer) == 0 || newer[0].Position == nil || newer[0].Position.Entry <= tail.Position.Entry {
+		t.Fatal("forward hint did not supply a newer boundary")
+	}
+	later, err := client.ThreadHistoryTurnsList(t.Context(), appwire.ThreadTurnsListParams{
+		Ref: ref, ItemsView: "full", ItemLimit: 40, Before: newer[0].Position,
+	})
+	if err != nil {
+		t.Fatalf("page at forward boundary: %v", err)
+	}
+	if later.Snapshot == nil || *later.Snapshot != *page.Snapshot ||
+		!slices.ContainsFunc(flattenTestItems(later.Data), func(item appwire.ThreadItem) bool {
+			return item.TranscriptKey == tail.TranscriptKey && item.Position != nil && *item.Position == *tail.Position
+		}) {
+		t.Fatal("forward boundary did not return an overlapping page")
+	}
 }
 
 // realDaemonBehindHub serves a session of n items (item-00, item-01, ...) from a
@@ -1395,10 +1510,10 @@ func realDaemonBehindHub(t *testing.T, sessionID string, n int) (*appwire.Client
 
 	runDir := t.TempDir()
 	writeRendezvous(t, runDir, rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
+		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
 	})
-	roster := hubcore.NewRoster(runDir, nil)
+	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
 	t.Cleanup(hub.Close)

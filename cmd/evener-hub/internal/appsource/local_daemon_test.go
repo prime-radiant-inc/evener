@@ -1239,6 +1239,10 @@ func TestThreadFromEntryCarriesPendingEscalationCards(t *testing.T) {
 	if thread.Evener.PendingEscalations[0].DeniedPath != "/srv/docs/a.md" {
 		t.Fatalf("row card changed through the entry: %+v", thread.Evener.PendingEscalations)
 	}
+	item.ProbeState = appwire.ThreadProbeStateRetained
+	if stale := source.threadFromEntry(item); len(stale.Status.ActiveFlags) != 0 || !slices.Equal(stale.Evener.PendingEscalations, cards) {
+		t.Fatalf("retained native cards: flags=%v cards=%+v", stale.Status.ActiveFlags, stale.Evener.PendingEscalations)
+	}
 }
 
 func TestLocalDaemonRootAndReadOnlyAliasShareRelaySession(t *testing.T) {

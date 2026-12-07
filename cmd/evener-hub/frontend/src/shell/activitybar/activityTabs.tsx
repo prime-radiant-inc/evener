@@ -5,7 +5,7 @@
 import type { SessionDelegate } from "@evener/appwire-client";
 import type { ComponentType, ReactNode } from "react";
 import { requireClass } from "../../widgets/internal/requireClass";
-import { WatchGlyph } from "../rail/RailRow";
+import { WatchGlyph } from "../rail/railIcons";
 import type { ActivityScope, ActivityTab, ScopeCounts } from "../statusbar/statusScope";
 import { AboutTab } from "./AboutTab";
 import { AgentsTab } from "./AgentsTab";

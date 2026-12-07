@@ -13,7 +13,9 @@
 
 import {
   BROWSER_SEND_QUEUE_POLICY,
+  hasForeignHarness,
   NO_ACTIVE_TURN,
+  needsHarnessReconnect,
   type SendQueueDecision,
   type SendQueueRecovery,
   type SessionControls,
@@ -84,7 +86,7 @@ export interface RecoveryFenceReading {
 }
 
 export function recoveryFence(
-  model: Pick<ThreadModel, "resumeOnlyFoldable" | "status" | "parentRef">,
+  model: Pick<ThreadModel, "resumeOnlyFoldable" | "status" | "parentRef" | "harness" | "resumeRequired">,
   restartObligated: boolean,
   signals: ResumeOnlySignals = {},
 ): RecoveryFenceReading {
@@ -101,7 +103,8 @@ export function recoveryFence(
   // offers Send, which the store's driver backs. stillFenced stays "the fence
   // blocks Send/Queue".
   const stillFenced =
-    isRecoveryFenced(restartObligated || signals.stopInFlight === true) && !resumeOnly && !sendResumes;
+    needsHarnessReconnect(model) ||
+    (isRecoveryFenced(restartObligated || signals.stopInFlight === true) && !resumeOnly && !sendResumes);
   return {
     sendResumes,
     resumeOnly,
@@ -136,7 +139,10 @@ export function browserSendRecovery(fence: RecoveryFenceReading): BrowserSendQue
 export type BrowserSendQueueDecision = Exclude<SendQueueDecision, { action: "resume" }>;
 
 export function sendQueueDecisionFor(
-  target: Pick<ThreadModel, "status" | "capabilities" | "resumeOnlyFoldable" | "parentRef">,
+  target: Pick<
+    ThreadModel,
+    "status" | "capabilities" | "resumeOnlyFoldable" | "parentRef" | "harness" | "resumeRequired"
+  >,
   pendingSend: boolean,
   restartObligated: boolean,
   signals: ResumeOnlySignals = {},
@@ -147,7 +153,9 @@ export function sendQueueDecisionFor(
     hasPendingSend: pendingSend,
     connected: true,
     recovery: browserSendRecovery(recoveryFence(target, restartObligated, signals)),
-    policy: BROWSER_SEND_QUEUE_POLICY,
+    policy: hasForeignHarness(target)
+      ? { ...BROWSER_SEND_QUEUE_POLICY, sendRequiresCapability: true }
+      : BROWSER_SEND_QUEUE_POLICY,
   });
   // The gate's only resume routes need the excluded explicit-resume face or
   // !connected; this adapter supplies neither. An impossible resume refuses,

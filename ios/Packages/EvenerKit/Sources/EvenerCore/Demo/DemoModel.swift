@@ -146,6 +146,11 @@ final class DemoSession {
     var reasoningEffort: String?
     /// The root's id when this session is a delegate's child.
     let parentID: String?
+    var forkedFromID: String?
+    var threadKind: String {
+        if parentID != nil { return "subagent" }
+        return forkedFromID == nil ? "session" : "fork"
+    }
     var incarnation: String
     var clearCount = 0
     var instanceID: String { clearCount == 0 ? id : id + "-clear-" + String(clearCount) }

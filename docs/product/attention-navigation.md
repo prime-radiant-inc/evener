@@ -32,8 +32,10 @@ A delegate row never drives a waiting-for-human state. Only a top-level
 session carries Needs-you membership: `tierEligible`
 ([attention.go](../../cmd/evener-hub/internal/hubcore/attention.go)) excludes
 any session its persisted meta marks a subagent, any session a live entry
-reports as its running child, and any fork-superseded parent nested under its
-active continuation. A subagent waiting on its parent is internal bookkeeping;
+reports as its running child, and any fork original its ForkLabel marks
+superseded, nested under its active continuation. An unlabeled fork is two
+independent sessions: the original keeps its own Live row and stays
+eligible. A subagent waiting on its parent is internal bookkeeping;
 surfacing it as human attention would create false alarms and duplicate
 notifications. Client delegate rows follow the same rule: the wire's delegate
 phase vocabulary is `idle`, `running`, `settling`, `stopping` and `closed` —
@@ -62,6 +64,16 @@ manually archived session or project cannot leave Live and keep a needs-you
 badge lit. An age-archived session does leave Live while it stays in
 needs-you: the badge is right, and the row joins the band from the hub's tier
 rather than from Live's loaded pages.
+
+The iPhone unfolds archived sessions under their project and groups the
+results by last activity. It requests the hub's last-activity archive order
+so the newest activity appears first across cursor pages. The web archive
+keeps its creation order. When a hub does not confirm the requested archive
+order, the iPhone identifies its creation-ordered pages in the archive.
+
+Search scoped to top-level sessions follows the navigation tree's lineage
+rules. It excludes nested fork originals and children reported by the live
+roster before limiting title or message results.
 
 ## Live bands on the rail
 

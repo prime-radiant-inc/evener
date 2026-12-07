@@ -8,9 +8,6 @@ extension DemoWorld {
     /// title or project folder holds the query, whatever its case: live
     /// sessions as Live and ended ones as Past, each newest first. An empty
     /// query matches every session.
-    ///
-    /// The demo keeps no message index, so it never answers the In sessions
-    /// group, and its subagents are not searched.
     func search(_ params: SearchParams) throws -> SearchResponse {
         let scope = params.scope.isEmpty ? DemoSearchScope.all : params.scope
         guard [DemoSearchScope.all, DemoSearchScope.live, DemoSearchScope.archived].contains(scope) else {
@@ -29,30 +26,45 @@ extension DemoWorld {
             default: true
             }
         }
-        let live = topLevelSessions.filter(\.isLive).sorted { a, b in
+        let candidates = params.sessionKind == "all" ? Array(sessions.values) : topLevelSessions
+        let ordered = candidates.sorted { a, b in
+            if a.isLive != b.isLive { return a.isLive }
             if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
             return a.id < b.id
+        }.filter {
+            admits(archived: isArchived($0), live: $0.isLive)
         }
-        let past = topLevelSessions.filter { !$0.isLive }.sorted { a, b in
-            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
-            return a.id < b.id
+        func result(_ session: DemoSession) -> SearchResult {
+            let root = session.parentID.flatMap { sessions[$0] }
+            return SearchResult(
+                id: session.id, title: session.title, project: project(session.projectKey)?.name ?? "",
+                state: session.isLive ? session.status.rowState : "ended",
+                age: session.isLive ? "now" : age(since: session.updatedAt),
+                ref: session.ref, askPending: session.askPending, approvalPending: session.approvalPending,
+                archived: isArchived(session), isSubagent: session.parentID != nil,
+                topLevel: root.map { SearchTopLevel(id: $0.id, ref: $0.ref, title: $0.title, state: $0.status.rowState) })
+        }
+        let titles = ordered.filter(matches)
+        let messageRows: [SearchResult] = query.isEmpty ? [] : ordered.compactMap { session in
+            let hits = session.turns.reversed().flatMap { $0.items.reversed() }.compactMap { item -> SearchHit? in
+                guard [DemoValue.userMessage, DemoValue.agentMessage].contains(item.type), let position = item.position,
+                      let range = item.text.range(of: query, options: .caseInsensitive) else { return nil }
+                return SearchHit(transcriptKey: item.transcriptKey, position: position, snippet: [
+                    SearchSnippetPart(text: String(item.text[..<range.lowerBound].suffix(60))),
+                    SearchSnippetPart(text: String(item.text[range]), match: true),
+                    SearchSnippetPart(text: String(item.text[range.upperBound...].prefix(80))),
+                ])
+            }
+            guard !hits.isEmpty else { return nil }
+            var row = result(session)
+            row.hits = Array(hits.prefix(3))
+            row.hitCount = hits.count
+            return row
         }
         return SearchResponse(
-            live: live.filter { matches($0) && admits(archived: isArchived($0), live: true) }.map { session in
-                // app_search.go:190-222: a live session's age is always "now".
-                SearchResult(
-                    id: session.id, title: session.title, project: project(session.projectKey)?.name ?? "",
-                    state: session.status.rowState, age: "now", ref: session.ref, askPending: session.askPending,
-                    approvalPending: session.approvalPending, archived: isArchived(session))
-            },
-            past: past.filter { matches($0) && admits(archived: isArchived($0), live: false) }.map { session in
-                // app_search.go:267-277.
-                SearchResult(
-                    id: session.id, title: session.title, project: project(session.projectKey)?.name ?? "",
-                    state: DemoSearchScope.ended, age: age(since: session.updatedAt), ref: session.ref,
-                    archived: isArchived(session))
-            },
-            scope: scope)
+            live: titles.filter { $0.isLive && $0.parentID == nil }.map(result),
+            past: titles.filter { !$0.isLive || $0.parentID != nil }.prefix(20).map(result),
+            inSessions: Array(messageRows.prefix(20)), scope: scope, sessionKind: params.sessionKind)
     }
 
     /// hubcore.AgeString (cmd/evener-hub/internal/hubcore/tree.go:455-470).
@@ -73,6 +85,4 @@ private enum DemoSearchScope {
     static let all = "all"
     static let live = "live"
     static let archived = "archived"
-    /// The state of a Past result.
-    static let ended = "ended"
 }

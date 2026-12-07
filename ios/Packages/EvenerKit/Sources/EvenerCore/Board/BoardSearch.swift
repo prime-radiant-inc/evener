@@ -22,8 +22,9 @@ public final class BoardSearch {
     /// This query's request is out.
     public private(set) var searching = false
     public private(set) var failed = false
+    public private(set) var includesSubagents = false
 
-    public typealias Search = @MainActor (String) async throws -> SearchResponse
+    public typealias Search = @MainActor (SearchParams) async throws -> SearchResponse
 
     @ObservationIgnored private let search: Search
     @ObservationIgnored private let clock: any SessionClock
@@ -41,10 +42,20 @@ public final class BoardSearch {
     }
 
     public convenience init(session: HubSession) {
-        self.init(search: { [weak session] query in
+        self.init(search: { [weak session] params in
             guard let session else { throw CancellationError() }
-            return try await session.call(.evenerSearch, SearchParams(query: query))
+            return try await session.call(.evenerSearch, params)
         }, clock: session.clock)
+    }
+
+    public func setIncludesSubagents(_ include: Bool) {
+        guard include != includesSubagents else { return }
+        abandon()
+        includesSubagents = include
+        results = nil
+        searching = false
+        failed = false
+        if !query.isEmpty { askOnceTypingRests() }
     }
 
     /// The search field's text.
@@ -107,13 +118,13 @@ public final class BoardSearch {
         guard connected, !query.isEmpty else { return }
         request += 1
         let request = request
-        let query = query
+        let params = SearchParams(query: query, sessionKind: includesSubagents ? "all" : "root")
         searching = true
         failed = false
         pending = Task { [weak self] in
             guard let self else { return }
             do {
-                let answer = try await search(query)
+                let answer = try await search(params)
                 guard request == self.request else { return }
                 results = answer
                 searching = false
@@ -133,21 +144,50 @@ public final class BoardSearch {
     // MARK: Results
 
     /// The session results, grouped: live rows first, a matched live parent
-    /// followed by its ended subagent hits, then the past groups, each
+    /// followed by its subagent hits, then the past groups, each
     /// matching subagent under its top-level session's row. A live session
     /// shows once, as its live result. `liveOnly` keeps live rows alone.
     ///
     /// A live session the hub files as archived is not on the Board's Live
     /// list, so it is listed with the past ones, ahead of them as the
     /// newest, and its row says it is archived.
-    public func sessionResults(liveOnly: Bool = false) -> [SearchResultRow] {
+    public func sessionResults(liveOnly: Bool = false, knownRoots: Set<String> = []) -> [SearchResultRow] {
         guard let results else { return [] }
-        let live = results.live.filter { !$0.archived }
-        if liveOnly { return Self.group(live: live, past: []).live }
-        let archivedLive = results.live.filter(\.archived)
+        let confirmedRoots = knownRoots.union(results.live.filter { !$0.isSubagent && $0.topLevel == nil }.map(\.ref))
+        let matches = results.inSessions.filter { row in
+            includesSubagents || (!row.isSubagent && row.topLevel == nil
+                && (results.sessionKind == "root" || confirmedRoots.contains(row.ref)))
+        }
+        let messages = Dictionary(matches.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
+        var seenTitles = Set<String>()
+        let titles = (results.live + results.past).filter {
+            (includesSubagents || (!$0.isSubagent && $0.topLevel == nil)) && seenTitles.insert($0.ref).inserted
+        }
+        func withMessages(_ title: SearchResult) -> SearchResult {
+            guard let message = messages[title.ref] else { return title }
+            var row = title
+            row.hits = message.hits
+            row.hitCount = message.hitCount
+            return row
+        }
         let liveRefs = Set(results.live.map(\.ref))
-        let grouped = Self.group(live: live, past: archivedLive + results.past.filter { !liveRefs.contains($0.ref) })
+        let titleRefs = Set(titles.map(\.ref))
+        let admitted = titles.map(withMessages)
+        let live = admitted.filter { liveRefs.contains($0.ref) && !$0.archived }
+        var seen = Set(live.map(\.ref))
+        let rest = liveOnly ? [] : (admitted + matches.filter { !titleRefs.contains($0.ref) }).filter {
+            seen.insert($0.ref).inserted
+        }
+        let grouped = Self.group(live: live, past: rest)
         return grouped.live + grouped.past
+    }
+
+    /// An older hub does not stamp a root-only response. Keep its unclassified
+    /// transcript hits out of the default results, even when the hub capped the set.
+    public func hasUnconfirmedRootScope(knownRoots: Set<String> = []) -> Bool {
+        guard let results, results.sessionKind.isEmpty else { return false }
+        let confirmed = knownRoots.union(results.live.filter { !$0.isSubagent && $0.topLevel == nil }.map(\.ref))
+        return results.inSessions.contains { !$0.isSubagent && $0.topLevel == nil && !confirmed.contains($0.ref) }
     }
 
     /// The loaded projects whose name or working directory holds the query,
@@ -187,25 +227,28 @@ public final class BoardSearch {
     /// `topLevel`. A group renders at its first member's place.
     static func group(live: [SearchResult], past: [SearchResult]) -> (live: [SearchResultRow], past: [SearchResultRow]) {
         let liveRefs = Set(live.map(\.ref))
+        let liveRoots = live.filter { $0.topLevel == nil }
+        let rootRefs = Set(liveRoots.map(\.ref))
+        let grouped = live.filter { $0.topLevel != nil } + past
         var anchorRows: [String: SearchResult] = [:]
         var childrenByAnchor: [String: [SearchResult]] = [:]
         var liveChildren: [String: [SearchResult]] = [:]
-        for row in past {
+        for row in grouped {
             guard let topLevel = row.topLevel else {
                 anchorRows[row.ref] = row
                 continue
             }
-            if liveRefs.contains(topLevel.ref) {
+            if rootRefs.contains(topLevel.ref) {
                 liveChildren[topLevel.ref, default: []].append(row)
             } else {
                 childrenByAnchor[topLevel.ref, default: []].append(row)
             }
         }
         var liveRows: [SearchResultRow] = []
-        for row in live {
-            liveRows.append(SearchResultRow(result: row, nested: false, indirect: false, live: true))
+        for row in liveRoots {
+            liveRows.append(SearchResultRow(result: row, nested: row.isSubagent, indirect: false, live: true))
             for child in liveChildren[row.ref] ?? [] {
-                liveRows.append(SearchResultRow(result: child, nested: true, indirect: false))
+                liveRows.append(SearchResultRow(result: child, nested: true, indirect: false, live: liveRefs.contains(child.ref)))
             }
         }
         var pastRows: [SearchResultRow] = []
@@ -218,17 +261,17 @@ public final class BoardSearch {
                 pastRows.append(SearchResultRow(result: anchorRow(topLevel), nested: false, indirect: true))
             }
             for child in childrenByAnchor[ref] ?? [] {
-                pastRows.append(SearchResultRow(result: child, nested: true, indirect: false))
+                pastRows.append(SearchResultRow(result: child, nested: true, indirect: false, live: liveRefs.contains(child.ref)))
             }
         }
-        for row in past {
+        for row in grouped {
             if let topLevel = row.topLevel {
-                if liveRefs.contains(topLevel.ref) { continue }
+                if rootRefs.contains(topLevel.ref) { continue }
                 openGroup(topLevel.ref, topLevel)
             } else if childrenByAnchor[row.ref] != nil {
                 openGroup(row.ref, nil)
             } else {
-                pastRows.append(SearchResultRow(result: row, nested: false, indirect: false))
+                pastRows.append(SearchResultRow(result: row, nested: row.isSubagent, indirect: false))
             }
         }
         return (liveRows, pastRows)
@@ -253,4 +296,45 @@ public struct SearchResultRow: Hashable, Sendable {
     public let indirect: Bool
     /// The session is on the Board's Live list: live and not archived.
     public var live = false
+
+    public var firstHit: SearchHit? {
+        result.hits.first { !$0.transcriptKey.isEmpty && $0.snippet.contains(where: \.match) }
+            ?? result.hits.first { !$0.transcriptKey.isEmpty }
+    }
+
+    /// A narrow result row gives the match priority over surrounding context.
+    /// Parsing inline Markdown removes link destinations without making links
+    /// inside the row independently actionable.
+    public var hitPreview: AttributedString? {
+        guard let hit = firstHit else { return nil }
+        func plain(_ text: String) -> String {
+            let decoded = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+            return (decoded.map { String($0.characters) } ?? text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let literal = hit.snippet.map(\.text).joined()
+        let terms = hit.snippet.filter(\.match).map { plain($0.text) }.filter { !$0.isEmpty }
+        func firstMark(in text: String) -> String.Index? {
+            terms.compactMap { text.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
+        }
+        var display = plain(literal)
+        if !terms.isEmpty, firstMark(in: display) == nil {
+            // A token may have matched a Markdown destination discarded by the parser.
+            display = literal.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        guard !display.isEmpty else { return nil }
+        let mark = firstMark(in: display) ?? display.startIndex
+        let leading = display[..<mark]
+        let keptLeading = leading.suffix(16)
+        let rest = display[mark...]
+        let keptRest = rest.prefix(112)
+        let snippet = (keptLeading.startIndex == leading.startIndex ? "" : "…")
+            + String(keptLeading) + String(keptRest) + (keptRest.endIndex == rest.endIndex ? "" : "…")
+        var preview = AttributedString(snippet)
+        for term in terms {
+            if let range = preview.range(of: term, options: .caseInsensitive) {
+                preview[range].inlinePresentationIntent = .stronglyEmphasized
+            }
+        }
+        return preview
+    }
 }

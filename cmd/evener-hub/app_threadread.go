@@ -157,7 +157,7 @@ func unavailableThreadReadResponseOwned(
 		captured, err := withDeletionTargetOwnership(ctx, cfg, params.Ref, params.ThreadID, "", func() (bool, error) {
 			delivery := ""
 			// Use one retained candidate for delivery identity and disk projection.
-			entry, hasPast = pastEntryForRead(cfg, params)
+			entry, hasPast = savedEntryForRead(ctx, cfg, params)
 			if hasPast && entry.ID != "" {
 				delivery = "local:" + entry.ID
 			} else if cfg.Roster != nil {
@@ -194,7 +194,7 @@ func unavailableThreadReadResponseOwned(
 			return appwire.ThreadReadResponse{}, false, nil
 		}
 	} else {
-		entry, hasPast = pastEntryForRead(cfg, params)
+		entry, hasPast = savedEntryForRead(ctx, cfg, params)
 	}
 	if hasPast {
 		response, ok, err := pastEntryItemReadResponseOwned(ctx, cfg, params, entry, configureWindow)
@@ -377,7 +377,7 @@ func pastThreadTurnsListOwned(
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, true, err
 	}
-	entry, ok := pastEntryForRead(cfg, readParams)
+	entry, ok := savedEntryForRead(ctx, cfg, readParams)
 	if !ok {
 		return appwire.ThreadTurnsListResponse{}, false, nil
 	}
@@ -515,6 +515,8 @@ func pastEntryItemReadResponseOwned(
 			BootGeneration:    appwire.DaemonlessBootGeneration,
 		}, true, nil
 	}
+	// The hub's saved index serves bounded turn reads without a daemon.
+	thread.Evener.Capabilities.WindowRead = true
 	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
@@ -724,7 +726,7 @@ func enrichFetchedHistoryItems(
 // fetchSavedHistoryItems answers items/fetch from the saved index. Positions
 // from another incarnation are stale, never a partial answer.
 func fetchSavedHistoryItems(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, bool, error) {
-	entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+	entry, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
 	if !ok {
 		return appwire.ThreadHistoryItemsFetchResponse{}, false, nil
 	}
@@ -1418,6 +1420,9 @@ func attachPastThreadSkillCatalog(entry hubcore.PastEntry, thread appwire.Thread
 }
 
 func attachPastThreadSkills(entry hubcore.PastEntry, thread appwire.Thread, includeDiagnostics bool) appwire.Thread {
+	if thread.Evener.Harness != "" {
+		return thread
+	}
 	catalog := discoverPastThreadSkillCatalog(entry)
 	var diagnostics []appwire.EvenerSkillDiagnostic
 	if includeDiagnostics {
@@ -1660,6 +1665,10 @@ func hubPagesBefore(cfg hubcore.WebConfig, ref string) bool {
 // refusal is retryable and carries the reason, and the hub logs the claim it
 // could not verify.
 func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+	if thread.Evener.Harness != "" {
+		thread.Evener.Capabilities.ForkFromTurn = false
+		return thread
+	}
 	ref, err := appwire.ParseRef(thread.Evener.Ref)
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		if err != nil {
@@ -1825,6 +1834,10 @@ func (e listOwnershipError) Error() string { return e.err.Error() }
 func (e listOwnershipError) Unwrap() error { return e.err }
 
 func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
+	return pastEntryThreadSummary(ctx, cfg, entry, listedACPHarness)
+}
+
+func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, archiveHarness func(hubcore.PastEntry) (string, error)) (appwire.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return appwire.Thread{}, err
 	}
@@ -1944,6 +1957,12 @@ func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hu
 			// expose the in-process child's turn start time.
 		},
 	}
+	harness, markerErr := archiveHarness(entry)
+	if harness != "" || markerErr != nil {
+		thread.Evener.Harness = harness
+		thread.Evener.Profile = ""
+		thread.ModelProvider = ""
+	}
 	thread = applyThreadResumeRequirement(ctx, cfg, ref, entry.Meta.ID, thread)
 	if _, required, ownershipErr := restartRequiredDaemon(ctx, cfg, ref, entry.Meta.ID); ownershipErr != nil {
 		if !isDaemonDiscoveryError(ownershipErr) {
@@ -1957,6 +1976,9 @@ func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		thread.Evener.Capabilities = readablePastCapabilities()
 	} else {
 		thread = applyHubCapabilities(cfg, thread)
+	}
+	if harness != "" || markerErr != nil {
+		requireArchiveResume(&thread)
 	}
 	// The artifacts directory is a place the hub serves, not a capability of
 	// the daemon: a saved read whose daemon is unavailable or on an older build
@@ -2002,7 +2024,7 @@ type pastEntryThreadProjection struct {
 }
 
 func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, projection pastEntryThreadProjection) (appwire.Thread, error) {
-	thread, err := pastEntryThreadForList(ctx, cfg, entry)
+	thread, err := pastEntryThreadSummary(ctx, cfg, entry, savedACPHarness)
 	if err != nil {
 		return appwire.Thread{}, err
 	}

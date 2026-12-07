@@ -1,5 +1,4 @@
 import {
-  type AttachmentKind,
   adoptedMarkerRanges,
   attachmentMarkerRanges,
   type ComposerMention,
@@ -16,7 +15,7 @@ import {
   type TextSplice,
   validMarkerRanges,
 } from "@evener/appwire-client";
-import { type Mark, type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 export {
   completeSkillReferenceAt,
@@ -32,11 +31,12 @@ export interface SkillEditorValue {
   commandNames?: string[];
   mentions?: ComposerMention[];
   /** The "[image N]" occurrences in `text` whose image this value's writer
-   * staged but whose bytes this composer does not hold. Carried as a document
-   * mark (stagedAnchor) rather than a number list alone, so it lives in the
-   * editor's own history: deleting the occurrence removes it, and an undo that
-   * restores the occurrence restores the provenance with it. A marker the
-   * person types is an unmarked text node and never enters this set. */
+   * staged but whose bytes this composer does not hold. Carried as an
+   * attachment atom (staged: false) rather than a number list alone, so it
+   * lives in the editor's own history: deleting the occurrence removes it,
+   * and an undo that restores the occurrence restores the provenance with
+   * it. A marker the person types is a plain text node and never enters this
+   * set. */
   adoptedImageMarkers?: number[];
   /** Those same occurrences by EXACT UTF-16 position. A number alone cannot
    * distinguish an adopted "[image 1]" from an identical literal beside it, so
@@ -56,10 +56,10 @@ export interface SkillEditorValue {
    * the person typed beside the anchor - and one repair press then deletes
    * their prose. Naming the occurrence keeps the two apart.
    *
-   * Like the adopted side, this is stored in the ProseMirror document as a
-   * `stagedImage` mark and serialized back into ranges by
+   * Like the adopted side, this is stored in the ProseMirror document as
+   * attachment atoms (staged: true) and serialized back into ranges by
    * `serializeSkillDocument`, so undo and ordinary edits keep exact positions.
-   * `SkillEditor` syncs these marks in place (`addToHistory: false`) and
+   * `SkillEditor` reconciles the atoms in place (`addToHistory: false`) and
    * `sameEditorValue` ignores them so position updates never rebuild the
    * document or disturb undo history. */
   stagedImageRanges?: ImageMarkerRange[];
@@ -110,140 +110,117 @@ export const skillSchema = new Schema({
       toDOM: (node) => ["span", { "data-file-name": node.attrs.name, contenteditable: "false" }, node.attrs.name],
       leafText: (node) => node.attrs.name,
     },
-  },
-  marks: {
-    // An occurrence of a staged image marker this composer cannot back with
-    // bytes. It is invisible (a bare span) and exists only so ProseMirror's
-    // history carries the fact with the text it belongs to: a deletion takes
-    // it away, an undo brings it back, and a retyped marker is a fresh,
-    // unmarked node that sends as the literal prose it is. inclusive: false so
-    // typing against the boundary never adopts the person's own keystrokes.
-    stagedAnchor: {
-      attrs: { marker: {}, kind: { default: "image" } },
-      inclusive: false,
-      toDOM: () => ["span", 0],
-    },
-    // An occurrence of a staged image marker this composer holds bytes for.
-    // Like stagedAnchor, it rides ProseMirror's history so deleting a staged
-    // marker and pressing Undo restores its provenance with the text, while
-    // separately typed literals remain unmarked prose.
-    stagedImage: {
-      attrs: { marker: {}, kind: { default: "image" } },
-      inclusive: false,
-      toDOM: () => ["span", 0],
+    // An inline reference to one recorded attachment occurrence. It is an
+    // indivisible atom like the other chips, so the caret cannot enter it and
+    // Backspace removes it whole; its serialized label is the exact marker
+    // literal, so wire text, drafts and queue entries stay byte-identical to
+    // what a plain splice produced. The node view hides the label's brackets
+    // and capitalizes the rest, so the chip reads "Image 1" while its DOM
+    // text remains the wire literal copy and serialization report.
+    attachment: {
+      inline: true,
+      group: "inline",
+      atom: true,
+      selectable: false,
+      attrs: { marker: {}, kind: { default: "image" }, staged: { default: true } },
+      toDOM: (node) => [
+        "span",
+        {
+          "data-attachment-marker": String(node.attrs.marker),
+          "data-attachment-kind": attachmentKindOf(node),
+          contenteditable: "false",
+        },
+        atomLabel(node),
+      ],
+      leafText: atomLabel,
     },
   },
 });
 
-export function stagedAnchorMark(marker: number, kind: AttachmentKind = "image"): Mark {
-  return skillSchema.marks.stagedAnchor.create({ marker, kind });
+/** The attachment kind an atom's attrs name: "image" unless they say "file". */
+export function attachmentKindOf(node: ProseMirrorNode): "image" | "file" {
+  return node.attrs.kind === "file" ? "file" : "image";
 }
 
-export function stagedImageMark(marker: number, kind: AttachmentKind = "image"): Mark {
-  return skillSchema.marks.stagedImage.create({ marker, kind });
+/** An attachment atom for one recorded occurrence. `staged` says whether
+ * this composer holds the bytes the occurrence names; an adopted occurrence
+ * (staged: false) names an upload some other writer staged. */
+export function attachmentNode(range: ImageMarkerRange, staged: boolean): ProseMirrorNode {
+  return skillSchema.nodes.attachment.create({
+    marker: range.marker,
+    ...(range.kind === "file" ? { kind: "file" } : {}),
+    staged,
+  });
 }
 
-/** One stagedAnchor-marked run of text that still IS the literal it names. */
-export interface StagedAnchorSpan extends ImageMarkerRange {
-  /** Document position of the run's first character. */
-  from: number;
-  /** Document position one past its last character. */
-  to: number;
+/** One attachment atom in the document: its identity, the document position
+ * of the atom node itself, and the UTF-16 span its serialized literal
+ * occupies. */
+export interface AttachmentAtomSpan extends ImageMarkerRange {
+  /** Whether this composer holds the bytes the occurrence names. */
+  staged: boolean;
+  /** Document position of the atom node. */
+  pos: number;
 }
 
-/** Records the stagedAnchor run `node` carries, at document `position` and
- * serialized offset `start`, when the whole node is text. */
-function noteMarkSpans(
-  node: ProseMirrorNode,
-  position: number,
-  start: number,
-  markName: "stagedAnchor" | "stagedImage",
-  spans: StagedAnchorSpan[],
-): void {
-  if (!node.isText) return;
-  const run = node.text ?? "";
-  for (const mark of node.marks) {
-    if (mark.type.name !== markName) continue;
-    const kind = mark.attrs.kind === "file" ? "file" : undefined;
-    spans.push({
-      marker: Number(mark.attrs.marker),
-      ...(kind === undefined ? {} : { kind }),
-      from: position,
-      to: position + node.nodeSize,
-      start,
-      end: start + run.length,
-    });
-  }
-}
-
-/** Keeps only the spans whose slice of `text` is still exactly the literal
- * its marker names, or whose non-empty marked fragment sits inside a restored
- * complete literal of that same marker (for example, deleting `]` and typing
- * `]` back onto the marked `[image 1` fragment). */
-function intactStagedAnchors(
-  doc: ProseMirrorNode,
-  text: string,
-  spans: readonly StagedAnchorSpan[],
-): StagedAnchorSpan[] {
-  const kept: StagedAnchorSpan[] = [];
-  const seen = new Set<string>();
-  for (const span of spans) {
-    if (span.end <= span.start) continue;
-    const needle = markerText(span.marker, span.kind);
-    const minStart = Math.max(0, span.end - needle.length);
-    const maxStart = Math.min(span.start, text.length - needle.length);
-    for (let start = minStart; start <= maxStart; start++) {
-      const end = start + needle.length;
-      if (text.slice(start, end) !== needle) continue;
-      const key = `${span.kind ?? "image"}:${span.marker}:${start}:${end}`;
-      if (seen.has(key)) break;
-      seen.add(key);
-      const from = start === span.start ? span.from : textOffsetToDocumentPosition(doc, start, 1);
-      const to = end === span.end ? span.to : textOffsetToDocumentPosition(doc, end, -1);
-      kept.push({
-        marker: span.marker,
-        ...(span.kind === undefined ? {} : { kind: span.kind }),
-        start,
-        end,
-        from,
-        to,
-      });
-      break;
-    }
-  }
-  return kept;
-}
-
-/**
- * The document's own answer to "which marked occurrence is an anchor": every
- * run carrying a stagedAnchor mark whose text still spells exactly
- * `markerText(marker)`, with both its serialized offsets and its document
- * range.
- *
- * The mark alone is not enough. A mark outlives an edit that splits or
- * extends its run - delete one bracket of "[image 1]" and the fragment keeps
- * the mark, because ProseMirror never saw a reason to take it away - so a
- * consumer that trusted the mark would treat half a literal, or a literal
- * with prose welded to it, as a whole occurrence. Serialization already
- * refuses to call such a fragment adopted (a range whose slice is not
- * `markerText` names nothing), and the repair that deletes missing references
- * must refuse it too, or it deletes text the person edited. One finder, so
- * the two can never disagree about which occurrences those are.
- */
-export function stagedAnchorSpans(doc: ProseMirrorNode): StagedAnchorSpan[] {
-  const spans: StagedAnchorSpan[] = [];
+/** The serialized text of `doc` plus every attachment atom's span and every
+ * skill/command/file atom's mention, from one walk so the three can never
+ * disagree; an atom is whole by construction, so unlike the old marks there
+ * is no fragment to judge. */
+export function attachmentSnapshot(doc: ProseMirrorNode): {
+  text: string;
+  spans: AttachmentAtomSpan[];
+  mentions: ComposerMention[];
+} {
+  const spans: AttachmentAtomSpan[] = [];
+  const mentions: ComposerMention[] = [];
   let text = "";
   doc.forEach((node, position) => {
-    noteMarkSpans(node, position, text.length, "stagedAnchor", spans);
-    text += node.isText ? (node.text ?? "") : atomLabel(node);
+    if (node.isText) {
+      text += node.text ?? "";
+      return;
+    }
+    if (node.type.name === "attachment") {
+      const label = markerText(Number(node.attrs.marker), attachmentKindOf(node));
+      spans.push({
+        marker: Number(node.attrs.marker),
+        ...(node.attrs.kind === "file" ? { kind: "file" as const } : {}),
+        staged: node.attrs.staged !== false,
+        pos: position,
+        start: text.length,
+        end: text.length + label.length,
+      });
+      text += label;
+      return;
+    }
+    mentions.push({ kind: atomKind(node), name: node.attrs.name, offset: text.length });
+    text += atomLabel(node);
   });
-  return intactStagedAnchors(doc, text, spans);
+  return { text, spans, mentions };
 }
 
-/** Text nodes for one run of prose, splitting out the exact occurrences the
- * caller adopted. `base` is the run's own UTF-16 offset in the whole
- * serialized text, so an adopted range names the occurrence in THIS run and
- * an identical literal beside it stays plain text. */
+/** Every attachment atom with its serialized span, in document order. */
+export function attachmentAtomSpans(doc: ProseMirrorNode): AttachmentAtomSpan[] {
+  return attachmentSnapshot(doc).spans;
+}
+
+/** The recorded attachment occurrences in `adopted` and `staged` as one
+ * list, in serialized order. A span both records claim belongs to the one
+ * that backs it: staged wins. */
+export function recordedAttachmentSpans(
+  adopted: readonly ImageMarkerRange[],
+  staged: readonly ImageMarkerRange[],
+): Array<ImageMarkerRange & { staged: boolean }> {
+  const recorded = new Map<string, ImageMarkerRange & { staged: boolean }>();
+  for (const range of adopted) recorded.set(`${range.start}:${range.end}`, { ...range, staged: false });
+  for (const range of staged) recorded.set(`${range.start}:${range.end}`, { ...range, staged: true });
+  return [...recorded.values()].sort((left, right) => left.start - right.start);
+}
+
+/** Nodes for one run of prose, replacing the exact occurrences the caller
+ * recorded with attachment atoms. `base` is the run's own UTF-16 offset in
+ * the whole serialized text, so a recorded range names the occurrence in
+ * THIS run and an identical literal beside it stays plain text. */
 function textNodes(
   text: string,
   base: number,
@@ -251,25 +228,19 @@ function textNodes(
   staged: readonly ImageMarkerRange[],
 ): ProseMirrorNode[] {
   if (text === "") return [];
-  if (adopted.length === 0 && staged.length === 0) return [skillSchema.text(text)];
   const end = base + text.length;
-  const here = [
-    ...adopted
-      .filter((range) => range.start >= base && range.end <= end)
-      .map((range) => ({ ...range, mark: stagedAnchorMark(range.marker, range.kind) })),
-    ...staged
-      .filter((range) => range.start >= base && range.end <= end)
-      .map((range) => ({ ...range, mark: stagedImageMark(range.marker, range.kind) })),
-  ].sort((left, right) => left.start - right.start);
-  if (here.length === 0) return [skillSchema.text(text)];
+  const recorded = recordedAttachmentSpans(
+    adopted.filter((range) => range.start >= base && range.end <= end),
+    staged.filter((range) => range.start >= base && range.end <= end),
+  );
+  if (recorded.length === 0) return [skillSchema.text(text)];
   const nodes: ProseMirrorNode[] = [];
   let start = 0;
-  for (const range of here) {
-    const localStart = range.start - base;
-    const localEnd = range.end - base;
-    if (localStart < start) continue;
+  for (const occurrence of recorded) {
+    const localStart = occurrence.start - base;
+    const localEnd = occurrence.end - base;
     if (start < localStart) nodes.push(skillSchema.text(text.slice(start, localStart)));
-    nodes.push(skillSchema.text(text.slice(localStart, localEnd), [range.mark]));
+    nodes.push(attachmentNode(occurrence, occurrence.staged));
     start = localEnd;
   }
   if (start < text.length) nodes.push(skillSchema.text(text.slice(start)));
@@ -277,8 +248,12 @@ function textNodes(
 }
 
 /** An atom's serialized label: `/{name}` for skills and commands, the mention
- * text itself for files (its `name` already carries the `@` and any quotes). */
+ * text itself for files (its `name` already carries the `@` and any quotes),
+ * and the exact marker literal for attachments. */
 export function atomLabel(node: ProseMirrorNode): string {
+  if (node.type.name === "attachment") {
+    return markerText(Number(node.attrs.marker), attachmentKindOf(node));
+  }
   return node.type.name === "file" ? node.attrs.name : `/${node.attrs.name}`;
 }
 
@@ -347,49 +322,29 @@ export function parseSkillDocument(value: SkillEditorValue): ProseMirrorNode {
 
 /** Serialize text and active metadata from the same document, in mention order. */
 export function serializeSkillDocument(doc: ProseMirrorNode): SkillEditorValue {
-  let text = "";
-  const names: string[] = [];
-  const commands: string[] = [];
-  const mentions: ComposerMention[] = [];
-  // The stagedAnchor spans are collected in the same pass that builds the
-  // text: a second doc.forEach would walk the document again to rebuild the
-  // very string this loop already has.
-  const anchorSpans: StagedAnchorSpan[] = [];
-  const stagedSpans: StagedAnchorSpan[] = [];
-  doc.forEach((node, position) => {
-    noteMarkSpans(node, position, text.length, "stagedAnchor", anchorSpans);
-    noteMarkSpans(node, position, text.length, "stagedImage", stagedSpans);
-    if (node.isText) {
-      text += node.text ?? "";
-    } else {
-      const kind = atomKind(node);
-      mentions.push({ kind, name: node.attrs.name, offset: text.length });
-      text += atomLabel(node);
-      // A file atom contributes editing identity only; it has no canonical
-      // selection list, so its label never reaches skillNames or commandNames.
-      if (kind === "command") commands.push(node.attrs.name);
-      else if (kind === "skill") names.push(node.attrs.name);
-    }
-  });
-  // The marks are the truth, but only where the run really is one whole marker
-  // literal: an integrity edit can split or extend a run after a mark was set,
-  // and a range whose slice is not markerText(marker) names an occurrence that
-  // no longer exists. stagedAnchorSpans is that same judgement, shared with
-  // the repair so a fragment the person edited is never called an anchor by
-  // one and deleted by the other.
-  const adoptedImageRanges = intactStagedAnchors(doc, text, anchorSpans).map(({ marker, kind, start, end }) => ({
-    marker,
-    ...(kind === undefined ? {} : { kind }),
-    start,
-    end,
-  }));
+  // The snapshot's one walk already assembled the text, the attachment spans,
+  // and the mentions; this only splits what it found into the value's fields.
+  const { text, spans, mentions } = attachmentSnapshot(doc);
+  const adopted: ImageMarkerRange[] = [];
+  const stagedRanges: ImageMarkerRange[] = [];
+  for (const span of spans) {
+    const range: ImageMarkerRange = {
+      marker: span.marker,
+      ...(span.kind === undefined ? {} : { kind: span.kind }),
+      start: span.start,
+      end: span.end,
+    };
+    (span.staged ? stagedRanges : adopted).push(range);
+  }
+  const commands = mentions.filter((mention) => mention.kind === "command").map((mention) => mention.name);
+  const names = mentions.filter((mention) => mention.kind === "skill").map((mention) => mention.name);
+  // An atom is whole by construction, so the ranges are exactly the atoms the
+  // document holds - there is no fragment to refuse, and every occurrence a
+  // record names but the document no longer spells is already gone with its
+  // atom.
+  const adoptedImageRanges = adopted;
   const adoptedImageMarkers = imageMarkerNumbersOf(adoptedImageRanges);
-  const stagedImageRanges = intactStagedAnchors(doc, text, stagedSpans).map(({ marker, kind, start, end }) => ({
-    marker,
-    ...(kind === undefined ? {} : { kind }),
-    start,
-    end,
-  }));
+  const stagedImageRanges = stagedRanges;
   const value = {
     text,
     skillNames: canonicalSkillNames(names),
@@ -420,6 +375,12 @@ function documentMentions(value: SkillEditorValue): ComposerMention[] {
   parseSkillDocument(value).forEach((node) => {
     if (node.isText) {
       offset += (node.text ?? "").length;
+      return;
+    }
+    // An attachment atom is not a mention; it contributes its literal to the
+    // text the same way, but carries no selection identity.
+    if (node.type.name === "attachment") {
+      offset += atomLabelLength(node);
       return;
     }
     mentions.push({ kind: atomKind(node), name: node.attrs.name, offset });
@@ -619,6 +580,7 @@ export function skillAtomMentions(doc: ProseMirrorNode): ComposerMention[] {
   let offset = 0;
   doc.forEach((node) => {
     if (node.isText) offset += node.nodeSize;
+    else if (node.type.name === "attachment") offset += atomLabelLength(node);
     else {
       mentions.push({ kind: atomKind(node), name: node.attrs.name, offset });
       offset += atomLabelLength(node);

@@ -164,18 +164,20 @@ struct WaitingMessageTests {
         #expect(try connection.params(of: .turnCancelQueued).map(\.expectedEntryId) == ["entry-1"])
     }
 
-    @Test func editRestoresSkillsAndCommandsButLeavesInlineMentionsInTheQueue() async throws {
+    @Test func editRestoresSkillsCommandsAndExactInlineMentions() async throws {
         source.thread?.queue?.skillNames = [["review"], ["build"]]
         source.thread?.queue?.commandNames = [["check"], []]
-        source.thread?.queue?.mentions = [[], [InputMention(kind: "skill", name: "build", offset: 1)]]
+        source.thread?.queue?.texts = ["first", "🧪 /build /build"]
+        source.thread?.queue?.mentions = [[], [InputMention(kind: "skill", name: "build", offset: 3)]]
         answerCancels()
         let (composer, _) = try makeComposer()
         let touched = rows
-        #expect(!composer.actions(for: touched[1]).contains(.edit))
-        await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(touched[1]) }
         try await composer.edit(touched[0])
-        #expect(composer.draft.selections == [.skill("review"), .command("check")])
-        #expect(try connection.params(of: .turnCancelQueued).map(\.expectedEntryId) == ["entry-1"])
+        try await composer.edit(touched[1])
+        #expect(composer.draft.text == "first\n\n🧪 /build /build")
+        #expect(composer.draft.separateSelections == [.skill("review"), .command("check")])
+        #expect(composer.draft.mentions == [InputMention(kind: "skill", name: "build", offset: 10)])
+        #expect(try connection.params(of: .turnCancelQueued).map(\.expectedEntryId) == ["entry-1", "entry-2"])
     }
 
     @Test func aRefusedPromotionRestoresItsSelectionsAndKeepsAnUnrestorableCopy() throws {

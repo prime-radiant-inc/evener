@@ -202,6 +202,55 @@ func TestHubArchivedListServesTheArchivedTierAndRejectsBadRequests(t *testing.T)
 	}
 }
 
+func TestHubArchivedListLastActivityOrdersAcrossPages(t *testing.T) {
+	source := newTestNavigationSource(testNavigationNow())
+	project := &source.inputs.Tree.Projects[0]
+	now := testNavigationNow()
+	project.Archived = []hubcore.TreeNode{
+		{ID: "new", Title: "New", Kind: "session", State: "ended", CreatedAt: now.Add(-48 * time.Hour), UpdatedAt: now.Add(-48 * time.Hour)},
+		{ID: "old", Title: "Old", Kind: "session", State: "ended", CreatedAt: now.Add(-60 * 24 * time.Hour), UpdatedAt: now},
+		{ID: "older", Title: "Older", Kind: "session", State: "ended", CreatedAt: now.Add(-90 * 24 * time.Hour), UpdatedAt: now.Add(-72 * time.Hour)},
+	}
+	server := appserver.NewServer(appserver.ServerConfig{ServerName: "test"})
+	registerArchivedListHandler(server, newTestNavigationService(t, source))
+	params := appwire.ArchivedListParams{ProjectKey: project.Key, Limit: 1}
+	read := func(wantID string) appwire.ArchivedListResponse {
+		t.Helper()
+		page, err := dispatchArchivedList(t, server, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []hubapi.NavigationSessionSummary
+		if err := json.Unmarshal(page.Sessions, &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].SessionID != wantID {
+			t.Fatalf("got %+v, want %s", rows, wantID)
+		}
+		return page
+	}
+	created := read("new")
+	params.SortKey = "lastActivity"
+	params.Cursor = created.NextCursor
+	if _, err := dispatchArchivedList(t, server, params); err == nil {
+		t.Fatal("creation-order cursor accepted for last-activity order")
+	}
+	params.Cursor = ""
+	params.Revision = created.Revision
+	first := read("old")
+	if first.SortKey != params.SortKey || first.Revision == created.Revision {
+		t.Fatalf("last-activity order was not confirmed: %+v", first)
+	}
+	params.Cursor = first.NextCursor
+	second := read("new")
+	params.Cursor = second.NextCursor
+	last := read("older")
+	if first.NextCursor == "" || second.NextCursor == "" || last.NextCursor != "" ||
+		first.Revision != second.Revision || second.Revision != last.Revision {
+		t.Fatalf("inconsistent last-activity paging: %+v, %+v, %+v", first, second, last)
+	}
+}
+
 // An absent limit pages at the maximum, not the whole tier.
 func TestHubArchivedListOmittedLimitServesOneMaximumPage(t *testing.T) {
 	server, key := archivedListServer(t, maxNavigationSectionRows+10)
@@ -429,7 +478,7 @@ func TestArchivedForkOriginalsRespectTraversalAndEnvelopeBounds(t *testing.T) {
 	if size := navigationEncodedSize(page); size > maxNavigationResponseBytes {
 		t.Fatalf("bytes=%d", size)
 	}
-	after, err := decodeArchivedCursor(page.NextCursor, navigationResourceProjects, "project")
+	after, err := decodeArchivedCursor(page.NextCursor, navigationResourceProjects, "project", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,9 +866,9 @@ func TestArchivedListRevisionCacheKeepsListsApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	cached := 0
-	p.archivedRevisions.Range(func(key, _ any) bool {
+	p.archivedLists.Range(func(key, _ any) bool {
 		cached++
-		if key.(archivedRevisionKey).ProjectKey == "nowhere" {
+		if key.(archivedListKey).ProjectKey == "nowhere" {
 			t.Errorf("cached a key no catalog holds: %q", key)
 		}
 		return true

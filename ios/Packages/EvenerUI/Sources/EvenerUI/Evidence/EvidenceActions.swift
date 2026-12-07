@@ -14,7 +14,7 @@ struct EvidenceActions {
     /// send someone.
     var share: String?
 
-    init(_ evidence: ToolEvidence) {
+    init(_ evidence: ToolEvidence, item: ItemModel) {
         switch evidence {
         case .housekeeping(let fields):
             switch fields.change {
@@ -42,6 +42,9 @@ struct EvidenceActions {
         case .written(let path, let content):
             add(Self.copyPath, path)
             add(Self.copyContents, content)
+            if case .completionReceipt(let receipt)? = ToolPayload(item).result.first {
+                add("Copy recorded result", receipt)
+            }
             share = content
         case .command(let command):
             let output = TerminalOutput(parsing: command.output.text).plainText

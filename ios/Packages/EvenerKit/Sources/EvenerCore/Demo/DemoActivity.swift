@@ -81,6 +81,10 @@ extension DemoWorld {
     /// (agent/session_activity_cursor.go:191-234).
     private func firstPage(_ params: SessionActivityListParams) throws -> (DemoSession, SessionActivityScope) {
         guard params.cursor.isEmpty else { throw DemoWireError.activityCursorStale }
+        return try activityListScope(params)
+    }
+
+    private func activityListScope(_ params: SessionActivityListParams) throws -> (DemoSession, SessionActivityScope) {
         guard params.limit >= 0 else { throw DemoWireError.invalidParams("limit must not be negative") }
         let session = try session(ref: params.ref)
         return (session, params.scope.rawValue.isEmpty ? .session : params.scope)
@@ -88,9 +92,27 @@ extension DemoWorld {
 
     /// Newest first (agent/session_activity_delegates.go:148-155).
     func delegatesList(_ params: SessionActivityListParams) throws -> SessionDelegatesResponse {
-        let (session, scope) = try firstPage(params)
+        let (session, scope) = try activityListScope(params)
         let rows = owners(session, scope).flatMap(\.delegates).map(\.row)
             .sorted { ($0.runStartedAt, $0.delegateId) > ($1.runStartedAt, $1.delegateId) }
+        if let size = delegatePageSize {
+            let prefix = "\(session.ref):\(scope.rawValue):"
+            let start: Int
+            if params.cursor.isEmpty {
+                start = 0
+            } else if params.cursor.hasPrefix(prefix), let offset = Int(params.cursor.dropFirst(prefix.count)),
+                      offset > 0, offset < rows.count {
+                start = offset
+            } else {
+                throw DemoWireError.activityCursorStale
+            }
+            let end = min(start + size, rows.count)
+            return SessionDelegatesResponse(
+                context: activityContext(session), scope: scope,
+                page: SessionActivityPage(nextCursor: end == rows.count ? "" : prefix + String(end), complete: end == rows.count),
+                delegates: Array(rows[start..<end]))
+        }
+        guard params.cursor.isEmpty else { throw DemoWireError.activityCursorStale }
         return SessionDelegatesResponse(
             context: activityContext(session), scope: scope, page: SessionActivityPage(complete: true), delegates: rows)
     }

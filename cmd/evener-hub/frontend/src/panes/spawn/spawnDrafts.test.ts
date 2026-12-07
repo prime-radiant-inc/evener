@@ -8,12 +8,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { defaultsKeyFor, GLOBAL_MODEL_KEY, GLOBAL_WORKING_DIR_KEY } from "./spawnDefaults";
 import {
+  applySpawnURL,
   markModelChoice,
   reseedSpawnDirectory,
   resetSpawnDraftsForTests,
   selectSpawnDirectory,
   setDraftField,
   spawnDraftsStore,
+  updateSpawnPrompt,
 } from "./spawnDrafts";
 
 beforeAll(() => {
@@ -139,5 +141,52 @@ describe("providerConnectionScope", () => {
     const current = spawnDraftsStore.getState().current;
     expect(current?.fields.getState().modelChoiceRevision).toBe(1);
     expect(current?.fields.getState().providerConnectionScope?.cwd).toBe("/tmp/scope-reseed");
+  });
+});
+
+describe("staged image marker ranges", () => {
+  test("an attachment splice stages the occurrence it inserted, and a strip retires it", () => {
+    const draft = selectSpawnDirectory("/tmp/staged-ranges");
+    setDraftField(draft, "prompt", "see ");
+
+    // The attachment pipeline's one write for a staged pick: the splice names
+    // the exact span the staging inserted, so only that occurrence is staged.
+    updateSpawnPrompt(draft, "see [image 1]", undefined, { start: 4, end: 4, insertedLength: 9 });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 1, start: 4, end: 13 }]);
+
+    // Removing the marker's own text through its strip splice retires the
+    // record, so a later identical literal the person types is prose, never a
+    // staged reference.
+    updateSpawnPrompt(draft, "see ", undefined, { start: 4, end: 13, insertedLength: 0 });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([]);
+  });
+
+  test("an editor value keeps the ranges it serialized and clears them when none remain", () => {
+    const draft = selectSpawnDirectory("/tmp/staged-value");
+
+    updateSpawnPrompt(draft, {
+      text: "hi [image 3]",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 3, start: 3, end: 12 }],
+    });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 3, start: 3, end: 12 }]);
+
+    updateSpawnPrompt(draft, { text: "hi", skillNames: [] });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([]);
+  });
+
+  test("a prompt prefill retires the staged record of the prompt it replaces", () => {
+    window.history.pushState({}, "", "/new?dir=/tmp/prefill-staged");
+    applySpawnURL();
+    const draft = selectSpawnDirectory("/tmp/prefill-staged");
+    updateSpawnPrompt(draft, "[image 1] go", undefined, { start: 0, end: 0, insertedLength: 9 });
+    expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 1, start: 0, end: 9 }]);
+
+    window.history.pushState({}, "", "/new?dir=/tmp/prefill-staged&prompt=%5Bimage%201%5D%20fresh");
+    applySpawnURL();
+    expect(draft.fields.getState().prompt).toBe("[image 1] fresh");
+    // The prefill is fresh prose: nothing in it was staged by this composer,
+    // so its literal must not inherit the replaced prompt's pill.
+    expect(draft.fields.getState().stagedImageRanges).toEqual([]);
   });
 });

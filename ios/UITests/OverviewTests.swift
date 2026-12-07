@@ -53,14 +53,44 @@ final class OverviewTests: EvenerUITestCase {
         openOverview("agents")
         tap("overview.agent")
         waitFor(first("transcript.row.", in: element("sheet.overview")))
+        tap("conversation.agentIdentity")
+        waitFor("conversation.identity.name")
+        waitFor("conversation.identity.parent")
+        tap("conversation.identity.close")
+        waitUntilGone(element("conversation.identity.close"))
         tap("BackButton")
         waitFor("overview.agent")
+    }
+
+    func testSearchingAgentsFindsAndOpensAResultOnAnotherPage() {
+        launch("-demo", "paged-activity", "-session", "working", "-sheet", "overview")
+        tap("overview.directory.agents")
+        waitFor("overview.more.agents")
+        tap("overview.agents.finished")
+        let firstPageAgent = element("overview.agent", holding: "backoff-load-test")
+        let result = element("overview.agent", holding: "retry-survey")
+        waitFor(firstPageAgent)
+        XCTAssertFalse(result.exists)
+
+        let search = waitFor(app.searchFields.firstMatch)
+        search.tap()
+        search.typeText("retry-survey")
+        waitFor(result)
+        XCTAssertFalse(firstPageAgent.exists)
+        result.tap()
+
+        let sheet = waitFor("sheet.overview")
+        waitFor(element("conversation.agentIdentity", holding: "retry-survey"))
+        waitFor(first("transcript.row.", in: sheet))
     }
 
     func testReadOnlyAgentInfoKeepsItsTasksAndSubtreeInScope() {
         launch("-demo", "idle", "-session", "long", "-sheet", "overview")
         let sheet = waitFor("sheet.overview")
         tap("overview.directory.agents")
+        let history = waitFor("overview.agents.finished")
+        XCTAssertFalse(element("overview.agent").exists)
+        history.tap()
         let audit = waitFor("overview.agent")
         let agentName = audit.label
         audit.tap()
@@ -79,6 +109,7 @@ final class OverviewTests: EvenerUITestCase {
         XCTAssertFalse(list.descendants(matching: .any)["overview.agent"].exists)
         tap("BackButton")
         scrollTo("overview.directory.tasks").tap()
+        tap("overview.tasks.finished")
         scrollTo("overview.task").tap()
         let task = waitFor("overview.task.detail")
         waitFor(task.staticTexts.matching(NSPredicate(format: "%@ ENDSWITH label AND label != ''", prompt)).firstMatch)
@@ -91,6 +122,10 @@ final class OverviewTests: EvenerUITestCase {
         waitFor("overview.task")
         tap("BackButton")
         waitFor("overview.directory.tasks")
+        scrollTo("overview.directory.files").tap()
+        waitFor("files.folder.docs")
+        tap("BackButton")
+        waitFor("overview.directory.files")
         tap("BackButton")
         waitFor(sheet.descendants(matching: .any)["transcript.row.user"].firstMatch)
         tap("BackButton")
@@ -159,8 +194,10 @@ final class OverviewTests: EvenerUITestCase {
         shot("overview-stop-confirm")
         confirm.tap()
         waitUntilGone(confirm)
-        // A running agent no longer offers Stop once its run ended.
-        running.swipeLeft()
+        // The stopped agent moves out of the running list and remains in history.
+        waitUntilGone(running)
+        tap("overview.agents.finished")
+        waitFor("overview.agent").swipeLeft()
         XCTAssertFalse(element("overview.agent.stop").waitForExistence(timeout: 2))
         shot("overview-after-stop")
     }
