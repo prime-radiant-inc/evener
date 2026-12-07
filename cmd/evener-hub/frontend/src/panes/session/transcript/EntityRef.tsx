@@ -38,9 +38,7 @@ import {
   HoverCard,
   OpenButton,
   PropertyList,
-  type PropertyListRow,
   ShellCommandBlock,
-  type StackedPropertyListRow,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatShellCommand } from "../../../widgets/shellcommand/shellCommand";
@@ -107,8 +105,8 @@ function CardRows({
       wrap: true,
       value: <span data-field={field}>{value}</span>,
     }));
-  if (stacked) return <PropertyList layout="stacked" rows={present satisfies StackedPropertyListRow[]} />;
-  return <PropertyList rows={present satisfies PropertyListRow[]} />;
+  if (stacked) return <PropertyList layout="stacked" rows={present} />;
+  return <PropertyList rows={present} />;
 }
 
 function ViewCaptions({ view }: { view: EntityView }) {
