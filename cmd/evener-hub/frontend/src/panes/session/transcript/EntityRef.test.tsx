@@ -479,6 +479,17 @@ test("job card pretty-prints a bounded command excerpt with an omission line", (
   expect(card.querySelector('[data-shell-token-kind="command"]')).not.toBeNull();
 });
 
+test("a job card's fact labels read stacked over their values", () => {
+  vi.useFakeTimers();
+  render(<EntityRef view={jobView("job_stacked", "Long build", {}, { command: "npm run build" })} id="job_stacked" />);
+
+  const card = focusCard();
+  // A job's facts are wide multi-line reads (a pretty-printed command, a live
+  // tail): a left label column spends the card's width on the label instead of
+  // the fact, so the fact list stacks each label over its value.
+  expect(card.querySelector("dl")?.className).toContain("stackedList");
+});
+
 async function tailCardView(
   id: string,
   overrides: Partial<ActivityJob>,
