@@ -187,7 +187,14 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testWatchNoticeOpensItsDetailsAndSourceJob() {
         launch("-demo", "-session", "working")
-        visibleTranscriptAction("transcript.watch.progress").tap()
+        // The live turn follows its arriving output until the reader scrolls back.
+        // Both notifications have arrived once the match is present.
+        waitFor("transcript.watch.match")
+        let transcript = waitFor("transcript")
+        let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 90)),
+                     withVelocity: .slow, thenHoldForDuration: 0.1)
+        visibleTranscriptAction("transcript.watch.progress", searchEarlier: true).tap()
         let detail = waitFor("overview.watch.detail")
         waitFor("overview.watch.summary")
         XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)

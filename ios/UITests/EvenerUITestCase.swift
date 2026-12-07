@@ -149,7 +149,7 @@ class EvenerUITestCase: XCTestCase {
         let target = element(identifier)
         for _ in 0..<22 {
             let frame = transcript.frame
-            let header = element("conversation.switchSession")
+            let header = element("conversation.heading")
             let dock = element("dock.field")
             let top = max(frame.minY, header.exists ? header.frame.maxY : frame.minY) + 12
             let bottom = min(frame.maxY, dock.exists ? dock.frame.minY - 50 : frame.maxY) - 12
