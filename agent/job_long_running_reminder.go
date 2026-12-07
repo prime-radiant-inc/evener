@@ -68,18 +68,16 @@ func (jm *jobManager) reconcileLongRunningTimerLocked(now time.Time) {
 		return
 	}
 	var earliest time.Time
-	hasEligible := false
 	for _, run := range jm.running {
 		due, ok := longRunningJobNextDue(run)
 		if !ok {
 			continue
 		}
-		if !hasEligible || due.Before(earliest) {
+		if earliest.IsZero() || due.Before(earliest) {
 			earliest = due
-			hasEligible = true
 		}
 	}
-	if !hasEligible {
+	if earliest.IsZero() {
 		jm.stopLongRunningReminderLocked()
 		return
 	}
@@ -88,7 +86,6 @@ func (jm *jobManager) reconcileLongRunningTimerLocked(now time.Time) {
 	}
 	jm.stopLongRunningReminderLocked()
 	delay := max(earliest.Sub(now), 0)
-	jm.longRunningTimerGen++
 	gen := jm.longRunningTimerGen
 	jm.longRunningTimerAt = earliest
 	jm.longRunningTimer = jm.reminderClock.AfterFunc(delay, func() {
@@ -183,9 +180,9 @@ func (n jobNotification) isLongRunningJobsReminder() bool {
 // when one or more listed jobs just reached longRunningJobMaxRemindersPerStretch
 // for their current silent stretch.
 func longRunningJobsFinalNotice(jobIDs []string, canWatch bool) string {
-	joined := strings.Join(jobIDs, ", ")
+	suffix := "."
 	if canWatch {
-		return systemNotificationf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically; set a watch or timer with job_watch if you want another check-in.", joined)
+		suffix = "; set a watch or timer with job_watch if you want another check-in."
 	}
-	return systemNotificationf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically.", joined)
+	return systemNotificationf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically%s", strings.Join(jobIDs, ", "), suffix)
 }
