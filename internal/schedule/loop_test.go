@@ -4490,3 +4490,66 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("claimed-create after Tick = %+v, want succeeded", cc)
 	}
 }
+
+func TestTick_BrokenOrDeletedJobKeepsHistoryAboveDefaultCap(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	// Write a broken TOML file for "broken-hist" (never loaded on this fresh
+	// loop — simulating a hub restart after the file broke) and a healthy sibling.
+	writeJobFile(t, dir, "broken-hist", "cron = \"invalid\"\n", anchor)
+	writeJobFile(t, dir, "sibling", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-sib"
+prompt = "tick"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	runs30 := make([]Run, 30)
+	for i := range 30 {
+		runs30[i] = Run{
+			RunID:   fmt.Sprintf("run_hist_%02d", 30-i),
+			Slot:    anchor.Add(time.Duration(30-i) * time.Minute),
+			Status:  StatusSucceeded,
+			EndedAt: anchor.Add(time.Duration(30-i) * time.Minute),
+		}
+	}
+	// Seed state directly via JSON so no cap is registered yet.
+	store.SetKeepRuns("broken-hist", 35)
+	store.SetKeepRuns("deleted-hist", 35)
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"broken-hist":  {LastSlot: anchor, Runs: runs30},
+			"deleted-hist": {LastSlot: anchor, Runs: runs30},
+			"sibling":      {LastSlot: anchor},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Construct a fresh Store + Loop (simulating restart: no caps registered in memory).
+	freshStore := NewStore(filepath.Join(dir, "state.json"))
+	fake := newFakeAdapter(slot.Add(time.Second))
+	fake.addTarget("local:sess-sib", "inst-sib", false)
+	loop := NewLoop(dir, freshStore, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	st, roErr := freshStore.Load()
+	if roErr != nil {
+		t.Fatalf("Load: %v", roErr)
+	}
+	if got := len(st.Jobs["broken-hist"].Runs); got != 30 {
+		t.Fatalf("broken-hist runs after sibling Save = %d, want 30", got)
+	}
+	if got := len(st.Jobs["deleted-hist"].Runs); got != 30 {
+		t.Fatalf("deleted-hist runs after sibling Save = %d, want 30", got)
+	}
+}

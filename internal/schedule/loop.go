@@ -1370,7 +1370,6 @@ func (l *Loop) refreshDefinitions() (map[string]loadedJob, map[string]loadedJob)
 			fileHash:  hash,
 			fileMtime: mtime,
 		}
-		l.store.SetKeepRuns(def.ID, def.KeepRuns)
 	}
 
 	return l.applyDefinitions(genBefore, loaded, disabledByErr)
@@ -1449,6 +1448,16 @@ func (l *Loop) applyDefinitions(genBefore map[string]uint64, loaded map[string]l
 	}
 
 	l.jobs = merged
+	for id, j := range merged {
+		if j.def.KeepRuns >= 1 {
+			l.store.SetKeepRuns(id, j.def.KeepRuns)
+		}
+	}
+	for id, j := range removed {
+		if j.def.KeepRuns >= 1 {
+			l.store.SetKeepRuns(id, j.def.KeepRuns)
+		}
+	}
 	return maps.Clone(merged), removed
 }
 

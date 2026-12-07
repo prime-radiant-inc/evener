@@ -418,8 +418,12 @@ func (s *Store) Save(state State) error {
 		if job == nil {
 			continue
 		}
-		keep := s.keepRunsForLocked(id)
-		runs := trimRuns(job.Runs, keep)
+		var runs []Run
+		if keep, ok := s.keepRunsForLocked(id); ok {
+			runs = trimRuns(job.Runs, keep)
+		} else {
+			runs = cloneRuns(job.Runs)
+		}
 		cp := *job
 		cp.Runs = runs
 		if job.ActiveRun != nil {
@@ -451,11 +455,20 @@ func (s *Store) Save(state State) error {
 	return nil
 }
 
-func (s *Store) keepRunsForLocked(jobID string) int {
+func (s *Store) keepRunsForLocked(jobID string) (int, bool) {
 	if keep, ok := s.keepRuns[jobID]; ok && keep >= 1 {
-		return keep
+		return keep, true
 	}
-	return DefaultKeepRuns
+	return 0, false
+}
+
+func cloneRuns(runs []Run) []Run {
+	if runs == nil {
+		return []Run{}
+	}
+	out := make([]Run, len(runs))
+	copy(out, runs)
+	return out
 }
 
 func trimRuns(runs []Run, keep int) []Run {

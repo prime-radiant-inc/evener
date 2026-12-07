@@ -383,6 +383,7 @@ func TestSave_TrimKeepsActiveRun(t *testing.T) {
 	}
 
 	// Default keep_runs = 20 keeps the 20 newest terminal runs (run_25..run_06) and preserves active_run.
+	store.SetKeepRuns("morning", DefaultKeepRuns)
 	if err := store.Save(st); err != nil {
 		t.Fatalf("Save default keep_runs: %v", err)
 	}
@@ -661,5 +662,49 @@ func TestSave_RunRefAdditiveJSON(t *testing.T) {
 	}
 	if got.Jobs["remote"].ActiveRun.Ref != "" {
 		t.Errorf("reloaded claimed ActiveRun.Ref = %q, want empty", got.Jobs["remote"].ActiveRun.Ref)
+	}
+}
+
+func TestState_SaveDoesNotTrimUnregisteredJobs(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	store := NewStore(path)
+	base := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+
+	makeRuns := func(n int) []Run {
+		out := make([]Run, n)
+		for i := range n {
+			out[i] = Run{
+				RunID:   fmt.Sprintf("run_%02d", n-i),
+				Slot:    base.Add(time.Duration(n-i) * time.Minute),
+				Status:  StatusSucceeded,
+				EndedAt: base.Add(time.Duration(n-i) * time.Minute),
+			}
+		}
+		return out
+	}
+
+	store.SetKeepRuns("registered", 5)
+	st := State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"unregistered": {LastSlot: base, Runs: makeRuns(35)},
+			"registered":   {LastSlot: base, Runs: makeRuns(12)},
+		},
+	}
+	if err := store.Save(st); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	got, reason := LoadState(path)
+	if reason != nil {
+		t.Fatalf("LoadState: %v", reason)
+	}
+	if len(got.Jobs["unregistered"].Runs) != 35 {
+		t.Fatalf("unregistered Runs len = %d, want 35 (must not truncate unregistered jobs to DefaultKeepRuns)", len(got.Jobs["unregistered"].Runs))
+	}
+	if len(got.Jobs["registered"].Runs) != 5 {
+		t.Fatalf("registered Runs len = %d, want 5", len(got.Jobs["registered"].Runs))
 	}
 }
