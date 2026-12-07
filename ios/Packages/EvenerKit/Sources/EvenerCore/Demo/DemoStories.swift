@@ -1059,6 +1059,15 @@ extension DemoWorld {
                   bulk_replay_cap: 200
                 ```
 
+                The replay worker should reserve capacity before it fetches the next batch, rather than after it has \
+                already loaded the payloads into memory. A reservation is local to an endpoint and expires when the \
+                scheduler releases the batch. An endpoint with spare capacity can keep moving while another one cools \
+                down. The dispatch ledger reconciliation records the remaining budget as each reservation settles. \
+                Keep the live delivery and replay counters separate in the ledger so a replay backlog cannot mask a \
+                rising failure rate for new webhook traffic. The recovery audit closes the loop by comparing settled \
+                reservations with delivered requests before the next rollout. If the totals disagree, we can pause replay \
+                for the affected endpoint and inspect its most recent reservations without stopping normal delivery.
+
                 Want me to make that change in this branch?
                 """),
             ]),

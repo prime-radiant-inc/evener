@@ -18,6 +18,29 @@ final class SessionSearchTests: EvenerUITestCase {
         waitUntil("the live transcript is restored") { !earlier.exists }
     }
 
+    func testBoardIndexedMatchKeepsTheParagraphContinuationInReadingOrder() {
+        openIndexedMessage("dispatch ledger reconciliation", screenshot: "board-indexed-long-prose")
+        let transcript = waitFor("transcript")
+        let passage = waitFor("find.passage")
+        let continuation = transcript.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "The recovery audit closes the loop")).firstMatch
+        waitUntil("the continuation follows the highlighted passage") {
+            passage.isHittable && continuation.exists && continuation.frame.minY >= passage.frame.maxY - 1
+        }
+
+        for _ in 0..<6 {
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.68))
+            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.40))
+            lower.press(forDuration: 0.04, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.12)
+            if continuation.isHittable && transcript.frame.contains(
+                CGPoint(x: continuation.frame.midX, y: continuation.frame.midY)
+            ) { break }
+        }
+        XCTAssertTrue(continuation.isHittable)
+        XCTAssertTrue(transcript.frame.contains(CGPoint(x: continuation.frame.midX, y: continuation.frame.midY)))
+        shot("board-indexed-long-prose-continuation")
+    }
+
     func testBoardRevealsALateIndexedParagraphMatchAtTheLargestTextSize() {
         openIndexedMessage("exists to stop", screenshot: "board-search-largest-text", largestText: true)
         let transcript = waitFor("transcript")
@@ -57,12 +80,11 @@ final class SessionSearchTests: EvenerUITestCase {
         XCTAssertTrue(row.label.contains(needle))
         shot(screenshot)
         row.tap()
-        let transcript = waitFor("transcript")
+        waitFor("transcript")
         if largestText { return }
-        let matching = transcript.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@", needle)).firstMatch
+        let passage = waitFor("find.passage")
         waitUntil("the matched message is in the viewport") {
-            matching.exists && transcript.frame.contains(CGPoint(x: matching.frame.midX, y: matching.frame.midY))
+            passage.isHittable
         }
         shot(screenshot + "-hit")
     }
