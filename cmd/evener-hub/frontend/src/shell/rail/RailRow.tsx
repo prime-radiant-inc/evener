@@ -4,8 +4,8 @@
 // one compact line: an outdented status indicator when action or work is
 // present, the title, a trailing disclosure chevron, and the age/actions
 // slot. Session context that used to make rows taller lives in the title's
-// HoverCard; a row in one of Live's bands may add one second line saying why
-// it is there (RailWhy). Pure presentation: every
+// HoverCard; a row in one of Live's bands always adds one second line saying
+// why it is there (RailWhy). Pure presentation: every
 // mutation goes back out through the `actions` prop, which Rail.tsx
 // implements against actions.ts + the tree store's refresh().
 //
@@ -56,6 +56,7 @@ import {
   boardState,
   passedQuotaResetText,
   quotaWaitState,
+  stateWord,
   waitingForQuotaText,
   whyLine,
 } from "@evener/appwire-client/state/navigation";
@@ -522,13 +523,16 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
 }
 
 // RailWhy is a Live row's second line: why the row sits in its band, then its
-// host where the band has to name it (liveBandNodes). It prints only what the
-// band header and the dot do not already say: which kind of attention a
-// Needs-you row wants, and what a working row is waiting on or running. A row
-// that is simply working or idle keeps its one line. Only a row waiting out a
-// usage limit counts down, so only that row reads the rail's clock
-// (RailWhyTicking): every other line is a function of the summary alone and
-// stays asleep through a tick.
+// host where the band has to name it (liveBandNodes). Every Live row keeps
+// this line, so the band reads at a steady two-line rhythm: it prints what
+// the band header and the dot do not already say - which kind of attention a
+// Needs-you row wants, and what a working row is waiting on or running - and
+// falls back to the row's state word when there is nothing more specific.
+// The fallback lives here, not in the shared whyLine, whose null is the
+// native Board's cue to keep its idle rows one line.
+// Only a row waiting out a usage limit counts down, so only that row reads the
+// rail's clock (RailWhyTicking): every other line is a function of the
+// summary alone and stays asleep through a tick.
 
 // A host's plain name, plus the rail's one "(offline)" suffix where the
 // manifest says the host is unreachable.
@@ -574,28 +578,23 @@ function RailWhyLine({ session, state, host, showQuestionText, now }: RailWhyPro
         : undefined;
   const asked = showQuestionText && ownWords ? ownWords : undefined;
   // A reason line's word names the attention; the sentence after it only
-  // tells the reader to open the session, which the row already invites. The
-  // bare state word repeats the band's own name.
+  // tells the reader to open the session, which the row already invites.
+  const norm = line ?? { kind: "state", text: stateWord(state) };
   const said =
-    line === null || line.kind === "state"
-      ? undefined
-      : line.kind === "reason"
-        ? { text: asked ?? line.word, hue: asked === undefined ? line.hue : undefined, kind: line.kind }
-        : { text: line.text, hue: undefined, kind: line.kind };
-  if (said === undefined && host === undefined) return null;
+    norm.kind === "reason"
+      ? { text: asked ?? norm.word, hue: asked === undefined ? norm.hue : undefined, kind: norm.kind }
+      : { text: norm.text, hue: undefined, kind: norm.kind };
   return (
     <span data-testid="rail-row-why" className={CLASS.why}>
-      {said !== undefined && (
-        <span
-          data-testid="rail-row-why-text"
-          data-why-kind={said.kind}
-          data-hue={said.hue}
-          className={said.hue === undefined ? undefined : CLASS.whyReason}
-        >
-          {said.text}
-        </span>
-      )}
-      {said !== undefined && host !== undefined && " · "}
+      <span
+        data-testid="rail-row-why-text"
+        data-why-kind={said.kind}
+        data-hue={said.hue}
+        className={said.hue === undefined ? undefined : CLASS.whyReason}
+      >
+        {said.text}
+      </span>
+      {host && " · "}
       {host && <RailHostCue {...host} />}
     </span>
   );

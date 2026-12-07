@@ -293,9 +293,13 @@ test("Live reads top to bottom as who needs you, who is working, and who is rest
   expect(liveBandRefs(railLiveBands(hub.live, hub.needsYou))).toEqual(refsIn(document));
 });
 
-test("a row says why it is in its band only where the band and its dot have not already said it", async () => {
+test("every Live row keeps its status second line, naming its attention or work where it has one", async () => {
   await mountRail(fleet());
   const why = (ref: string) => within(rowFor(ref)).queryByTestId("rail-row-why-text");
+  // The band reads at a steady two-line rhythm: no Live row collapses to one line.
+  for (const ref of refsIn(document)) {
+    expect(why(ref)?.textContent).toBeTruthy();
+  }
   // Needs you: which kind of attention, in the hue of the row's own dot.
   expect(why("local:failed")?.dataset.hue).toBe("danger");
   expect(why("local:asking")?.dataset.hue).toBe("attention");
@@ -303,8 +307,9 @@ test("a row says why it is in its band only where the band and its dot have not 
   expect(why("local:asking")?.textContent).not.toBe(why("local:approving")?.textContent);
   // Working: what it is running, when it is running something nameable.
   expect(why("local:building")?.dataset.whyKind).toBe("job");
-  expect(why("local:working")).toBeNull();
-  expect(why("local:idle")).toBeNull();
+  // A row with nothing more to say still says its state word.
+  expect(why("local:working")?.dataset.whyKind).toBe("state");
+  expect(why("local:idle")?.dataset.whyKind).toBe("state");
 });
 
 // The same Live rows at either width: a question with usable words, one whose
@@ -382,9 +387,11 @@ test.each([
       expect(target.queryByText(ASKED) !== null).toBe((flat || layout !== "desktop") && entry === asked);
       if (flat) {
         const status = target.getByTestId("rail-row-status");
-        if (entry === quiet) expect(status.textContent).toBe("");
-        else {
-          expect(within(status).queryByTestId("rail-row-why-host")).toBeNull();
+        const inStatus = within(status);
+        // An idle row's flat status keeps its state word rather than a blank line.
+        expect(inStatus.getByTestId("rail-row-why-text").dataset.whyKind).toBe(entry === quiet ? "state" : "reason");
+        if (entry === asked) {
+          expect(inStatus.queryByTestId("rail-row-why-host")).toBeNull();
           expect(target.getByTestId("rail-row-why-host").textContent).toBe(remote.label);
         }
       }
