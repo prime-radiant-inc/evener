@@ -288,7 +288,11 @@ test.each(["focus", "touch", "hybrid", "mouse"])("a job link previews its ID on 
   const preview = card.textContent ?? "";
   expect(preview).toContain(JOB);
   expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(JOB_TITLE));
-  expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(command));
+  // The card previews the command bounded (the approved excerpt clamp): the
+  // first line follows the title in reading order, and the full script never
+  // dumps into the bubble.
+  expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(command.split("\n")[0] ?? command));
+  expect(preview).not.toContain(command);
   if (hold) {
     fireEvent.pointerUp(link, touch);
     fireEvent.click(link);
