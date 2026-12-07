@@ -79,9 +79,8 @@ function ViewCaptions({ view }: { view: EntityView }) {
   return <span className={CLASS.caption}>{view.ended ? "ended" : "stale"}</span>;
 }
 
-// The three entity kinds share one card shell: a head naming the kind and its
-// state, an optional one-line summary, and the fact rows. Keeping the shell in
-// one place keeps every hover card's structure identical across kinds.
+// The full ID stays below the heading even when the summary or command
+// takes more than a viewport to display.
 function EntityCardShell({
   view,
   label,
@@ -108,8 +107,11 @@ function EntityCardShell({
         ) : null}
         {captions}
       </div>
+      <code className={styles.identity} data-field="id">
+        {view.logicalId}
+      </code>
       {summary ? <div className={CLASS.summary}>{summary}</div> : null}
-      <CardRows rows={[...rows, { field: "id", label: "ID", value: view.logicalId, mono: true }]} />
+      <CardRows rows={rows} />
     </div>
   );
 }
@@ -339,7 +341,8 @@ export function EntityLink({
   const scopeRef = routingRef ?? ownerRef ?? contextRef;
   const resolved = resolveEntityLink(entities, target, effectiveOwner, bare);
   useDelegateLookupDemand(target.kind === "agent" && Boolean(entities && effectiveOwner) && resolved === undefined);
-  if (!effectiveOwner || !scopeRef || (bare && !resolved)) {
+  const unverified = !resolved || (resolved.kind === "watch" && resolved.watch.state === "missing");
+  if (!effectiveOwner || !scopeRef || (bare && unverified)) {
     return <span>{children ?? (target.kind === "session" ? target.ref : target.id)}</span>;
   }
   const openTarget = resolved ? entityOpenTarget(resolved) : undefined;

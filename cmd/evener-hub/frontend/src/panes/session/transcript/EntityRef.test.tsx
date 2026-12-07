@@ -301,19 +301,22 @@ test("note-only watch card renders note content without raw condition grammar", 
 
 test("watch card without a trigger or note has no summary content", () => {
   vi.useFakeTimers();
+  const id = "watch_empty";
   render(
     <EntityRef
-      view={watchView("watch_empty", {
-        watch_id: "watch_empty",
+      view={watchView(id, {
+        watch_id: id,
         watching: true,
         source: "job_x",
       })}
-      id="watch_empty"
+      id={id}
     />,
   );
 
-  const card = focusCard().querySelector('[data-entity-kind="watch"]');
-  expect(card?.children).toHaveLength(2);
+  const card = focusCard();
+  expect(cardField(card, "id")?.textContent).toBe(id);
+  expect(card.querySelector('[data-entity-kind="watch"] > [class*="summary"]')).toBeNull();
+  expect(cardField(card, "note")).toBeNull();
 });
 
 test("wildcard watch card renders any event with the watch-list cadence wording", () => {

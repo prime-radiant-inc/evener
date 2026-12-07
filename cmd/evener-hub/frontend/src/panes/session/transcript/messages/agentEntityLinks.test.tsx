@@ -74,6 +74,7 @@ const thread: ThreadModel = {
 
 function entityViews({
   description = JOB_TITLE,
+  command = "npm run build",
   delegateName = DELEGATE_NAME,
   childId = "child",
 } = {}): ReadonlyMap<string, EntityView> {
@@ -88,7 +89,7 @@ function entityViews({
     background: false,
     hasOutput: true,
     description,
-    command: "npm run build",
+    command,
     startedAt: "2026-09-13T20:00:00Z",
     exitCode: 0,
     outputBytes: 12,
@@ -134,7 +135,15 @@ function entityViews({
 const entities = entityViews();
 const turn = { id: "turn", status: "completed" as const, items: [] };
 
-function watchEntities(): ReadonlyMap<string, EntityView> {
+function watchEntities(
+  result: Record<string, unknown> = {
+    watching: true,
+    source: "job_x",
+    condition: "output_match: ready",
+    deliveries: 2,
+    note: WATCH_NOTE,
+  },
+): ReadonlyMap<string, EntityView> {
   const watchItem: ItemModel = {
     id: "watch-item",
     turnId: "turn",
@@ -143,14 +152,7 @@ function watchEntities(): ReadonlyMap<string, EntityView> {
     toolName: "job_watch",
     argumentsJSON: `{"operation":"inspect","watch_id":"${WATCH}"}`,
     output: "",
-    raw: {
-      watch_id: WATCH,
-      watching: true,
-      source: "job_x",
-      condition: "output_match: ready",
-      deliveries: 2,
-      note: WATCH_NOTE,
-    },
+    raw: { watch_id: WATCH, ...result },
     status: "completed",
   };
   return buildEntityView({
@@ -260,14 +262,18 @@ afterEach(() => {
 
 test("a job in agent prose opens from its description and exposes its canonical ID on focus", () => {
   vi.useFakeTimers();
-  render(agentMessage(`Started ${JOB}.`));
+  const command = "printf 'step completed'\n".repeat(160);
+  render(agentMessage(`Started ${JOB}.`, entityViews({ command })));
 
   const link = screen.getByRole("link", { name: `${JOB_TITLE} job` });
   expect(link.getAttribute("href")).toBe(`job:${JOB}`);
   const bubble = screen.getByTestId("agent-bubble");
   expect(bubble.textContent).not.toContain(JOB);
   expect(bubble.querySelector("button")).toBeNull();
-  expect(focusTooltip(link).textContent).toContain(JOB);
+  const preview = focusTooltip(link).textContent ?? "";
+  expect(preview).toContain(JOB);
+  expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(JOB_TITLE));
+  expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(command));
   fireEvent.click(link);
   const transcriptPanes = workspaceStore.getState().panes.filter((pane) => pane.type === "transcript");
   expect(transcriptPanes).toMatchObject([{ type: "transcript", params: { ref: `job:${JOB}`, parentRef: thread.ref } }]);
@@ -343,10 +349,13 @@ test("user prose links bare IDs, preserves an explicit ID label, and leaves code
   expect([...container.querySelectorAll("code")].map((node) => node.textContent)).toEqual([JOB, JOB]);
 });
 
-test("an unresolved id in prose stays plain text with no button", () => {
-  const { container } = render(agentMessage(`Unknown ${DELEGATE}.`, new Map()));
+test.each([
+  [DELEGATE, new Map<string, EntityView>()],
+  [WATCH, watchEntities({ watching: false })],
+] as const)("an unresolved id in prose stays plain text with no button: %s", (id, views) => {
+  const { container } = render(agentMessage(`Unknown ${id}.`, views));
 
-  expect(container.textContent).toContain(DELEGATE);
+  expect(container.textContent).toContain(id);
   expect(entityLinks(container)).toHaveLength(0);
   expect(screen.queryByRole("button")).toBeNull();
 });
@@ -616,7 +625,12 @@ test("a session link opens its conversation beside", () => {
   );
 });
 
-test.each([false, true])("a watch link opens its source column's watches tab (authored=%s)", (authored) => {
+test.each([
+  [false, undefined],
+  [true, undefined],
+  [false, { watching: false, end_reason: "job_completed", note: WATCH_NOTE }],
+  [true, { watching: false }],
+] as const)("a watch link opens its source column's watches tab (authored=%s, result=%j)", (authored, result) => {
   vi.useFakeTimers();
   const sourcePaneId = "zoom";
   const childRef = "local:child";
@@ -633,7 +647,7 @@ test.each([false, true])("a watch link opens its source column's watches tab (au
     focusedPaneId: sourcePaneId,
   });
   const label = authored ? "FIXTURE_WATCH_LABEL" : WATCH_NOTE;
-  render(agentMessage(authored ? `[${label}](${WATCH})` : WATCH, watchEntities(), false, { sourcePaneId }));
+  render(agentMessage(authored ? `[${label}](${WATCH})` : WATCH, watchEntities(result), false, { sourcePaneId }));
   const link = screen.getByRole("link", { name: `${label} watch` });
   expect(link.getAttribute("href")).toBe(WATCH);
   expect(focusTooltip(link).querySelector('[data-entity-kind="watch"]')).not.toBeNull();

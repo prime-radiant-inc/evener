@@ -67,7 +67,9 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
   useEffect(() => {
     if (!visible) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismiss();
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      dismiss();
     };
     ownerDocument.addEventListener("keydown", onKey, true);
     return () => ownerDocument.removeEventListener("keydown", onKey, true);
