@@ -636,7 +636,7 @@ the scripted provider at the LLM boundary.
 | Sticky target mid-turn at fire time | `pending`, then `running` when the turn ends |
 | Sticky target resting on a question | `pending`, not a silent answer |
 | Turn instance replaced by `thread/clear` | The fire reads the new instance and starts |
-| Busy target until the slot leaves `grace` | `missed: target_busy`; `last_slot` advanced |
+| Busy target until the slot leaves `grace` | `missed: grace_expired`; `last_slot` advanced. `target_busy` is `run_now`'s refusal reason, never a missed-record reason (§8) |
 | Sticky target deleted, then a fire | One new session created; `target_recreated` recorded |
 | Sticky target archived | Turn delivered; the session is not unarchived |
 | Explicit ref to a missing session | `failed: target_missing`; doctor reports it |
