@@ -756,7 +756,8 @@ final class TranscriptTests: EvenerUITestCase {
         openLongConversation()
         let draft = "Keep this draft"
         type(draft, into: "dock.field")
-        tap("conversation.find")
+        // The software keyboard covers the native toolbar while editing.
+        waitFor("dock.field").typeKey("f", modifierFlags: .command)
         type("budget", into: "find.field")
         XCTAssertFalse(element("dock.field").exists)
         XCTAssertFalse(element("transcript.jumpToLatest").exists)
