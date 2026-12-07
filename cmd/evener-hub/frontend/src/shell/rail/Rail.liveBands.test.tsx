@@ -3,6 +3,7 @@ import type {
   NavigationManifest,
   NavigationProjectSummary,
   NavigationSessionSummary,
+  SessionActivity,
 } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
@@ -12,7 +13,7 @@ import type { ReactElement } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import "../../panes/session";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
-import { resetConnectionStoreForTests } from "../../stores/connection";
+import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { resetPrefsStoreForTests } from "../../stores/prefs";
 import { sessionReadProgress } from "../../stores/readProgress";
@@ -83,6 +84,10 @@ async function mountRail(
     sources?: NavigationManifest["sources"];
     project?: ProjectFixture;
     pinSection?: PinSectionFixture;
+    /** The hub's evener/activity/read answer for the refs its working rows
+     * ask about: absent means the hub answers with no entry for any ref it
+     * is asked about, the way a hub answers for a ref it no longer holds. */
+    activity?: SessionActivity[];
   },
   props: RailProps = {},
   // The phone renders the rail inside the Sessions drawer, itself a modal.
@@ -146,6 +151,10 @@ async function mountRail(
     return wireSnapshot(params, data, `"bands-${revision}"`, revision);
   });
   await client.connect();
+  // The rail's rows read the hub through the connection store, wired the
+  // way the shell and the repo's own test utilities wire a client into it.
+  connectionStore.getState().connect(client);
+  client.on("evener/activity/read", () => ({ sessions: initial.activity ?? [] }));
   await act(async () => initNavigation(client, capability()));
   const view = render(
     <ClientProvider client={client}>
@@ -310,6 +319,16 @@ test("every Live row keeps its status second line, naming its attention or work 
   // A row with nothing more to say still says its state word.
   expect(why("local:working")?.dataset.whyKind).toBe("state");
   expect(why("local:idle")?.dataset.whyKind).toBe("state");
+});
+
+test("a working row's second line names the intent the hub's activity read reports", async () => {
+  const intent = "Reading the board's row tests.";
+  await mountRail({
+    ...fleet(),
+    activity: [{ ref: "local:working", minutes: [0], runningSubagents: 0, latestIntent: intent }],
+  });
+  await waitFor(() => expect(whyFor("local:working").dataset.whyKind).toBe("intent"));
+  expect(whyText("local:working")).toBe(intent);
 });
 
 // The same Live rows at either width: a question with usable words, one whose
