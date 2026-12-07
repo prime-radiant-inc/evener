@@ -179,7 +179,15 @@ final class TranscriptTests: EvenerUITestCase {
         // Every kind of row is somewhere up the page.
         scrollBack(to: "transcript.agentReport")
         shot("transcript-card")
-        scrollBack(to: "transcript.row.thought", swipes: 48)
+        // A fast page fling can pass the single short thought between two viewports.
+        let transcript = waitFor("transcript")
+        for _ in 0..<48 {
+            if onScreen("transcript.row.thought") != nil { break }
+            let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.32))
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.70))
+            middle.press(forDuration: 0.04, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        XCTAssertNotNil(onScreen("transcript.row.thought"))
         shot("transcript-thought")
         scrollBack(to: "transcript.row.user")
         scrollBack(to: "transcript.step")
