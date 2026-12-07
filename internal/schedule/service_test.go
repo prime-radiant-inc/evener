@@ -863,6 +863,123 @@ created_at = "2026-12-07T00:00:00Z"
 	}
 }
 
+func TestSetEnabled_DisableConfirmsNoFurtherDispatch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("valid_file_disabled_during_inflight_pass_never_dispatches", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+
+		jobTOML := `
+enabled = true
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`
+		writeJobFile(t, dir, "00-slow-a", jobTOML, anchor)
+		writeJobFile(t, dir, "01-target-b", jobTOML, anchor)
+
+		enteredA := make(chan struct{})
+		releaseA := make(chan struct{})
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			if in.JobID == "00-slow-a" {
+				close(enteredA)
+				<-releaseA
+			}
+			return LaunchResult{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() {
+			tickDone <- loop.Tick(context.Background())
+		}()
+
+		<-enteredA
+		// Disable 01-target-b while 00-slow-a is blocked in CreateSession:
+		// SetEnabled(false) must return without blocking on 00-slow-a's spawn,
+		// and once confirmed, 01-target-b must NOT dispatch when the pass resumes.
+		if err := svc.SetEnabled(context.Background(), "01-target-b", false); err != nil {
+			close(releaseA)
+			t.Fatalf("SetEnabled(false) during in-flight pass: %v", err)
+		}
+
+		close(releaseA)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+
+		for _, c := range fake.createCalls {
+			if c.JobID == "01-target-b" {
+				t.Fatalf("01-target-b dispatched after SetEnabled(false) confirmed")
+			}
+		}
+		jsB := loadJobState(t, store, "01-target-b")
+		if jsB.PausedBy != PausedByUser || jsB.ActiveRun != nil {
+			t.Fatalf("01-target-b state = %+v, want paused_by=%q and nil active_run", jsB, PausedByUser)
+		}
+	})
+
+	t.Run("broken_file_can_be_disabled_without_masking_parse_error", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot1.Add(time.Second))
+
+		validTOML := `
+enabled = true
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+created_at = "2026-12-07T07:00:00Z"
+`
+		writeJobFile(t, dir, "broken-disable", validTOML, anchor)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("initial tick: %v", err)
+		}
+		js := loadJobState(t, store, "broken-disable")
+		fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: StatusSucceeded})
+		fake.setNow(slot1.Add(30 * time.Second))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("settle tick: %v", err)
+		}
+
+		// Hand-break the cron line (leaving enabled = true), then disable via Service.
+		brokenTOML := strings.Replace(validTOML, `cron = "0 * * * *"`, `cron = "99 * * * *"`, 1)
+		writeJobFile(t, dir, "broken-disable", brokenTOML, anchor)
+
+		if err := svc.SetEnabled(context.Background(), "broken-disable", false); err != nil {
+			t.Fatalf("SetEnabled(false) on broken file: %v", err)
+		}
+
+		// LoadDir still surfaces the cron validation error AND reports RootEnabled=false.
+		_, errs := LoadDir(dir)
+		if len(errs) != 1 || errs[0].Err == nil || errs[0].RootEnabled == nil || *errs[0].RootEnabled {
+			t.Fatalf("LoadDir errs = %+v, want 1 error with RootEnabled=*false", errs)
+		}
+
+		// Next slot must not dispatch.
+		fake.setNow(slot2.Add(time.Second))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("post-disable tick: %v", err)
+		}
+		if len(fake.startCalls) != 0 {
+			t.Fatalf("StartTurn calls after disabling broken file = %+v, want 0", fake.startCalls)
+		}
+	})
+}
+
 func TestList_IncludesNextThreeOccurrences(t *testing.T) {
 	t.Parallel()
 

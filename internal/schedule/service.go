@@ -239,6 +239,26 @@ func (s *Service) upsertLocked(existing *Definition, in JobInput, now time.Time)
 	}
 	hash, _, _ := fileHashAndMtime(path)
 
+	if s.loop != nil && in.Enabled != nil {
+		var err error
+		if *in.Enabled {
+			err = s.loop.confirmEnabled(def.ID, hash, def.KeepRuns, !existing.Enabled, now)
+		} else {
+			err = s.loop.confirmDisabled(def.ID, hash, def.KeepRuns)
+		}
+		if err != nil {
+			return CreateResult{}, err
+		}
+		js, err := s.loop.loadJobState(def.ID)
+		if err != nil {
+			return CreateResult{}, err
+		}
+		return CreateResult{
+			Job:     s.buildView(def, js, now),
+			Outcome: CreateOutcomeUpdated,
+		}, nil
+	}
+
 	js, err := s.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
 		switch {
 		case in.Enabled == nil:
@@ -332,6 +352,13 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 	}
 	hash, _, _ := fileHashAndMtime(path)
 
+	if s.loop != nil {
+		if def.Enabled {
+			return s.loop.confirmEnabled(id, hash, def.KeepRuns, wasDisabled, now)
+		}
+		return s.loop.confirmDisabled(id, hash, def.KeepRuns)
+	}
+
 	_, err = s.mutateJob(id, def.KeepRuns, func(cur *JobState) bool {
 		if def.Enabled {
 			if cur.PausedBy != "" || wasDisabled {
@@ -413,12 +440,14 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 	defer s.writeMu.Unlock()
 
 	path := s.jobPath(id)
-	prevDef, err := LoadDefinition(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+	prevDef, loadErr := LoadDefinition(path)
+	if loadErr != nil {
+		if errors.Is(loadErr, os.ErrNotExist) {
 			return fmt.Errorf("%w: %s", ErrNotFound, id)
 		}
-		return err
+		if enabled {
+			return loadErr
+		}
 	}
 	if err := s.requireWritableState(); err != nil {
 		return err
@@ -430,7 +459,19 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 	hash, _, _ := fileHashAndMtime(path)
 	now := s.now().Truncate(time.Second)
 
-	_, err = s.mutateJob(id, prevDef.KeepRuns, func(cur *JobState) bool {
+	keepRuns := prevDef.KeepRuns
+	if loadErr != nil {
+		keepRuns = 0
+	}
+
+	if s.loop != nil {
+		if enabled {
+			return s.loop.confirmEnabled(id, hash, keepRuns, !prevDef.Enabled, now)
+		}
+		return s.loop.confirmDisabled(id, hash, keepRuns)
+	}
+
+	_, err := s.mutateJob(id, keepRuns, func(cur *JobState) bool {
 		if enabled {
 			if cur.PausedBy != "" || !prevDef.Enabled {
 				clearPauseAndRebase(cur, now)

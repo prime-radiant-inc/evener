@@ -2734,3 +2734,264 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("after Cancel: active=%+v runs=%+v, want cancelled", js.ActiveRun, js.Runs)
 	}
 }
+
+func TestTick_BrokenFileWithRootEnabledFalseStopsDispatch(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	validTOML := `
+enabled = true
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+created_at = "2026-12-07T07:00:00Z"
+`
+	writeJobFile(t, dir, "broken-cron", validTOML, anchor)
+	writeJobFile(t, dir, "broken-syntax", validTOML, anchor)
+
+	fake := newFakeAdapter(slot1.Add(time.Second))
+	loop := NewLoop(dir, store, fake)
+
+	// Fire slot 1 while valid so loop caches both jobs as enabled.
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	jsCron := loadJobState(t, store, "broken-cron")
+	jsSyntax := loadJobState(t, store, "broken-syntax")
+	fake.setTurn(jsCron.TargetSession, jsCron.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	// Keep broken-syntax still running to confirm running runs still settle while disabled.
+
+	// Hand-break both files while setting root enabled = false.
+	writeJobFile(t, dir, "broken-cron", strings.ReplaceAll(strings.Replace(validTOML, `cron = "0 * * * *"`, `cron = "99 * * * *"`, 1), "enabled = true", "enabled = false"), anchor)
+	writeJobFile(t, dir, "broken-syntax", "cron = [unterminated\nenabled = false\n", anchor)
+
+	// Doctor/LoadDir still surfaces parse/validation errors for both files.
+	defs, errs := LoadDir(dir)
+	if len(defs) != 0 || len(errs) != 2 {
+		t.Fatalf("LoadDir = (%d defs, %d errs), want 0 defs and 2 errs", len(defs), len(errs))
+	}
+
+	// Tick settles broken-cron and broken-syntax's running turn, then slot 2
+	// arrives: neither disabled broken job may dispatch.
+	fake.setTurn(jsSyntax.TargetSession, jsSyntax.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.setNow(slot2.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls after broken+disabled edit = %+v, want 0", fake.startCalls)
+	}
+	for _, id := range []string{"broken-cron", "broken-syntax"} {
+		js := loadJobState(t, store, id)
+		if js.ActiveRun != nil {
+			t.Errorf("%s active_run = %+v, want nil (settled and not re-dispatched)", id, js.ActiveRun)
+		}
+		if js.PausedBy != PausedByUser {
+			t.Errorf("%s paused_by = %q, want %q", id, js.PausedBy, PausedByUser)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
+			t.Errorf("%s runs = %+v, want 1 settled succeeded run", id, js.Runs)
+		}
+	}
+}
+
+func TestTick_MidRunTargetEditDoesNotRerouteLiveRun(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	origRef := "mac-studio:orig-session"
+	editedRef := "local:new-session"
+
+	origTOML := `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "` + origRef + `"
+prompt = "pinned-work"
+max_run = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`
+	writeJobFile(t, dir, "reroute-guard", origTOML, anchor)
+
+	fake := newFakeAdapter(slot1.Add(time.Second))
+	fake.addTarget(origRef, "inst-orig", false)
+	fake.addTarget(editedRef, "inst-new", false)
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("fire 1 tick: %v", err)
+	}
+	js := loadJobState(t, store, "reroute-guard")
+	if js.ActiveRun == nil || js.ActiveRun.Ref != origRef {
+		t.Fatalf("active_run = %+v, want Ref=%q", js.ActiveRun, origRef)
+	}
+	origTurnID := js.ActiveRun.TurnID
+
+	// Edit the target ref mid-run from remote explicit ref to local explicit ref.
+	writeJobFile(t, dir, "reroute-guard", strings.Replace(origTOML, origRef, editedRef, 1), anchor)
+
+	// 1. Tick poll must keep polling origRef, never editedRef.
+	fake.advance(30 * time.Second)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("poll tick after edit: %v", err)
+	}
+	if len(fake.pollCalls) != 1 || fake.pollCalls[0].ref != origRef {
+		t.Fatalf("Tick pollCalls = %+v, want ref=%q", fake.pollCalls, origRef)
+	}
+
+	// 2. Reconcile on a fresh loop must also poll origRef.
+	freshLoop := NewLoop(dir, NewStore(filepath.Join(dir, "state.json")), fake)
+	if err := freshLoop.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile after edit: %v", err)
+	}
+	if len(fake.pollCalls) != 2 || fake.pollCalls[1].ref != origRef {
+		t.Fatalf("Reconcile pollCalls = %+v, want ref=%q", fake.pollCalls, origRef)
+	}
+
+	// 3. Complete run on origRef -> settles; next fire (slot 2) uses editedRef.
+	fake.setTurn(origRef, origTurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.setNow(slot2.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("settle + fire 2 tick: %v", err)
+	}
+	if len(fake.startCalls) != 2 || fake.startCalls[1].Ref != editedRef {
+		t.Fatalf("startCalls = %+v, want 2nd fire on %q", fake.startCalls, editedRef)
+	}
+	js = loadJobState(t, store, "reroute-guard")
+	if js.ActiveRun == nil || js.ActiveRun.Ref != editedRef {
+		t.Fatalf("slot 2 active_run = %+v, want Ref=%q", js.ActiveRun, editedRef)
+	}
+
+	// 4. Edit target BACK to origRef while slot 2 is running on editedRef;
+	// Cancel must interrupt editedRef (the run's recorded ref), not origRef.
+	writeJobFile(t, dir, "reroute-guard", origTOML, anchor)
+	fake.advance(10 * time.Second)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("reload tick before cancel: %v", err)
+	}
+	if err := loop.Cancel(context.Background(), "reroute-guard"); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != editedRef {
+		t.Fatalf("Cancel interruptCalls = %+v, want ref=%q", fake.interruptCalls, editedRef)
+	}
+
+	// 5. Fire slot 3 on origRef, edit target mid-run to editedRef, advance past
+	// max_run -> max_run Interrupt must target origRef (the run's recorded ref).
+	slot3 := slot2.Add(time.Hour)
+	fake.setNow(slot3.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("fire 3 tick: %v", err)
+	}
+	writeJobFile(t, dir, "reroute-guard", strings.Replace(origTOML, origRef, editedRef, 1), anchor)
+	fake.advance(10 * time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("max_run tick after edit: %v", err)
+	}
+	if len(fake.interruptCalls) != 2 || fake.interruptCalls[1].ref != origRef {
+		t.Fatalf("max_run interruptCalls = %+v, want 2nd interrupt on %q", fake.interruptCalls, origRef)
+	}
+}
+
+func TestTick_DisableStopsPendingRetryAndExpiresToMissed(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	body := `
+enabled = true
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:target-pend"
+prompt = "do-not-retry-disabled"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`
+	writeJobFile(t, dir, "pend-disable", body, anchor)
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	fake.addTarget("local:target-pend", "inst-1", true) // busy on slot 1
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	js := loadJobState(t, store, "pend-disable")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending {
+		t.Fatalf("after tick 1 active_run = %+v, want pending", js.ActiveRun)
+	}
+
+	// Disable the job while pending AND free the target.
+	writeJobFile(t, dir, "pend-disable", strings.Replace(body, "enabled = true", "enabled = false", 1), anchor)
+	fake.setBusy("local:target-pend", false)
+
+	// Tick within grace: pause applies before retry, so StartTurn must NOT fire.
+	fake.setNow(slot.Add(2 * time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick while disabled within grace: %v", err)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls while disabled = %d, want 0", len(fake.startCalls))
+	}
+	js = loadJobState(t, store, "pend-disable")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending {
+		t.Fatalf("within grace active_run = %+v, want pending", js.ActiveRun)
+	}
+
+	// Reconcile while disabled must also never retry a pending scheduled run.
+	reconcileLoop := NewLoop(dir, NewStore(filepath.Join(dir, "state.json")), fake)
+	if err := reconcileLoop.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile while disabled: %v", err)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("Reconcile started turn on disabled pending run: %+v", fake.startCalls)
+	}
+
+	// Advance past grace: pending run expires to missed: grace_expired with zero dispatches.
+	fake.setNow(slot.Add(10*time.Minute + time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick past grace: %v", err)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls after grace expiry = %d, want 0", len(fake.startCalls))
+	}
+	js = loadJobState(t, store, "pend-disable")
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+		t.Fatalf("after grace expiry: active=%+v runs=%+v, want 1 missed (grace_expired)", js.ActiveRun, js.Runs)
+	}
+
+	// Manual RunNow on the disabled job still works, and Tick still settles the
+	// running manual turn while the job stays disabled.
+	def, err := LoadDefinition(filepath.Join(dir, "pend-disable.toml"))
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+	manualRun, err := loop.RunNow(context.Background(), def)
+	if err != nil {
+		t.Fatalf("RunNow on disabled job: %v", err)
+	}
+	fake.setTurn("local:target-pend", manualRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.advance(30 * time.Second)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("settle running manual run while disabled: %v", err)
+	}
+	js = loadJobState(t, store, "pend-disable")
+	if js.ActiveRun != nil || len(js.Runs) != 2 || js.Runs[0].Status != StatusSucceeded || !js.Runs[0].Manual {
+		t.Fatalf("after settling manual run: active=%+v runs=%+v, want manual succeeded", js.ActiveRun, js.Runs)
+	}
+}

@@ -80,6 +80,7 @@ type Run struct {
 	Reason          string
 	SessionID       string
 	InstanceID      string
+	Ref             string
 	TurnID          string
 	Attempt         int
 	TargetRecreated bool
@@ -110,6 +111,7 @@ type runJSON struct {
 	Reason          string `json:"reason"`
 	SessionID       string `json:"session_id"`
 	InstanceID      string `json:"instance_id"`
+	Ref             string `json:"ref,omitempty"`
 	TurnID          string `json:"turn_id"`
 	Attempt         int    `json:"attempt"`
 	TargetRecreated bool   `json:"target_recreated"`
@@ -189,6 +191,7 @@ func (r Run) MarshalJSON() ([]byte, error) {
 		Reason:          r.Reason,
 		SessionID:       r.SessionID,
 		InstanceID:      r.InstanceID,
+		Ref:             r.Ref,
 		TurnID:          r.TurnID,
 		Attempt:         r.Attempt,
 		TargetRecreated: r.TargetRecreated,
@@ -230,6 +233,7 @@ func (r *Run) UnmarshalJSON(data []byte) error {
 		Reason:          raw.Reason,
 		SessionID:       raw.SessionID,
 		InstanceID:      raw.InstanceID,
+		Ref:             raw.Ref,
 		TurnID:          raw.TurnID,
 		Attempt:         raw.Attempt,
 		TargetRecreated: raw.TargetRecreated,

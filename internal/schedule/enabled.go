@@ -37,7 +37,32 @@ func SetEnabledFile(path string, enabled bool) error {
 	return nil
 }
 
-func patchEnabledTOML(src []byte, enabled bool) ([]byte, bool, error) {
+// ReadRootEnabled lexically reads an explicit root-level `enabled` boolean
+// from the TOML file at path without parsing the whole file. It returns nil
+// when the file cannot be read or contains no valid root boolean `enabled` key,
+// and tolerates syntax errors on unrelated root lines so a broken file with
+// `enabled = false` still disables its job.
+func ReadRootEnabled(path string) *bool {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	match, err := findRootEnabled(src, true)
+	if err != nil || !match.found {
+		return nil
+	}
+	v := match.value
+	return &v
+}
+
+type rootEnabledMatch struct {
+	found            bool
+	valStart, valEnd int
+	value            bool
+	firstTableOffset int
+}
+
+func findRootEnabled(src []byte, tolerant bool) (rootEnabledMatch, error) {
 	i := 0
 	if bytes.HasPrefix(src, []byte{0xEF, 0xBB, 0xBF}) {
 		i = 3
@@ -65,38 +90,74 @@ func patchEnabledTOML(src []byte, enabled bool) ([]byte, bool, error) {
 
 		key, isDotted, next, err := scanTOMLKey(src, i)
 		if err != nil {
-			return nil, false, err
+			if tolerant {
+				i = skipNewline(src, skipToEOL(src, lineStart))
+				continue
+			}
+			return rootEnabledMatch{}, err
 		}
 		pos := skipHorizWS(src, next)
 		if pos >= len(src) || src[pos] != '=' {
-			return nil, false, errors.New("expected '=' after key")
+			if tolerant {
+				i = skipNewline(src, skipToEOL(src, lineStart))
+				continue
+			}
+			return rootEnabledMatch{}, errors.New("expected '=' after key")
 		}
 		valStart := skipHorizWS(src, pos+1)
 		valEnd, err := scanTOMLValue(src, valStart)
 		if err != nil {
-			return nil, false, err
+			if tolerant {
+				i = skipNewline(src, skipToEOL(src, lineStart))
+				continue
+			}
+			return rootEnabledMatch{}, err
 		}
 
 		if !isDotted && key == "enabled" {
+			trail := skipHorizWS(src, valEnd)
+			cleanTrail := trail >= len(src) || src[trail] == '\r' || src[trail] == '\n' || src[trail] == '#'
 			cur := string(src[valStart:valEnd])
-			if cur != "true" && cur != "false" {
-				return nil, false, fmt.Errorf("root enabled value %q is not a boolean", cur)
+			if cleanTrail && (cur == "true" || cur == "false") {
+				return rootEnabledMatch{
+					found:            true,
+					valStart:         valStart,
+					valEnd:           valEnd,
+					value:            cur == "true",
+					firstTableOffset: -1,
+				}, nil
 			}
-			want := "false"
-			if enabled {
-				want = "true"
+			if !tolerant {
+				return rootEnabledMatch{}, fmt.Errorf("root enabled value %q is not a boolean", cur)
 			}
-			if cur == want {
-				return src, false, nil
-			}
-			out := make([]byte, 0, len(src)-len(cur)+len(want))
-			out = append(out, src[:valStart]...)
-			out = append(out, want...)
-			out = append(out, src[valEnd:]...)
-			return out, true, nil
 		}
 
 		i = skipNewline(src, skipToEOL(src, valEnd))
+	}
+
+	return rootEnabledMatch{firstTableOffset: firstTableOffset}, nil
+}
+
+func patchEnabledTOML(src []byte, enabled bool) ([]byte, bool, error) {
+	// Disabling tolerates syntax errors on unrelated root lines so a broken
+	// file can still be disabled without altering the user's broken edit.
+	match, err := findRootEnabled(src, !enabled)
+	if err != nil {
+		return nil, false, err
+	}
+	if match.found {
+		if match.value == enabled {
+			return src, false, nil
+		}
+		want := "false"
+		if enabled {
+			want = "true"
+		}
+		out := make([]byte, 0, len(src)-(match.valEnd-match.valStart)+len(want))
+		out = append(out, src[:match.valStart]...)
+		out = append(out, want...)
+		out = append(out, src[match.valEnd:]...)
+		return out, true, nil
 	}
 
 	// No root `enabled` key exists. Omitting `enabled` already defaults to true.
@@ -110,6 +171,7 @@ func patchEnabledTOML(src []byte, enabled bool) ([]byte, bool, error) {
 	}
 	insertion := "enabled = false" + eol
 
+	firstTableOffset := match.firstTableOffset
 	if firstTableOffset >= 0 {
 		prefix := ""
 		if firstTableOffset > 0 && src[firstTableOffset-1] != '\n' {
