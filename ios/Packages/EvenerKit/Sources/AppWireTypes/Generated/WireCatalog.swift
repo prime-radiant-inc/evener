@@ -517,7 +517,7 @@ extension WireMethod where Params == ScheduleSetEnabledParams, Result == EmptyRe
 }
 
 extension WireMethod where Params == ScheduleRunNowParams, Result == ScheduleRunNowResponse {
-    /// Starts one manual run for a scheduled job without modifying last_slot; refuses with target_busy while a run is live or the target is busy.
+    /// Starts one manual run for a scheduled job without modifying last_slot; refuses with active_run while a run is live or target_busy when the target is busy.
     public static var evenerHubScheduleRunNow: WireMethod<ScheduleRunNowParams, ScheduleRunNowResponse> { WireMethod<ScheduleRunNowParams, ScheduleRunNowResponse>("evener/hub/schedule/run_now") }
 }
 

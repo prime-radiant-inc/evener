@@ -249,7 +249,7 @@ var Methods = []MethodSpec{
 	{MethodEvenerHubScheduleList, EmptyParams{}, ScheduleListResponse{}, ScopeHub, "Lists scheduled jobs on this hub with definitions, derived next occurrences, runtime summaries, schedules directory, and load warnings."},
 	{MethodEvenerHubScheduleRuns, ScheduleRunsParams{}, ScheduleRunsResponse{}, ScopeHub, "Pages one scheduled job's terminal run records, newest first."},
 	{MethodEvenerHubScheduleSetEnabled, ScheduleSetEnabledParams{}, EmptyResponse{}, ScopeHub, "Patches only the root enabled key in one scheduled job's TOML definition, clearing a streak pause when enabling and confirming Disable only once the job can no longer dispatch."},
-	{MethodEvenerHubScheduleRunNow, ScheduleRunNowParams{}, ScheduleRunNowResponse{}, ScopeHub, "Starts one manual run for a scheduled job without modifying last_slot; refuses with target_busy while a run is live or the target is busy."},
+	{MethodEvenerHubScheduleRunNow, ScheduleRunNowParams{}, ScheduleRunNowResponse{}, ScopeHub, "Starts one manual run for a scheduled job without modifying last_slot; refuses with active_run while a run is live or target_busy when the target is busy."},
 	{MethodEvenerHubScheduleDelete, ScheduleDeleteParams{}, EmptyResponse{}, ScopeHub, "Removes a scheduled job's TOML definition file and cancels any live run."},
 	{MethodEvenerAuthStatus, AuthStatusParams{}, AuthStatusResponse{}, ScopeHub, "Reports auth/credential status for a provider."},
 	{MethodEvenerAuthTest, AuthTestParams{}, AuthTestResponse{}, ScopeHub, "Tests the effective credentials for one configured provider instance without starting a session."},
