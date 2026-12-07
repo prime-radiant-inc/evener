@@ -4192,3 +4192,59 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestTickAndRunNow_StartTurnLaunchRefusalFailsImmediately(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	path := writeJobFile(t, dir, "start-refuse", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-start-refuse"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	def, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	fake.addTarget("local:sess-start-refuse", "inst-sr", false)
+	refuseErr := fmt.Errorf("%w: expired credentials", ErrLaunchRejected)
+	fake.onStart = func(TurnInput) (TurnResult, error, bool) {
+		return TurnResult{}, refuseErr, true
+	}
+
+	loop := NewLoop(dir, store, fake)
+
+	// Part (b): scheduled Tick fails immediately with error text and FailStreak=1.
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	js := loadJobState(t, store, "start-refuse")
+	if js.ActiveRun != nil {
+		t.Fatalf("ActiveRun after StartTurn ErrLaunchRejected = %+v, want nil", js.ActiveRun)
+	}
+	if js.FailStreak != 1 {
+		t.Fatalf("FailStreak = %d, want 1", js.FailStreak)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusFailed || !strings.Contains(js.Runs[0].Error, "expired credentials") {
+		t.Fatalf("Runs = %+v, want 1 failed run with error text", js.Runs)
+	}
+
+	// Part (c): RunNow clears active immediately without calling LookupTurn.
+	lookupsBefore := len(fake.lookupTurnCalls)
+	if _, err := loop.RunNow(context.Background(), def); !errors.Is(err, ErrLaunchRejected) {
+		t.Fatalf("RunNow err = %v, want ErrLaunchRejected", err)
+	}
+	if len(fake.lookupTurnCalls) != lookupsBefore {
+		t.Fatalf("RunNow called LookupTurn on definitive ErrLaunchRejected (%d -> %d)", lookupsBefore, len(fake.lookupTurnCalls))
+	}
+	if js := loadJobState(t, store, "start-refuse"); js.ActiveRun != nil {
+		t.Fatalf("ActiveRun after RunNow ErrLaunchRejected = %+v, want nil", js.ActiveRun)
+	}
+}

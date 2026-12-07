@@ -2316,3 +2316,44 @@ created_at = "2026-12-07T08:58:00Z"
 		t.Fatalf("job state on parked steer = %+v, want active_run status=pending", js)
 	}
 }
+
+func TestScheduleAdapter_ClassifyStartTurnLaunchRefusals(t *testing.T) {
+	cfg := hubcore.WebConfig{}
+	const ref = "local:sess-start-refuse"
+
+	launchRefusals := []struct {
+		name string
+		err  error
+	}{
+		{"hub_launch_error", appwire.HubLaunchError("expired credentials")},
+		{"provider_unavailable", appwire.WireError{Code: appwire.CodeUnavailable, Message: "provider unavailable", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorProviderUnavailable}}},
+		{"invalid_params", appwire.InvalidParams("invalid input")},
+		{"invalid_request", appwire.WireError{Code: appwire.CodeInvalidRequest, Message: "invalid request"}},
+		{"not_accepted_non_conflict", appwire.InternalError("refused").NotAccepted("mut-refused")},
+	}
+	for _, tc := range launchRefusals {
+		if got := classifyScheduleStartTurnError(cfg, ref, tc.err); !errors.Is(got, schedule.ErrLaunchRejected) {
+			t.Errorf("%s: classifyScheduleStartTurnError = %v, want ErrLaunchRejected", tc.name, got)
+		}
+	}
+
+	// Conflict mappings remain unchanged.
+	if got := classifyScheduleStartTurnError(cfg, ref, appwire.Conflict("turn is already active")); !errors.Is(got, schedule.ErrTargetBusy) {
+		t.Errorf("active turn conflict = %v, want ErrTargetBusy", got)
+	}
+	if got := classifyScheduleStartTurnError(cfg, ref, appwire.Conflict("payload hash mismatch")); !errors.Is(got, schedule.ErrMutationRejected) {
+		t.Errorf("payload conflict = %v, want ErrMutationRejected", got)
+	}
+
+	// Transient unavailable errors must NOT fail fast as ErrLaunchRejected.
+	transients := []error{
+		appwire.SessionUnavailable("local daemon unavailable: eof"),
+		appwire.Unavailable("peer disconnected"),
+		appwire.LifecycleUnavailable("preparing"),
+	}
+	for _, err := range transients {
+		if got := classifyScheduleStartTurnError(cfg, ref, err); errors.Is(got, schedule.ErrLaunchRejected) {
+			t.Errorf("transient %v mapped to ErrLaunchRejected, want unclassified", err)
+		}
+	}
+}

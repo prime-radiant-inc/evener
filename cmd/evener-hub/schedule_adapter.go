@@ -644,10 +644,14 @@ func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error
 		return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
 	}
 	if hasData && (data.Cause == appwire.JournaledRejectionCause || data.MutationOutcome == appwire.MutationOutcomeNotAccepted) {
-		return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
+		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	}
 	if hasWire && (wire.Code == appwire.CodeInvalidParams || wire.Code == appwire.CodeInvalidRequest) {
-		return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
+		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
+	}
+	if hasWire && wire.Code == appwire.CodeUnavailable && data.MutationOutcome == "" &&
+		(data.EvenerErrorInfo == appwire.ErrorHubLaunch || data.EvenerErrorInfo == appwire.ErrorProviderUnavailable) {
+		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	}
 	return err
 }

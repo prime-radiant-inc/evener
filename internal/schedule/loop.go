@@ -384,7 +384,7 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 	})
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrTargetBusy), errors.Is(err, ErrMutationRejected):
+		case errors.Is(err, ErrTargetBusy), errors.Is(err, ErrMutationRejected), errors.Is(err, ErrLaunchRejected):
 			clearActive()
 			return Run{}, err
 		case errors.Is(err, ErrTargetMissing):
@@ -1011,6 +1011,9 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 	}
 
 	switch {
+	case errors.Is(startErr, ErrLaunchRejected):
+		updated, err := l.recordTerminalRun(ctx, job, run, StatusFailed, "", startErr.Error(), now)
+		return updated, false, err
 	case errors.Is(startErr, ErrTargetBusy):
 		if now.Sub(run.Slot) > job.def.Grace {
 			updated, err := l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
