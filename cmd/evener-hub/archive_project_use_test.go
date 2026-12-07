@@ -318,7 +318,7 @@ func TestSnapshotWakeUnarchivesProjectUsedByANewSession(t *testing.T) {
 	t.Cleanup(func() { hubNavigationInputs = old })
 	var derived map[hubcore.ArchiveKey]bool
 	oldDerive := hubDeriveNavigationAttention
-	hubDeriveNavigationAttention = func(_ []schema.SessionMeta, _ []hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool) (map[string]appwire.AttentionEntry, appwire.AttentionSummary) {
+	hubDeriveNavigationAttention = func(_ *hubcore.RootIndex, _ func(string) (schema.SessionMeta, bool), _ []hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool) (map[string]appwire.AttentionEntry, appwire.AttentionSummary) {
 		derived = decisions
 		return nil, appwire.AttentionSummary{}
 	}

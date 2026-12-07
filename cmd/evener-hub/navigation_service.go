@@ -1854,7 +1854,12 @@ func (s webNavigationSource) Capture(ctx context.Context, generation string, now
 	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, decisions, snapshot.projects)
 	stats.Tree = time.Since(phaseStart)
 	stats.countNavigationSessions(snapshot.metas, snapshot.live, tree)
-	_, attention := hubDeriveNavigationAttention(snapshot.metas, snapshot.live, decisions)
+	// The adapter keeps the tree and inputs seams for fixture injection;
+	// its one attention derive is the single-call shape, so it stays a direct
+	// DeriveAttention call — that keeps the single-derive API in production
+	// use. The derive seam belongs to the wake, whose fixture-injected derive
+	// passes the shared sources pair.
+	_, attention := hubcore.DeriveAttention(snapshot.metas, snapshot.live, decisions)
 	favorites, err := s.web.favoriteDecisions()
 	if err != nil {
 		return navigationSourceSnapshot{}, err

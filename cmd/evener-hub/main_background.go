@@ -66,10 +66,13 @@ func runHubAttention(ctx context.Context, web *WebServer, archive *hubcore.Archi
 	// The derive must read the decisions the reconcile left behind.
 	unarchiveProjectsUsedSinceNewSessions(archive, snapshot)
 	decisions, _ := archive.Decisions()
-	m, sum := hubDeriveNavigationAttention(snapshot.metas, snapshot.live, decisions)
+	// One sources pair serves both derives; it is the expensive half of a
+	// derive, and this wake runs two.
+	roots, meta := hubcore.NewAttentionSources(snapshot.metas)
+	m, sum := hubDeriveNavigationAttention(roots, meta, snapshot.live, decisions)
 	// Archiving clears human attention, not the Manager's live population.
 	// Reuse top-level eligibility without an archive suppression decision.
-	roster, _ := hubcore.DeriveAttention(snapshot.metas, snapshot.live, nil)
+	roster, _ := hubcore.DeriveAttentionFromRoots(roots, meta, snapshot.live, nil)
 	web.navigation.roster.Publish(roster, rosterIdentities(snapshot))
 	w.Tick(m, sum)
 }
