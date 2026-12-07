@@ -1312,11 +1312,13 @@ transcript link parser also accepts raw scheme-less `job_`, `dlg_`, and
 quiet-yield notices, an entity link has a leading kind glyph and underlined
 words. It shows the writer's Markdown label, then the entity's known title if
 the label is empty, then a short typed handle such as `job U89VhR6qIWFO`.
+A watch uses the same note for its title and its preview, including in saved transcripts.
 Screen readers announce the words and entity kind. Hover, focus, or long-press
 to see the full ID above the details. Escape closes the card, keeps focus on
 the link, and leaves Overview open. A bare ID becomes a link only when its
-owner and destination are unambiguous; a failed watch lookup leaves the ID
-literal. Find matches the original bare ID, even when the link displays a title.
+owner and destination are unambiguous; a failed watch lookup or a clear that
+only echoes an unknown ID leaves it literal. Find matches the original bare ID,
+even when the link displays a title.
 Searching for all or part of the ID highlights the link; a phrase that spans
 the ID also highlights the matching words around it. Find can also highlight
 a phrase across an empty Markdown link; its generated label adds no search terms.

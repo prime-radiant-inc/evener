@@ -236,9 +236,17 @@ function watchConditionContent(condition: string | undefined, note: string | und
   const { timer, bits } = watchTriggerPhrases(parsed);
   const clauses = timer ? [timer, ...bits] : bits;
   return {
+    // Watch records from before 2026-09-09 can carry the note only inside the condition.
     note: note ?? parsed.note,
     summary: clauses.length > 0 ? clauses.join(" · ") : undefined,
   };
+}
+
+function entityTitle(view: EntityView | undefined): string | undefined {
+  if (view?.kind === "job") return statedIntentOf(view.row.job)?.trim();
+  if (view?.kind === "delegate") return view.name?.trim();
+  if (view?.kind === "watch") return watchConditionContent(view.watch.condition, view.watch.note).note?.trim();
+  return undefined;
 }
 
 function WatchCard({ view }: { view: Extract<EntityView, { kind: "watch" }> }) {
@@ -391,8 +399,8 @@ export function EntityLink({
             event.stopPropagation();
           }}
         >
-          <EntityLinkLabel id={labelId} target={target} view={resolved} scopeRef={scopeRef}>
-            {children}
+          <EntityLinkLabel id={labelId} target={target} scopeRef={scopeRef}>
+            {children || entityTitle(resolved)}
           </EntityLinkLabel>
         </a>
       )}

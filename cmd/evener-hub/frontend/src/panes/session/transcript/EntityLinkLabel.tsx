@@ -1,4 +1,4 @@
-import { type EntityLinkTarget, type EntityView, statedIntentOf } from "@evener/appwire-client";
+import type { EntityLinkTarget } from "@evener/appwire-client";
 import type { ReactNode } from "react";
 import { WatchGlyph } from "../../../shell/rail/railIcons";
 import { useNavigationStore } from "../../../stores/navigation/store";
@@ -38,13 +38,11 @@ function SessionTitle({ sessionRef, children }: { sessionRef: string; children: 
 export function EntityLinkLabel({
   id,
   target,
-  view,
   scopeRef,
   children,
 }: {
   id: string;
   target: EntityLinkTarget;
-  view?: EntityView;
   scopeRef: string;
   children?: ReactNode;
 }) {
@@ -77,14 +75,5 @@ export function EntityLinkLabel({
       </TaskTitle>
     );
   if (target.kind === "session") return <SessionTitle sessionRef={target.ref}>{words}</SessionTitle>;
-  switch (view?.kind) {
-    case "job":
-      return words(statedIntentOf(view.row.job)?.trim());
-    case "delegate":
-      return words(view.name?.trim());
-    case "watch":
-      return words(view.watch.note?.trim());
-    default:
-      return words();
-  }
+  return words();
 }

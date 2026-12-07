@@ -709,6 +709,21 @@ test.each([
   expect(workspaceStore.getState().focusedPaneId).toBe(sourcePaneId);
 });
 
+test.each([
+  { labelSource: "structured note", note: `${WATCH_NOTE}; events: [*]`, authored: undefined },
+  { labelSource: "condition-only note", note: undefined, authored: undefined },
+  { labelSource: "authored text", note: undefined, authored: "FIXTURE_AUTHORED_LABEL" },
+])("watch link and preview use the available note with $labelSource", ({ note, authored }) => {
+  vi.useFakeTimers();
+  const condition = `output_match: ready; note: ${note ?? WATCH_NOTE}`;
+  const views = watchEntities({ watching: true, source: JOB, condition, ...(note ? { note } : {}) });
+  render(agentMessage(authored ? `[${authored}](${WATCH})` : WATCH, views));
+  const link = screen.getByRole("link");
+
+  expect(focusTooltip(link).querySelector('[data-field="note"]')?.textContent).toBe(note ?? WATCH_NOTE);
+  expect(link.textContent).toBe(authored ?? note ?? WATCH_NOTE);
+});
+
 test("an entity link keeps its inline label formatting", () => {
   render(agentMessage(`[**${JOB}**](job:${JOB}) and [${JOB}](task:7)`));
   const link = screen.getByRole("link", { name: `${JOB} job` });
