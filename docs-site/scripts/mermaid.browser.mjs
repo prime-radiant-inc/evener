@@ -3,13 +3,21 @@ import { test, expect } from "@playwright/test";
 // Mermaid's async import and layout continue after navigation's load event.
 // Observe its completed DOM replacement instead of spending the SVG assertion's
 // five-second retry window waiting for that work. The test timeout stays intact.
-async function waitForDiagrams(page) {
+// The page is settled when `presentSelector` matches and, when an
+// `absentSelector` is given, it matches nowhere; the broken-fence fixture,
+// whose raw fence stays forever, omits the absent condition.
+async function waitForDiagrams(
+  page,
+  presentSelector = ".vp-doc .mermaid-diagram",
+  absentSelector = ".vp-doc .language-mermaid",
+) {
   await page.evaluate(
-    () =>
+    ({ presentSelector, absentSelector }) =>
       new Promise((resolve) => {
         const complete = () =>
-          document.querySelector(".vp-doc .mermaid-diagram") &&
-          !document.querySelector(".vp-doc .language-mermaid");
+          Boolean(document.querySelector(presentSelector)) &&
+          (absentSelector === null ||
+            !document.querySelector(absentSelector));
         if (complete()) {
           resolve();
           return;
@@ -25,6 +33,7 @@ async function waitForDiagrams(page) {
           subtree: true,
         });
       }),
+    { presentSelector, absentSelector },
   );
 }
 
@@ -54,7 +63,10 @@ test("A fence mermaid cannot parse stays raw, leaks no error diagram, and does n
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("http://127.0.0.1:4174/evener/broken");
-  // The good fence after the broken one still renders: the loop did not stall.
+  // This page settles when its good fence renders: the broken fence stays raw
+  // forever, so the default no-raw-fences predicate cannot apply, and a fixed
+  // retry window cannot absorb a cold mermaid import on a slow CI runner.
+  await waitForDiagrams(page, ".vp-doc .mermaid-diagram svg .node", null);
   await expect(page.locator(".vp-doc .mermaid-diagram svg .node")).toHaveCount(1);
   // The broken fence stays as its raw code block: no error diagram replaces it.
   await expect(page.locator(".vp-doc .language-mermaid")).toHaveCount(1);
