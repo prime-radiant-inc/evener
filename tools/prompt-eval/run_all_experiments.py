@@ -607,6 +607,23 @@ def build_workspace(task: str, dest: Path) -> None:
         shutil.copy(src, dest / name)
 
 
+def extract_doctrine(prompt: str) -> str:
+    """Keep built-in guidance on either side of the optional launch context."""
+    lines = prompt.split("\n")
+    delimiters = ["<launch-context>", "</launch-context>"]
+    markers = [i for i, line in enumerate(lines) if line in delimiters]
+    if markers:
+        if [lines[i] for i in markers] != delimiters:
+            raise ValueError("missing or ambiguous <launch-context> delimiters in the captured prompt")
+        start, end = markers
+        if "<environment>" in lines[:start]:
+            raise ValueError("<launch-context> follows <environment> in the captured prompt")
+        del lines[start:end + 1]
+    if "<environment>" not in lines:
+        raise ValueError("no <environment> block in the captured prompt")
+    return "".join(line + "\n" for line in lines[:lines.index("<environment>")])
+
+
 def render_doctrine(out: Path) -> str:
     """The vanilla doctrine, captured once from a real run and cached."""
     cached = out / DOCTRINE_CACHE
@@ -1327,11 +1344,12 @@ def main() -> None:
         )
         tf = sorted((state / "sessions").glob("*.transcript.jsonl"))[0]
         sp = json.loads(tf.open().readline())["system_prompt"]
-        i = sp.find("<environment>")
-        if i < 0:
-            fail("no <environment> block in the captured prompt")
-        (out / DOCTRINE_CACHE).write_text(sp[:i])
-        print(f"captured doctrine: {i} chars -> {out / DOCTRINE_CACHE}")
+        try:
+            doctrine = extract_doctrine(sp)
+        except ValueError as exc:
+            fail(str(exc))
+        (out / DOCTRINE_CACHE).write_text(doctrine)
+        print(f"captured doctrine: {len(doctrine)} chars -> {out / DOCTRINE_CACHE}")
         return
 
     arms = [a.strip() for a in args.arms.split(",") if a.strip()] or list(ARMS)
