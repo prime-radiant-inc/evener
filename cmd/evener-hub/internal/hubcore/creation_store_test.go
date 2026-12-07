@@ -803,3 +803,39 @@ func TestCreationStoreConcurrentAcquireCoalescingAndWaiterCancellation(t *testin
 		t.Fatalf("coalesced failure err = %v, want %v", err, wantErr)
 	}
 }
+
+func TestCreationStoreLookupRecordReadOnly(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store, err := NewCreationStore(root)
+	if err != nil {
+		t.Fatalf("NewCreationStore: %v", err)
+	}
+	if _, ok := store.LookupRecord("missing"); ok {
+		t.Fatal("LookupRecord(missing) = true, want false")
+	}
+
+	hash, err := CreationPayloadHash(testCreationParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	acq, err := store.Acquire(t.Context(), "m-rec", hash, true, "turn-rec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitSpawned("m-rec", "local:sess-rec", "sess-rec", "inst-rec"); err != nil {
+		t.Fatal(err)
+	}
+	store.ReleaseOwner(acq.Owner, appwire.ThreadStartResponse{}, nil)
+
+	rec, ok := store.LookupRecord("m-rec")
+	if !ok {
+		t.Fatal("LookupRecord(m-rec) = false, want true")
+	}
+	if rec.State != CreationStateSpawned || rec.CreatedRef != "local:sess-rec" || rec.CreatedSessionID != "sess-rec" || rec.CreatedInstanceID != "inst-rec" {
+		t.Fatalf("LookupRecord(m-rec) = %+v", rec)
+	}
+	if len(store.owners) != 0 {
+		t.Fatalf("LookupRecord mutated active owners: %d", len(store.owners))
+	}
+}

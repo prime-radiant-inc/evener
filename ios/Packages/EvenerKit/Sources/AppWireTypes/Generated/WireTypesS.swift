@@ -234,6 +234,34 @@ public struct ScheduleCreateResult: Codable, Hashable, Sendable {
     }
 }
 
+public struct ScheduleDeleteParams: Codable, Hashable, Sendable {
+    public var id: String
+
+    public init(
+        id: String = ""
+    ) {
+        self.id = id
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ScheduleDeleteParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+    }
+}
+
 public struct ScheduleJobInput: Codable, Hashable, Sendable {
     public var name: String
     public var declarationKey: String
@@ -872,6 +900,106 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
     }
 }
 
+public struct ScheduleRunNowParams: Codable, Hashable, Sendable {
+    public var id: String
+
+    public init(
+        id: String = ""
+    ) {
+        self.id = id
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ScheduleRunNowParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+    }
+}
+
+public struct ScheduleRunNowResponse: Codable, Hashable, Sendable {
+    public var run: ScheduleRun
+
+    public init(
+        run: ScheduleRun = ScheduleRun()
+    ) {
+        self.run = run
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case run
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ScheduleRunNowResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.run = try container.decodeIfPresent(ScheduleRun.self, forKey: .run) ?? ScheduleRun()
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.run, forKey: .run)
+    }
+}
+
+public struct ScheduleRunsParams: Codable, Hashable, Sendable {
+    public var id: String
+    public var limit: Int
+    public var offset: Int
+
+    public init(
+        id: String = "",
+        limit: Int = 0,
+        offset: Int = 0
+    ) {
+        self.id = id
+        self.limit = limit
+        self.offset = offset
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case limit
+        case offset
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ScheduleRunsParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.limit = try container.decodeIfPresent(Int.self, forKey: .limit) ?? 0
+        self.offset = try container.decodeIfPresent(Int.self, forKey: .offset) ?? 0
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        if self.limit != 0 {
+            try container.encode(self.limit, forKey: .limit)
+        }
+        if self.offset != 0 {
+            try container.encode(self.offset, forKey: .offset)
+        }
+    }
+}
+
 public struct ScheduleRunsResponse: Codable, Hashable, Sendable {
     public var runs: [ScheduleRun]
 
@@ -897,6 +1025,40 @@ public struct ScheduleRunsResponse: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.runs, forKey: .runs)
+    }
+}
+
+public struct ScheduleSetEnabledParams: Codable, Hashable, Sendable {
+    public var id: String
+    public var enabled: Bool
+
+    public init(
+        id: String = "",
+        enabled: Bool = false
+    ) {
+        self.id = id
+        self.enabled = enabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case enabled
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ScheduleSetEnabledParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.enabled, forKey: .enabled)
     }
 }
 

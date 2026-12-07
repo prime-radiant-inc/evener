@@ -46,6 +46,9 @@ type WebServer struct {
 	// server runs outside an RPC (the picker's, the background prefetch):
 	// they record what a provider said about a credential (#3539).
 	auth *hubAuthController
+	// schedules owns the hub's scheduled-jobs directory, state store, dispatch
+	// loop, and shared CRUD service; startBackground runs its single goroutine.
+	schedules *hubSchedules
 
 	// lastGoodThreads retains each remote source's most recent successful
 	// ListThreads result so a transient list failure doesn't blank that
@@ -217,10 +220,11 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	}
 	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg)})
 	web.navigation.deleteSession = web.sessionDelete
-	server, hostAdmin, hostManage, notices, auth, pairings := newHubAppServerWithNavigationAndTrace(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
+	server, hostAdmin, hostManage, notices, auth, pairings, schedules := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
 	web.appRPC = server
 	web.pairings = pairings
 	web.voice = &voiceService{web: web}
+	web.schedules = schedules
 	context.AfterFunc(server.Lifetime(), web.voice.close)
 	// A launch model list a picker was served stale has been refreshed with a
 	// different one. evener/auth/updated's no-data form is the broadcast the

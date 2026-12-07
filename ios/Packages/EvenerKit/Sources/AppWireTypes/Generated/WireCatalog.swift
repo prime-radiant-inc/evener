@@ -501,6 +501,31 @@ extension WireMethod where Params == HubRestartParams, Result == HubRestartRespo
     public static var evenerHubRestart: WireMethod<HubRestartParams, HubRestartResponse> { WireMethod<HubRestartParams, HubRestartResponse>("evener/hub/restart") }
 }
 
+extension WireMethod where Params == NoParams, Result == ScheduleListResponse {
+    /// Lists scheduled jobs on this hub with definitions, derived next occurrences, runtime summaries, schedules directory, and load warnings.
+    public static var evenerHubScheduleList: WireMethod<NoParams, ScheduleListResponse> { WireMethod<NoParams, ScheduleListResponse>("evener/hub/schedule/list") }
+}
+
+extension WireMethod where Params == ScheduleRunsParams, Result == ScheduleRunsResponse {
+    /// Pages one scheduled job's terminal run records, newest first.
+    public static var evenerHubScheduleRuns: WireMethod<ScheduleRunsParams, ScheduleRunsResponse> { WireMethod<ScheduleRunsParams, ScheduleRunsResponse>("evener/hub/schedule/runs") }
+}
+
+extension WireMethod where Params == ScheduleSetEnabledParams, Result == EmptyResponse {
+    /// Patches only the root enabled key in one scheduled job's TOML definition, clearing a streak pause when enabling and confirming Disable only once the job can no longer dispatch.
+    public static var evenerHubScheduleSetEnabled: WireMethod<ScheduleSetEnabledParams, EmptyResponse> { WireMethod<ScheduleSetEnabledParams, EmptyResponse>("evener/hub/schedule/set_enabled") }
+}
+
+extension WireMethod where Params == ScheduleRunNowParams, Result == ScheduleRunNowResponse {
+    /// Starts one manual run for a scheduled job without modifying last_slot; refuses with target_busy while a run is live or the target is busy.
+    public static var evenerHubScheduleRunNow: WireMethod<ScheduleRunNowParams, ScheduleRunNowResponse> { WireMethod<ScheduleRunNowParams, ScheduleRunNowResponse>("evener/hub/schedule/run_now") }
+}
+
+extension WireMethod where Params == ScheduleDeleteParams, Result == EmptyResponse {
+    /// Removes a scheduled job's TOML definition file and cancels any live run.
+    public static var evenerHubScheduleDelete: WireMethod<ScheduleDeleteParams, EmptyResponse> { WireMethod<ScheduleDeleteParams, EmptyResponse>("evener/hub/schedule/delete") }
+}
+
 extension WireMethod where Params == AuthStatusParams, Result == AuthStatusResponse {
     /// Reports auth/credential status for a provider.
     public static var evenerAuthStatus: WireMethod<AuthStatusParams, AuthStatusResponse> { WireMethod<AuthStatusParams, AuthStatusResponse>("evener/auth/status") }
