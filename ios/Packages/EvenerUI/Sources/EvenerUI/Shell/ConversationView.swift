@@ -17,10 +17,17 @@ struct ConversationView: View {
         let approvals = scope.approvals
         let presentation = scope.presentation
         let isReading = presentation.find != nil || presentation.showingLocatedHistory
-        ConversationFrame(showsDock: approvals.pending.isEmpty && (!isReading || !scope.questions.batches.isEmpty)) {
+        let hasApproval = !approvals.pending.isEmpty
+        let showsApprovalStop = hasApproval && scope.composer.actions.stop.isAvailable
+        let showsComposer = !hasApproval && (!isReading || !scope.questions.batches.isEmpty)
+        ConversationFrame(showsDock: showsComposer || showsApprovalStop) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 })
         } dock: {
-            ConversationDock(scope: scope, resolved: $resolved)
+            if showsApprovalStop {
+                ApprovalStop(scope: scope)
+            } else {
+                ConversationDock(scope: scope, resolved: $resolved)
+            }
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
         .task(id: approvals.unconfirmed) {

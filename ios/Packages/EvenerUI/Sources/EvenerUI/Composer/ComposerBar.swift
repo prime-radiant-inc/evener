@@ -470,6 +470,23 @@ private struct ComposerSubmission {
     }
 }
 
+/// Keeps interruption available while the composer is hidden for approval.
+struct ApprovalStop: View {
+    let scope: SessionScope
+    @State private var problem: ComposerProblem?
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            if let problem { ComposerNotice(scope: scope, problem: problem) }
+            StopButton { ComposerSubmission(problem: $problem).run { try scope.composer.stop() } }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Stop takes Send's place the moment the agent starts working and the
 /// draft is empty, which is often the moment after a Send. It acts only
 /// once it has been on screen for half a second, so the second tap of a

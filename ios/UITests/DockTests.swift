@@ -256,6 +256,16 @@ final class DockTests: EvenerUITestCase {
         waitUntilGone(element("dock.facts"))
         XCTAssertFalse(waitFor("dock.send").isEnabled)
         shot("dock-stopped")
+
+        launch("-demo", "-session", "approval")
+        waitFor("transcript.approval")
+        XCTAssertFalse(element("dock.field").exists)
+        let stopDuringApproval = waitFor("dock.stop")
+        _ = XCTWaiter().wait(for: [XCTestExpectation(description: "Stop arms")], timeout: 1)
+        stopDuringApproval.tap()
+        waitUntilGone(element("transcript.approval"))
+        waitUntilGone(stopDuringApproval)
+        waitFor("dock.field")
     }
 
     // MARK: A question
