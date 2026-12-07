@@ -38,7 +38,6 @@ import {
   HoverCard,
   OpenButton,
   PropertyList,
-  type PropertyListRow,
   ShellCommandBlock,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
@@ -82,15 +81,31 @@ const CLASS = {
 // carry. Values wrap in full: a hover card is read, not scanned. Each value
 // carries `data-field`, naming the fact it states independent of its label's
 // wording.
-function CardRows({ rows }: { rows: { field: string; label: string; value: ReactNode; mono?: boolean }[] }) {
-  const present: PropertyListRow[] = rows
+//
+// A job card's facts are wide multi-line reads (a pretty-printed command, a
+// live tail): a left label column spends the card's width on the label
+// instead of the fact, so the job card stacks each label over its value;
+// delegate and watch facts are short one-liners, so they keep the compact
+// side-by-side read.
+function CardRows({
+  rows,
+  stacked,
+}: {
+  rows: { field: string; label: string; value: ReactNode; mono?: boolean }[];
+  stacked?: boolean;
+}) {
+  const present = rows
     .filter((row) => row.value !== undefined && row.value !== null && row.value !== "")
     .map(({ field, label, value, mono }) => ({
       label,
       mono,
+      // The inline read wraps every value in full; the stacked read ignores
+      // the flag (its rows wrap by their own CSS) but keeps one row shape for
+      // both layouts.
       wrap: true,
       value: <span data-field={field}>{value}</span>,
     }));
+  if (stacked) return <PropertyList layout="stacked" rows={present} />;
   return <PropertyList rows={present} />;
 }
 
@@ -109,6 +124,7 @@ function EntityCardShell({
   summary,
   meta,
   rows,
+  stacked,
 }: {
   view: EntityView;
   label: string;
@@ -119,6 +135,9 @@ function EntityCardShell({
    * the compact read where a stack of label rows would crowd a small card. */
   meta?: ReactNode;
   rows: { field: string; label: string; value: ReactNode; mono?: boolean }[];
+  /** Stack each fact's label over its value instead of a label column: the
+   * job card's wide multi-line facts read better with the full card width. */
+  stacked?: boolean;
 }) {
   return (
     <div className={CLASS.card} data-entity-kind={view.kind}>
@@ -140,7 +159,7 @@ function EntityCardShell({
           {meta}
         </div>
       ) : null}
-      <CardRows rows={rows} />
+      <CardRows rows={rows} stacked={stacked} />
     </div>
   );
 }
@@ -232,6 +251,7 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
       captions={<ViewCaptions view={view} />}
       summary={detail}
       meta={facts}
+      stacked
       rows={[
         ...(excerpt !== undefined
           ? [{ field: "command", label: "Command", value: <ShellCommandBlock command={excerpt} chromeless /> }]
