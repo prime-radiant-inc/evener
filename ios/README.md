@@ -35,8 +35,8 @@ session or continue to the next unseen session when available. Settings and
 Session details use Close to dismiss the sheet. Chat keeps user and assistant messages and authored
 steering visible. Chat hides timing, token count and cost rows while keeping
 those preferences for other presets. In Chat, the conversation dock shows the
-latest turn's failure details and offers Retry when eligible, alongside the
-existing questions and approvals.
+latest turn's failure details and offers Retry when eligible. Pending approvals
+and their recorded decisions remain visible in the transcript in Chat.
 **Settings → Keyboard shortcuts** edits the paired hub's
 shared bindings and the hardware keyboard's Return behavior on this phone.
 With the default bindings, press **⌘K** to switch sessions, browse the current
