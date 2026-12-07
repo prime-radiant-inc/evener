@@ -1,7 +1,14 @@
 // jsdom has no CSS Custom Highlight API, so these tests supply the two
 // globals a supporting browser has and read back what Find registers.
+import { findNeedle, makeTranscriptDisplayConfig, projectThread, type WatchEntityView } from "@evener/appwire-client";
+import { testHydrate } from "@evener/appwire-client/testing/reducerTestKit";
+import { render, within } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { FindHit } from "./findHits";
+import { TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
+import { AgentMarkdown } from "../transcript/messages/AgentMarkdown";
+import { transcriptRowsForProjection } from "../transcript/transcriptRows";
+import { type FindHit, findHits } from "./findHits";
 import { landingScrollTop, markTranscript } from "./findMarks";
 
 class FakeHighlight {
@@ -48,6 +55,78 @@ test("the current entry's words and the other matches are painted separately", (
   markTranscript(el, [], null, "");
   expect(registry.size).toBe(0);
 });
+
+test.each([false, true])(
+  "a bare ID lands on its label without painting an authored destination (later literal: %s)",
+  (laterLiteral) => {
+    const id = "watch_02wMz5TxvEMoJEDTDGOTil";
+    const ownerRef = "local:02wMz5TxvEMoJEDTDGOTil";
+    const title = "FIXTURE_WATCH_NOTE";
+    const authored = "FIXTURE_AUTHORED";
+    const source = `[${authored}](${id}) ${id}${laterLiteral ? ` \`${id}\`` : ""}`;
+    const items = Object.entries({ adjacent: id, message: source }).map(([key, text]) => ({
+      id: key,
+      turnId: "t",
+      type: "agentMessage",
+      text,
+    }));
+    const thread = testHydrate({
+      evener: { ref: ownerRef },
+      turns: [{ id: "t", status: "completed", itemsView: "full", items }],
+    });
+    const view: WatchEntityView = {
+      kind: "watch",
+      id,
+      logicalId: id,
+      ownerRef,
+      stale: true,
+      ended: false,
+      lastKnown: true,
+      watch: { id, state: "watching", note: title },
+    };
+    const { container: el, unmount } = render(
+      items.map((item, index) =>
+        createElement(
+          "div",
+          { key: item.id, "data-view-anchor-id": item.id, "data-view-anchor-index": index },
+          createElement(AgentMarkdown, { source: item.text }),
+        ),
+      ),
+      {
+        wrapper: (props) =>
+          createElement(TranscriptRenderProvider, {
+            ...props,
+            thread,
+            sessionRef: ownerRef,
+            entities: new Map([[id, view]]),
+          }),
+      },
+    );
+    const message = el.lastElementChild as HTMLElement;
+    expect(
+      within(message)
+        .getByRole("link", { name: new RegExp(title) })
+        .getAttribute("href"),
+    ).toBe(id);
+    const rows = transcriptRowsForProjection(
+      projectThread(thread, makeTranscriptDisplayConfig({ kind: "preset", level: "chat" })),
+    );
+    for (const [query, ranges] of [
+      [authored, [authored]],
+      [id, laterLiteral ? [title, id] : [title]],
+    ] as const) {
+      const hits = findHits(rows, query);
+      expect(hits.map((found) => found.itemId)).toEqual(query === id ? ["adjacent", "message"] : ["message"]);
+      const marked = markTranscript(el, hits, "message", findNeedle(query));
+      expect(marked.current).toBe(message);
+      expect(marked.focus?.toString()).toBe(ranges[0]);
+      expect(message.contains(marked.focus?.commonAncestorContainer ?? null)).toBe(true);
+      expect(painted("evener-find-current")).toEqual(ranges);
+      expect(painted("evener-find")).toEqual(query === id ? [title] : []);
+    }
+    unmount();
+  },
+);
 
 // A conversation whose transcript is not mounted has no port, and its Find
 // must clean up nothing: another open conversation's current mark is not its
