@@ -377,6 +377,25 @@ Five AppWire methods serve it, beside the other hub endpoints:
 `set_enabled` is the page's only definition write, and it rewrites one key, so it cannot clobber a
 concurrent edit to the rest of the file the way a whole-job `update` could.
 
+### 11.2 Two doors, one handler
+
+The page is not the only caller that lives outside the hub. The `schedule` tool runs in a session
+daemon, and every session tool reaches the hub through one multiplexed request:
+`evener/hub/session-tools/input` carrying a `SessionOperationRequest` arm
+(`appwire/session_tools.go:84-102`), which is how `createHubDelegate` starts a session
+(`agent/session_tools_hub.go:832-836`). So the tool needs an arm beside `Create` and `Start`:
+
+```go
+Schedule *ScheduleRequest `json:"schedule,omitempty"`
+```
+
+with `action`, `id`, `job`, `limit`, and `offset`, validated by the same code as the page methods.
+
+The five hub methods and the arm are two transports over one `internal/schedule` service, not two
+implementations: the arm validates, then calls the service method the page's route calls. That keeps
+one validator, one store writer, and one set of errors, and it is why `create` from the tool and from
+the page cannot diverge.
+
 ## 12. Model-facing tool
 
 One tool, action enum, flat job object. Shape follows Goose's `manage_schedule` (report §3.8).
@@ -423,7 +442,8 @@ One tool, action enum, flat job object. Shape follows Goose's `manage_schedule` 
 `create` returns the resolved next three occurrences so the model can show the user what it actually
 scheduled. `update` requires the whole job. `run_now` starts a run with `manual = true`, slot set to
 the current second, `last_slot` untouched, and returns `target_busy` when the session is mid-turn; it
-runs a paused job without re-enabling it.
+runs a paused job without re-enabling it. The tool reaches the handler through the `Schedule` arm on
+`SessionOperationRequest` (§11.2), so a Manager session and the page share one code path.
 
 ## 13. Doctor
 
@@ -543,7 +563,7 @@ Phase 1a: about 2,900–3,900 lines including tests, all Go.
 - state store, run records, target session, pending: ~420
 - loop, catch-up, skip, pending retry, reconcile, `max_run`, `run_now`, pause and repair: ~880
 - hub adapter, create path, turn-in-session path, turn polling: ~520
-- appwire types and five RPC methods: ~300
+- appwire types, five page methods, and the `SessionOperationRequest` arm: ~380
 - Manager tool: ~330
 - doctor: ~320
 
