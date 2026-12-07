@@ -73,7 +73,7 @@ file tools through the enforcement layer also means they refuse to traverse a
 every enforced mode makes, now paid by a delegate that previously had no sandbox
 at all. A workspace whose ROOT is reached through a symlink is unaffected: reads
 anchor at the worktree, which tolerates a symlinked ancestor. Everything here is
-disclosed in both directions — the delegate's own environment section says which
+disclosed in both directions: the delegate's own workspace section says which
 half is enforced, which half is on its honour, and what its file tools will not
 traverse, and the spawn result the parent reads carries the same warning.
 

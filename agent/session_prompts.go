@@ -206,6 +206,11 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 		IncludeProjectDocs:       s.includeProjectDocs(),
 		ActivatedSkillBodies:     append([]string(nil), s.cfg.spawn.activatedSkillBodies...),
 	}
+	// The prompt names cwd separately. A tree rooted there can use the same
+	// relative listing across worktrees without relabeling any other root.
+	if entries, ok := strings.CutPrefix(data.WorkspaceTree, data.WorkingDir+"/\n"); ok && data.WorkingDir != "" {
+		data.WorkspaceTree = "./\n" + entries
+	}
 	var sources []promptSource
 	var roleSource *promptSource
 	data.Role, roleSource = resolveRolePrompt(s.cfg.spawn.rolePromptOverride, agentName, bundled.Agents())
@@ -313,7 +318,7 @@ func (s *Session) canPromptDelegation() bool {
 	return true
 }
 
-// sandboxPromptLine renders the environment-section sandbox line for an env whose
+// sandboxPromptLine renders the workspace sandbox line for an env whose
 // file tools are confined, so the model knows the immutable box it runs under —
 // its mode and network when an OS sandbox enforces it, and which half is enforced
 // when only the file tools do (see sandboxPromptBoundary). When a scratch

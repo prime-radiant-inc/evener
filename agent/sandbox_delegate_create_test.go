@@ -287,7 +287,7 @@ func TestParentCloseKeepsPerDelegateSandboxScratch(t *testing.T) {
 	}
 }
 
-// TestSandboxPromptLine: an unsandboxed env sources no environment sandbox line; a
+// TestSandboxPromptLine: an unsandboxed env sources no workspace sandbox line; a
 // sandboxed env sources the mode + network line.
 func TestSandboxPromptLine(t *testing.T) {
 	t.Parallel()
@@ -305,7 +305,7 @@ func TestSandboxPromptLine(t *testing.T) {
 }
 
 // TestSandboxPromptLineIncludesScratchDir: kata g8q6 — once EnableSandbox has
-// provisioned a real kernel wrapper (Wrapper != nil), the environment section
+// provisioned a real kernel wrapper (Wrapper != nil), the workspace section
 // must also tell the model where its scratch directory is. The model's file
 // tools have no other way to discover it: a spawned shell command learns it
 // through $TMPDIR/$EVENER_SCRATCH_DIR (agent/sandbox/env_floor.go), but the model's
