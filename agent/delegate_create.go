@@ -368,6 +368,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 			}
 		}
 	}
+	var resultSchema []byte
 	if len(args.ResultSchema) != 0 {
 		// An invalid result_schema spliced into the child's communicate tool
 		// makes its first model call a provider 400 about tool schemas (issue
@@ -375,11 +376,14 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		if err := llm.ValidateSchemaDocument(args.ResultSchema); err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("invalid result schema: %w", err)
 		}
-	}
-	// A non-empty schema passed the gate above, which proves it JSON-marshalable.
-	resultSchema, _ := json.Marshal(args.ResultSchema)
-	if len(args.ResultSchema) == 0 {
-		resultSchema = nil
+		var err error
+		resultSchema, err = json.Marshal(args.ResultSchema)
+		if err != nil {
+			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("invalid result schema: %w", err)
+		}
+		if _, err := llm.CompileUntrustedJSONSchema("urn:evener:delegate-result-schema", resultSchema); err != nil {
+			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("invalid result schema: %w", err)
+		}
 	}
 	sandboxSnapshot := delegateSandboxSnapshot(requestedSandbox)
 	if requestedSandbox == nil {

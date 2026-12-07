@@ -43,6 +43,11 @@ var ErrNoCredential = errors.New("no credential")
 // the message, whose text is remediation prose.
 var ErrSignInRequired = errors.New("sign in required")
 
+// ErrToolsForbidden is the sentinel a zero-tool wire-guard ConfigurationError
+// carries when a request with RequireNoTools would send tool definitions,
+// tool-choice controls, or native search fields.
+var ErrToolsForbidden = errors.New("request forbids tools")
+
 // ConfigurationError reports a configuration problem (e.g. invalid or missing
 // setup) and carries an optional underlying Cause. It satisfies the Error
 // interface with no status code or error code, and is never retryable. Its

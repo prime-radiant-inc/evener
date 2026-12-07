@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 )
 
 var errJobManagerClosing = errors.New("job manager is closing")
@@ -1954,7 +1955,7 @@ func validateStructuredResultWithAddResource(value any, resultSchema any, addRes
 	if err != nil {
 		return err
 	}
-	c := jsonschema.NewCompiler()
+	c := llm.NewClosedSchemaCompiler()
 	const schemaURI = "urn:evener:delegate-result-schema"
 	if err := addResource(c, schemaURI, bytes.NewReader(b)); err != nil {
 		return err

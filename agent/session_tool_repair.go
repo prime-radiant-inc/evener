@@ -314,8 +314,8 @@ func decodeDefaultCommunicateOutputString(encoded string) (map[string]any, error
 	if !utf8.ValidString(encoded) {
 		return nil, errors.New("is not valid UTF-8")
 	}
-	if err := withinJSONDepth(encoded, maxCommunicateOutputJSONDepth); err != nil {
-		return nil, err
+	if !llm.WithinJSONDepth([]byte(encoded), maxCommunicateOutputJSONDepth) {
+		return nil, fmt.Errorf("exceeds the maximum JSON depth of %d", maxCommunicateOutputJSONDepth)
 	}
 	decoder := json.NewDecoder(strings.NewReader(encoded))
 	decoder.UseNumber()
@@ -335,45 +335,6 @@ func decodeDefaultCommunicateOutputString(encoded string) (map[string]any, error
 		return nil, errors.New("does not decode to an object")
 	}
 	return output, nil
-}
-
-// withinJSONDepth counts object and array nesting without interpreting values.
-// json.Decoder remains the authority on JSON syntax; this pass only rejects an
-// otherwise bounded input that exceeds the named structural limit.
-func withinJSONDepth(s string, maxDepth int) error {
-	depth := 0
-	inString := false
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			if inString {
-				escaped = !escaped
-			}
-			continue
-		case '"':
-			if !escaped {
-				inString = !inString
-			}
-			escaped = false
-			continue
-		default:
-			escaped = false
-		}
-		if inString {
-			continue
-		}
-		switch s[i] {
-		case '{', '[':
-			depth++
-			if depth > maxDepth {
-				return fmt.Errorf("exceeds the maximum JSON depth of %d", maxDepth)
-			}
-		case '}', ']':
-			depth--
-		}
-	}
-	return nil
 }
 
 func communicateOutputStringObjectError(reason string) string {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -222,6 +223,56 @@ func TestProtocolCompletionFinalizesOutputBudgetAfterTransportOverlay(t *testing
 			}
 		})
 	}
+}
+
+func TestProtocolComplete_RequireNoToolsRejectsInjectedWireTools(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(interactionsJSON))
+	}))
+	defer srv.Close()
+	req := llm.Request{Model: "gemini-3.8-flash", Messages: []llm.Message{llm.User("hi")}}
+	req.RequireNoTools = true
+	res := protoLive(srv)
+	res.Transport.Body = map[string]any{
+		"tools": []any{map[string]any{"type": "google_search"}},
+	}
+
+	_, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), req, res)
+	cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
+	if !ok {
+		t.Fatalf("Complete err = %T (%v), want *llm.ConfigurationError", err, err)
+	}
+	if cfgErr.Provider() != res.Instance {
+		t.Fatalf("Provider() = %q, want %q", cfgErr.Provider(), res.Instance)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("HTTP hits = %d, want 0", hits.Load())
+	}
+
+	t.Run("allows transport-pinned tool_choice stripped by FinalizeBody", func(t *testing.T) {
+		t.Parallel()
+		srv2, seen := protoServer(t, http.StatusOK, interactionsJSON)
+		req2 := llm.Request{Model: "gemini-3.8-flash", Messages: []llm.Message{llm.User("hi")}, RequireNoTools: true}
+		res2 := protoLive(srv2)
+		res2.Transport.Body = map[string]any{
+			"generation_config.tool_choice": "validated",
+		}
+		res2.Caps.Fields = maps.Clone(res2.Caps.Fields)
+		res2.Caps.Fields["generation_config.tool_choice"] = false
+
+		if _, err := (&Protocol{Client: srv2.Client()}).Complete(context.Background(), req2, res2); err != nil {
+			t.Fatalf("Complete err = %v, want nil when FinalizeBody strips disabled generation_config.tool_choice", err)
+		}
+		if genCfg, ok := seen.body["generation_config"].(map[string]any); ok {
+			if _, exists := genCfg["tool_choice"]; exists {
+				t.Fatalf("wire body still contained generation_config.tool_choice: %v", seen.body)
+			}
+		}
+	})
 }
 
 func TestProtocolCompleteStorePolicyBlocks2xxFailedSignatureRetry(t *testing.T) {

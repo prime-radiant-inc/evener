@@ -397,11 +397,15 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 
 	cheapResp, err := s.cheap.Complete(ctx, p, cheapReq)
 	if err != nil {
-		if errors.Is(err, cheapmodel.ErrAllModelsRefused) {
+		if errors.Is(err, cheapmodel.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {
+			fallbackReason := "both_models_refused"
+			if errors.Is(err, llm.ErrToolsForbidden) {
+				fallbackReason = "tools_forbidden"
+			}
 			fallbackContent, truncated := truncateWebFetchContent(readableContent, webFetchRawFallbackMaxContent)
 			result := map[string]any{
 				"fallback":          "raw",
-				"fallback_reason":   "both_models_refused",
+				"fallback_reason":   fallbackReason,
 				"content":           fallbackContent,
 				"content_source":    "raw",
 				"content_truncated": truncated,
