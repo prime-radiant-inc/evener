@@ -210,7 +210,14 @@ final class DockTests: EvenerUITestCase {
         // Remove takes one out of the queue for good.
         tap("dock.send")
         let queuedForRemoval = waitFor(element("dock.waiting.row", holding: second))
-        app.typeKey("f", modifierFlags: .command)
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
+            let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+            waitUntilGone(keyboard)
+        }
+        tap("conversation.find")
         waitFor("find.field")
         XCTAssertFalse(element("dock.field").exists)
         waitFor(queuedForRemoval)

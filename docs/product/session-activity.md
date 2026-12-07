@@ -49,6 +49,8 @@ the lookup failure without selecting another message.
 Find distinguishes the selected occurrence within a reply and keeps the
 selected passage in view when the reader closes Find. The original message
 keeps its reading actions, including Copy and expand for code blocks.
+When a reply's rendered paragraph is taller than the reading area, Find
+scrolls to the matched words inside that paragraph.
 While Find or indexed history has the reading surface, the draft editor yields
 and the current session's Stop and waiting-message controls stay available
 when there is work to interrupt or a message to manage.

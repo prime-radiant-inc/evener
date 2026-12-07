@@ -122,8 +122,9 @@ private struct TranscriptPage: View {
     @State private var position: ScrollPosition
     // Keyboard actions read the latest geometry without invalidating the
     // transcript on every point of a finger scroll.
-    private final class ReadingWindow { var top: CGFloat = 0; var height: CGFloat = 0 }
+    private final class ReadingWindow { var top: CGFloat = 0 }
     @State private var readingWindow = ReadingWindow()
+    @State private var viewportHeight: CGFloat?
     @State private var visibleBlocks: [String] = []
     @State private var shelf = TranscriptImageShelf()
     /// The image opened to the full screen.
@@ -259,7 +260,8 @@ private struct TranscriptPage: View {
         let demand = presentation.visibleDemand(for: visibleBlocks)
         return ScrollView {
             TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
-                           approvalDecided: approvalDecided, openImage: { viewing = $0 })
+                           approvalDecided: approvalDecided, openImage: { viewing = $0 },
+                           viewportHeight: viewportHeight, revealPassage: show)
                 .frame(maxWidth: measure, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Metrics.pageMargin)
@@ -293,7 +295,7 @@ private struct TranscriptPage: View {
         list
             .onScrollGeometryChange(for: EndWatch.self, of: EndWatch.init) { old, new in
                 readingWindow.top = new.readableTop
-                readingWindow.height = new.viewportHeight
+                if viewportHeight != new.viewportHeight { viewportHeight = new.viewportHeight }
                 isAtEnd = new.atEnd
                 if presentation.find != nil {
                     if phase == .interacting || phase == .decelerating { presentation.leftEnd() }
@@ -481,7 +483,7 @@ private struct TranscriptPage: View {
         let line = bodyFont.lineHeight
         opening = nil
         presentation.leftEnd()
-        position.scrollTo(y: max(0, readingWindow.top + direction * (page ? max(line, readingWindow.height - line) : line)))
+        position.scrollTo(y: max(0, readingWindow.top + direction * (page ? max(line, (viewportHeight ?? 0) - line) : line)))
     }
 
     /// Takes the person to the live end, where they follow what arrives from
@@ -532,6 +534,12 @@ private struct TranscriptList: View {
     let shelf: TranscriptImageShelf
     let approvalDecided: (() -> Void)?
     let openImage: (AttachmentImage) -> Void
+    let viewportHeight: CGFloat?
+    let revealPassage: (String) -> Void
+    /// A short source can wrap past the readable viewport at large sizes.
+    @State private var measuredInline: (anchor: String, height: CGFloat)?
+    @Environment(\.readingBodyFont) private var bodyFont
+    @Environment(\.comfortableSpacing) private var comfortableSpacing
 
     /// The identity of the row the list ends in: the margin under the last
     /// block.
@@ -543,10 +551,22 @@ private struct TranscriptList: View {
         let words = find?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let selected = find == nil ? presentation.readingPassage : find?.selected
         let blocks = presentation.blocks
+        let selectedIndex = selected.flatMap { match in blocks.firstIndex { $0.id == match.id.block } }
+        let inline = selectedIndex.flatMap { index in
+            selected.flatMap { match in
+                let block = blocks[index]
+                return block.searchText.count <= 480 ? inlinePassage(block, match: match) : nil
+            }
+        }
+        let excerptAnchor: String? = if find != nil, let viewportHeight, let selected, inline != nil, let measuredInline,
+                                       measuredInline.anchor == selected.anchor, measuredInline.height > viewportHeight {
+            selected.anchor
+        } else { nil }
         LazyVStack(alignment: .leading, spacing: 0) {
-            if let selected, let index = blocks.firstIndex(where: { $0.id == selected.id.block }) {
+            if let selected, let index = selectedIndex {
                 ForEach(blocks[..<index]) { block in row(block, words: words) }
-                matchedRow(blocks[index], match: selected, words: words, finding: find != nil)
+                matchedRow(blocks[index], match: selected, words: words, finding: find != nil,
+                           inline: inline, useExactAnchor: excerptAnchor != nil)
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
                 ForEach(blocks) { block in row(block, words: words) }
@@ -562,6 +582,17 @@ private struct TranscriptList: View {
         }
         .multilineTextAlignment(.leading)
         .scrollTargetLayout()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+            measuredInline = nil
+        }
+        .onChange(of: bodyFont.pointSize) { measuredInline = nil }
+        .onChange(of: comfortableSpacing) { measuredInline = nil }
+        .task(id: excerptAnchor) {
+            guard let excerptAnchor else { return }
+            await Task.yield()
+            guard !Task.isCancelled, presentation.find?.selected?.anchor == excerptAnchor else { return }
+            revealPassage(excerptAnchor)
+        }
     }
 
     private func row(_ block: TranscriptBlock, words: String) -> some View {
@@ -571,31 +602,39 @@ private struct TranscriptList: View {
     }
 
     @ViewBuilder private func matchedRow(
-        _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool
+        _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
+        inline: TranscriptBlockView?, useExactAnchor: Bool
     ) -> some View {
-        if block.searchText.count <= 480, let inline = inlinePassage(block, match: match) {
+        if let inline, !useExactAnchor {
             inline
                 .equatable()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if finding, case .prose = block.content {
+                        measuredInline = (match.anchor, height)
+                    }
+                }
                 .id(match.anchor)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("find.passage")
-        } else if finding, block.searchText.count > 480, case .prose(let reply) = block.content,
+        } else if finding, (useExactAnchor || block.searchText.count > 480), case .prose(let reply) = block.content,
                   let parts = match.surroundingText(in: block.searchText) {
             let code = if case .codeBlock? = reply.row?.content { true } else { false }
-            if !parts.before.isEmpty {
-                fragment(parts.before, code: code).id(block.id)
+            let before = String(parts.before) + (useExactAnchor ? match.before : "")
+            let after = (useExactAnchor ? match.after : "") + String(parts.after)
+            if !before.isEmpty {
+                fragment(before, code: code).id(block.id)
             }
-            FindPassage(result: match)
+            FindPassage(result: match, includesContext: !useExactAnchor)
                 .modifier(PassageStyle(code: code))
                 .padding(.vertical, 6)
                 .id(match.anchor)
                 .accessibilityIdentifier("find.passage")
-            if !parts.after.isEmpty { fragment(parts.after, code: code).id(match.afterAnchor) }
+            if !after.isEmpty { fragment(after, code: code).id(match.afterAnchor) }
         } else {
             // Retained passages keep their anchor beside the ordinary row,
             // with the row's reading and message controls available again.
             row(block, words: words)
-            FindPassage(result: match)
+            FindPassage(result: match, includesContext: !useExactAnchor)
                 .textStyle(.message)
                 .padding(.vertical, 8)
                 .id(match.anchor)
@@ -621,8 +660,8 @@ private struct TranscriptList: View {
         }
     }
 
-    private func fragment(_ text: Substring, code: Bool) -> some View {
-        Text(verbatim: String(text))
+    private func fragment(_ text: String, code: Bool) -> some View {
+        Text(verbatim: text)
             .modifier(PassageStyle(code: code))
             .foregroundStyle(Theme.ink)
             .textSelection(.enabled)

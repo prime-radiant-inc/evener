@@ -797,6 +797,29 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(expand.isHittable)
     }
 
+    func testFindRevealsALateParagraphMatchAtTheLargestTextSize() {
+        launch("-demo", "-session", "long",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        tap("conversation.find")
+        let field = waitFor("find.field")
+        field.tap()
+        field.typeText("exists to stop")
+        tap("find.count")
+        waitFor(first("find.result.")).tap()
+        let passage = waitFor("find.passage")
+        let transcript = waitFor("transcript")
+        let closeFind = waitFor("find.done")
+        waitUntil("the match fits in the readable transcript") {
+            let frame = passage.frame
+            let header = self.element("conversation.heading")
+            let top = max(transcript.frame.minY, header.frame.maxY)
+            let findControls = field.frame.union(closeFind.frame)
+            return passage.isHittable && frame.minY >= top && frame.maxY <= transcript.frame.maxY
+                && !frame.intersects(findControls)
+        }
+        shot("find-paragraph-largest-text", wholeScreen: true)
+    }
+
     // MARK: A failed turn
 
     func testChatOffersRetryOutsideTheTranscript() {

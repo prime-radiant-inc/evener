@@ -177,6 +177,7 @@ struct FindBar: View {
 /// The same exact source passage in the results list and at its destination.
 struct FindPassage: View {
     let result: TranscriptMatch
+    var includesContext = true
 
     var body: some View {
         if let field = result.agentReceiptField {
@@ -192,12 +193,12 @@ struct FindPassage: View {
     }
 
     private var passage: some View {
-        var text = AttributedString(result.before)
+        var text = AttributedString(includesContext ? result.before : "")
         var found = AttributedString(result.matched)
         found.inlinePresentationIntent = .stronglyEmphasized
         found.backgroundColor = Theme.accentInk.opacity(0.20)
         text.append(found)
-        text.append(AttributedString(result.after))
+        if includesContext { text.append(AttributedString(result.after)) }
         return Text(text).foregroundStyle(Theme.ink)
     }
 }
