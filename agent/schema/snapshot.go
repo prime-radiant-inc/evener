@@ -143,7 +143,11 @@ type SessionMeta struct {
 	ID         string `json:"id"`                    // session identifier
 	ProfileID  string `json:"profile_id"`            // ID of the provider profile in use
 	ACPHarness string `json:"acp_harness,omitempty"` // foreign owner, independent of its receipt journal
-	Model      string `json:"model"`                 // model name the session is driving
+	// MCPToolsEnabled is a nonsecret marker recording that this ACP session
+	// started with its MCP surface tools opted in. It is set once at session
+	// start and persists so a resume keeps the session's surfaces.
+	MCPToolsEnabled bool   `json:"mcp_tools_enabled,omitempty"`
+	Model           string `json:"model"` // model name the session is driving
 	// CheapModel is the configured cheap/fast model for side calls, as a
 	// WithCheapModel ref ("provider/model" when cross-provider, else bare model).
 	// Empty when none is configured. Persisted so the cheap routing survives
