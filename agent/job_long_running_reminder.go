@@ -99,19 +99,23 @@ func (jm *jobManager) reconcileLongRunningTimerLocked(now time.Time) {
 	if jm.longRunningTimer != nil && !earliest.Before(jm.longRunningTimerAt) {
 		return
 	}
-	jm.stopLongRunningReminderLocked()
+	if jm.longRunningTimer != nil {
+		if !jm.longRunningTimer.Stop() {
+			// The current timer's callback has already started and is waiting
+			// on jm.mu; let it acquire the lock and reconcile from live state.
+			return
+		}
+		jm.longRunningTimer = nil
+		jm.longRunningTimerAt = time.Time{}
+	}
 	delay := max(earliest.Sub(now), 0)
-	gen := jm.longRunningTimerGen
 	jm.longRunningTimerAt = earliest
-	jm.longRunningTimer = jm.reminderClock.AfterFunc(delay, func() {
-		jm.fireLongRunningReminder(gen)
-	})
+	jm.longRunningTimer = jm.reminderClock.AfterFunc(delay, jm.fireLongRunningReminder)
 }
 
 // stopLongRunningReminderLocked ends the silence-reminder timer. The caller
 // holds jm.mu.
 func (jm *jobManager) stopLongRunningReminderLocked() {
-	jm.longRunningTimerGen++
 	if jm.longRunningTimer != nil {
 		jm.longRunningTimer.Stop()
 		jm.longRunningTimer = nil
@@ -124,9 +128,9 @@ func (jm *jobManager) stopLongRunningReminderLocked() {
 // uses, so an idle session is woken and an active turn receives it with its
 // next model request. Active jobs that keep producing output are skipped and
 // push the timer forward lazily with zero wake-ups.
-func (jm *jobManager) fireLongRunningReminder(gen uint64) {
+func (jm *jobManager) fireLongRunningReminder() {
 	jm.mu.Lock()
-	if jm.closing || jm.longRunningTimer == nil || jm.longRunningTimerGen != gen {
+	if jm.closing {
 		jm.mu.Unlock()
 		return
 	}
@@ -158,8 +162,7 @@ func (jm *jobManager) fireLongRunningReminder(gen uint64) {
 			finalJobIDs = append(finalJobIDs, run.rec.JobID)
 		}
 	}
-	jm.longRunningTimer = nil
-	jm.longRunningTimerAt = time.Time{}
+	jm.stopLongRunningReminderLocked()
 	jm.reconcileLongRunningTimerLocked(now)
 	jm.mu.Unlock()
 
@@ -248,6 +251,44 @@ func mergeLongRunningJobsReminder(prev, next jobNotification) jobNotification {
 	out.Provenance = next.Provenance
 	out.longRunningReminder.stillSilent = next.longRunningReminder.stillSilent
 	return out
+}
+
+// refreshLongRunningReminder re-validates a queued long_running_jobs reminder
+// against live shell state at delivery time (with pendingJobNotifsMu released),
+// dropping jobs that exited or emitted new output since the reminder fired.
+func (s *Session) refreshLongRunningReminder(n jobNotification) (jobNotification, bool) {
+	jm := s.jobManager
+	if jm == nil || n.longRunningReminder == nil {
+		return n, true
+	}
+	jm.mu.Lock()
+	now := jm.now()
+	var jobs []*jobstore.JobRecord
+	var finalJobIDs []string
+	for id, snap := range n.longRunningReminder.listed {
+		run := jm.running[id]
+		if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || run.terminal != nil || run.silentRemindersSent == 0 {
+			continue
+		}
+		if !longRunningJobLastOutput(run.rec).Equal(longRunningJobLastOutput(snap.rec)) {
+			continue
+		}
+		jobs = append(jobs, run.rec.Clone())
+		if run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
+			finalJobIDs = append(finalJobIDs, id)
+		}
+	}
+	jm.mu.Unlock()
+	if len(jobs) == 0 {
+		return jobNotification{}, false
+	}
+	if len(jobs) == len(n.longRunningReminder.listed) && len(finalJobIDs) == len(n.finalSilenceReminderJobs) {
+		return n, true
+	}
+	sort.Strings(finalJobIDs)
+	out := longRunningJobsNotification(jobs, finalJobIDs, now, "")
+	out.Provenance = n.Provenance
+	return out, true
 }
 
 // isLongRunningJobsReminder reports whether n is the reminder built by

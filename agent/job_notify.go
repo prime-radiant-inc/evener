@@ -280,21 +280,12 @@ func notificationAttr(key, value string) string {
 // read_transcript": false drops the output pointer rather than pointing at a
 // tool the receiver cannot call.
 func formatJobNotificationBlock(n jobNotification, excerpt notificationExcerpt, canReadTranscript bool) string {
-	return formatJobNotificationBlockWithCaps(n, excerpt, canReadTranscript, true)
-}
-
-// formatJobNotificationBlockWithCaps renders one notification block with
-// session tool-availability gates for read_transcript and job_watch.
-func formatJobNotificationBlockWithCaps(n jobNotification, excerpt notificationExcerpt, canReadTranscript, canWatch bool) string {
 	block := formatJobNotificationBody(n, excerpt, canReadTranscript)
 	if n.ownMessageHops > 0 {
 		block += "\n" + ownMessageNotice(n.ownMessageHops)
 	}
 	if n.backstopFires > 0 {
 		block += "\n" + watchBackstopNotice(n.OriginWatchID, n.backstopFires)
-	}
-	if len(n.finalSilenceReminderJobs) > 0 {
-		block += "\n" + longRunningJobsFinalNotice(n.finalSilenceReminderJobs, canWatch)
 	}
 	return block
 }

@@ -238,13 +238,11 @@ type jobManager struct {
 	stableWatchArmFailure func(attentionID string) error
 	clock                 clock.Clock
 	// longRunningTimer is the armed silence-reminder timer for background shell
-	// jobs, nil while no shell job has an upcoming silence reminder.
-	// longRunningTimerAt is the instant it is scheduled to fire and
-	// longRunningTimerGen fences stale callbacks after a pull-forward or stop.
-	// All three are guarded by mu.
-	longRunningTimer    clock.Timer
-	longRunningTimerAt  time.Time
-	longRunningTimerGen uint64
+	// jobs, nil while no shell job has an upcoming silence reminder, and
+	// longRunningTimerAt is the instant it is scheduled to fire. Both are
+	// guarded by mu.
+	longRunningTimer   clock.Timer
+	longRunningTimerAt time.Time
 	// reminderClock times that cadence. It is deliberately not clock: the
 	// job-lifecycle timers (foreground wait, finalize retry) must stay the only
 	// waiters on the job clock, or a test counting them with BlockUntil would
@@ -681,7 +679,7 @@ type jobNotification struct {
 	ownMessageHops int
 	// finalSilenceReminderJobs names the shell job IDs in a long_running_jobs
 	// reminder that just reached longRunningJobMaxRemindersPerStretch for their
-	// current silent stretch; formatJobNotificationBlockWithCaps appends a
+	// current silent stretch; Session.formatJobNotificationReminder appends a
 	// system notification for them.
 	finalSilenceReminderJobs []string
 	// longRunningReminder carries the structured job snapshot for a

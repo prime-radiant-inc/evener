@@ -452,6 +452,52 @@ func TestLongRunningReminderPullsTimerForwardAndRearmsAfterCap(t *testing.T) {
 			t.Fatalf("new-job reminder = %+v, want only %s", got, jobB)
 		}
 	})
+
+	t.Run("defers to in-flight callback when pull-forward Stop returns false", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jm := r.sess.jobManager
+		t0 := r.clock.Now()
+		jobA := r.startShell(t)
+
+		// Hold jm.mu while advancing the clock so the armed timer fires and its
+		// callback blocks waiting for jm.mu. Calling reconcileLongRunningTimerLocked
+		// with an earlier deadline then observes Timer.Stop() == false and must
+		// let the in-flight callback process both jobs without leaking a second timer.
+		const jobB = "job_earlier_during_fire"
+		earlier := t0.Add(-time.Minute)
+		jm.mu.Lock()
+		r.clock.Advance(longRunningJobSilenceInterval)
+		jm.running[jobB] = &runningJob{
+			rec: &jobstore.JobRecord{
+				JobID:        jobB,
+				Type:         jobstore.JobShell,
+				Command:      "slow-earlier",
+				StartedAt:    earlier,
+				LastActivity: &earlier,
+			},
+		}
+		jm.reconcileLongRunningTimerLocked(jm.now())
+		jm.mu.Unlock()
+		t.Cleanup(func() {
+			jm.mu.Lock()
+			delete(jm.running, jobB)
+			jm.mu.Unlock()
+		})
+		r.clock.Drain()
+
+		if got := len(r.woken); got != 1 {
+			t.Fatalf("wakes = %d, want 1", got)
+		}
+		<-r.woken
+		got := r.reminders()
+		if len(got) != 1 || !listed(got[0], jobA) || !listed(got[0], jobB) {
+			t.Fatalf("reminder = %+v, want one naming both %s and %s", got, jobA, jobB)
+		}
+		if pending := r.clock.PendingCallbacks(); pending != 1 {
+			t.Fatalf("pending clock callbacks after reconcile = %d, want 1 (no leaked timer)", pending)
+		}
+	})
 }
 
 func TestFinalLongRunningReminderEmitsSystemNotificationForCappedJobsOnly(t *testing.T) {
@@ -466,7 +512,7 @@ func TestFinalLongRunningReminderEmitsSystemNotificationForCappedJobsOnly(t *tes
 	if len(first) != 1 {
 		t.Fatalf("first reminder count = %d, want 1", len(first))
 	}
-	firstRendered := formatJobNotificationBlockWithCaps(first[0], notificationExcerpt{}, false, true)
+	firstRendered := r.sess.formatJobNotificationReminder([]deliverableJobNotification{{notification: first[0]}})
 	if strings.Contains(firstRendered, llm.SystemNotificationOpenTag) {
 		t.Fatalf("first reminder unexpectedly carried %s:\n%s", llm.SystemNotificationOpenTag, firstRendered)
 	}
@@ -485,7 +531,7 @@ func TestFinalLongRunningReminderEmitsSystemNotificationForCappedJobsOnly(t *tes
 		t.Fatalf("finalSilenceReminderJobs = %v, want [%s]", second[0].finalSilenceReminderJobs, jobA)
 	}
 
-	withWatch := formatJobNotificationBlockWithCaps(second[0], notificationExcerpt{}, false, true)
+	withWatch := r.sess.formatJobNotificationReminder([]deliverableJobNotification{{notification: second[0]}})
 	if !strings.Contains(withWatch, jobA) || !strings.Contains(withWatch, jobB) {
 		t.Fatalf("second reminder must list both %s and %s:\n%s", jobA, jobB, withWatch)
 	}
@@ -497,16 +543,7 @@ func TestFinalLongRunningReminderEmitsSystemNotificationForCappedJobsOnly(t *tes
 		t.Fatalf("final system-notification tail must name only %s, got:\n%s", jobA, tailWithWatch)
 	}
 	if !strings.Contains(tailWithWatch, "job_watch") {
-		t.Fatalf("canWatch=true final system-notification tail missing job_watch:\n%s", tailWithWatch)
-	}
-
-	withoutWatch := formatJobNotificationBlockWithCaps(second[0], notificationExcerpt{}, false, false)
-	_, tailWithoutWatch, found := strings.Cut(withoutWatch, llm.SystemNotificationOpenTag)
-	if !found {
-		t.Fatalf("canWatch=false second reminder missing %s:\n%s", llm.SystemNotificationOpenTag, withoutWatch)
-	}
-	if !strings.Contains(tailWithoutWatch, jobA) || strings.Contains(tailWithoutWatch, "job_watch") {
-		t.Fatalf("canWatch=false final system-notification tail must name %s and omit job_watch, got:\n%s", jobA, tailWithoutWatch)
+		t.Fatalf("session with job_watch missing job_watch in final system-notification tail:\n%s", tailWithWatch)
 	}
 
 	// Verify live Session rendering honors tool revocation on job_watch.
@@ -554,7 +591,7 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		if !slices.Equal(reminders[0].finalSilenceReminderJobs, []string{jobA}) {
 			t.Fatalf("finalSilenceReminderJobs = %v, want [%s]", reminders[0].finalSilenceReminderJobs, jobA)
 		}
-		rendered := formatJobNotificationBlockWithCaps(reminders[0], notificationExcerpt{}, false, true)
+		rendered := r.sess.formatJobNotificationReminder([]deliverableJobNotification{{notification: reminders[0]}})
 		_, tail, found := strings.Cut(rendered, llm.SystemNotificationOpenTag)
 		if !found || !strings.Contains(tail, jobA) || strings.Contains(tail, jobB) {
 			t.Fatalf("rendered tail must carry final notice for %s only, got:\n%s", jobA, rendered)
@@ -637,6 +674,51 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		}
 		if !slices.Equal(reminders[0].finalSilenceReminderJobs, []string{jobA}) {
 			t.Fatalf("requeued finalSilenceReminderJobs = %v, want [%s]", reminders[0].finalSilenceReminderJobs, jobA)
+		}
+	})
+
+	t.Run("drops stale queued reminder on delivery when output resumes", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jobA := r.startShell(t)
+
+		// Model sees jobA's first reminder at T=55m.
+		r.advance(longRunningJobSilenceInterval)
+		<-r.woken
+		r.reminders()
+
+		// jobA hits its second (final) reminder at T=110m while the session is parked.
+		r.advance(longRunningJobSilenceInterval)
+		// Before delivery, jobA resumes printing and ends its silent stretch.
+		chunk := []byte("resumed\n")
+		r.sess.jobManager.feedJobOutput(jobA, chunk, int64(len(chunk)))
+
+		survivors, _, _ := r.sess.filterDeliverableJobNotifications(r.sess.drainJobNotifications())
+		if len(survivors) != 0 {
+			t.Fatalf("deliverable reminders after %s resumed output = %+v, want none", jobA, survivors)
+		}
+
+		// When two jobs are queued and only one resumes printing before delivery,
+		// the surviving reminder drops the active job and keeps the still-silent one.
+		r2 := newReminderRig(t)
+		stillSilent := r2.startShell(t)
+		resumed := r2.startShell(t)
+		r2.advance(longRunningJobSilenceInterval)
+		<-r2.woken
+		r2.reminders()
+		// Both hit their final reminder at T=110m while parked, then resumed prints.
+		r2.advance(longRunningJobSilenceInterval)
+		r2.sess.jobManager.feedJobOutput(resumed, chunk, int64(len(chunk)))
+
+		kept, _, _ := r2.sess.filterDeliverableJobNotifications(r2.sess.drainJobNotifications())
+		if len(kept) != 1 {
+			t.Fatalf("deliverable reminders with one still-silent job = %d, want 1", len(kept))
+		}
+		if listed(kept[0].notification, resumed) || !listed(kept[0].notification, stillSilent) {
+			t.Fatalf("surviving reminder must list only %s, got:\n%s", stillSilent, kept[0].notification.Note)
+		}
+		if !slices.Equal(kept[0].notification.finalSilenceReminderJobs, []string{stillSilent}) {
+			t.Fatalf("surviving finalSilenceReminderJobs = %v, want [%s]", kept[0].notification.finalSilenceReminderJobs, stillSilent)
 		}
 	})
 }
