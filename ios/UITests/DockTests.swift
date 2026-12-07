@@ -497,7 +497,12 @@ final class DockTests: EvenerUITestCase {
         type(message, into: "dock.field")
         waitForField(message)
         waitFor(app.keyboards.firstMatch)
+        let latest = element("transcript.jumpToLatest")
+        if latest.isHittable { latest.tap() }
         // Retrying the failed turn makes it request approval while the draft is open.
+        waitUntil("Retry is visible above the composer") {
+            retry.isHittable && retry.frame.maxY <= self.element("dock.field").frame.minY
+        }
         retry.tap()
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         shot("dock-draft-during-retry")
