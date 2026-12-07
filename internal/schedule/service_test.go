@@ -1056,3 +1056,51 @@ func TestService_RunNow_DelegatesAndSurfacesTypedErrors(t *testing.T) {
 		t.Fatalf("RunNow(nonexistent-job) = %v, want ErrNotFound", err)
 	}
 }
+
+func TestCreate_MintJobIDStatErrorFailsFast(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	// Place a regular file where the schedules directory is expected so os.Stat
+	// on "<dir>/<id>.toml" fails with ENOTDIR (not os.ErrNotExist) on all Unix
+	// hosts regardless of uid/CAP_DAC_OVERRIDE.
+	notADir := filepath.Join(root, "schedules-file")
+	if err := os.WriteFile(notADir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("write decoy file: %v", err)
+	}
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	store := NewStore(filepath.Join(root, "state.json"))
+	fake := newFakeAdapter(now)
+	loop := NewLoop(notADir, store, fake)
+	svc := NewService(notADir, store, loop)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := svc.Create(context.Background(), JobInput{
+			Cron:      "0 8 * * *",
+			Timezone:  "UTC",
+			Model:     "anthropic/claude-sonnet-4.5",
+			CWD:       "/srv/repo",
+			Prompt:    "fail-fast",
+			CreatedBy: "user",
+		})
+		errCh <- err
+	}()
+
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("Create against non-directory schedules path succeeded, want error")
+		}
+	case <-timer.C:
+		t.Fatal("Create hung when os.Stat failed with non-ErrNotExist error")
+	}
+
+	// Confirm writeMu was released and subsequent service calls do not deadlock.
+	if err := svc.Delete(context.Background(), "any-job"); err == nil {
+		t.Fatal("Delete against non-directory schedules path succeeded, want error")
+	}
+}

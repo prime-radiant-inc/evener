@@ -173,7 +173,10 @@ func (s *Service) Create(ctx context.Context, in JobInput) (CreateResult, error)
 }
 
 func (s *Service) createNewLocked(in JobInput, now time.Time) (CreateResult, error) {
-	id := s.mintJobID()
+	id, err := s.mintJobID()
+	if err != nil {
+		return CreateResult{}, err
+	}
 	createdBy := in.CreatedBy
 	if createdBy == "" {
 		createdBy = "user"
@@ -489,11 +492,15 @@ func (s *Service) jobPath(id string) string {
 	return filepath.Join(s.dir, id+".toml")
 }
 
-func (s *Service) mintJobID() string {
+func (s *Service) mintJobID() (string, error) {
 	for {
 		id := NewJobID()
-		if _, err := os.Stat(s.jobPath(id)); errors.Is(err, os.ErrNotExist) {
-			return id
+		_, err := os.Stat(s.jobPath(id))
+		if errors.Is(err, os.ErrNotExist) {
+			return id, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("stat schedule dir: %w", err)
 		}
 	}
 }
